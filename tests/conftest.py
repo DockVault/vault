@@ -1081,7 +1081,12 @@ def configured_int_setting(name, container=None):
     except FileNotFoundError:
         return None
     except subprocess.TimeoutExpired as exc:
-        # A deployment that does not answer in time is not one whose setting is unset.
+        # A deployment that does not answer in time is not one whose setting is unset. With no
+        # deployment at all there is no setting to read: the offline lanes import the live modules
+        # that ask at import, and a runner's Docker can take longer than this to say that a
+        # container is not there.
+        if not deployment_listens():
+            return None
         pytest.fail(f"the deployment did not say its {name} within {exc.timeout} s")
     if code != 0:
         return None
@@ -1089,6 +1094,19 @@ def configured_int_setting(name, container=None):
         return int(printed.strip())
     except ValueError:
         return None
+
+
+def deployment_listens(timeout=2.0):
+    """Whether anything accepts a connection at the tests' base address (BASE_URL)."""
+    from urllib.parse import urlsplit
+
+    parts = urlsplit(BASE_URL)
+    port = parts.port or (443 if parts.scheme == "https" else 80)
+    try:
+        with socket.create_connection((parts.hostname or "localhost", port), timeout=timeout):
+            return True
+    except OSError:
+        return False
 
 
 def wait_out_breaker_cooldown(extra: float = 2.0) -> None:
