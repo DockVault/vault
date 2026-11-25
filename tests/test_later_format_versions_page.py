@@ -196,3 +196,47 @@ def test_a_version_two_file_still_downloads_both_ways(downloads) -> None:
     buffered = downloads["buffered_v2"]
     assert buffered["saved"] == 1 and buffered["said"] == ["ok:File downloaded successfully"], buffered
 
+
+# ---------------------------------------------------------------------------------------------
+# The sentences
+# ---------------------------------------------------------------------------------------------
+
+UNSUPPORTED = ("CONTENT_UNSUPPORTED", "WRAP_UNSUPPORTED", "ENVELOPE_UNSUPPORTED",
+               "RECOVERY_KIT_UNSUPPORTED")
+FLOWS = ("unlock", "change", "export", "restore")
+# Words of damage or loss, and the remedies of the INVALID codes. None belongs in a sentence about
+# data that is intact and only newer than the page.
+DAMAGE = ("damaged", "corrupt", "lost", "broken", "deleted", "restore", "backup", "share the vault",
+          "share it", "recognise", "malformed", "invalid", "passphrase")
+
+
+def test_every_unsupported_sentence_says_update_and_that_nothing_is_wrong() -> None:
+    js = APP_JS.read_text(encoding="utf-8")
+    out = _run(_seam(js) + """
+const res = {};
+for (const code of %s) for (const flow of %s) res[code + '/' + flow] = safeMessageForCode(code, flow);
+res.invalid = ['CONTENT_INVALID', 'WRAP_INVALID', 'ENVELOPE_INVALID', 'RECOVERY_KIT_INVALID']
+    .map(c => safeMessageForCode(c, 'unlock'));
+console.log(JSON.stringify(res));
+""" % (json.dumps(UNSUPPORTED), json.dumps(FLOWS)))
+    invalid = set(out.pop("invalid"))
+    assert len(out) == len(UNSUPPORTED) * len(FLOWS)
+    for key, sentence in out.items():
+        low = sentence.lower()
+        # Who wrote it, what the person can do alone, and when to ask someone else.
+        assert "newer version" in low, (key, sentence)
+        assert "reload the page" in low, (key, sentence)
+        assert "update the dockvault desktop app" in low, (key, sentence)
+        assert "ask your administrator to update" in low, (key, sentence)
+        # That the data itself is intact.
+        assert "fine" in low, (key, sentence)
+        for word in DAMAGE:
+            assert word not in low, f"{key} says {word!r}: {sentence}"
+        assert sentence not in invalid
+        if key.startswith("ENVELOPE_UNSUPPORTED"):
+            # Re-registration only as a prohibition: the server refuses it while a key exists, and
+            # it would orphan every vault key if it did not.
+            assert low.count("re-register") == 1 and "do not re-register" in low, sentence
+        else:
+            assert "register" not in low, sentence
+

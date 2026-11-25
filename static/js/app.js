@@ -16389,17 +16389,25 @@ function safeMessageForCode(code, flow) {
         case 'AUTH_FAILED':
             return ZK_AUTH_SENTENCE[flow] || ZK_AUTH_SENTENCE.unlock;
         case 'CONTENT_UNSUPPORTED':
-            // The file is intact. This build cannot read the format it was written in, and
-            // saying "damaged" would send someone looking for a backup they do not need.
-            return 'This item was saved by a newer version of DockVault and cannot be read here. '
-                 + 'Update this deployment. The item itself is fine.';
+            // The file is intact. This page cannot read the format it was written in, and
+            // saying "damaged" would send someone looking for a backup they do not need. The
+            // page is older than the file: usually a tab left open across an update, or a
+            // desktop app that carries an older page, both of which the person fixes alone.
+            return 'This item was saved by a newer version of DockVault than this page. Reload '
+                 + 'the page to get the latest version, or update the DockVault desktop app. If it '
+                 + 'still cannot be opened, ask your administrator to update DockVault. The item '
+                 + 'itself is fine.';
         case 'CONTENT_INVALID':
             // Structurally wrong rather than failing authentication: not a tampered file, and
             // not a format from the future either.
             return 'This item is not in a format DockVault recognises.';
         case 'WRAP_UNSUPPORTED':
-            return 'Your access to this vault was granted by a newer version of DockVault and '
-                 + 'cannot be read here. Update this deployment.';
+            // Never the advice of the invalid case: a new share is not needed, and asking an
+            // owner for one would make them doubt a grant that is intact.
+            return 'Your access to this vault was granted by a newer version of DockVault than '
+                 + 'this page. Reload the page to get the latest version, or update the DockVault '
+                 + 'desktop app. If that does not help, ask your administrator to update DockVault. '
+                 + 'Your access itself is fine.';
         case 'WRAP_INVALID':
             return 'Your access to this vault is recorded in a form DockVault does not '
                  + 'recognise. Ask an owner to share the vault with you again.';
@@ -16412,11 +16420,15 @@ function safeMessageForCode(code, flow) {
             // The envelope is FINE and the passphrase is FINE; this build is behind. Emphatically
             // not an invitation to re-register: the server refuses that while a key exists, and
             // it would orphan every vault key if it did not.
-            return 'Your encryption key was saved by a newer version of DockVault and cannot be '
-                 + 'read here. Update this deployment. Do not re-register your key.';
+            return 'Your encryption key was saved by a newer version of DockVault than this page. '
+                 + 'Reload the page to get the latest version, or update the DockVault desktop '
+                 + 'app. If that does not help, ask your administrator to update DockVault. Your '
+                 + 'key itself is fine. Do not re-register your key.';
         case 'RECOVERY_KIT_UNSUPPORTED':
-            return 'This recovery key file was written by a newer version of DockVault. Update '
-                 + 'this deployment to use it.';
+            return 'This recovery key file was written by a newer version of DockVault than this '
+                 + 'page. Reload the page to get the latest version, or update the DockVault '
+                 + 'desktop app, then try again. If that does not help, ask your administrator to '
+                 + 'update DockVault. Keep the file: it is fine.';
         case 'RECOVERY_KIT_INVALID':
             return 'That file is not a valid DockVault recovery key.';
         case 'ENVELOPE_INVALID':
