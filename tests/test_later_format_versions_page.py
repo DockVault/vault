@@ -240,3 +240,108 @@ console.log(JSON.stringify(res));
         else:
             assert "register" not in low, sentence
 
+
+# ---------------------------------------------------------------------------------------------
+# The key check: a newer one is not a failed one
+# ---------------------------------------------------------------------------------------------
+
+KEY_CHECK = """
+const {{ webcrypto }} = require('crypto');
+global.window = {{ crypto: webcrypto }};
+global.atob = s => Buffer.from(s, 'base64').toString('binary');
+global.btoa = s => Buffer.from(s, 'binary').toString('base64');
+console.error = () => {{}};
+const ECCCryptoLibrary = require({crypto});
+const lib = new ECCCryptoLibrary();
+const eccLib = () => lib;
+const zkState = {{ keyProofKeys: {{}}, keyChecks: {{}} }};
+const isZkVault = () => true, zkKeyUnlocked = () => true;
+let dekOf = null;
+const zkGetVaultDek = async () => dekOf();
+const zkRecordKeyView = () => ({{ mode: 'direct' }});
+const zkWriteKeyVerdict = async () => ({{ verdict: 'ok' }});
+const ZkKeyChecks = {{ WRITE_MISMATCH: 'mismatch', LINEAGE_FAILED: 'failed', lineageState: async () => 'first' }};
+const findings = [];
+const zkReportKeyFinding = (vid, epoch, finding) => findings.push(finding);
+let keys = null;
+const apiRequest = async () => keys;
+{functions}
+(async () => {{
+  const dek = await lib.generateVaultDEK();
+  const sealed = await lib.sealKeyProofKey(dek, '{vault}', 1);
+  const raw = Buffer.from(sealed.sealedKey, 'base64');
+  const later = Buffer.from(raw); later[4] = 0x03; later[6] = 0x00; later[7] = 0x51;
+  const reserved = Buffer.from(raw); reserved[7] = 0x01;
+  const check = async (blob, dekFn) => {{
+    zkState.keyProofKeys = {{}}; zkState.keyChecks = {{}}; findings.length = 0;
+    dekOf = dekFn || (async () => dek);
+    keys = {{ has_access: true, key_version: 1,
+             key_proof: {{ state: 'set', sealed_private_key: blob.toString('base64'),
+                           public_key: sealed.publicKeyPem }} }};
+    const summary = await zkCheckVaultKey({{ id: '{vault}' }});
+    return {{ seal: summary.seal, trouble: zkKeyTrouble(summary), findings: findings.slice() }};
+  }};
+  const opened = async (blob, dekArg, dekFn) => {{
+    zkState.keyProofKeys = {{}};
+    dekOf = dekFn || (async () => dek);
+    try {{ await zkOpenProofKey('{vault}', 1, {{ sealed_private_key: blob.toString('base64'),
+                                               public_key: sealed.publicKeyPem }}, dekArg);
+          return {{ ok: true }}; }}
+    catch (e) {{ return {{ reason: e.reason, message: e.message }}; }}
+  }};
+  const laterGrant = async () => {{
+    const e = new ECCCryptoLibrary.CryptoError('WRAP_UNSUPPORTED', 'unwrapVaultDEK.newer'); throw e; }};
+  console.log(JSON.stringify({{
+    check_good: await check(raw),
+    check_later: await check(later),
+    check_reserved: await check(reserved),
+    open_later: await opened(later, dek),
+    open_later_grant: await opened(raw, null, laterGrant),
+    open_reserved: await opened(reserved, dek),
+  }}));
+}})().catch(e => {{ process.stderr.write('HARNESS ' + (e && e.stack || e)); process.exit(1); }});
+"""
+
+
+@pytest.fixture(scope="module")
+def key_checks() -> dict:
+    js = APP_JS.read_text(encoding="utf-8")
+    functions = "\n".join(_fn(js, head) for head in (
+        "function isCodedCryptoError(",
+        "function zkKeyProofError(",
+        "async function zkOpenProofKey(",
+        "async function zkCheckVaultKey(",
+        "function zkKeyTrouble(",
+    ))
+    return _run(KEY_CHECK.format(crypto=json.dumps(str(CRYPTO_JS)), functions=functions, vault=VAULT))
+
+
+def test_a_key_check_a_newer_version_wrote_is_not_a_failed_one(key_checks) -> None:
+    """A failed key check is reported to the vault's owner and answered with an offer to reset
+    the vault's key. Neither is right for a check that is intact and only newer than this page."""
+    assert key_checks["check_good"] == {"seal": "ok", "trouble": None, "findings": []}
+    assert key_checks["check_later"] == {"seal": "newer", "trouble": None, "findings": []}
+
+
+def test_a_key_check_that_does_not_open_still_fails_and_is_reported(key_checks) -> None:
+    """The control: the distinction must not swallow the real failure, which is a tamper signal."""
+    r = key_checks["check_reserved"]
+    assert r["seal"] == "failed" and r["findings"] == ["seal"], r
+    assert r["trouble"] and r["trouble"]["seal"] is True, r
+
+
+def test_opening_a_newer_key_check_says_update_and_offers_no_reset(key_checks) -> None:
+    """The rotation offers an owner's reset only for the two "unusable" reasons, so a newer check
+    and a grant a newer version wrote must carry a reason of their own."""
+    for case in ("open_later", "open_later_grant"):
+        r = key_checks[case]
+        assert r["reason"] == "zk-key-proof-material-newer", (case, r)
+        low = r["message"].lower()
+        assert "newer version" in low and "reload the page" in low and "update" in low, r
+        assert "does not open" not in low and "damaged" not in low, r
+    assert key_checks["open_reserved"]["reason"] == "zk-key-proof-material-unusable"
+    js = APP_JS.read_text(encoding="utf-8")
+    rekey = _fn(js, "async function zkRekeyForRevoke(")
+    damaged = rekey[rekey.index("const damaged = "):]
+    damaged = damaged[:damaged.index(";")]
+    assert "zk-key-proof-material-newer" not in damaged, "a newer key check would be offered a reset"

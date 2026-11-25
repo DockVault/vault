@@ -17415,8 +17415,10 @@ async function zkCheckVaultKey(vault) {
             try {
                 await zkOpenProofKey(vid, epoch, view, dek);
                 summary.seal = 'ok';
-            } catch (_) {
-                summary.seal = 'failed';
+            } catch (e) {
+                // One a newer version wrote cannot be checked by this page; it has not failed. A server
+                // gains nothing by claiming that: it can already skip this check by withholding the key.
+                summary.seal = e && e.reason === 'zk-key-proof-material-newer' ? 'newer' : 'failed';
             }
         }
         let prevDek = null;
@@ -17534,8 +17536,11 @@ function zkRenderKeyDetails(vault, summary) {
             'vault-key-copy', w === ZkKeyChecks.WRITE_MISMATCH ? 'text-warning' : null);
         if (summary.seal) {
             row('Key check', summary.seal === 'ok' ? "It opens with the vault's key."
-                : "It does not open with the vault's key.", 'vault-key-seal',
-                summary.seal === 'ok' ? null : 'text-warning');
+                : summary.seal === 'newer'
+                    ? 'A newer version of DockVault wrote it, so this page cannot check it. Reload the page '
+                      + 'or update the DockVault desktop app.'
+                    : "It does not open with the vault's key.", 'vault-key-seal',
+                summary.seal === 'failed' ? 'text-warning' : null);
         }
         let history = ZkKeyChecks.LINEAGE_TEXT[summary.lineage] || '';
         if (summary.lineage === ZkKeyChecks.LINEAGE_RESET && summary.view && summary.view.created_at) {
@@ -17671,6 +17676,14 @@ async function zkOpenProofKey(vaultId, dekEpoch, verifier, dek) {
         key = await eccLib().openKeyProofKey(verifier.sealed_private_key, verifier.public_key,
                                              dek || await zkGetVaultDek(vaultId, dekEpoch), vaultId, dekEpoch);
     } catch (e) {
+        // Written by a newer version than this page (the key check, or this member's grant of the key):
+        // nothing is wrong with it, and calling it unusable would offer the owner a reset the vault
+        // does not need, and tell the owner of a fault nobody should act on.
+        if (isCodedCryptoError(e) && e.code === 'WRAP_UNSUPPORTED') {
+            throw zkKeyProofError("This vault's key check was written by a newer version of DockVault than "
+                + 'this page. Reload the page or update the DockVault desktop app to change its key. The '
+                + 'vault can still be read.', 'zk-key-proof-material-newer');
+        }
         throw zkKeyProofError("This vault's key check does not open with its key, so the key cannot be "
             + 'changed this way. The vault can still be read.', 'zk-key-proof-material-unusable');
     }
