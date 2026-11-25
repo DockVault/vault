@@ -17849,6 +17849,9 @@ async function zkMaybeDecryptBlob(blob, vault, keyVersion = null, fileId = null)
     // can be released until all of it has arrived, and that is a property of the file rather than
     // of this code.
     const head = new Uint8Array(await blob.slice(0, 8).arrayBuffer());
+    // A later version of the format is refused here, from its header: the chunk-framed reader below
+    // reads version 2 only and would call such a file malformed.
+    if (typeof lib.refuseNewerContent === 'function') lib.refuseNewerContent(head);
     if (lib.decryptBlobV2 && lib._inspectV2Header(head) === 'UNSUPPORTED') {
         // A Blob per piece, as it arrives -- and deliberately so. Keeping the pieces as plain bytes
         // and building one Blob at the end was tried, and measured on a 250 MiB file: it buys
@@ -18154,6 +18157,10 @@ async function zkTryStreamedDownload(response, vault, keyVersion, fileId, fileNa
     // is -- and the length has to be known BEFORE the sink is opened, because it becomes the
     // download's Content-Length and is what lets the browser call a short body a failure.
     const peeked = await lib._peekStream(response.body, 28);
+    // A later version of the format is refused before a download is opened. Thrown rather than
+    // answered `false`: false would send a large file to the "too large to download here"
+    // refusal, which is not why it cannot be read.
+    if (typeof lib.refuseNewerContent === 'function') lib.refuseNewerContent(peeked.head, peeked.stream);
     if (lib._inspectV2Header(peeked.head) !== 'UNSUPPORTED') return false;
 
     let framing;
@@ -18248,6 +18255,8 @@ async function zkMaybeDecryptResponse(response, vault, keyVersion = null, fileId
     // Peeking would normally cost the bytes it looks at; this hands back a stream that still
     // begins with them, so a file in the older format loses nothing by having been inspected.
     const { head, stream } = await lib._peekStream(response.body, 8);
+    // A later version of the format is refused before the rest of it is fetched.
+    if (typeof lib.refuseNewerContent === 'function') lib.refuseNewerContent(head, stream);
     if (lib._inspectV2Header(head) !== 'UNSUPPORTED') {
         return zkMaybeDecryptBlob(await new Response(stream).blob(), vault, keyVersion, fileId);
     }
@@ -19330,9 +19339,12 @@ async function _downloadFile(fileId, fileName) {
             showInfo(`Download of "${fileName}" cancelled.`);
             return;
         }
-        console.error('Download failed:', error);
-        // A refusal the server explained (a view-only share, a scoped credential) is shown in its words.
-        showError((error && error.refusal) || 'Failed to download file');
+        // A coded crypto failure keeps its cause off the console, as every crypto path does.
+        console.error('Download failed:', isCodedCryptoError(error) ? error.code : error);
+        // A refusal the server explained (a view-only share, a scoped credential) is shown in its words,
+        // and a coded crypto failure (a file or a grant from a newer version) in the contract's.
+        showError((error && error.refusal)
+            || (isCodedCryptoError(error) ? safeMessageForCode(error.code, 'unlock') : 'Failed to download file'));
     } finally {
         _downloadsOfThisSession.delete(_dlAbort);
     }

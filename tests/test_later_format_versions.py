@@ -303,3 +303,97 @@ def test_the_inspector_reads_the_version_before_version_twos_rules() -> None:
         "v2-good": "UNSUPPORTED", "seven-bytes": None, "no-magic": None,
     }
 
+
+# ---------------------------------------------------------------------------------------------
+# Content: the whole-file seam, and the check the page runs before it picks a reader
+# ---------------------------------------------------------------------------------------------
+
+CONTENT_LENGTHS = (8, 27, 28, 55, 56, 4152, 100_000)
+CONTENT_TAILS = ((0x04, b"\x00\x00"), (0x04, b"\x00\x51"), (0x01, b"\xff\xff"), (0x09, b"\x00\x00"))
+CONTENT_CTX = {"vaultId": VAULT, "objectId": MEMBER, "dekEpoch": 1}
+
+
+def _later_content() -> dict:
+    return {f"v{v:02x}-p{p:02x}-s{s.hex()}-n{n}": _b64(_blob(n, v, p, s))
+            for n in CONTENT_LENGTHS for v in LATER_VERSIONS for p, s in CONTENT_TAILS}
+
+
+def test_later_content_is_unsupported_at_every_length() -> None:
+    out = _node("""
+  const P = %s;
+  const bytes = b => new Uint8Array(Buffer.from(b, 'base64'));
+  out(JSON.stringify({
+    whole: await each(P, b => lib.decryptFile(bytes(b), dek, %s)),
+    head8: await each(P, b => lib.refuseNewerContent(bytes(b).subarray(0, 8))),
+    head28: await each(P, b => lib.refuseNewerContent(bytes(b).subarray(0, 28))),
+    buffer: await each(P, b => lib.refuseNewerContent(bytes(b).slice(0, 8).buffer)),
+  }));
+""" % (json.dumps(_later_content()), json.dumps(CONTENT_CTX)))
+    _only(out["whole"], "CONTENT_UNSUPPORTED @ decryptFile.v2")
+    for form in ("head8", "head28", "buffer"):
+        _only(out[form], "CONTENT_UNSUPPORTED @ refuseNewerContent")
+
+
+def test_content_that_is_not_a_later_version_is_read_as_before() -> None:
+    """The control: refuseNewerContent stays out of the way of everything else, and the readers
+    keep their own answers -- including the version-2 reader called directly, which was asked to
+    read version 2 and still calls any other header malformed."""
+    out = _node("""
+  const ctx = %s;
+  const legacy = new Uint8Array(await lib.encryptFile(new TextEncoder().encode('legacy'), dek));
+  const v2 = (await lib.encryptFileV2(new TextEncoder().encode('v2'), dek, ctx)).bytes;
+  const relabelled = v2.slice(); relabelled[4] = 0x03;
+  const b = s => new Uint8Array(Buffer.from(s, 'base64'));
+  const heads = {
+    v2: v2.subarray(0, 8), legacy: legacy.subarray(0, 8), empty: new Uint8Array(0),
+    seven: b(%s), v1: b(%s), v2_reserved: b(%s), no_magic: b(%s),
+  };
+  const refused = {};
+  for (const [k, h] of Object.entries(heads)) refused[k] = await codeOp(() => lib.refuseNewerContent(h));
+  out(JSON.stringify({
+    refused,
+    v2_reads: new TextDecoder().decode(await lib.decryptFile(v2, dek, ctx)),
+    legacy_reads: new TextDecoder().decode(await lib.decryptFile(legacy, dek, ctx)),
+    seven_bytes: await codeOp(() => lib.decryptFile(b(%s), dek, ctx)),
+    v2_reserved_whole: await codeOp(() => lib.decryptFile(b(%s), dek, ctx)),
+    relabelled_direct: await codeOp(() => lib.decryptFileV2(relabelled, dek, ctx)),
+  }));
+""" % (json.dumps(CONTENT_CTX),
+        json.dumps(_b64(_blob(7, 0x03, 0x04, b"\x00\x00"))),
+        json.dumps(_b64(_blob(8, 0x01, 0x04, b"\x00\x00"))),
+        json.dumps(_b64(_blob(8, 0x02, 0x04, b"\x00\x51"))),
+        json.dumps(_b64(_blob(8, 0x03, 0x04, b"\x00\x00", magic=b"DVZ3"))),
+        json.dumps(_b64(_blob(7, 0x03, 0x04, b"\x00\x00"))),
+        json.dumps(_b64(_blob(100, 0x02, 0x04, b"\x00\x51")))))
+    _only(out["refused"], "ok")
+    assert out["v2_reads"] == "v2" and out["legacy_reads"] == "legacy"
+    # Shorter than the header is not the family: the legacy reader judges it, as before.
+    assert out["seven_bytes"] == "CONTENT_AUTH_FAILED @ decryptFile"
+    assert out["v2_reserved_whole"] == "CONTENT_INVALID @ decryptFile.v2"
+    assert out["relabelled_direct"] == "CONTENT_INVALID @ decryptFileV2.header"
+
+
+def test_refusing_later_content_lets_the_rest_of_the_body_go() -> None:
+    """Nothing more of a later file can be read here, so none of it is fetched."""
+    out = _node("""
+  const stream = () => { const s = { cancelled: 0 };
+    s.cancel = () => { s.cancelled += 1; return Promise.resolve(); }; return s; };
+  const later = stream(), v2 = stream(), rejecting = stream();
+  rejecting.cancel = () => { rejecting.cancelled += 1; return Promise.reject(new Error('locked')); };
+  const res = {
+    later: await codeOp(() => lib.refuseNewerContent(Uint8Array.from(%s), later)),
+    v2: await codeOp(() => lib.refuseNewerContent(Uint8Array.from(%s), v2)),
+    rejecting: await codeOp(() => lib.refuseNewerContent(Uint8Array.from(%s), rejecting)),
+  };
+  await new Promise(r => setTimeout(r, 0));
+  out(JSON.stringify({ res, cancelled: [later.cancelled, v2.cancelled, rejecting.cancelled] }));
+""" % (json.dumps(list(_blob(8, 0x03, 0x04, b"\x00\x51"))),
+        json.dumps(list(_blob(8, 0x02, 0x04, b"\x00\x00"))),
+        json.dumps(list(_blob(8, 0x03, 0x04, b"\x00\x51")))))
+    assert out["res"] == {
+        "later": "CONTENT_UNSUPPORTED @ refuseNewerContent", "v2": "ok",
+        # A body that cannot be cancelled does not change the answer.
+        "rejecting": "CONTENT_UNSUPPORTED @ refuseNewerContent",
+    }
+    assert out["cancelled"] == [1, 0, 1]
+

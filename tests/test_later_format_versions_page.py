@@ -1,0 +1,198 @@
+"""What the page does and says about data a later version wrote.
+
+The library answers "unsupported" for a later version at any length. That is worth nothing if the
+page then hands such data to a version-2 reader, words "unsupported" as damage, or offers a remedy
+meant for damage. So the page's own functions are lifted out of ``app.js`` verbatim and run under
+Node against the real crypto module, each beside a control that must still behave as before.
+"""
+import base64
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+pytestmark = [pytest.mark.unit, pytest.mark.crypto_compatibility]
+
+ROOT = Path(__file__).resolve().parent.parent
+CRYPTO_JS = ROOT / "static" / "js" / "ecc_crypto.js"
+APP_JS = ROOT / "static" / "js" / "app.js"
+
+VAULT = "11111111-2222-4333-8444-555555555555"
+OBJECT = "66666666-7777-4888-8999-aaaaaaaaaaaa"
+
+def _fn(js: str, head: str) -> str:
+    start = js.index(head)
+    return js[start:js.index("\n}\n", start) + 3]
+
+
+def _const(js: str, head: str) -> str:
+    start = js.index(head)
+    return js[start:js.index("\n};\n", start) + 4]
+
+
+def _seam(js: str) -> str:
+    return "\n".join([
+        _const(js, "const ZK_MISMATCH_SENTENCE = {"),
+        _const(js, "const ZK_AUTH_SENTENCE = {"),
+        _fn(js, "function safeMessageForCode("),
+        _fn(js, "function isCodedCryptoError("),
+    ])
+
+
+def _run(script: str) -> dict:
+    node = shutil.which("node")
+    assert node, "Node is required: the page's own code must not be skipped into passing"
+    done = subprocess.run([node, "-"], input=script, capture_output=True, text=True,
+                          encoding="utf-8", timeout=180, cwd=str(ROOT))
+    assert done.returncode == 0, done.stdout + done.stderr
+    return json.loads([ln for ln in done.stdout.splitlines() if ln.startswith("{")][-1])
+
+
+# ---------------------------------------------------------------------------------------------
+# The download paths, run end to end with the real crypto module
+# ---------------------------------------------------------------------------------------------
+
+DOWNLOAD = """
+const {{ webcrypto }} = require('crypto');
+global.window = {{ crypto: webcrypto, URL: {{ createObjectURL: () => 'blob:x', revokeObjectURL() {{}} }} }};
+global.atob = s => Buffer.from(s, 'base64').toString('binary');
+global.btoa = s => Buffer.from(s, 'binary').toString('base64');
+console.error = () => {{}};
+const ECCCryptoLibrary = require({crypto});
+const lib = new ECCCryptoLibrary();
+const eccLib = () => lib;
+const watched = {{ decryptBlobV2: 0, decryptStreamV2: 0, decryptFile: 0 }};
+for (const name of Object.keys(watched)) {{
+    const real = lib[name].bind(lib);
+    lib[name] = (...a) => {{ watched[name] += 1; return real(...a); }};
+}}
+const MAX_BUFFERED_DOWNLOAD_BYTES = 4096;
+const ZK_RESUME_ATTEMPTS = 0;
+const API_BASE = '', authToken = 't';
+let _sinkUnavailableReason = null, _pageEnded = false;
+const _downloadsOfThisSession = new Set();
+const said = [];
+const showError = m => said.push('error:' + m), showInfo = () => {{}}, showSuccess = m => said.push('ok:' + m);
+const formatBytes = n => n + ' B';
+const isZkVault = () => true;
+const zkFileKeyVersion = () => 1;
+const zkDownloadHeaders = () => ({{}});
+const downloadProgress = {{ start: () => 1, update() {{}}, done() {{}} }};
+const readResponseWithProgress = async r => r.blob();
+const dvTryStandardStreamedDownload = async () => false;
+const _downloadRefusal = async () => new Error('refused');
+let saved = 0;
+const document = {{ createElement: () => ({{ click() {{ saved += 1; }} }}),
+                   body: {{ appendChild() {{}}, removeChild() {{}} }} }};
+let sinks = 0, sinkEnd = null;
+const dvOpenDownloadSink = async () => {{ sinks += 1;
+    return {{ write() {{}}, done() {{ sinkEnd = 'done'; }}, abort(r) {{ sinkEnd = 'abort ' + r; }} }}; }};
+let resolved = null;
+const zkResolveKey = async () => resolved;
+const state = {{ currentVault: {{ id: 'V', has_password: false }}, currentFiles: [], downloadSink: 'streaming' }};
+// A body that counts what the page pulls from it, and whether the page let it go.
+let pulled = 0, total = 0, released = false;
+const bodyOf = (bytes) => {{
+    pulled = 0; total = bytes.length; released = false;
+    let at = 0;
+    return new ReadableStream({{
+        pull(c) {{ if (at >= bytes.length) {{ c.close(); return; }}
+                   const piece = bytes.slice(at, at + 64); at += piece.length; pulled += piece.length;
+                   c.enqueue(piece); }},
+        cancel() {{ released = true; }},
+    }});
+}};
+let served = null;
+const fetch = async () => new Response(bodyOf(served), {{ headers: {{
+    'Content-Length': String(served.length), 'Content-Type': 'application/octet-stream' }} }});
+{seam}
+{functions}
+(async () => {{
+  const CTX = {{ vaultId: '{vault}', objectId: '{object}', dekEpoch: 1 }};
+  const dek = await lib.generateVaultDEK();
+  resolved = {{ dek, context: CTX }};
+  const run = async (bytes, sink, size) => {{
+    said.length = 0; saved = 0; sinks = 0; sinkEnd = null;
+    for (const k of Object.keys(watched)) watched[k] = 0;
+    served = bytes; state.downloadSink = sink;
+    state.currentFiles = [{{ id: 'f', size: size === undefined ? bytes.length : size }}];
+    await _downloadFile('f', 'f.bin');
+    await new Promise(r => setTimeout(r, 0));
+    return {{ said: said.slice(), saved, sinks, sinkEnd, pulled, total, released,
+             readers: Object.assign({{}}, watched) }};
+  }};
+  const later = new Uint8Array(Buffer.from({later}, 'base64'));
+  const plain = new Uint8Array(9000).map((_, i) => (i * 7) & 0xff);
+  const v2 = (await lib.encryptFileV2(plain, dek, CTX, {{ chunkSize: 4096 }})).bytes;
+  const small = (await lib.encryptFileV2(plain.subarray(0, 100), dek, CTX, {{ chunkSize: 4096 }})).bytes;
+  const blobCode = async b => {{ for (const k of Object.keys(watched)) watched[k] = 0;
+                                 try {{ await zkMaybeDecryptBlob(new Blob([b]), state.currentVault, 1, 'f');
+                                       return 'ok'; }}
+                                 catch (e) {{ return e.code + ' @ ' + e.operation; }} }};
+  const res = {{
+    streaming_later: await run(later, 'streaming'),
+    buffered_later: await run(later.subarray(0, 2048), 'buffered'),
+    streaming_v2: await run(v2, 'streaming'),
+    buffered_v2: await run(small, 'buffered'),
+    blob_later: await blobCode(later),
+    blob_later_readers: Object.assign({{}}, watched),
+    unsupported: safeMessageForCode('CONTENT_UNSUPPORTED', 'unlock'),
+  }};
+  console.log(JSON.stringify(res));
+}})().catch(e => {{ process.stderr.write('HARNESS ' + (e && e.stack || e)); process.exit(1); }});
+"""
+
+
+def _later_file(length: int) -> str:
+    head = b"DVZ2" + bytes([0x03, 0x04]) + b"\x00\x51"
+    return base64.b64encode(head + bytes((5 * i) & 0xFF for i in range(length - 8))).decode()
+
+
+@pytest.fixture(scope="module")
+def downloads() -> dict:
+    js = APP_JS.read_text(encoding="utf-8")
+    functions = "\n".join(_fn(js, head) for head in (
+        "async function _downloadFile(fileId, fileName) {",
+        "async function zkTryStreamedDownload(",
+        "async function zkMaybeDecryptResponse(",
+        "async function zkMaybeDecryptBlob(",
+    ))
+    return _run(DOWNLOAD.format(crypto=json.dumps(str(CRYPTO_JS)), seam=_seam(js), functions=functions,
+                                vault=VAULT, object=OBJECT, later=json.dumps(_later_file(200_000))))
+
+
+def test_a_later_file_streamed_to_disk_ends_in_the_update_sentence(downloads) -> None:
+    """Larger than the in-memory ceiling, so a `false` from the streaming attempt would have ended in
+    "too large to download here" instead: a refusal that is true of the browser and not the reason."""
+    r = downloads["streaming_later"]
+    assert r["said"] == ["error:" + downloads["unsupported"]], r
+    assert r["sinks"] == 0, "a download was opened for a file this page cannot read"
+    assert r["saved"] == 0
+    assert r["readers"]["decryptStreamV2"] == 0, "the later file reached the version-2 reader"
+    assert r["released"] and r["pulled"] < r["total"], "the rest of the file was fetched anyway"
+
+
+def test_a_later_file_read_whole_ends_in_the_update_sentence_without_being_fetched(downloads) -> None:
+    r = downloads["buffered_later"]
+    assert r["said"] == ["error:" + downloads["unsupported"]], r
+    assert r["saved"] == 0
+    assert r["readers"]["decryptStreamV2"] == 0 and r["readers"]["decryptFile"] == 0, r
+    assert r["released"] and r["pulled"] < r["total"], "the whole file was fetched to be refused"
+
+
+def test_a_later_blob_never_reaches_the_version_two_reader(downloads) -> None:
+    assert downloads["blob_later"] == "CONTENT_UNSUPPORTED @ refuseNewerContent"
+    assert downloads["blob_later_readers"]["decryptBlobV2"] == 0
+
+
+def test_a_version_two_file_still_downloads_both_ways(downloads) -> None:
+    """The control: the same harness, a real file, and both paths still end in a saved download."""
+    streamed = downloads["streaming_v2"]
+    assert streamed["sinks"] == 1 and streamed["sinkEnd"] == "done", streamed
+    assert streamed["said"] == ['ok:Downloading "f.bin"'], streamed
+    assert streamed["readers"]["decryptStreamV2"] == 1
+    buffered = downloads["buffered_v2"]
+    assert buffered["saved"] == 1 and buffered["said"] == ["ok:File downloaded successfully"], buffered
+

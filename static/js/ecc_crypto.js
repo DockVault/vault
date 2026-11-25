@@ -3453,6 +3453,25 @@ class ECCCryptoLibrary {
         }
     }
 
+    /**
+     * Refuse content a later version of the format wrote, from its first bytes alone.
+     *
+     * For a caller that picks a reader by looking at a file's head before it has the rest, as the
+     * page's download paths do. The header inspector recognises every version of the family, and
+     * the chunk-framed readers read version 2 only, so without this a later file would be handed
+     * to a version-2 reader and called malformed -- or fetched whole first, only to be refused.
+     * Throws CONTENT_UNSUPPORTED, after cancelling `stream` when one is given: nothing more of the
+     * body can be read here, so none of it is fetched. For anything else it returns, and the reader
+     * the caller picks judges the bytes as before.
+     */
+    refuseNewerContent(head, stream) {
+        if (!this._isNewerFamilyVersion(head)) return;
+        if (stream && typeof stream.cancel === 'function') {
+            try { stream.cancel().catch(() => {}); } catch (_) { /* already let go */ }
+        }
+        this._fail(CRYPTO_ERROR_CODES.CONTENT_UNSUPPORTED, 'refuseNewerContent');
+    }
+
     async decryptFile(encryptedContent, vaultDEK, context) {
         // Before anything else: is this a format from a newer build? Saying "damaged" about an
         // intact file is the failure this check exists to prevent.
@@ -4015,6 +4034,9 @@ const _OPERATION_DEFAULT_CODE = Object.freeze({
     decryptBlobV2: CRYPTO_ERROR_CODES.CONTENT_AUTH_FAILED,
     decryptStreamV2: CRYPTO_ERROR_CODES.CONTENT_AUTH_FAILED,
     v2ContentResumeOffset: CRYPTO_ERROR_CODES.CONTENT_INVALID,
+    // It raises CONTENT_UNSUPPORTED itself and nothing else; listed so the table stays a full
+    // statement of the public surface.
+    refuseNewerContent: CRYPTO_ERROR_CODES.CONTENT_INVALID,
     encryptFileV2: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,
     encryptBlobV2: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,
     startContentV2Encryption: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,
