@@ -611,10 +611,13 @@ def test_a_sealed_key_fails_closed_with_the_code_for_each_fault():
   res.check_hmac = await code(() => lib.dekCheck(hmacKey, s.vault_id, 1));
   realLog(JSON.stringify(res));
 """)
+    # A version above 2 is a key check a newer version wrote, not a malformed one: this build cannot read
+    # it, and nothing is wrong with it (the client crypto failure contract, amended 2026-11-25).
     assert out == {
         "wrong_dek": "WRAP_FAILED", "other_vault": "WRAP_FAILED", "other_epoch": "WRAP_FAILED",
         "other_public_key": "WRAP_FAILED", "flipped_tag": "WRAP_FAILED",
-        "magic": "WRAP_INVALID", "version": "WRAP_INVALID", "purpose": "WRAP_INVALID", "reserved": "WRAP_INVALID",
+        "magic": "WRAP_INVALID", "version": "WRAP_UNSUPPORTED", "purpose": "WRAP_INVALID",
+        "reserved": "WRAP_INVALID",
         "too_short": "WRAP_INVALID", "too_long": "WRAP_INVALID", "not_base64": "WRAP_INVALID",
         "bad_public_key": "WRAP_INVALID", "mismatched_private_half": "KEY_MISMATCH",
         "aes128_dek": "INVALID_INPUT", "hmac_dek": "INVALID_INPUT", "seal_aes128": "INVALID_INPUT",

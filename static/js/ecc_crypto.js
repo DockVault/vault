@@ -803,6 +803,11 @@ class ECCCryptoLibrary {
     async unwrapNameIndexKeyV2(wrappedBase64, ephemeralPublicKeyBase64, userPrivateKey, context) {
         const { vaultId, recipientUserId } = context || {};
         const wrappedBytes = new Uint8Array(this._base64ToArrayBuffer(wrappedBase64));
+        // A later version before any rule of version 2's, its length included: this build cannot
+        // read it, and the key it carries is fine.
+        if (this._isNewerFamilyVersion(wrappedBytes)) {
+            this._fail(CRYPTO_ERROR_CODES.WRAP_UNSUPPORTED, 'unwrapNameIndexKey.newer');
+        }
         if (wrappedBytes.length !== this.V2_DIRECT_WRAP_BYTES) {
             this._fail(CRYPTO_ERROR_CODES.WRAP_INVALID, 'unwrapNameIndexKey.length');
         }
@@ -913,6 +918,10 @@ class ECCCryptoLibrary {
     async unwrapLinkTokenV2(containerBase64, userPrivateKey, context) {
         const { linkId, ownerId } = context || {};
         const b = new Uint8Array(this._base64ToArrayBuffer(containerBase64));
+        // A later version before any rule of version 2's, its length included.
+        if (this._isNewerFamilyVersion(b)) {
+            this._fail(CRYPTO_ERROR_CODES.WRAP_UNSUPPORTED, 'unwrapLinkToken.newer');
+        }
         if (b.length < 8 + 97 + 12 + 16 + 1) {
             this._fail(CRYPTO_ERROR_CODES.WRAP_INVALID, 'unwrapLinkToken.length');
         }
@@ -1350,9 +1359,10 @@ class ECCCryptoLibrary {
      * Returns null for anything that is not a v2 payload, so a caller can fall through to its
      * existing legacy handling. Returns a code otherwise:
      *
-     *   UNSUPPORTED — a well-formed v2 header. This is a statement about the HEADER, not a
-     *                 verdict: one purpose (direct DEK) is now readable, and that caller
-     *                 checks the purpose itself. A caller that reads no v2 purpose can still
+     *   UNSUPPORTED — a well-formed v2 header, or the header of any later version whatever
+     *                 follows its version byte. This is a statement about the HEADER, not a
+     *                 verdict: most v2 purposes are now readable, and each caller checks the
+     *                 version and the purpose itself. A caller that reads no v2 purpose can still
      *                 treat it as "the payload is fine and this build is behind".
      *   INVALID     — the marker is present but the header is malformed, so it is not a payload
      *                 from the future, it is not a payload at all.
@@ -1366,20 +1376,56 @@ class ECCCryptoLibrary {
         if (b.length < 8) return null;
         // "DVZ2"
         if (b[0] !== 0x44 || b[1] !== 0x56 || b[2] !== 0x5A || b[3] !== 0x32) return null;
+        // A later version first, before any rule of version 2's own: the reserved and purpose
+        // checks below say what those bytes mean in version 2, and a later version defines them
+        // itself (the next one carries a suite identifier where version 2 keeps zeros).
+        if (this._isNewerFamilyVersion(b)) return 'UNSUPPORTED';
         const version = b[4];
         const purpose = b[5];
         const reserved = (b[6] << 8) | b[7];
-        // Reserved bytes are a breaking-change channel, not an extension channel: a non-zero
-        // value means bytes this build cannot reason about, so it is malformed rather than new.
+        // In version 2 the reserved bytes are a breaking-change channel, not an extension channel:
+        // a non-zero value means bytes this build cannot reason about, so it is malformed rather
+        // than new. A change that needs them is a new version, which the check above recognises.
         if (reserved !== 0) return 'INVALID';
         // Every purpose the grammar defines (0x01-0x07: the member-key and content wraps, the
         // name-index key, the link token, the sealed proof key). This helper answers "is it a v2
         // envelope at all", so a purpose that exists must not read as malformed just because no
         // caller of this helper inspects it today; the reader for each purpose checks the byte itself.
         if (purpose < 0x01 || purpose > 0x07) return 'INVALID';
-        // Any version, including a future one, is "we recognise this and cannot read it".
+        // Nothing was ever written with this magic below version 2.
         if (version < 0x02) return 'INVALID';
         return 'UNSUPPORTED';
+    }
+
+    /**
+     * Whether these bytes carry the family's magic with a version above the one this build reads.
+     *
+     * Only the first five bytes mean the same thing in every version: the magic and the version.
+     * Everything after the version byte is that version's to define, and so is the payload's
+     * length -- the next version's key wraps are far longer than 68 bytes -- so once the version
+     * is known to be later, nothing else about the payload can make it malformed in this build's
+     * eyes, only unreadable. The header is eight bytes in every version, so anything shorter is
+     * not a member of the family at all.
+     * @private
+     */
+    _isNewerFamilyVersion(bytes) {
+        const b = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || []);
+        return b.length >= 8
+            && b[0] === 0x44 && b[1] === 0x56 && b[2] === 0x5A && b[3] === 0x32
+            && b[4] > this.V2_VERSION;
+    }
+
+    /**
+     * The first bytes of a base64 string, decoded without decoding the rest: enough for a header,
+     * from a payload too large to be decoded whole. Empty when that prefix does not decode.
+     * @private
+     */
+    _base64Head(base64) {
+        try {
+            return new Uint8Array(this._base64ToArrayBuffer(String(base64).slice(0, 12)));
+        } catch (_) {
+            return new Uint8Array(0);
+        }
     }
 
     /**
@@ -1784,6 +1830,13 @@ class ECCCryptoLibrary {
             return this._unwrapVaultDEKV2(wrapBytes, ephemeralPublicKeyBase64, userPrivateKey, context);
         }
         if (wrapBytes.length !== 40) {
+            // A later version of the family, which fixes its own length: the next version's wraps
+            // are far longer than 68 bytes. This build cannot read one, and the grant is fine, so
+            // the length must not be what judges it. Forty bytes stays the legacy reader's
+            // whatever its first bytes say, which is why no version may write a 40-byte wrap.
+            if (this._isNewerFamilyVersion(wrapBytes)) {
+                this._fail(CRYPTO_ERROR_CODES.WRAP_UNSUPPORTED, 'unwrapVaultDEK.newer');
+            }
             // Neither format. Saying so is better than letting AES-KW fail on it and calling
             // the result damaged.
             this._fail(CRYPTO_ERROR_CODES.WRAP_INVALID, 'unwrapVaultDEK.length');
@@ -2088,7 +2141,8 @@ class ECCCryptoLibrary {
     /**
      * Open a sealed proof key and confirm it is the key `publicKeyPem` names.
      *
-     * WRAP_INVALID for a blob that is not this format, WRAP_FAILED when it does not authenticate
+     * WRAP_INVALID for a blob that is not this format, WRAP_UNSUPPORTED for one a later version of
+     * the format wrote, WRAP_FAILED when it does not authenticate
      * under this DEK, vault and epoch, KEY_MISMATCH when it opens but holds another key. Returns a
      * non-extractable key usable for deriveBits only.
      *
@@ -2101,6 +2155,10 @@ class ECCCryptoLibrary {
             bytes = new Uint8Array(this._base64ToArrayBuffer(String(sealedB64)));
         } catch (error) {
             this._fail(CRYPTO_ERROR_CODES.WRAP_INVALID, W + '.base64', error);
+        }
+        // A later version before any rule of version 2's, its size bounds included.
+        if (this._isNewerFamilyVersion(bytes)) {
+            this._fail(CRYPTO_ERROR_CODES.WRAP_UNSUPPORTED, W + '.newer');
         }
         if (bytes.length < this.V2_KEY_PROOF_KEY_MIN_BYTES || bytes.length > this.V2_KEY_PROOF_KEY_MAX_BYTES) {
             this._fail(CRYPTO_ERROR_CODES.WRAP_INVALID, W + '.length');
@@ -2437,6 +2495,12 @@ class ECCCryptoLibrary {
         // memory as it liked.
         if (typeof wrappedKeyBase64 === 'string'
             && wrappedKeyBase64.length > 4 * Math.ceil(this.V2_TEAMPRIV_MAX_BYTES / 3)) {
+            // The ceiling is version 2's. A later version sets its own, so a payload above this
+            // one is still recognised -- from its header alone, the rest left undecoded.
+            if (this._isNewerFamilyVersion(this._base64Head(wrappedKeyBase64))) {
+                this._fail(CRYPTO_ERROR_CODES.WRAP_UNSUPPORTED,
+                           'unwrapPrivateKeyFromWrapped.newer');
+            }
             this._fail(CRYPTO_ERROR_CODES.WRAP_INVALID, 'unwrapPrivateKeyFromWrapped.size');
         }
         const wrapBytes = new Uint8Array(this._base64ToArrayBuffer(wrappedKeyBase64));
@@ -2445,8 +2509,11 @@ class ECCCryptoLibrary {
             this._fail(CRYPTO_ERROR_CODES.WRAP_INVALID, 'unwrapPrivateKeyFromWrapped.v2');
         }
         if (teamV2 === 'UNSUPPORTED') {
-            if (wrapBytes[4] !== this.V2_VERSION
-                || wrapBytes[5] !== this.V2_PURPOSE_TEAM_PRIV) {
+            if (wrapBytes[4] !== this.V2_VERSION) {
+                this._fail(CRYPTO_ERROR_CODES.WRAP_UNSUPPORTED,
+                           'unwrapPrivateKeyFromWrapped.v2.version');
+            }
+            if (wrapBytes[5] !== this.V2_PURPOSE_TEAM_PRIV) {
                 this._fail(CRYPTO_ERROR_CODES.WRAP_UNSUPPORTED,
                            'unwrapPrivateKeyFromWrapped.v2.purpose');
             }
