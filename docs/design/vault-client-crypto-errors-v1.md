@@ -160,7 +160,9 @@ only newer than the page.
 - **One exception to "any length": the legacy data-key wrap.** A data-key wrap of exactly 40 bytes
   is the legacy format and goes to the legacy reader whatever its first bytes say, because a legacy
   wrap is random bytes and may begin with the magic. **No version may write a 40-byte data-key
-  wrap.**
+  wrap.** The team private key and content have a legacy form told apart by the magic alone, and
+  for them nothing changes about which payloads are read as legacy: one of eight bytes or more that
+  begins with the magic was refused before, and still is; only its code can change.
 - **A size ceiling that keeps a hostile server from making the browser allocate memory** (the team
   private key's) is version 2's. A payload above it is still recognised as a later version, from
   its first bytes decoded alone; the rest is never decoded.
