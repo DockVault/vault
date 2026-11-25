@@ -45,7 +45,7 @@ MENU = [
     ("stop",    "Stop - stop the deployment, KEEP containers (faster restart; secrets remain until 'down')"),
     ("down",    "Down - stop + REMOVE containers (clears secrets from Docker; confirms first; data kept)"),
     ("restart", "Restart - stop then start (health-checked)"),
-    ("status",  "Status - containers, health, ports, lock state"),
+    ("status",  "Status - containers, health, ports, lock state, web TLS key exchange"),
     ("lock",    "Lock - seal .env into an encrypted .env.enc"),
     ("unlock",  "Unlock - open .env.enc back into .env"),
     ("change-passphrase", "Change passphrase - re-key .env.enc (recovery key unchanged)"),
@@ -5940,6 +5940,55 @@ def second_factor_text(account):
     return "set up (%s)" % " and ".join(held) if held else "not set up"
 
 
+# --- web TLS: the key exchange the vault's own HTTPS negotiates --------------------------------------------
+WEB_TLS_PROBE = ("python", "-B", "-m", "app.core.tls_probe")
+
+
+def describe_web_tls(answer):
+    """What `status` says about the web server's TLS, as (sentence, colour) pairs, from the JSON that
+    app.core.tls_probe printed inside the web container (None when it printed none).
+
+    The probe's client is the image's own OpenSSL with its defaults, which since OpenSSL 3.5 offers the
+    post-quantum hybrid X25519MLKEM768 first, as current browsers do; so the group it gets is the one a
+    current browser gets from the vault itself. Behind a reverse proxy the browser talks to the proxy,
+    and the proxy decides."""
+    if answer is None:
+        return [("Web TLS: not checked. The web container is not running, or its image is older than "
+                 "this check.", "grey")]
+    if not answer.get("ok"):
+        return [("Web TLS: the check could not reach the web server: %s."
+                 % server_text(answer.get("error"), "no reason given"), "yellow")]
+    if answer.get("serves_tls") is False:
+        return [("Web TLS: the vault serves plain HTTP on its port (API_USE_HTTPS is off), so HTTPS ends at "
+                 "the reverse proxy in front of it, and that proxy decides the key exchange. README.md, "
+                 "'Post-quantum key exchange', says how to check it.", "cyan")]
+    if answer.get("answer") != "tls":
+        return [("Web TLS: the web server's answer to a TLS client could not be read (%s)."
+                 % server_text(answer.get("answer"), "no answer"), "yellow")]
+    group = server_text(answer.get("group"), "no named group")
+    version = server_text(answer.get("tls_version"), "an unknown version")
+    client = server_text(answer.get("client_openssl"), "the image's OpenSSL")
+    if answer.get("hybrid"):
+        lines = [("Web TLS: the vault serves HTTPS itself, and a default client negotiates %s over %s: a "
+                  "post-quantum hybrid key exchange (checked inside the web container with %s)."
+                  % (group, version, client), "green")]
+    else:
+        lines = [("Web TLS: the vault serves HTTPS itself, and a default client negotiates %s over %s: a "
+                  "classical key exchange, so traffic recorded now could be decrypted by a future quantum "
+                  "computer (checked inside the web container with %s)." % (group, version, client), "yellow")]
+        found = re.search(r"OpenSSL (\d+)\.(\d+)", client)
+        if found and (int(found.group(1)), int(found.group(2))) < (3, 5):
+            lines.append(("The image's OpenSSL is older than 3.5, the first with the post-quantum groups: "
+                          "update the image (python dockvault.py update).", "yellow"))
+        else:
+            lines.append(("This OpenSSL offers X25519MLKEM768 by default, so something given to this "
+                          "deployment narrows the groups, such as an OpenSSL configuration file.", "yellow"))
+    if answer.get("trusted_proxies"):
+        lines.append(("TRUSTED_PROXIES is set: browsers that reach the vault through that proxy negotiate "
+                      "with the proxy, and the proxy decides.", "cyan"))
+    return lines
+
+
 # --- cases (compliance access, from the host) ------------------------------------------------------
 CASE_ACTIONS = (
     ("list", "List the auditor rights and the cases that are open"),
@@ -6734,10 +6783,24 @@ class DockVault:
                        "built or taken down." % (command, version, running, source, version.lstrip("vV"), version))
 
     def status(self, args=None):
-        """Show credential lock state + container/health/port status (read-only)."""
-        self._print_status(self._load_env().get("COMPOSE_PROFILES", "combined"))
+        """Show credential lock state + container/health/port status, and the key exchange a default
+        client negotiates with the web server's own HTTPS (read-only)."""
+        profiles = self._load_env().get("COMPOSE_PROFILES", "combined")
+        if self._print_status(profiles):
+            self._print_web_tls(profiles)
+
+    def _print_web_tls(self, profiles):
+        """Ask app.core.tls_probe in the running web container which key exchange a default client gets from the
+        vault's own HTTPS, or whether the vault serves plain HTTP behind a proxy (describe_web_tls words it)."""
+        try:
+            r = self._run_dc("exec", "-T", self._web_service(profiles), *WEB_TLS_PROBE, timeout=60)
+        except (OSError, subprocess.SubprocessError):
+            r = None
+        for text, colour in describe_web_tls(parse_operator_answer(getattr(r, "stdout", ""))):
+            print(self.pal.paint("  " + text, colour))
 
     def _print_status(self, profiles):
+        """Print the lock state and the deployment's containers; True when the containers were listed."""
         pal = self.pal
         if self._is_locked():
             print(pal.paint("  Credentials: LOCKED (.env.enc present; run 'unlock' to open)", "yellow"))
@@ -6792,6 +6855,8 @@ class DockVault:
             self._run_dc("ps", capture=False, timeout=30)
         except (OSError, subprocess.SubprocessError):
             print(pal.paint("  (could not list containers)", "yellow"))
+            return False
+        return True
 
     def _print_sign_in_lines(self, env):
         """What `status` says about signing in at this deployment, and a healthy update says after it: only the lines
