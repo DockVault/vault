@@ -1531,6 +1531,11 @@ class ECCCryptoLibrary {
 
     /** @private */
     _parseV1(obj) {
+        // A later version first, whatever its other members: the field set below is version 1's,
+        // and a later envelope defines its own. Called malformed, an envelope this build is merely
+        // behind on would send its owner to a recovery kit they do not need.
+        if (this._isInt(obj.v) && obj.v > this.PRIV_ENVELOPE_VERSION)
+            this._fail(CRYPTO_ERROR_CODES.ENVELOPE_UNSUPPORTED, 'envelope.newer');
         const allowed = ['v', 'kdf', 'iter', 'cipher', 'salt', 'iv', 'ct'];
         const keys = Object.keys(obj);
         if (keys.length !== allowed.length || !allowed.every(k => keys.includes(k))) {

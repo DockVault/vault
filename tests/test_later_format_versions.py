@@ -397,3 +397,70 @@ def test_refusing_later_content_lets_the_rest_of_the_body_go() -> None:
     }
     assert out["cancelled"] == [1, 0, 1]
 
+
+# ---------------------------------------------------------------------------------------------
+# The private-key envelope: its version is read before its members
+# ---------------------------------------------------------------------------------------------
+
+_V1_FIELDS = {
+    "kdf": "PBKDF2-SHA256", "cipher": "AES-256-GCM", "iter": 600000,
+    "salt": "A" * 43 + "=", "iv": "AAAAAAAAAAAAAAAA", "ct": "A" * 44,
+}
+LATER_ENVELOPES = {
+    # A later envelope with members of its own: what the version-1 member check used to call damaged.
+    "own_members": {"v": 2, "slots": [{"kind": "passphrase", "kdf": "Argon2id"}], "ct": "AAAA"},
+    "version_only": {"v": 2},
+    "v1_members": {"v": 3, **_V1_FIELDS},
+    "extra_member": {"v": 99, **_V1_FIELDS, "prf": "x"},
+    "large_version": {"v": 2 ** 40, "x": 1},
+}
+
+
+def test_a_later_envelope_is_unsupported_whatever_its_members() -> None:
+    kits = {k: json.dumps({"type": "dockvault-zk-recovery-key", "version": 1, "recovery": v})
+            for k, v in LATER_ENVELOPES.items()}
+    out = _node("""
+  const E = %s, K = %s;
+  const res = { text: {}, object: {}, unlock: {}, kit: {} };
+  for (const [k, v] of Object.entries(E)) {
+    res.text[k] = await codeOp(() => lib.parsePrivateEnvelope(JSON.stringify(v)));
+    res.object[k] = await codeOp(() => lib.parsePrivateEnvelope(v));
+    res.unlock[k] = await codeOp(() => lib.decryptPrivateEnvelope(JSON.stringify(v), 'any passphrase'));
+    res.kit[k] = await codeOp(() => lib.parseRecoveryKitFile(K[k]));
+  }
+  out(JSON.stringify(res));
+""" % (json.dumps(LATER_ENVELOPES), json.dumps(kits)))
+    for form in ("text", "object", "unlock", "kit"):
+        # Never a wrong passphrase, never a damaged key: the owner must not be sent to a recovery kit.
+        _only(out[form], "ENVELOPE_UNSUPPORTED @ envelope.newer")
+
+
+def test_an_envelope_that_is_not_a_later_version_is_judged_as_before() -> None:
+    controls = {
+        "v1_extra_member": {"v": 1, **_V1_FIELDS, "x": 1},
+        "string_version": {"v": "2", "x": 1},
+        "fractional_version": {"v": 2.5, "x": 1},
+        "version_zero": {"v": 0, "x": 1},
+        "negative_version": {"v": -3, "x": 1},
+        "boolean_version": {"v": True, "x": 1},
+    }
+    oversized = json.dumps({"v": 2, "pad": "A" * 17000})
+    out = _node("""
+  const C = %s;
+  const res = {};
+  for (const [k, v] of Object.entries(C)) res[k] = await codeOp(() => lib.parsePrivateEnvelope(JSON.stringify(v)));
+  res.oversized = await codeOp(() => lib.parsePrivateEnvelope(%s));
+  res.v1 = (await lib.parsePrivateEnvelope(%s)).format;
+  out(JSON.stringify(res));
+""" % (json.dumps(controls), json.dumps(oversized), json.dumps(json.dumps({"v": 1, **_V1_FIELDS}))))
+    assert out == {
+        "v1_extra_member": "ENVELOPE_INVALID @ envelope.v1.fieldset",
+        "string_version": "ENVELOPE_INVALID @ envelope.v1.fieldset",
+        "fractional_version": "ENVELOPE_INVALID @ envelope.v1.fieldset",
+        "version_zero": "ENVELOPE_INVALID @ envelope.v1.fieldset",
+        "negative_version": "ENVELOPE_INVALID @ envelope.v1.fieldset",
+        "boolean_version": "ENVELOPE_INVALID @ envelope.v1.fieldset",
+        # The size bound still comes first: a later envelope must stay within it.
+        "oversized": "ENVELOPE_INVALID @ envelope.size",
+        "v1": "v1",
+    }
