@@ -226,6 +226,11 @@ and it is accepted here rather than paid for with a fall-back path.
     cannot reason about — malformed, not new. Calling it *unsupported* would tell an operator to
     upgrade in response to corruption, and would make the reserved channel behave like the
     extension channel §6.1 says it deliberately is not.
+  - **The version is judged first.** The purpose and reserved rules are version 2's, so they apply
+    to a version-2 header only. A payload with a later version is *unsupported* whatever its
+    purpose, its reserved bytes or its length (a 40-byte data-key wrap excepted, which is always
+    legacy), and a new purpose is a new version. The rule, and what the page says, are in
+    `vault-client-crypto-errors-v1.md` (the amendment of 2026-11-25).
 - A **legacy reader must reject a v2 payload** rather than interpret the header as ciphertext.
 - **The expected purpose is chosen by the call site and compared against the wire byte. It is never
   read off the wire to select a transcript.** This is what §6.1's assurance actually rests on: if a
