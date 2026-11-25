@@ -1,0 +1,585 @@
+{
+  "schema_version": 1,
+  "about": "The cryptographic suites this vault uses, and the ones it reserves. Each suite has an id and a name that are never reused and never change meaning; the label is the text the vault writes into a suite's data to name it, if it writes one. A status says what a build may do with a suite: 'preferred' is what it writes by default, 'allowed' may be read and written where a setting or a source switch selects it, 'legacy-read-only' is read and never written, 'deprecated' and 'disabled' narrow writing (never reading), 'experimental' is behind an opt-in, and 'reserved' holds an id and a name for a suite that no reader and no writer implements. Params are the labels and numbers a construction uses, each exactly as the source writes it. The rules are in docs/design/vault-crypto-suite-registry.md; app/core/crypto_suites.py and static/js/crypto_suites.js read this file and refuse it if it breaks one. The copy shipped with the code is the authority: nothing fetches this file at run time to decide what to accept.",
+  "kinds": [
+    {"name": "key", "single_writer": false, "summary": "A long-term key type that a member, a team or a vault epoch holds."},
+    {"name": "wrap-direct", "single_writer": true, "summary": "A vault's data key wrapped to one member."},
+    {"name": "wrap-team", "single_writer": true, "summary": "A hierarchical vault's data key wrapped to the team public key."},
+    {"name": "wrap-teampriv", "single_writer": true, "summary": "A team private key wrapped to one member."},
+    {"name": "wrap-index", "single_writer": true, "summary": "A vault's name-index key wrapped to one member."},
+    {"name": "wrap-linktoken", "single_writer": true, "summary": "A link's address token wrapped to the link's owner."},
+    {"name": "wrap-proofkey", "single_writer": true, "summary": "A direct vault epoch's proof key sealed under that epoch's data key."},
+    {"name": "content-zk", "single_writer": true, "summary": "File content of a zero-knowledge vault, encrypted in the browser."},
+    {"name": "content-server", "single_writer": true, "summary": "File content of a Standard vault, encrypted by the server."},
+    {"name": "content-staging", "single_writer": true, "summary": "A resumable upload's chunk, sealed while it waits on disk."},
+    {"name": "name-zk", "single_writer": true, "summary": "A zero-knowledge vault's file or folder name, encrypted in the browser."},
+    {"name": "name-index-zk", "single_writer": true, "summary": "The browser's keyed index of a zero-knowledge vault's names, for exact-match lookup."},
+    {"name": "envelope", "single_writer": true, "summary": "The format that holds a member's private key under their passphrase."},
+    {"name": "envelope-kdf", "single_writer": true, "summary": "The passphrase key derivation an envelope names."},
+    {"name": "password-hash", "single_writer": true, "summary": "The stored hash that checks a password, passcode, credential or recovery code."},
+    {"name": "proof", "single_writer": false, "summary": "A proof that a request holds a key, answering a server challenge."},
+    {"name": "key-check", "single_writer": false, "summary": "A value that lets a member check the vault key they hold."},
+    {"name": "fingerprint", "single_writer": true, "summary": "A short digest that names a public key."},
+    {"name": "field-seal", "single_writer": false, "summary": "A short text value sealed under a key the server derives from its secret."},
+    {"name": "sealed-secret", "single_writer": true, "summary": "A reversible secret the server keeps, such as a mail relay password."},
+    {"name": "vault-key-seal", "single_writer": false, "summary": "A Standard vault's key, sealed under its password or the master key."},
+    {"name": "config-seal", "single_writer": true, "summary": "A value of the encrypted environment file, sealed under the master password."},
+    {"name": "keyed-hash", "single_writer": false, "summary": "A keyed digest the server stores or compares in place of a value it must not keep."},
+    {"name": "digest", "single_writer": false, "summary": "An unkeyed digest that checks content or stands in for a high-entropy token."},
+    {"name": "session-token", "single_writer": true, "summary": "The signed token of a signed-in session."},
+    {"name": "otp", "single_writer": true, "summary": "A one-time code of an authenticator app."},
+    {"name": "audit-chain", "single_writer": true, "summary": "The linked, keyed digests that make the audit log's history checkable."},
+    {"name": "resume-mac", "single_writer": true, "summary": "A per-frame tag the browser keeps locally to resume an upload."},
+    {"name": "signature", "single_writer": false, "summary": "A digital signature."}
+  ],
+  "suites": [
+    {
+      "id": "0x0101", "name": "dv-key-p384", "kind": "key", "status": "preferred",
+      "summary": "An ECDH key pair on the NIST P-384 curve, made in the browser. Member identity keys, team key pairs and per-epoch proof keys are of this type.",
+      "label": "SECP384R1", "label_field": "user_keypairs.curve",
+      "components": [{"role": "kem", "alg": "ECDH P-384", "spec": "NIST SP 800-56A"}],
+      "params": {"curve": "P-384"},
+      "source": ["static/js/ecc_crypto.js", "app/core/models.py"]
+    },
+    {
+      "id": "0x0102", "name": "dv-key-mlkem1024-p384-cg", "kind": "key", "status": "reserved",
+      "summary": "Reserved for a hybrid key type: ML-KEM-1024 combined with P-384. Nothing reads or writes it.",
+      "components": [{"role": "kem", "alg": "MLKEM1024-P384", "spec": "draft-irtf-cfrg-concrete-hybrid-kems; HPKE KEM 0x0051 in draft-ietf-hpke-pq"}]
+    },
+    {
+      "id": "0x0103", "name": "dv-key-mlkem768-x25519", "kind": "key", "status": "reserved",
+      "summary": "Reserved for a hybrid key type: ML-KEM-768 combined with X25519. The combiner is not chosen. Nothing reads or writes it.",
+      "components": [{"role": "kem", "alg": "ML-KEM-768 with X25519", "spec": "FIPS 203; RFC 7748"}]
+    },
+    {
+      "id": "0x0104", "name": "dv-key-pure-mlkem768", "kind": "key", "status": "reserved",
+      "summary": "Reserved for ML-KEM-768 on its own. Nothing reads or writes it.",
+      "components": [{"role": "kem", "alg": "ML-KEM-768", "spec": "FIPS 203"}]
+    },
+    {
+      "id": "0x0105", "name": "dv-key-pure-mlkem1024", "kind": "key", "status": "reserved",
+      "summary": "Reserved for ML-KEM-1024 on its own. Nothing reads or writes it.",
+      "components": [{"role": "kem", "alg": "ML-KEM-1024", "spec": "FIPS 203"}]
+    },
+    {
+      "id": "0x0106", "name": "dv-key-hqc-family", "kind": "key", "status": "reserved",
+      "summary": "Holds the HQC family. A usable HQC key type gets an entry of its own that names its parameter set. Nothing reads or writes this one.",
+      "components": [{"role": "kem", "alg": "HQC", "spec": "no FIPS published"}]
+    },
+    {
+      "id": "0x0201", "name": "dv-wrap-direct-default-label", "kind": "wrap-direct", "status": "legacy-read-only",
+      "summary": "The column's default label, which direct wraps written before the label was set explicitly carry. It names only the kind of wrap: a reader tells the wrap's format from its length.",
+      "label": "ECDH-AES-256-GCM", "label_field": "vault_member_keys.wrapping_algorithm",
+      "key_suite": "dv-key-p384",
+      "components": [{"role": "kem", "alg": "ECDH P-384", "spec": "NIST SP 800-56A"}],
+      "source": ["app/core/models.py"]
+    },
+    {
+      "id": "0x0202", "name": "dv-wrap-direct-p384-aeskw-v1", "kind": "wrap-direct", "status": "legacy-read-only",
+      "summary": "The first-generation direct wrap: ECDH with the member's key, HKDF with an empty salt, then AES key wrap. It binds the recipient's key and nothing else.",
+      "label": "ECDH-P384-AES-KW", "label_field": "vault_member_keys.wrapping_algorithm",
+      "key_suite": "dv-key-p384",
+      "components": [{"role": "kem", "alg": "ECDH P-384", "spec": "NIST SP 800-56A"}, {"role": "kdf", "alg": "HKDF-SHA256", "spec": "RFC 5869"}, {"role": "key-wrap", "alg": "AES-256 key wrap", "spec": "RFC 3394"}],
+      "params": {"hkdf_info": "vault-key-wrapping", "length": 40},
+      "source": ["static/js/ecc_crypto.js"]
+    },
+    {
+      "id": "0x0203", "name": "dv-wrap-direct-p384-gcm-v2", "kind": "wrap-direct", "status": "preferred",
+      "summary": "The version-2 direct wrap: a DVZ2 header, ECDH with the member's key, HKDF over the vault, the member and the key epoch, then AES-256-GCM with the header and context as associated data.",
+      "label": "ECDH-P384-AES-GCM-DIRECT-V2", "label_field": "vault_member_keys.wrapping_algorithm",
+      "key_suite": "dv-key-p384",
+      "components": [{"role": "kem", "alg": "ECDH P-384", "spec": "NIST SP 800-56A"}, {"role": "kdf", "alg": "HKDF-SHA256", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}],
+      "params": {"version": 2, "purpose": 1, "hkdf_salt": "dockvault-zk-envelope-v2-salt-01", "hkdf_info": "dockvault-zk-dek-direct-v2", "length": 68},
+      "source": ["static/js/ecc_crypto.js"]
+    },
+    {
+      "id": "0x0204", "name": "dv-wrap-direct-mlkem1024-p384-v3", "kind": "wrap-direct", "status": "reserved",
+      "summary": "Reserved for the hybrid direct wrap to a ML-KEM-1024 and P-384 key. Its construction is fixed by a design document before any reader ships. Nothing reads or writes it.",
+      "key_suite": "dv-key-mlkem1024-p384-cg",
+      "components": [{"role": "kem", "alg": "MLKEM1024-P384", "spec": "draft-irtf-cfrg-concrete-hybrid-kems"}, {"role": "kdf", "alg": "HKDF-SHA384", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}]
+    },
+    {
+      "id": "0x0211", "name": "dv-wrap-team-p384-aeskw-v1", "kind": "wrap-team", "status": "legacy-read-only",
+      "summary": "The first-generation team data-key wrap, made by the same function as the first-generation direct wrap.",
+      "key_suite": "dv-key-p384",
+      "components": [{"role": "kem", "alg": "ECDH P-384", "spec": "NIST SP 800-56A"}, {"role": "kdf", "alg": "HKDF-SHA256", "spec": "RFC 5869"}, {"role": "key-wrap", "alg": "AES-256 key wrap", "spec": "RFC 3394"}],
+      "params": {"hkdf_info": "vault-key-wrapping", "length": 40},
+      "source": ["static/js/ecc_crypto.js"]
+    },
+    {
+      "id": "0x0212", "name": "dv-wrap-team-p384-gcm-v2", "kind": "wrap-team", "status": "preferred",
+      "summary": "The version-2 team data-key wrap: a DVZ2 header, ECDH with the team public key, HKDF over the vault and the key epoch, then AES-256-GCM.",
+      "key_suite": "dv-key-p384",
+      "components": [{"role": "kem", "alg": "ECDH P-384", "spec": "NIST SP 800-56A"}, {"role": "kdf", "alg": "HKDF-SHA256", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}],
+      "params": {"version": 2, "purpose": 2, "hkdf_salt": "dockvault-zk-envelope-v2-salt-01", "hkdf_info": "dockvault-zk-dek-team-v2", "length": 68},
+      "source": ["static/js/ecc_crypto.js"]
+    },
+    {
+      "id": "0x0213", "name": "dv-wrap-team-mlkem1024-p384-v3", "kind": "wrap-team", "status": "reserved",
+      "summary": "Reserved for the hybrid team data-key wrap. Nothing reads or writes it.",
+      "key_suite": "dv-key-mlkem1024-p384-cg",
+      "components": [{"role": "kem", "alg": "MLKEM1024-P384", "spec": "draft-irtf-cfrg-concrete-hybrid-kems"}, {"role": "kdf", "alg": "HKDF-SHA384", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}]
+    },
+    {
+      "id": "0x0221", "name": "dv-wrap-teampriv-p384-gcm-v1", "kind": "wrap-teampriv", "status": "legacy-read-only",
+      "summary": "The first-generation team private-key wrap: ECDH with the member's key, HKDF with an empty salt, then AES-256-GCM with no associated data.",
+      "label": "ECDH-P384-AES-GCM-TEAMPRIV", "label_field": "vault_member_keys.wrapping_algorithm",
+      "key_suite": "dv-key-p384",
+      "components": [{"role": "kem", "alg": "ECDH P-384", "spec": "NIST SP 800-56A"}, {"role": "kdf", "alg": "HKDF-SHA256", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}],
+      "params": {"hkdf_info": "team-privkey-wrapping-v1"},
+      "source": ["static/js/ecc_crypto.js"]
+    },
+    {
+      "id": "0x0222", "name": "dv-wrap-teampriv-p384-gcm-v2", "kind": "wrap-teampriv", "status": "preferred",
+      "summary": "The version-2 team private-key wrap: a DVZ2 header, ECDH with the member's key, HKDF over the vault and the member, then AES-256-GCM.",
+      "label": "ECDH-P384-AES-GCM-TEAMPRIV-V2", "label_field": "vault_member_keys.wrapping_algorithm",
+      "key_suite": "dv-key-p384",
+      "components": [{"role": "kem", "alg": "ECDH P-384", "spec": "NIST SP 800-56A"}, {"role": "kdf", "alg": "HKDF-SHA256", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}],
+      "params": {"version": 2, "purpose": 3, "hkdf_salt": "dockvault-zk-envelope-v2-salt-01", "hkdf_info": "dockvault-zk-teampriv-v2"},
+      "source": ["static/js/ecc_crypto.js"]
+    },
+    {
+      "id": "0x0223", "name": "dv-wrap-teampriv-mlkem1024-p384-v3", "kind": "wrap-teampriv", "status": "reserved",
+      "summary": "Reserved for the hybrid team private-key wrap. Nothing reads or writes it.",
+      "key_suite": "dv-key-mlkem1024-p384-cg",
+      "components": [{"role": "kem", "alg": "MLKEM1024-P384", "spec": "draft-irtf-cfrg-concrete-hybrid-kems"}, {"role": "kdf", "alg": "HKDF-SHA384", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}]
+    },
+    {
+      "id": "0x0231", "name": "dv-wrap-index-p384-gcm-v2", "kind": "wrap-index", "status": "preferred",
+      "summary": "The name-index key wrapped to a member: a DVZ2 header, ECDH with the member's key, HKDF over the vault and the member, then AES-256-GCM. It has no epoch.",
+      "label": "ECDH-P384-AES-GCM-NAMEIDX-V2", "label_field": "vault_member_index_keys.wrapping_algorithm",
+      "key_suite": "dv-key-p384",
+      "components": [{"role": "kem", "alg": "ECDH P-384", "spec": "NIST SP 800-56A"}, {"role": "kdf", "alg": "HKDF-SHA256", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}],
+      "params": {"version": 2, "purpose": 5, "hkdf_salt": "dockvault-zk-envelope-v2-salt-01", "hkdf_info": "dockvault-zk-name-index-key-v2", "length": 68},
+      "source": ["static/js/ecc_crypto.js"]
+    },
+    {
+      "id": "0x0232", "name": "dv-wrap-index-mlkem1024-p384-v3", "kind": "wrap-index", "status": "reserved",
+      "summary": "Reserved for the hybrid name-index key wrap. Nothing reads or writes it.",
+      "key_suite": "dv-key-mlkem1024-p384-cg",
+      "components": [{"role": "kem", "alg": "MLKEM1024-P384", "spec": "draft-irtf-cfrg-concrete-hybrid-kems"}, {"role": "kdf", "alg": "HKDF-SHA384", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}]
+    },
+    {
+      "id": "0x0241", "name": "dv-wrap-linktoken-p384-gcm-v2", "kind": "wrap-linktoken", "status": "preferred",
+      "summary": "A link's address token wrapped to its owner's key, so the owner's browser can show the link again: a DVZ2 header, the ephemeral public key, ECDH, HKDF over the link and the owner, then AES-256-GCM.",
+      "key_suite": "dv-key-p384",
+      "components": [{"role": "kem", "alg": "ECDH P-384", "spec": "NIST SP 800-56A"}, {"role": "kdf", "alg": "HKDF-SHA256", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}],
+      "params": {"version": 2, "purpose": 6, "hkdf_salt": "dockvault-zk-envelope-v2-salt-01", "hkdf_info": "dockvault-zk-link-token-v2"},
+      "source": ["static/js/ecc_crypto.js"]
+    },
+    {
+      "id": "0x0242", "name": "dv-wrap-linktoken-mlkem1024-p384-v3", "kind": "wrap-linktoken", "status": "reserved",
+      "summary": "Reserved for the hybrid link-token wrap. Nothing reads or writes it.",
+      "key_suite": "dv-key-mlkem1024-p384-cg",
+      "components": [{"role": "kem", "alg": "MLKEM1024-P384", "spec": "draft-irtf-cfrg-concrete-hybrid-kems"}, {"role": "kdf", "alg": "HKDF-SHA384", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}]
+    },
+    {
+      "id": "0x0251", "name": "dv-wrap-proofkey-gcm-v2", "kind": "wrap-proofkey", "status": "preferred",
+      "summary": "A direct vault epoch's proof key, sealed under that epoch's data key: a DVZ2 header, HKDF from the data key over the vault, the epoch and the hash of the public point, then AES-256-GCM.",
+      "components": [{"role": "kdf", "alg": "HKDF-SHA256", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}],
+      "params": {"version": 2, "purpose": 7, "hkdf_salt": "dockvault-zk-envelope-v2-salt-01", "hkdf_info": "dockvault-zk-key-proof-key-v2"},
+      "source": ["static/js/ecc_crypto.js"]
+    },
+    {
+      "id": "0x0301", "name": "dv-content-zk-gcm-legacy", "kind": "content-zk", "status": "legacy-read-only",
+      "summary": "The first zero-knowledge content format: one AES-256-GCM operation over the whole file under the data key, a random IV in front, and no associated data.",
+      "components": [{"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}],
+      "source": ["static/js/ecc_crypto.js"]
+    },
+    {
+      "id": "0x0302", "name": "dv-content-zk-gcm-v2", "kind": "content-zk", "status": "preferred",
+      "summary": "Version-2 zero-knowledge content: a 28-byte header, then chunks each sealed with AES-256-GCM under a key derived from the data key, bound to the vault, the object, the epoch, the write and the chunk's position.",
+      "components": [{"role": "kdf", "alg": "HKDF-SHA256", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}],
+      "params": {"version": 2, "purpose": 4, "hkdf_salt": "dockvault-zk-envelope-v2-salt-01", "hkdf_info": "dockvault-zk-content-v2", "header_length": 28},
+      "source": ["static/js/ecc_crypto.js"]
+    },
+    {
+      "id": "0x0311", "name": "dv-content-server-fernet-stream", "kind": "content-server", "status": "legacy-read-only",
+      "summary": "The first Standard-vault content format: a stream of Fernet tokens under the deployment key, with no binding to the vault or the file.",
+      "components": [{"role": "aead", "alg": "Fernet (AES-128-CBC with HMAC-SHA256)", "spec": "Fernet specification"}],
+      "source": ["app/core/security.py"]
+    },
+    {
+      "id": "0x0312", "name": "dv-content-server-gcm-0x10", "kind": "content-server", "status": "legacy-read-only",
+      "summary": "Standard-vault content format 0x10: AES-256-GCM records under a per-file key derived from the deployment key, each bound to its vault, file and position.",
+      "components": [{"role": "kdf", "alg": "HKDF-SHA256", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}],
+      "params": {"magic": "DockVault", "version": 16, "root_salt": "dockvault-gcm-chunk-stream-key-v1", "root_info": "at-rest-content", "subkey_salt": "dockvault-gcm-chunk-subkey-v1", "aad_domain": "dockvault-chunk-aad-v1"},
+      "source": ["app/core/security.py"]
+    },
+    {
+      "id": "0x0313", "name": "dv-content-server-gcm-0x20", "kind": "content-server", "status": "preferred",
+      "summary": "Standard-vault content format 0x20: the 0x10 records bound also to the write, and an authenticated terminal record that binds the record count and the length, so a cut file fails.",
+      "components": [{"role": "kdf", "alg": "HKDF-SHA256", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}],
+      "params": {"magic": "DockVault", "version": 32, "root_salt": "dockvault-gcm-chunk-stream-key-v1", "root_info": "at-rest-content", "subkey_salt": "dockvault-gcm-chunk-subkey-v1", "aad_domain": "dockvault-chunk-aad-v2", "terminal_domain": "dockvault-terminal-aad-v2"},
+      "source": ["app/core/security.py"]
+    },
+    {
+      "id": "0x0321", "name": "dv-content-staging-gcm-v1", "kind": "content-staging", "status": "preferred",
+      "summary": "A staged upload chunk: AES-256-GCM records under a per-session key derived from the deployment key, each bound to the session, the chunk and the record.",
+      "components": [{"role": "kdf", "alg": "HKDF-SHA256", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}],
+      "params": {"magic": "DVUPLD1\u0000", "hkdf_salt": "dockvault-upload-stage-v1", "aad_prefix": "dockvault-upload-stage:"},
+      "source": ["app/core/upload_chunk_crypto.py"]
+    },
+    {
+      "id": "0x0401", "name": "dv-name-zk-gcm-v1", "kind": "name-zk", "status": "legacy-read-only",
+      "summary": "A zero-knowledge name sealed with AES-256-GCM under the data key, bound to the vault, the field and the epoch but not to the object.",
+      "label": "zk1:", "label_field": "enc_name and enc_mime columns, as a prefix of the value",
+      "components": [{"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}],
+      "params": {"aad_prefix": "dv-zk-name-v1|"},
+      "source": ["static/js/ecc_crypto.js", "app/core/security.py"]
+    },
+    {
+      "id": "0x0402", "name": "dv-name-zk-gcm-v2", "kind": "name-zk", "status": "preferred",
+      "summary": "A zero-knowledge name sealed with AES-256-GCM under the data key, bound to the vault, the field, the epoch and the object.",
+      "label": "zk2:", "label_field": "enc_name and enc_mime columns, as a prefix of the value",
+      "components": [{"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}],
+      "params": {"aad_prefix": "dv-zk-name-v2|"},
+      "source": ["static/js/ecc_crypto.js", "app/core/security.py"]
+    },
+    {
+      "id": "0x0411", "name": "dv-name-index-zk-dek-v1", "kind": "name-index-zk", "status": "preferred",
+      "summary": "The keyed index of a zero-knowledge name under a key derived from the epoch's data key, so it changes when the vault is rekeyed.",
+      "components": [{"role": "kdf", "alg": "HKDF-SHA256", "spec": "RFC 5869"}, {"role": "mac", "alg": "HMAC-SHA256", "spec": "RFC 2104"}],
+      "params": {"hkdf_salt": "dv-zk-name-bi-v1"},
+      "source": ["static/js/ecc_crypto.js"]
+    },
+    {
+      "id": "0x0412", "name": "dv-name-index-zk-idxkey-v1", "kind": "name-index-zk", "status": "allowed",
+      "summary": "The keyed index of a zero-knowledge name under the vault's name-index key, which does not change on a rekey. The browser matches with it; it is not yet what is stored.",
+      "components": [{"role": "kdf", "alg": "HKDF-SHA256", "spec": "RFC 5869"}, {"role": "mac", "alg": "HMAC-SHA256", "spec": "RFC 2104"}],
+      "params": {"hkdf_salt": "dv-zk-name-bi-idxkey-v1"},
+      "source": ["static/js/ecc_crypto.js"]
+    },
+    {
+      "id": "0x0501", "name": "dv-envelope-legacy", "kind": "envelope", "status": "preferred",
+      "summary": "The unversioned private-key envelope this build writes: the encrypted key, a salt and an iteration count, under a PBKDF2 key, with AES-256-GCM and no associated data.",
+      "components": [{"role": "kdf", "alg": "PBKDF2-HMAC-SHA256", "spec": "RFC 8018"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}],
+      "params": {"iterations": 600000},
+      "source": ["static/js/ecc_crypto.js"]
+    },
+    {
+      "id": "0x0502", "name": "dv-envelope-v1", "kind": "envelope", "status": "allowed",
+      "summary": "The version-1 private-key envelope: named KDF, work factor and cipher, with its fields bound as associated data. Every build reads it; its writer is off by a source switch.",
+      "components": [{"role": "kdf", "alg": "PBKDF2-HMAC-SHA256", "spec": "RFC 8018"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}],
+      "params": {"version": 1, "aad_label": "dockvault-private-key-envelope-v1", "cipher": "AES-256-GCM"},
+      "source": ["static/js/ecc_crypto.js"]
+    },
+    {
+      "id": "0x0503", "name": "dv-envelope-v2", "kind": "envelope", "status": "reserved",
+      "summary": "Reserved for the version-2 private-key envelope: a typed list of key records under a KDF named by an envelope-kdf suite. Nothing reads or writes it.",
+      "components": [{"role": "kdf", "alg": "named by an envelope-kdf suite"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}]
+    },
+    {
+      "id": "0x0511", "name": "dv-envkdf-pbkdf2-sha256", "kind": "envelope-kdf", "status": "preferred",
+      "summary": "PBKDF2 with HMAC-SHA256 at 600,000 iterations for new envelopes. A version-1 envelope names it in its kdf field.",
+      "label": "PBKDF2-SHA256", "label_field": "kdf field of a version-1 private-key envelope",
+      "components": [{"role": "kdf", "alg": "PBKDF2-HMAC-SHA256", "spec": "RFC 8018"}],
+      "params": {"iterations": 600000},
+      "source": ["static/js/ecc_crypto.js"]
+    },
+    {
+      "id": "0x0512", "name": "dv-envkdf-pbkdf2-sha512", "kind": "envelope-kdf", "status": "reserved",
+      "summary": "Reserved for PBKDF2 with HMAC-SHA512, at no fewer than 600,000 iterations. Nothing reads or writes it.",
+      "components": [{"role": "kdf", "alg": "PBKDF2-HMAC-SHA512", "spec": "RFC 8018"}]
+    },
+    {
+      "id": "0x0513", "name": "dv-envkdf-argon2id", "kind": "envelope-kdf", "status": "reserved",
+      "summary": "Reserved for Argon2id as an envelope KDF. Nothing reads or writes it.",
+      "components": [{"role": "kdf", "alg": "Argon2id", "spec": "RFC 9106"}]
+    },
+    {
+      "id": "0x0601", "name": "dv-pwhash-argon2id-v19", "kind": "password-hash", "status": "preferred",
+      "summary": "Argon2id, version 19, for sign-in passwords, vault and link passwords, passcodes, temporary credentials and recovery codes.",
+      "label": "$argon2id$v=19$", "label_field": "PHC string of a stored password hash, as a prefix",
+      "components": [{"role": "password-hash", "alg": "Argon2id", "spec": "RFC 9106"}],
+      "params": {"time_cost": 3, "memory_cost": 65536, "parallelism": 4, "hash_len": 32, "salt_len": 16},
+      "source": ["app/core/security.py"]
+    },
+    {
+      "id": "0x0701", "name": "dv-proof-key-change-v1", "kind": "proof", "status": "preferred",
+      "summary": "The key proof a change to a zero-knowledge vault's keys carries: for each role, HMAC-SHA256 under HKDF of ECDH between the role's key and the server's one-time key, over a SHA-256 transcript of the request.",
+      "key_suite": "dv-key-p384",
+      "components": [{"role": "kem", "alg": "ECDH P-384", "spec": "NIST SP 800-56A"}, {"role": "kdf", "alg": "HKDF-SHA256", "spec": "RFC 5869"}, {"role": "mac", "alg": "HMAC-SHA256", "spec": "RFC 2104"}, {"role": "hash", "alg": "SHA-256", "spec": "FIPS 180-4"}],
+      "params": {"hkdf_salt": "dv-zk-key-proof-v1", "transcript_label": "dockvault-zk-key-proof-v1"},
+      "source": ["static/js/ecc_crypto.js", "app/services/zk_key_proof.py"]
+    },
+    {
+      "id": "0x0702", "name": "dv-proof-registration-v1", "kind": "proof", "status": "preferred",
+      "summary": "The proof of possession a key registration carries: HMAC-SHA256 under HKDF of ECDH between the new key and the server's one-time key.",
+      "key_suite": "dv-key-p384",
+      "components": [{"role": "kem", "alg": "ECDH P-384", "spec": "NIST SP 800-56A"}, {"role": "kdf", "alg": "HKDF-SHA256", "spec": "RFC 5869"}, {"role": "mac", "alg": "HMAC-SHA256", "spec": "RFC 2104"}],
+      "params": {"hkdf_salt": "dv-ecc-pop-v1", "hkdf_info": "registration-pop"},
+      "source": ["static/js/ecc_crypto.js", "app/services/ecc_pop.py"]
+    },
+    {
+      "id": "0x0703", "name": "dv-proof-key-update-v1", "kind": "proof", "status": "preferred",
+      "summary": "The proof of possession a replacement of the private-key envelope carries, in a domain of its own.",
+      "key_suite": "dv-key-p384",
+      "components": [{"role": "kem", "alg": "ECDH P-384", "spec": "NIST SP 800-56A"}, {"role": "kdf", "alg": "HKDF-SHA256", "spec": "RFC 5869"}, {"role": "mac", "alg": "HMAC-SHA256", "spec": "RFC 2104"}],
+      "params": {"hkdf_salt": "dv-ecc-update-pop-v1", "hkdf_info": "private-key-update-pop", "transcript_label": "dockvault-private-key-update-pop-v1"},
+      "source": ["static/js/ecc_crypto.js", "app/services/ecc_update_pop.py"]
+    },
+    {
+      "id": "0x0704", "name": "dv-proof-key-change-kem-v2", "kind": "proof", "status": "reserved",
+      "summary": "Reserved for a key proof keyed by a KEM: the server seals a challenge to a hybrid proof key and the answer is a MAC keyed from the opened challenge. Nothing reads or writes it.",
+      "key_suite": "dv-key-mlkem1024-p384-cg",
+      "components": [{"role": "kem", "alg": "MLKEM1024-P384", "spec": "draft-irtf-cfrg-concrete-hybrid-kems"}, {"role": "kdf", "alg": "HKDF-SHA384", "spec": "RFC 5869"}, {"role": "mac", "alg": "HMAC-SHA384", "spec": "RFC 2104"}]
+    },
+    {
+      "id": "0x0711", "name": "dv-keycheck-dek-v1", "kind": "key-check", "status": "preferred",
+      "summary": "A direct epoch's key check: HMAC-SHA256 under a key derived from the epoch's data key, over the vault and the epoch.",
+      "components": [{"role": "kdf", "alg": "HKDF-SHA256", "spec": "RFC 5869"}, {"role": "mac", "alg": "HMAC-SHA256", "spec": "RFC 2104"}],
+      "params": {"hkdf_salt": "dockvault-zk-envelope-v2-salt-01", "label": "dockvault-zk-dek-check-v1"},
+      "source": ["static/js/ecc_crypto.js"]
+    },
+    {
+      "id": "0x0712", "name": "dv-keycheck-lineage-v1", "kind": "key-check", "status": "preferred",
+      "summary": "A rotation's lineage tag: HMAC-SHA256 under a key derived from the previous epoch's data key, over what the rotation installs.",
+      "components": [{"role": "kdf", "alg": "HKDF-SHA256", "spec": "RFC 5869"}, {"role": "mac", "alg": "HMAC-SHA256", "spec": "RFC 2104"}],
+      "params": {"hkdf_salt": "dockvault-zk-envelope-v2-salt-01", "label": "dockvault-zk-key-lineage-v1"},
+      "source": ["static/js/ecc_crypto.js"]
+    },
+    {
+      "id": "0x0721", "name": "dv-fingerprint-p384-sha256", "kind": "fingerprint", "status": "preferred",
+      "summary": "The fingerprint the server stores at key registration: the first 16 hex digits of SHA-256 over the compressed public point.",
+      "key_suite": "dv-key-p384",
+      "components": [{"role": "hash", "alg": "SHA-256", "spec": "FIPS 180-4"}],
+      "source": ["app/api/ecc_router.py"]
+    },
+    {
+      "id": "0x0722", "name": "dv-fingerprint-p384-raw-sha256", "kind": "fingerprint", "status": "allowed",
+      "summary": "The browser library's fingerprint: the first 16 hex digits of SHA-256 over the uncompressed public point. Nothing stores it.",
+      "key_suite": "dv-key-p384",
+      "components": [{"role": "hash", "alg": "SHA-256", "spec": "FIPS 180-4"}],
+      "source": ["static/js/ecc_crypto.js"]
+    },
+    {
+      "id": "0x0723", "name": "dv-fingerprint-sha384", "kind": "fingerprint", "status": "reserved",
+      "summary": "Reserved for a SHA-384 fingerprint over every component of a key. Nothing reads or writes it.",
+      "components": [{"role": "hash", "alg": "SHA-384", "spec": "FIPS 180-4"}]
+    },
+    {
+      "id": "0x0801", "name": "dv-seal-name-server-v1", "kind": "field-seal", "status": "preferred",
+      "summary": "A Standard vault's file or folder name, or MIME type: AES-256-GCM under a per-object key derived from the deployment key, bound to the field, the vault and the object.",
+      "components": [{"role": "kdf", "alg": "HKDF-SHA256", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}],
+      "params": {"root_salt": "dockvault-name-enc-key-v1", "root_info": "filename-mime", "object_salt": "dockvault-name-obj-v1", "aad_prefix": "dockvault-field:"},
+      "source": ["app/core/security.py"]
+    },
+    {
+      "id": "0x0802", "name": "dv-seal-note-v1", "kind": "field-seal", "status": "preferred",
+      "summary": "A note's title or body, or a note link's snapshot: AES-256-GCM under a per-row key derived from the deployment key, bound to the field and the row.",
+      "label": "nenc1:", "label_field": "note title and body columns, as a prefix of the value",
+      "components": [{"role": "kdf", "alg": "HKDF-SHA256", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}],
+      "params": {"root_salt": "dockvault-note-enc-key-v1", "root_info": "note-title-body", "object_salt": "dockvault-note-obj-v1", "aad_prefix": "dockvault-note-field:"},
+      "source": ["app/core/security.py"]
+    },
+    {
+      "id": "0x0803", "name": "dv-seal-case-v1", "kind": "field-seal", "status": "preferred",
+      "summary": "The free text of compliance access: AES-256-GCM under a per-case key derived from the deployment key, bound to the field and the row.",
+      "label": "cenc1:", "label_field": "compliance text columns, as a prefix of the value",
+      "components": [{"role": "kdf", "alg": "HKDF-SHA256", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}],
+      "params": {"root_salt": "dockvault-case-enc-key-v1", "root_info": "compliance-case-text", "object_salt": "dockvault-case-obj-v1", "aad_prefix": "dockvault-case-field:"},
+      "source": ["app/core/security.py"]
+    },
+    {
+      "id": "0x0804", "name": "dv-seal-erased-name-v1", "kind": "field-seal", "status": "preferred",
+      "summary": "The name an erase request removes, as the request keeps it: AES-256-GCM under a key derived from the deployment key, bound to the request.",
+      "label": "en1:", "label_field": "erase_requests name token, as a prefix of the value",
+      "components": [{"role": "kdf", "alg": "HKDF-SHA256", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}],
+      "params": {"hkdf_salt": "dockvault-erase-name-v1", "hkdf_info": "erase-name", "aad_label": "dvaudit-erase-name-v1\u0000"},
+      "source": ["app/core/person_erase.py"]
+    },
+    {
+      "id": "0x0805", "name": "dv-seal-upload-marker-v1", "kind": "field-seal", "status": "preferred",
+      "summary": "The final name of an upload in flight, in its short-lived cache marker: AES-256-GCM under a key derived from the file-name key, bound to the vault and the folder.",
+      "components": [{"role": "kdf", "alg": "HKDF-SHA256", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}],
+      "params": {"hkdf_salt": "dockvault-upload-marker-v1", "aad_prefix": "dockvault-upload-marker-aad:"},
+      "source": ["app/core/security.py"]
+    },
+    {
+      "id": "0x0811", "name": "dv-sealed-secret-fernet", "kind": "sealed-secret", "status": "preferred",
+      "summary": "A reversible secret sealed with Fernet under the deployment key: the mail relay password, the second-factor secret and the key canary.",
+      "components": [{"role": "aead", "alg": "Fernet (AES-128-CBC with HMAC-SHA256)", "spec": "Fernet specification"}],
+      "source": ["app/core/security.py"]
+    },
+    {
+      "id": "0x0812", "name": "dv-sealed-secret-aes256gcm-v1", "kind": "sealed-secret", "status": "reserved",
+      "summary": "Reserved for a sealed secret under AES-256-GCM, whose format carries a key-version field. Nothing reads or writes it.",
+      "components": [{"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}]
+    },
+    {
+      "id": "0x0821", "name": "dv-vault-key-seal-password-v1", "kind": "vault-key-seal", "status": "preferred",
+      "summary": "A password-protected Standard vault's key, sealed with Fernet under a key derived from the vault password. New seals use 600,000 iterations; a reader uses the count stored with the seal.",
+      "label": "password", "label_field": "method in vaults.key_encryption_metadata",
+      "components": [{"role": "kdf", "alg": "PBKDF2-HMAC-SHA256", "spec": "RFC 8018"}, {"role": "aead", "alg": "Fernet (AES-128-CBC with HMAC-SHA256)", "spec": "Fernet specification"}],
+      "params": {"iterations": 600000},
+      "source": ["app/core/vault_key_utils.py"]
+    },
+    {
+      "id": "0x0822", "name": "dv-vault-key-seal-master-v1", "kind": "vault-key-seal", "status": "preferred",
+      "summary": "A Standard vault's key with no password, sealed with Fernet under the master key.",
+      "label": "master_key", "label_field": "method in vaults.key_encryption_metadata",
+      "components": [{"role": "aead", "alg": "Fernet (AES-128-CBC with HMAC-SHA256)", "spec": "Fernet specification"}],
+      "source": ["app/core/vault_key_utils.py"]
+    },
+    {
+      "id": "0x0831", "name": "dv-config-seal-pbkdf2-fernet", "kind": "config-seal", "status": "preferred",
+      "summary": "A value of the optional encrypted environment file, sealed with Fernet under a key derived from the master password and its salt.",
+      "components": [{"role": "kdf", "alg": "PBKDF2-HMAC-SHA256", "spec": "RFC 8018"}, {"role": "aead", "alg": "Fernet (AES-128-CBC with HMAC-SHA256)", "spec": "Fernet specification"}],
+      "params": {"iterations": 600000},
+      "source": ["app/core/startup_security.py"]
+    },
+    {
+      "id": "0x0901", "name": "dv-mac-name-index-server-v1", "kind": "keyed-hash", "status": "preferred",
+      "summary": "A Standard vault's keyed name index: HMAC-SHA256 of the exact name under a per-vault key derived from the deployment key.",
+      "components": [{"role": "kdf", "alg": "HKDF-SHA256", "spec": "RFC 5869"}, {"role": "mac", "alg": "HMAC-SHA256", "spec": "RFC 2104"}],
+      "params": {"root_salt": "dockvault-name-bi-key-v1", "root_info": "filename-blind-index", "vault_salt": "dockvault-name-bi-vault-v1"},
+      "source": ["app/core/security.py"]
+    },
+    {
+      "id": "0x0902", "name": "dv-mac-upload-marker-lock-v1", "kind": "keyed-hash", "status": "preferred",
+      "summary": "The cache key that locks an upload's final name in its folder: HMAC-SHA256 under a key derived from the name-index key, bound to the vault and the folder.",
+      "components": [{"role": "kdf", "alg": "HKDF-SHA256", "spec": "RFC 5869"}, {"role": "mac", "alg": "HMAC-SHA256", "spec": "RFC 2104"}],
+      "params": {"hkdf_salt": "dockvault-upload-marker-bi-v1"},
+      "source": ["app/core/security.py"]
+    },
+    {
+      "id": "0x0903", "name": "dv-mac-content-etag-v1", "kind": "keyed-hash", "status": "preferred",
+      "summary": "A file's entity tag: HMAC-SHA256 of its content checksum under a per-file key derived from the deployment key.",
+      "components": [{"role": "kdf", "alg": "HKDF-SHA256", "spec": "RFC 5869"}, {"role": "mac", "alg": "HMAC-SHA256", "spec": "RFC 2104"}],
+      "params": {"hkdf_salt": "dockvault-content-mac-v1"},
+      "source": ["app/core/security.py"]
+    },
+    {
+      "id": "0x0904", "name": "dv-mac-signin-name-v1", "kind": "keyed-hash", "status": "preferred",
+      "summary": "The stand-in for a name typed at sign-in in the failed-sign-in counters: 32 hex digits of HMAC-SHA256 under the log pepper or the session secret.",
+      "components": [{"role": "mac", "alg": "HMAC-SHA256", "spec": "RFC 2104"}],
+      "params": {"key_label": "|sign-in-name-key"},
+      "source": ["app/core/name_keys.py"]
+    },
+    {
+      "id": "0x0905", "name": "dv-mac-audit-fingerprint-v1", "kind": "keyed-hash", "status": "preferred",
+      "summary": "A value the audit log keeps only as a fingerprint: HMAC-SHA256 under a per-purpose key derived from the fingerprint key or the deployment key.",
+      "label": "fp1:", "label_field": "audit log values kept as a fingerprint, as a prefix",
+      "components": [{"role": "mac", "alg": "HMAC-SHA256", "spec": "RFC 2104"}],
+      "params": {"key_label": "dockvault audit fingerprint key", "derived_key_label": "dockvault audit fingerprint key, derived from the encryption key", "key_id_label": "dockvault audit fingerprint key id"},
+      "source": ["app/core/audit_fingerprints.py"]
+    },
+    {
+      "id": "0x0906", "name": "dv-mac-code-pepper-v1", "kind": "keyed-hash", "status": "preferred",
+      "summary": "A stored one-time code, email change code or invitation token: HMAC-SHA256 under a server pepper.",
+      "components": [{"role": "mac", "alg": "HMAC-SHA256", "spec": "RFC 2104"}],
+      "source": ["app/core/otp_service.py", "app/core/email_change.py", "app/core/invitations.py"]
+    },
+    {
+      "id": "0x0907", "name": "dv-mac-unlock-receipt-v1", "kind": "keyed-hash", "status": "preferred",
+      "summary": "A vault unlock receipt: an expiry and HMAC-SHA256 over its purpose, the session, the vault, the user, the expiry and a digest of the vault password's hash, under a key derived from the deployment key.",
+      "components": [{"role": "kdf", "alg": "HKDF-SHA256", "spec": "RFC 5869"}, {"role": "mac", "alg": "HMAC-SHA256", "spec": "RFC 2104"}],
+      "params": {"hkdf_salt": "dockvault-vault-unlock-receipt-v1", "hkdf_info": "vault-unlock-receipt", "mac_label": "dvunlock-receipt-v1\u0000"},
+      "source": ["app/core/vault_unlock_receipts.py"]
+    },
+    {
+      "id": "0x0911", "name": "dv-digest-content-sha256", "kind": "digest", "status": "preferred",
+      "summary": "SHA-256 of a file's plaintext, which the server checks after it decrypts a file.",
+      "components": [{"role": "hash", "alg": "SHA-256", "spec": "FIPS 180-4"}],
+      "source": ["app/core/security.py"]
+    },
+    {
+      "id": "0x0912", "name": "dv-digest-token-sha256", "kind": "digest", "status": "preferred",
+      "summary": "SHA-256 of a high-entropy bearer token, stored in its place for lookup: sessions, device secrets and link tokens.",
+      "components": [{"role": "hash", "alg": "SHA-256", "spec": "FIPS 180-4"}],
+      "source": ["app/core/session_hash_utils.py", "app/core/security.py", "app/core/notelink_token_migration.py"]
+    },
+    {
+      "id": "0x0913", "name": "dv-digest-vault-password-sha256", "kind": "digest", "status": "preferred",
+      "summary": "SHA-256 of a vault's stored password hash, which changes when the password changes and so voids what was proved against the old one.",
+      "components": [{"role": "hash", "alg": "SHA-256", "spec": "FIPS 180-4"}],
+      "source": ["app/core/security.py", "app/core/vault_unlock_receipts.py"]
+    },
+    {
+      "id": "0x0914", "name": "dv-digest-export-sha256", "kind": "digest", "status": "preferred",
+      "summary": "SHA-256 of an audit archive's payload and of each file of a case export, as their seals and manifests bind them.",
+      "components": [{"role": "hash", "alg": "SHA-256", "spec": "FIPS 180-4"}],
+      "source": ["app/core/audit_archive_format.py", "app/core/case_export.py"]
+    },
+    {
+      "id": "0x0915", "name": "dv-digest-erase-subject-v1", "kind": "digest", "status": "preferred",
+      "summary": "The commitment an erase request carries: SHA-256 over the request, a random value and the name.",
+      "components": [{"role": "hash", "alg": "SHA-256", "spec": "FIPS 180-4"}],
+      "params": {"label": "dvaudit-erase-subject-v1\u0000"},
+      "source": ["app/core/person_erase.py"]
+    },
+    {
+      "id": "0x0a01", "name": "dv-jwt-hs256", "kind": "session-token", "status": "preferred",
+      "summary": "A session token signed with HMAC-SHA256, the default.",
+      "label": "HS256", "label_field": "alg in the session token's header",
+      "components": [{"role": "mac", "alg": "HMAC-SHA256", "spec": "RFC 7518"}],
+      "source": ["app/core/config.py", "app/core/security.py"]
+    },
+    {
+      "id": "0x0a02", "name": "dv-jwt-hs384", "kind": "session-token", "status": "allowed",
+      "summary": "A session token signed with HMAC-SHA384, when JWT_ALGORITHM selects it.",
+      "label": "HS384", "label_field": "alg in the session token's header",
+      "components": [{"role": "mac", "alg": "HMAC-SHA384", "spec": "RFC 7518"}],
+      "source": ["app/core/config.py", "app/core/security.py"]
+    },
+    {
+      "id": "0x0a03", "name": "dv-jwt-hs512", "kind": "session-token", "status": "allowed",
+      "summary": "A session token signed with HMAC-SHA512, when JWT_ALGORITHM selects it.",
+      "label": "HS512", "label_field": "alg in the session token's header",
+      "components": [{"role": "mac", "alg": "HMAC-SHA512", "spec": "RFC 7518"}],
+      "source": ["app/core/config.py", "app/core/security.py"]
+    },
+    {
+      "id": "0x0a11", "name": "dv-totp-sha1", "kind": "otp", "status": "preferred",
+      "summary": "Time-based one-time codes: HMAC-SHA1, six digits, a 30-second step.",
+      "components": [{"role": "mac", "alg": "HMAC-SHA1", "spec": "RFC 6238"}],
+      "params": {"digits": 6, "period": 30},
+      "source": ["app/core/second_factor.py"]
+    },
+    {
+      "id": "0x0b01", "name": "dv-audit-chain-v1", "kind": "audit-chain", "status": "preferred",
+      "summary": "Audit chain format 1: SHA-256 links over each record and the link before it, an HMAC-SHA256 over each link, under a key derived from the chain key or the deployment key.",
+      "components": [{"role": "hash", "alg": "SHA-256", "spec": "FIPS 180-4"}, {"role": "mac", "alg": "HMAC-SHA256", "spec": "RFC 2104"}, {"role": "kdf", "alg": "HKDF-SHA256", "spec": "RFC 5869"}],
+      "params": {"format": 1, "key_salt": "dockvault-audit-chain-key-v1", "key_info": "audit-chain-v1"},
+      "source": ["app/core/audit_chain_format.py"]
+    },
+    {
+      "id": "0x0b11", "name": "dv-resume-frame-mac-v1", "kind": "resume-mac", "status": "preferred",
+      "summary": "The tag the browser keeps for each written frame of a resumable zero-knowledge upload: HMAC-SHA256 under a key derived from the data key. It never leaves the browser.",
+      "components": [{"role": "kdf", "alg": "HKDF-SHA256", "spec": "RFC 5869"}, {"role": "mac", "alg": "HMAC-SHA256", "spec": "RFC 2104"}],
+      "params": {"hkdf_salt": "dockvault-zk-envelope-v2-salt-01", "hkdf_info": "dockvault-zk-resume-frame-mac-v1"},
+      "source": ["static/js/ecc_crypto.js"]
+    },
+    {
+      "id": "0x0c01", "name": "dv-sig-ecdsa-p384-sha384", "kind": "signature", "status": "reserved",
+      "summary": "Reserved for ECDSA on P-384 with SHA-384. Nothing signs or verifies with it.",
+      "components": [{"role": "signature", "alg": "ECDSA P-384 with SHA-384", "spec": "FIPS 186-5"}]
+    },
+    {
+      "id": "0x0c02", "name": "dv-sig-mldsa65", "kind": "signature", "status": "reserved",
+      "summary": "Reserved for ML-DSA-65. Nothing signs or verifies with it.",
+      "components": [{"role": "signature", "alg": "ML-DSA-65", "spec": "FIPS 204"}]
+    },
+    {
+      "id": "0x0c03", "name": "dv-sig-mldsa87", "kind": "signature", "status": "reserved",
+      "summary": "Reserved for ML-DSA-87. Nothing signs or verifies with it.",
+      "components": [{"role": "signature", "alg": "ML-DSA-87", "spec": "FIPS 204"}]
+    },
+    {
+      "id": "0x0c04", "name": "dv-sig-composite-mldsa65-ecdsa-p384", "kind": "signature", "status": "reserved",
+      "summary": "Reserved for the composite of ML-DSA-65 and ECDSA P-384. Nothing signs or verifies with it.",
+      "components": [{"role": "signature", "alg": "ML-DSA-65 with ECDSA P-384", "spec": "RFC 10073"}]
+    },
+    {
+      "id": "0x0c05", "name": "dv-sig-slhdsa-family", "kind": "signature", "status": "reserved",
+      "summary": "Holds the SLH-DSA family. A usable SLH-DSA suite gets an entry of its own that names its parameter set. Nothing signs or verifies with this one.",
+      "components": [{"role": "signature", "alg": "SLH-DSA", "spec": "FIPS 205"}]
+    },
+    {
+      "id": "0x0c06", "name": "dv-sig-fndsa-family", "kind": "signature", "status": "reserved",
+      "summary": "Holds the FN-DSA family. A usable FN-DSA suite gets an entry of its own that names its parameter set. Nothing signs or verifies with this one.",
+      "components": [{"role": "signature", "alg": "FN-DSA", "spec": "FIPS 206, not published"}]
+    }
+  ]
+}
