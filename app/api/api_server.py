@@ -32684,13 +32684,10 @@ def _should_warn_plaintext_transport(use_https, environment, trusted_proxies):
 def uvicorn_options(*, host: str, port: int) -> dict:
     """How this app is served by uvicorn, the web process's way and the administration's own process's (app/api/
     admin_server.py) alike: the address, the log level, TLS when API_USE_HTTPS, and the server's own settings below."""
-    from app.core import websocket_guard
-    ssl_config = {}
-    if settings.api_use_https:
-        ssl_config = {
-            "ssl_keyfile": settings.api_ssl_keyfile,
-            "ssl_certfile": settings.api_ssl_certfile,
-        }
+    from app.core import web_tls, websocket_guard
+    # The certificate and its key only, so that OpenSSL's defaults choose the key exchange, the hybrid
+    # post-quantum group first (app/core/web_tls.py).
+    ssl_config = web_tls.server_options(settings)
     return dict(
         host=host,
         port=port,
