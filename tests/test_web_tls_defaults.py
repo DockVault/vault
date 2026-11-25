@@ -1,8 +1,8 @@
-"""The vault's own HTTPS keeps OpenSSL's default key exchange groups, ciphers and protocol versions.
+"""The vault's own HTTPS keeps the default key exchange groups, ciphers and protocol versions.
 
 With API_USE_HTTPS=true the web server terminates TLS itself, and it passes uvicorn a certificate and
-its key and nothing else, so OpenSSL's defaults choose the key exchange. Since OpenSSL 3.5 those prefer
-the post-quantum hybrid X25519MLKEM768, which current browsers offer. A single call that narrows the
+its key and nothing else, so OpenSSL's defaults choose the key exchange group. Since OpenSSL 3.5 they
+prefer the post-quantum hybrid X25519MLKEM768, which current browsers offer. A single call that narrows the
 groups would take that away without a sign, and Python before 3.15 cannot read a server's group list
 back to show it. So this test fails when the code could narrow them:
 
@@ -12,9 +12,10 @@ back to show it. So this test fails when the code could narrow them:
   set_groups or set_ciphers, lowers the maximum protocol version, passes uvicorn ssl_ciphers,
   ssl_version or ssl_context_factory, or names OPENSSL_CONF or the system openssl.cnf; each pattern
   has a control below that the scan catches;
-* the context uvicorn builds from those settings equals the one OpenSSL builds with nothing set (the
-  same ciphers, versions and options), accepts every classical group the plain one accepts, and gives a
-  default client the group the plain one gives (read by app.core.tls_probe). These need uvicorn, which
+* the context uvicorn builds from those settings equals a plain server context, the standard library's
+  SSLContext(PROTOCOL_TLS_SERVER) with the certificate loaded and nothing set (the same ciphers,
+  versions and options), accepts every classical group the plain one accepts, and gives a default
+  client the group the plain one gives (read by app.core.tls_probe). These need uvicorn, which
   the full lock installs.
 
 tests/test_tls_hybrid_group.py then shows, in the image, that a default client negotiates
@@ -48,7 +49,7 @@ OTHER_SOURCES = [ROOT / "Dockerfile", ROOT / ".env.example", ROOT / "docker-comp
 
 NARROWING_CALLS = {"set_ecdh_curve": "replaces the whole group list with one classical curve",
                    "set_groups": "replaces OpenSSL's group list",
-                   "set_ciphers": "replaces OpenSSL's cipher choice"}
+                   "set_ciphers": "replaces the default cipher choice"}
 NARROWING_SETTINGS = {"ssl_ciphers": "a cipher string for the server",
                       "ssl_version": "a protocol for the server other than PROTOCOL_TLS_SERVER",
                       "ssl_context_factory": "a context built by code that can narrow anything"}
@@ -213,7 +214,7 @@ async def _app(scope, receive, send):  # pragma: no cover - no request reaches i
 
 @pytest.fixture(scope="module")
 def contexts(certificate):
-    """(the context uvicorn builds from the vault's settings, the context OpenSSL builds with nothing set)."""
+    """(the context uvicorn builds from the vault's settings, a plain server context with nothing set)."""
     uvicorn = pytest.importorskip("uvicorn")
     config = uvicorn.Config(_app, host="127.0.0.1", port=0, log_config=None, server_header=False,
                             proxy_headers=False, **websocket_guard.server_options(),
@@ -224,7 +225,7 @@ def contexts(certificate):
     return config.ssl, plain
 
 
-def test_uvicorn_builds_the_context_openssl_builds_with_nothing_set(contexts):
+def test_uvicorn_builds_the_same_context_as_a_plain_server_context(contexts):
     vault, plain = contexts
     assert isinstance(vault, ssl.SSLContext)
     assert [c["name"] for c in vault.get_ciphers()] == [c["name"] for c in plain.get_ciphers()]
@@ -279,7 +280,7 @@ def _connects_with_only(port, curve, trusted):
 
 
 @pytest.mark.parametrize("curve", ["X25519", "prime256v1", "secp384r1", "secp521r1", "X448"])
-def test_a_client_limited_to_one_classical_group_fares_as_with_openssls_defaults(contexts, certificate, curve):
+def test_a_client_limited_to_one_classical_group_fares_as_with_a_plain_server_context(contexts, certificate, curve):
     vault, plain = contexts
     with _Server(vault) as server:
         got = _connects_with_only(server.port, curve, certificate.api_ssl_certfile)
@@ -296,7 +297,7 @@ def test_the_plain_context_accepts_the_common_groups(contexts, certificate):
         assert _connects_with_only(server.port, "prime256v1", certificate.api_ssl_certfile) == "TLSv1.3"
 
 
-def test_a_default_client_gets_the_group_openssls_defaults_give(contexts):
+def test_a_default_client_gets_the_group_a_plain_server_context_gives(contexts):
     vault, plain = contexts
     with _Server(vault) as server:
         got = tls_probe.probe("127.0.0.1", server.port, timeout=10)
