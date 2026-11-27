@@ -84,6 +84,10 @@ CASES = [
     (("audio", "text/html", "mp3"), "audio/mpeg"),
     (("audio", "audio/x-thing+xml", "wav"), "audio/wav"),
     (("audio", "audio/ogg ,text/xsl", "ogg"), "application/octet-stream"),
+    # An extension that names what every object inherits is no entry of the list.
+    (("image", "", "constructor"), "application/octet-stream"),
+    (("video", "", "__proto__"), "application/octet-stream"),
+    (("audio", "", "toString"), "application/octet-stream"),
 ]
 
 

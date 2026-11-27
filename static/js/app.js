@@ -18717,7 +18717,9 @@ const _PREVIEW_TYPE_BY_EXT = {
 function _previewBlobType(kind, type, ext) {
     const t = String(type || '').split(';')[0].trim().toLowerCase();
     if (t.startsWith(kind + '/') && /^[a-z]+\/[a-z0-9.+-]+$/.test(t) && !/svg|xml|html/.test(t)) return t;
-    const byExt = _PREVIEW_TYPE_BY_EXT[ext];
+    // Its own entries only: a name ending in .constructor or .__proto__ would otherwise find what every object
+    // inherits, which has no startsWith, and the preview would throw.
+    const byExt = Object.prototype.hasOwnProperty.call(_PREVIEW_TYPE_BY_EXT, ext) ? _PREVIEW_TYPE_BY_EXT[ext] : '';
     return byExt && byExt.startsWith(kind + '/') ? byExt : 'application/octet-stream';
 }
 
