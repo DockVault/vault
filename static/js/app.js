@@ -1069,8 +1069,9 @@ async function _apiRequestNow(endpoint, options = {}) {
 // The sentence to show for a request that failed: the server's own when it answered (apiRequest gives the error the
 // answer's status), else the caller's `fallback`: no answer at all (offline), or a failure of the page's own. A
 // sentence apiRequest has shown already (a refusal of permission or a rate limit, for a caller that is not silent) is
-// not said twice: the caller's own words follow it. A busy answer (503, "Try again in a moment") is said and never
-// sent again by the page: its wait is for the person.
+// not said twice: the caller's own words follow it. A busy answer (503, "Try again in a moment") to something the
+// person asked for is said and not sent again by the page: its wait is for the person. (The template editor's
+// preview, which nobody asks for by hand, asks once more by itself: refreshTemplatePreview.)
 function serverSaid(e, fallback) {
     return (e && !e.shown && typeof e.status === 'number' && e.status >= 400 && typeof e.message === 'string'
         && e.message) ? e.message : fallback;
@@ -13094,7 +13095,6 @@ async function deleteEmailProfile(p) {
 let _editingTemplateId = null;
 let _sendTemplateId = null;
 let _etPreviewTimer = null;
-let _etPreviewRetried = false;     // the one more ask after a busy answer is made
 let _loadFromDefaults = null;   // cached GET /email/default-templates payload
 
 async function loadEmailTemplates() {
@@ -13409,6 +13409,8 @@ async function openTemplateEditor(t) {
 function closeTemplateEditor() {
     document.getElementById('email-template-editor').hidden = true;
     _editingTemplateId = null;
+    clearTimeout(_etPreviewTimer);      // a preview asked for (or asked again) no longer has an editor to show in
+    _etPreviewTimer = null;
     closeDynMenu();   // dismiss the body-level flyout submenu so it can't orphan
     closeLoadFromMenu();
 }
@@ -13424,7 +13426,7 @@ function setEditorView(view) {
     if (view !== 'code') refreshTemplatePreview();
 }
 
-async function refreshTemplatePreview() {
+async function refreshTemplatePreview(retry = false) {
     const iframe = document.getElementById('et-preview');
     if (!iframe) return;
     const body = document.getElementById('et-body').value;
@@ -13435,13 +13437,12 @@ async function refreshTemplatePreview() {
         // The ONLY html sink: a SANDBOXED iframe (sandbox="" => scripts disabled), fed the
         // server-sanitized preview. Never innerHTML on the main document.
         iframe.srcdoc = (r && r.html) || '';
-        _etPreviewRetried = false;
     } catch (e) {
-        // A busy answer (503) passes: the preview drawn last stays, and it is asked for once more shortly.
-        if (e && e.status === 503 && !_etPreviewRetried) {
-            _etPreviewRetried = true;
+        // A busy answer (503) passes: the preview drawn last stays, and it is asked for once more shortly. That
+        // second ask (retry) is the last: another busy answer blanks it like any failure.
+        if (e && e.status === 503 && !retry) {
             clearTimeout(_etPreviewTimer);
-            _etPreviewTimer = setTimeout(refreshTemplatePreview, 1500);
+            _etPreviewTimer = setTimeout(() => refreshTemplatePreview(true), 1500);
             return;
         }
         iframe.srcdoc = '';
@@ -13449,7 +13450,6 @@ async function refreshTemplatePreview() {
 }
 
 function scheduleTemplatePreview() {
-    _etPreviewRetried = false;
     clearTimeout(_etPreviewTimer);
     _etPreviewTimer = setTimeout(refreshTemplatePreview, 400);
 }
