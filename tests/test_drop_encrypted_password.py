@@ -15,7 +15,8 @@ import pytest
 pytestmark = pytest.mark.unit
 
 # Its own name each run: two lanes on one host (or two modules here that once shared a name) never remove
-# each other's database.
+# each other's database; what an earlier run left is reclaimed (tests/_throwaway_pg.py).
+from _throwaway_pg import reclaim_stale  # noqa: E402
 _PG_NAME = "dvhx-pg-dropcol-" + secrets.token_hex(4)
 _PG_PW = secrets.token_hex(16)
 _PG_DB = "dropcoldb"
@@ -36,7 +37,7 @@ def _pg_engine():
     if shutil.which("docker") is None:
         pytest.skip("docker not available")
     port = _free_port()
-    subprocess.run(["docker", "rm", "-f", _PG_NAME], capture_output=True, text=True)
+    reclaim_stale(_PG_NAME)
     up = subprocess.run(
         ["docker", "run", "-d", "--name", _PG_NAME,
          "-e", "POSTGRES_PASSWORD=" + _PG_PW, "-e", "POSTGRES_DB=" + _PG_DB,
