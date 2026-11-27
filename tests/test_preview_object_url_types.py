@@ -87,7 +87,7 @@ CASES = [
     # An extension that names what every object inherits is no entry of the list.
     (("image", "", "constructor"), "application/octet-stream"),
     (("video", "", "__proto__"), "application/octet-stream"),
-    (("audio", "", "toString"), "application/octet-stream"),
+    (("audio", "", "constructor"), "application/octet-stream"),
 ]
 
 

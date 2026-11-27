@@ -14257,7 +14257,8 @@ function friendlyFileType(item) {
         zip: 'Archive', rar: 'Archive', tar: 'Archive', gz: 'Archive', '7z': 'Archive',
         js: 'Code', ts: 'Code', py: 'Code', java: 'Code', json: 'JSON', html: 'HTML', css: 'CSS', sh: 'Script',
     };
-    if (map[ext]) return map[ext];
+    // Its own entries only: a name ending in .constructor or .__proto__ would find what every object inherits.
+    if (Object.prototype.hasOwnProperty.call(map, ext)) return map[ext];
     if (ext && ext.length <= 5 && ext !== item.name.toLowerCase()) return ext.toUpperCase();
     return 'File';
 }
@@ -15487,7 +15488,7 @@ function getFileIcon(filename) {
         'js': 'code', 'py': 'code', 'java': 'code', 'cpp': 'code', 'c': 'code',
         'html': 'globe', 'css': 'code', 'json': 'code',
     };
-    return iconSvg(iconMap[ext] || 'file');
+    return iconSvg((Object.prototype.hasOwnProperty.call(iconMap, ext) && iconMap[ext]) || 'file');
 }
 
 // Update breadcrumb navigation
