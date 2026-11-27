@@ -3776,6 +3776,9 @@
             S.keptCount = 0;
             clearTimeout(bandTimer);
             bandTimer = null;
+            // A second read of the band armed before the pause would change its numbers while paused.
+            clearTimeout(reconcileTimer);
+            reconcileTimer = null;
         } else {
             catchUp();
             loadBand(true);

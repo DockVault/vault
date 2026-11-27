@@ -611,3 +611,34 @@ console.log(JSON.stringify(panel.querySelectorAll('.act-signin-row').map((b) => 
                     "any other refused sign-in. Click to filter."],
         ["Locked out1", "Automatic lockouts after failed sign-ins, from one address or for the whole account."],
     ]
+
+
+# ---- a pause stops every read the page has armed -------------------------------------------------
+
+PAUSE = _line("let reconcileTimer = null, reconciledFor = null;") + _fn("reconcileTotals") + _line(
+    "let bandTimer = null, bandFirst = 0;") + _fn("setPaused")
+PAUSE_STUBS = """
+const S = { band: { total: 5, fresh_seconds: 2 }, listLoaded: true, total: 7, f: {}, paused: false, active: true };
+const timers = new Map(); let next = 1;
+const setTimeout = (fn) => { const id = next++; timers.set(id, fn); return id; };
+const clearTimeout = (id) => { timers.delete(id); };
+const calls = { band: 0 };
+const loadBand = () => { calls.band++; };
+const setPausedButton = () => {}, catchUp = () => {}, loadNow = () => {}, flushHeldSoon = () => {};
+const renderLive = () => {};
+"""
+
+
+def test_a_pause_cancels_the_second_read_of_the_band_it_found_armed():
+    """The band and the list disagree, so the page arms one more read of the band; a pause before it runs cancels
+    it, and the band's numbers stay as they were while paused. Resumed, the page reads the band at once."""
+    out = _node(PAUSE_STUBS + PAUSE + """
+reconcileTotals();
+const armed = timers.size;
+setPaused(true);
+for (const fn of [...timers.values()]) fn();
+const whilePaused = calls.band;
+setPaused(false);
+process.stdout.write(JSON.stringify({ armed, whilePaused, resumed: calls.band - whilePaused }));
+""")
+    assert out == {"armed": 1, "whilePaused": 0, "resumed": 1}, out
