@@ -2139,9 +2139,29 @@ class GrantMemberKeyRequest(BaseModel):
     team_ephemeral_public_key: Optional[str] = None
 
 
+def _released_when_refused(route):
+    """A route that locks the vault row and refuses under the lock rolls back before the refusal leaves it. That
+    releases the lock at once. Left to the session's teardown, which runs in the thread pool, the lock outlives the
+    response while a second request on the same vault waits for it on the event loop, so every request stalls
+    until that wait runs out. Nothing a refused request wrote is kept either way: the teardown only closes."""
+    import functools
+
+    @functools.wraps(route)
+    async def wrapper(*args, **kwargs):
+        try:
+            return await route(*args, **kwargs)
+        except Exception:
+            db = kwargs.get("db")
+            if db is not None:
+                db.rollback()
+            raise
+    return wrapper
+
+
 @router.post("/vaults/{vault_id}/members")
 @require_endpoint_permission("VAULT_PERMISSIONS")
 @require_vault_cap("vault.change_permissions")
+@_released_when_refused
 async def grant_member_key(
     vault_id: str,
     request: GrantMemberKeyRequest,
@@ -2604,6 +2624,7 @@ async def list_member_keys(
 @router.post("/vaults/{vault_id}/rekey")
 @require_endpoint_permission("VAULT_PERMISSIONS")
 @require_vault_cap("vault.change_permissions")
+@_released_when_refused
 async def rekey_vault(
     vault_id: str,
     request: RekeyRequest,
