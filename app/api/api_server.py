@@ -23564,8 +23564,7 @@ def _safe_media_type(value: Optional[str]) -> str:
     while rest:
         parameter, _, rest = rest.partition(";")
         name, equals, raw = parameter.strip().partition("=")
-        # An empty segment is not a parameter. Passing "text/plain;" through unchanged leaves the
-        # framework to render it as "text/plain;; charset=utf-8".
+        # An empty segment is not a parameter ("text/plain;;charset=x"); a trailing one is refused above.
         if not equals or not _is_media_token(name.strip()):
             return "application/octet-stream"
         raw = raw.strip()

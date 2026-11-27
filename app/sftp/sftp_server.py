@@ -754,12 +754,9 @@ class _WriteProgressWatchdog:
         total = handle._progress_total
         # WHICH upload, and whose. Without it the operator is told that AN upload stalled and has
         # no way to reach the one it was: the whole point of the event is to be acted on. The
-        # session prefix is what every other line in this server identifies a client by, it is a
-        # short slice of an opaque token rather than a name, and it is what ties this line to the
-        # session lines around it.
-        # The slice stays AT the call site below, not here: a static test requires every call site
-        # that logs a session to show its truncation, and hiding it behind a variable would defeat
-        # that check while looking tidier.
+        # session is named as every other line in this server names it (_session_ref: the first 8
+        # characters of its token's stored hash, never of the token), which is what ties this line to
+        # the session lines around it and to the session the database holds.
         try:
             token = handle._interface.server.session_token or ''
         except Exception:  # noqa: BLE001 -- an event must never be the thing that raises

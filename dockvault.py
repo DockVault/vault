@@ -2855,10 +2855,10 @@ def copied_while_running_note(manifest):
     manifest is one made before that."""
     if manifest_format(manifest) != 1:
         return None
-    return ("This backup was made by a host tool older than 0.34.0, which copied the database while the vault ran: "
-            "its copy may hold pages from different moments. Once the restored vault is running, sign in and open a "
-            "few vaults and files before you rely on it; if the database does not start or reads wrongly, restore "
-            "another backup.")
+    return ("This backup was made by a host tool older than 0.34.0, which copied the database without pausing the "
+            "vault: if the vault was running, the copy may hold pages from different moments. Once the restored vault "
+            "is running, sign in and open a few vaults and files before you rely on it; if the database does not "
+            "start or reads wrongly, restore another backup.")
 
 
 def build_backup_manifest(prefix, bundle_id, volumes, salt, env, created=""):

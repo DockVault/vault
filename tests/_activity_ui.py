@@ -52,7 +52,8 @@ def open_activity(page: Page):
 def open_activity_with_strip(page: Page):
     """open_activity, then the integrity strip drawn: it comes from its own answer (static/js/audit-integrity.js),
     which may arrive after the list's, and moves the list down when it is drawn. For a test that measures where
-    things are on the page."""
+    things are on the page, signed in as someone whose Activity page asks for the strip (an administrator's): a
+    page that does not ask for it (a temporary credential's) would wait here until the wait runs out."""
     with page.expect_response(lambda r: "/activity/integrity" in r.url, timeout=15000) as integrity:
         open_activity(page)
     if integrity.value.ok:

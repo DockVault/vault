@@ -319,7 +319,10 @@ files except to serve them, and cannot read zero-knowledge ones.
   (a sign-out, a locked or deactivated account's sessions and keys, the close of a session's live SFTP
   connection, the end of a live-monitor connection, the first administrator made from the environment,
   a start that found an address held by accounts differing only in case, a failed sign-in, the
-  administrator who resolved a security alert); they now give the account's id, or no name. A database
+  administrator who resolved a security alert); they now give the account's id, or no name. **Changed in
+  0.36.1:** the SFTP server's lines named a session by the first 8 characters of its token itself, not of the
+  stored hash; they now use the stored hash, as the web lines do, so a line written before names the session
+  differently from one written after. A database
   error's text leaves out the statement's values (**new in 0.33.0**), and an unexpected error, or a
   failed audit, notification or security-event write, is logged by its class and where it was raised.
   Some older error lines still print an error's text (a failed step at start or of the session cleanup,

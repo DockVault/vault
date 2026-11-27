@@ -459,7 +459,7 @@ def test_a_backup_made_before_checksums_restores_with_a_notice(tmp_path, monkeyp
     assert "this backup was made before backups recorded the checksums of their archives" in said
     assert ("this sealed backup was made before backups authenticated their manifest" in said) is sealed
     # Made before 0.34.0, its database was copied while the vault ran: said before the restore and after it.
-    assert said.count("which copied the database while the vault ran") == 2, said
+    assert said.count("which copied the database without pausing the vault") == 2, said
 
 
 def test_a_backup_of_this_tool_says_nothing_of_a_copy_made_while_the_vault_ran(tmp_path, monkeypatch, capsys):
@@ -468,7 +468,7 @@ def test_a_backup_of_this_tool_says_nothing_of_a_copy_made_while_the_vault_ran(t
     capsys.readouterr()
     _restoring_tool(tmp_path, monkeypatch, steps)._do_restore(_restore_args(bundle))
     assert ("start",) in steps
-    assert "copied the database while the vault ran" not in _said(capsys)
+    assert "copied the database without pausing the vault" not in _said(capsys)
 
 
 @pytest.mark.parametrize("manifest,said", [({}, True), ({"dockvault_backup": 1}, True), ({"dockvault_backup": 2}, False),

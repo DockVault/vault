@@ -113,3 +113,13 @@ def test_the_cap_changes_nothing_when_the_epochs_in_use_are_at_or_below_the_curr
     f.encryption_metadata = {"key_version": 2}
     db.commit()
     assert _retire(db, v, olga)["rows_deleted"] == 1 and _epochs(db, v) == [2]
+
+
+def test_a_create_refuses_a_name_sealed_under_a_later_epoch_than_a_new_vaults():
+    """A new vault is at epoch 1, so a create's name sealed under a later one is refused (400) before anything is
+    stored. tests/test_zk_create_requires_sealed_name.py runs it against a deployment; this pins it in every lane."""
+    from pathlib import Path
+    source = (Path(E.__file__).parent / "api_server.py").read_text(encoding="utf-8")
+    at = source.index("            if _name_key_version > 1:\n")
+    assert "Vault name epoch is ahead of the vault's current key epoch." in source[at:at + 300]
+    assert source.index("if _name_key_version < 1 or _name_key_version > 2147483647:") < at
