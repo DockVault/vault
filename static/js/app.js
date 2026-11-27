@@ -13094,6 +13094,7 @@ async function deleteEmailProfile(p) {
 let _editingTemplateId = null;
 let _sendTemplateId = null;
 let _etPreviewTimer = null;
+let _etPreviewRetried = false;     // the one more ask after a busy answer is made
 let _loadFromDefaults = null;   // cached GET /email/default-templates payload
 
 async function loadEmailTemplates() {
@@ -13434,12 +13435,21 @@ async function refreshTemplatePreview() {
         // The ONLY html sink: a SANDBOXED iframe (sandbox="" => scripts disabled), fed the
         // server-sanitized preview. Never innerHTML on the main document.
         iframe.srcdoc = (r && r.html) || '';
+        _etPreviewRetried = false;
     } catch (e) {
+        // A busy answer (503) passes: the preview drawn last stays, and it is asked for once more shortly.
+        if (e && e.status === 503 && !_etPreviewRetried) {
+            _etPreviewRetried = true;
+            clearTimeout(_etPreviewTimer);
+            _etPreviewTimer = setTimeout(refreshTemplatePreview, 1500);
+            return;
+        }
         iframe.srcdoc = '';
     }
 }
 
 function scheduleTemplatePreview() {
+    _etPreviewRetried = false;
     clearTimeout(_etPreviewTimer);
     _etPreviewTimer = setTimeout(refreshTemplatePreview, 400);
 }
