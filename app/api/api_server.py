@@ -281,8 +281,8 @@ async def _lock_wait_ran_out_handler(request: StarletteRequest, exc: Exception):
     while a change that settles many accounts holds it. The statement failed and wrote nothing, and the request's
     transaction ends with the request, so the answer is the busy one: 503 with the wait, which a client tries
     again. What a request had committed before that statement stays, as it stayed under the 500 (approving a
-    held reset link commits the link before it records the approval): the next try is answered as the request
-    then stands. The log has the route as its pattern, never a value of the path and never the statement. Any
+    held reset link commits the link, with the approval's record, before it tells anyone): the next try is
+    answered as the request then stands. The log has the route as its pattern, never a value of the path and never the statement. Any
     other database error is not this handler's: raised again, it is the 500 it was."""
     if getattr(getattr(exc, "orig", None), "pgcode", None) != LOCK_WAIT_RAN_OUT:
         raise exc
@@ -6930,12 +6930,16 @@ def _credential_change(db, actor, target, kind, *, summary, payload, request=Non
         change = cc.record_made(db, kind=kind, target_id=target.id, requester_id=requester_id,
                                 requester_name=requester_name, summary=summary, now=now)
         email_before = target.email
-        result = _apply_credential_change(db, kind, target, payload, actor_id=requester_id,
-                                          actor_name=requester_name, request=request)
         # The address the account had before the change (for an email change, before and after): for the 14
         # days a self-service reset link goes to the old one (_self_service_reset_destination), and the
-        # code that releases the encryption-key envelope goes there (app/core/envelope_hold.py).
-        change.payload = cc.applied_payload(kind, email_before, result)
+        # code that releases the encryption-key envelope goes there (app/core/envelope_hold.py). A reset link's
+        # helpers commit on their own: its record goes into that commit (nothing of it depends on the result).
+        if kind == cc.RESET_LINK:
+            change.payload = cc.applied_payload(kind, email_before, {})
+        result = _apply_credential_change(db, kind, target, payload, actor_id=requester_id,
+                                          actor_name=requester_name, request=request)
+        if kind != cc.RESET_LINK:
+            change.payload = cc.applied_payload(kind, email_before, result)
         return _CredentialOutcome(change, False, result)
     change = cc.hold(db, kind=kind, target_id=target.id, requester_id=requester_id,
                      requester_name=requester_name, summary=summary, payload=payload, now=now)
@@ -14516,6 +14520,8 @@ def _approve_credential_change(db, change, target, *, approver, request=None) ->
     if not cc.claim_approval(db, change, approver_id=approver_id, approver_name=approver_name):
         db.rollback()
         raise HTTPException(status_code=409, detail="That request was already decided, so nothing was changed.")
+    # This approval's own claim, to tell it from another's once a helper has rolled it back (below).
+    claimed = (change.decided_by_id, change.decided_by_name, change.decided_at)
     email_before = target.email
 
     def record(result):
@@ -14547,10 +14553,15 @@ def _approve_credential_change(db, change, target, *, approver, request=None) ->
         # Rolled back here, because the host tool's session commits whatever is left when it ends.
         db.rollback()
         raise
-    if link and change.status != cc.APPROVED:
+    if link and (change.status, change.decided_by_id, change.decided_by_name, change.decided_at) != (
+            cc.APPROVED, *claimed):
         # The emailed link's helper rolled back when the link could not be made, and the claim and the record
-        # with it: nothing was made, and the request is still held.
+        # with it: nothing was made. The rollback released the request's lock, so another approval may have
+        # claimed it since; then that one decided it, not this one.
+        held = change.status == cc.HELD
         db.rollback()
+        if not held:
+            raise HTTPException(status_code=409, detail="That request was already decided, so nothing was changed.")
         raise HTTPException(status_code=503, detail=(
             "The reset link could not be made, so nothing was changed and the request is still waiting. "
             "Try again in a moment."))

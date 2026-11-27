@@ -226,3 +226,66 @@ def test_a_reset_links_follow_ups_go_before_the_link_is_made(monkeypatch, kind, 
     api._apply_credential_change(None, kind, SimpleNamespace(id=uuid.uuid4()), {}, actor_id=uuid.uuid4(),
                                  actor_name="alice")
     assert calls == order
+
+
+def test_a_reset_link_made_at_once_keeps_its_record_when_nothing_commits_after_the_link(factory, monkeypatch):
+    """Made at once (the first change in the window), the link's own commit carries the change's record with the
+    address the account had: the route's later commit (its audit row) may fail and is not waited for."""
+    s = factory()
+    alice = User(username="alice", password_hash="x", role=RoleEnum.ADMIN, is_active=True, is_locked=False)
+    carol = User(username="carol", email="carol@example.test", password_hash="x", role=RoleEnum.USER,
+                 is_active=True, is_locked=False)
+    s.add_all([alice, carol])
+    s.commit()
+    alice_id, carol_id = alice.id, carol.id
+
+    def link_committed(db, kind, target, payload, **_kw):
+        db.commit()                                     # the link's own commit
+        return {"reset_link": "https://vault.example.test/?reset=x", "expires_in_minutes": 5}
+
+    monkeypatch.setattr(api, "_apply_credential_change", link_committed)
+    api._credential_change(s, s.get(User, alice_id), s.get(User, carol_id), cc.RESET_LINK, summary=None,
+                           payload={"delivery": "copy"})
+    s.close()                                           # nothing commits after the link
+    check = factory()
+    try:
+        (row,) = check.query(CredentialChange).all()
+        assert row.status == cc.MADE and cc.address_before(row) == "carol@example.test", row.payload
+    finally:
+        check.close()
+
+
+def test_an_approval_whose_link_was_not_made_tells_a_decision_another_approval_made_meanwhile(factory, monkeypatch):
+    """The emailed link's helper rolled back, which released the request's lock; another administrator approved it
+    before this approval looked again. This one decided nothing: it says so, and tells nobody."""
+    change_id, carol_id, bob_id, dave_id = _setup(factory)
+    announced = []
+
+    def rolled_back_then_decided_elsewhere(db, kind, target, payload, **_kw):
+        db.rollback()
+        other = factory()
+        try:
+            assert cc.claim_approval(other, other.get(CredentialChange, change_id), approver_id=dave_id,
+                                     approver_name="dave")
+            other.commit()
+        finally:
+            other.close()
+        return {"email_sent": False}
+
+    monkeypatch.setattr(api, "_apply_credential_change", rolled_back_then_decided_elsewhere)
+    monkeypatch.setattr(api, "_announce_decided_change", lambda *a, **k: announced.append(a))
+    s = factory()
+    try:
+        with pytest.raises(HTTPException) as refused:
+            api._approve_credential_change(s, s.get(CredentialChange, change_id), s.get(User, carol_id),
+                                           approver=s.get(User, bob_id))
+        assert refused.value.status_code == 409 and "already decided" in refused.value.detail
+    finally:
+        s.close()
+    assert announced == []
+    check = factory()
+    try:
+        assert check.get(CredentialChange, change_id).decided_by_name == "dave"
+        assert check.query(AuditLog).filter(AuditLog.action == "credential_change_approved").count() == 0
+    finally:
+        check.close()
