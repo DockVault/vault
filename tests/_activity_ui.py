@@ -49,6 +49,16 @@ def open_activity(page: Page):
     ready(page)
 
 
+def open_activity_with_strip(page: Page):
+    """open_activity, then the integrity strip drawn: it comes from its own answer (static/js/audit-integrity.js),
+    which may arrive after the list's, and moves the list down when it is drawn. For a test that measures where
+    things are on the page."""
+    with page.expect_response(lambda r: "/activity/integrity" in r.url, timeout=15000) as integrity:
+        open_activity(page)
+    if integrity.value.ok:
+        expect(page.locator("#act-integrity")).to_be_visible(timeout=10000)
+
+
 def ready(page: Page):
     """The list and the band have been read once."""
     expect(page.locator("#act-pager")).to_be_visible(timeout=15000)

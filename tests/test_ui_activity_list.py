@@ -7,8 +7,8 @@ import re
 import pytest
 from playwright.sync_api import Page, expect
 
-from _activity_ui import (activity_admin, failed_sign_in, filter_by_person, login, open_activity, ready,  # noqa: F401
-                          rows, sign_in, sign_out, summary, total_of)
+from _activity_ui import (activity_admin, failed_sign_in, filter_by_person, login, open_activity,  # noqa: F401
+                          open_activity_with_strip, ready, rows, sign_in, sign_out, summary, total_of)
 from conftest import ApiClient, unique
 
 pytestmark = pytest.mark.ui
@@ -319,9 +319,10 @@ def test_every_row_is_one_height_a_status_badge_included(page: Page, anon, activ
 
 
 def test_the_list_stays_put_as_the_detail_opens(page: Page, activity_admin):
-    """The row under the pointer does not move when its detail opens beside it."""
+    """The row under the pointer does not move when its detail opens beside it. Measured once the integrity strip
+    is drawn: drawn between the two measures, it moved the list down by its own height."""
     login(page, activity_admin)
-    open_activity(page)
+    open_activity_with_strip(page)
     before = page.locator("#act-list").bounding_box()
     rows(page).nth(3).click()
     expect(page.locator("#act-detail")).to_be_visible()
