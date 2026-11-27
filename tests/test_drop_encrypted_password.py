@@ -14,7 +14,9 @@ import pytest
 
 pytestmark = pytest.mark.unit
 
-_PG_NAME = "dvhx-pg-dropcol"
+# Its own name each run: two lanes on one host (or two modules here that once shared a name) never remove
+# each other's database.
+_PG_NAME = "dvhx-pg-dropcol-" + secrets.token_hex(4)
 _PG_PW = secrets.token_hex(16)
 _PG_DB = "dropcoldb"
 

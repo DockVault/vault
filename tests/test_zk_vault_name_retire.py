@@ -40,7 +40,9 @@ def _runtime_secrets():
         pass
 
 
-_PG_NAME = "dvhx-pg-vaultname"
+# Its own name each run: two lanes on one host (or two modules here that once shared a name) never remove
+# each other's database.
+_PG_NAME = "dvhx-pg-vaultname-" + secrets.token_hex(4)
 _PG_PW = secrets.token_hex(16)
 _PG_DB = "vaultnamedb"
 

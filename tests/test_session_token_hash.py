@@ -46,7 +46,9 @@ def test_a_token_is_stored_as_its_hash_and_verified_by_hashing_the_presented_tok
 
 # --- the boot rehash (throwaway Postgres) -------------------------------------------------------
 
-_PG_NAME = "dvhx-pg-sesshash"
+# Its own name each run: two lanes on one host (or two modules here that once shared a name) never remove
+# each other's database.
+_PG_NAME = "dvhx-pg-sesshash-" + secrets.token_hex(4)
 _PG_PW = secrets.token_hex(16)
 _PG_DB = "sesshashdb"
 

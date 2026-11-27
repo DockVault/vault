@@ -15,7 +15,9 @@ import pytest
 
 pytestmark = pytest.mark.unit
 
-_PG_NAME = "dvhx-pg-bootstrap"
+# Its own name each run: two lanes on one host (or two modules here that once shared a name) never remove
+# each other's database.
+_PG_NAME = "dvhx-pg-bootstrap-" + secrets.token_hex(4)
 _PG_PW = secrets.token_hex(16)   # generated per run, never a hard-coded secret literal
 _PG_DB = "bootstrapdb"
 
