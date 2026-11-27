@@ -134,6 +134,8 @@ def test_the_optimistic_checks_still_read_from_the_locked_row():
     flat = re.sub(r"\s+", " ", source)
     for label, snippet in (
         ("rotation", "current = getattr(locked, 'dek_version', 1) or 1"),
-        ("retire", "dek_floor = min_in_use if min_in_use is not None else (getattr(locked, 'dek_version', 1) or 1)"),
+        ("retire", "current_epoch = getattr(locked, 'dek_version', 1) or 1 "
+                   "dek_floor = min_in_use if min_in_use is not None else current_epoch"),
+        ("retire's cap", "dek_floor = min(dek_floor, current_epoch)"),
     ):
         assert snippet in flat, f"the {label} path no longer reads its epoch from the locked row"

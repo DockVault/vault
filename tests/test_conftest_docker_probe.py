@@ -84,7 +84,10 @@ def test_an_engine_that_refuses_skips_the_module_too(docker):
         conftest.configured_int_setting("RATE_LIMIT_LOGIN_ATTEMPTS")
 
 
-def test_an_engine_that_answers_and_an_exec_that_does_not_fails(docker):
+def test_an_engine_that_answers_and_an_exec_that_does_not_fails(docker, monkeypatch):
+    # A deployment answers at the tests' address: its stuck exec must not pass green. With nothing there, the same
+    # timeout reads as unset (tests/test_configured_int_setting.py).
+    monkeypatch.setattr(conftest, "deployment_listens", lambda timeout=2.0: True)
     docker.answers.update({"version": (0, "27.3.1\n"), "exec": ("hangs",)})
     with pytest.raises(pytest.fail.Exception, match="RATE_LIMIT_LOGIN_ATTEMPTS"):
         conftest.configured_int_setting("RATE_LIMIT_LOGIN_ATTEMPTS")
