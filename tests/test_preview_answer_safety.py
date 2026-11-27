@@ -57,10 +57,11 @@ def _serve_file():
     raise AssertionError("no _serve_file")
 
 
-def test_both_answers_of_a_preview_carry_the_headers_and_the_preview_type():
+def test_both_answers_of_a_preview_or_a_download_carry_the_headers_and_a_preview_its_type():
     body = _serve_file()
-    # The ranged answer and the whole-file answer: each headers dict adds the preview headers, and each
-    # response picks the preview's type when it is a preview.
-    assert body.count("**(_PREVIEW_HEADERS if is_preview else {})") == 2
+    # The ranged answer and the whole-file answer: each headers dict adds the headers, for a download as for a
+    # preview, and each response picks the preview's type when it is a preview.
+    assert body.count("**_PREVIEW_HEADERS") == 2
+    assert "if is_preview else {}" not in body
     assert body.count("_preview_media_type(mime_type) if is_preview else _safe_media_type(mime_type)") == 2
     assert "media_type=_safe_media_type(mime_type)," not in body.replace(" ", "")

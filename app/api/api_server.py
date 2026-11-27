@@ -23594,8 +23594,9 @@ _SCRIPT_LANGUAGE_NAMES = ("javascript", "ecmascript", "jscript", "livescript", "
 # type the part itself names, so the type of the whole says nothing of what is shown.
 _BROWSER_RUN_SHAPES = ("/xml", "+xml", "multipart/")
 _NOTHING_RUNS_POLICY = "default-src 'none'; sandbox"
-# What a preview answer always carries: a document opened from it runs nothing and loads nothing, and the
-# browser never guesses another type than the one sent.
+# What a preview answer and a signed-in download always carry: a document opened from either runs nothing and
+# loads nothing, and the browser never guesses another type than the one sent. A download is an attachment, so a
+# browser saves it; the policy is for the time it is opened as a page anyway, as the public download's is.
 _PREVIEW_HEADERS = {"Content-Security-Policy": _NOTHING_RUNS_POLICY, "X-Content-Type-Options": "nosniff"}
 
 
@@ -26679,7 +26680,7 @@ async def _serve_file(vault_id, file_id, request, file_password, current_user, d
                 # A preview is for the screen, never for a cache (a shared browser, a proxy).
                 'Cache-Control': 'no-store' if is_preview else 'no-cache',
                 'X-Operation-ID': operation_id,
-                **(_PREVIEW_HEADERS if is_preview else {}),
+                **_PREVIEW_HEADERS,
             }
             if etag:
                 # Conditional, because a row stored without a checksum has no tag to send and a
@@ -26707,7 +26708,7 @@ async def _serve_file(vault_id, file_id, request, file_password, current_user, d
             # A preview is for the screen, never for a cache (a shared browser, a proxy).
             'Cache-Control': 'no-store' if is_preview else 'no-cache',
             'X-Operation-ID': operation_id,
-            **(_PREVIEW_HEADERS if is_preview else {}),
+            **_PREVIEW_HEADERS,
         }
         if rangeable:
             # Advertised only where it is true. Claiming it for a file that would answer a range
