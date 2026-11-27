@@ -166,6 +166,19 @@ def test_no_answer_of_the_rule_is_ever_one_a_browser_runs():
         assert "text/html" not in sent.lower(), stored
 
 
+@pytest.mark.parametrize("stored", ["*/*", "text/*", "*/png", "image/*; q=1", "text/plain;", "text/plain; ",
+                                    "image/png; charset=binary;"])
+def test_a_wildcard_or_a_trailing_empty_parameter_is_no_type_to_send(stored):
+    """A wildcard names a range a client accepts, never the type of a body; an empty last segment is no parameter,
+    and the framework would send it on as a doubled separator."""
+    assert S._safe_media_type(stored) == BYTES
+
+
+@pytest.mark.parametrize("stored", ["image/png", "text/plain; charset=utf-8", "image/png; x=1"])
+def test_a_well_formed_type_is_sent_as_it_is(stored):
+    assert S._safe_media_type(stored) == stored
+
+
 # ---- one list -------------------------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("stored", RUN)

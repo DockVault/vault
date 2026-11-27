@@ -23540,6 +23540,13 @@ def _safe_media_type(value: Optional[str]) -> str:
     kind, slash, subtype = essence.strip().partition("/")
     if not slash or not _is_media_token(kind) or not _is_media_token(subtype):
         return "application/octet-stream"
+    # A wildcard names a range of types a client accepts, never the type of a body: */* or text/* is no answer.
+    if "*" in kind or "*" in subtype:
+        return "application/octet-stream"
+    # An empty segment is not a parameter, the last one included: "text/plain;" passed through unchanged leaves
+    # the framework to render it as "text/plain;; charset=utf-8".
+    if text.endswith(";"):
+        return "application/octet-stream"
 
     while rest:
         parameter, _, rest = rest.partition(";")
