@@ -4818,6 +4818,13 @@ def _changes_second_factor_policy(stored: dict, payload: dict) -> bool:
     return any(key in payload and not same(key, payload[key]) for key in pol.DEFAULTS)
 
 
+# A settings save checked as leaving the second-factor policy and the session limits alone, and confirmed with the
+# ordinary step-up, that would now change them: another save changed them while this one was being confirmed.
+SETTINGS_POLICY_CHANGED_REASON = "settings_policy_changed"
+SETTINGS_POLICY_CHANGED_MEANWHILE = ("The second-factor policy or the session limits were changed while this save "
+                                     "was being confirmed. Load the settings again and save.")
+
+
 def _loosens_session_limits(stored: dict, payload: dict) -> bool:
     """Whether a settings save makes a sign-in able to last longer: the effective session timeout or the
     effective renewal limit after the save is longer than before it (a raised value, or one cleared to a
@@ -4932,6 +4939,13 @@ async def update_settings(
             and _mail_relay.settings_relay(existing) != _mail_relay.settings_relay(stored_settings)):
         raise HTTPException(status_code=409, detail={"reason": _mail_relay.CHANGED_REASON,
                                                      "message": _mail_relay.CHANGED_MEANWHILE})
+    # The step-up was chosen on the settings as they were read first. Merged into them as they are now, a save
+    # checked as leaving the second-factor policy alone, or as not loosening the session limits, would undo
+    # what another save set meanwhile, under a step-up that was not for that: refused instead.
+    if ((_changes_second_factor_policy(existing, payload) and not changes_second_factor)
+            or (_loosens_session_limits(existing, payload) and not loosens_sessions)):
+        raise HTTPException(status_code=409, detail={"reason": SETTINGS_POLICY_CHANGED_REASON,
+                                                     "message": SETTINGS_POLICY_CHANGED_MEANWHILE})
     try:
         payload = zk_rules.settle_switches(payload, existing, _allowed_vault_types())
     except ValueError as exc:
