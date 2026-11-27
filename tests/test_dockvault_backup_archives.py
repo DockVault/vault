@@ -458,6 +458,23 @@ def test_a_backup_made_before_checksums_restores_with_a_notice(tmp_path, monkeyp
     said = _said(capsys)
     assert "this backup was made before backups recorded the checksums of their archives" in said
     assert ("this sealed backup was made before backups authenticated their manifest" in said) is sealed
+    # Made before 0.34.0, its database was copied while the vault ran: said before the restore and after it.
+    assert said.count("which copied the database while the vault ran") == 2, said
+
+
+def test_a_backup_of_this_tool_says_nothing_of_a_copy_made_while_the_vault_ran(tmp_path, monkeypatch, capsys):
+    bundle = _backed_up(tmp_path, monkeypatch, "dvarchnow")
+    steps = []
+    capsys.readouterr()
+    _restoring_tool(tmp_path, monkeypatch, steps)._do_restore(_restore_args(bundle))
+    assert ("start",) in steps
+    assert "copied the database while the vault ran" not in _said(capsys)
+
+
+@pytest.mark.parametrize("manifest,said", [({}, True), ({"dockvault_backup": 1}, True), ({"dockvault_backup": 2}, False),
+                                           ({"dockvault_backup": 3}, False), ("not a manifest", False)])
+def test_only_a_manifest_of_the_format_before_0_34_0_is_a_copy_made_while_the_vault_ran(manifest, said):
+    assert (dv.copied_while_running_note(manifest) is not None) is said
 
 
 def test_an_old_sealed_backup_whose_env_carries_another_seals_line_restores_as_an_old_one(tmp_path, monkeypatch,

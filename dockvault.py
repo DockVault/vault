@@ -2848,6 +2848,19 @@ def manifest_format(manifest):
     return None
 
 
+def copied_while_running_note(manifest):
+    """What a restore says of a backup made by a host tool older than 0.34.0, or None for any other. Such a tool
+    copied the database's files while the vault ran, one after another, so the copy can hold pages from different
+    moments; from 0.34.0 the deployment is paused for the whole backup, and its manifest is of format 2. A format-1
+    manifest is one made before that."""
+    if manifest_format(manifest) != 1:
+        return None
+    return ("This backup was made by a host tool older than 0.34.0, which copied the database while the vault ran: "
+            "its copy may hold pages from different moments. Once the restored vault is running, sign in and open a "
+            "few vaults and files before you rely on it; if the database does not start or reads wrongly, restore "
+            "another backup.")
+
+
 def build_backup_manifest(prefix, bundle_id, volumes, salt, env, created=""):
     """The backup manifest dict (NO secrets): identifies the set + records the salted coupling
     fingerprint of the paired .env. `volumes` is a list of {role, name, archive, sha256, size}: the archive's
@@ -8130,6 +8143,9 @@ class DockVault:
         # mount the extraction uses, all before anything is stopped or cleared (_check_bundle_archives). Each
         # extraction below reads it again and must read the bytes checked here (untar_volume's sha256).
         digests = self._check_bundle_archives(bundle, plan, recorded)
+        live_copy = copied_while_running_note(manifest)
+        if live_copy:
+            print(pal.paint("  Note: " + live_copy, "yellow"))
         # Restore REPLACES the current data with the backup. Confirm loudly for an interactive
         # over-existing restore (mirrors the Reset typed-name gate); --non-interactive --force skips it.
         if existing and interactive:
@@ -8266,6 +8282,8 @@ class DockVault:
                             "is there, %s)." % (restore_incomplete_path(self.root, prefix),
                                                 restore_incomplete_refusers("set '%s'" % prefix)), "red"))
         print(pal.paint("\n  Restored set '%s' (%d volume(s)) + its .env." % (prefix, len(plan)), "green"))
+        if live_copy:
+            print(pal.paint("  " + live_copy, "yellow"))
         # A backup does not carry certs/: a file the restored .env names there may be missing on this host.
         restored_env = self._load_env()
         for key, label, follows in CERTS_FILE_SETTINGS:
