@@ -20933,6 +20933,12 @@ async def create_vault(
             # Bounded to a 32-bit column (a huge value would only fail as a 500 at commit).
             if _name_key_version < 1 or _name_key_version > 2147483647:
                 raise HTTPException(status_code=400, detail="name_key_version out of range.")
+            # A new vault is at key epoch 1 (Vault.dek_version starts there), so its name can only be sealed
+            # under epoch 1: a later epoch names a key no member holds yet, and retire-version would read it as
+            # the lowest epoch in use. The same rule as a rename's.
+            if _name_key_version > 1:
+                raise HTTPException(status_code=400,
+                                    detail="Vault name epoch is ahead of the vault's current key epoch.")
     else:
         if _name is None:
             # 422 (not 400): a missing required field is a validation error, matching the status the

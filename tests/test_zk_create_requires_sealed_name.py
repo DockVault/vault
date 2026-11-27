@@ -75,3 +75,19 @@ def test_standard_vault_with_plaintext_name_is_unaffected(admin):
     r = post_zk(admin, "/vaults", json={"name": unique("std"), "type": "standard"})
     assert r.status_code == 200, r.text
     admin.delete_vault(r.json()["id"])
+
+
+def test_zk_create_sealing_the_name_under_a_later_epoch_is_refused(admin):
+    """A new vault is at key epoch 1, so a name sealed under a later epoch names a key no member holds, and
+    retiring older key versions would read it as the lowest epoch in use. The create is refused and nothing is
+    stored; a name sealed under epoch 1 is accepted (test_zk_create_with_sealed_name_is_accepted)."""
+    ensure_ecc_keypair(admin)
+    with _zk_enabled(admin):
+        payload = _base_zk_payload()
+        payload["enc_name"] = ZK_ENC_NAME_STUB
+        payload["name_key_version"] = 2
+        r = post_zk(admin, "/vaults", json=payload)
+        if r.status_code == 200:
+            admin.delete_vault(r.json()["id"])
+        assert r.status_code == 400, r.text
+        assert "epoch" in r.json().get("detail", "").lower(), r.text

@@ -220,11 +220,12 @@ def test_the_step_up_boot_contract_still_holds():
 
 def test_retire_prunes_proof_rows_only_below_the_current_epoch():
     fn = _function(ECC, "retire_dek_versions")
-    floor = _once(fn, "proof_floor = min(dek_floor, getattr(locked, 'dek_version', 1) or 1)", "retire_dek_versions")
+    cap = _once(fn, "dek_floor = min(dek_floor, current_epoch)", "retire_dek_versions")
+    floor = _once(fn, "proof_floor = dek_floor", "retire_dek_versions")
     prune = _once(fn, "VaultKeyProof.vault_id == locked.id, VaultKeyProof.dek_epoch < proof_floor,",
                   "retire_dek_versions")
     lock = _once(fn, "with_for_update()", "retire_dek_versions")
-    assert lock < floor < prune
+    assert lock < cap < floor < prune
     # Still gated on managing the vault, not on holding its key (pruning is housekeeping, not a key change).
     assert "_can_manage_vault(db, vault, current_user)" in fn and "_holds_current_key" not in fn
 

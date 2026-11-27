@@ -3085,7 +3085,12 @@ async def retire_dek_versions(
     # sealed name (all under the row lock, so the floor can't move before the delete below).
     min_in_use = _lowest_epoch_in_use(db, vault_id, locked)
     # No files => nothing references any epoch; keep only the current epoch's rows.
-    dek_floor = min_in_use if min_in_use is not None else (getattr(locked, 'dek_version', 1) or 1)
+    current_epoch = getattr(locked, 'dek_version', 1) or 1
+    dek_floor = min_in_use if min_in_use is not None else current_epoch
+    # Never above the current epoch: the epochs in use come from client-declared metadata (a file's
+    # key_version, a sealed name's name_key_version), and a floor above the current epoch would delete
+    # every member's current key rows -- the vault key itself, for everyone.
+    dek_floor = min(dek_floor, current_epoch)
 
     # Census, taken before anything is deleted: rows whose label belongs to neither vocabulary.
     # The two modes then treat them in OPPOSITE directions -- hierarchical filters on the label
@@ -3106,10 +3111,9 @@ async def retire_dek_versions(
 
     unclassified_before = _unclassified_ids()
     unclassified = len(unclassified_before)
-    # Key-proof rows of retired epochs go too. The explicit min keeps the current epoch's row even if a
-    # file ever claimed an epoch above the current one: the floor comes from client-declared metadata.
+    # Key-proof rows of retired epochs go too, below the same floor (already capped at the current epoch).
     # The rows authorize key changes; nothing reads data with them, so they never hold the floor up.
-    proof_floor = min(dek_floor, getattr(locked, 'dek_version', 1) or 1)
+    proof_floor = dek_floor
     proof_rows_deleted = db.query(VaultKeyProof).filter(
         VaultKeyProof.vault_id == locked.id, VaultKeyProof.dek_epoch < proof_floor,
     ).delete(synchronize_session=False)
