@@ -2,10 +2,10 @@
 
 The preview is drawn from the server's sanitized copy of the template (POST /email/templates/preview). A busy
 answer (503: the server's cache or database was briefly unavailable) used to blank it as any failure did, so the
-editor showed nothing until the next keystroke. It now keeps the preview drawn last and asks once more a moment
-later; any other failure, or a busy answer to that second ask, still blanks it. Every other ask (an edit, opening
-a template, switching the view) gets its own second ask. Closing the editor drops a second ask still waiting. The
-shipped functions run under Node, lifted out of static/js/app.js verbatim, against stand-ins for the page.
+editor showed nothing until the next keystroke. It now keeps the preview drawn last; any other failure still blanks
+it. Nothing is sent again by itself after a busy answer (the page's rule: tests/test_ui_busy_answer.py): the next
+edit or change of view asks again. Closing the editor drops an ask still waiting. The shipped functions run under
+Node, lifted out of static/js/app.js verbatim, against stand-ins for the page.
 """
 import json
 import shutil
@@ -26,7 +26,7 @@ def _block(head: str, end: str) -> str:
 
 
 LIFTED = (_block("let _etPreviewTimer = null;", "\n")
-          + _block("async function refreshTemplatePreview(retry = false) {", "\n}\n")
+          + _block("async function refreshTemplatePreview() {", "\n}\n")
           + _block("function scheduleTemplatePreview() {", "\n}\n")
           + _block("function closeTemplateEditor() {", "\n}\n"))
 
@@ -48,12 +48,10 @@ const apiRequest = async () => {
     if (a.status) { const e = new Error('no'); e.status = a.status; throw e; }
     return a;
 };
-// Runs what is waiting (the one timer the page holds) and returns the wait it was set for.
 const fire = async () => {
-    const [[id, [fn, ms]]] = [...pending.entries()];
+    const [[id, [fn]]] = [...pending.entries()];
     pending.delete(id);
     await fn();
-    return ms;
 };
 const waiting = () => [...pending.values()].map(([, ms]) => ms);
 """
@@ -68,54 +66,41 @@ def _node(body: str) -> dict:
     return json.loads(done.stdout)
 
 
-def test_a_busy_answer_keeps_the_preview_and_asks_once_more():
-    out = _node("""
-answers = [{ status: 503 }, { html: '<p>fresh</p>' }];
-await refreshTemplatePreview();
-const kept = frame.srcdoc, waits = waiting();
-await fire();
-process.stdout.write(JSON.stringify({ kept, waits, now: frame.srcdoc, asked, left: waiting() }));
-""")
-    assert out == {"kept": "drawn before", "waits": [1500], "now": "<p>fresh</p>", "asked": 2, "left": []}, out
-
-
-def test_a_busy_answer_to_the_second_ask_or_any_other_failure_blanks_it():
-    out = _node("""
-answers = [{ status: 503 }, { status: 503 }];
-await refreshTemplatePreview();
-await fire();
-const twice = [frame.srcdoc, waiting()];
-frame.srcdoc = 'drawn before';
-answers = [{ status: 400 }];
-await refreshTemplatePreview();
-process.stdout.write(JSON.stringify({ twice, refused: [frame.srcdoc, waiting()] }));
-""")
-    assert out == {"twice": ["", []], "refused": ["", []]}, out
-
-
-@pytest.mark.parametrize("how", ["an edit", "a direct ask"])
-def test_every_ask_after_two_busy_answers_gets_its_own_second_ask(how):
-    """An edit (scheduled) or opening another template, switching the view, loading another's text (asked
-    directly): each is a new ask, whatever the asks before it ended with."""
-    ask = ("scheduleTemplatePreview(); await fire();" if how == "an edit" else "await refreshTemplatePreview();")
-    out = _node("""
-answers = [{ status: 503 }, { status: 503 }, { status: 503 }, { html: '<p>b</p>' }];
-await refreshTemplatePreview(); await fire();
-frame.srcdoc = 'drawn before';
-""" + ask + """
-const waits = waiting();
-await fire();
-process.stdout.write(JSON.stringify({ waits, now: frame.srcdoc }));
-""")
-    assert out == {"waits": [1500], "now": "<p>b</p>"}, out
-
-
-def test_closing_the_editor_drops_a_second_ask_still_waiting():
+def test_a_busy_answer_keeps_the_preview_and_sends_nothing_again():
     out = _node("""
 answers = [{ status: 503 }];
 await refreshTemplatePreview();
+process.stdout.write(JSON.stringify({ kept: frame.srcdoc, waiting: waiting(), asked }));
+""")
+    assert out == {"kept": "drawn before", "waiting": [], "asked": 1}, out
+
+
+def test_any_other_failure_blanks_it():
+    out = _node("""
+answers = [{ status: 400 }];
+await refreshTemplatePreview();
+process.stdout.write(JSON.stringify({ now: frame.srcdoc, waiting: waiting() }));
+""")
+    assert out == {"now": "", "waiting": []}, out
+
+
+def test_the_next_edit_after_a_busy_answer_asks_again_and_draws():
+    out = _node("""
+answers = [{ status: 503 }, { html: '<p>fresh</p>' }];
+await refreshTemplatePreview();
+scheduleTemplatePreview();
+const waits = waiting();
+await fire();
+process.stdout.write(JSON.stringify({ waits, now: frame.srcdoc, asked }));
+""")
+    assert out == {"waits": [400], "now": "<p>fresh</p>", "asked": 2}, out
+
+
+def test_closing_the_editor_drops_an_ask_still_waiting():
+    out = _node("""
+scheduleTemplatePreview();
 const before = waiting();
 closeTemplateEditor();
 process.stdout.write(JSON.stringify({ before, after: waiting(), asked, hidden: editor.hidden }));
 """)
-    assert out == {"before": [1500], "after": [], "asked": 1, "hidden": True}, out
+    assert out == {"before": [400], "after": [], "asked": 0, "hidden": True}, out
