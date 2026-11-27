@@ -4937,6 +4937,7 @@ async def update_settings(
         _refuse_mail_relay_change(db, current_user, request, "settings", relay_moved)
     if (_mail_relay.settings_change(existing, payload)
             and _mail_relay.settings_relay(existing) != _mail_relay.settings_relay(stored_settings)):
+        db.rollback()       # releases the settings row now, not at the session's teardown
         raise HTTPException(status_code=409, detail={"reason": _mail_relay.CHANGED_REASON,
                                                      "message": _mail_relay.CHANGED_MEANWHILE})
     # The step-up was chosen on the settings as they were read first. Merged into them as they are now, a save
@@ -4944,6 +4945,7 @@ async def update_settings(
     # what another save set meanwhile, under a step-up that was not for that: refused instead.
     if ((_changes_second_factor_policy(existing, payload) and not changes_second_factor)
             or (_loosens_session_limits(existing, payload) and not loosens_sessions)):
+        db.rollback()
         raise HTTPException(status_code=409, detail={"reason": SETTINGS_POLICY_CHANGED_REASON,
                                                      "message": SETTINGS_POLICY_CHANGED_MEANWHILE})
     try:

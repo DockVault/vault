@@ -1,7 +1,8 @@
 """A zero-knowledge key route that refuses under the vault row lock releases the lock before the refusal leaves it.
 
-Sharing a vault's key (POST /vaults/{id}/members) and rotating it (POST /vaults/{id}/rekey) lock the vault row and
-can refuse after that: a stale epoch, a caller who does not hold the current key, a malformed set of wraps. Left to
+Sharing a vault's key (POST /vaults/{id}/members), rotating it (POST /vaults/{id}/rekey) and storing a member's
+copy of its name index key (PUT /ecc/vaults/{id}/index-key) lock the vault row and can refuse after that: a stale
+epoch, a caller who does not hold the current key, a malformed set of wraps, a member who already has a copy. Left to
 the session's teardown, which runs in the thread pool, the lock outlived the response while a second request on the
 same vault waited for it on the event loop, and every request stalled until the lock wait ran out (about 5 s).
 """
@@ -20,7 +21,7 @@ from _async_run import run_coroutine  # noqa: E402
 
 pytestmark = pytest.mark.unit
 
-ROUTES = ("grant_member_key", "rekey_vault")
+ROUTES = ("grant_member_key", "rekey_vault", "put_vault_index_key")
 
 
 class _Session:
@@ -57,4 +58,4 @@ def test_both_routes_that_lock_the_vault_row_release_it_when_they_refuse(name):
     assert source.count(f"@_released_when_refused\nasync def {name}(") == 1
     # The parameters FastAPI reads are the route's own: the session it rolls back is the one it was given.
     params = inspect.signature(getattr(E, name)).parameters
-    assert {"vault_id", "request", "current_user", "db"} <= set(params), params
+    assert {"vault_id", "current_user", "db"} <= set(params), params
