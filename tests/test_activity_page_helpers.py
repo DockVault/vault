@@ -623,7 +623,8 @@ const timers = new Map(); let next = 1;
 const setTimeout = (fn) => { const id = next++; timers.set(id, fn); return id; };
 const clearTimeout = (id) => { timers.delete(id); };
 const calls = { band: 0 };
-const loadBand = () => { calls.band++; };
+// A read of the band that finds it still disagreeing with the list asks the reconcile again, as applyBand does.
+const loadBand = () => { calls.band++; reconcileTotals(); };
 const setPausedButton = () => {}, catchUp = () => {}, loadNow = () => {}, flushHeldSoon = () => {};
 const renderLive = () => {};
 """
@@ -631,14 +632,17 @@ const renderLive = () => {};
 
 def test_a_pause_cancels_the_second_read_of_the_band_it_found_armed():
     """The band and the list disagree, so the page arms one more read of the band; a pause before it runs cancels
-    it, and the band's numbers stay as they were while paused. Resumed, the page reads the band at once."""
+    it, and the band's numbers stay as they were while paused. Resumed, the page reads the band at once, and as
+    the two still disagree, it arms the second read again: the cancelled one never happened."""
     out = _node(PAUSE_STUBS + PAUSE + """
 reconcileTotals();
 const armed = timers.size;
 setPaused(true);
+const leftArmed = timers.size;
 for (const fn of [...timers.values()]) fn();
 const whilePaused = calls.band;
 setPaused(false);
-process.stdout.write(JSON.stringify({ armed, whilePaused, resumed: calls.band - whilePaused }));
+process.stdout.write(JSON.stringify({ armed, leftArmed, whilePaused, resumed: calls.band - whilePaused,
+                                      armedAgain: timers.size }));
 """)
-    assert out == {"armed": 1, "whilePaused": 0, "resumed": 1}, out
+    assert out == {"armed": 1, "leftArmed": 0, "whilePaused": 0, "resumed": 1, "armedAgain": 1}, out
