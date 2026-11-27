@@ -6626,16 +6626,30 @@ def _apply_credential_change(db, kind, target, payload, *, actor_id, actor_name,
     changers, and the grant is suspended, or ended for a second-factor reset. A change by someone else is
     also kept on every compliance case the account started (app/core/legal_holds.py, after_starter_change)."""
     from app.core import auditor_rights, legal_holds
-    result = _make_credential_change(db, kind, target, payload, actor_id=actor_id, actor_name=actor_name,
-                                     request=request, for_someone_else=for_someone_else,
-                                     link_maker_id=link_maker_id)
+    from app.core import credential_changes as cc
     approved = link_maker_id is not _LINK_MAKER_IS_ACTOR
     someone_else = for_someone_else and actor_id != target.id
-    auditor_rights.after_credential_change(
-        db, target, kind, actor_id=actor_id, actor_name=actor_name, someone_else=someone_else,
-        approved=approved, approver_id=link_maker_id if approved else None)
-    if someone_else:
-        legal_holds.after_starter_change(db, target, kind)
+
+    def follow_ups():
+        auditor_rights.after_credential_change(
+            db, target, kind, actor_id=actor_id, actor_name=actor_name, someone_else=someone_else,
+            approved=approved, approver_id=link_maker_id if approved else None)
+        if someone_else:
+            legal_holds.after_starter_change(db, target, kind)
+
+    def make():
+        return _make_credential_change(db, kind, target, payload, actor_id=actor_id, actor_name=actor_name,
+                                       request=request, for_someone_else=for_someone_else,
+                                       link_maker_id=link_maker_id)
+
+    if kind == cc.RESET_LINK:
+        # The link's helpers commit on their own: the follow-ups go first, so that commit carries them. Each waits
+        # for a row lock, and one that ran out after the link was made would leave the link with its auditor right
+        # unsuspended. Refused before the link is made, the caller rolls them back with the rest.
+        follow_ups()
+        return make()
+    result = make()
+    follow_ups()
     return result
 
 
@@ -14489,6 +14503,27 @@ def _approve_credential_change(db, change, target, *, approver, request=None) ->
         db.rollback()
         raise HTTPException(status_code=409, detail="That request was already decided, so nothing was changed.")
     email_before = target.email
+
+    def record(result):
+        # The address the account had before the change (for an email change, before and after), as for a change
+        # made at once (_credential_change). Nothing else a decided request held is kept.
+        change.payload = cc.applied_payload(kind, email_before, result)
+        db.add(AuditLogger(db).build_row(
+            action="credential_change_approved", status="success", user=approver,
+            username=None if approver is not None else cc.HOST_OPERATOR,
+            resource_type="user", resource_id=str(target.id),
+            details={"kind": kind, "change_id": str(change.id), "target_username": target.username,
+                     "requested_by": requested_by, "approved_by": approver_name,
+                     # A passkey removed on approval writes no passkey_admin_removed row: this one names the key.
+                     **({"passkey_id": payload.get("passkey_id")} if kind == cc.PASSKEY else {})}))
+
+    link = kind == cc.RESET_LINK
+    if link:
+        # A reset link's helpers commit on their own, and the claim with them: the approval's record goes into
+        # that commit, so a failure after it (a lock wait that runs out, a lost connection) cannot leave a link
+        # made under an approval nothing records. Nothing a reset link's record keeps depends on what applying
+        # it returns.
+        record({})
     try:
         # A reset link is handed to the approver, not to the one who asked: its maker is the approver.
         result = _apply_credential_change(db, kind, target, payload, actor_id=requested_by_id,
@@ -14498,17 +14533,15 @@ def _approve_credential_change(db, change, target, *, approver, request=None) ->
         # Rolled back here, because the host tool's session commits whatever is left when it ends.
         db.rollback()
         raise
-    # The address the account had before the change (for an email change, before and after), as for a change
-    # made at once (_credential_change). Nothing else a decided request held is kept.
-    change.payload = cc.applied_payload(kind, email_before, result)
-    db.add(AuditLogger(db).build_row(
-        action="credential_change_approved", status="success", user=approver,
-        username=None if approver is not None else cc.HOST_OPERATOR,
-        resource_type="user", resource_id=str(target.id),
-        details={"kind": kind, "change_id": str(change.id), "target_username": target.username,
-                 "requested_by": requested_by, "approved_by": approver_name,
-                 # A passkey removed on approval writes no passkey_admin_removed row: this one names the key.
-                 **({"passkey_id": payload.get("passkey_id")} if kind == cc.PASSKEY else {})}))
+    if link and change.status != cc.APPROVED:
+        # The emailed link's helper rolled back when the link could not be made, and the claim and the record
+        # with it: nothing was made, and the request is still held.
+        db.rollback()
+        raise HTTPException(status_code=503, detail=(
+            "The reset link could not be made, so nothing was changed and the request is still waiting. "
+            "Try again in a moment."))
+    if not link:
+        record(result)
     db.commit()
     _announce_decided_change(db, change, target, cc.APPROVED, result)
     return {k: result[k] for k in ("reset_link", "expires_in_minutes", "email_sent") if k in result}

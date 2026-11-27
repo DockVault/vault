@@ -150,3 +150,79 @@ def test_an_approval_of_another_kind_names_no_passkey(factory, applied):
         assert row.details["kind"] == cc.RESET_LINK and "passkey_id" not in row.details, row.details
     finally:
         s.close()
+
+
+def test_a_failure_after_the_link_is_made_keeps_the_approval_and_its_record(factory, monkeypatch):
+    """Minting the link commits, and the claim with it. A failure after that (a lost connection, a lock wait that
+    runs out) cannot leave a link made under an approval nothing records: the record went into that commit."""
+    change_id, carol_id, bob_id, _dave = _setup(factory)
+
+    def link_then_fail(db, kind, target, payload, **_kw):
+        db.commit()                                     # the link's own commit
+        raise HTTPException(status_code=503, detail="busy")
+
+    monkeypatch.setattr(api, "_apply_credential_change", link_then_fail)
+    s = factory()
+    try:
+        with pytest.raises(HTTPException):
+            api._approve_credential_change(s, s.get(CredentialChange, change_id), s.get(User, carol_id),
+                                           approver=s.get(User, bob_id))
+    finally:
+        s.close()
+    check = factory()
+    try:
+        row = check.get(CredentialChange, change_id)
+        assert (row.status, row.decided_by_name, row.payload) == (cc.APPROVED, "bob", {"email_at_change": None})
+        (approval,) = check.query(AuditLog).filter(AuditLog.action == "credential_change_approved").all()
+        assert approval.details["change_id"] == str(change_id) and approval.details["approved_by"] == "bob"
+    finally:
+        check.close()
+
+
+def test_a_link_its_helper_could_not_make_leaves_the_request_held(factory, monkeypatch):
+    """The emailed link's helper rolls back when the link cannot be made, and the claim and the record with it:
+    the approval says so instead of announcing a change nothing made."""
+    change_id, carol_id, bob_id, _dave = _setup(factory)
+    announced = []
+
+    def helper_rolled_back(db, kind, target, payload, **_kw):
+        db.rollback()
+        return {"email_sent": False}
+
+    monkeypatch.setattr(api, "_apply_credential_change", helper_rolled_back)
+    monkeypatch.setattr(api, "_announce_decided_change", lambda *a, **k: announced.append(a))
+    s = factory()
+    try:
+        with pytest.raises(HTTPException) as refused:
+            api._approve_credential_change(s, s.get(CredentialChange, change_id), s.get(User, carol_id),
+                                           approver=s.get(User, bob_id))
+        assert refused.value.status_code == 503 and "still waiting" in refused.value.detail
+    finally:
+        s.close()
+    assert announced == []
+    check = factory()
+    try:
+        row = check.get(CredentialChange, change_id)
+        assert (row.status, row.payload) == (cc.HELD, {"delivery": "copy"})
+        assert check.query(AuditLog).filter(AuditLog.action == "credential_change_approved").count() == 0
+    finally:
+        check.close()
+
+
+@pytest.mark.parametrize("kind,order", [(cc.RESET_LINK, ["rights", "cases", "make"]),
+                                        (cc.PASSWORD, ["make", "rights", "cases"])])
+def test_a_reset_links_follow_ups_go_before_the_link_is_made(monkeypatch, kind, order):
+    """A reset link's helpers commit on their own: what follows a change made by someone else (the auditor right
+    suspended, the cases the account started marked) goes before, so that commit carries it. Each waits for a row
+    lock; one that ran out after the link was made would leave the link with the right unsuspended."""
+    import uuid
+    from types import SimpleNamespace
+
+    from app.core import auditor_rights, legal_holds
+    calls = []
+    monkeypatch.setattr(api, "_make_credential_change", lambda *a, **k: calls.append("make") or {})
+    monkeypatch.setattr(auditor_rights, "after_credential_change", lambda *a, **k: calls.append("rights"))
+    monkeypatch.setattr(legal_holds, "after_starter_change", lambda *a, **k: calls.append("cases"))
+    api._apply_credential_change(None, kind, SimpleNamespace(id=uuid.uuid4()), {}, actor_id=uuid.uuid4(),
+                                 actor_name="alice")
+    assert calls == order
