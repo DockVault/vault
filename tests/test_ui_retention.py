@@ -105,9 +105,12 @@ def test_values_show_their_source_and_a_locked_one_its_env_line(page: Page, admi
     expect(hot.locator(".retention-source")).to_have_text("Locked")
     expect(hot).to_contain_text("Set by your provider and locked (SETTINGS_LOCKED_KEYS). Whoever runs the vault changes "
                                 "it: AUDIT_HOT_DAYS=")
+    # The restart that keeps the install's own Compose file, not a bare `docker compose up -d` from the checkout.
+    expect(hot).to_contain_text(" in .env, then restart the vault (python dockvault.py restart).")
     expect(hot.locator("input")).to_have_count(0)
     start = _row(page, "audit_archive_start_after_days")
     expect(start).to_contain_text("Set in .env: AUDIT_ARCHIVE_START_AFTER_DAYS=")
+    expect(start).to_contain_text("Change it there, then restart the vault (python dockvault.py restart).")
     expect(start.locator("input")).to_have_count(0)
     keep = _row(page, "audit_max_days")
     expect(keep.locator("input[type=number]")).to_be_visible()
