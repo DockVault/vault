@@ -643,11 +643,12 @@ def test_the_stalled_event_carries_its_numbers_and_nothing_else(monkeypatch, tmp
     assert "accepted_bytes=17" in line, line
     assert f"window_seconds={WINDOW}" in line, line
     assert f"floor_bytes={FLOOR}" in line, line
-    assert "session=sess1234" in line, line
     assert "secret" not in line and "tmp" not in line and ".pdf" not in line, line
-    # The session token is IDENTIFYING, so only its prefix goes out -- the same slice every other
-    # session line in this server uses. The rest of it must not appear.
-    assert "sess1234efgh" not in line, line
+    # The session is named by the first 8 characters of its token's stored hash, as every other
+    # session line in this server names it and as the database holds it; no part of the token goes out.
+    from app.core.session_hash_utils import hash_session_token
+    assert f"session={hash_session_token('sess1234efgh5678')[:8]}" in line, line
+    assert "sess1234" not in line, line
 
 
 def test_the_stalled_event_separates_what_was_sent_from_what_the_window_saw(monkeypatch):

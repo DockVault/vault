@@ -87,9 +87,16 @@ from app.core import upload_marker
 from app.core import file_expiry
 from sqlalchemy import or_
 
-# Global registry of active transports: session_token -> transport
+# Global registry of active transports: the session token's stored hash -> transport
 active_transports: Dict[str, paramiko.Transport] = {}
 transport_lock = threading.Lock()
+
+
+def _session_ref(token):
+    """What a log line names a session by: the first 8 characters of the token's stored hash, as the database
+    and a revocation signal hold it, never of the token itself."""
+    return hash_session_token(token)[:8] if token else None
+
 
 # Pre-auth connection admission (the SSH MaxStartups equivalent; see settings.sftp_max_connections*).
 # The accept loop builds a worker thread + a paramiko Transport per accepted TCP connection, and the
@@ -778,7 +785,7 @@ class _WriteProgressWatchdog:
         # window that failed it. They are usually different and the difference is the diagnosis:
         # 0 and 0 is a client that opened a file and went away, while 1048576 and 0 is one that
         # sent a megabyte and then stopped. Reporting only the second reads as the first.
-        safe_event('upload.stalled', session=token[:8] or None, bytes=total,
+        safe_event('upload.stalled', session=_session_ref(token), bytes=total,
                    window_seconds=window, floor_bytes=floor, accepted_bytes=accepted)
         try:
             transport = handle._sftp_server.sock.get_transport()
@@ -1245,7 +1252,7 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
                     ActiveSession.is_active == True  # noqa: E712
                 ).first()
                 if not session:
-                    safe_event('session.terminated', session=token[:8])
+                    safe_event('session.terminated', session=_session_ref(token))
                     return False
                 # Enforce the session's HARD expiry on every op, not just at login. A regular
                 # PASSWORD account session now carries an absolute 31-day expires_at (set in
@@ -1259,7 +1266,7 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
                     if _exp.tzinfo is None:
                         _exp = _exp.replace(tzinfo=timezone.utc)
                     if datetime.now(timezone.utc) > _exp:
-                        safe_event('session.expired', session=token[:8])
+                        safe_event('session.expired', session=_session_ref(token))
                         return False
                 # A deactivated temporary credential must not keep a live SFTP
                 # session alive (deactivate revokes access immediately, like the
@@ -1271,7 +1278,7 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
                         TemporaryCredential.id == session.temp_credential_id
                     ).first()
                     if tc is None or not tc.is_active:
-                        safe_event('session.credential-deactivated', session=token[:8])
+                        safe_event('session.credential-deactivated', session=_session_ref(token))
                         return False
                     # The credential's VALIDITY WINDOW (deactivate_at) is tighter than the hard
                     # expiry enforced at the session level above; enforce it too so a
@@ -1282,12 +1289,12 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
                         if _da.tzinfo is None:
                             _da = _da.replace(tzinfo=timezone.utc)
                         if datetime.now(timezone.utc) > _da:
-                            safe_event('session.credential-expired', session=token[:8])
+                            safe_event('session.credential-expired', session=_session_ref(token))
                             return False
                     # A credential whose connection has FINISHED (slot released on close) is
                     # done: refuse any further SFTP op even within its validity window.
                     if getattr(tc, "slot_released_at", None) is not None:
-                        safe_event('session.credential-finished', session=token[:8])
+                        safe_event('session.credential-finished', session=_session_ref(token))
                         return False
                 return True
         except Exception as e:  # noqa: BLE001
@@ -2651,18 +2658,19 @@ def listen_for_terminations():
                 if message.get('type') == 'message':
                     try:
                         data = json.loads(message['data'])
-                        session_token = data.get('session_token')
+                        # The signal carries the token's stored hash, which the transports are keyed by.
+                        session_hash = data.get('session_token')
 
-                        if session_token:
+                        if session_hash:
                             with transport_lock:
-                                transport = active_transports.get(session_token)
+                                transport = active_transports.get(session_hash)
                                 if transport:
-                                    safe_event('session.terminating', session=session_token[:8])
+                                    safe_event('session.terminating', session=session_hash[:8])
                                     transport.close()
-                                    active_transports.pop(session_token, None)
-                                    safe_event('session.terminated.ok', session=session_token[:8])
+                                    active_transports.pop(session_hash, None)
+                                    safe_event('session.terminated.ok', session=session_hash[:8])
                                 else:
-                                    safe_event('session.terminate.not-found', session=session_token[:8])
+                                    safe_event('session.terminate.not-found', session=session_hash[:8])
                     except Exception as e:
                         safe_event('termination-signal.failed', e)
 
@@ -3105,7 +3113,7 @@ def handle_sftp_client(
         if server.session_token:
             with transport_lock:
                 active_transports[hash_session_token(server.session_token)] = transport
-            safe_event('transport.registered', session=server.session_token[:8])
+            safe_event('transport.registered', session=_session_ref(server.session_token))
 
         # Keep connection alive
         while transport.is_active():
@@ -3119,7 +3127,7 @@ def handle_sftp_client(
         if transport and server and server.session_token:
             with transport_lock:
                 active_transports.pop(hash_session_token(server.session_token), None)
-            safe_event('transport.unregistered', session=server.session_token[:8])
+            safe_event('transport.unregistered', session=_session_ref(server.session_token))
 
         # The connection has FINISHED: release this credential's cap slot and end its session, so the
         # slot frees on close rather than lingering to the validity window. State-derived from the
@@ -3132,7 +3140,7 @@ def handle_sftp_client(
                 from app.core.temp_cred_slot import release_for_session
                 with get_db_context() as _slot_db:
                     if release_for_session(_slot_db, _TC, _AS, server.session_token):
-                        safe_event('session.slot-released', session=server.session_token[:8])
+                        safe_event('session.slot-released', session=_session_ref(server.session_token))
             except Exception as _slot_exc:  # noqa: BLE001 -- best-effort; never break teardown
                 safe_event('session.slot-release.failed', _slot_exc)
 

@@ -104,11 +104,16 @@ def test_no_event_carries_a_host_filesystem_path() -> None:
 
 @pytest.mark.unit
 @pytest.mark.crypto_compatibility
-def test_session_tokens_stay_truncated() -> None:
-    """Existing good behaviour. The conversion had to preserve it, not rediscover it."""
+def test_a_session_is_named_by_its_stored_hash_never_by_its_token() -> None:
+    """A line names a session by the first 8 characters of its token's stored hash (`_session_ref`), as the
+    database holds it; the revocation listener already receives that hash and shortens it."""
+    named = 0
     for call in _call_sites():
         if "session=" in call:
-            assert "[:8]" in call, f"a session token is logged untruncated: {call!r}"
+            named += 1
+            assert "session=_session_ref(" in call or "session=session_hash[:8]" in call, (
+                f"a session is logged by something other than its stored hash: {call!r}")
+    assert named >= 10, named
 
 
 @pytest.mark.unit
