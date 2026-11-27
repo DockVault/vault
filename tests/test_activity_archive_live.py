@@ -755,8 +755,9 @@ finally:
     holder.execute(text("SELECT pg_advisory_unlock(:c, :k)"), {"c": ai.CHAIN_LOCK[0], "k": ai.CHAIN_LOCK[1]})
     holder.close()
 out["refused_held"] = refused_rows()
-# The block of the event's day changed: refused with its day, recorded.
-q("UPDATE audit_archive_blocks SET payload = overlay(payload placing '\\xff'::bytea from 40 for 1) "
+# The block of the event's day changed: refused with its day, recorded. One byte flipped, so it always differs
+# (a byte set to a fixed value already held it about one run in 256).
+q("UPDATE audit_archive_blocks SET payload = set_byte(payload, 39, get_byte(payload, 39) # 255) "
   "WHERE day = :d", d=ARCHIVED[1])
 out["altered"] = reveal(at_)
 out["refused_altered"] = refused_rows()

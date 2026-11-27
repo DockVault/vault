@@ -240,7 +240,8 @@ for h in (3, 4):
     add_row(at(h))
 out["stopped"] = passes()
 archive()
-q("UPDATE audit_archive_blocks SET payload = overlay(payload placing decode('00', 'hex') from 20 for 1)")
+# One byte flipped, so it always differs (a byte set to a fixed value already held it about one run in 256).
+q("UPDATE audit_archive_blocks SET payload = set_byte(payload, 19, get_byte(payload, 19) # 255)")
 out["altered"] = report()["failure"]
 q("DELETE FROM audit_archive_blocks")
 out["missing"] = report()["failure"]
