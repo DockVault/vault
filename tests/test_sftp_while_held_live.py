@@ -37,9 +37,12 @@ out["told_with_nothing_held"] = notices()
 db.add(HeldNameHistory(object_id=uuid.uuid4(), vault_id=uuid.uuid4(), kind="file", enc_name="zk2:old",
                        name_key_version=1))
 db.commit()
-first = legal_holds.sftp_while_held(db, now)
+# The pass's time dates the notice only (the processes are looked for on the clock as it is): midday, so the
+# second pass, 30 s later, is the same day whenever the test runs.
+noon = now.replace(hour=12, minute=0, second=0, microsecond=0)
+first = legal_holds.sftp_while_held(db, noon)
 out["answer"] = [first.ok, first.reason, list(first.versions)]
-again = legal_holds.sftp_while_held(db, now + timedelta(seconds=30))
+again = legal_holds.sftp_while_held(db, noon + timedelta(seconds=30))
 out["told"] = notices()
 db.close()
 print(json.dumps(out))
