@@ -231,9 +231,9 @@
             let why;
             if (row.locked) {
                 why = `Set by your provider and locked (SETTINGS_LOCKED_KEYS). Whoever runs the vault changes it: ` +
-                    `${envLine(row)} in .env, then docker compose up -d.`;
+                    `${envLine(row)} in .env, then restart the vault (python dockvault.py restart).`;
             } else if (row.editable === 'env_only') {
-                why = `Set in .env: ${envLine(row)}. Change it there, then run docker compose up -d.`;
+                why = `Set in .env: ${envLine(row)}. Change it there, then restart the vault (python dockvault.py restart).`;
             } else {
                 why = 'Fixed: the same on every install.';
             }

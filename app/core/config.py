@@ -756,7 +756,7 @@ def _validate_runtime_settings(candidate: Settings) -> None:
         raise RuntimeBootstrapError(
             "audit-recording-limit-invalid",
             "A recording limit in .env cannot be read: " + "; ".join(unreadable)
-            + ". Fix the line in .env, then run docker compose up -d.",
+            + ". Fix the line in .env, then restart the vault (python dockvault.py restart).",
         )
 
     from app.core.audit_fingerprints import key_problem

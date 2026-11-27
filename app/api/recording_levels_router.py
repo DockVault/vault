@@ -164,7 +164,7 @@ def refusal(db: Session, latest: ap.Policy, asked: Dict[str, str]):
     for key in ap.POLICY_KEYS:
         if ap.rank(asked[key]) > ap.rank(limits[key]):
             return 400, (f"{ap.LABELS[key]}: .env allows at most {limits[key]}. To record {asked[key]}, add "
-                         f"{env_line(key, asked[key])} to .env, then run docker compose up -d.")
+                         f"{env_line(key, asked[key])} to .env, then restart the vault (python dockvault.py restart).")
     if stricter_than_earlier_releases(asked):
         from app.core.sftp_versions import sftp_same_version
         check = sftp_same_version(db)

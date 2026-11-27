@@ -203,7 +203,7 @@ def test_a_kind_or_a_level_that_does_not_exist_is_refused_before_the_step_up(db,
 def test_a_level_above_the_limit_is_refused_and_names_the_env_line(db, step_up, monkeypatch):
     monkeypatch.setattr(settings, "audit_max_names", "fingerprint")
     user = _admin(db)
-    with refused(400, "AUDIT_MAX_NAMES=full to .env, then run docker compose up -d"):
+    with refused(400, "AUDIT_MAX_NAMES=full to .env, then restart the vault (python dockvault.py restart)."):
         _put(db, user, names="full")
     assert step_up == [] and _versions(db) == [1]
 

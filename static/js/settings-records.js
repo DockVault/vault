@@ -83,7 +83,7 @@
                 label.appendChild(input);
                 label.appendChild(el('span', null, ' ' + choice.label));
                 if (choice.env_line) {
-                    const hint = `Add ${choice.env_line} to .env, then run docker compose up -d`;
+                    const hint = `Add ${choice.env_line} to .env, then restart the vault (python dockvault.py restart)`;
                     label.title = hint;
                     label.appendChild(el('span', 'recording-env-line text-secondary text-sm', ` (${hint})`));
                 }

@@ -992,6 +992,9 @@ def test_a_limit_that_cannot_be_read_refuses_to_start_and_names_the_line(name, m
     assert f"{name} must be one of" in raised.value.safe_message
     assert f"{name}=full" in raised.value.safe_message
     assert "everything" not in raised.value.safe_message
+    # The restart that keeps the install's own Compose file: a bare `docker compose up -d` from the checkout
+    # starts the local trial's stack instead.
+    assert raised.value.safe_message.endswith("then restart the vault (python dockvault.py restart).")
 
 
 @pytest.mark.parametrize("key,bad", [("emails", "shortened"), ("ip", "fingerprint"), ("user_agent", "shortened"),

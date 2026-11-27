@@ -62,7 +62,7 @@ def test_the_table_renders_with_a_forbidden_level_disabled_and_its_env_line(page
     full = ip_row.locator('input[value="full"]')
     expect(full).to_be_visible()
     expect(full).to_be_disabled()
-    expect(ip_row).to_contain_text("Add AUDIT_MAX_IP=full to .env, then run docker compose up -d")
+    expect(ip_row).to_contain_text("Add AUDIT_MAX_IP=full to .env, then restart the vault (python dockvault.py restart)")
     expect(ip_row.locator('input[value="shortened"]')).to_be_checked()
     expect(ip_row).to_contain_text("203.0.113.0/24")
     expect(ip_row).to_contain_text("AUDIT_MAX_IP in .env")
