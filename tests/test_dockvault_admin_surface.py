@@ -162,3 +162,73 @@ def test_setup_says_which_flags_it_did_not_apply_to_an_existing_env():
     source = (ROOT / "dockvault.py").read_text(encoding="utf-8")
     reuse = source[source.index("Reusing the existing .env"):source.index("cfg = self._collect_setup_config(args)")]
     assert "admin_surface_flags_not_applied(args, existing)" in reuse and "Not applied to the existing .env" in reuse
+
+
+# --- where the administration may be reached from -----------------------------------------------------------------
+
+_NETWORK_CASES = ["192.0.2.0/24", "192.0.2.10", "2001:db8::/32", "::1", "nonsense", "10.0.0.1/8", "fe80::1%eth0",
+                  "::ffff:10.0.0.0/104", "300.1.1.1", "192.0.2.0/33"]
+_HOST_CASES = ["admin.example.com", "Admin.Example.COM.", "*.example.com", "admin.example.com:8443", "*",
+               "https://admin.example.com", "[::1]", "10.0.0.1", "bad_name.example", "a.*.example", "*.",
+               "localhost", "127.0.0.1"]
+
+
+@pytest.mark.parametrize("entry", _NETWORK_CASES)
+def test_the_tool_and_the_vault_take_the_same_networks(entry):
+    from _bare_api_env import set_bare_api_env
+    set_bare_api_env()
+    from app.core import admin_access
+    vault = admin_access.problems(type("S", (), {"admin_allowed_networks": entry})())
+    assert [p for p in dv.admin_access_problems({"ADMIN_ALLOWED_NETWORKS": entry})] == vault
+
+
+@pytest.mark.parametrize("entry", _HOST_CASES)
+@pytest.mark.parametrize("allowed", ["", "vault.example.com", "*.example.com,vault.example.com",
+                                     "https://admin.example.com:8443"])
+def test_the_tool_and_the_vault_take_the_same_hosts(entry, allowed):
+    from _bare_api_env import set_bare_api_env
+    set_bare_api_env()
+    from app.core import admin_access
+    vault = admin_access.problems(type("S", (), {"admin_allowed_hosts": entry, "allowed_hosts": allowed})())
+    assert dv.admin_access_problems({"ADMIN_ALLOWED_HOSTS": entry, "ALLOWED_HOSTS": allowed}) == vault
+
+
+def test_the_lists_are_written_quoted_kept_in_a_new_set_and_checked_before_one():
+    env = _env(_base(admin_allowed_networks="192.0.2.0/24,2001:db8::/32", admin_allowed_hosts="admin.example.com"))
+    assert (env["ADMIN_ALLOWED_NETWORKS"], env["ADMIN_ALLOWED_HOSTS"]) == ("192.0.2.0/24,2001:db8::/32",
+                                                                           "admin.example.com")
+    assert "ADMIN_ALLOWED_NETWORKS='192.0.2.0/24'" in dv.build_env_lines(_base(admin_allowed_networks="192.0.2.0/24"))
+    kept = _env(dv.new_set_config({"SERVER_NAME": "v", "ADMIN_ALLOWED_NETWORKS": "192.0.2.0/24"}, "dockvault-vault-a3",
+                                  "a3"))
+    assert kept["ADMIN_ALLOWED_NETWORKS"] == "192.0.2.0/24"
+    with pytest.raises(SystemExit):
+        dv.refuse_an_admin_surface_that_is_none({"ADMIN_ALLOWED_NETWORKS": "192.0.2.0/24,typo"}, dv.Palette(False))
+
+
+def test_status_says_where_the_administration_may_be_reached_from():
+    text, colour = dv.admin_surface_status_line({"ADMIN_ALLOWED_NETWORKS": "192.0.2.0/24"})
+    assert text == "served at the web address; only from 192.0.2.0/24." and colour == "cyan"
+    text, _ = dv.admin_surface_status_line({"ADMIN_SURFACE": "on_demand", "ADMIN_ALLOWED_HOSTS": "admin.example.com"})
+    assert text.endswith("; only from admin.example.com.")
+
+
+def test_setup_takes_the_lists_and_refuses_what_the_vault_would(tmp_path):
+    cfg = _setup(tmp_path, "--admin-allowed-networks", "192.0.2.0/24", "--admin-allowed-hosts", "localhost")
+    assert (cfg["admin_allowed_networks"], cfg["admin_allowed_hosts"]) == ("192.0.2.0/24", "localhost")
+    with pytest.raises(SystemExit):
+        _setup(tmp_path, "--admin-allowed-networks", "10.0.0.1/8")
+    with pytest.raises(SystemExit):
+        _setup(tmp_path, "--admin-allowed-hosts", "https://admin.example.com")
+
+
+def test_setup_lets_the_administrations_host_through_the_host_check_after_the_link_base(tmp_path):
+    """An administration host ALLOWED_HOSTS would refuse goes after its entries: the first, the base of every
+    emailed link, stays."""
+    cfg = _setup(tmp_path, "--admin-allowed-hosts", "admin.example.com,*.ops.example.org,localhost")
+    env = _env(cfg)
+    assert env["ALLOWED_HOSTS"] == "localhost,admin.example.com,*.ops.example.org"
+    assert dv.admin_access_problems(env) == []
+    assert dv.allowed_hosts_value({"server_name": "vault.example.com", "admin_allowed_hosts": ""}) == \
+        "vault.example.com"
+    assert dv.allowed_hosts_value({"server_name": "a.example.com", "web_host_port": 8443,
+                                   "admin_allowed_hosts": "a.example.com"}) == "https://a.example.com:8443"

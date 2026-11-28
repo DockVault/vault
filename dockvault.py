@@ -326,11 +326,15 @@ ADMIN_SURFACES = ("combined", "on_demand")
 # (config key, .env name, the vault's default): written only when they differ from the default, and kept across a
 # fresh volume set. ADMIN_SURFACE is checked first (admin_surface_problem): a value the vault does not take stops
 # the start, and a new set must not quietly drop it to the default.
+# Written in quotes, as ALLOWED_HOSTS is: an address, or a comma-separated list.
+_QUOTED_ADMIN_KEYS = ("admin_surface_url", "admin_allowed_networks", "admin_allowed_hosts")
 ADMIN_SURFACE_ENV_KEYS = (
     ("admin_surface", "ADMIN_SURFACE", "combined"),
     ("admin_api_port", "ADMIN_API_PORT", "8001"),
     ("admin_on_demand_max_minutes", "ADMIN_ON_DEMAND_MAX_MINUTES", "120"),
     ("admin_surface_url", "ADMIN_SURFACE_URL", ""),
+    ("admin_allowed_networks", "ADMIN_ALLOWED_NETWORKS", ""),
+    ("admin_allowed_hosts", "ADMIN_ALLOWED_HOSTS", ""),
 )
 
 # The passkey settings' deployment values (see .env.example): what Settings -> Sign-in methods starts from, and what
@@ -755,9 +759,18 @@ def allowed_hosts_value(cfg):
     server = cfg["server_name"]
     public = cfg.get("web_public_address")
     if public:
-        return public if _allowed_hosts_name(public) == server.lower() else "%s,%s" % (public, server)
-    port = int(cfg.get("web_host_port") or 443)
-    return server if port == 443 else "https://%s:%d" % (server, port)
+        value = public if _allowed_hosts_name(public) == server.lower() else "%s,%s" % (public, server)
+    else:
+        port = int(cfg.get("web_host_port") or 443)
+        value = server if port == 443 else "https://%s:%d" % (server, port)
+    # The administration's host names (ADMIN_ALLOWED_HOSTS) after them, each the Host check would not let through
+    # otherwise: the first entry, the base of every emailed link, stays.
+    for entry in (e.strip() for e in str(cfg.get("admin_allowed_hosts") or "").split(",")):
+        name, wrong = _admin_host_name(entry) if entry else (None, None)
+        allowed = _allowed_hosts_names(value)
+        if name and not any(a == "*" or a == name or (a.startswith("*.") and name.endswith(a[1:])) for a in allowed):
+            value = "%s,%s" % (value, name)
+    return value
 
 
 def passkey_address_note(name):
@@ -1093,9 +1106,13 @@ def admin_surface_status_line(env):
     problems = admin_surface_env_problems(env)
     if problems:
         return ("; ".join(problems) + ": the vault refuses to start with it.", "red")
+    limits = ["from %s" % env[name].strip() for name in ("ADMIN_ALLOWED_NETWORKS", "ADMIN_ALLOWED_HOSTS")
+              if str(env.get(name) or "").strip()]
+    only = ("; only " + " and ".join(limits)) if limits else ""
     if str(env.get("ADMIN_SURFACE") or "combined").strip().lower() == "combined":
-        return None
-    return ("on demand only: the web address never serves the administration (run it from this host).", "cyan")
+        return ("served at the web address" + only + ".", "cyan") if only else None
+    return ("on demand only: the web address never serves the administration (run it from this host)" + only
+            + ".", "cyan")
 
 
 def build_env_lines(cfg):
@@ -1290,7 +1307,7 @@ def build_env_lines(cfg):
         if _cfg_key == "admin_surface":
             _value = _value.lower()
         if _value not in ("", _default):
-            bare(_env_name, "'%s'" % _value if _cfg_key == "admin_surface_url" else _value)
+            bare(_env_name, "'%s'" % _value if _cfg_key in _QUOTED_ADMIN_KEYS else _value)
     # And how much container output Docker keeps, same rule.
     for _cfg_key, _env_name, _default in CONTAINER_LOG_ENV_KEYS:
         if str(cfg.get(_cfg_key) or "").strip() not in ("", _default):
@@ -2609,6 +2626,7 @@ def admin_surface_env_problems(env):
     address = admin_surface_url_problem(env.get("ADMIN_SURFACE_URL"))
     if address:
         problems.append(address)
+    problems.extend(admin_access_problems(env))
     return problems
 
 
@@ -2628,6 +2646,96 @@ def admin_surface_flags_not_applied(args, existing):
         if wanted != now:
             said.append("--%s %s" % (cfg_key.replace("_", "-"), wanted))
     return said
+
+
+def admin_network_problem(entry):
+    """Why ``entry`` (one of ADMIN_ALLOWED_NETWORKS) is no address or range the vault takes, in its words, or
+    None (app/core/admin_access.py reads it the same way)."""
+    import ipaddress
+    if "%" in entry:
+        return "%r names an interface (a zone id): write the address alone" % entry
+    try:
+        net = ipaddress.ip_network(entry, strict=True)
+    except ValueError as wrong:
+        if "host bits set" in str(wrong):
+            return ("%r has host bits set: write %s for the range, or the address alone"
+                    % (entry, ipaddress.ip_network(entry, strict=False)))
+        return "%r is not an address or a range" % entry
+    if net.version == 6 and net.prefixlen >= 96 and net.network_address.ipv4_mapped is not None:
+        return "%r is an IPv4 range written as IPv6: write it in IPv4" % entry
+    return None
+
+
+def _admin_host_name(entry):
+    """``entry`` (one of ADMIN_ALLOWED_HOSTS) as the vault reads it, or (None, why not)."""
+    import ipaddress
+    text = entry.strip().lower()
+    if "://" in text or "/" in text:
+        return None, "%r is not a host name: write the name alone (admin.example.com)" % entry
+    if text.startswith("["):
+        return None, "%r is an address: list addresses in ADMIN_ALLOWED_NETWORKS" % entry
+    if text.count(":") == 1:
+        text = text.split(":", 1)[0]
+    text = text.rstrip(".")
+    if text in ("*", "*.", "0.0.0.0", ""):
+        return None, "%r allows any host: leave ADMIN_ALLOWED_HOSTS empty for that" % entry
+    name = text[2:] if text.startswith("*.") else text
+    if "*" in name or ":" in name or not all(part and len(part) <= 63 for part in name.split(".")) \
+            or not all(ch.isalnum() or ch in "-." for ch in name):
+        return None, "%r is not a host name or a *. pattern" % entry
+    try:
+        ipaddress.ip_address(name)
+        return None, "%r is an address: list addresses in ADMIN_ALLOWED_NETWORKS" % entry
+    except ValueError:
+        pass
+    return text, None
+
+
+def _allowed_hosts_names(raw):
+    """The host names the vault's Host check takes from ALLOWED_HOSTS (none: every host)."""
+    from urllib.parse import urlsplit
+    names = []
+    for entry in (e.strip() for e in str(raw or "").split(",")):
+        if not entry:
+            continue
+        if "://" in entry:
+            try:
+                name = urlsplit(entry).hostname or ""
+            except ValueError:
+                name = ""
+        else:
+            bare = entry.split("/", 1)[0].lower()
+            wild = bare in ("*", "0.0.0.0") or bare.startswith(".") or "*" in bare
+            name = bare if wild or bare.count(":") != 1 else bare.split(":", 1)[0]
+        if name and name not in names:
+            names.append(name)
+    if names:          # the vault's Host check always lets its own health probe through
+        names += [h for h in ("localhost", "127.0.0.1") if h not in names]
+    return names
+
+
+def admin_access_problems(env):
+    """What the vault would refuse at its start in ADMIN_ALLOWED_NETWORKS and ADMIN_ALLOWED_HOSTS, one sentence
+    each: every entry must read (an entry dropped could leave a list empty, which allows any), and each host must
+    pass the Host check ALLOWED_HOSTS sets."""
+    env = env or {}
+    out = []
+    for entry in (e.strip() for e in str(env.get("ADMIN_ALLOWED_NETWORKS") or "").split(",")):
+        wrong = admin_network_problem(entry) if entry else None
+        if wrong:
+            out.append("ADMIN_ALLOWED_NETWORKS: " + wrong)
+    allowed = _allowed_hosts_names(env.get("ALLOWED_HOSTS"))
+    for entry in (e.strip() for e in str(env.get("ADMIN_ALLOWED_HOSTS") or "").split(",")):
+        if not entry:
+            continue
+        name, wrong = _admin_host_name(entry)
+        if wrong:
+            out.append("ADMIN_ALLOWED_HOSTS: " + wrong)
+        elif allowed and not any(a == "*" or a == name or (a.startswith("*.") and name.endswith(a[1:]))
+                                 for a in allowed):
+            out.append("ADMIN_ALLOWED_HOSTS: %r is not in ALLOWED_HOSTS, whose Host check would refuse it before "
+                       "the administration is reached: add it there too" % entry)
+    return out
 
 
 def refuse_an_admin_surface_that_is_none(env, pal):
@@ -6411,6 +6519,11 @@ class DockVault:
         why = admin_surface_url_problem(admin_surface_url)
         if why:
             self._fail(why)
+        admin_networks = (a("admin_allowed_networks") or "").strip() or None
+        admin_hosts = (a("admin_allowed_hosts") or "").strip() or None
+        wrong = admin_access_problems({"ADMIN_ALLOWED_NETWORKS": admin_networks, "ADMIN_ALLOWED_HOSTS": admin_hosts})
+        if wrong:
+            self._fail("; ".join(wrong))
         # What the audit log may record of personal data at most (RECORDING_PRESETS).
         preset, lock_levels = a("recording_preset"), bool(a("lock_recording_levels"))
         if interactive and not preset:
@@ -6459,6 +6572,12 @@ class DockVault:
             print(pal.paint("  Note: %s" % passkey_note, "yellow"))
         # (No deployment of this checkout runs to be asked about the passkeys made elsewhere: there is no .env yet. A
         # re-run and restart say that, _say_sign_in_address.)
+        # The administration's hosts, as the vault reads them (ALLOWED_HOSTS gets each one it would refuse).
+        wrong = admin_access_problems({"ADMIN_ALLOWED_HOSTS": admin_hosts, "ALLOWED_HOSTS": allowed_hosts_value(
+            {"server_name": server, "web_public_address": web_public, "web_host_port": web_port,
+             "admin_allowed_hosts": admin_hosts})})
+        if wrong:
+            self._fail("; ".join(wrong))
 
         return {
             "server_name": server,
@@ -6485,6 +6604,8 @@ class DockVault:
             "admin_api_port": admin_api_port,
             "admin_on_demand_max_minutes": admin_max_minutes,
             "admin_surface_url": admin_surface_url,
+            "admin_allowed_networks": admin_networks,
+            "admin_allowed_hosts": admin_hosts,
             # SFTP staging tmpfs size — install-time only (a deploy-time infra knob, not a live
             # limit, so it is not in the Limits menu). --sftp-staging-tmpfs-mb or hand-edit .env.
             "sftp_staging_tmpfs_mb": (getattr(args, "sftp_staging_tmpfs_mb", None) if args else None),
@@ -10958,6 +11079,13 @@ def build_parser():
     sp.add_argument("--admin-surface-url", dest="admin_surface_url",
                     help="the address of the administration (https://admin.example.com), for the web app to show "
                          "administrators a link to it")
+    sp.add_argument("--admin-allowed-networks", dest="admin_allowed_networks",
+                    help="addresses and ranges the administration may be reached from, comma-separated "
+                         "(192.0.2.0/24,2001:db8::/32); empty allows any. The client address is the one "
+                         "TRUSTED_PROXIES decides")
+    sp.add_argument("--admin-allowed-hosts", dest="admin_allowed_hosts",
+                    help="host names (or *.example.com) the administration answers to, comma-separated; each "
+                         "must also be in ALLOWED_HOSTS when that is set")
     sp.add_argument("--sftp-kex-policy", dest="sftp_kex_policy", choices=SFTP_KEX_POLICIES,
                     help="how SFTP agrees the keys that encrypt a connection: default agrees the hybrid "
                          "post-quantum exchange with every client that lists it first (the client's order "

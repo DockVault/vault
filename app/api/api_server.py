@@ -797,6 +797,10 @@ class ClientIPMiddleware:
             reset_client_ip(token)
 
 
+# Where the administration may be reached from (ADMIN_ALLOWED_NETWORKS, ADMIN_ALLOWED_HOSTS): just inside the client
+# address, before anything reads the body, checks a session or counts the request (app/core/admin_access.py).
+from app.core.admin_access import AdminAccessMiddleware  # noqa: E402
+app.add_middleware(AdminAccessMiddleware)
 app.add_middleware(ClientIPMiddleware)
 
 # Host-header allowlist (opt-in). Empty ALLOWED_HOSTS => permissive ['*'] (a self-hosted vault's
@@ -2029,6 +2033,11 @@ def _user_for_token(token, db) -> User:
         # Fail SAFE: a temp session (is_temporary + session_token) whose scope row can't be loaded must
         # still be flagged, so it can never fall through require_interactive_admin as an interactive admin.
         user._is_temp_session = bool(is_temporary and session_token)
+    # From outside ADMIN_ALLOWED_NETWORKS / ADMIN_ALLOWED_HOSTS no administrator power applies, also where a hop to
+    # another thread does not carry the request's context (app/core/admin_access.py).
+    from app.core import admin_access as _access
+    if _access.request_refused():
+        user._admin_power_withheld = True
     return user
 
 
@@ -10923,14 +10932,16 @@ def _ws_session_invalid(session_token: str, user_id: str, is_temporary: bool) ->
         return False
 
 
-def _ws_sees_activity(user_id: str, is_temporary: bool) -> bool:
+def _ws_sees_activity(user_id: str, is_temporary: bool, refused: bool = False) -> bool:
     """Whether a live socket's session may receive the Activity signal: an administrator's own
     interactive session, or an auditor's whose right is in force, the same rule as the Activity page
     (app/api/activity_viewer.py). A temporary credential is not, even an administrator's. Fails closed
     on an error. Never where this process does not serve the administration (app/core/surfaces.py): there the
     Activity page is not served, and neither is its signal, to an auditor either."""
     from app.core.admin_power import administration_served_here
-    if is_temporary or not administration_served_here():
+    # ``refused``: the socket came from outside ADMIN_ALLOWED_NETWORKS / ADMIN_ALLOWED_HOSTS. Said explicitly, since
+    # this runs in a thread that does not carry the request's context (app/core/admin_access.py).
+    if is_temporary or refused or not administration_served_here():
         return False
     try:
         from app.core import auditor_rights
@@ -11139,10 +11150,12 @@ async def websocket_monitor_endpoint(websocket: WebSocket):
         # session may open the Activity page is re-checked with the session itself (below), so a
         # demoted administrator stops receiving the signal.
         from app.core import socket_frames as _socket_frames
+        from app.core import admin_access as _access
+        _refused_outside = _access.request_refused()        # set for this socket's whole life
         viewer = _socket_frames.Viewer(
             user_id=str(user_id), is_temporary=bool(is_temporary),
             sees_activity=await asyncio.get_event_loop().run_in_executor(
-                None, _ws_sees_activity, user_id, is_temporary))
+                None, _ws_sees_activity, user_id, is_temporary, _refused_outside))
 
         # Subscribe to the Redis channels. Every call on the subscription goes through the feed, one at a time,
         # and its own client (app/core/monitor_feed.py). A temporary credential's socket receives no frame of
@@ -11179,7 +11192,7 @@ async def websocket_monitor_endpoint(websocket: WebSocket):
                             print("[WS] session revoked/terminated; closing live socket")
                             break
                         if viewer.sees_activity and not await asyncio.get_event_loop().run_in_executor(
-                                None, _ws_sees_activity, user_id, is_temporary):
+                                None, _ws_sees_activity, user_id, is_temporary, _refused_outside):
                             viewer = viewer._replace(sees_activity=False)
                     if feed is None:
                         # Nothing to forward: wait as long as a poll would, then check again.
@@ -30902,6 +30915,10 @@ from app.core import surfaces as _surfaces  # noqa: E402
 _unserved_routes = _surfaces.drop_unserved_routes(app)
 if _unserved_routes:
     print(f"Surface {_surfaces.current_surface()}: {_unserved_routes} administration routes are not served here")
+# A request from outside ADMIN_ALLOWED_NETWORKS / ADMIN_ALLOWED_HOSTS is not matched by any administration route it
+# reaches (app/core/admin_access.py): the router answers it as a deployment without them would.
+from app.core import admin_access as _admin_access  # noqa: E402
+_admin_access.hide_from_refused(app)
 
 
 def _should_warn_plaintext_transport(use_https, environment, trusted_proxies):
@@ -30937,6 +30954,8 @@ if __name__ == "__main__":
     # that covers the Docker gateway (a range no longer trusts it; app/core/net_utils.py).
     from app.core.net_utils import trust_warnings
     for _warning in trust_warnings():
+        print(f"\n⚠️  WARNING: {_warning}")
+    for _warning in _admin_access.warnings():
         print(f"\n⚠️  WARNING: {_warning}")
 
     if _should_warn_plaintext_transport(settings.api_use_https, settings.environment, settings.trusted_proxies):

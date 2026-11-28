@@ -242,7 +242,9 @@ def test_every_read_of_allowed_hosts_in_setup_takes_its_name_or_keeps_it_whole()
     its scheme and port: the address setup's summary gives first (_allowed_hosts_link_base), the note an update
     gives on it (sign_in_address_note), what a setup re-run and a restart say before the vault is recreated there
     (_say_sign_in_address), and status's sign-in lines, whose every use of it judges it as an address
-    (sign_in_address_note, passkey_host, allowed_hosts_port_note). One read keeps it, whole, for a fresh volume set."""
+    (sign_in_address_note, passkey_host, allowed_hosts_port_note). One read keeps it, whole, for a fresh volume set.
+    And one takes the names the vault's Host check lets through, every entry's (_allowed_hosts_names), to tell
+    whether the administration's hosts (ADMIN_ALLOWED_HOSTS) pass it."""
     import ast
     tree = ast.parse((ROOT / "dockvault.py").read_text(encoding="utf-8"))
     parents = {id(child): node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
@@ -258,7 +260,7 @@ def test_every_read_of_allowed_hosts_in_setup_takes_its_name_or_keeps_it_whole()
         by.setdefault(through(n), []).append(n)
     assert {name: len(found) for name, found in by.items()} == {
         "_allowed_hosts_name": 3, "_allowed_hosts_link_base": 1, "sign_in_address_note": 1,
-        "_say_sign_in_address": 2, None: 2}, shown
+        "_say_sign_in_address": 2, "_allowed_hosts_names": 1, None: 2}, shown
     # The two read for no call: one is kept whole for a fresh volume set, and the other is status's sign-in lines',
     # every use of which judges it as an address.
     kept, held = sorted(by[None], key=lambda n: isinstance(parents[id(n)], ast.Assign))

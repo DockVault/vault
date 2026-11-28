@@ -399,6 +399,10 @@ ACTIONS: Tuple[AuditAction, ...] = (
     # administrator's account (or one above their role): refused (app/core/account_authority.py).
     AuditAction("account_change_refused_role", "security", "Change to a higher role's account refused",
                 "warning"),
+    # A request from outside ADMIN_ALLOWED_NETWORKS / ADMIN_ALLOWED_HOSTS that would have reached an administration
+    # route (app/core/admin_access.py): answered as a path that does not exist; at most one row per source in a while.
+    AuditAction("admin_access_refused_outside", "security",
+                "Administration refused: outside the allowed networks or hosts", "warning"),
     AuditAction("admin_access_denied", "security", "Admin-only action refused", "warning"),
     AuditAction("device_access_denied", "security", "Device management refused", "warning"),
     AuditAction("device_secret_reuse_revoke", "security", "Old device key reused, device revoked", "warning"),

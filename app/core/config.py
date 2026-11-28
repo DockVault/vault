@@ -214,6 +214,13 @@ class Settings(BaseSettings):
     # administrators a link to it. Empty (the default): no link. A full http or https address, with no user name,
     # password, query or fragment; anything else stops the start.
     admin_surface_url: str = Field(default="")
+    # Where the administration may be reached from, on every surface that serves it (combined too;
+    # app/core/admin_access.py). ADMIN_ALLOWED_NETWORKS: addresses and ranges (IPv4, IPv6) the client address (as
+    # TRUSTED_PROXIES decides it) must be in. ADMIN_ALLOWED_HOSTS: host names (or *.patterns) the Host header must
+    # name. Comma-separated; empty (the default) allows any. Outside, every administration route answers as a path
+    # that does not exist, and Activity records the attempt. An entry that does not read stops the start.
+    admin_allowed_networks: str = Field(default="")
+    admin_allowed_hosts: str = Field(default="")
 
     # Environment Configuration
     environment: str = Field(default="production")  # Options: development, production

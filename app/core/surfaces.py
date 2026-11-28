@@ -540,7 +540,8 @@ def address_problem(value):
 
 def setting_problems(candidate) -> list:
     """What is wrong with how ``candidate`` (the settings) says to serve the administration, one sentence each:
-    ADMIN_SURFACE, ADMIN_API_PORT (a port of its own on demand), ADMIN_ON_DEMAND_MAX_MINUTES and ADMIN_SURFACE_URL.
+    ADMIN_SURFACE, ADMIN_API_PORT (a port of its own on demand), ADMIN_ON_DEMAND_MAX_MINUTES, ADMIN_SURFACE_URL, and
+    ADMIN_ALLOWED_NETWORKS and ADMIN_ALLOWED_HOSTS (app/core/admin_access.py).
     Empty when the start may go on. None of them is a secret, so each sentence names its value."""
     problems = []
     mode = str(getattr(candidate, "admin_surface", COMBINED))
@@ -563,6 +564,8 @@ def setting_problems(candidate) -> list:
     address = address_problem(getattr(candidate, "admin_surface_url", ""))
     if address:
         problems.append(address)
+    from app.core import admin_access          # where the administration may be reached from
+    problems.extend(admin_access.problems(candidate))
     return problems
 
 

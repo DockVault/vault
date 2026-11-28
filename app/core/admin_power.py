@@ -18,7 +18,7 @@ so no check answers differently from before. tests/test_admin_power.py fails on 
 administrator role anywhere else in app/; a query over accounts (``User.role == RoleEnum.ADMIN``) is not a check of
 a request, and is left as it is.
 """
-from app.core import surfaces
+from app.core import admin_access, surfaces
 from app.core.models import RoleEnum
 
 
@@ -34,9 +34,11 @@ def holds_admin_role(account) -> bool:
 
 
 def administration_served_here() -> bool:
-    """Whether this process serves the administration (the admin surface, or a combined one). The rights that act
-    only inside the administration, an auditor's among them, ask this too: on the user surface none of them acts."""
-    return surfaces.allows_admin_power(surfaces.current_surface())
+    """Whether the administration is served to the request in progress: this process serves it (the admin surface,
+    or a combined one) and the request did not come from outside ADMIN_ALLOWED_NETWORKS / ADMIN_ALLOWED_HOSTS
+    (app/core/admin_access.py). The rights that act only inside the administration, an auditor's among them, ask this
+    too: where it is False none of them acts."""
+    return surfaces.allows_admin_power(surfaces.current_surface()) and not admin_access.request_refused()
 
 
 def acts_as_admin(account) -> bool:
