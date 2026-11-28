@@ -10193,6 +10193,7 @@ const _NOTIF_TARGET_SECTION = { '#shared': 'shared', '#temp-creds': 'temp-creds'
 const _NOTIF_TARGET_OPEN = {
     '#profile': () => openUserSettingsModal(),
     '#settings/signin': () => _openSettingsTab('signin'),
+    '#settings/security': () => _openSettingsTab('security'),
 };
 // A notice about one vault opens it: "#vault/" and its id, nothing else (a zero-knowledge vault's name is
 // sealed, so a notice can only name it by id). The id is matched in full before it is used.

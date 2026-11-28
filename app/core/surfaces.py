@@ -417,6 +417,8 @@ ROUTES = {
     "PUT /second-factor/actions/{key}": ADMIN,
     "GET /settings": ADMIN,
     "PUT /settings": ADMIN,
+    "GET /settings/admin-access": ADMIN,
+    "PUT /settings/admin-access/{setting}": ADMIN,
     "POST /settings/audit-integrity/acknowledge": ADMIN,
     "GET /settings/audit-integrity/warnings": ADMIN,
     "DELETE /settings/brand/asset/{slot}": ADMIN,

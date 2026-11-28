@@ -98,7 +98,7 @@ SPEC_MODULES: tuple[str, ...] = ("app.core.rate_limit_settings", "app.core.setti
                                  "app.core.audit_privacy", "app.core.compliance_settings", "app.core.audit_integrity",
                                  "app.core.audit_archive", "app.core.person_erase", "app.core.working_records",
                                  "app.core.settings_pages", "app.core.audit_rewrite", "app.core.webauthn_settings",
-                                 "app.core.sso_settings")
+                                 "app.core.sso_settings", "app.core.admin_access_settings")
 
 # Keys that only .env sets and that no registry spec describes. PUT /settings refuses them too (settings_refusal),
 # so a settings save can never look as if it had changed one: nothing reads them from the settings store.
@@ -106,8 +106,12 @@ SPEC_MODULES: tuple[str, ...] = ("app.core.rate_limit_settings", "app.core.setti
 #   ZK_ENVELOPE_HOLD_DAYS: how many days after an administrator changed an account's sign-in details its
 #     encryption key is released to a browser only after an emailed code (app/core/envelope_hold.py).
 #   AUDIT_CHAIN_KEY, AUDIT_CHAIN_HEAD_FILE: the audit chain's key and where the server keeps the chain's head.
+#   ADMIN_ALLOWED_NETWORKS, ADMIN_ALLOWED_HOSTS: where the administration may be reached from
+#     (app/core/admin_access.py). An administrator narrows them in Settings, Security, through settings of their
+#     own (app/core/admin_access_settings.py), never by writing these names.
 ENV_ONLY_KEYS: frozenset[str] = frozenset({"ZK_KEY_PROOF_ENFORCE", "ZK_ENVELOPE_HOLD_DAYS", "AUDIT_CHAIN_KEY",
-                                           "AUDIT_CHAIN_HEAD_FILE"})
+                                           "AUDIT_CHAIN_HEAD_FILE", "ADMIN_ALLOWED_NETWORKS",
+                                           "ADMIN_ALLOWED_HOSTS"})
 
 # How prominently the Settings pages show a setting: essential ones on the page, advanced ones behind "Show
 # advanced settings (N)". The rule: essential is what most administrators change in their first month.
@@ -761,6 +765,13 @@ def stamp() -> Optional[int]:
     return _cache.stamp
 
 
+def held() -> dict:
+    """This process's copy of the stored values, key -> (value, version), as it stands: the object itself, which a
+    refresh replaces whole when anything changed and never alters in place. A caller that caches what it worked out
+    from the copy compares this object (``is``) to tell whether the copy moved since. Read it, never change it."""
+    return _cache.rows
+
+
 def start(session_factory=None, *, interval: float = REFRESH_SECONDS, load_now: bool = True) -> threading.Thread:
     """At a process's start: refuse to go on while the specs cannot be honoured, load the stored values,
     and keep them fresh on a daemon thread. Says which SETTINGS_LOCKED_KEYS entries name nothing.
@@ -801,8 +812,6 @@ def store(db, key: str, value, *, by_id=None, by_name: Optional[str] = None, now
     clears it, so the deployment's value applies again. It does not commit: the caller commits, with the
     audit row of the change, and then calls refresh(). Raises SettingRefused for a key nobody registered,
     a setting the panel may not change or the deployment has locked, and an invalid value."""
-    from sqlalchemy import func, text
-    from app.core.models import ManagedSetting
     spec = spec_for(key)
     if spec is None:
         raise SettingRefused(f"{key} is not a setting the panel manages")
@@ -814,6 +823,24 @@ def store(db, key: str, value, *, by_id=None, by_name: Optional[str] = None, now
         why = check_value(spec, value)
         if why is not None:
             raise SettingRefused(why)
+    return _write(db, key, value, by_id=by_id, by_name=by_name, now=now)
+
+
+def clear(db, key: str, *, by_name: Optional[str], now: Optional[datetime] = None) -> int:
+    """Clear the administrators' stored value for ``key`` in ``db``'s transaction (None, with a new version, so
+    the deployment's value applies again) and return its version: the host's way back, for the server's operator
+    (app/core/host_operator.py). Unlike store() it ignores the deployment's lock and whether the panel may change
+    the setting: a lock sets a stored value aside without removing it, and the value comes back when the lock is
+    lifted, so the host must be able to remove it while the lock stands. It only ever writes None. It does not
+    commit. Raises SettingRefused for a key nobody registered."""
+    if spec_for(key) is None:
+        raise SettingRefused(f"{key} is not a setting the panel manages")
+    return _write(db, key, None, by_id=None, by_name=by_name, now=now)
+
+
+def _write(db, key: str, value, *, by_id, by_name: Optional[str], now: Optional[datetime]) -> int:
+    from sqlalchemy import func, text
+    from app.core.models import ManagedSetting
     if db.bind is not None and db.bind.dialect.name == "postgresql":
         # Versions are one sequence across the table, so that the highest one moves on every change. Two
         # stores at once would otherwise read the same highest version.

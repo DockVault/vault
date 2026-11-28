@@ -333,6 +333,22 @@ DEFAULT_TEMPLATES: dict[str, dict] = {
             "<p><small>Sent by {{vault.name}}.</small></p>"
         ),
     },
+    "admin_access_change": {
+        "name": "Where the administration can be reached from",
+        "subject": "A change to where the {{vault.name}} administration can be reached from",
+        "body_html": (
+            "<h2>A change to where the administration can be reached from</h2>"
+            "<p>Hi {{user.username}},</p>"
+            "<p>{{action.change}}</p>"
+            "<p>When: {{action.when}}</p>"
+            "<p>By: {{action.by}}</p>"
+            "<p>If you did not expect this, check Settings, Security at once. If no administrator can reach the "
+            "administration any more, the server's operator undoes the change from the host, in the web container: "
+            "<code>python -m app.core.host_operator clear-admin-access --confirm clear-admin-access</code></p>"
+            "<hr>"
+            "<p><small>Sent by {{vault.name}}.</small></p>"
+        ),
+    },
     "recorded_values_removal": {
         "name": "Removal of recorded values",
         "subject": "A removal of recorded values in the {{vault.name}} audit log",
@@ -451,6 +467,10 @@ _ACTION_META: tuple[tuple[str, str, str, str], ...] = (
      "an administrator unlinks an identity, when an account's owner unlinks an identity whose provider could hold "
      "the account to its own sign-in, and when the vault gives privileged accounts their password sign-in back -- "
      "says what, when and by whom.", SYSTEM),
+    ("admin_access_change", "Where the administration can be reached from",
+     "Sent to every administrator when the networks or the host names the administration can be reached from are "
+     "narrowed, changed or cleared in Settings, Security, or cleared by the server's operator from the host -- says "
+     "what, when and by whom, and how the operator undoes it from the host.", SYSTEM),
     ("recorded_values_removal", "Removal of recorded values",
      "Sent to every administrator when a removal of the values the audit log recorded under earlier "
      "recording levels is asked for, cancelled or completed — says what, when and by whom.", SYSTEM),

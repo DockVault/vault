@@ -17,6 +17,8 @@ network::
     python -m app.core.host_operator clear-passkey-requirement --username alice --confirm-username alice
     python -m app.core.host_operator restore-passkey-requirement --username alice --confirm-username alice
     python -m app.core.host_operator passkey-addresses
+    python -m app.core.host_operator admin-access
+    python -m app.core.host_operator clear-admin-access --confirm clear-admin-access
 
 It is the way round the rule that a second change to someone's sign-in details within 14 days needs a
 second administrator (app/core/credential_changes.py): on a deployment with one administrator, or
@@ -32,9 +34,19 @@ that cannot make one). It applies again when the account adds a passkey or its r
 ``restore-passkey-requirement`` puts it back (app/core/webauthn_settings.py). ``passkey-addresses`` is for
 dockvault.py: where the passkeys in use were made, read without changing anything (see passkey_addresses).
 
+``admin-access`` shows where the administration can be reached from: ADMIN_ALLOWED_NETWORKS and
+ADMIN_ALLOWED_HOSTS, the narrowing administrators set in Settings, Security (app/core/admin_access_settings.py) as it
+is in force and as it is stored, whether SETTINGS_LOCKED_KEYS sets it aside, and what the start says about it, without
+changing anything. ``clear-admin-access`` removes that narrowing, both lists, whatever the lock says (a lock only sets
+it aside, and it comes back when the lock is lifted): the way back when no administrator can reach the administration
+any more. Each list it clears gets the audit row an administrator's change would, under ``operator@host``, and every
+administrator is told that the server's operator changed it. The web processes take it up within seconds, with no
+restart.
+
 Safety:
   * every change names the account twice (``--username`` or the request's account, and
-    ``--confirm-username``), and nothing happens unless the two match;
+    ``--confirm-username``), and nothing happens unless the two match; ``clear-admin-access``, which names no
+    account, asks for ``--confirm clear-admin-access`` instead;
   * the one secret it can produce (a password reset link, or a temporary password when reset links are
     not configured) is written only into the JSON answer on this process's standard output, which
     dockvault.py reads through the exec pipe and shows on the operator's terminal alone. It is never
@@ -55,7 +67,11 @@ import uuid
 
 ACTIONS = ("lookup", "list", "reset-password", "reset-second-factor", "approve", "user-managers",
            "regranted-defaults", "unlock", "zk-status", "downgrade-blockers", "release-key-hold",
-           "clear-passkey-requirement", "restore-passkey-requirement", "passkey-addresses")
+           "clear-passkey-requirement", "restore-passkey-requirement", "passkey-addresses",
+           "admin-access", "clear-admin-access")
+
+# What clear-admin-access must be given with --confirm: the action's own name, typed again.
+CLEAR_ADMIN_ACCESS = "clear-admin-access"
 
 # The permissions an administrator has by default and a user does not: to view and to manage users.
 USER_MANAGEMENT_GROUPS = ("USER_MANAGE", "USER_VIEW")
@@ -98,6 +114,8 @@ def build_parser():
     p.add_argument("--temporary-password", dest="temporary_password", action="store_true",
                    help="reset-password: set a temporary password instead of creating a reset link")
     p.add_argument("--target", help="downgrade-blockers: the version to go back to (X.Y.Z)")
+    p.add_argument("--confirm", help="clear-admin-access: the action's name again (clear-admin-access); nothing "
+                                     "changes unless it matches")
     return p
 
 
@@ -339,6 +357,36 @@ def zk_status(db, api):
     return state
 
 
+OPERATOR_TOLD_AS = "The server's operator"
+
+
+def clear_admin_access(db) -> dict:
+    """Clear the narrowing of where the administration can be reached from (both lists), whatever the deployment's
+    lock says, each list that held one with its ``setting_changed`` row under operator@host, in one transaction;
+    then bring this process's copy up to date and tell every administrator, only once the commit has gone through.
+    A list that narrowed nothing is left as it is, with no row and no notice. Returns what the answer says: the
+    lists cleared, the state after (admin_access_settings.host_view), and when nothing was cleared, a sentence that
+    says so."""
+    from app.core import admin_access_settings, database, setting_changes
+    from app.core import credential_changes as cc
+    from app.core import settings_registry as registry
+    outcomes = []
+    for key in admin_access_settings.KEYS:
+        outcome = setting_changes.clear_by_host(db, key, by_name=cc.HOST_OPERATOR)
+        if outcome is not None:
+            outcomes.append(outcome)
+    db.commit()
+    registry.refresh(database.SessionLocal)
+    for outcome in outcomes:
+        setting_changes.announce(setting_changes.CHANGED_AT_ONCE, setting_changes.outcome_details(outcome),
+                                 by=OPERATOR_TOLD_AS)
+    names = {admin_access_settings.NETWORKS: "networks", admin_access_settings.HOSTS: "hosts"}
+    answer = {"cleared": [names[o.key] for o in outcomes], **admin_access_settings.host_view()}
+    if not outcomes:
+        answer["message"] = admin_access_settings.NOTHING_NARROWED
+    return answer
+
+
 def _find(db, username):
     from app.core.models import User
     return db.query(User).filter(User.username == username).first()
@@ -477,6 +525,15 @@ def _run(args, api) -> int:
                 return _refuse("Name the version to go back to with --target X.Y.Z.")
             return _answer({"ok": True, "target": target,
                             "blockers": host_compliance.downgrade_blockers(db, target)})
+
+        if args.action == "admin-access":
+            from app.core import admin_access_settings
+            return _answer({"ok": True, **admin_access_settings.host_view()})
+        if args.action == "clear-admin-access":
+            if args.confirm != CLEAR_ADMIN_ACCESS:
+                return _refuse(f"Type --confirm {CLEAR_ADMIN_ACCESS} to clear where the administration can be "
+                               "reached from. Nothing was changed.")
+            return _answer({"ok": True, **clear_admin_access(db)})
 
         if args.action == "approve":
             if not args.request_id:

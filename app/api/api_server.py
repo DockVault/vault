@@ -870,6 +870,10 @@ app.include_router(activity_unlock_router)
 # Settings -> Sign-in: the passkey settings, under the fixed step-up admin.auth_policy.write.
 from app.api.sign_in_settings_router import router as sign_in_settings_router  # noqa: E402
 app.include_router(sign_in_settings_router)
+# Settings -> Security: where the administration can be reached from, as an administrator narrows the .env lists,
+# under the fixed step-up admin.admin_access.write.
+from app.api.admin_access_router import router as admin_access_router  # noqa: E402
+app.include_router(admin_access_router)
 # Single sign-on: the start, the provider's callback, a person's own identities (app/api/sso_router.py).
 from app.api.sso_router import router as sso_router  # noqa: E402
 app.include_router(sso_router)
@@ -11151,7 +11155,10 @@ async def websocket_monitor_endpoint(websocket: WebSocket):
         # demoted administrator stops receiving the signal.
         from app.core import socket_frames as _socket_frames
         from app.core import admin_access as _access
-        _refused_outside = _access.request_refused()        # set for this socket's whole life
+        # Outside the rule: as the gate marked it, or as the rule judges its address and host now. The rule changes
+        # while the socket lives (an administrator's narrowing applies at once), so each re-check below judges it
+        # again; once outside, it stays outside.
+        _refused_outside = _access.request_refused() or _access.socket_refused(websocket)
         viewer = _socket_frames.Viewer(
             user_id=str(user_id), is_temporary=bool(is_temporary),
             sees_activity=await asyncio.get_event_loop().run_in_executor(
@@ -11175,7 +11182,7 @@ async def websocket_monitor_endpoint(websocket: WebSocket):
             # it down promptly when the session is logged out / terminated / locked. Without this a
             # revoked session (an admin's, streaming the whole fleet feed) would keep receiving events
             # until natural expiry, and the "terminate sessions" control would not cut the live socket.
-            nonlocal viewer
+            nonlocal viewer, _refused_outside
             # Re-checked every five seconds by the clock: a loop takes about a tenth of a second when the
             # executor is free, and much longer when it is busy.
             checked_at = _ws_time.monotonic()
@@ -11191,6 +11198,7 @@ async def websocket_monitor_endpoint(websocket: WebSocket):
                         if revoked:
                             print("[WS] session revoked/terminated; closing live socket")
                             break
+                        _refused_outside = _refused_outside or _access.socket_refused(websocket)
                         if viewer.sees_activity and not await asyncio.get_event_loop().run_in_executor(
                                 None, _ws_sees_activity, user_id, is_temporary, _refused_outside):
                             viewer = viewer._replace(sees_activity=False)
@@ -30852,6 +30860,11 @@ async def lifespan(app: FastAPI):
     # values, and keep them fresh in the background so no request reads them from the database.
     from app.core import settings_registry
     settings_registry.start()
+    # What is wrong with an administrator's narrowing of where the administration can be reached from (lists that
+    # share nothing with .env, a stored list that no longer reads, one the lock sets aside), now that it is loaded.
+    from app.core import admin_access_settings
+    for _warning in admin_access_settings.start_warnings():
+        print(f"⚠ {_warning}")
     _say_the_passkeys_made_at_another_address()
 
     # The audit log's integrity chain, read before the first request: which audit days are archived, the waiting

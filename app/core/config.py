@@ -219,6 +219,11 @@ class Settings(BaseSettings):
     # TRUSTED_PROXIES decides it) must be in. ADMIN_ALLOWED_HOSTS: host names (or *.patterns) the Host header must
     # name. Comma-separated; empty (the default) allows any. Outside, every administration route answers as a path
     # that does not exist, and Activity records the attempt. An entry that does not read stops the start.
+    # Administrators may narrow both lists in Settings, Security, never widen them (app/core/admin_access_settings.py).
+    # A narrowing is undone from the host, inside the web container, with
+    # `python -m app.core.host_operator clear-admin-access --confirm clear-admin-access`, or set aside while
+    # SETTINGS_LOCKED_KEYS holds admin_access (added to what it holds, comma-separated; it applies after
+    # `python dockvault.py restart`).
     admin_allowed_networks: str = Field(default="")
     admin_allowed_hosts: str = Field(default="")
 

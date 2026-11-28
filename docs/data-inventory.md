@@ -3,9 +3,9 @@
 What a DockVault deployment stores about people: where, which fields, why, for how long, and how it
 is erased. It is written for the operator of a deployment (in GDPR terms, the controller) filling in
 a record of processing activities (Art. 30) or a privacy notice (Art. 13 and 14). It describes
-version 0.36.1. An entry marked **New in** a release (0.33.0 to 0.36.1) is what that release started
+version 0.37.0. An entry marked **New in** a release (0.33.0 to 0.37.0) is what that release started
 storing, and one marked **Changed in** a release is what it changed; each release's list is repeated at
-the end, under a heading such as "What 0.36.0 added".
+the end, under a heading such as "What 0.37.0 added".
 
 DockVault is software you run. Nothing described here leaves your deployment unless you configure it
 to: email goes through the SMTP server you set, the optional update check sends no personal data
@@ -162,7 +162,12 @@ says which version a change to the stored data needs, what the change was, and h
 
 `managed_settings` (new in 0.34.0) holds the values administrators set for the settings the panel
 manages within the deployment's limits, one row per setting, with the id and username of whoever set
-each one last and when. A row is overwritten by the next change and never deleted.
+each one last and when. A row is overwritten by the next change and never deleted. **New in 0.37.0:** it
+also holds the networks and host names administrators narrow the administration to in Settings, Security
+(`admin_access_networks`, `admin_access_hosts`); an address listed there on its own can be an
+administrator's own, and the audit row of each change (`setting_changed`) names the lists before and after,
+at every recording level. The server's operator clearing them from the host is recorded the same way, under
+`operator@host`.
 
 Everyone can read what the audit log records, how long each store keeps data and who can see it at
 `/recording` (new in 0.34.0; titled Privacy since 0.36.0), linked as "Privacy" from the sign-in, invitation and
@@ -360,6 +365,7 @@ link.
 | Sign-in method changed **New in 0.36.0** | The person | What changed and when, naming the provider, and a passkey by the name the person gave it: a passkey added or removed; an authenticator app set up or turned off; a single sign-on provider linked (by the person, or by a sign-in with their verified address) or unlinked (by the person, or by an administrator, then naming that administrator's username); an administrator pointing a provider the account is linked to somewhere else, changing its password sign-in, its rule for the accounts it makes or how often it must be signed in through, or removing it; the account's SSH keys, temporary credentials and devices kept paused before a provider's removal; the account's password stopping when it stops being an administrator or holding the auditor right, or allowed again at start-up for an administrator's account or one holding that right. It cannot be switched off. |
 | Sign in through your organisation **New in 0.36.0** | A person linked to a provider that asks for a sign-in within a number of days, up to five days before the deadline (never more than half those days) | Which provider to sign in through, the deadline, a link to the vault, and whether the password and passkeys stop signing the person in too. Its wording is fixed and it cannot be switched off. |
 | How people sign in **New in 0.36.0** | Every active administrator | What changed in the passkey or single sign-on settings, the provider and the usernames of the accounts concerned where there are some, when and by whom. It cannot be switched off. |
+| Where the administration can be reached from **New in 0.37.0** | Every active administrator | What changed in the networks or host names the administration can be reached from (the lists before and after, which can hold an administrator's own address), when and by whom (an administrator's username, or the server's operator), and how the operator undoes it from the host. It cannot be switched off. |
 | Account invitation | The invitee | The invitation link and their username. |
 | Account changed by an administrator **New in 0.33.0** | The person; for an email change, the **old** address | What changed (for an email change, the old address and the new one masked, as n***@example.com; an SSH key's name and fingerprint), when, and the administrator's username. **New in 0.34.0:** also that their password was reset when they were made an administrator, because someone else had set it. **New in 0.36.0:** a passkey's name when an administrator removes one; the address an administrator confirmed. It cannot be switched off. |
 | New administrator **New in 0.33.0** | Every other active administrator | Which account became an administrator, how (created, promoted, or an invitation accepted), by whom, and when. It cannot be switched off. |
@@ -759,3 +765,21 @@ The stored SMTP password:
 - Container output (see [Logs](#logs)): the SFTP server's lines named a session by the first 8 characters of its
   token itself; they now name it by the start of its stored hash, as the web lines do. A line written before the
   upgrade names a session differently from one written after.
+
+## What 0.37.0 added
+
+Where the administration can be reached from:
+
+- `managed_settings` holds two more settings, the networks and the host names administrators narrow the
+  administration to in Settings, Security (`admin_access_networks`, `admin_access_hosts`), within
+  `ADMIN_ALLOWED_NETWORKS` and `ADMIN_ALLOWED_HOSTS`. An address listed there on its own can be an
+  administrator's own. Each change is recorded as `setting_changed`, naming the lists before and after; the
+  server's operator clearing them from the host is recorded the same way, under `operator@host`.
+- Emails (see [Email](#email)): "Where the administration can be reached from", to every administrator, what
+  changed in those lists, when and by whom, and how the server's operator undoes it from the host. The in-app
+  notice tells of the same change.
+- The audit log records an attempt to reach the administration from outside those lists as
+  `admin_access_refused_outside` (security), with the client address (under the recording level for IP
+  addresses), the method, the administration route it would have reached, and why (the network or the host):
+  at most one row per source and reason every five minutes (an IPv6 source counted by its /64) and twenty an
+  hour for the deployment. No account is named.

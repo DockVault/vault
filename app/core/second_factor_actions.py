@@ -88,6 +88,11 @@ FIXED_STEP_UP_ACTIONS: dict = {
     # save, delete and test send, a save of the older SMTP settings in the general settings, and their test send.
     # The password every time plus any second factor the account has enrolled, as for how people sign in.
     "admin.mail_relay.write": ("Change or test the mail server settings", "password_always"),
+    # Where the administration can be reached from (app/api/admin_access_router.py): an administrator's narrowing of
+    # ADMIN_ALLOWED_NETWORKS and ADMIN_ALLOWED_HOSTS, a security setting, so it has a step-up of its own that the
+    # matrix cannot switch off. The password every time plus any second factor the account has enrolled, as for
+    # how people sign in.
+    "admin.admin_access.write": ("Change where the administration can be reached from", "password_always"),
 }
 
 # The steps of compliance access (app/api/compliance_router.py), each under the compliance policy: the password

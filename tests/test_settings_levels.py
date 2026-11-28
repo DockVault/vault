@@ -62,8 +62,12 @@ def test_both_levels_are_used_and_most_settings_are_advanced():
 
 def test_the_managed_settings_are_on_their_page_and_the_rate_limits_on_security():
     # The records page holds the managed settings; the sign-in page holds how people sign in (the passkey settings,
-    # written through their own route).
-    assert {spec.page for spec in reg.all_specs()} == {reg.MANAGED_PAGE, "signin"} and reg.MANAGED_PAGE == "records"
+    # written through their own route); the security page holds where the administration can be reached from (its
+    # narrowing of the .env lists, written through its own route too).
+    assert {spec.page for spec in reg.all_specs()} == {reg.MANAGED_PAGE, "signin", "security"}
+    assert reg.MANAGED_PAGE == "records"
+    assert {spec.key for spec in reg.all_specs() if spec.page == "security"} == {
+        "admin_access_networks", "admin_access_hosts"}
     assert {listed.page for listed in reg.all_listed()} == {"security"}
 
 

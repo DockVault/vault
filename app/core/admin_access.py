@@ -20,6 +20,18 @@ The client address is the one app/core/net_utils.client_ip decides from TRUSTED_
 container's gateway (every connection Docker relays arrives from it): only the gateway's own address, listed alone,
 allows it, the rule TRUSTED_PROXIES follows. The host is the Host header, in lower case, without its port or a final
 dot; X-Forwarded-Host is not read anywhere in the app, and a reverse proxy must pass the Host on.
+
+An administrator may narrow the two lists in Settings, Security, never widen them (app/core/admin_access_settings.py):
+a list of networks and a list of host names kept in the settings registry. The rule in force is the four lists
+together, each applied when it is not empty, so a request must be inside both lists of networks and both lists of
+host names; a narrowing can only take addresses and hosts away from what .env allows. With both .env lists and both
+narrowing lists empty nothing is checked, as before them. rule() reads the narrowing from this process's copy of the
+registry (no request reads the database) and keeps what it worked out until the .env lists, SETTINGS_LOCKED_KEYS or
+that copy change, so a request pays one comparison. It never raises: when the narrowing cannot be worked out, the
+last rule worked out for the same .env lists stands, else the .env lists alone, and the process says so once. A
+narrowing the deployment locks (SETTINGS_LOCKED_KEYS names admin_access, or ``*``) is set aside while the lock
+stands; the server's operator removes one from the host (python -m app.core.host_operator clear-admin-access).
+saver() gives what the gate judges a request by, so a save can be checked the way the gate will judge it.
 """
 from __future__ import annotations
 
@@ -28,6 +40,9 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import List, Optional, Tuple
+
+# Its module imports nothing of the app at import time, so this never makes a cycle.
+from app.core import settings_registry
 
 # The scope key of the mark a request outside the rule carries (an object, so a copy of the scope shares it).
 MARK = "dockvault.admin_access_refused"
@@ -132,12 +147,16 @@ def problems(candidate) -> List[str]:
 
 @dataclass(frozen=True)
 class Rule:
+    """The .env lists (``networks``, ``hosts``) and an administrator's narrowing of them (``narrowed_networks``,
+    ``narrowed_hosts``): a request must be inside every one of them that is not empty."""
     networks: Tuple = ()
     hosts: Tuple[str, ...] = ()
+    narrowed_networks: Tuple = ()
+    narrowed_hosts: Tuple[str, ...] = ()
 
     @property
     def empty(self) -> bool:
-        return not self.networks and not self.hosts
+        return not (self.networks or self.hosts or self.narrowed_networks or self.narrowed_hosts)
 
 
 @lru_cache(maxsize=8)
@@ -147,11 +166,83 @@ def _parse(networks_raw: str, hosts_raw: str) -> Rule:
     return Rule(nets, hosts)
 
 
+# What rule() worked out last: (.env networks, .env hosts, SETTINGS_LOCKED_KEYS, the registry's copy, the rule). The
+# copy itself is held, so the object compared is never another one at a reused address.
+_composed: Optional[tuple] = None
+# The last rule worked out from a narrowing that could be read: (.env networks, .env hosts, the rule).
+_last_good: Optional[tuple] = None
+# The failure last said, so the process says each once.
+_said: Optional[str] = None
+
+
+# app.core.config, imported at the first rule() (this module is imported before it may be).
+_config = None
+
+
 def rule() -> Rule:
-    """The rule in force: the two lists as the settings hold them (checked at start, so nothing is dropped here)."""
-    from app.core.config import settings
-    return _parse(str(getattr(settings, "admin_allowed_networks", "") or ""),
-                  str(getattr(settings, "admin_allowed_hosts", "") or ""))
+    """The rule in force: the two .env lists as the settings hold them (checked at start, so nothing is dropped
+    here), and the narrowing an administrator set, from this process's copy of the settings registry. Worked out
+    again only when the .env lists, SETTINGS_LOCKED_KEYS or that copy changed: a request pays a few comparisons.
+    Never raises."""
+    global _config
+    config = _config
+    if config is None:
+        from app.core import config
+        _config = config
+    settings = config.settings
+    networks_raw = getattr(settings, "admin_allowed_networks", "")
+    hosts_raw = getattr(settings, "admin_allowed_hosts", "")
+    try:
+        locked_raw = getattr(settings, "settings_locked_keys", "")
+        rows = settings_registry.held()
+        last = _composed
+        if (last is not None and last[3] is rows and last[0] == networks_raw and last[1] == hosts_raw
+                and last[2] == locked_raw):
+            return last[4]
+        return _compose(networks_raw, hosts_raw, locked_raw, rows)
+    except Exception as exc:  # noqa: BLE001 -- the request goes on, never under more than the .env lists allow
+        _say_once(exc)
+        return _fallback(networks_raw, hosts_raw)
+
+
+def _compose(networks_raw, hosts_raw, locked_raw, rows) -> Rule:
+    global _composed, _last_good, _said
+    try:
+        from app.core import admin_access_settings
+        base = _parse(str(networks_raw or ""), str(hosts_raw or ""))
+        nets, hosts = admin_access_settings.in_force()
+        composed = Rule(base.networks, base.hosts, tuple(nets), tuple(hosts))
+        _last_good = (networks_raw, hosts_raw, composed)
+        _said = None
+    except Exception as exc:  # noqa: BLE001 -- the last rule worked out for this .env, else the .env lists
+        _say_once(exc)
+        composed = _fallback(networks_raw, hosts_raw)
+    _composed = (networks_raw, hosts_raw, locked_raw, rows, composed)
+    return composed
+
+
+def _fallback(networks_raw, hosts_raw) -> Rule:
+    """The rule when the narrowing cannot be worked out: the last one worked out for the same .env lists, else the
+    .env lists alone."""
+    good = _last_good
+    if good is not None and good[0] == networks_raw and good[1] == hosts_raw:
+        return good[2]
+    return _parse(str(networks_raw or ""), str(hosts_raw or ""))
+
+
+def _say_once(exc) -> None:
+    """Say once that the narrowing could not be read, and again only after it was read since."""
+    global _said
+    said = type(exc).__name__
+    if said == _said:
+        return
+    _said = said
+    try:
+        print(f"Warning: the narrowing of where the administration can be reached from could not be read "
+              f"({said}); the last rule read stays in force, else ADMIN_ALLOWED_NETWORKS and ADMIN_ALLOWED_HOSTS "
+              "alone", flush=True)
+    except Exception:  # noqa: BLE001 -- a console that cannot take it loses the line
+        pass
 
 
 @lru_cache(maxsize=1)
@@ -199,24 +290,56 @@ def host_allowed(hosts, host: str) -> bool:
 
 def refusal(rule_: Rule, address, host: str) -> Optional[str]:
     """Why a request from ``address`` for ``host`` may not reach the administration under ``rule_`` (NETWORK or
-    HOST), or None when it may."""
+    HOST), or None when it may: it must be inside the .env networks and the narrowed ones, then inside the .env
+    hosts and the narrowed ones, each list checked only when it is not empty."""
     if rule_.networks and not address_allowed(rule_.networks, address):
         return NETWORK
+    if rule_.narrowed_networks and not address_allowed(rule_.narrowed_networks, address):
+        return NETWORK
     if rule_.hosts and not host_allowed(rule_.hosts, host):
+        return HOST
+    if rule_.narrowed_hosts and not host_allowed(rule_.narrowed_hosts, host):
         return HOST
     return None
 
 
-def warnings(candidate=None) -> List[str]:
-    """What the web process says at start about the rule: where the client address it reads could be chosen by the
-    client, and a host rule with nothing in front to fix the Host."""
-    if candidate is None:
-        from app.core.config import settings as candidate
-    current = _parse(str(getattr(candidate, "admin_allowed_networks", "") or ""),
-                     str(getattr(candidate, "admin_allowed_hosts", "") or ""))
+def saver(request) -> Tuple[Optional[str], str]:
+    """(address, host) of ``request`` exactly as the gate judges them (AdminAccessMiddleware): the client address
+    TRUSTED_PROXIES decides, and the Host header in lower case without its port or a final dot. A save that
+    narrows the rule checks the person saving by these, so it never keeps them out by a different reading."""
+    scope = request.scope
+    return _address(scope, "http"), request_host(scope.get("headers"))
+
+
+def socket_refused(websocket) -> bool:
+    """Whether the live socket ``websocket`` is outside the rule in force now, judged by its address and host exactly
+    as the gate judged it when it connected. The rule changes while a socket lives (an administrator's narrowing
+    applies at once), so a long-lived socket asks this again at each of its re-checks. Never raises: a socket whose
+    address or host cannot be judged is outside."""
+    try:
+        scope = websocket.scope
+        return refusal(rule(), _address(scope, "websocket"), request_host(scope.get("headers"))) is not None
+    except Exception:  # noqa: BLE001 -- fail closed: no administrator's signal for it
+        return True
+
+
+# What the client address the rule reads could be chosen by, in words. The gateway caveat is the same wherever a
+# network list names the container's gateway alone.
+GATEWAY_RELAYS = ("every connection Docker relays to the published port arrives from it (IPv6 clients, clients on "
+                  "this host, on Docker Desktop every client), so it is safe only with the web port published on "
+                  "loopback (WEB_BIND=127.0.0.1)")
+
+
+def address_caveats(networks, candidate, subject: str, lists: str) -> List[str]:
+    """Where the client address a list of ``networks`` is checked against could be chosen by the client, one sentence
+    each: TRUST_ALL_PROXIES, a TRUSTED_PROXIES range, and the container's gateway listed alone. ``subject`` names the
+    list at the head of a sentence ("ADMIN_ALLOWED_NETWORKS"), ``lists`` the same with its verb ("ADMIN_ALLOWED_NETWORKS
+    lists"). Nothing when ``networks`` is empty."""
+    if not networks:
+        return []
     out = []
-    if current.networks and getattr(candidate, "trust_all_proxies", False):
-        out.append("ADMIN_ALLOWED_NETWORKS with TRUST_ALL_PROXIES=true: the address the rule reads is taken from "
+    if getattr(candidate, "trust_all_proxies", False):
+        out.append(f"{subject} with TRUST_ALL_PROXIES=true: the address the rule reads is taken from "
                    "X-Forwarded-For from any peer, so it holds only behind a proxy that replaces that header and "
                    "that nothing else can reach the web port past.")
     ranges = []
@@ -227,17 +350,24 @@ def warnings(candidate=None) -> List[str]:
             continue
         if net.num_addresses > 1:
             ranges.append(str(net))
-    if current.networks and ranges:
-        out.append(f"ADMIN_ALLOWED_NETWORKS with TRUSTED_PROXIES={', '.join(ranges)}: every host in that range is "
+    if ranges:
+        out.append(f"{subject} with TRUSTED_PROXIES={', '.join(ranges)}: every host in that range is "
                    "believed when it names any address in X-Forwarded-For, an allowed one too, so the rule holds "
                    "only if the range holds proxies alone (list each proxy's address instead where you can).")
-    listed_gateways = [str(g) for g in _gateways() if any(net.num_addresses == 1 and g in net
-                                                          for net in current.networks)]
+    listed_gateways = [str(g) for g in _gateways() if any(net.num_addresses == 1 and g in net for net in networks)]
     if listed_gateways:
-        out.append(f"ADMIN_ALLOWED_NETWORKS lists the container's gateway ({', '.join(listed_gateways)}): every "
-                   "connection Docker relays to the published port arrives from it (IPv6 clients, clients on this "
-                   "host, on Docker Desktop every client), so it is safe only with the web port published on "
-                   "loopback (WEB_BIND=127.0.0.1).")
+        out.append(f"{lists} the container's gateway ({', '.join(listed_gateways)}): {GATEWAY_RELAYS}.")
+    return out
+
+
+def warnings(candidate=None) -> List[str]:
+    """What the web process says at start about the rule: where the client address it reads could be chosen by the
+    client, and a host rule with nothing in front to fix the Host."""
+    if candidate is None:
+        from app.core.config import settings as candidate
+    current = _parse(str(getattr(candidate, "admin_allowed_networks", "") or ""),
+                     str(getattr(candidate, "admin_allowed_hosts", "") or ""))
+    out = address_caveats(current.networks, candidate, "ADMIN_ALLOWED_NETWORKS", "ADMIN_ALLOWED_NETWORKS lists")
     if current.hosts and not current.networks:
         out.append("ADMIN_ALLOWED_HOSTS without ADMIN_ALLOWED_NETWORKS: the Host header is chosen by the client, so "
                    "the host rule holds only behind a reverse proxy that serves those names alone.")

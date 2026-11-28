@@ -341,7 +341,7 @@ def test_each_release_list_is_headed_in_the_same_words():
     assert len(_release_headings(_text())) >= 7
 
 
-# The emails 0.35.2 could send, by their keys in the catalog: a key the catalog has beyond these is one 0.36.0 added.
+# The emails 0.35.2 could send, by their keys in the catalog.
 _EMAILS_IN_0_35_2 = frozenset({
     "email_change", "password_reset", "account_invite", "account_welcome", "login_alert", "share_created",
     "receiver_upload_received", "expiry_reminder", "vault_member_added", "temp_credential_issued",
@@ -360,20 +360,39 @@ def _email_rows():
     return [line.split("|")[1].strip() for line in rows if not set(line) <= set("|- ")]
 
 
+# The emails 0.36.0 added to those of 0.35.2: a key the catalog has beyond both sets is one 0.37.0 added.
+_EMAILS_ADDED_IN_0_36_0 = frozenset({
+    "email_confirm", "sign_in_method_changed", "sso_freshness_warning", "sign_in_policy_change",
+})
+
+
+def _emails_added_in(release, added_keys):
+    """Each email of ``added_keys`` is in the catalog, has its row marked New in ``release`` in the Email table, and
+    is named by the release's own list at the end."""
+    from app.core.email_actions import ACTION_CATALOG
+
+    added = [a for a in ACTION_CATALOG if a["key"] in added_keys]
+    assert {a["key"] for a in added} == set(added_keys), added
+    firsts = _email_rows()
+    unmarked = [a["name"] for a in added if f"{a['name']} **New in {release}**" not in firsts]
+    assert not unmarked, f"emails {release} added with no row marked New in {release} in the Email table: {unmarked}"
+    listed = _text().split(f"\n## What {release} added\n", 1)[1].split("\n## ", 1)[0]
+    unlisted = [a["name"] for a in added if f'"{a["name"]}"' not in listed]
+    assert not unlisted, f"emails {release} added that its list at the end does not name: {unlisted}"
+
+
 def test_each_email_0_36_0_added_has_its_row_marked_new_in_it():
+    _emails_added_in("0.36.0", _EMAILS_ADDED_IN_0_36_0)
+
+
+def test_each_email_0_37_0_added_has_its_row_marked_new_in_it():
     # Read from the catalog itself, so an email a later change adds to the release fails here until the table says
     # whom it goes to and what it holds.
     from app.core.email_actions import ACTION_CATALOG
 
-    added = [a for a in ACTION_CATALOG if a["key"] not in _EMAILS_IN_0_35_2]
-    assert {a["key"] for a in added} >= {"email_confirm", "sign_in_method_changed", "sso_freshness_warning"}, added
-    firsts = _email_rows()
-    unmarked = [a["name"] for a in added if f"{a['name']} **New in 0.36.0**" not in firsts]
-    assert not unmarked, f"emails 0.36.0 added with no row marked New in 0.36.0 in the Email table: {unmarked}"
-    # And the release's own list names each of them too.
-    release = _text().split("\n## What 0.36.0 added\n", 1)[1].split("\n## ", 1)[0]
-    unlisted = [a["name"] for a in added if f'"{a["name"]}"' not in release]
-    assert not unlisted, f"emails 0.36.0 added that its list at the end does not name: {unlisted}"
+    added = {a["key"] for a in ACTION_CATALOG} - _EMAILS_IN_0_35_2 - _EMAILS_ADDED_IN_0_36_0
+    assert added >= {"admin_access_change"}, added
+    _emails_added_in("0.37.0", added)
 
 
 def test_the_sign_in_method_email_row_names_an_authenticator_app_turned_off_too():
