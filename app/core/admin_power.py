@@ -1,0 +1,53 @@
+"""Who acts as an administrator in a request, and who holds the administrator role: two questions, one place each.
+
+- ``holds_admin_role(account)``: the account's role is administrator. A fact about the account, the same on every
+  surface: who the administrators are (to count, list, notify or protect them, the last one among them), and the
+  stricter rules an administrator's account keeps everywhere (its password at every sign-in, its own lockout, never
+  linked or made through a provider's verified address). ``is_admin_role(role)`` asks it of a role on its own: an
+  invitation's, a requested change's, a group mapping's.
+- ``acts_as_admin(account)``: administrator power applies to the account in this request: it holds the role, and
+  the surface the request came in on allows administration (app/core/surfaces.py: the admin surface, or a combined
+  one). This is every check that lets an administrator do more than a user could (reach someone else's vault,
+  share, device or temporary credential, pass a permission group, go over a cap or a budget, see the whole
+  deployment). ``acts_as_interactive_admin`` also refuses a temporary credential, which keeps its maker's role.
+  ``effective_role(account)`` is the role the account acts with: an administrator's account acts as a user where
+  administration is not served, with the user role's defaults.
+
+On a combined surface (every process today) acting as an administrator and holding the role are the same thing,
+so no check answers differently from before. tests/test_admin_power.py fails on a comparison with the
+administrator role anywhere else in app/; a query over accounts (``User.role == RoleEnum.ADMIN``) is not a check of
+a request, and is left as it is.
+"""
+from app.core import surfaces
+from app.core.models import RoleEnum
+
+
+def is_admin_role(role) -> bool:
+    """Whether ``role``, a RoleEnum or the text kept for one, is the administrator role."""
+    return getattr(role, "value", role) == RoleEnum.ADMIN.value
+
+
+def holds_admin_role(account) -> bool:
+    """Whether ``account``'s role is administrator, on any surface (the module docstring: never for what a request
+    may do)."""
+    return is_admin_role(getattr(account, "role", None))
+
+
+def acts_as_admin(account) -> bool:
+    """Whether administrator power applies to ``account`` in this request: it holds the role, on a surface that
+    allows administration. A temporary credential passes, as a check of its maker's role always let it."""
+    return holds_admin_role(account) and surfaces.allows_admin_power(surfaces.current_surface())
+
+
+def acts_as_interactive_admin(account) -> bool:
+    """acts_as_admin, and not a temporary credential: an administrator signed in as themselves."""
+    return acts_as_admin(account) and not getattr(account, "_is_temp_session", False)
+
+
+def effective_role(account):
+    """The role ``account`` acts with in this request: its own, except that an administrator's account acts as a
+    user where administration is not served."""
+    role = getattr(account, "role", None)
+    if is_admin_role(role) and not acts_as_admin(account):
+        return RoleEnum.USER
+    return role

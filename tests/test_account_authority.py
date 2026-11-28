@@ -716,13 +716,13 @@ def test_the_sweep_finds_an_account_change_whatever_the_parameter_is_called():
 
 
 def _only_own_unless_administrator(fn, depth=1):
-    """Whether ``fn`` (or a function of its module it calls) refuses a caller who is not an administrator
-    another account's row: ``current_user.role != RoleEnum.ADMIN and <row>.user_id != current_user.id``."""
+    """Whether ``fn`` (or a function of its module it calls) refuses a caller who does not act as an administrator
+    another account's row: ``not acts_as_admin(current_user) and <row>.user_id != current_user.id``."""
     tree = _source_tree(fn)
     for n in ast.walk(tree):
         if isinstance(n, ast.BoolOp) and isinstance(n.op, ast.And):
             parts = {ast.unparse(v).replace(" ", "") for v in n.values}
-            if ("current_user.role!=RoleEnum.ADMIN" in parts
+            if ("notacts_as_admin(current_user)" in parts
                     and any(x.endswith(".user_id!=current_user.id") for x in parts)):
                 return True
     if depth == 0:

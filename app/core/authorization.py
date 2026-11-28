@@ -9,6 +9,7 @@ import uuid
 from sqlalchemy.orm import Session
 from sqlalchemy import and_, or_, select, update
 
+from app.core.admin_power import acts_as_admin, effective_role
 from app.core.models import (
     User, RoleEnum, PermissionEnum, user_permissions,
     Vault, vault_members, VaultPermissionEnum, vault_group_access, user_groups,
@@ -106,7 +107,7 @@ class PermissionService:
             Set of PermissionEnum values
         """
         # Start with default role permissions
-        permissions = DEFAULT_ROLE_PERMISSIONS.get(user.role, set()).copy()
+        permissions = DEFAULT_ROLE_PERMISSIONS.get(effective_role(user), set()).copy()
         
         # Add custom permissions from user_permissions table
         custom_perms = self.db.execute(
@@ -667,7 +668,7 @@ class PermissionService:
         admin, the owner, or a member granted the 'manage' permission (Manager role).
         Does NOT cover destructive/ownership actions (delete vault, rotate keys,
         change password) — those stay owner-only at their endpoints."""
-        if getattr(user, 'role', None) == RoleEnum.ADMIN:
+        if acts_as_admin(user):
             return True
         perms = self.get_vault_permissions(user, vault_id)
         return bool(perms and perms.get('manage'))
@@ -763,7 +764,7 @@ class PermissionService:
             True if modification is allowed, False otherwise
         """
         # Admins can modify anyone
-        if actor.role == RoleEnum.ADMIN:
+        if acts_as_admin(actor):
             return True
         
         # Users can only modify themselves

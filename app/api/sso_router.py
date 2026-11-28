@@ -1077,8 +1077,8 @@ def _record_resolution(db, row, found, *, client_ip, details: dict) -> None:
                                                  "token_prefix": inv.token_prefix, "method": "sso",
                                                  "provider_id": details.get("provider_id")})
         try:
-            from app.core.models import RoleEnum
-            if user.role == RoleEnum.ADMIN:
+            from app.core.admin_power import holds_admin_role
+            if holds_admin_role(user):
                 api._announce_admin_granted(db, user, by_name=found.inviter_name, how="invited")
             api._fire_action_email(db, "account_welcome", email=user.email, username=user.username)
         except Exception as exc:  # noqa: BLE001

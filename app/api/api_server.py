@@ -55,6 +55,7 @@ from app.core import note_link_policy
 from app.core import receiver_policy
 from app.core import storage_quota
 from app.core import file_expiry
+from app.core.admin_power import acts_as_admin, acts_as_interactive_admin, holds_admin_role, is_admin_role
 from app.core.last_admin import LAST_ADMIN_DETAIL, removes_last_admin
 from app.core.email_identity import (
     EMAIL_LOWER_UNIQUE_INDEX, email_in_use, find_email_collisions, normalize_email,
@@ -2055,18 +2056,33 @@ def _audit_admin_denial(db, user, reason: str) -> None:
         pass
 
 
-async def require_admin(
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-) -> User:
-    """Dependency to require admin role."""
-    if current_user.role != RoleEnum.ADMIN:
+def _admin_or_403(db, current_user, *, interactive: bool = False):
+    """``current_user`` when administrator power applies to them in this request (app/core/admin_power.py), and,
+    with ``interactive``, they are not a temporary credential; otherwise the denial is recorded and a 403 raised.
+    The one check behind require_admin and require_interactive_admin here, in app/api/user_management_api.py and
+    in app/api/email_studio_router.py (each keeps its own dependency, for its own get_current_user)."""
+    if not acts_as_admin(current_user):
         _audit_admin_denial(db, current_user, "admin role required")
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Admin privileges required"
         )
+    if interactive and getattr(current_user, "_is_temp_session", False):
+        _audit_admin_denial(db, current_user,
+                            "interactive admin session required (temp credential rejected)")
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This action requires an interactive admin session, not a temporary credential.",
+        )
     return current_user
+
+
+async def require_admin(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> User:
+    """Dependency to require admin role."""
+    return _admin_or_403(db, current_user)
 
 
 async def require_interactive_admin(
@@ -2081,14 +2097,7 @@ async def require_interactive_admin(
     admin-minted temporary credential keeps the admin ROLE (get_current_user returns the
     real admin User and attach_scope does not downgrade role), so require_admin alone would
     let a tightly-scoped temp credential flip that boundary. Reject temp sessions here."""
-    if getattr(current_user, "_is_temp_session", False):
-        _audit_admin_denial(db, current_user,
-                            "interactive admin session required (temp credential rejected)")
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="This action requires an interactive admin session, not a temporary credential.",
-        )
-    return current_user
+    return _admin_or_403(db, current_user, interactive=True)
 
 
 async def require_interactive_user(
@@ -3317,7 +3326,7 @@ def activity_summary(
     out = {"range": range_, "time_zone": zone_name, **band, "age_seconds": round(age, 1),
            "fresh_seconds": round(summary.fresh_for(range_, age), 1)}
     # Live sessions and transfers are an administrator's, not log review.
-    out["now"] = summary.now_panel(db, now, _activity_transfers()) if current_user.role == RoleEnum.ADMIN else None
+    out["now"] = summary.now_panel(db, now, _activity_transfers()) if acts_as_admin(current_user) else None
     return out
 
 
@@ -3682,7 +3691,7 @@ def _is_budget_exempt(user: User) -> bool:
     "Full admin" = an interactive admin, NOT an admin-minted temp credential (which the codebase
     deliberately does not treat as a full admin — mirrors the require_interactive_admin gate), so a
     delegated credential can't over-consume the owner's account budget."""
-    return user.role == RoleEnum.ADMIN and not getattr(user, "_is_temp_session", False)
+    return acts_as_interactive_admin(user)
 
 
 # Default per-account storage budget (GB) when the deployment has not saved one. A fresh install
@@ -5631,7 +5640,7 @@ async def create_invite(
     # account that accepts it descends from the same administrators even if the inviter is demoted or
     # deleted before then (app/core/admin_grants.py).
     inviter_lineage = None
-    if role == RoleEnum.ADMIN.value:
+    if is_admin_role(role):
         from app.core import admin_grants
         inviter_lineage = admin_grants.lineage_through(db, current_user.id)
     inv = AccountInvitation(
@@ -5913,7 +5922,7 @@ def _invitation_inviter_can_act(db: Session, inv, *, lock: bool = False) -> bool
     progress (which locks every administrator's row first) finishes before it is read, and one that
     starts later waits for the acceptance."""
     from app.core import credential_changes as cc
-    if inv.role != RoleEnum.ADMIN.value:
+    if not is_admin_role(inv.role):
         return True
     q = db.query(User).filter(User.id == inv.created_by)   # no row for a deleted inviter
     if lock:
@@ -6138,8 +6147,8 @@ async def accept_invite(token: str, payload: InviteAccept, request: Request,
     # held the link, and could have accepted it themselves), for the two-administrator rule, with the
     # lineage the invitation kept when it was made, so an inviter demoted or deleted since does not
     # shorten it.
-    inviter = db.get(User, inv.created_by) if (role == RoleEnum.ADMIN and inv.created_by) else None
-    if role == RoleEnum.ADMIN:
+    inviter = db.get(User, inv.created_by) if (is_admin_role(role) and inv.created_by) else None
+    if is_admin_role(role):
         _record_admin_grant(db, user, by=inviter, by_name=inviter.username if inviter is not None
                             else "an administrator since deleted", inherited=inv.inviter_lineage)
 
@@ -6158,7 +6167,7 @@ async def accept_invite(token: str, payload: InviteAccept, request: Request,
             details={"username": inv.username, "role": str(user.role), "token_prefix": prefix})
     except Exception:
         pass
-    if role == RoleEnum.ADMIN:
+    if is_admin_role(role):
         _announce_admin_granted(db, user, by_name=inviter.username if inviter is not None
                                 else "an administrator since deleted", how="invited")
 
@@ -6471,7 +6480,7 @@ def _reset_link_refusal(db: Session, r, target, *, lock: bool = False) -> Option
     last-administrator guard locks administrators): a promotion or demotion in progress finishes before
     they are read, and one that starts later waits until the link has been used."""
     from app.core import account_authority
-    from app.core.endpoint_permissions import endpoint_permission_denial
+    from app.core.endpoint_permissions import holds_groups_by_standing
     if not _reset_link_made_by_other(r):
         return None
     if lock:
@@ -6483,7 +6492,9 @@ def _reset_link_refusal(db: Session, r, target, *, lock: bool = False) -> Option
     else:
         maker = (db.query(User).filter(User.id == r.created_by).first()
                  if r.created_by is not None else None)
-    may_manage = maker is not None and endpoint_permission_denial(db, maker, "USER_MANAGE") is None
+    # The maker as they stand, not the power of the request that uses the link: a link an administrator made
+    # stands on whichever surface it is opened.
+    may_manage = maker is not None and holds_groups_by_standing(db, maker, "USER_MANAGE")
     return account_authority.link_refusal(maker, target, maker_may_manage_users=may_manage)
 
 
@@ -7376,7 +7387,7 @@ def _set_role(db, user, new_role, *, actor) -> list:
             details={"target_username": user.username, "old_role": old_role,
                      "new_role": getattr(new_role, "value", new_role), "removed": change["removed"],
                      "added": change["added"], "kept": change["kept"]}))
-    if old_role == RoleEnum.ADMIN.value:
+    if is_admin_role(old_role):
         # No longer an administrator: the account's password rule follows its providers again
         # (app/core/sso_only.py). Decided on the role as set here, which that settling leaves as set.
         from app.core import sso_only
@@ -9539,7 +9550,7 @@ async def get_session_access(
         # The creating user must also hold the group (unless admin) — same clamp
         # require_endpoint_permission applies at request time.
         creator_groups = None
-        if current_user.role != RoleEnum.ADMIN:
+        if not acts_as_admin(current_user):
             from app.core.models import UserEndpointPermission as UEP
             creator_groups = {
                 row[0] for row in db.query(UEP.endpoint_group)
@@ -9736,7 +9747,7 @@ async def list_temp_credentials(
             ).order_by(TemporaryCredential.created_at.desc()).all()
             if _my_cred_id is not None else []
         )
-    elif current_user.role == RoleEnum.ADMIN:
+    elif acts_as_admin(current_user):
         temp_creds = db.query(TemporaryCredential).order_by(TemporaryCredential.created_at.desc()).all()
     else:
         temp_creds = db.query(TemporaryCredential).filter(
@@ -9853,7 +9864,7 @@ async def get_temp_credential_password(
     # non-admin may only read its own credential; a scoped temp session only those it
     # created. Defense-in-depth — retrieve_temp_password currently always returns None,
     # but if that ever changes this endpoint must not become a cross-user password IDOR.
-    if current_user.role != RoleEnum.ADMIN and temp_cred.user_id != current_user.id:
+    if not acts_as_admin(current_user) and temp_cred.user_id != current_user.id:
         raise HTTPException(status_code=403, detail="Access denied")
     _guard_temp_session_cred_mutation(current_user, temp_cred, 'view')
 
@@ -10121,7 +10132,7 @@ async def deactivate_temp_credential(
         raise HTTPException(status_code=404, detail="Temporary credential not found")
 
     # Users can only deactivate their own, admins can deactivate any
-    if current_user.role != RoleEnum.ADMIN and temp_cred.user_id != current_user.id:
+    if not acts_as_admin(current_user) and temp_cred.user_id != current_user.id:
         raise HTTPException(status_code=403, detail="Access denied")
     _guard_temp_session_cred_mutation(current_user, temp_cred, 'invalidate')
 
@@ -10160,7 +10171,7 @@ async def delete_temp_credential(
         raise HTTPException(status_code=404, detail="Temporary credential not found")
     
     # Users can only delete their own, admins can delete any
-    if current_user.role != RoleEnum.ADMIN and temp_cred.user_id != current_user.id:
+    if not acts_as_admin(current_user) and temp_cred.user_id != current_user.id:
         raise HTTPException(status_code=403, detail="Access denied")
     _guard_temp_session_cred_mutation(current_user, temp_cred, 'clear')
 
@@ -10398,7 +10409,7 @@ def _device_for_account_or_404(db, device_id, current_user):
     device = db.query(Device).filter(Device.id == device_id).first()
     if device is None:
         raise HTTPException(status_code=404, detail="Device not found")
-    if current_user.role != RoleEnum.ADMIN and device.user_id != current_user.id:
+    if not acts_as_admin(current_user) and device.user_id != current_user.id:
         raise HTTPException(status_code=404, detail="Device not found")
     return device
 
@@ -10583,7 +10594,7 @@ async def register_device_endpoint(
     # device cap by a small bounded amount — acceptable for a resource/DoS bound (not a security
     # invariant); strict enforcement would need a per-account lock or a DB constraint.
     cap = getattr(settings, "max_devices_per_user", 0) or 0
-    if cap > 0 and getattr(current_user, "role", None) != RoleEnum.ADMIN:
+    if cap > 0 and not acts_as_admin(current_user):
         active_devices = db.query(Device).filter(
             Device.user_id == current_user.id,
             Device.is_active == True,  # noqa: E712
@@ -10669,9 +10680,7 @@ async def grant_device_vault_endpoint(
     fingerprint = None
     if vault.password_hash:
         _rl_key = f"rate_limit:vault:{vault.id}:{current_user.id}"
-        _rl_limit = rate_limit_settings.effective(
-            "rate_limit_vault_attempts_admin" if current_user.role == RoleEnum.ADMIN
-            else "rate_limit_vault_attempts")
+        _rl_limit = rate_limit_settings.vault_attempts_limit(current_user)
         _rl_window = rate_limit_settings.effective("rate_limit_vault_window_seconds")
         # Shared fail-closed counter: Redis when healthy, the durable DB fallback during a Redis
         # outage — never a skip, which would leave the device password proof unthrottled.
@@ -10757,7 +10766,7 @@ async def terminate_temp_credential_sessions(
         raise HTTPException(status_code=404, detail="Temporary credential not found")
     
     # Users can only terminate sessions for their own credentials, admins can terminate any
-    if current_user.role != RoleEnum.ADMIN and temp_cred.user_id != current_user.id:
+    if not acts_as_admin(current_user) and temp_cred.user_id != current_user.id:
         raise HTTPException(status_code=403, detail="Access denied")
     _guard_temp_session_cred_mutation(current_user, temp_cred, 'invalidate')
 
@@ -10923,7 +10932,7 @@ def _ws_sees_activity(user_id: str, is_temporary: bool) -> bool:
             user = db.query(_U).filter(_U.id == uuid.UUID(str(user_id))).first()
             if user is None:
                 return False
-            return user.role == RoleEnum.ADMIN or auditor_rights.auditor_live(db, user).live
+            return acts_as_admin(user) or auditor_rights.auditor_live(db, user).live
         finally:
             db.close()
     except Exception as e:  # noqa: BLE001
@@ -11272,7 +11281,7 @@ async def create_user(
     # Admin password policy (min length + complexity) beyond the model's 8-char floor.
     _validate_password_policy(db, user_create.password)
 
-    is_admin_role = user_create.role == RoleEnum.ADMIN
+    creates_admin = is_admin_role(user_create.role)
 
     def _before_commit(u):
         # The administrator chose its password (app/core/password_origin.py). An administrator account
@@ -11280,7 +11289,7 @@ async def create_user(
         # administrator's approval of its maker's changes.
         from app.core import password_origin
         password_origin.set_by_other(u, current_user.id)
-        if is_admin_role:
+        if creates_admin:
             _record_admin_grant(db, u, by=current_user)
 
     try:
@@ -11298,7 +11307,7 @@ async def create_user(
         grant_default_permissions_for_role(str(new_user.id), new_user.role, db)
         
         audit_logger.log_user_created(new_user, current_user, client_ip)
-        if is_admin_role:
+        if creates_admin:
             _announce_admin_granted(db, new_user, by_name=current_user.username, how="created")
 
         # Optionally send the new account a welcome email (opt-in). Best-effort.
@@ -13488,7 +13497,7 @@ def _passkey_step_up_factor(db, user, request, body) -> str:
             if allowed and str(row.aaguid).lower() not in allowed:
                 raise _refuse("make_not_allowed", "This passkey's make is not on the vault's list for compliance "
                                                   "step-ups. Use another passkey or your authenticator app.")
-        if getattr(user, "role", None) != RoleEnum.ADMIN:
+        if not acts_as_admin(user):
             # Anyone but an administrator acts here by the auditor right: only a key the right was approved
             # (or last reconfirmed) with vouches, whichever compliance step the action is.
             grant = auditor_rights.open_grant(db, user.id)
@@ -13867,7 +13876,7 @@ async def get_user(
     # Own-or-admin, checked BEFORE the existence lookup to avoid an enumeration oracle (mirrors
     # user_management_api.get_user_detail — a non-admin granted USER_VIEW must not distinguish an
     # existing from a nonexistent user id).
-    if current_user.role != RoleEnum.ADMIN and current_user.id != user_id:
+    if not acts_as_admin(current_user) and current_user.id != user_id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Access denied"
@@ -13897,7 +13906,7 @@ async def get_user_storage(
     administrator would have to guess the origin of."""
     # Own-or-admin, checked BEFORE the existence lookup to avoid an enumeration oracle (mirrors
     # get_user above).
-    if current_user.role != RoleEnum.ADMIN and current_user.id != user_id:
+    if not acts_as_admin(current_user) and current_user.id != user_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
@@ -13943,7 +13952,7 @@ async def update_user(
     # session keeps role==ADMIN but must not wield admin power here: treat it as non-admin so the
     # admin-only branch (role/is_active/is_locked) AND any cross-user password reset are unreachable
     # by a temp credential — a temp admin acting on ANOTHER user fails this gate and gets 403.
-    is_admin = current_user.role == RoleEnum.ADMIN and not getattr(current_user, "_is_temp_session", False)
+    is_admin = acts_as_interactive_admin(current_user)
     is_self = current_user.id == user_id
 
     if not (is_admin or is_self):
@@ -14002,8 +14011,8 @@ async def update_user(
 
     # Nor may any change leave the deployment without an administrator who can act. Checked before
     # anything below touches the row, because the check reloads it under a lock.
-    if is_admin and user.role == RoleEnum.ADMIN and (
-            (user_update.role is not None and user_update.role != RoleEnum.ADMIN)
+    if is_admin and holds_admin_role(user) and (
+            (user_update.role is not None and not is_admin_role(user_update.role))
             or user_update.is_active is False or user_update.is_locked is True):
         if removes_last_admin(db, user):
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=LAST_ADMIN_DETAIL)
@@ -14070,7 +14079,7 @@ async def update_user(
     # confirmed already.
     if user_update.confirm_email is not None:
         refusal = _confirmation_refusal(db, user, is_self=is_self, is_admin=is_admin, named=user_update.confirm_email,
-                                        becomes_administrator=user_update.role == RoleEnum.ADMIN)
+                                        becomes_administrator=is_admin_role(user_update.role))
         if refusal is not None:
             raise refusal
         if not email_confirmation.confirmed(user):
@@ -14140,8 +14149,8 @@ async def update_user(
         # An account demoted, deactivated or locked here loses its standing (_account_lost_standing)
         # before any of that is set: who was asked to approve its requests is read as it stands.
         from app.services.auth_service import admin_locked
-        for because, leaves in (("demoted", user_update.role is not None and user_update.role != RoleEnum.ADMIN
-                                 and user.role == RoleEnum.ADMIN),
+        for because, leaves in (("demoted", user_update.role is not None and not is_admin_role(user_update.role)
+                                 and holds_admin_role(user)),
                                 ("deactivated", user_update.is_active is False and user.is_active),
                                 ("locked", user_update.is_locked is True and not admin_locked(user))):
             if leaves:
@@ -14151,11 +14160,11 @@ async def update_user(
             changes['role'] = {'old': user.role.value, 'new': user_update.role.value}
             # Who made an administrator one is recorded with the change, for the two-administrator
             # rule; a demotion drops the record (app/core/admin_grants.py).
-            if user_update.role == RoleEnum.ADMIN and user.role != RoleEnum.ADMIN:
+            if is_admin_role(user_update.role) and not holds_admin_role(user):
                 _record_admin_grant(db, user, by=current_user)        # refuses an SSO-only account (409)
                 taken_back = _take_back_password_at_promotion(db, user, by=current_user)
                 admin_granted = True
-            elif user_update.role != RoleEnum.ADMIN and user.role == RoleEnum.ADMIN:
+            elif not is_admin_role(user_update.role) and holds_admin_role(user):
                 from app.core import admin_grants as _grants
                 _grants.forget(db, user.id)
             # Its permissions are reset to the new role's defaults with it (_set_role).
@@ -14287,7 +14296,7 @@ def _ssh_key_target_user(user_id, current_user, db, *, write=False):
     is_self = current_user.id == user_id
     is_temp = getattr(current_user, "_is_temp_session", False)
     if not is_self:
-        if current_user.role != RoleEnum.ADMIN:
+        if not acts_as_admin(current_user):
             raise HTTPException(status_code=403, detail="Access denied")
         if is_temp:
             raise HTTPException(
@@ -14710,7 +14719,7 @@ async def delete_user(
     _sessions_turn(db, user.id)
 
     # Never delete the last administrator who can act (see app/core/last_admin.py).
-    if user.role == RoleEnum.ADMIN and removes_last_admin(db, user):
+    if holds_admin_role(user) and removes_last_admin(db, user):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=LAST_ADMIN_DETAIL)
 
     # A user who still owns vaults can't be hard-deleted: Vault.owner_id is NOT NULL and the
@@ -15749,8 +15758,7 @@ def _may_extend(db, current_user, owner_id) -> bool:
     from app.core.temp_scope import is_scoped
     if is_scoped(current_user) or getattr(current_user, "_is_temp_session", False):
         return False
-    role = getattr(current_user.role, "value", current_user.role)
-    return owner_id == current_user.id or str(role) == RoleEnum.ADMIN.value
+    return owner_id == current_user.id or acts_as_admin(current_user)
 
 
 def _extend_expiry(db, request, current_user, *, item, kind, id_key, owner_id, body, ceiling,
@@ -19340,7 +19348,7 @@ def _share_eligible_ids(db: Session, current_user: User, user_ids) -> set:
         User.is_active == True,  # noqa: E712
         User.role != RoleEnum.EXTERNAL,
     )
-    if getattr(current_user, "role", None) != RoleEnum.ADMIN and _directory_search_scope(db) == "same_department":
+    if not acts_as_admin(current_user) and _directory_search_scope(db) == "same_department":
         caller_gids = _select(user_groups.c.group_id).where(user_groups.c.user_id == current_user.id)
         q = q.join(user_groups, User.id == user_groups.c.user_id).filter(
             user_groups.c.group_id.in_(caller_gids)).distinct()
@@ -19661,7 +19669,7 @@ def _load_manageable_share(db: Session, share_id, current_user: User) -> Share:
     share = db.query(Share).filter(Share.id == share_id).first()
     if not share:
         raise HTTPException(status_code=404, detail="Share not found.")
-    if share.creator_id != current_user.id and current_user.role != RoleEnum.ADMIN:
+    if share.creator_id != current_user.id and not acts_as_admin(current_user):
         raise HTTPException(status_code=403, detail="Only the share's creator or an admin can manage it.")
     return share
 
@@ -21616,7 +21624,7 @@ async def delete_vault(
         # READ first with no admin special-case, so the admin arm here only covers an admin who
         # is a MEMBER of the vault; a tenant-wide "admin deletes any vault" would need a
         # pre-get_vault admin bypass (a separate product decision, out of scope). Fails closed.
-        if vault.owner_id != current_user.id and current_user.role != RoleEnum.ADMIN:
+        if vault.owner_id != current_user.id and not acts_as_admin(current_user):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Only the vault owner or an admin can delete this vault"
@@ -21916,7 +21924,7 @@ async def change_vault_password(
         vault = vault_service.get_vault(vault_id, current_user, current_password, require_password=True)
         
         # SECURITY: Only vault owner or admin can change password
-        if vault.owner_id != current_user.id and current_user.role != RoleEnum.ADMIN:
+        if vault.owner_id != current_user.id and not acts_as_admin(current_user):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Only vault owner can change password"
@@ -22288,7 +22296,7 @@ async def set_vault_storage(
 # vault, rotate key, change password) remain owner-only at their own endpoints.
 
 def _is_vault_owner_or_admin(vault, current_user) -> bool:
-    return vault.owner_id == current_user.id or current_user.role == RoleEnum.ADMIN
+    return vault.owner_id == current_user.id or acts_as_admin(current_user)
 
 
 def _vault_member_manages(db, vault_id, user_id) -> bool:
@@ -26976,9 +26984,9 @@ async def get_file_info(
         can_download = _has_vault_cap(current_user, vault_id, "file.download")
         _is_temp = bool(getattr(current_user, "_is_temp_session", False))
         _is_share = str(vault_id) in (getattr(current_user, "_share_vault_scope", None) or {})
-        if can_download and not _is_temp and not _is_share and getattr(current_user, "role", None) != RoleEnum.ADMIN:
-            from app.core.endpoint_permissions import _user_has_required_groups
-            if not _user_has_required_groups(db, current_user.id, "FILE_DOWNLOAD"):
+        if can_download and not _is_temp and not _is_share and not acts_as_admin(current_user):
+            from app.core.endpoint_permissions import holds_groups
+            if not holds_groups(db, current_user, "FILE_DOWNLOAD"):
                 can_download = False
         if can_download:
             try:
@@ -28552,7 +28560,7 @@ async def cancel_operation(
         requester_id=str(current_user.id),
         requester_temp_credential_id=getattr(current_user, "_temp_cred_id", None),
         # A temp credential is not a full admin: it may cancel only its own operations.
-        is_admin=(current_user.role == RoleEnum.ADMIN and not getattr(current_user, "_is_temp_session", False)),
+        is_admin=acts_as_interactive_admin(current_user),
     ):
         # Broadcast cancellation event with operation_id
         broadcast_event({
@@ -28785,10 +28793,7 @@ async def get_user_permissions(
     from app.core.api_catalog import GRANTABLE_API_CATALOG
     from app.core.endpoint_permissions import get_user_permissions as get_perms
 
-    is_interactive_admin = (
-        current_user.role == RoleEnum.ADMIN
-        and not getattr(current_user, "_is_temp_session", False)
-    )
+    is_interactive_admin = acts_as_interactive_admin(current_user)
     if not is_interactive_admin and current_user.id != user_id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -28807,8 +28812,12 @@ async def get_user_permissions(
         permission["endpoint_group"]
         for permission in permissions
     })
-    if target_user.role == RoleEnum.ADMIN:
+    if acts_as_admin(target_user):
         granted_groups = list(GRANTABLE_API_CATALOG)
+    elif holds_admin_role(target_user):
+        # An administrator where administration is not served: what they hold here, the user role's defaults.
+        from app.core.endpoint_permissions import role_default_groups
+        granted_groups = role_default_groups(RoleEnum.USER)
 
     return UserPermissionsResponse(
         user_id=target_user.id,

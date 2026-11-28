@@ -473,6 +473,18 @@ def effective(key: str) -> int:
     return _cache.effective(key)
 
 
+def vault_attempts_limit(account) -> int:
+    """How many wrong vault or file passwords ``account`` may give in a window: the administrators' limit where
+    administrator power applies to it (app/core/admin_power.py), the users' limit for anyone else. Where it does
+    not apply, an administrator's account is a user, but keeps the stricter of the two."""
+    from app.core.admin_power import acts_as_admin, holds_admin_role
+    if acts_as_admin(account):
+        return effective("rate_limit_vault_attempts_admin")
+    if holds_admin_role(account):
+        return min(effective("rate_limit_vault_attempts"), effective("rate_limit_vault_attempts_admin"))
+    return effective("rate_limit_vault_attempts")
+
+
 def invalidate_cache() -> None:
     """Drop the cached override blob so the next effective() read reflects a just-saved change."""
     _cache.invalidate()

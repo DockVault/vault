@@ -199,10 +199,10 @@ def may_be_held(db, user) -> bool:
     a provider, is another question and keeps its own rule (app/core/privileged_accounts.py: a proposal counts
     there, since the account will need its password once the proposal is approved)."""
     from app.core import auditor_rights
-    from app.core.models import RoleEnum
+    from app.core.admin_power import holds_admin_role
     if user is None:
         return False
-    if getattr(user, "role", None) == RoleEnum.ADMIN:
+    if holds_admin_role(user):
         return False
     if getattr(db, "get_bind", None) is not None and not auditor_rights._has_grants(db):
         return True            # a database without the grants table holds no grant

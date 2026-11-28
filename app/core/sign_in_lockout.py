@@ -72,6 +72,7 @@ from typing import Dict, Iterable, NamedTuple, Optional
 
 from sqlalchemy import text, update
 
+from app.core.admin_power import holds_admin_role
 from app.core.models import RoleEnum, SignInLockout, SignInPhantom, User
 
 ACCOUNT_WIDE = "*"
@@ -293,8 +294,8 @@ def _wait_for_turn(db, lock_class, key, write_nothing) -> None:
 
 
 def is_administrator(user) -> bool:
-    role = getattr(user, "role", None)
-    return getattr(role, "value", role) == RoleEnum.ADMIN.value
+    """The account is an administrator's, on any surface: its lockout is its own (app/core/admin_power.py)."""
+    return holds_admin_role(user)
 
 
 def _lock_end(now, minutes, administrator):

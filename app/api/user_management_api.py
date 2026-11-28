@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import func, and_, or_
 from pydantic import BaseModel, EmailStr, Field
 
+from app.core.admin_power import acts_as_admin, holds_admin_role, is_admin_role
 from app.core.database import get_db
 from app.core.auth_offload import auth_offload_slot, run_offloaded
 from app.core.email_identity import email_in_use, normalize_email
@@ -92,18 +93,11 @@ async def require_admin(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> User:
-    """Dependency to require admin role."""
-    if current_user.role != RoleEnum.ADMIN:
-        # Audit the denial via the single shared helper in api_server (lazy import avoids an
-        # import cycle, matching this module's get_current_user delegation above), so the
-        # /api/user-management/* admin routes are not audit-blind like the api_server ones were.
-        from app.api.api_server import _audit_admin_denial
-        _audit_admin_denial(db, current_user, "admin role required")
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Admin privileges required"
-        )
-    return current_user
+    """Dependency to require admin role: the one check in api_server (a lazy import, as this module's
+    get_current_user delegation above), which audits a denial, so the /api/user-management/* admin
+    routes are not audit-blind."""
+    from app.api.api_server import _admin_or_403
+    return _admin_or_403(db, current_user)
 
 
 async def require_interactive_admin(
@@ -116,15 +110,8 @@ async def require_interactive_admin(
     admin User; attach_scope never downgrades role), so require_admin alone would let a
     tightly-scoped temp credential perform privilege-escalating admin-plane writes such as a
     role change. Those must come from a real interactive admin session."""
-    if getattr(current_user, "_is_temp_session", False):
-        from app.api.api_server import _audit_admin_denial
-        _audit_admin_denial(db, current_user,
-                            "interactive admin session required (temp credential rejected)")
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="This action requires an interactive admin session, not a temporary credential.",
-        )
-    return current_user
+    from app.api.api_server import _admin_or_403
+    return _admin_or_403(db, current_user, interactive=True)
 
 
 def require_step_up(action: str):
@@ -334,7 +321,7 @@ async def list_users(
     # USER_VIEW is admin-only by default; a fleet-wide user listing has no "own" subset, so if an
     # operator grants USER_VIEW to a non-admin, restrict the listing to admins (mirrors the
     # own-or-admin guard on the per-user detail route).
-    if current_user.role != RoleEnum.ADMIN:
+    if not acts_as_admin(current_user):
         raise HTTPException(status_code=403, detail="Listing all users requires an administrator")
     
     query = db.query(User)
@@ -420,7 +407,7 @@ async def get_user_detail(
     # admin-only by default, but the catalog's requires_ownership flag is display-only and NOT enforced
     # by require_endpoint_permission — so if an operator grants USER_VIEW to a non-admin, enforce
     # ownership here, mirroring the temp-cred / activity siblings.
-    if current_user.role != RoleEnum.ADMIN and current_user.id != user_id:
+    if not acts_as_admin(current_user) and current_user.id != user_id:
         raise HTTPException(status_code=403, detail="You can only view your own user record")
     
     user = db.query(User).filter(User.id == user_id).first()
@@ -577,7 +564,7 @@ async def update_user(
     if current_user.id != user_id:
         from app.api.api_server import _sessions_turn
         _sessions_turn(db, user.id)
-    if user.role == RoleEnum.ADMIN and (changes_role or update_data.is_active is False):
+    if holds_admin_role(user) and (changes_role or update_data.is_active is False):
         if removes_last_admin(db, user):
             raise HTTPException(status_code=400, detail=LAST_ADMIN_DETAIL)
 
@@ -623,20 +610,20 @@ async def update_user(
     # set: who was asked to approve its requests is read as it stands.
     lost = []
     from app.api.api_server import _account_lost_standing, _announce_lost_standing
-    if user.role == RoleEnum.ADMIN and update_data.role is not None and update_data.role != RoleEnum.ADMIN:
+    if holds_admin_role(user) and update_data.role is not None and not is_admin_role(update_data.role):
         lost = _account_lost_standing(db, user, actor=current_user, because="demoted")
     elif update_data.is_active is False and user.is_active:
         lost = _account_lost_standing(db, user, actor=current_user, because="deactivated")
     if update_data.role is not None:
         # Who made an administrator one is recorded with the change, for the two-administrator rule;
         # a demotion drops the record (app/core/admin_grants.py).
-        if update_data.role == RoleEnum.ADMIN and user.role != RoleEnum.ADMIN:
+        if is_admin_role(update_data.role) and not holds_admin_role(user):
             from app.api.api_server import _record_admin_grant, _take_back_password_at_promotion
             _record_admin_grant(db, user, by=current_user)
             # A password someone else set is taken back, and the person sets their own (after the commit).
             taken_back = _take_back_password_at_promotion(db, user, by=current_user)
             admin_granted = True
-        elif update_data.role != RoleEnum.ADMIN and user.role == RoleEnum.ADMIN:
+        elif not is_admin_role(update_data.role) and holds_admin_role(user):
             from app.core import admin_grants
             admin_grants.forget(db, user.id)
         # Its permissions are reset to the new role's defaults with it (_set_role).
@@ -749,7 +736,7 @@ async def toggle_user_active(
     _sessions_turn(db, user.id)
 
     # Never deactivate the last administrator who can act (see app/core/last_admin.py).
-    if user.is_active and user.role == RoleEnum.ADMIN and removes_last_admin(db, user):
+    if user.is_active and holds_admin_role(user) and removes_last_admin(db, user):
         raise HTTPException(status_code=400, detail=LAST_ADMIN_DETAIL)
 
     # Reactivating a user consumes a seat, so enforce the plan's user cap on the
@@ -825,7 +812,7 @@ async def toggle_user_locked(
     _sessions_turn(db, user.id)
 
     # Never lock the last administrator who can act (see app/core/last_admin.py).
-    if not user.is_locked and user.role == RoleEnum.ADMIN and removes_last_admin(db, user):
+    if not user.is_locked and holds_admin_role(user) and removes_last_admin(db, user):
         raise HTTPException(status_code=400, detail=LAST_ADMIN_DETAIL)
 
     new_locked = not user.is_locked
@@ -894,7 +881,7 @@ async def list_user_temp_credentials(
     """List all temp credentials for a user (supports ETag for conditional updates)"""
     
     # Users can only view their own, admins can view any
-    if current_user.role != RoleEnum.ADMIN and current_user.id != user_id:
+    if not acts_as_admin(current_user) and current_user.id != user_id:
         raise HTTPException(status_code=403, detail="Access denied")
 
     # A temp session (scoped OR legacy NULL-scope) sees ONLY the credentials IT created — never
@@ -1035,7 +1022,7 @@ async def deactivate_temp_credential_by_id(
         raise HTTPException(status_code=404, detail="Temp credential not found")
     
     # Users can only deactivate their own, admins can deactivate any
-    if current_user.role != RoleEnum.ADMIN and temp_cred.user_id != current_user.id:
+    if not acts_as_admin(current_user) and temp_cred.user_id != current_user.id:
         raise HTTPException(status_code=403, detail="Access denied")
     # Confine a scoped temp session to creds it created, matching the app/api/api_server.py
     # sibling (POST /temp-creds/{u}/deactivate). Without this, a scoped admin delegate
@@ -1080,7 +1067,7 @@ async def delete_temp_credential_by_id(
         raise HTTPException(status_code=404, detail="Temp credential not found")
     
     # Users can only delete their own, admins can delete any
-    if current_user.role != RoleEnum.ADMIN and temp_cred.user_id != current_user.id:
+    if not acts_as_admin(current_user) and temp_cred.user_id != current_user.id:
         raise HTTPException(status_code=403, detail="Access denied")
     # Confine a scoped temp session to creds it created, matching the app/api/api_server.py
     # sibling (POST /temp-creds/{u}/delete). Absent here, a scoped admin delegate could
@@ -1126,7 +1113,7 @@ async def get_user_activity(
     """Get activity log for a specific user (supports ETag for conditional updates)"""
     
     # Users can view their own activity, admins can view any
-    if current_user.role != RoleEnum.ADMIN and current_user.id != user_id:
+    if not acts_as_admin(current_user) and current_user.id != user_id:
         raise HTTPException(status_code=403, detail="Access denied")
     
     # Calculate date threshold
@@ -1304,7 +1291,7 @@ async def change_user_role(
 
     # Never demote the last administrator who can act (see app/core/last_admin.py). Checked before
     # old_role is read, because the check reloads the row under a lock.
-    if (target_user.role == RoleEnum.ADMIN and request.new_role != RoleEnum.ADMIN
+    if (holds_admin_role(target_user) and not is_admin_role(request.new_role)
             and removes_last_admin(db, target_user)):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=LAST_ADMIN_DETAIL)
 
@@ -1320,18 +1307,18 @@ async def change_user_role(
     
     # Update role. Who made an administrator one is recorded in the same commit, for the
     # two-administrator rule; a demotion drops the record (app/core/admin_grants.py).
-    admin_granted = request.new_role == RoleEnum.ADMIN
+    admin_granted = is_admin_role(request.new_role)
     # An administrator demoted here loses their standing (_account_lost_standing), before the role is set.
     from app.api.api_server import _account_lost_standing, _announce_lost_standing
     lost = (_account_lost_standing(db, target_user, actor=current_user, because="demoted")
-            if old_role == RoleEnum.ADMIN.value and not admin_granted else [])
+            if is_admin_role(old_role) and not admin_granted else [])
     taken_back = None
     if admin_granted:
         from app.api.api_server import _record_admin_grant, _take_back_password_at_promotion
         _record_admin_grant(db, target_user, by=current_user)
         # A password someone else set is taken back, and the person sets their own (after the commit).
         taken_back = _take_back_password_at_promotion(db, target_user, by=current_user)
-    elif old_role == RoleEnum.ADMIN.value:
+    elif is_admin_role(old_role):
         from app.core import admin_grants
         admin_grants.forget(db, target_user.id)
     # Its permissions are reset to the new role's defaults with it (_set_role), in the same commit.

@@ -68,6 +68,7 @@ change (and the approval that applies a held one) live in app/api/api_server.py 
 from datetime import datetime, timedelta, timezone
 from typing import Dict, Iterable, List, Optional, Set
 
+from app.core.admin_power import holds_admin_role
 from app.core.models import CredentialChange, RoleEnum, User
 from app.core.password_origin import is_set_by_other
 # The rule on who may approve, and its reasons, are shared with compliance access (app/core/independence.py).
@@ -263,7 +264,7 @@ def can_approve(admin) -> bool:
     """An administrator who could sign in and approve: active, and not locked by an administrator.
     A lock that wrong passwords armed runs out by itself, so it does not count here."""
     from app.services.auth_service import admin_locked
-    return (getattr(admin, "role", None) == RoleEnum.ADMIN
+    return (holds_admin_role(admin)
             and getattr(admin, "is_active", None) is not False
             and not admin_locked(admin))
 

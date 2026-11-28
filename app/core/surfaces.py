@@ -12,12 +12,18 @@ administration is reachable (ADMIN_SURFACE). Every route is classified here, onc
 tests/test_route_surfaces.py fails when a route is missing here or an entry names no route, and when a route
 that only an administrator, an auditor or a holder of a management permission may use is not ``admin``.
 A WebSocket route is keyed ``WS <path>``.
+
+The surface a request comes in on is ``user``, ``admin`` or ``combined`` (current_surface). Administrator power
+applies only on a surface that allows administration (allows_admin_power): app/core/admin_power.py asks it.
 """
 
 USER = "user"
 ADMIN = "admin"
 BOTH = "both"
 MACHINE = "machine"
+
+# A surface that serves every route, administration included: today's app, and the default.
+COMBINED = "combined"
 
 ROUTES = {
     # Sign-in, second factor and one's own account: on every surface.
@@ -464,3 +470,15 @@ def surface_of(method: str, path: str):
     """The class of the route ``method`` ``path`` (its full path as the app declares it), or None for one this
     table does not know."""
     return ROUTES.get(f"{method.upper()} {path}")
+
+
+def current_surface() -> str:
+    """The surface the current request came in on (the SFTP server's and the background work's: their process's).
+    Every process serves the combined surface: no setting splits them yet."""
+    return COMBINED
+
+
+def allows_admin_power(surface: str) -> bool:
+    """Whether administrator power applies on ``surface``: the admin surface, or a combined one. Never on the user
+    surface, and never on a surface this module does not know."""
+    return surface in (ADMIN, COMBINED)

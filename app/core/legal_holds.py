@@ -44,6 +44,7 @@ import weakref
 from datetime import datetime, timedelta, timezone
 from typing import Callable, Iterable, List, Optional
 
+from app.core.admin_power import acts_as_admin
 from app.core import after_commit
 from app.core import case_rules
 from app.core import compliance_settings as cs
@@ -263,7 +264,7 @@ def starter_refusal(db, case, person, now: Optional[datetime] = None) -> Optiona
         return None
     if case.grant_id is not None:
         return standing_now.reason
-    if not cc.can_approve(person):
+    if not (acts_as_admin(person) and cc.can_approve(person)):
         return "not_able"
     if password_origin.is_set_by_other(person):
         return ind.PASSWORD_NOT_OWN
@@ -584,7 +585,7 @@ def may_place(db, person) -> Optional[str]:
     from app.core import credential_changes as cc
     if not access_enabled():
         return ACCESS_OFF
-    if cc.can_approve(person):
+    if acts_as_admin(person) and cc.can_approve(person):
         return None
     return None if auditor_rights.auditor_live(db, person).live else NOT_ALLOWED
 

@@ -35,7 +35,8 @@ from typing import Iterable, List, Optional, Sequence
 
 from fastapi import HTTPException
 
-from app.core.models import PendingLogin, RoleEnum
+from app.core.admin_power import holds_admin_role
+from app.core.models import PendingLogin
 from app.core.security import create_access_token
 from app.core.session_hash_utils import hash_session_token
 
@@ -229,7 +230,7 @@ def second_factor_due(user, methods: Iterable[str], *, factor_in_effect: bool, e
     if not (has_password or has_passkey or provider_id):
         raise NoFirstProof("a sign-in needs a first proof: the password, a passkey or an identity provider")
     if not has_password:
-        if getattr(user, "role", None) == RoleEnum.ADMIN:
+        if holds_admin_role(user):
             return STAGE_PASSWORD
         if provider_id:
             # The provider proved who the person is; a code or a passkey given after it is the second kind.
@@ -1472,7 +1473,7 @@ def refuse_renewal_by_the_sign_in_rules(db, user, old: dict) -> None:
     from app.api import api_server as api
     methods = proofs_of(old)
     if PASSWORD not in methods:
-        if getattr(user, "role", None) == RoleEnum.ADMIN:
+        if holds_admin_role(user):
             raise HTTPException(status_code=403, detail="Administrators sign in with their password. Sign in again.")
         if (methods & PASSKEYS) and not old.get("idp") and not api._passkey_passwordless_allowed(db, user):
             raise HTTPException(status_code=403, detail=(

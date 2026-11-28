@@ -17,6 +17,7 @@ from app.core.api_catalog import (
     dependency_closure,
     dependent_closure,
 )
+from app.core.admin_power import acts_as_admin, holds_admin_role
 from app.core.models import RoleEnum, User, UserEndpointPermission
 
 
@@ -53,6 +54,26 @@ def _user_has_required_groups(db: Session, user_id, group_name: str) -> bool:
         ).all()
     }
     return required <= held
+
+
+def holds_groups(db: Session, user, group_name: str) -> bool:
+    """Whether ``user`` holds ``group_name`` and the groups it needs. An administrator passes every group where
+    administrator power applies (each caller asks that first); where it does not, an administrator's account acts
+    as a user (app/core/admin_power.py) and holds the user role's defaults, whatever grants the account keeps."""
+    if acts_as_admin(user):
+        return True
+    if holds_admin_role(user):
+        return _required_groups(group_name) <= set(role_default_groups(RoleEnum.USER))
+    return _user_has_required_groups(db, user.id, group_name)
+
+
+def holds_groups_by_standing(db: Session, account, group_name: str) -> bool:
+    """Whether ``account`` holds ``group_name`` by its standing, whatever surface this request came in on: an
+    administrator holds every group, anyone else what it was granted. For an account judged later than it acted,
+    not the caller (a password reset link's maker, when the link is used)."""
+    if holds_admin_role(account):
+        return True
+    return _user_has_required_groups(db, account.id, group_name)
 
 
 def _audit_endpoint_denial(db, user, group_name: str, reason: str) -> None:
@@ -146,16 +167,14 @@ def endpoint_permission_denial(db, current_user, group_name: str, kwargs=None) -
 
         if not temp_session_allows_group(current_user, group_name, kwargs):
             return "temp_credential_scope"
-        if current_user.role != RoleEnum.ADMIN and not _user_has_required_groups(
-            db, current_user.id, group_name
-        ):
+        if not acts_as_admin(current_user) and not holds_groups(db, current_user, group_name):
             return "missing_required_group"
         return None
 
-    if current_user.role == RoleEnum.ADMIN:
+    if acts_as_admin(current_user):
         return None
 
-    if not _user_has_required_groups(db, current_user.id, group_name):
+    if not holds_groups(db, current_user, group_name):
         return "missing_required_group"
     return None
 

@@ -16,10 +16,10 @@ TEXTS = {ADMINISTRATOR: "an administrator", AUDITOR_RIGHT: "holding the auditor 
 def kind(db, user) -> Optional[str]:
     """``ADMINISTRATOR``, ``AUDITOR_RIGHT`` or None for an account with no such standing."""
     from app.core import auditor_rights
-    from app.core.models import RoleEnum
+    from app.core.admin_power import holds_admin_role
     if user is None:
         return None
-    if getattr(user, "role", None) == RoleEnum.ADMIN:
+    if holds_admin_role(user):
         return ADMINISTRATOR
     if getattr(db, "get_bind", None) is not None and not auditor_rights._has_grants(db):
         return None            # a database without the grants table holds no grant

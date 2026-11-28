@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import List, Optional
 
+from app.core.admin_power import holds_admin_role, is_admin_role
 from app.core import sso_policy
 
 log = logging.getLogger("dockvault.sso")
@@ -120,12 +121,12 @@ def apply(db, row, user, answer) -> Applied:
     if leaves:
         _leave(db, user, leaves, applied)
     roles = {m.role for m in mappings if m.role and m.provider_group in present}
-    admin_groups = {m.provider_group for m in mappings if m.role == "admin"}
+    admin_groups = {m.provider_group for m in mappings if is_admin_role(m.role)}
     # The groups of the token that are mapped to the role, in one order always: which of them a request names does
     # not depend on the order the mappings were read in.
-    admin_present = sorted(m.provider_group for m in mappings if m.role == "admin" and m.provider_group in present)
+    admin_present = sorted(m.provider_group for m in mappings if is_admin_role(m.role) and m.provider_group in present)
     admin_group = admin_present[0] if admin_present else None
-    if getattr(user, "role", None) == RoleEnum.ADMIN:
+    if holds_admin_role(user):
         # Demoted only through the group the person was approved through, while it is still mapped to the role.
         # Asked of any administrator mapping at all, removing one of two mappings demoted the people approved
         # through it at their next sign-in, and so did a mapping added months after theirs was removed, while the
@@ -325,10 +326,10 @@ def kept_by_the_end_of_a_mapping(db, row, group: str) -> int:
     Said to the administrators with the change, because nothing else shows it: an organisation that renames its
     administrators' group and renames the mapping to match has, from that save on, administrators the provider's
     groups no longer govern. A count that cannot be made says nothing, and holds up nothing."""
-    from app.core.models import RoleEnum, SsoAdminRequest, User
+    from app.core.models import SsoAdminRequest, User
     try:
         from app.services import sso_group_mappings
-        if any(m.role == "admin" and m.provider_group == group for m in sso_group_mappings.of(db, row, fresh=True)):
+        if any(is_admin_role(m.role) and m.provider_group == group for m in sso_group_mappings.of(db, row, fresh=True)):
             return 0
         approved = {r.user_id for r in db.query(SsoAdminRequest).filter(
             SsoAdminRequest.provider_id == row.id, SsoAdminRequest.provider_group == group,
@@ -336,7 +337,7 @@ def kept_by_the_end_of_a_mapping(db, row, group: str) -> int:
         kept = 0
         for user_id in approved:
             user = db.query(User).filter(User.id == user_id).first()
-            if (user is not None and getattr(user, "role", None) == RoleEnum.ADMIN
+            if (user is not None and holds_admin_role(user)
                     and approved_through(db, user, row) == group):
                 kept += 1
         return kept
@@ -539,7 +540,7 @@ def approver_refusal(db, approver, request) -> Optional[str]:
 
 def decision_refusal(db, request, approver, *, now: Optional[datetime] = None) -> Optional[Conflict]:
     """Why ``request`` cannot be decided by ``approver`` now, or None."""
-    from app.core.models import RoleEnum, SsoGroupMapping, SsoProvider, User
+    from app.core.models import SsoGroupMapping, SsoProvider, User
     from app.services.sso_sign_in import account_usable
     now = now or datetime.utcnow()
     if request.state != HELD:
@@ -558,7 +559,7 @@ def decision_refusal(db, request, approver, *, now: Optional[datetime] = None) -
     user = db.query(User).filter(User.id == request.user_id).first()
     if user is None or not account_usable(user):
         return Conflict("account_unusable", "The account this request is about cannot sign in.")
-    if getattr(user, "role", None) == RoleEnum.ADMIN:
+    if holds_admin_role(user):
         return Conflict("already_admin", "The account is an administrator already.")
     without = _providers_without_passwords(db, user)
     if without:

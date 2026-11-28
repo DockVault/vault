@@ -27,6 +27,7 @@ Nothing here touches the database.
 """
 from typing import Optional
 
+from app.core.admin_power import acts_as_interactive_admin, effective_role, holds_admin_role
 from app.core.models import RoleEnum
 
 # Why a caller may not change an account (refusal).
@@ -63,24 +64,31 @@ def rank(role) -> int:
 
 
 def acts_as_administrator(caller) -> bool:
-    """An administrator signed in as themselves. A temporary credential keeps its maker's role, but
-    never acts as an administrator here."""
-    return _role(getattr(caller, "role", None)) == RoleEnum.ADMIN and not getattr(caller, "_is_temp_session", False)
+    """An administrator signed in as themselves, where administrator power applies (app/core/admin_power.py).
+    A temporary credential keeps its maker's role, but never acts as an administrator here."""
+    return acts_as_interactive_admin(caller)
 
 
 def refusal(caller, target) -> Optional[str]:
     """Why ``caller`` may not change ``target``'s account (ADMINISTRATOR or HIGHER_ROLE), or None when
     they may. ``caller`` None is the server's operator on the host, who may. A person's own account is
     theirs to change as far as this rule goes; the routes send them to their own settings."""
-    if caller is None or acts_as_administrator(caller):
+    if caller is None:
+        return None
+    return _refusal(caller, target, administers=acts_as_administrator(caller), caller_role=effective_role(caller))
+
+
+def _refusal(caller, target, *, administers: bool, caller_role) -> Optional[str]:
+    """refusal, for a caller who administers or not and ranks as ``caller_role``."""
+    if administers:
         return None
     if getattr(caller, "id", None) is not None and getattr(caller, "id", None) == getattr(target, "id", None):
         return None
     # An administrator's account first: a temporary credential keeps its maker's role, and would
     # otherwise rank as one.
-    if _role(getattr(target, "role", None)) == RoleEnum.ADMIN:
+    if holds_admin_role(target):
         return ADMINISTRATOR
-    if rank(getattr(target, "role", None)) > rank(getattr(caller, "role", None)):
+    if rank(getattr(target, "role", None)) > rank(caller_role):
         return HIGHER_ROLE
     return None
 
@@ -106,4 +114,7 @@ def link_refusal(maker, target, *, maker_may_manage_users: bool) -> Optional[str
         return MAKER_LOCKED
     if not maker_may_manage_users:
         return MAKER_WITHOUT_PERMISSION
-    return refusal(maker, target)
+    # The maker's standing as it is now, not the power of the request that uses the link: a link made by an
+    # administrator stands on whichever surface it is used.
+    return _refusal(maker, target, administers=holds_admin_role(maker) and not getattr(maker, "_is_temp_session", False),
+                    caller_role=getattr(maker, "role", None))

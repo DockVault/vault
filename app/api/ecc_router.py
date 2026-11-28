@@ -15,8 +15,9 @@ import base64
 import os
 import json
 import uuid
+from app.core.admin_power import acts_as_admin
 from app.core.database import get_db
-from app.core.models import User, Vault, UserKeyPair, VaultMemberKey, VaultMemberIndexKey, ZKShareInvite, ECCRegistrationChallenge, ECCKeyUpdateChallenge, vault_members, RoleEnum
+from app.core.models import User, Vault, UserKeyPair, VaultMemberKey, VaultMemberIndexKey, ZKShareInvite, ECCRegistrationChallenge, ECCKeyUpdateChallenge, vault_members
 from app.core.models import VaultKeyProof, ZkKeyProofChallenge
 from app.core.security import decrypt_secret_strict, encrypt_secret
 from app.services import ecc_pop, ecc_update_pop
@@ -193,7 +194,7 @@ ZK_ORPHAN_GRACE_SECONDS = 300
 
 
 def _is_owner_or_admin(vault: Vault, user: User) -> bool:
-    return str(vault.owner_id) == str(user.id) or getattr(user, 'role', None) == RoleEnum.ADMIN
+    return str(vault.owner_id) == str(user.id) or acts_as_admin(user)
 
 
 def _member_row(db: Session, vault_id, user_id):
@@ -359,7 +360,7 @@ def _manages_any_vault(db: Session, user: User) -> bool:
     # public-key lookup from being a has-a-keypair enumeration oracle any scoped credential could sweep.
     if is_scoped(user):
         return has_scoped_vault_cap(user, "vault.change_permissions")
-    if getattr(user, 'role', None) == RoleEnum.ADMIN:
+    if acts_as_admin(user):
         return True
     if db.query(Vault.id).filter(Vault.owner_id == user.id).first():
         return True

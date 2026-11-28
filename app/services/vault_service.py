@@ -913,14 +913,11 @@ class VaultService:
         # un-throttled). Skipped entirely for a metadata read with no password supplied.
         if vault.password_hash and (require_password or vault_password):
             rate_key = f"rate_limit:vault:{vault_id}:{user.id}"
-            from app.core.models import RoleEnum
             from app.core import rate_limit_settings
             from app.core import vault_attempt_throttle
-            # Different limits based on role (admins get higher limit); resolved through the rate-limit
+            # Different limits for administrators (usually higher); resolved through the rate-limit
             # registry so an admin override applies (bounded + fail-safe to the deployment default).
-            limit = rate_limit_settings.effective(
-                "rate_limit_vault_attempts_admin" if user.role == RoleEnum.ADMIN
-                else "rate_limit_vault_attempts")
+            limit = rate_limit_settings.vault_attempts_limit(user)
             window = rate_limit_settings.effective("rate_limit_vault_window_seconds")
             # Shared fail-closed counter: Redis while healthy, the durable DB fallback during a Redis
             # outage — never a skip, which would leave vault-password guessing unthrottled.
@@ -1186,8 +1183,8 @@ class VaultService:
         # the sole caller (the delete route) runs get_vault() first, which gates READ with no
         # admin special-case, so a non-member admin is already blocked upstream; this admin arm
         # covers an admin who is a member. Fails closed.
-        from app.core.models import RoleEnum
-        if vault.owner_id != user.id and user.role != RoleEnum.ADMIN:
+        from app.core.admin_power import acts_as_admin
+        if vault.owner_id != user.id and not acts_as_admin(user):
             from app.core.authorization import PermissionDeniedError
             raise PermissionDeniedError("Only the vault owner or an admin can delete this vault")
         
@@ -1337,12 +1334,10 @@ class VaultService:
         (app/core/vault_attempt_throttle.py), counted per file or folder and account. At the limit every attempt
         is refused before any password is read, the right one included, until the window ends; only a wrong
         password counts. A temporary session runs as its account and shares the account's count."""
-        from app.core.models import RoleEnum
         from app.core import rate_limit_settings
         from app.core import vault_attempt_throttle
         rate_key = f"rate_limit:{kind}:{item.id}:{user.id}"
-        limit = rate_limit_settings.effective(
-            "rate_limit_vault_attempts_admin" if user.role == RoleEnum.ADMIN else "rate_limit_vault_attempts")
+        limit = rate_limit_settings.vault_attempts_limit(user)
         window = rate_limit_settings.effective("rate_limit_vault_window_seconds")
         if vault_attempt_throttle.over_limit(rate_key, limit, window):
             raise RateLimitExceededError(f"Too many {kind} password attempts. Please try again later.")

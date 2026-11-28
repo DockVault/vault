@@ -14,6 +14,7 @@ from sqlalchemy import and_, or_, case, func, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from fastapi import HTTPException, status
+from app.core.admin_power import acts_as_admin
 from app.core.models import (
     User, TemporaryCredential, ActiveSession, AuditLog,
     RateLimitRecord, RoleEnum, Vault
@@ -1087,8 +1088,7 @@ class AuthService:
         _max_temp = _tp_policy.get("max_temp_creds_per_user", 0)
         if _max_temp > 0:
             _owner = self.db.query(User).filter(User.id == user_id).first()
-            _exempt = (_owner is not None
-                       and getattr(_owner, "role", None) == RoleEnum.ADMIN)
+            _exempt = _owner is not None and acts_as_admin(_owner)
             if not _exempt:
                 # Serialize concurrent mints for THIS user across the cap COUNT and the INSERT+commit
                 # below (no commit intervenes), so two at the boundary cannot both pass. A
@@ -1325,10 +1325,7 @@ class AuthService:
                 # (vault, account) counter get_vault uses, so the mint proof is not an unthrottled
                 # brute-force surface (reachable only by a member, after the pre-check above).
                 _rl_key = f"rate_limit:vault:{plan['vault_id']}:{user_id}"
-                _rl_limit = rate_limit_settings.effective(
-                    "rate_limit_vault_attempts_admin"
-                    if (minting_user and minting_user.role == RoleEnum.ADMIN)
-                    else "rate_limit_vault_attempts")
+                _rl_limit = rate_limit_settings.vault_attempts_limit(minting_user)
                 _rl_window = rate_limit_settings.effective("rate_limit_vault_window_seconds")
                 # Shared fail-closed counter: Redis when healthy, the durable DB fallback during a
                 # Redis outage — never a skip, which would leave the mint password proof unthrottled.

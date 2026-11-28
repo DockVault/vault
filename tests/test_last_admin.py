@@ -194,15 +194,15 @@ def test_put_refuses_self_changes_and_asks_before_writing():
 
 @pytest.mark.parametrize("path,marker,check,write", [
     (USER_MGMT, '@router.post("/users/{user_id}/toggle-active")',
-     "user.is_active and user.role == RoleEnum.ADMIN and removes_last_admin(db, user)",
+     "user.is_active and holds_admin_role(user) and removes_last_admin(db, user)",
      "user.is_active = not user.is_active"),
     (USER_MGMT, '@router.post("/users/{user_id}/toggle-locked")',
-     "not user.is_locked and user.role == RoleEnum.ADMIN and removes_last_admin(db, user)",
+     "not user.is_locked and holds_admin_role(user) and removes_last_admin(db, user)",
      "user.is_locked = new_locked"),
     (USER_MGMT, '@router.patch("/users/{user_id}/role", response_model=ChangeRoleResponse)',
      "removes_last_admin(db, target_user)", "_set_role(db, target_user, request.new_role"),
     (API, '@app.post("/users/{user_id}/delete")',
-     "user.role == RoleEnum.ADMIN and removes_last_admin(db, user)", "db.delete(user)"),
+     "holds_admin_role(user) and removes_last_admin(db, user)", "db.delete(user)"),
 ])
 def test_each_other_route_asks_before_it_writes(path, marker, check, write):
     body = _route(path, marker)

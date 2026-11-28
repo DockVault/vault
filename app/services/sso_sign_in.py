@@ -27,6 +27,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Optional
 
+from app.core.admin_power import holds_admin_role, is_admin_role
 from app.core import sso_policy, sso_state
 from app.services import oidc_client as oc
 
@@ -892,7 +893,7 @@ def judge_invitation(db, row, answer: ProviderAnswer, invitation_id, *, lock: bo
         role = RoleEnum(inv.role)
     except ValueError:
         raise Refusal(INVITATION_UNUSABLE, "bad_role")
-    if role == RoleEnum.ADMIN:
+    if is_admin_role(role):
         # An administrator types the account's password at every sign-in, after any provider. An account made here
         # holds a password nobody knows, so the new administrator could never finish one. The invitation is
         # accepted with the form, where the person chooses the password; the provider is linked afterwards. (This
@@ -914,7 +915,7 @@ def accept_invitation(db, row, answer: ProviderAnswer, invitation_id) -> Resolut
     import uuid as _uuid
     from sqlalchemy.exc import IntegrityError
     from app.core.endpoint_permissions import grant_default_permissions_for_role
-    from app.core.models import AccountInvitation, RoleEnum, User
+    from app.core.models import AccountInvitation, User
     from app.core.security import hash_password
     api = _api()
     inv, email, role, policy, now = judge_invitation(db, row, answer, invitation_id, lock=True)
@@ -949,7 +950,7 @@ def accept_invitation(db, row, answer: ProviderAnswer, invitation_id) -> Resolut
         raise Refusal(INVITATION_UNUSABLE, "claim_lost")
     grant_default_permissions_for_role(str(user.id), user.role, db, commit=False)
     inviter_name = None
-    if role == RoleEnum.ADMIN:
+    if is_admin_role(role):
         inviter = (db.query(User).filter(User.id == inv.created_by).first() if inv.created_by else None)
         inviter_name = inviter.username if inviter is not None else "an administrator since deleted"
         try:
@@ -967,7 +968,7 @@ def invitation_takes_a_provider(inv) -> bool:
     with the form (``ADMINISTRATOR_INVITATION``): an administrator types the account's password at every sign-in, and
     an account made at a provider's callback holds a password nobody knows. The start refuses it before the person is
     sent to the provider, and the invitation page offers no provider for it."""
-    return str(getattr(inv, "role", "")) != "admin"
+    return not is_admin_role(getattr(inv, "role", None))
 
 
 def made_here_is_provider_only(row) -> bool:
@@ -1474,9 +1475,9 @@ def confirmed_address_wanted_among(db, users) -> set:
     account with the auditor right is not told apart here (it holds a factor wherever the right is in use); the
     server refuses a confirmation for it."""
     from app.core import email_confirmation
-    from app.core.models import ExternalIdentity, RoleEnum, SsoProvider
+    from app.core.models import ExternalIdentity, SsoProvider
     open_ = [u for u in users if (getattr(u, "email", None) or "").strip() and not email_confirmation.confirmed(u)
-             and getattr(u, "role", None) != RoleEnum.ADMIN]
+             and not holds_admin_role(u)]
     if not open_ or not _has_identities(db):
         return set()
     linking = {p.id for p in db.query(SsoProvider).filter(SsoProvider.state == "enabled").all()
