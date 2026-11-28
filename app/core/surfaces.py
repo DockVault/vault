@@ -13,8 +13,10 @@ tests/test_route_surfaces.py fails when a route is missing here or an entry name
 that only an administrator, an auditor or a holder of a management permission may use is not ``admin``.
 A WebSocket route is keyed ``WS <path>``.
 
-The surface a request comes in on is ``user``, ``admin`` or ``combined`` (current_surface). Administrator power
-applies only on a surface that allows administration (allows_admin_power): app/core/admin_power.py asks it.
+The surface a request comes in on is ``user``, ``admin`` or ``combined`` (current_surface): the surface of the
+process that serves it. Administrator power applies only on a surface that allows administration
+(allows_admin_power): app/core/admin_power.py asks it. On the user surface the administration's routes are not
+registered at all (drop_unserved_routes).
 """
 
 USER = "user"
@@ -472,10 +474,174 @@ def surface_of(method: str, path: str):
     return ROUTES.get(f"{method.upper()} {path}")
 
 
+# How a deployment serves its routes (ADMIN_SURFACE): every route on one surface, or the administration on demand
+# only, beside a user surface that never serves it.
+ON_DEMAND = "on_demand"
+DEPLOYMENT_MODES = (COMBINED, ON_DEMAND)
+
+# The surface this process was started to serve where the deployment splits them (serve_as); None: the user surface.
+_declared = None
+
+
+def deployment_mode() -> str:
+    """ADMIN_SURFACE as the settings hold it (validated at start: combined or on_demand)."""
+    from app.core.config import settings
+    return str(getattr(settings, "admin_surface", COMBINED) or "").strip().lower()
+
+
+def serve_as(surface: str) -> None:
+    """Declare the surface this process serves where the deployment splits them: the administration's own process
+    and the host command declare ``admin``; every other process (the web server, SFTP, a script) serves the user
+    surface. On a combined deployment every process serves every route, whatever it declared."""
+    global _declared
+    if surface not in (USER, ADMIN):
+        raise ValueError(f"no surface {surface!r} to serve")
+    _declared = surface
+
+
 def current_surface() -> str:
-    """The surface the current request came in on (the SFTP server's and the background work's: their process's).
-    Every process serves the combined surface: no setting splits them yet."""
-    return COMBINED
+    """The surface this process serves, and so every request it takes, the SFTP sessions and the background work:
+    the combined surface on a combined deployment; elsewhere the surface the process declared, and the user surface
+    when it declared none (a process that should have said otherwise gets no administration, never more of it).
+
+    It belongs to the process, never to a request: work a request hands to another thread sees the same surface."""
+    if deployment_mode() == COMBINED:
+        return COMBINED
+    return _declared or USER
+
+
+# The longest the administration may run on demand at a time, in minutes (ADMIN_ON_DEMAND_MAX_MINUTES at most).
+ON_DEMAND_CEILING_MINUTES = 120
+
+
+def address_problem(value):
+    """Why ``value`` (ADMIN_SURFACE_URL) is no address of the administration the vault takes, or None: empty, or a
+    full http or https address with a host and no user name, password, query, fragment or quote (dockvault.py
+    writes it inside quotes)."""
+    from urllib.parse import urlsplit
+    text = str(value or "").strip()
+    if not text:
+        return None
+    problem = "ADMIN_SURFACE_URL must be a full http or https address, such as https://admin.example.com"
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 or ch in "'\"" for ch in text):
+        return problem
+    try:
+        parts = urlsplit(text)
+        _ = parts.port         # raises on a port that is not a number
+    except ValueError:
+        return problem
+    if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
+        return problem
+    if parts.username is not None or parts.password is not None or parts.query or parts.fragment \
+            or text.endswith(("?", "#")):
+        return problem + ", with no user name, password, query or fragment"
+    return None
+
+
+def setting_problems(candidate) -> list:
+    """What is wrong with how ``candidate`` (the settings) says to serve the administration, one sentence each:
+    ADMIN_SURFACE, ADMIN_API_PORT (a port of its own on demand), ADMIN_ON_DEMAND_MAX_MINUTES and ADMIN_SURFACE_URL.
+    Empty when the start may go on. None of them is a secret, so each sentence names its value."""
+    problems = []
+    mode = str(getattr(candidate, "admin_surface", COMBINED))
+    if mode == "separate":
+        problems.append("ADMIN_SURFACE=separate is not offered in this release: use combined or on_demand")
+    elif mode not in DEPLOYMENT_MODES:
+        problems.append(f"ADMIN_SURFACE must be one of combined, on_demand (it is {mode!r})")
+    port = candidate.admin_api_port
+    if not 1 <= port <= 65535:
+        problems.append(f"ADMIN_API_PORT must be a port from 1 to 65535 (it is {port})")
+    elif mode == ON_DEMAND:
+        clash = [name for name, taken in (("API_PORT", candidate.api_port), ("SFTP_PORT", candidate.sftp_port))
+                 if taken == port]
+        if clash:
+            problems.append(f"ADMIN_API_PORT ({port}) is the port of {' and '.join(clash)}: the administration "
+                            "needs a port of its own")
+    minutes = candidate.admin_on_demand_max_minutes
+    if not 1 <= minutes <= ON_DEMAND_CEILING_MINUTES:
+        problems.append(f"ADMIN_ON_DEMAND_MAX_MINUTES must be from 1 to {ON_DEMAND_CEILING_MINUTES} (it is {minutes})")
+    address = address_problem(getattr(candidate, "admin_surface_url", ""))
+    if address:
+        problems.append(address)
+    return problems
+
+
+def serves(surface: str, route_class) -> bool:
+    """Whether ``surface`` serves a route of ``route_class``: the user surface every class but the administration's,
+    and no route this table does not know; the admin and combined surfaces every route (the admin surface's own
+    screens read the user routes too)."""
+    if surface == USER:
+        return route_class in (USER, BOTH, MACHINE)
+    return surface in (ADMIN, COMBINED)
+
+
+def route_keys(route, full_path: str):
+    """The keys of ``route`` (at ``full_path``) in ROUTES: one per method, or ``WS <path>`` for a WebSocket."""
+    methods = getattr(route, "methods", None)
+    return [f"{m} {full_path}" for m in sorted(methods)] if methods else [f"WS {full_path}"]
+
+
+def drop_unserved_routes(app) -> int:
+    """Take off ``app`` every route this process's surface does not serve (on the user surface: the administration),
+    so each answers 404 like a path that does not exist and is left out of the OpenAPI document. Returns how many
+    went. Call it once every route is registered, before the first request; on a surface that serves every route it
+    changes nothing.
+
+    A route with methods of more than one class goes when any of them is the administration's. What this walk cannot
+    look inside stops the start instead of being served whole: a mounted application other than a static directory,
+    a route with no path (a host route), a router's low-priority routes. The paths registered before anything went
+    stay readable (registered_templates)."""
+    surface = current_surface()
+    if surface in (ADMIN, COMBINED):
+        return 0
+    if getattr(app, "_templates_before_surface", None) is None:
+        app._templates_before_surface = registered_templates(app)
+    removed = _drop_from(app.router, "", surface)
+    app.openapi_schema = None
+    return removed
+
+
+def registered_templates(app) -> frozenset:
+    """The paths of the routes in ``app``'s own list as they were registered, before drop_unserved_routes took any
+    off: what an erased audit row may keep (app/core/audit_chain_erase.py) is the same on every surface."""
+    kept = getattr(app, "_templates_before_surface", None)
+    if kept is not None:
+        return kept
+    return frozenset(getattr(r, "path", None) for r in getattr(app, "routes", []) if getattr(r, "path", None))
+
+
+def _drop_from(router, prefix: str, surface: str) -> int:
+    from starlette.routing import Mount
+    from starlette.staticfiles import StaticFiles
+
+    if getattr(router, "_low_priority_routes", None):
+        raise RuntimeError(f"the router at {prefix or '/'} has low-priority routes the surfaces do not walk")
+    kept, removed = [], 0
+    for route in router.routes:
+        included = getattr(route, "original_router", None)
+        if included is not None:
+            context = getattr(route, "include_context", None)
+            removed += _drop_from(included, prefix + (getattr(context, "prefix", "") or ""), surface)
+            kept.append(route)
+            continue
+        if isinstance(route, Mount):
+            if not isinstance(route.app, StaticFiles):
+                raise RuntimeError(f"the mount at {prefix + route.path} holds routes the surfaces do not walk")
+            kept.append(route)
+            continue
+        path = getattr(route, "path", None)
+        if path is None:
+            raise RuntimeError(f"a {type(route).__name__} under {prefix or '/'} has no path the surfaces can classify")
+        if not all(serves(surface, ROUTES.get(key)) for key in route_keys(route, prefix + path)):
+            removed += 1
+            continue
+        kept.append(route)
+    if len(kept) != len(router.routes):
+        router.routes[:] = kept
+        changed = getattr(router, "_mark_routes_changed", None)   # the router's cache of what it serves
+        if callable(changed):
+            changed()
+    return removed
 
 
 # The audience a token carries: the surface that minted it. A combined surface's is "all".

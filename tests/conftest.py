@@ -705,6 +705,18 @@ def _recording_levels_start_afresh():
         module._reset_for_tests()
 
 
+@pytest.fixture(autouse=True)
+def _no_surface_declared():
+    """The surface a process declared (app/core/surfaces.py, serve_as) is process state: the host command declares
+    the admin surface when a test runs it in this process. Each test starts with none declared, so a test that sets
+    ADMIN_SURFACE=on_demand gets the user surface whatever ran before it."""
+    yield
+    import sys
+    module = sys.modules.get("app.core.surfaces")
+    if module is not None:
+        module._declared = None
+
+
 # ---------------------------------------------------------------------------
 # Every test starts from the application settings the run started with.
 # ---------------------------------------------------------------------------

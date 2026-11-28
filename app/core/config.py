@@ -198,7 +198,23 @@ class Settings(BaseSettings):
     api_use_https: bool = Field(default=False)  # Enable HTTPS
     api_ssl_certfile: str = Field(default="./certs/cert.pem")
     api_ssl_keyfile: str = Field(default="./certs/key.pem")
-    
+
+    # Where administration is served (app/core/surfaces.py). combined (the default): the web address serves every
+    # route, administration included, as every release before this one did. on_demand: the web address serves
+    # people's own work and the sign-in, never the administration (every administration route answers 404 there,
+    # and an administrator signed in there works as a user); a managing operator runs the administration from the
+    # host, on ADMIN_API_PORT, for at most ADMIN_ON_DEMAND_MAX_MINUTES at a time. Any other value stops the start.
+    # Changing it ends every session at the next start: the sign-in tokens are made for one way of serving.
+    admin_surface: str = Field(default="combined")
+    # The port the administration listens on while it runs on demand (never the web port or the SFTP port).
+    admin_api_port: int = Field(default=8001)
+    # The longest the administration may run on demand, in minutes (1 to 120).
+    admin_on_demand_max_minutes: int = Field(default=120)
+    # The address of the administration (for example https://admin.example.com), for the web app to show
+    # administrators a link to it. Empty (the default): no link. A full http or https address, with no user name,
+    # password, query or fragment; anything else stops the start.
+    admin_surface_url: str = Field(default="")
+
     # Environment Configuration
     environment: str = Field(default="production")  # Options: development, production
 
@@ -618,6 +634,17 @@ class Settings(BaseSettings):
             raise ValueError('SFTP_KEX_POLICY must be one of default, pq-required')
         return value
 
+    @validator('admin_surface')
+    def normalise_admin_surface(cls, v):
+        """In any case, without the spaces around it. Which values the start takes is checked with the others in
+        _validate_runtime_settings, so its words reach the operator (app/core/surfaces.py, setting_problems)."""
+        return str(v or "").strip().lower()
+
+    @validator('admin_surface_url')
+    def normalise_admin_surface_url(cls, v):
+        """Without the spaces around it; checked at start with the others (setting_problems)."""
+        return str(v or "").strip()
+
     @validator('zk_envelope_hold_days')
     def validate_envelope_hold_days(cls, v):
         """0 to 14: refused at start otherwise (see zk_envelope_hold_days)."""
@@ -757,6 +784,16 @@ def _validate_runtime_settings(candidate: Settings) -> None:
             "audit-recording-limit-invalid",
             "A recording limit in .env cannot be read: " + "; ".join(unreadable)
             + ". Fix the line in .env, then restart the vault (python dockvault.py restart).",
+        )
+
+    # Where the administration is served (ADMIN_SURFACE and the settings beside it), in words that name the line: a
+    # value the start does not take stops it, on a combined deployment too. Not secrets, so each value is named.
+    from app.core.surfaces import setting_problems as admin_surface_problems
+    wrong = admin_surface_problems(candidate)
+    if wrong:
+        raise RuntimeBootstrapError(
+            "admin-surface-invalid",
+            "; ".join(wrong) + ". Fix the line in .env, then restart the vault (python dockvault.py restart).",
         )
 
     from app.core.audit_fingerprints import key_problem

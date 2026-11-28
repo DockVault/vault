@@ -320,6 +320,19 @@ CONTAINER_LOG_ENV_KEYS = (
     ("docker_log_max_file", "DOCKER_LOG_MAX_FILE", "5"),
 )
 
+# Where the administration is served (see .env.example): combined (the web address serves everything) or on_demand
+# (the web address never serves the administration; the operator runs it from this host for a set time).
+ADMIN_SURFACES = ("combined", "on_demand")
+# (config key, .env name, the vault's default): written only when they differ from the default, and kept across a
+# fresh volume set. ADMIN_SURFACE is checked first (admin_surface_problem): a value the vault does not take stops
+# the start, and a new set must not quietly drop it to the default.
+ADMIN_SURFACE_ENV_KEYS = (
+    ("admin_surface", "ADMIN_SURFACE", "combined"),
+    ("admin_api_port", "ADMIN_API_PORT", "8001"),
+    ("admin_on_demand_max_minutes", "ADMIN_ON_DEMAND_MAX_MINUTES", "120"),
+    ("admin_surface_url", "ADMIN_SURFACE_URL", ""),
+)
+
 # The passkey settings' deployment values (see .env.example): what Settings -> Sign-in methods starts from, and what
 # SETTINGS_LOCKED_KEYS holds. Setup asks for none of them; each one the current .env sets is kept, as written, across a
 # fresh volume set. An empty line is kept too: for WEBAUTHN_SIGN_IN it says that no role signs in with a passkey alone.
@@ -1071,6 +1084,20 @@ def sftp_kex_status_line(env, profiles):
     return SFTP_KEX_STATUS_WORDS[str(env.get("SFTP_KEX_POLICY") or "default").strip().lower()]
 
 
+
+def admin_surface_status_line(env):
+    """What status says about how the vault serves its administration, as (text, colour), or None for the default
+    (the web address serves everything, as it always did). A value the vault does not take, in ADMIN_SURFACE or a
+    setting beside it, stops its start, so it is said in red. Pure: ``env`` is the parsed .env."""
+    env = env or {}
+    problems = admin_surface_env_problems(env)
+    if problems:
+        return ("; ".join(problems) + ": the vault refuses to start with it.", "red")
+    if str(env.get("ADMIN_SURFACE") or "combined").strip().lower() == "combined":
+        return None
+    return ("on demand only: the web address never serves the administration (run it from this host).", "cyan")
+
+
 def build_env_lines(cfg):
     """Build the .env content (list of lines) from a collected-config dict — deterministic + pure
     (it does NOT generate secrets; the caller passes them in). Values are single-quoted, matching
@@ -1256,6 +1283,14 @@ def build_env_lines(cfg):
     for _cfg_key, _env_name, _default in COMPLIANCE_ENV_KEYS:
         if str(cfg.get(_cfg_key) or "").strip() not in ("", _default):
             bare(_env_name, str(cfg[_cfg_key]).strip())
+    # Where the administration is served, same rule: a deployment that serves everything at the web address (the
+    # default) authors the .env it always did. The address is quoted like ALLOWED_HOSTS.
+    for _cfg_key, _env_name, _default in ADMIN_SURFACE_ENV_KEYS:
+        _value = str(cfg.get(_cfg_key) or "").strip()
+        if _cfg_key == "admin_surface":
+            _value = _value.lower()
+        if _value not in ("", _default):
+            bare(_env_name, "'%s'" % _value if _cfg_key == "admin_surface_url" else _value)
     # And how much container output Docker keeps, same rule.
     for _cfg_key, _env_name, _default in CONTAINER_LOG_ENV_KEYS:
         if str(cfg.get(_cfg_key) or "").strip() not in ("", _default):
@@ -2502,6 +2537,111 @@ def refuse_a_kex_policy_that_is_none(env, pal):
         raise SystemExit(2)
 
 
+def admin_surface_problem(value):
+    """Why ``value`` (ADMIN_SURFACE as a .env has it) is no way of serving the vault takes, in the vault's own
+    words, or None. Left out (None) is the default, combined; an empty value is refused at the vault's start."""
+    if value is None:
+        return None
+    text = str(value).strip().lower()
+    if text in ADMIN_SURFACES:
+        return None
+    if text == "separate":
+        return "ADMIN_SURFACE=separate is not offered in this release: use combined or on_demand"
+    return "ADMIN_SURFACE must be one of combined, on_demand (the .env has %r)" % (str(value).strip(),)
+
+
+def admin_surface_url_problem(value):
+    """Why ``value`` (ADMIN_SURFACE_URL) is no address the vault takes, or None: empty, or a full http or https
+    address with a host and no user name, password, query or fragment (and no quote, which a .env line cannot
+    carry inside its quotes)."""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    problem = "ADMIN_SURFACE_URL must be a full http or https address, such as https://admin.example.com"
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 or ch in "'\"" for ch in text):
+        return problem
+    from urllib.parse import urlsplit
+    try:
+        parts = urlsplit(text)
+        _ = parts.port     # raises on a port that is not a number
+    except ValueError:
+        return problem
+    if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
+        return problem
+    if parts.username is not None or parts.password is not None or parts.query or parts.fragment \
+            or text.endswith(("?", "#")):
+        return problem + ", with no user name, password, query or fragment"
+    return None
+
+
+def admin_surface_env_problems(env):
+    """What the vault would refuse at its start in ``env`` (a parsed .env) about how it serves its administration,
+    in the vault's own words (app/core/surfaces.py, setting_problems): ADMIN_SURFACE, ADMIN_API_PORT,
+    ADMIN_ON_DEMAND_MAX_MINUTES and ADMIN_SURFACE_URL. A line left out is its default."""
+    env = env or {}
+    problems = []
+    surface = admin_surface_problem(env.get("ADMIN_SURFACE"))
+    if surface:
+        problems.append(surface)
+    on_demand = str(env.get("ADMIN_SURFACE") or "").strip().lower() == "on_demand"
+
+    def number(name, default):
+        raw = env.get(name)
+        if raw is None or not str(raw).strip():
+            return default if raw is None else None
+        try:
+            return int(str(raw).strip())
+        except ValueError:
+            return None
+    port = number("ADMIN_API_PORT", 8001)
+    if port is None or not 1 <= port <= 65535:
+        problems.append("ADMIN_API_PORT must be a port from 1 to 65535 (the .env has %r)"
+                        % (str(env.get("ADMIN_API_PORT")).strip(),))
+    elif on_demand:
+        clash = [name for name, default in (("API_PORT", 8000), ("SFTP_PORT", 2222)) if number(name, default) == port]
+        if clash:
+            problems.append("ADMIN_API_PORT (%d) is the port of %s: the administration needs a port of its own"
+                            % (port, " and ".join(clash)))
+    minutes = number("ADMIN_ON_DEMAND_MAX_MINUTES", 120)
+    if minutes is None or not 1 <= minutes <= 120:
+        problems.append("ADMIN_ON_DEMAND_MAX_MINUTES must be from 1 to 120 (the .env has %r)"
+                        % (str(env.get("ADMIN_ON_DEMAND_MAX_MINUTES")).strip(),))
+    address = admin_surface_url_problem(env.get("ADMIN_SURFACE_URL"))
+    if address:
+        problems.append(address)
+    return problems
+
+
+def admin_surface_flags_not_applied(args, existing):
+    """The admin-surface flags given to setup (--admin-surface and the three beside it) whose value is not what the
+    existing .env already says, as "--flag value": setup reusing a .env does not rewrite how the vault serves its
+    administration, so each is said rather than dropped unseen."""
+    said = []
+    for cfg_key, env_name, default in ADMIN_SURFACE_ENV_KEYS:
+        given = getattr(args, cfg_key, None) if args is not None else None
+        if given is None:
+            continue
+        now = str((existing or {}).get(env_name) or default).strip()
+        wanted = str(given).strip()
+        if cfg_key == "admin_surface":
+            now, wanted = now.lower(), wanted.lower()
+        if wanted != now:
+            said.append("--%s %s" % (cfg_key.replace("_", "-"), wanted))
+    return said
+
+
+def refuse_an_admin_surface_that_is_none(env, pal):
+    """Before a new set is authored from ``env``: stop, in words, where it says to serve the administration in a way
+    the vault does not take (admin_surface_env_problems). A new set made from it would carry a line that stops its
+    start, or one quietly dropped to the default, which serves the administration at the web address where on_demand
+    may have been meant. Nothing is written or set aside before this is asked."""
+    problems = admin_surface_env_problems(env)
+    if problems:
+        print(pal.paint("  %s. Nothing was written. Correct the line in .env, then run this again."
+                        % "; ".join(problems), "red"))
+        raise SystemExit(2)
+
+
 def new_set_config(current_env, new_prefix, new_id):
     """Config for a FRESH set (born together with its own .env): keep the current .env's NON-secret
     settings (server, admin, ports, mode, flags) but generate BRAND-NEW secrets - a new set is new
@@ -2566,6 +2706,9 @@ def new_set_config(current_env, new_prefix, new_id):
         # And how much container output Docker keeps.
         **{cfg_key: (current_env.get(env_name) or "").strip() or None
            for cfg_key, env_name, _default in CONTAINER_LOG_ENV_KEYS},
+        # And where the administration is served (refuse_an_admin_surface_that_is_none has checked it).
+        **{cfg_key: (current_env.get(env_name) or "").strip() or None
+           for cfg_key, env_name, _default in ADMIN_SURFACE_ENV_KEYS},
         "invite_token_pepper": (current_env.get("INVITE_TOKEN_PEPPER") or "").strip() or gen_hex(32),
         # A new set is new data: its audit fingerprints get a key of their own, and so does its audit chain.
         "audit_fingerprint_key": gen_hex(32),
@@ -5835,6 +5978,9 @@ class DockVault:
         kex = sftp_kex_status_line(env, profiles)
         if kex:
             print(pal.paint("  SFTP key exchange: " + kex[0], kex[1]))
+        administration = admin_surface_status_line(env)
+        if administration:
+            print(pal.paint("  Administration: " + administration[0], administration[1]))
         try:
             self._run_dc("ps", capture=False, timeout=30)
         except (OSError, subprocess.SubprocessError):
@@ -5923,6 +6069,11 @@ class DockVault:
             for key, path in certs_flags.items():
                 self._set_env_key(env_path, key, path)
                 print(pal.paint("  Set %s=%s in .env." % (key, path), "green"))
+            not_applied = admin_surface_flags_not_applied(args, existing)
+            if not_applied:
+                print(pal.paint("  Not applied to the existing .env: %s. Set the line in .env and run python "
+                                "dockvault.py restart (changing ADMIN_SURFACE signs everyone out)."
+                                % ", ".join(not_applied), "yellow"))
             summary = {"server_name": existing.get("SERVER_NAME") or _allowed_hosts_name(existing.get("ALLOWED_HOSTS")) or "",
                        "admin_username": existing.get("ADMIN_USERNAME") or "admin",
                        "compose_profiles": migrated,
@@ -6243,6 +6394,23 @@ class DockVault:
         if str(kex_policy or "").strip().lower() == "pq-required" and not (enable_sftp or split):
             print(pal.paint("  Note: --sftp-kex-policy pq-required is not written: SFTP is off. Add --enable-sftp or "
                             "--split to run it.", "yellow"))
+        # Where the administration is served (ADMIN_SURFACE). combined, the default, is written nowhere.
+        admin_surface = a("admin_surface")
+        if interactive and admin_surface is None and confirm(
+                "Serve the administration only on demand, run from this host for a set time, and never at the web "
+                "address (people still sign in and work there)?", pal, default=False):
+            admin_surface = "on_demand"
+        admin_api_port = a("admin_api_port")
+        if admin_api_port is not None and not (1 <= int(admin_api_port) <= 65535 and int(admin_api_port) not in (8000, 2222)):
+            self._fail("--admin-api-port must be a port from 1 to 65535 other than the web (8000) and SFTP (2222) "
+                       "ports inside the container")
+        admin_max_minutes = a("admin_on_demand_max_minutes")
+        if admin_max_minutes is not None and not 1 <= int(admin_max_minutes) <= 120:
+            self._fail("--admin-on-demand-max-minutes must be from 1 to 120")
+        admin_surface_url = (a("admin_surface_url") or "").strip() or None
+        why = admin_surface_url_problem(admin_surface_url)
+        if why:
+            self._fail(why)
         # What the audit log may record of personal data at most (RECORDING_PRESETS).
         preset, lock_levels = a("recording_preset"), bool(a("lock_recording_levels"))
         if interactive and not preset:
@@ -6312,6 +6480,11 @@ class DockVault:
             "sftp_public_port": sftp_public_port,
             # build_env_lines writes it only when SFTP runs and it is pq-required (absent is the default).
             "sftp_kex_policy": kex_policy,
+            # Where the administration is served; build_env_lines writes each only when it is not the default.
+            "admin_surface": admin_surface,
+            "admin_api_port": admin_api_port,
+            "admin_on_demand_max_minutes": admin_max_minutes,
+            "admin_surface_url": admin_surface_url,
             # SFTP staging tmpfs size — install-time only (a deploy-time infra knob, not a live
             # limit, so it is not in the Limits menu). --sftp-staging-tmpfs-mb or hand-edit .env.
             "sftp_staging_tmpfs_mb": (getattr(args, "sftp_staging_tmpfs_mb", None) if args else None),
@@ -7181,6 +7354,7 @@ class DockVault:
         archive is plaintext and holds that deployment's ENCRYPTION_KEY."""
         pal = self.pal
         refuse_a_kex_policy_that_is_none(env, pal)
+        refuse_an_admin_surface_that_is_none(env, pal)
         new_id = gen_deployment_id()
         new_prefix = "%s-%s" % (DEFAULT_PROJECT, new_id)
         archived = None if current_env_is_fresh else self._archive_env(volume_prefix(env))
@@ -8715,6 +8889,7 @@ class DockVault:
             print(pal.paint("  Cancelled.\n", "yellow"))
             return
         refuse_a_kex_policy_that_is_none(env, pal)
+        refuse_an_admin_surface_that_is_none(env, pal)
         new_id = gen_deployment_id()
         new_prefix = "%s-%s" % (DEFAULT_PROJECT, new_id)
         archived = self._archive_env(volume_prefix(env)) if env else None
@@ -10769,6 +10944,20 @@ def build_parser():
                          "false (streaming, the default, never stages); then it also caps the SFTP upload "
                          "size and counts toward the SFTP container's memory limit")
     sp.add_argument("--enable-sftp", dest="enable_sftp", action="store_true", help="also serve SFTP")
+    sp.add_argument("--admin-surface", dest="admin_surface", choices=ADMIN_SURFACES,
+                    help="where the administration is served: combined (the default) serves it at the web address "
+                         "with everything else; on_demand never serves it there (every administration address "
+                         "answers 404, and an administrator works there as a user): it is run from this host for "
+                         "a set time. Changing it later signs everyone out at the next start")
+    sp.add_argument("--admin-api-port", dest="admin_api_port", type=int,
+                    help="the port inside the container the administration listens on while it runs on demand "
+                         "(8001 by default)")
+    sp.add_argument("--admin-on-demand-max-minutes", dest="admin_on_demand_max_minutes", type=int,
+                    help="the longest the administration may run on demand at a time, 1 to 120 minutes (120 by "
+                         "default)")
+    sp.add_argument("--admin-surface-url", dest="admin_surface_url",
+                    help="the address of the administration (https://admin.example.com), for the web app to show "
+                         "administrators a link to it")
     sp.add_argument("--sftp-kex-policy", dest="sftp_kex_policy", choices=SFTP_KEX_POLICIES,
                     help="how SFTP agrees the keys that encrypt a connection: default agrees the hybrid "
                          "post-quantum exchange with every client that lists it first (the client's order "

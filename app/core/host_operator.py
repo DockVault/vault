@@ -404,7 +404,11 @@ def run(argv=None) -> int:
         try:
             # Importing the web app sets up the configuration, the database and the cache exactly as the
             # server does, from this container's own environment. Threads it starts on import are its
-            # own; only those this run starts afterwards (the emails) are waited for.
+            # own; only those this run starts afterwards (the emails) are waited for. The host is where the
+            # server's operator administers when the web address does not serve the administration, so this
+            # process serves the admin surface (app/core/surfaces.py), declared before the web app is imported.
+            from app.core import surfaces
+            surfaces.serve_as(surfaces.ADMIN)
             import app.api.api_server as api
             from sqlalchemy.exc import OperationalError
             started_before = set(threading.enumerate())

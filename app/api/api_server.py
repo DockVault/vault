@@ -10927,8 +10927,10 @@ def _ws_sees_activity(user_id: str, is_temporary: bool) -> bool:
     """Whether a live socket's session may receive the Activity signal: an administrator's own
     interactive session, or an auditor's whose right is in force, the same rule as the Activity page
     (app/api/activity_viewer.py). A temporary credential is not, even an administrator's. Fails closed
-    on an error."""
-    if is_temporary:
+    on an error. Never where this process does not serve the administration (app/core/surfaces.py): there the
+    Activity page is not served, and neither is its signal, to an auditor either."""
+    from app.core.admin_power import administration_served_here
+    if is_temporary or not administration_served_here():
         return False
     try:
         from app.core import auditor_rights
@@ -30339,6 +30341,20 @@ def _release_finished_cred_slots():
         print(f"⚠ credential-slot release backfill skipped: {e}")
 
 
+def _end_sessions_on_a_new_surface_mode():
+    """At the first start that serves the administration another way (ADMIN_SURFACE): end every session
+    (app/core/surface_mode.py). Never stops the start: a token made for the other way is refused either way."""
+    try:
+        from app.core.database import get_db_context
+        from app.core.surface_mode import end_sessions_on_a_new_mode
+        with get_db_context() as db:
+            ended = end_sessions_on_a_new_mode(db)
+        if ended is not None:
+            print(f"[OK] Administration served as {settings.admin_surface} from this start: {ended} session(s) ended")
+    except Exception as e:  # noqa: BLE001 -- the tokens are refused by their audience anyway
+        print(f"⚠ Sessions of the earlier way of serving not ended ({type(e).__name__})")
+
+
 def _confirm_invited_addresses():
     """Once, at the first start with the confirmation mark: the accounts whose address is proved by what is stored
     (made from an invitation that carried the address they still hold) are marked confirmed. Marker-guarded, in
@@ -30749,6 +30765,9 @@ async def lifespan(app: FastAPI):
             # working.
             from app.core import person_erase as _person_erase
             _person_erase.report_server_named()
+            # A start that serves the administration another way than the last one ends every session: no token
+            # still in use is taken any more (app/core/surface_mode.py). Their refusal never waits for this.
+            _end_sessions_on_a_new_surface_mode()
             try:
                 one_at_a_time.mark_ready(_version)
             except Exception as e:  # noqa: BLE001 -- the mark only spares a waiting process the work; never stops the start
@@ -30875,6 +30894,14 @@ app.router.lifespan_context = lifespan
 static_dir = str(PROJECT_ROOT / "static")
 if os.path.exists(static_dir):
     app.mount("/static", StaticFiles(directory=static_dir), name="static")
+
+# Where the deployment serves the administration on demand only, this process's surface (the user surface) does not
+# register the administration's routes: each answers 404 like a path that does not exist (app/core/surfaces.py).
+# Every route is in place by now.
+from app.core import surfaces as _surfaces  # noqa: E402
+_unserved_routes = _surfaces.drop_unserved_routes(app)
+if _unserved_routes:
+    print(f"Surface {_surfaces.current_surface()}: {_unserved_routes} administration routes are not served here")
 
 
 def _should_warn_plaintext_transport(use_https, environment, trusted_proxies):

@@ -115,6 +115,10 @@ ACTIONS: Tuple[AuditAction, ...] = (
     AuditAction("second_factor_recovery_used", "sign_in", "Signed in with a recovery code", "notice"),
     AuditAction("step_up_password_failed", "sign_in", "Password re-check refused", "warning"),
     AuditAction("terminate_session", "sign_in", "Session ended remotely", "notice"),
+    # At the first start that serves the administration another way (ADMIN_SURFACE): the row's details give the old
+    # and the new way, and how many sessions ended (terminated_count).
+    AuditAction("sessions_ended_for_surface_change", "sign_in", "Every session ended: administration moved",
+                "warning", automatic=True),
     # Accounts
     AuditAction("account_invitation_accept_failed", "accounts", "Invitation could not be accepted", "warning"),
     AuditAction("account_invitation_accepted", "accounts", "Account created from an invitation", "notice"),
