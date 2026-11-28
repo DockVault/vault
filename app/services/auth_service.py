@@ -28,7 +28,7 @@ from app.core.session_hash_utils import hash_session_token
 from app.core.database import redis_client, get_db_context
 from app.core.safe_log import safe_event
 from app.core.config import settings
-from app.core import rate_limit_settings, sign_in_lockout, vault_attempt_throttle
+from app.core import rate_limit_settings, sign_in_lockout, surfaces, vault_attempt_throttle
 from app.core.temp_cred_slot import outstanding_conditions
 
 
@@ -1447,6 +1447,7 @@ class AuthService:
         # Redis is written only after the relational state is complete.
         temp_cred = TemporaryCredential(
             user_id=user_id,
+            minted_with_admin_power=self._minted_with_admin_power(user_id, created_by_temp_credential_id),
             temp_username=temp_username,
             credential_hash=credential_hash,
             password_shown=True,  # User receives password in this response (never stored for re-reveal)
@@ -1666,6 +1667,7 @@ class AuthService:
 
         temp_cred = TemporaryCredential(
             user_id=device.user_id,
+            minted_with_admin_power=self._minted_with_admin_power(device.user_id, None),
             temp_username=temp_username,
             credential_hash=credential_hash,
             password_shown=True,
@@ -1712,6 +1714,19 @@ class AuthService:
             'vault_id': str(vault.id),
             'warning': '⚠️ COPY THIS PASSWORD NOW - It cannot be retrieved later!',
         }
+
+    def _minted_with_admin_power(self, account_id, parent_credential_id) -> bool:
+        """Whether administrator power applies to the session making a credential for ``account_id`` now: the
+        account's, on this surface, and its parent credential's when a credential makes one (a credential made
+        without it passes none on)."""
+        owner = self.db.query(User).filter(User.id == account_id).first()
+        if owner is None or not acts_as_admin(owner):
+            return False
+        if parent_credential_id is not None:
+            parent = self.db.query(TemporaryCredential).filter(TemporaryCredential.id == parent_credential_id).first()
+            if parent is not None and parent.minted_with_admin_power is False:
+                return False
+        return True
 
     def retrieve_temp_password(self, temp_username: str) -> Optional[str]:
         """Temporary-credential passwords are bcrypt-hashed one-way and are
@@ -1816,8 +1831,9 @@ class AuthService:
             ip_address=ip_address,
             expires_at=expires_at,
             channel=channel,
+            surface=surfaces.current_surface(),
         )
-        
+
         # The committed row is the session: every request reads it by the token's hash. Nothing keeps a
         # copy of it in Redis.
         self.db.add(session)

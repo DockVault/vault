@@ -478,6 +478,27 @@ def current_surface() -> str:
     return COMBINED
 
 
+# The audience a token carries: the surface that minted it. A combined surface's is "all".
+ALL = "all"
+_AUDIENCE = {USER: USER, ADMIN: ADMIN, COMBINED: ALL}
+
+
+def token_audience(surface: str):
+    """The audience of a token minted on ``surface``, or None for a surface this module does not know."""
+    return _AUDIENCE.get(surface)
+
+
+def accepts_audience(surface: str, audience) -> bool:
+    """Whether ``surface`` takes a token whose audience is ``audience``: only a token minted on a surface of its
+    kind, so a token from the user surface is refused on the admin surface and the other way round, and changing
+    which surfaces a deployment serves ends every session. A combined surface also takes a token with no audience,
+    as every release before audiences minted, so sessions survive the upgrade; a later release refuses those."""
+    expected = token_audience(surface)
+    if expected is None:
+        return False
+    return audience == expected or (surface == COMBINED and audience is None)
+
+
 def allows_admin_power(surface: str) -> bool:
     """Whether administrator power applies on ``surface``: the admin surface, or a combined one. Never on the user
     surface, and never on a surface this module does not know."""

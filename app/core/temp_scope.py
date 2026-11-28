@@ -166,6 +166,8 @@ def attach_scope(db, user, temp_cred) -> None:
     a NULL scope leaves the principal effectively unrestricted (legacy)."""
     user._is_temp_session = True
     user._temp_cred_id = temp_cred.id
+    # Made where administrator power did not apply: its sessions have none, on any surface (app/core/admin_power.py).
+    user._admin_power_withheld = getattr(temp_cred, "minted_with_admin_power", None) is False
     user._temp_cred_username = getattr(temp_cred, "temp_username", None)
     user._temp_scope = temp_cred.scope
     user._temp_vault_mode = getattr(temp_cred, "vault_access_mode", "selected") or "selected"

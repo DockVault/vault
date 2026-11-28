@@ -418,6 +418,12 @@ class TemporaryCredential(Base):
     # See app/core/temp_cred_slot.py for the one shared slot predicate both caps use.
     slot_released_at = Column(DateTime, nullable=True)
 
+    # Whether administrator power applied to the session that made this credential (app/core/admin_power.py).
+    # False: made where it did not (on the user surface, or by a credential that had none), so a session of
+    # this credential has none, on any surface. NULL: made by an earlier release, as before. Nullable and
+    # added by the boot DDL.
+    minted_with_admin_power = Column(Boolean, nullable=True)
+
     # Optional creator note explaining why the credential was issued.
     note = Column(String(500), nullable=True)
     # Whether THIS temp credential may itself create further temp credentials.
@@ -768,6 +774,9 @@ class ActiveSession(Base):
     # NULL: written by an earlier release, and treated as a web session. Nullable and added by the boot
     # DDL, so an earlier release reads the table without it.
     channel = Column(String(8), nullable=True)
+    # The surface the session was signed in on: 'user', 'admin' or 'combined' (app/core/surfaces.py). Its
+    # tokens are taken only there. NULL: written by an earlier release. Nullable and added by the boot DDL.
+    surface = Column(String(8), nullable=True)
     # When this session entered the emailed code that releases the account's zero-knowledge key envelope
     # during the hold after an administrator changed the account's sign-in details (app/core/envelope_hold.py).
     # It releases this session only, and only for changes made before it. NULL: never released.

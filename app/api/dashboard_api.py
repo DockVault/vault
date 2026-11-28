@@ -238,6 +238,7 @@ async def get_active_connections(
             "username": user.username if user else "Unknown",
             "is_temporary": session.temp_credential_id is not None,
             "ip_address": session.ip_address,
+            "surface": session.surface,
             "created_at": session.started_at.isoformat() if session.started_at else None,
             "last_activity": session.last_activity.isoformat() if session.last_activity else None,
             "session_duration_minutes": session_duration

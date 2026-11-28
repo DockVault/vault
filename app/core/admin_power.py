@@ -35,8 +35,10 @@ def holds_admin_role(account) -> bool:
 
 def acts_as_admin(account) -> bool:
     """Whether administrator power applies to ``account`` in this request: it holds the role, on a surface that
-    allows administration. A temporary credential passes, as a check of its maker's role always let it."""
-    return holds_admin_role(account) and surfaces.allows_admin_power(surfaces.current_surface())
+    allows administration. A temporary credential passes, as a check of its maker's role always let it, unless it
+    was made where administrator power did not apply (app/core/temp_scope.py: attach_scope)."""
+    return (holds_admin_role(account) and surfaces.allows_admin_power(surfaces.current_surface())
+            and not getattr(account, "_admin_power_withheld", False))
 
 
 def acts_as_interactive_admin(account) -> bool:

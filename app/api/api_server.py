@@ -30062,6 +30062,10 @@ END $$;""",
             "ALTER TABLE receivers ADD COLUMN IF NOT EXISTS token_enc_for VARCHAR(16)",
             "ALTER TABLE public_links ADD COLUMN IF NOT EXISTS message TEXT",
             "ALTER TABLE note_public_links ADD COLUMN IF NOT EXISTS message TEXT",
+            # The surface a session was signed in on, and whether administrator power applied where a temporary
+            # credential was made (see both in models.py). Nullable, no default; an older release ignores them.
+            "ALTER TABLE active_sessions ADD COLUMN IF NOT EXISTS surface VARCHAR(8)",
+            "ALTER TABLE temporary_credentials ADD COLUMN IF NOT EXISTS minted_with_admin_power BOOLEAN",
         ]
         with get_db_context() as db:
             recorder = _SchemaStepRecorder(db)

@@ -1430,7 +1430,14 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -
         )
     
     to_encode.update({"exp": expire, "iat": datetime.now(timezone.utc)})
-    
+    # The surface this token is minted on is its audience, whatever the caller passed: verify_access_token takes
+    # it only on a surface of the same kind (app/core/surfaces.py).
+    from app.core import surfaces
+    audience = surfaces.token_audience(surfaces.current_surface())
+    if audience is None:
+        raise RuntimeError("no token is minted on a surface app/core/surfaces.py does not know")
+    to_encode["aud"] = audience
+
     encoded_jwt = jwt.encode(
         to_encode,
         _runtime_settings().jwt_secret_key,
@@ -1463,7 +1470,8 @@ def verify_access_token(token: str) -> Optional[dict]:
 
     Returns:
         Decoded token data if valid, None otherwise. A token longer than MAX_ACCESS_TOKEN_LENGTH
-        is None without being decoded.
+        is None without being decoded, and so is one minted for another surface (its audience,
+        app/core/surfaces.py: accepts_audience).
     """
     if isinstance(token, (str, bytes)) and len(token) > MAX_ACCESS_TOKEN_LENGTH:
         return None
@@ -1471,13 +1479,17 @@ def verify_access_token(token: str) -> Optional[dict]:
         payload = jwt.decode(
             token,
             _runtime_settings().jwt_secret_key,
-            algorithms=[_runtime_settings().jwt_algorithm]
+            algorithms=[_runtime_settings().jwt_algorithm],
+            options={"verify_aud": False},   # the audience is checked below, by the surface
         )
-        return payload
     except (jwt.PyJWTError, RecursionError):
         # PyJWT before 2.14.0 let the RecursionError from a header nested deeper than the stack out
         # of jwt.decode. Such a token is invalid like any other, whatever the library does.
         return None
+    from app.core import surfaces
+    if not surfaces.accepts_audience(surfaces.current_surface(), payload.get("aud")):
+        return None
+    return payload
 
 
 def verify_access_token_for_sign_out(token: str) -> Optional[dict]:
@@ -1488,7 +1500,8 @@ def verify_access_token_for_sign_out(token: str) -> Optional[dict]:
     (app/core/rate_limiter.py: sign_out_session_of). A sign-out also follows a session that has run
     out, and ending the session then still matters: its row stays listed as signed in until it is
     ended. The signature, the algorithm and the length limit are checked exactly as
-    verify_access_token checks them; only the expiry is not. Never use it to let a request in."""
+    verify_access_token checks them; the expiry and the surface the token was minted on are not
+    (ending a session lets nobody in). Never use it to let a request in."""
     if isinstance(token, (str, bytes)) and len(token) > MAX_ACCESS_TOKEN_LENGTH:
         return None
     try:
@@ -1496,7 +1509,7 @@ def verify_access_token_for_sign_out(token: str) -> Optional[dict]:
             token,
             _runtime_settings().jwt_secret_key,
             algorithms=[_runtime_settings().jwt_algorithm],
-            options={"verify_exp": False},
+            options={"verify_exp": False, "verify_aud": False},
         )
     except (jwt.PyJWTError, RecursionError):
         return None

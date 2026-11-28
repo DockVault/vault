@@ -1124,6 +1124,8 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
         "_is_temp_session", "_temp_cred_id", "_temp_cred_username", "_temp_scope",
         "_temp_vault_mode", "_temp_can_create", "_temp_vault_caps",
         "_temp_vault_pw_fp",
+        # Made where administrator power did not apply: none over SFTP either (app/core/admin_power.py).
+        "_admin_power_withheld",
         # Per-vault ID-based file/folder restriction ({files, folders} | None). Without re-applying
         # this to the freshly-loaded principal, scope_ids() reads None (whole vault) and every SFTP
         # per-file/folder scope check silently degrades to no-op.
