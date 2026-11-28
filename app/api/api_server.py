@@ -3330,12 +3330,19 @@ def activity_summary(
     return out
 
 
-def _activity_transfers() -> dict:
+def _process_transfers() -> dict:
     """The web transfers of this process: in the operations registry, holding the admission gate, and
     waiting for it, with the gate's limit. SFTP transfers are in another process and not counted."""
     stats = transfer_admission.stats()
     return {"in_progress": get_active_operations_count(), "in_flight": stats["in_flight"],
             "waiting": stats["waiting"] + stats["waiting_for_share"], "limit": stats["limit"]}
+
+
+def _activity_transfers() -> dict:
+    """The web transfers of the whole deployment: this process's and every other web process's, as each writes
+    them to Redis (app/core/transfer_census.py); this process's alone, marked partial, when Redis cannot say."""
+    from app.core import transfer_census
+    return transfer_census.deployment(_process_transfers())
 
 
 @app.get("/activity/now")
@@ -28969,6 +28976,7 @@ async def cleanup_expired_sessions():
 
     It runs on the event loop, so nothing that can take long belongs here: every timed deletion of records
     is a job of the pruner (app/core/retention.py), which runs on a thread of its own."""
+    from app.core import one_at_a_time
     from app.core.models import ActiveSession
     from app.core.database import get_db_context
 
@@ -28980,7 +28988,10 @@ async def cleanup_expired_sessions():
             grace_minutes = int(os.getenv('TEMP_CRED_SESSION_GRACE_MINUTES', '65'))
             grace_cutoff = datetime.now(timezone.utc) - timedelta(minutes=grace_minutes)
 
-            with get_db_context() as db:
+            # One process of the deployment at a time (app/core/one_at_a_time.py): another's pass is this one's.
+            with one_at_a_time.turn(one_at_a_time.SESSION_CLEANUP) as mine, get_db_context() as db:
+                if not mine:
+                    continue
                 # Auto-unlock accounts whose failed-login lockout TTL has elapsed (locked_until
                 # in the past). authenticate_user also unlocks on the spot, but this clears the
                 # flag proactively so the inline is_locked checks (SFTP key auth, etc.) see it.
@@ -30669,59 +30680,85 @@ async def lifespan(app: FastAPI):
     # cannot read. Raises, and the start stops, unless ALLOW_START_ON_NEWER_DATA is set.
     from app.core.data_requirements import check_at_startup as _check_data_requirements
     _check_data_requirements("web")
-    init_db()
-    print("Database initialized")
-    # Whether the database lets this role open what the pools may open at the transfer ceiling (said, never refused).
-    from app.core.database import report_connection_room
-    report_connection_room()
-    recorded = _run_lightweight_migrations()
-    # After the replay, so the remembered value describes what this boot actually achieved.
-    from app.core.health import refresh_schema_state
-    print(f"Schema state: {refresh_schema_state(recorded=recorded)}")
-    # The recording levels, before anything below writes an audit row: version 1 written on a new database,
-    # the stored levels brought within the .env limits, the policy in force read and kept fresh in the
-    # background (app/core/audit_privacy.py).
-    from app.core import audit_privacy
-    audit_privacy.start()
-    # The SFTP host key, written here so a split layout's SFTP container can mount the keys volume read-only.
-    from app.sftp.host_key import ensure_host_key
-    ensure_host_key(settings.sftp_host_key_path)
-    _verify_encryption_key_canary()     # refuse to boot under a mismatched ENCRYPTION_KEY, BEFORE any seal migration
-    _rehash_plaintext_session_tokens()  # hash any legacy plaintext session tokens at rest (no logout)
-    _backfill_note_content()            # seal any legacy plaintext note/link content at rest
-    _backfill_encrypted_names()
-    _backfill_file_checksums()          # seal any legacy plaintext file content checksums at rest
-    _purge_audit_log_names()            # strip residual plaintext names from legacy audit-log rows
-    _backfill_notelink_tokens()         # hash legacy plaintext note-link tokens at rest
-    _relabel_name_index_keys()          # name-index-key rows: the label that names their bytes
-    _release_finished_cred_slots()      # free cap slots of credentials finished before this upgrade
-    _confirm_invited_addresses()        # once: addresses an invitation carried are confirmed for their accounts
-    _settle_privileged_provider_only_accounts()   # an administrator flagged provider-only by an earlier release
-    _add_name_uniqueness()  # after backfill so freshly-sealed name_bi values are indexed
-    _admin_bootstrap_status = _seed_admin_user()
-    # Once the admin is bootstrapped, ADMIN_PASSWORD is spent: drop it (remove a writable mounted
-    # ADMIN_PASSWORD_FILE, clear it from this process's env, or warn) so a plaintext admin password
-    # is not retained. Fail-safe -- never breaks boot.
-    from app.core.admin_password_hygiene import scrub_bootstrap_password_source
-    scrub_bootstrap_password_source(_admin_bootstrap_status)
-    # Fresh-install settings BEFORE the tag seeders, so a brand-new deployment has the features
-    # switched on when their starter tags are written. Gated on the bootstrap status, so an
-    # existing deployment is not touched — see _seed_default_settings.
-    _seed_default_settings(_admin_bootstrap_status)
-    _seed_default_share_tags(_admin_bootstrap_status)  # after the admin exists, so seed tags can record it as creator
-    _seed_default_note_link_tags(_admin_bootstrap_status)  # public-note-link starter tags (inert until enabled)
-    _seed_default_receiver_tags(_admin_bootstrap_status)  # receiver (upload-link) starter tags (inert until enabled)
-    _seed_second_factor_actions()  # the second-factor step-up policy matrix (one row per catalog key)
-    _assert_step_up_boot_contract()  # fail boot if any catalog action ships ungatable
-    _backfill_default_permissions()
-    _seed_default_email_profile()
-    # Accounts, and invitations still waiting, that an older release let take a name the server writes into the
-    # records for itself: every active administrator is told once (app/core/person_erase.py). They keep working.
-    from app.core import person_erase as _person_erase
-    _person_erase.report_server_named()
+    # The start's database work runs one process at a time across the deployment, and a process that waited while
+    # another did it for this version skips it (app/core/one_at_a_time.py). The checks every process makes for
+    # itself run either way.
+    from app.core import one_at_a_time
+    from app.core.data_requirements import running_version
+    _version = running_version()
+    _mark_before = one_at_a_time.current_mark()
+    with one_at_a_time.turn(one_at_a_time.BOOT, wait=True):
+        _boot_done = one_at_a_time.done_since(_mark_before, _version)
+        if _boot_done:
+            print(f"Database: the start's work for {_version} was done by another process")
+        else:
+            init_db()
+            print("Database initialized")
+        # Whether the database lets this role open what the pools may open at the transfer ceiling (said, never refused).
+        from app.core.database import report_connection_room
+        report_connection_room()
+        recorded = True if _boot_done else _run_lightweight_migrations()
+        # After the replay, so the remembered value describes what this boot actually achieved.
+        from app.core.health import refresh_schema_state
+        print(f"Schema state: {refresh_schema_state(recorded=recorded)}")
+        # The recording levels, before anything below writes an audit row: version 1 written on a new database,
+        # the stored levels brought within the .env limits, the policy in force read and kept fresh in the
+        # background (app/core/audit_privacy.py).
+        from app.core import audit_privacy
+        audit_privacy.start()
+        # The SFTP host key, written here so a split layout's SFTP container can mount the keys volume read-only.
+        from app.sftp.host_key import ensure_host_key
+        ensure_host_key(settings.sftp_host_key_path)
+        _verify_encryption_key_canary()     # refuse to boot under a mismatched ENCRYPTION_KEY, BEFORE any seal migration
+        if _boot_done:
+            # Done by the process that seeded or found the first administrator: this one has it too.
+            _admin_bootstrap_status = "already-bootstrapped"
+        else:
+            _rehash_plaintext_session_tokens()  # hash any legacy plaintext session tokens at rest (no logout)
+            _backfill_note_content()            # seal any legacy plaintext note/link content at rest
+            _backfill_encrypted_names()
+            _backfill_file_checksums()          # seal any legacy plaintext file content checksums at rest
+            _purge_audit_log_names()            # strip residual plaintext names from legacy audit-log rows
+            _backfill_notelink_tokens()         # hash legacy plaintext note-link tokens at rest
+            _relabel_name_index_keys()          # name-index-key rows: the label that names their bytes
+            _release_finished_cred_slots()      # free cap slots of credentials finished before this upgrade
+            _confirm_invited_addresses()        # once: addresses an invitation carried are confirmed for their accounts
+            _settle_privileged_provider_only_accounts()   # an administrator flagged provider-only by an earlier release
+            _add_name_uniqueness()  # after backfill so freshly-sealed name_bi values are indexed
+            _admin_bootstrap_status = _seed_admin_user()
+        # Once the admin is bootstrapped, ADMIN_PASSWORD is spent: drop it (remove a writable mounted
+        # ADMIN_PASSWORD_FILE, clear it from this process's env, or warn) so a plaintext admin password
+        # is not retained. Fail-safe -- never breaks boot.
+        from app.core.admin_password_hygiene import scrub_bootstrap_password_source
+        scrub_bootstrap_password_source(_admin_bootstrap_status)
+        if not _boot_done:
+            # Fresh-install settings BEFORE the tag seeders, so a brand-new deployment has the features
+            # switched on when their starter tags are written. Gated on the bootstrap status, so an
+            # existing deployment is not touched — see _seed_default_settings.
+            _seed_default_settings(_admin_bootstrap_status)
+            _seed_default_share_tags(_admin_bootstrap_status)  # after the admin exists, so seed tags can record it as creator
+            _seed_default_note_link_tags(_admin_bootstrap_status)  # public-note-link starter tags (inert until enabled)
+            _seed_default_receiver_tags(_admin_bootstrap_status)  # receiver (upload-link) starter tags (inert until enabled)
+            _seed_second_factor_actions()  # the second-factor step-up policy matrix (one row per catalog key)
+        _assert_step_up_boot_contract()  # fail boot if any catalog action ships ungatable
+        if not _boot_done:
+            _backfill_default_permissions()
+            _seed_default_email_profile()
+            # Accounts, and invitations still waiting, that an older release let take a name the server writes into
+            # the records for itself: every active administrator is told once (app/core/person_erase.py). They keep
+            # working.
+            from app.core import person_erase as _person_erase
+            _person_erase.report_server_named()
+            try:
+                one_at_a_time.mark_ready(_version)
+            except Exception as e:  # noqa: BLE001 -- the mark only spares a waiting process the work; never stops the start
+                print(f"⚠ The schema-ready mark was not written ({type(e).__name__})")
 
     # Start background task for session cleanup
     cleanup_task = asyncio.create_task(cleanup_expired_sessions())
+    # This process's web transfers, written to Redis for the Activity page's count of the whole deployment.
+    from app.core import transfer_census
+    census_task = asyncio.create_task(transfer_census.run_forever(_process_transfers))
     print("[OK] Session cleanup task started")
 
     # File expiry. First, before the sweep can run: take the deadline off the files in vaults whose
@@ -30815,6 +30852,11 @@ async def lifespan(app: FastAPI):
     expiry_task.cancel()
     try:
         await expiry_task
+    except asyncio.CancelledError:
+        pass
+    census_task.cancel()
+    try:
+        await census_task
     except asyncio.CancelledError:
         pass
     retention_task.cancel()

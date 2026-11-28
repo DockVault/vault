@@ -178,12 +178,15 @@ def _pool() -> ThreadPoolExecutor:
 async def run_forever(tell: Callable[[dict], bool], interval_seconds: float = INTERVAL_SECONDS) -> None:
     """The web process's reminder loop: :func:`sweep_once` every ``interval_seconds`` on a thread of its
     own. Survives any error; ends only when cancelled."""
+    from app.core import one_at_a_time
     from app.core.safe_log import safe_event
     loop = asyncio.get_running_loop()
     while True:
         await asyncio.sleep(interval_seconds)
         try:
-            await loop.run_in_executor(_pool(), sweep_once, tell)
+            # One process of the deployment at a time (app/core/one_at_a_time.py).
+            await loop.run_in_executor(_pool(), one_at_a_time.run_alone, one_at_a_time.EXPIRY_REMINDERS, sweep_once,
+                                       tell)
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001

@@ -273,6 +273,9 @@ def _loop(monkeypatch, clear_results, cleared):
 
     monkeypatch.setattr(file_expiry, "clear_at_startup", clear)
     monkeypatch.setattr(file_expiry, "sweep_once", sweep)
+    # Each pass takes its turn (app/core/one_at_a_time.py), here on a stand-in database: this process's lock alone.
+    from sqlalchemy import create_engine
+    monkeypatch.setattr(file_expiry.one_at_a_time, "_engine", lambda engine: create_engine("sqlite://"))
 
     async def body():
         task = file_expiry.asyncio.create_task(

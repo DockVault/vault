@@ -537,6 +537,9 @@ def test_the_loop_survives_a_pass_that_raises(monkeypatch):
         return 0
 
     monkeypatch.setattr(file_expiry, "sweep_once", flaky)
+    # Each pass takes its turn (app/core/one_at_a_time.py), here on a stand-in database: this process's lock alone.
+    from sqlalchemy import create_engine
+    monkeypatch.setattr(file_expiry.one_at_a_time, "_engine", lambda engine: create_engine("sqlite://"))
 
     async def body():
         task = asyncio.create_task(file_expiry.run_forever(interval_seconds=0.01, cleared=True))

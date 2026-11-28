@@ -410,7 +410,7 @@ def _live_sessions(db, now: datetime):
 def now_panel(db, now: datetime, transfers: dict) -> dict:
     """What is happening now: signed-in sessions (web and SFTP, from the sessions the vault keeps),
     the people and temporary credentials behind them, and the web transfers in progress (`transfers`,
-    from the web process's own count; SFTP transfers are not counted)."""
+    every web process's count, app/core/transfer_census.py; SFTP transfers are not counted)."""
     from sqlalchemy import distinct, func
     from app.core.models import ActiveSession
     sessions, people, temps = _live_sessions(db, now).with_entities(
