@@ -359,7 +359,9 @@ def _first_line(node, text):
 def test_a_zero_knowledge_completion_takes_the_turn_before_it_locks_the_vaults_row():
     node = _function(ast.parse(API.read_text(encoding="utf-8")), "_complete_chunked_upload", ast.AsyncFunctionDef)
     record = _function(node, "_record", ast.FunctionDef)
-    turn = _first_line(record, "vault_service.take_storage_turn()")
+    # The vault is named, so its owner's turn (app/core/account_limits.py) is taken with the deployment's, before
+    # the row.
+    turn = _first_line(record, "vault_service.take_storage_turn(owner_of=vault)")
     row = _first_line(record, ".with_for_update()")
     assert turn < row, (turn, row)
 
@@ -368,7 +370,8 @@ def test_an_sftp_write_takes_the_turn_before_it_locks_the_vaults_row_when_it_per
     tree = ast.parse(SFTP.read_text(encoding="utf-8"))
     authorize = _function(tree, "_authorize_upload_persist", ast.FunctionDef)
     (guarded,) = [n for n in ast.walk(authorize) if isinstance(n, ast.If) and ast.unparse(n.test) == "persisting"]
-    assert [ast.unparse(n) for n in guarded.body] == ["vault_service.take_storage_turn()"], ast.unparse(guarded)
+    turns = [ast.unparse(n) for n in guarded.body]
+    assert turns == ["vault_service.take_storage_turn(owner_of=vault)"], ast.unparse(guarded)
     assert guarded.lineno < _first_line(authorize, ".with_for_update(key_share=True)")
     # The two calls that go on to write the row say so; the one before the file is encrypted does not.
     calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
@@ -441,15 +444,16 @@ def test_the_routes_answer_a_refusal_as_a_413_in_their_own_words():
 
 
 # (the route, where finalize is called in it, the words its vault refusal is answered with)
+# An upload link's sender is told nothing of the vault owner's limits (anonymous).
 ROUTES = [
-    ("receiver_complete_upload", "_record", "This upload would exceed the link's space."),
-    ("_complete_chunked_upload", "_record", "File would exceed the vault size limit"),
-    ("upload_file", None, "Upload rejected: Vault size limit would be exceeded"),
+    ("receiver_complete_upload", "_record", "This upload would exceed the link's space.", ", anonymous=True"),
+    ("_complete_chunked_upload", "_record", "File would exceed the vault size limit", ""),
+    ("upload_file", None, "Upload rejected: Vault size limit would be exceeded", ""),
 ]
 
 
-@pytest.mark.parametrize("route, inner, words", ROUTES)
-def test_each_upload_route_answers_finalizes_refusal(route, inner, words):
+@pytest.mark.parametrize("route, inner, words, extra", ROUTES)
+def test_each_upload_route_answers_finalizes_refusal(route, inner, words, extra):
     """The call that writes the row is inside a try that answers StorageLimitExceeded with _no_room in that
     route's words, before any broader handler: otherwise the refusal would reach the route's catch-all and
     answer 500."""
@@ -467,4 +471,4 @@ def test_each_upload_route_answers_finalizes_refusal(route, inner, words):
     position = names.index("StorageLimitExceeded")
     assert not [n for n in names[:position] if n in ("Exception", "BaseException", "FileTooLargeError", "")], names
     body = ast.unparse(handled.handlers[position])
-    assert f"_no_room(refused, {words!r})" in body, body
+    assert f"_no_room(refused, {words!r}{extra})" in body, body

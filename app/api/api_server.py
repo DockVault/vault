@@ -54,6 +54,7 @@ from app.core import sharing_policy
 from app.core import note_link_policy
 from app.core import receiver_policy
 from app.core import storage_quota
+from app.core import account_limits
 from app.core import file_expiry
 from app.core.admin_power import acts_as_admin, acts_as_interactive_admin, holds_admin_role, is_admin_role
 from app.core.last_admin import LAST_ADMIN_DETAIL, removes_last_admin
@@ -1098,6 +1099,11 @@ class UserUpdate(BaseModel):
     # account, or send a number >= 0 for an exact budget. JSON null is read as "inherit" too,
     # since that is what a cleared field in the admin UI means.
     storage_quota_gb: Optional[object] = None
+    # The account's own vault count and file size (app/core/account_limits.py), ADMIN-ONLY like the storage budget,
+    # each absent to leave it alone: vault_limit "inherit" (or null) for the deployment's, "unlimited", or a whole
+    # number from 0; file_size_limit_mb "inherit" (or null), or a whole number of MB up to MAX_FILE_SIZE_MB.
+    vault_limit: Optional[object] = None
+    file_size_limit_mb: Optional[object] = None
 
 
 class SelfUpdate(BaseModel):
@@ -1140,6 +1146,10 @@ class UserResponse(BaseModel):
     # -1 = exempt, otherwise an exact budget. The effective number (and what the account has
     # already allocated) comes from /users/{id}/storage.
     storage_quota_bytes: Optional[int] = None
+    # The account's own vault count (null = the deployment's, -1 = no limit) and file size in bytes (null = the
+    # deployment's), as PATCH /users/{id} sets them (app/core/account_limits.py).
+    vault_limit: Optional[int] = None
+    file_size_limit_bytes: Optional[int] = None
     created_at: datetime
     last_login: Optional[datetime]
     groups: List[GroupBrief] = []
@@ -3724,10 +3734,10 @@ def _is_budget_exempt(user: User) -> bool:
 # Default per-account storage budget (GB) when the deployment has not saved one. A fresh install
 # ships with a 50 GB per-account ceiling rather than unlimited, so no single
 # account can consume unbounded storage out of the box. An admin raises it, or sets 0 = unlimited.
-_DEFAULT_ACCOUNT_QUOTA_GB = 50
+_DEFAULT_ACCOUNT_QUOTA_GB = account_limits.DEFAULT_STORAGE_GB
 # Default per-account cap on OWNED vaults when the deployment has not saved one.
 # 0 = unlimited. Full admins are exempt.
-_DEFAULT_MAX_VAULTS_PER_USER = 50
+_DEFAULT_MAX_VAULTS_PER_USER = account_limits.DEFAULT_VAULTS
 
 
 def _account_quota_bytes(db: Session, user: User):
@@ -3736,12 +3746,9 @@ def _account_quota_bytes(db: Session, user: User):
     Per-account override first (users.storage_quota_bytes: NULL inherits, -1 exempts, >= 0 is an
     exact budget), otherwise the deployment default. When the deployment never saved a default the
     account gets the shipped _DEFAULT_ACCOUNT_QUOTA_GB (a stored 0 still means unlimited). A
-    budget-exempt identity has no budget at all — the per-vault ceiling still applies to them."""
-    if _is_budget_exempt(user):
-        return None
-    return storage_quota.account_quota_bytes(
-        getattr(user, "storage_quota_bytes", None),
-        _settings_blob(db).get("default_user_quota", _DEFAULT_ACCOUNT_QUOTA_GB))
+    budget-exempt identity has no budget at all — the per-vault ceiling still applies to them.
+    The one reading of it is app/core/account_limits.py's."""
+    return account_limits.effective_limits(db, user, exempt=_is_budget_exempt(user)).storage_bytes
 
 
 def _account_allocated_bytes(db: Session, user_id, exclude_vault_id=None) -> int:
@@ -3769,35 +3776,64 @@ def _max_allowed_vault_size_bytes(db: Session, owner: User, exclude_vault_id=Non
 
 
 def _max_vaults_per_user(db: Session) -> int:
-    """Per-user cap on OWNED vaults (0 = unlimited). Default _DEFAULT_MAX_VAULTS_PER_USER; the admin
-    tunes it in Settings -> Storage. Absent => the default; an explicit 0 => unlimited (distinct from
-    absent); a bool/negative/unparseable stored value falls back to the default (fail-safe)."""
-    raw = _settings_blob(db).get("max_vaults_per_user", _DEFAULT_MAX_VAULTS_PER_USER)
-    if isinstance(raw, bool):
-        return _DEFAULT_MAX_VAULTS_PER_USER
-    try:
-        n = int(raw)
-    except (TypeError, ValueError):
-        return _DEFAULT_MAX_VAULTS_PER_USER
-    return n if n >= 0 else _DEFAULT_MAX_VAULTS_PER_USER
+    """The deployment's per-person cap on OWNED vaults (0 = unlimited), as Settings -> Storage shows it. Default
+    _DEFAULT_MAX_VAULTS_PER_USER; the admin tunes it in Settings -> Storage. Absent => the default; an explicit 0 =>
+    unlimited (distinct from absent); a bool/negative/unparseable stored value falls back to the default
+    (fail-safe). A lock (SETTINGS_LOCKED_KEYS naming the group person_limits or the key) keeps the value saved."""
+    cap = account_limits.default_vaults(account_limits.defaults(_settings_blob(db))["vaults"])
+    return 0 if cap is None else cap
+
+
+def _vault_count_limits(db: Session, owner: User):
+    """The limits a vault's create holds its owner to: the vault count, the person's own or the deployment's. Full
+    admins are exempt (mirrors the account-budget exemption; an admin-minted temp credential is NOT a full admin)."""
+    return account_limits.effective_limits(db, owner, exempt=_is_budget_exempt(owner))
 
 
 def _enforce_vault_count(db: Session, owner: User) -> None:
-    """Reject (409) creating a vault past this account's per-user vault cap. Full admins are exempt
-    (mirrors the account-budget exemption; an admin-minted temp credential is NOT a full admin). Only
-    ACTIVE, OWNED vaults count (delete is a hard delete, so the count is exact)."""
-    if _is_budget_exempt(owner):
+    """Reject (409) creating a vault past this account's vault count: its own (users.vault_limit) or the deployment's
+    per-user cap. Full admins are exempt. Only ACTIVE, OWNED vaults count (delete is a hard delete, so the count is
+    exact). The early answer: the create asks again in its insert's transaction, under the owner's turn
+    (_create_in_turn), so two creates at once cannot both pass it."""
+    limits = _vault_count_limits(db, owner)
+    if limits.vaults is None:
         return
-    cap = _max_vaults_per_user(db)
-    if cap <= 0:
-        return
-    count = db.query(Vault).filter(
-        Vault.owner_id == owner.id, Vault.is_active == True).count()  # noqa: E712
-    if count >= cap:
+    count = account_limits.owned_vaults(db, owner.id)
+    if count >= limits.vaults:
         raise HTTPException(
             status_code=409,
-            detail=(f"You have reached the maximum of {cap} vault(s) per account. "
-                    f"Delete a vault or ask an administrator to raise the limit."))
+            detail=account_limits.vaults_refusal(limits.vaults, count,
+                                                 own_value=getattr(owner, "vault_limit", None) is not None))
+
+
+def _create_in_turn(db: Session, owner: User, size: int) -> dict:
+    """VaultService.create_vault's hooks for a vault of ``size`` bytes that ``owner`` funds: ``recheck``, in the
+    insert's transaction just before the vault is added, takes the owner's turn (app/core/account_limits.py,
+    take_vault_turn) and asks the vault count (409, as _enforce_vault_count) and the allocation budget (400, as
+    _enforce_vault_size) again under it; ``with_vault`` writes the owner's grant in that same transaction, before its
+    commit. So two creates at once cannot together pass the count or the budget: the second counts the first's vault
+    and its grant. A refusal rolls the transaction back, letting the turn go. Nothing is read until the service calls
+    them."""
+    def recheck():
+        refusal = account_limits.recheck_vault_count(db, owner, _vault_count_limits(db, owner))
+        if refusal:
+            raise HTTPException(status_code=409, detail=refusal)
+        try:
+            _enforce_vault_size(db, owner, size)
+        except HTTPException:
+            db.rollback()
+            raise
+
+    def with_vault(vault):
+        _write_vault_grant(db, vault, owner.id, size)
+    return {"recheck": recheck, "with_vault": with_vault}
+
+
+def _take_allocation_turn(db: Session, actor: User) -> None:
+    """``actor``'s turn at the storage they allocate (app/core/account_limits.py, take_vault_turn), before a resize or
+    a funding locks its vault's row: a second one meanwhile, to another vault, asks the budget after this one's grant
+    is written."""
+    account_limits.take_vault_turn(db, actor.id)
 
 
 def _vault_grant_rows(db: Session, vault, commit: bool = True) -> list:
@@ -3899,7 +3935,11 @@ def _apply_vault_total(db: Session, vault, actor: User, requested_total: int) ->
     Growing spends the actor's budget; shrinking refunds it, but only down to what the actor
     personally contributed. The remainder belongs to other contributors and is theirs to
     reclaim, so an owner cannot shrink a shared vault by cancelling somebody else's storage.
+
+    In the actor's turn at what they allocate (_take_allocation_turn), taken before the vault's row: two resizes of
+    two vaults at once cannot together spend more than the actor's budget.
     """
+    _take_allocation_turn(db, actor)
     _lock_vault_for_allocation(db, vault)
     state = _vault_storage_state(db, vault, commit=False)
     mine = state["by_user"].get(actor.id, 0)
@@ -3935,10 +3975,9 @@ def _enforce_grant(db: Session, vault, actor: User, new_grant: int, *, current_g
 
 def _enforce_vault_size(db: Session, owner: User, requested_bytes: int, exclude_vault_id=None) -> None:
     """Reject a requested per-vault size_limit that exceeds the owner's available headroom (the
-    per-vault ceiling and/or the per-account budget). No-op when both are unlimited. The account
-    budget is a best-effort allocation (a SELECT-then-write, not a lock): two concurrent creates
-    can overshoot by at most one vault's declared size — the per-upload guard remains the atomic
-    backstop on ACTUAL bytes."""
+    per-vault ceiling and/or the per-account budget). No-op when both are unlimited. The early
+    answer: a create asks it again under the owner's turn, in the transaction that writes its
+    grant (_create_in_turn), so two creates at once cannot together spend past the budget."""
     cap = _max_allowed_vault_size_bytes(db, owner, exclude_vault_id)
     if cap is not None and requested_bytes > cap:
         raise HTTPException(
@@ -3956,9 +3995,88 @@ def _upload_policy(db: Session):
     from app.core.models import SystemSetting
     row = db.query(SystemSetting).filter(SystemSetting.key == _SETTINGS_KEY).first()
     blob = (row.value or {}) if (row and row.value) else {}
+    _remember_settings_for_limits(db, blob)
     allowed = upload_policy.parse_allowed_exts(blob.get("allowed_file_types"))
-    env_bytes = settings.max_file_size_mb * 1024 * 1024
-    return allowed, upload_policy.effective_max_file_bytes(env_bytes, blob.get("max_file_size"))
+    return allowed, account_limits.deployment_file_size(blob=blob)
+
+
+# In a request's session info: the settings store's row as _upload_policy read it, so that the checks of the same
+# request that follow it (the owner's storage limit, the switch that makes it count) read it from there.
+_SETTINGS_FOR_LIMITS = "settings_for_limits"
+
+
+def _remember_settings_for_limits(db: Session, blob: dict) -> None:
+    info = getattr(db, "info", None)
+    if isinstance(info, dict):
+        info[_SETTINGS_FOR_LIMITS] = dict(blob)
+
+
+def _settings_for_limits(db: Session) -> dict:
+    """The settings store's row for the person's-limits checks of this request: as _upload_policy read it earlier in
+    the request when it did (no second read), else read now."""
+    info = getattr(db, "info", None)
+    held = info.get(_SETTINGS_FOR_LIMITS) if isinstance(info, dict) else None
+    if held is not None:
+        return held
+    blob = _settings_blob(db)
+    _remember_settings_for_limits(db, blob)
+    return blob
+
+
+def _owner_file_size(db: Session, vault, deployment_max: int):
+    """(the largest file ``vault``'s owner's vaults take, the owner): the owner's own file size, else
+    ``deployment_max`` (_upload_policy's). Whoever sends the file, the owner's limit is the one (app/core/
+    account_limits.py). A vault without an owner to read keeps the deployment's."""
+    owner_id = getattr(vault, "owner_id", None)
+    if owner_id is None:
+        return deployment_max, None
+    owner = db.query(User).filter(User.id == owner_id).first()
+    if owner is None or not isinstance(owner, User):
+        return deployment_max, None
+    return account_limits.file_size_limit(owner.file_size_limit_bytes, account_limits.ceiling_bytes(),
+                                          deployment_max), owner
+
+
+def _file_size_detail(size: int, cap: int, owner, current_user, deployment_words: str) -> str:
+    """What a file over the owner's file size is told: the deployment's words when the owner follows the
+    deployment's file size (as it always said), else the owner's limit, in the sender's terms."""
+    if owner is None or getattr(owner, "file_size_limit_bytes", None) is None:
+        return deployment_words
+    own = current_user is not None and getattr(current_user, "id", None) == owner.id
+    return account_limits.file_size_refusal(size, cap, own=own)
+
+
+def _refuse_over_owner_storage(db: Session, vault, add_bytes: int, current_user, *, anonymous_detail=None) -> None:
+    """Refuse (413), before anything of it is stored, a file the vaults of ``vault``'s owner have no room for under
+    the owner's storage limit, when the deployment counts stored bytes (app/core/account_limits.py, STORED_KEY; off
+    by default, and then this refuses nothing, as before). The early answer: the file's row is written under the
+    owner's turn, where it is asked again (VaultService._claim_room). ``anonymous_detail``: what an upload link's
+    sender is told instead of the owner's numbers.
+
+    With the switch off it costs nothing: it is read first, from the settings row the request read already
+    (_settings_for_limits), and nothing else is asked."""
+    owner_id = getattr(vault, "owner_id", None)
+    if owner_id is None or not add_bytes:
+        return
+    blob = _settings_for_limits(db)
+    if not account_limits.defaults(blob)["stored_counted"]:
+        return
+    owner = db.query(User).filter(User.id == owner_id).first()
+    if owner is None or not isinstance(owner, User):
+        return
+    limits = account_limits.effective_limits(db, owner, exempt=account_limits.exempt_where_they_sign_in(owner),
+                                             blob=blob)
+    if limits.stored_limit is None:
+        return
+    stored, given = account_limits.owned_room(db, owner.id)
+    room = int(limits.stored_limit) + given
+    if stored + int(add_bytes) > room:
+        if anonymous_detail is not None:
+            detail = anonymous_detail
+        else:
+            detail = account_limits.storage_refusal(
+                stored, room, int(add_bytes), own=getattr(current_user, "id", None) == owner.id)
+        raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail=detail)
 
 
 def _enforce_file_type(filename: str, allowed_exts) -> None:
@@ -4434,6 +4552,22 @@ def _validate_settings_payload(payload: dict, db: Session) -> None:
             v = payload[gb_key]
             if isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0:
                 raise HTTPException(status_code=400, detail=f"{gb_key} must be a non-negative number of GB")
+    # Whether an account's storage quota bounds what the vaults it owns store too: a switch.
+    if account_limits.STORED_KEY in payload and not isinstance(payload[account_limits.STORED_KEY], bool):
+        raise HTTPException(status_code=400, detail=f"{account_limits.STORED_KEY} must be true or false")
+    # The per-person defaults the deployment locked (SETTINGS_LOCKED_KEYS naming the group person_limits or a key; *
+    # does not cover them: app/core/account_limits.py) keep the value in force, the one saved. A whole-page save sends
+    # each back as the page shows it (an empty file size as 0, an unset quota as its default): a value that leaves the
+    # value in force as it is is taken, and left out, so what is saved stays exactly as it was. A change is refused
+    # rather than saved and ignored.
+    _locked_here = [k for k in account_limits.GROUP_KEYS if k in payload and account_limits.key_locked(k)]
+    if _locked_here:
+        _stored_blob = _settings_blob(db)
+        for _key in _locked_here:
+            if account_limits.in_force_unchanged(_key, payload[_key], _stored_blob):
+                payload.pop(_key)
+                continue
+            raise HTTPException(status_code=400, detail=f"{_key} is locked by the deployment")
     # Per-user vault-count cap (0 = unlimited).
     if "max_vaults_per_user" in payload and payload["max_vaults_per_user"] is not None:
         v = payload["max_vaults_per_user"]
@@ -4614,8 +4748,16 @@ async def get_settings(
     # Report the EFFECTIVE per-account storage default (GB) and the per-user vault cap so the admin
     # toggles reflect the shipped defaults (50 GB / 50 vaults) even when never explicitly saved. A
     # stored 0 on either means "unlimited" and is preserved verbatim.
-    data["default_user_quota"] = _settings_blob(db).get("default_user_quota", _DEFAULT_ACCOUNT_QUOTA_GB)
+    # These and max_file_size are the per-person defaults (app/core/account_limits.py), each the value in force
+    # whether or not the deployment locks it (SETTINGS_LOCKED_KEYS naming the group person_limits or a key): a lock
+    # keeps the saved value, so the page shows it and sends it back unchanged. person_limits_locked names the locked
+    # ones.
+    _person_defaults = account_limits.defaults(_settings_blob(db))
+    data["default_user_quota"] = _person_defaults["storage"]
     data["max_vaults_per_user"] = _max_vaults_per_user(db)
+    # Whether the storage quota bounds what an account's vaults store too (off unless saved on).
+    data[account_limits.STORED_KEY] = _person_defaults["stored_counted"]
+    data["person_limits_locked"] = [k for k in account_limits.GROUP_KEYS if account_limits.key_locked(k)]
     # The EFFECTIVE per-file SFTP upload limit (MB). A BUFFERED SFTP upload cannot exceed the RAM
     # staging tmpfs, so with streaming off the limit is min(the file-size limit,
     # SFTP_STAGING_TMPFS_MB) — which can be BELOW the web limit. Surface it so the admin sees why SFTP
@@ -4623,8 +4765,7 @@ async def get_settings(
     # a streaming upload never stages, exactly as the upload path applies _staging_capped_max only when
     # it is off), or the tmpfs is unbounded / not mounted (sftp_staging_tmpfs_mb is 0).
     from app.core import upload_policy as _uploadp
-    _eff_file_bytes = _uploadp.effective_max_file_bytes(
-        (settings.max_file_size_mb or 0) * 1024 * 1024, data.get("max_file_size"))
+    _eff_file_bytes = _person_defaults["file_size_bytes"]
     data["sftp_effective_max_file_mb"] = _uploadp.sftp_staging_cap_mb(
         _eff_file_bytes, settings.sftp_staging_tmpfs_mb or 0, settings.sftp_streaming_upload)
     # Overlay the EFFECTIVE Temporary Vault Passcode policy (incl. the ZK-in-scope toggle) so the
@@ -6148,9 +6289,11 @@ async def accept_invite(token: str, payload: InviteAccept, request: Request,
     except ValueError:
         _audit_accept_failure(db, prefix, client_ip, reason="bad_role")
         raise HTTPException(status_code=400, detail="This invitation cannot be completed.")
+    # The limits an invitation from the host granted (invite --entitlements), set as the account is made.
     user = User(username=inv.username, email=acct_email,
                 password_hash=hash_password(payload.password),
-                role=role, created_by=inv.created_by)
+                role=role, created_by=inv.created_by,
+                **account_limits.granted_columns(getattr(inv, "limits", None)))
     if inv.email:
         # The administrator wrote this address into the invitation: the vault's own word that it is the person's.
         # An address the person typed here is their claim, and stays unconfirmed.
@@ -13972,7 +14115,7 @@ async def get_user_storage(
         "allocated_bytes": allocated,
         "available_bytes": storage_quota.account_headroom_bytes(quota, allocated),
         "default_quota_bytes": storage_quota.quota_setting_bytes(
-            _settings_blob(db).get("default_user_quota", _DEFAULT_ACCOUNT_QUOTA_GB)),
+            account_limits.defaults(_settings_blob(db))["storage"]),
         "budget_exempt": _is_budget_exempt(user),
         "quota_source": ("exempt" if _is_budget_exempt(user) else
                          "account" if override is not None else
@@ -14268,6 +14411,20 @@ async def update_user(
                 raise HTTPException(status_code=400, detail=str(exc))
             changes['storage_quota_bytes'] = {'old': user.storage_quota_bytes, 'new': new_quota}
             user.storage_quota_bytes = new_quota
+        # The account's own vault count and file size, on the same terms (app/core/account_limits.py): admin-only,
+        # absent to leave alone, recorded with the rest of the change.
+        try:
+            if "vault_limit" in user_update.model_fields_set:
+                new_vaults = account_limits.admin_vaults(user_update.vault_limit)
+                changes['vault_limit'] = {'old': user.vault_limit, 'new': new_vaults}
+                user.vault_limit = new_vaults
+            if "file_size_limit_mb" in user_update.model_fields_set:
+                new_size = account_limits.admin_file_size(user_update.file_size_limit_mb,
+                                                          ceiling_mb=settings.max_file_size_mb)
+                changes['file_size_limit_bytes'] = {'old': user.file_size_limit_bytes, 'new': new_size}
+                user.file_size_limit_bytes = new_size
+        except account_limits.Refused as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
 
     user.updated_at = datetime.now(timezone.utc)
     db.commit()
@@ -18184,6 +18341,8 @@ async def create_receiver(
     if _receiver_active_count(db, current_user.id) >= cap:
         raise HTTPException(status_code=409,
                             detail=f"You have reached your limit of {cap} active upload links. Revoke one first.")
+    # The drop vault below is the person's own, and counts toward their vault count as any vault they own does.
+    _enforce_vault_count(db, current_user)
 
     overrides = payload.model_dump(exclude_unset=True)
     for k in ("tag_id", "label", "message"):
@@ -18236,11 +18395,12 @@ async def create_receiver(
             vault_type="standard",
             size_limit=int(total_bytes),
             expire_files_after_days=pol["retention_days"],
+            # The vault count and the budget asked again in the owner's turn, the grant written with the vault.
+            **_create_in_turn(db, current_user, int(total_bytes)),
         )
     except (ValueError, IntegrityError):
         db.rollback()
         raise HTTPException(status_code=500, detail="Could not create the upload-link vault.")
-    _write_vault_grant(db, vault, current_user.id, int(total_bytes))
 
     receiver = Receiver(
         owner_id=current_user.id, vault_id=vault.id, tag_id=tag.id, label=(payload.label or None),
@@ -18908,13 +19068,18 @@ async def open_receiver_upload_session(
     _allowed_exts, _deploy_max_file = _upload_policy(db)
     _enforce_file_type(fname, _allowed_exts)
 
-    # Per-file cap: the receiver's max_file_bytes (if set) AND the deployment ceiling.
-    per_file_cap = _deploy_max_file
+    # Per-file cap: the receiver's max_file_bytes (if set) AND the file size of the link's vault's owner (their own,
+    # else the deployment's: app/core/account_limits.py).
+    per_file_cap, _size_owner = _owner_file_size(db, vault, _deploy_max_file)
     if receiver.max_file_bytes:
         per_file_cap = min(per_file_cap, int(receiver.max_file_bytes))
     if size > per_file_cap:
         raise HTTPException(status_code=413,
                             detail=f"File exceeds the maximum size of {per_file_cap // (1024 * 1024)} MB.")
+    # The owner's storage limit on what their vaults store; the sender is told of the link's space, never of the
+    # owner's numbers.
+    _refuse_over_owner_storage(db, vault, size, None,
+                               anonymous_detail="This upload would exceed the link's remaining space.")
     _enforce_deployment_storage_quota(db, size)
     _enforce_free_space(size)
 
@@ -19221,7 +19386,7 @@ async def receiver_complete_upload(
                     return ctx.get_checksum(), ctx.get_total_size()
             except StorageLimitExceeded as refused:
                 # The storage volume reached the free space it keeps as the file was written.
-                raise _no_room(refused, "This upload would exceed the link's space.") from None
+                raise _no_room(refused, "This upload would exceed the link's space.", anonymous=True) from None
 
         def _record(final_checksum, final_size):
             if final_size != session.total_size:
@@ -19243,7 +19408,7 @@ async def receiver_complete_upload(
                     file_info=file_info, total_size=final_size, checksum=final_checksum,
                     replace_same_name=False, rename_on_clash=True)
             except StorageLimitExceeded as refused:
-                raise _no_room(refused, "This upload would exceed the link's space.") from None
+                raise _no_room(refused, "This upload would exceed the link's space.", anonymous=True) from None
 
         try:
             final_checksum, final_size = await off_loop.run_to_end_on_session(db, _assemble)
@@ -20797,14 +20962,22 @@ def _deployment_storage_refusal(used: int, cap_bytes: int) -> HTTPException:
     )
 
 
-def _no_room(refused: StorageLimitExceeded, vault_detail: str) -> HTTPException:
+def _no_room(refused: StorageLimitExceeded, vault_detail: str, *, anonymous: bool = False) -> HTTPException:
     """The 413 for a file finalize_streaming_upload found no room for: the deployment's answer, or
     `vault_detail` for the vault's size limit (each upload path words its own); a 507 for a storage volume left
-    with less than the free space it keeps (refused as the file was written or stored)."""
+    with less than the free space it keeps (refused as the file was written or stored). Over the vault owner's
+    storage limit or file size (app/core/account_limits.py) the sentence finalize gave, in the sender's terms; an
+    upload link's sender (``anonymous``) is told nothing of the owner: `vault_detail`, or the file size alone."""
     if refused.kind == 'disk':
         return _disk_full_refusal(str(refused))
     if refused.kind == 'deployment':
         return _deployment_storage_refusal(refused.used, refused.cap)
+    if refused.kind == 'file_size':
+        detail = (f"File exceeds the maximum size of {refused.cap // (1024 * 1024)} MB." if anonymous
+                  else str(refused))
+        return HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail=detail)
+    if refused.kind == 'account' and not anonymous:
+        return HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail=str(refused))
     return HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail=vault_detail)
 
 
@@ -21132,6 +21305,10 @@ async def create_vault(
             enc_name=_enc_name,
             enc_description=_enc_description,
             name_key_version=_name_key_version,
+            # The vault count and the allocation budget asked again in the owner's turn, and the vault's
+            # storage-allocation ledger opened in the insert's transaction: the creator funds the whole initial
+            # size out of their own budget, and is therefore the one who can later reclaim it.
+            **_create_in_turn(db, current_user, requested_size),
         )
     except (ValueError, IntegrityError) as exc:
         # Losing the race between the check above and this insert should look to a caller
@@ -21146,11 +21323,6 @@ async def create_vault(
             raise HTTPException(status_code=409,
                                 detail="That vault id is already in use.") from exc
         raise
-
-    # Open the vault's storage-allocation ledger: the creator funds the whole initial size out
-    # of their own budget, and is therefore the one who can later reclaim it.
-    _write_vault_grant(db, vault, current_user.id, requested_size)
-    db.commit()
 
     # Zero-knowledge vaults: the DEK is generated AND wrapped IN THE BROWSER to the
     # owner's own public key; the owner's wrapped copy is supplied here. The server
@@ -22307,8 +22479,10 @@ async def set_vault_storage(
                 status_code=400,
                 detail="This vault backs an upload link; its size is fixed by the link.")
 
-    # Take the vault's row lock first, so a second contributor writing at the same moment cannot
-    # compute a total that omits this one. Held until the commit below.
+    # Take the caller's turn at what they allocate, then the vault's row lock, so a second contributor writing at the
+    # same moment cannot compute a total that omits this one, and the caller funding two vaults at once cannot spend
+    # their budget twice. Held until the commit below.
+    _take_allocation_turn(db, current_user)
     _lock_vault_for_allocation(db, vault)
     state = _vault_storage_state(db, vault, commit=False)
     mine = state["by_user"].get(current_user.id, 0)
@@ -23817,8 +23991,9 @@ async def upload_file(
         # before it is fully buffered to transient disk, WITHOUT wrongly rejecting a legitimate
         # multi-file upload on its aggregate size. Read the admin upload policy (allowed types +
         # effective max) ONCE here; this multipart path is standard-only (ZK is rejected above), so
-        # the file-type allowlist always applies.
+        # the file-type allowlist always applies. The largest file is the vault owner's, whoever sends it.
         _allowed_exts, _max_upload_bytes = _upload_policy(db)
+        _max_upload_bytes, _size_owner = _owner_file_size(db, vault, _max_upload_bytes)
 
         # Parse folder_id if provided
         folder_uuid = uuid.UUID(folder_id) if folder_id else None
@@ -24114,7 +24289,10 @@ async def upload_file(
                         if bytes_uploaded + len(chunk) > _max_upload_bytes:
                             raise HTTPException(
                                 status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-                                detail=f"File '{upload_file.filename}' exceeds the maximum size of {_max_upload_bytes // (1024 * 1024)}MB",
+                                detail=_file_size_detail(
+                                    bytes_uploaded + len(chunk), _max_upload_bytes, _size_owner, current_user,
+                                    f"File '{upload_file.filename}' exceeds the maximum size of "
+                                    f"{_max_upload_bytes // (1024 * 1024)}MB"),
                             )
 
                         # Write and encrypt chunk immediately, off the event loop
@@ -24151,6 +24329,9 @@ async def upload_file(
                     # transfer stream. Inside the stream context so a 413 here unwinds
                     # the partial encrypted file (matches the per-vault abort pattern).
                     _enforce_deployment_storage_quota(db, final_size)
+                    # And the vault owner's storage limit on what their vaults store, with the same true
+                    # size (app/core/account_limits.py); finalize asks it again under the owner's turn.
+                    _refuse_over_owner_storage(db, vault, final_size, current_user)
 
                     # And the PER-VAULT ceiling, on the same terms and for the same two
                     # reasons. Both guards above it consume `vault_current_size`, read once
@@ -24906,6 +25087,8 @@ async def init_chunked_upload(
     # Standard uploads are the inverse: a plaintext name is required.
     is_zk = _is_zk_vault(vault)
     _allowed_exts, _max_file_bytes = _upload_policy(db)
+    # The largest file is the vault owner's, whoever sends it (app/core/account_limits.py).
+    _max_file_bytes, _size_owner = _owner_file_size(db, vault, _max_file_bytes)
     if is_zk:
         if not body.enc_name or not body.name_bi:
             raise HTTPException(
@@ -24957,9 +25140,12 @@ async def init_chunked_upload(
             )
 
     if body.total_size > _max_file_bytes:
-        raise HTTPException(status_code=413, detail=f"File exceeds maximum size of {_max_file_bytes // (1024 * 1024)}MB")
+        raise HTTPException(status_code=413, detail=_file_size_detail(
+            body.total_size, _max_file_bytes, _size_owner, current_user,
+            f"File exceeds maximum size of {_max_file_bytes // (1024 * 1024)}MB"))
     if vault.size_limit and (vault.total_size_bytes or 0) + body.total_size > vault.size_limit:
         raise HTTPException(status_code=413, detail="File would exceed the vault size limit")
+    _refuse_over_owner_storage(db, vault, body.total_size, current_user)   # the owner's storage limit
     _enforce_deployment_storage_quota(db, body.total_size)   # deployment-wide stored-bytes limit
     _enforce_free_space(body.total_size)                     # the free space the storage volume keeps
 
@@ -25604,6 +25790,16 @@ async def _complete_chunked_upload(vault_id, session_id, request, current_user, 
             },
         )
 
+    # The vault owner's file size and storage limit, asked again before the file is assembled: either may have been
+    # lowered since the upload started (app/core/account_limits.py). Finalize asks both again, under the owner's
+    # turn, as the row is written. The staged chunks stay, as for any refusal at the finish.
+    _size_cap, _size_owner = _owner_file_size(db, vault, _upload_policy(db)[1])
+    if session.total_size > _size_cap:
+        raise HTTPException(status_code=413, detail=_file_size_detail(
+            session.total_size, _size_cap, _size_owner, current_user,
+            f"File exceeds maximum size of {_size_cap // (1024 * 1024)}MB"))
+    _refuse_over_owner_storage(db, vault, session.total_size, current_user)
+
     # Re-validate the destination folder still exists (may have been deleted).
     folder_uuid = session.folder_id
     if folder_uuid:
@@ -25772,8 +25968,8 @@ async def _complete_chunked_upload(vault_id, session_id, request, current_user, 
             # holds the vault from the checks above, and without it the epoch compared below
             # would be the one read before the lock -- so the rotation this guard exists to
             # catch would sail straight past it. The deployment's storage turn comes first, as every
-            # finish takes it before its vault's row (VaultService.take_storage_turn).
-            vault_service.take_storage_turn()
+            # finish takes it before its vault's row (VaultService.take_storage_turn), and the owner's with it.
+            vault_service.take_storage_turn(owner_of=vault)
             locked_vault = (db.query(Vault).populate_existing()
                             .filter(Vault.id == vault_id).with_for_update().first())
             current_epoch = getattr(locked_vault, 'dek_version', 1) or 1
@@ -29819,6 +30015,8 @@ END $$;""",
             # An invitation the server's operator made from the host stands without the administrators'
             # invitation switch (app/core/host_accounts.py). Nullable, for the same reason.
             "ALTER TABLE account_invitations ADD COLUMN IF NOT EXISTS made_by_host BOOLEAN",
+            # The limits an invitation from the host grants its account (app/core/account_limits.py). Nullable.
+            "ALTER TABLE account_invitations ADD COLUMN IF NOT EXISTS limits JSON",
             # A held credential change keeps what its approval rule read when it was held
             # (credential_changes.snapshot). For a database whose table an earlier build of this
             # release made; create_all builds it with the column everywhere else. Nullable.
@@ -29967,6 +30165,10 @@ END $$;""",
             "ALTER TABLE folders ADD COLUMN IF NOT EXISTS name_key_version INTEGER",
             # Per-account storage budget (NULL inherits the deployment default, -1 exempts).
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS storage_quota_bytes BIGINT",
+            # A person's own vault count and file size (NULL follows the deployment's defaults;
+            # app/core/account_limits.py). Nullable, so an earlier release writes its rows without naming them.
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS vault_limit INTEGER",
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS file_size_limit_bytes BIGINT",
             # Email becomes optional. This ALTER is what makes an UPGRADED install match a fresh
             # one: create_all() only ever creates tables, so without this line the model would say
             # nullable while every existing deployment kept NOT NULL -- and creating an email-less

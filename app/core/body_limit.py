@@ -263,13 +263,12 @@ def multipart_limit(largest_file: int) -> int:
 
 def largest_file_from(db) -> int:
     """The largest file the deployment accepts, read from ``db``: the ceiling, lowered (never raised)
-    by the administrators' maximum file size setting. The per-file limit the upload route holds each
-    file to (api_server._upload_policy), from the same setting."""
-    from app.core.models import SystemSetting
-    from app.core.upload_policy import effective_max_file_bytes
-    row = db.query(SystemSetting.value).filter(SystemSetting.key == "global").first()
-    blob = row[0] if row is not None and isinstance(row[0], dict) else {}
-    return effective_max_file_bytes(_ceiling_bytes(), blob.get("max_file_size"))
+    by the administrators' maximum file size setting, or the largest file size a person was given of
+    their own when that is larger (never above the ceiling: app/core/account_limits.py). The upload
+    route holds each file to its vault owner's limit (api_server._owner_file_size) in the stream."""
+    from app.core import account_limits
+    blob = account_limits.stored_settings(db)
+    return max(account_limits.deployment_file_size(blob=blob), account_limits.largest_own_file_size(db))
 
 
 def _ask_database() -> int:

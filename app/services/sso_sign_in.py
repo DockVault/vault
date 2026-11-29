@@ -925,10 +925,13 @@ def accept_invitation(db, row, answer: ProviderAnswer, invitation_id) -> Resolut
     # that must keep a password of its own (an administrator) is never held. Written here first for the provider
     # whose people hold none, as the row is made.
     sso_only = policy["sso_password_login"] == "disabled"
+    # The limits an invitation from the host granted (invite --entitlements), set as the account is made.
+    from app.core import account_limits
     user = User(id=_uuid.uuid4(), username=inv.username, email=email,
                 password_hash=hash_password(secrets.token_urlsafe(32)),
                 role=role, created_by=inv.created_by, created_at=now, updated_at=now, is_active=True, is_locked=False,
-                failed_login_attempts=0, sftp_enabled=True, sso_only=sso_only, sftp_password_auth=not sso_only)
+                failed_login_attempts=0, sftp_enabled=True, sso_only=sso_only, sftp_password_auth=not sso_only,
+                **account_limits.granted_columns(getattr(inv, "limits", None)))
     _password_is_nobodys(user, now)
     if inv.email:
         # The administrator wrote this address into the invitation. An address taken from the provider instead is

@@ -273,6 +273,13 @@ class User(Base):
     # >= 0 is an exact budget. Admin-settable per account so one user can be given more (or
     # less) room than the deployment default without moving the default for everyone.
     storage_quota_bytes = Column(BigInteger, nullable=True)
+    # Per-account limits beside the storage budget (app/core/account_limits.py). vault_limit: how many vaults the
+    # account may own; NULL follows the deployment's 'max_vaults_per_user', -1 no limit, N >= 0 exactly N.
+    # file_size_limit_bytes: the largest file the account's vaults take, whoever sends it; NULL follows the
+    # deployment's file size, N bytes, never above MAX_FILE_SIZE_MB. Added to existing deployments by the
+    # lightweight migrations; a release that does not know them ignores them (the deployment's values apply).
+    vault_limit = Column(Integer, nullable=True)
+    file_size_limit_bytes = Column(BigInteger, nullable=True)
 
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
@@ -1765,6 +1772,12 @@ class AccountInvitation(Base):
     # administrator's invitation and for one made before this column existed. Added to existing deployments by
     # the lightweight migrations; a release that does not know it holds such an invitation to the switch.
     made_by_host = Column(Boolean, nullable=True)
+    # The limits an invitation from the host grants the account it makes (``invite --entitlements``): the account's
+    # own values of the columns of users they name, {"storage_quota_bytes": N, "vault_limit": N,
+    # "file_size_limit_bytes": N}, written onto the account in the acceptance's transaction (app/core/
+    # account_limits.py). NULL: the account follows the deployment's defaults. Added to existing deployments by the
+    # lightweight migrations; a release that does not know it makes the account with the defaults.
+    limits = Column(JSON(none_as_null=True), nullable=True)
 
     __table_args__ = (
         Index('idx_account_invitation_prefix', 'token_prefix'),

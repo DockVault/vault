@@ -98,7 +98,8 @@ SPEC_MODULES: tuple[str, ...] = ("app.core.rate_limit_settings", "app.core.setti
                                  "app.core.audit_privacy", "app.core.compliance_settings", "app.core.audit_integrity",
                                  "app.core.audit_archive", "app.core.person_erase", "app.core.working_records",
                                  "app.core.settings_pages", "app.core.audit_rewrite", "app.core.webauthn_settings",
-                                 "app.core.sso_settings", "app.core.admin_access_settings")
+                                 "app.core.sso_settings", "app.core.admin_access_settings",
+                                 "app.core.account_limits")
 
 # Keys that only .env sets and that no registry spec describes. PUT /settings refuses them too (settings_refusal),
 # so a settings save can never look as if it had changed one: nothing reads them from the settings store.
@@ -180,7 +181,9 @@ class SettingSpec:
 @dataclass(frozen=True)
 class ListedKey:
     """A setting another store keeps, listed so that SETTINGS_LOCKED_KEYS can name it. ``env`` names the .env
-    setting that gives its value while it is locked, and ``shown`` says that value in words."""
+    setting that gives its value while it is locked, and ``shown`` says that value in words. ``by_star``: whether
+    ``*`` locks it; False for one that is locked only when its key or its group is named (the per-person defaults,
+    app/core/account_limits.py, which keep their saved value while locked)."""
     key: str
     group: str
     label: str = ""
@@ -190,6 +193,7 @@ class ListedKey:
     help: str = ""
     env: str = ""
     shown: Optional[Callable[[], str]] = field(default=None, compare=False)
+    by_star: bool = True
 
 
 @dataclass(frozen=True)
@@ -278,8 +282,10 @@ def _check_placing(key: str, level: str, since: str, page: str) -> None:
 
 
 def register_listed(key: str, *, group: str, level: str, since: str, page: str, label: str = "",
-                    help: str = "", env: str = "", shown: Optional[Callable[[], str]] = None) -> ListedKey:
-    """List a setting another store keeps, so that the lock can name it (and its group)."""
+                    help: str = "", env: str = "", shown: Optional[Callable[[], str]] = None,
+                    by_star: bool = True) -> ListedKey:
+    """List a setting another store keeps, so that the lock can name it (and its group). ``by_star=False``: ``*``
+    does not lock it, only its key or its group named."""
     if not _name_is_valid(key) or not _name_is_valid(group):
         raise ValueError(f"a listed key and its group are lower-case letters, digits and underscores: "
                          f"{key!r}, {group!r}")
@@ -287,7 +293,7 @@ def register_listed(key: str, *, group: str, level: str, since: str, page: str, 
         raise ValueError(f"{key} is registered twice")
     _check_placing(key, level, since, page)
     entry = ListedKey(key=key, group=group, label=label, level=level, since=since, page=page, help=help,
-                      env=env, shown=shown)
+                      env=env, shown=shown, by_star=by_star)
     _LISTED[key] = entry
     return entry
 
@@ -578,16 +584,16 @@ def is_locked(spec: SettingSpec, settings=None) -> bool:
     return "*" in tokens or spec.key in tokens or bool(spec.group and spec.group.lower() in tokens)
 
 
-def _tokens_lock(tokens: frozenset, key: str, group: str) -> bool:
-    return "*" in tokens or key in tokens or bool(group and group.lower() in tokens)
+def _tokens_lock(tokens: frozenset, key: str, group: str, by_star: bool = True) -> bool:
+    return (by_star and "*" in tokens) or key in tokens or bool(group and group.lower() in tokens)
 
 
 def listed_locked(key: str, settings=None) -> bool:
-    """Whether the deployment has locked the listed setting ``key`` (by its key, its group or ``*``). A key
-    nobody listed is never locked here."""
+    """Whether the deployment has locked the listed setting ``key`` (by its key, its group or, unless it was listed
+    with ``by_star=False``, ``*``). A key nobody listed is never locked here."""
     _load_spec_modules()
     entry = _LISTED.get(key)
-    return entry is not None and _tokens_lock(locked_tokens(settings), entry.key, entry.group)
+    return entry is not None and _tokens_lock(locked_tokens(settings), entry.key, entry.group, entry.by_star)
 
 
 def group_locked(name: str, settings=None) -> bool:

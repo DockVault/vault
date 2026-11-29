@@ -41,9 +41,11 @@ from sqlalchemy import text
 #   0x6978  app/core/background_maintenance.py  the database maintenance
 #   0x6c68  app/core/legal_holds.py           a hold or a case, and the deletions they hold back
 #   0x6f62  app/core/owner_notices.py         the notice sender's pass
+#   0x6f73  app/core/account_limits.py        a person's turn at what the vaults they own store
 #   0x7265  app/core/retention.py             the pruner's pass
 #   0x7362  app/services/vault_service.py     the deployment's stored total of storage
 #   0x7443  app/services/auth_service.py      an account's cap on temporary credentials
+#   0x7663  app/core/account_limits.py        a person's turn at the vaults they own
 LOCK_CLASS = 0x6273
 BOOT = (LOCK_CLASS, 1)               # the start's database work
 SESSION_CLEANUP = (LOCK_CLASS, 2)    # the session cleanup loop (app/api/api_server.py)

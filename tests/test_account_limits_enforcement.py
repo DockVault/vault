@@ -1,0 +1,971 @@
+"""Where each person's limit is enforced, offline on a real database (app/core/account_limits.py).
+
+The vault count, at every create of a vault the person will own: POST /vaults and an upload link's drop vault (POST
+/receivers), first as an early answer and again in the insert's transaction under the owner's turn. The file size
+and the storage limit, the vault OWNER's whoever sends the bytes (the owner, a member with write access, an upload
+link's sender, SFTP and the desktop app's sync, which is SFTP): asked early where a route can (the multipart stream,
+a resumable upload's start and its finish, an upload link's start, an SFTP open and its persist, a copy, a move, a
+folder copy), and asked again under the owner's turn as each file's row is written (VaultService._claim_room), the
+one place every one of them reaches. Lowering a limit below what the person uses keeps everything, readable, and
+refuses only what is new, with a sentence that says which limit and how much is used.
+
+Each test runs the real code against a throwaway SQLite database with every table (tests/test_host_accounts.py's
+world): the real vault service stores and reads real encrypted files; a route is called with its door's decorators
+taken off. The multipart route, the finish of a resumable upload and an upload link's finish are driven to their
+shared chokepoints rather than end to end (their transfer slots and streaming bodies are other tests' subject): the
+order of their calls is pinned from the source. tests/test_account_limits_pg.py runs two creates at once on
+PostgreSQL.
+"""
+import ast
+import uuid
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from _async_run import run_coroutine
+from _bare_api_env import set_bare_api_env
+
+set_bare_api_env()
+
+from test_host_accounts import _insert, _person, _rows, _vault, world  # noqa: E402,F401
+
+from app.api import api_server as api  # noqa: E402
+from app.core import account_limits as al  # noqa: E402
+from app.core import models as m  # noqa: E402
+from app.core.authorization import PermissionService  # noqa: E402
+from app.core.config import settings  # noqa: E402
+from app.services import vault_service as vs  # noqa: E402
+
+pytestmark = pytest.mark.unit
+
+ROOT = Path(__file__).resolve().parent.parent
+API = ROOT / "app" / "api" / "api_server.py"
+SFTP = ROOT / "app" / "sftp" / "sftp_server.py"
+KIB, MIB, GIB = 1024, 1024 ** 2, 1024 ** 3
+
+
+def _raw(endpoint):
+    while hasattr(endpoint, "__wrapped__"):
+        endpoint = endpoint.__wrapped__
+    return endpoint
+
+
+def _request():
+    return SimpleNamespace(headers={}, client=SimpleNamespace(host="192.0.2.8"), url=SimpleNamespace(path="/"),
+                           method="POST")
+
+
+def _own(w, user_id, **values):
+    t = w.md.tables["users"]
+    with w.engine.begin() as c:
+        c.execute(t.update().where(t.c.id == user_id).values(**values))
+
+
+def _settings(w, **values):
+    t = w.md.tables["system_settings"]
+    with w.engine.begin() as c:
+        c.execute(t.delete().where(t.c.key == "global"))
+        c.execute(t.insert().values(key="global", value=values))
+
+
+def _count_stored(w, on=True):
+    """Turn on (or off) the switch that makes the storage limit bound what the owner's vaults store
+    (storage_counts_stored_bytes); off by default, and then nothing counts stored bytes, as before."""
+    _settings(w, storage_counts_stored_bytes=on)
+
+
+def _member(w, vault_id, user_id, write=True):
+    t = w.md.tables["vault_members"]
+    with w.engine.begin() as c:
+        c.execute(t.insert().values(vault_id=vault_id, user_id=user_id, read_permission=True, write_permission=write,
+                                    delete_permission=False, manage_permission=False))
+
+
+def _sized(w, vault_id, *, limit=None, stored=None):
+    t = w.md.tables["vaults"]
+    values = {}
+    if limit is not None:
+        values["size_limit"] = limit
+    if stored is not None:
+        values["total_size_bytes"] = stored
+    with w.engine.begin() as c:
+        c.execute(t.update().where(t.c.id == vault_id).values(**values))
+
+
+def _store(w, vault_id, user_id, size, name=None):
+    """A file of ``size`` bytes stored into the vault by ``user_id`` through the real streaming upload and finish."""
+    with w.factory() as db:
+        user = db.get(m.User, user_id)
+        svc = vs.VaultService(db, PermissionService(db))
+        info, ctx = svc.upload_file_streaming(vault_id, name or f"f-{uuid.uuid4().hex[:6]}.bin", user,
+                                              folder_id=None, mime_type="application/octet-stream")
+        with ctx:
+            ctx.write_chunk(b"x" * size)
+        new = svc.finalize_streaming_upload(info, ctx.get_total_size(), ctx.get_checksum())
+        return new.id
+
+
+def _refused(w, vault_id, user_id, size):
+    with pytest.raises(vs.StorageLimitExceeded) as refused:
+        _store(w, vault_id, user_id, size)
+    return refused.value
+
+
+def _blobs(w):
+    return sorted(p.name for p in w.storage.rglob("*") if p.is_file())
+
+
+def _read(w, file_id, user_id):
+    with w.factory() as db:
+        user = db.get(m.User, user_id)
+        svc = vs.VaultService(db, PermissionService(db))
+        reader = svc.open_download_stream(file_id, user, allow_share=False)
+        try:
+            return b"".join(reader.chunks())
+        finally:
+            reader.close()
+
+
+def _function(tree, name, kind=(ast.FunctionDef, ast.AsyncFunctionDef)):
+    found = [n for n in ast.walk(tree) if isinstance(n, kind) and n.name == name]
+    assert len(found) == 1, f"{name} found {len(found)} times"
+    return found[0]
+
+
+def _lines(node, text):
+    return sorted(n.lineno for n in ast.walk(node) if isinstance(n, ast.Call) and text in ast.unparse(n))
+
+
+@pytest.fixture
+def people(world, monkeypatch):
+    """ada (an administrator), owen (a vault owner), mia (a member of owen's vault, with write access) and owen's
+    vault of 1 GiB."""
+    import sqlalchemy as sa
+    from app.core import endpoint_permissions
+
+    @sa.event.listens_for(world.engine, "connect")
+    def _greatest(connection, _record):
+        # PostgreSQL's GREATEST, which a file's delete sends (VaultService._adjust_vault_totals); SQLite has none.
+        connection.create_function("greatest", -1, lambda *values: max(values))
+    world.engine.dispose()
+    monkeypatch.setattr(settings, "max_file_size_mb", 100)
+    ada = _person(world, "ada", role=m.RoleEnum.ADMIN)
+    owen, mia = _person(world, "owen"), _person(world, "mia")
+    with world.factory() as db:
+        for uid in (ada, owen, mia):
+            u = db.get(m.User, uid)
+            endpoint_permissions.grant_default_permissions_for_role(str(u.id), u.role, db)
+    vault = _vault(world, owen, "Owen's")
+    _sized(world, vault, limit=GIB)
+    _insert(world, "vault_storage_grants", vault_id=vault, user_id=owen, granted_bytes=GIB)
+    _member(world, vault, mia)
+    return SimpleNamespace(w=world, ada=ada, owen=owen, mia=mia, vault=vault)
+
+
+# --------------------------------------------------------------------------- the vault count
+
+def _create(w, user_id, name="A vault"):
+    with w.factory() as db:
+        user = db.get(m.User, user_id)
+        return run_coroutine(_raw(api.create_vault)(vault_create=api.VaultCreate(name=name, size_limit_gb=0.001),
+                                                    request=_request(), current_user=user, db=db))
+
+
+def _creates(w, user_id, n):
+    return [_create(w, user_id, f"V{i}") for i in range(n)]
+
+
+def _refused_create(w, user_id):
+    with pytest.raises(api.HTTPException) as refused:
+        _create(w, user_id, "One too many")
+    assert refused.value.status_code == 409
+    return refused.value.detail
+
+
+def test_the_deployments_vault_count_holds_with_the_words_it_always_had(people):
+    _settings(people.w, max_vaults_per_user=2)
+    _creates(people.w, people.mia, 2)
+    assert _refused_create(people.w, people.mia) == (
+        "You have reached the maximum of 2 vault(s) per account. Delete a vault or ask an administrator to raise the "
+        "limit.")
+    assert len(_rows(people.w, "vaults", owner_id=people.mia)) == 2
+
+
+def test_a_persons_own_vault_count_holds_above_or_below_the_deployments(people):
+    _settings(people.w, max_vaults_per_user=2)
+    _own(people.w, people.mia, vault_limit=1)
+    _create(people.w, people.mia)
+    assert _refused_create(people.w, people.mia) == ("You have reached your limit of 1 vault(s): you own 1. Delete a "
+                                                     "vault to make another.")
+    _own(people.w, people.mia, vault_limit=3)                     # above the deployment's 2
+    _creates(people.w, people.mia, 2)
+    assert "your limit of 3 vault(s): you own 3" in _refused_create(people.w, people.mia)
+    _own(people.w, people.mia, vault_limit=-1)                    # no limit
+    _creates(people.w, people.mia, 2)
+    assert len(_rows(people.w, "vaults", owner_id=people.mia)) == 5
+
+
+def test_an_administrator_keeps_the_exemption_from_the_vault_count(people):
+    _settings(people.w, max_vaults_per_user=1)
+    _own(people.w, people.ada, vault_limit=1)
+    _creates(people.w, people.ada, 3)
+    assert len(_rows(people.w, "vaults", owner_id=people.ada)) == 3
+
+
+def test_the_count_is_asked_again_in_the_inserts_transaction(people, monkeypatch):
+    """The early answer let through (two creates at once both pass it): the count asked under the owner's turn, just
+    before the vault is added, refuses it, and no vault is made. tests/test_account_limits_pg.py runs the two at once
+    on PostgreSQL."""
+    _own(people.w, people.mia, vault_limit=1)
+    _create(people.w, people.mia)
+    monkeypatch.setattr(api, "_enforce_vault_count", lambda db, owner: None)
+    assert _refused_create(people.w, people.mia).startswith("You have reached your limit of 1 vault(s)")
+    assert len(_rows(people.w, "vaults", owner_id=people.mia)) == 1
+
+
+def test_a_vault_count_lowered_below_use_keeps_every_vault_and_refuses_the_next(people):
+    _creates(people.w, people.mia, 3)
+    _own(people.w, people.mia, vault_limit=1)
+    assert "you own 3" in _refused_create(people.w, people.mia)
+    owned = _rows(people.w, "vaults", owner_id=people.mia)
+    assert len(owned) == 3 and all(v["is_active"] for v in owned)
+
+
+def _receiver_tag(w):
+    return _insert(w, "receiver_tags", name="Drop", is_active=True, auto_enroll_new_users=True,
+                   allowed_user_ids=[], allowed_department_ids=[], blocked_user_ids=[], min_token_len=10,
+                   require_secret="none", min_pin_len=4, password_min_len=8, password_require_alnum=False,
+                   kind_floor="standard", max_total_bytes_cap=MIB, max_file_bytes_cap=MIB)
+
+
+def _create_link(w, user_id, tag):
+    with w.factory() as db:
+        user = db.get(m.User, user_id)
+        return run_coroutine(_raw(api.create_receiver)(
+            payload=api.ReceiverCreate(tag_id=tag, max_total_bytes=MIB), request=_request(), current_user=user,
+            db=db))
+
+
+def test_an_upload_links_drop_vault_counts_and_is_refused_at_the_vault_count(people, monkeypatch):
+    monkeypatch.setattr(api, "_enforce_step_up", lambda *a, **k: None)
+    _settings(people.w, public_receivers_enabled=True)
+    tag = _receiver_tag(people.w)
+    _own(people.w, people.mia, vault_limit=2)
+    _create(people.w, people.mia)
+    made = _create_link(people.w, people.mia, tag)
+    assert made["token"]
+    with pytest.raises(api.HTTPException) as refused:
+        _create_link(people.w, people.mia, tag)
+    assert refused.value.status_code == 409 and "your limit of 2 vault(s): you own 2" in refused.value.detail
+    assert len(_rows(people.w, "vaults", owner_id=people.mia)) == 2 and len(_rows(people.w, "receivers")) == 1
+    with pytest.raises(api.HTTPException) as refused:
+        _create(people.w, people.mia)
+    assert refused.value.status_code == 409, "an ordinary vault is refused too"
+
+
+def test_both_creates_pass_the_recheck_into_the_service():
+    tree = ast.parse(API.read_text(encoding="utf-8"))
+    for route in ("create_vault", "create_receiver"):
+        node = _function(tree, route)
+        (call,) = [n for n in ast.walk(node) if isinstance(n, ast.Call) and ast.unparse(n.func).endswith(
+            "vault_service.create_vault")]
+        size = "requested_size" if route == "create_vault" else "int(total_bytes)"
+        assert f"**_create_in_turn(db, current_user, {size})" in ast.unparse(call), route
+        early = _lines(node, "_enforce_vault_count(db, current_user)")
+        assert early and early[0] < call.lineno, route
+        # The grant is written in the insert's transaction (with_vault), never after the service committed.
+        assert not [n for n in ast.walk(node) if isinstance(n, ast.Call) and ast.unparse(n.func) == "_write_vault_grant"
+                    and n.lineno > call.lineno], route
+    source = (ROOT / "app" / "services" / "vault_service.py").read_text(encoding="utf-8")
+    service = _function(ast.parse(source), "create_vault")
+    rechecked, added = _lines(service, "recheck()"), _lines(service, "self.db.add(vault)")
+    granted, committed = _lines(service, "with_vault(vault)"), _lines(service, "self.db.commit()")
+    assert rechecked and added and granted and rechecked[0] < added[0] < granted[0] < committed[0]
+
+
+@pytest.mark.parametrize("route", ["vault", "link"])
+def test_every_create_takes_the_owners_turn_asks_the_budget_under_it_and_writes_the_grant_before_its_commit(
+        people, monkeypatch, route):
+    """With no vault count for mia (her own: none), a create still takes her turn, asks the allocation budget again
+    under it, and its commit carries the vault's grant: a second create meanwhile waits for the turn and then counts
+    the first's grant (tests/test_account_limits_pg.py runs the two at once)."""
+    from sqlalchemy import event
+    from sqlalchemy.orm import Session
+    _own(people.w, people.mia, vault_limit=-1)
+    if route == "link":
+        monkeypatch.setattr(api, "_enforce_step_up", lambda *a, **k: None)
+        _settings(people.w, public_receivers_enabled=True)
+        tag = _receiver_tag(people.w)
+    events = []
+    monkeypatch.setattr(al, "take_vault_turn", lambda db, owner_id: events.append(("turn", owner_id)))
+    real = api._enforce_vault_size
+
+    def budget(db, owner, size, *a, **k):
+        events.append(("budget", size))
+        return real(db, owner, size, *a, **k)
+    monkeypatch.setattr(api, "_enforce_vault_size", budget)
+
+    def committing(session):
+        if events and events[-1][0] != "commit":
+            events.append(("commit", session.query(m.VaultStorageGrant).filter(
+                m.VaultStorageGrant.user_id == people.mia).count()))
+    event.listen(Session, "before_commit", committing)
+    try:
+        if route == "vault":
+            _create(people.w, people.mia)
+        else:
+            _create_link(people.w, people.mia, tag)
+    finally:
+        event.remove(Session, "before_commit", committing)
+    size = int(0.001 * GIB) if route == "vault" else MIB
+    assert events[:4] == [("budget", size), ("turn", people.mia), ("budget", size), ("commit", 1)], events
+
+
+def test_the_budget_is_asked_again_in_the_owners_turn_and_a_second_create_past_it_makes_nothing(people,
+                                                                                               monkeypatch):
+    """The early answer let a second vault through (two creates at once both pass it, each seeing the other's grant
+    not yet written): the budget asked under the owner's turn refuses it, and no vault or grant is made."""
+    _own(people.w, people.mia, storage_quota_bytes=2 * GIB, vault_limit=-1)
+    with people.w.factory() as db:
+        run_coroutine(_raw(api.create_vault)(vault_create=api.VaultCreate(name="All of it"), request=_request(),
+                                             current_user=db.get(m.User, people.mia), db=db))
+    (grant,) = _rows(people.w, "vault_storage_grants", user_id=people.mia)
+    assert grant["granted_bytes"] == 2 * GIB, "a size-less create takes what is left, up to the default"
+    real, calls = api._enforce_vault_size, []
+
+    def early_lets_it_through(db, owner, size, *a, **k):
+        calls.append(size)
+        if len(calls) > 1:                                   # the one under the turn
+            return real(db, owner, size, *a, **k)
+    monkeypatch.setattr(api, "_enforce_vault_size", early_lets_it_through)
+    with pytest.raises(api.HTTPException) as refused:              # 2 GB, as a size-less one saw it before the first
+        with people.w.factory() as db:
+            run_coroutine(_raw(api.create_vault)(vault_create=api.VaultCreate(name="Again", size_limit_gb=2),
+                                                 request=_request(), current_user=db.get(m.User, people.mia), db=db))
+    assert calls == [2 * GIB, 2 * GIB], "asked early, then again in the turn"
+    assert refused.value.status_code == 400 and "exceeds the maximum size available" in refused.value.detail
+    assert len(_rows(people.w, "vaults", owner_id=people.mia)) == 1
+    assert len(_rows(people.w, "vault_storage_grants", user_id=people.mia)) == 1
+
+
+def test_with_every_setting_locked_the_defaults_saved_still_hold_and_an_administrator_changes_them(people,
+                                                                                                   monkeypatch):
+    """SETTINGS_LOCKED_KEYS=* does not cover the defaults each person gets: the values saved (1 MB a file, 5 vaults,
+    10 GB) hold where they are enforced, and an administrator's save changes them."""
+    monkeypatch.setattr(settings, "settings_locked_keys", "*")
+    monkeypatch.setattr(api, "_enforce_step_up", lambda *a, **k: None)
+    _settings(people.w, max_file_size=1, max_vaults_per_user=5, default_user_quota=10)
+    _store(people.w, people.vault, people.owen, MIB)
+    assert _refused(people.w, people.vault, people.owen, MIB + 1).kind == "file_size"
+    _creates(people.w, people.mia, 5)
+    assert "maximum of 5 vault(s) per account" in _refused_create(people.w, people.mia)
+    with people.w.factory() as db:
+        with pytest.raises(api.HTTPException) as refused:           # owen gave 1 GiB of his 10 GB already
+            run_coroutine(_raw(api.create_vault)(vault_create=api.VaultCreate(name="Big", size_limit_gb=9.5),
+                                                 request=_request(), current_user=db.get(m.User, people.owen),
+                                                 db=db))
+        assert refused.value.status_code == 400
+    with people.w.factory() as db:
+        run_coroutine(api.update_settings(payload={"max_vaults_per_user": 6, "max_file_size": 2}, request=_request(),
+                                          current_user=db.get(m.User, people.ada), db=db))
+    _create(people.w, people.mia, "The sixth")
+    _store(people.w, people.vault, people.owen, 2 * MIB)
+
+
+# --------------------------------------------------------------------------- the file size, as each file is written
+
+def test_the_owners_file_size_holds_under_at_and_over(people):
+    _own(people.w, people.owen, file_size_limit_bytes=64 * KIB)
+    _store(people.w, people.vault, people.owen, 64 * KIB - 1)
+    _store(people.w, people.vault, people.owen, 64 * KIB)
+    before = _blobs(people.w)
+    refused = _refused(people.w, people.vault, people.owen, 64 * KIB + 1)
+    assert (refused.kind, refused.cap, refused.used) == ("file_size", 64 * KIB, 64 * KIB + 1)
+    assert str(refused) == "This file (64 KB) is larger than your limit of 64 KB per file."
+    assert _blobs(people.w) == before, "the refused file is removed"
+    assert len(_rows(people.w, "files", vault_id=people.vault)) == 2
+
+
+def test_the_owners_file_size_applies_to_a_members_bytes_and_the_members_own_does_not(people):
+    _own(people.w, people.owen, file_size_limit_bytes=8 * KIB)
+    _own(people.w, people.mia, file_size_limit_bytes=90 * MIB)
+    refused = _refused(people.w, people.vault, people.mia, 9 * KIB)
+    assert str(refused) == "This file (9.00 KB) is larger than the 8.00 KB per file the owner of this vault may store."
+    _own(people.w, people.owen, file_size_limit_bytes=None)          # the deployment's 100 MB
+    _own(people.w, people.mia, file_size_limit_bytes=KIB)            # the member's own is not the vault's
+    _store(people.w, people.vault, people.mia, 9 * KIB)
+
+
+def test_the_deployments_file_size_holds_as_each_file_is_written(people):
+    _settings(people.w, max_file_size=1)                              # 1 MB, below the 100 MB ceiling
+    _store(people.w, people.vault, people.owen, MIB)
+    assert _refused(people.w, people.vault, people.owen, MIB + 1).kind == "file_size"
+
+
+def test_an_administrator_is_held_to_the_file_size(people):
+    vault = _vault(people.w, people.ada, "Ada's")
+    _sized(people.w, vault, limit=GIB)
+    _own(people.w, people.ada, file_size_limit_bytes=4 * KIB)
+    assert _refused(people.w, vault, people.ada, 5 * KIB).kind == "file_size"
+
+
+# --------------------------------------------------------------------------- the stored bytes, as each file is written
+
+def test_a_storage_limit_lowered_below_what_is_allocated_keeps_every_file_readable_and_refuses_new_bytes(people):
+    _count_stored(people.w)
+    first = _store(people.w, people.vault, people.owen, 6 * KIB)
+    _own(people.w, people.owen, storage_quota_bytes=10 * KIB)        # below the 1 GiB the vault was given
+    _store(people.w, people.vault, people.owen, 4 * KIB)               # exactly at the limit
+    refused = _refused(people.w, people.vault, people.owen, 1)
+    assert (refused.kind, refused.used, refused.cap) == ("account", 10 * KIB, 10 * KIB)
+    assert str(refused) == ("Your storage limit leaves room for 10 KB in your vaults, and they store 10 KB already, so "
+                            "this file (1 B) does not fit. Everything stored stays as it is; delete files to make "
+                            "room.")
+    assert _read(people.w, first, people.owen) == b"x" * (6 * KIB), "what is stored stays readable"
+    # A member's bytes count against the owner's limit, and the member is told nothing of the owner's numbers.
+    refused = _refused(people.w, people.vault, people.mia, 1)
+    assert str(refused) == ("The owner of this vault has used the storage their limit allows, so nothing more can be "
+                            "added to it. Everything stored stays as it is.")
+
+
+def test_the_storage_others_gave_the_owners_vaults_is_room_too(people):
+    _count_stored(people.w)
+    _own(people.w, people.owen, storage_quota_bytes=4 * KIB)
+    _store(people.w, people.vault, people.owen, 4 * KIB)
+    assert _refused(people.w, people.vault, people.owen, KIB).kind == "account"
+    _insert(people.w, "vault_storage_grants", vault_id=people.vault, user_id=people.mia, granted_bytes=2 * KIB)
+    _store(people.w, people.vault, people.mia, 2 * KIB)
+    assert _refused(people.w, people.vault, people.mia, 1).kind == "account"
+
+
+def test_every_vault_the_owner_owns_counts_and_another_owners_does_not(people):
+    _count_stored(people.w)
+    other = _vault(people.w, people.owen, "Owen's second")
+    _sized(people.w, other, limit=GIB)
+    _own(people.w, people.owen, storage_quota_bytes=8 * KIB)
+    _store(people.w, other, people.owen, 6 * KIB)
+    assert _refused(people.w, people.vault, people.owen, 3 * KIB).kind == "account"
+    mias = _vault(people.w, people.mia, "Mia's")
+    _sized(people.w, mias, limit=GIB)
+    _member(people.w, mias, people.owen)
+    _store(people.w, mias, people.owen, 3 * KIB)                     # mia's vault: mia's limit, not owen's
+
+
+def test_a_deployment_that_sets_nothing_stores_as_before(people):
+    # 50 GB by default: within what the vault was given, the vault's size limit is what bounds it, as before.
+    _sized(people.w, people.vault, limit=20 * KIB)
+    _store(people.w, people.vault, people.owen, 20 * KIB)
+    assert _refused(people.w, people.vault, people.owen, 1).kind == "vault"
+
+
+@pytest.mark.parametrize("saved", [None, False])
+def test_with_stored_bytes_not_counted_a_person_over_their_limit_stores_as_before_everywhere(people, monkeypatch,
+                                                                                            saved):
+    """The switch off (never saved, or saved off): the storage limit bounds what is allocated only, as it always did.
+    owen's vaults store 6 KB and his limit is 1 KB, far below it (a lowered default, a demoted administrator): every
+    place that would count the stored bytes with the switch on lets more in, and no owner's turn is taken."""
+    from app.sftp import sftp_server as sftp
+    if saved is not None:
+        _count_stored(people.w, on=saved)
+    _store(people.w, people.vault, people.owen, 6 * KIB)
+    _own(people.w, people.owen, storage_quota_bytes=KIB)
+    # The finish, for the owner and for a member (the web upload, a resumable finish, an upload link, SFTP).
+    _store(people.w, people.vault, people.owen, 2 * KIB)
+    _store(people.w, people.vault, people.mia, 2 * KIB)
+    with people.w.factory() as db:
+        vault, owen, mia = db.get(m.Vault, people.vault), db.get(m.User, people.owen), db.get(m.User, people.mia)
+        # The routes' early answer (the multipart stream, a resumable start and finish, an upload link's start).
+        for who in (owen, mia, None):
+            api._refuse_over_owner_storage(db, vault, 5 * KIB, who, anonymous_detail="unused")
+        # SFTP's persist, early and under the turn; and the turn itself is not taken.
+        svc = vs.VaultService(db, PermissionService(db))
+        assert sftp._owner_limit_refusal(db, vault, mia, 5 * KIB, svc, persisting=False) is None
+        taken = []
+        monkeypatch.setattr(al, "take_stored_turn", lambda db, owner_id: taken.append(owner_id))
+        svc.take_storage_turn(owner_of=vault)
+        assert sftp._owner_limit_refusal(db, vault, mia, 5 * KIB, svc, persisting=True) is None
+        assert taken == []
+        db.rollback()
+    # A copy, a move and a folder copy into owen's vault.
+    mias = _vault(people.w, people.mia, "Mia's")
+    _sized(people.w, mias, limit=GIB)
+    one, two = _store(people.w, mias, people.mia, 3 * KIB), _store(people.w, mias, people.mia, 3 * KIB)
+    _copy(people.w, "copy", people.mia, one, people.vault)
+    _copy(people.w, "move", people.mia, two, people.vault)
+    folder = _insert(people.w, "folders", vault_id=people.vault, name="Top", parent_folder_id=None)
+    with people.w.factory() as db:
+        user = db.get(m.User, people.owen)
+        svc = vs.VaultService(db, PermissionService(db))
+        info, ctx = svc.upload_file_streaming(people.vault, "in.bin", user, folder_id=folder,
+                                              mime_type="application/octet-stream")
+        with ctx:
+            ctx.write_chunk(b"z" * KIB)
+        svc.finalize_streaming_upload(info, ctx.get_total_size(), ctx.get_checksum())
+    into = _insert(people.w, "folders", vault_id=people.vault, name="Into", parent_folder_id=None)
+    with people.w.factory() as db:
+        vs.VaultService(db, PermissionService(db)).copy_folder(folder, db.get(m.User, people.owen), people.vault,
+                                                               into)
+    assert len(_rows(people.w, "files", vault_id=people.vault)) == 7
+    # What the vaults store is reported either way, and said not to be counted.
+    with people.w.factory() as db:
+        answer = al.answer(db, db.get(m.User, people.owen))
+    assert answer["stored_bytes_counted"] is False and answer["use"]["stored_bytes"] > answer["limits"]["storage_bytes"]
+
+
+def test_an_administrator_owners_vaults_are_exempt_from_the_stored_bytes_where_they_sign_in(people, monkeypatch):
+    _count_stored(people.w)
+    vault = _vault(people.w, people.ada, "Ada's")
+    _sized(people.w, vault, limit=GIB)
+    _own(people.w, people.ada, storage_quota_bytes=KIB)
+    _store(people.w, vault, people.ada, 4 * KIB)
+    monkeypatch.setattr(settings, "admin_surface", "on_demand")      # signs in as a person there
+    assert _refused(people.w, vault, people.ada, KIB).kind == "account"
+
+
+def test_a_file_too_large_for_the_storage_and_the_file_size_is_refused_for_the_file_size_first(people):
+    _count_stored(people.w)
+    _own(people.w, people.owen, storage_quota_bytes=KIB, file_size_limit_bytes=KIB)
+    assert _refused(people.w, people.vault, people.owen, 2 * KIB).kind == "file_size"
+
+
+# --------------------------------------------------------------------------- copy, move and folder copy
+
+def _copy(w, kind, user_id, file_id, dest_vault, folder_id=None):
+    with w.factory() as db:
+        user = db.get(m.User, user_id)
+        svc = vs.VaultService(db, PermissionService(db))
+        if kind == "copy":
+            return svc.copy_file(file_id, user, dest_vault)
+        if kind == "move":
+            return svc.move_file(file_id, user, dest_vault)
+        return svc.copy_folder(folder_id, user, dest_vault)
+
+
+@pytest.mark.parametrize("kind", ["copy", "move"])
+def test_a_copy_or_a_move_into_the_owners_vault_is_held_to_the_owners_limits(people, kind):
+    _count_stored(people.w)
+    mias = _vault(people.w, people.mia, "Mia's")
+    _sized(people.w, mias, limit=GIB)
+    big = _store(people.w, mias, people.mia, 12 * KIB)
+    _own(people.w, people.owen, file_size_limit_bytes=8 * KIB)
+    with pytest.raises(vs.StorageLimitExceeded) as refused:
+        _copy(people.w, kind, people.mia, big, people.vault)
+    assert refused.value.kind == "file_size" and "per file the owner of this vault may store" in str(refused.value)
+    assert _rows(people.w, "files", vault_id=people.vault) == [] and len(_rows(people.w, "files", vault_id=mias)) == 1
+    _own(people.w, people.owen, file_size_limit_bytes=None, storage_quota_bytes=10 * KIB)
+    with pytest.raises(vs.StorageLimitExceeded) as refused:
+        _copy(people.w, kind, people.mia, big, people.vault)
+    assert refused.value.kind == "account"
+    _own(people.w, people.owen, storage_quota_bytes=None)
+    _copy(people.w, kind, people.mia, big, people.vault)
+    assert len(_rows(people.w, "files", vault_id=people.vault)) == 1
+
+
+def test_a_move_between_two_vaults_of_one_owner_counts_its_bytes_once_early_and_at_the_finish(people, monkeypatch):
+    """owen's vaults store 6 KB of his 8 KB. Moving that 6 KB file into his other vault leaves them storing 6 KB: it
+    fits, early and at the finish. A copy (12 KB) does not, nor a move of 3 KB in from another owner's vault (9 KB)."""
+    _count_stored(people.w)
+    other = _vault(people.w, people.owen, "Owen's second")
+    _sized(people.w, other, limit=GIB)
+    six = _store(people.w, other, people.owen, 6 * KIB)
+    _own(people.w, people.owen, storage_quota_bytes=8 * KIB)
+    with pytest.raises(vs.StorageLimitExceeded) as refused:
+        _copy(people.w, "copy", people.owen, six, people.vault)
+    assert refused.value.kind == "account"
+    _copy(people.w, "move", people.owen, six, people.vault)
+    (moved,) = [f["id"] for f in _rows(people.w, "files", vault_id=people.vault)]
+    assert _rows(people.w, "files", vault_id=other) == []
+    mias = _vault(people.w, people.mia, "Mia's")
+    _sized(people.w, mias, limit=GIB)
+    three = _store(people.w, mias, people.mia, 3 * KIB)
+    with pytest.raises(vs.StorageLimitExceeded) as refused:
+        _copy(people.w, "move", people.mia, three, people.vault)
+    assert refused.value.kind == "account", "another owner's bytes arrive without leaving owen's vaults"
+    # The finish by itself, the early answer taken away: the move back is credited, a copy is refused.
+    monkeypatch.setattr(vs.VaultService, "_refuse_over_the_owners_limits", lambda self, *a, **k: None)
+    with pytest.raises(vs.StorageLimitExceeded) as refused:
+        _copy(people.w, "copy", people.owen, moved, other)
+    assert refused.value.kind == "account"
+    _copy(people.w, "move", people.owen, moved, other)
+    assert len(_rows(people.w, "files", vault_id=other)) == 1 and _rows(people.w, "files", vault_id=people.vault) == []
+
+
+def test_a_folder_copy_is_measured_against_the_owners_limits_before_its_first_folder(people):
+    _count_stored(people.w)
+    folder = _insert(people.w, "folders", vault_id=people.vault, name="Top", parent_folder_id=None)
+    with people.w.factory() as db:
+        user = db.get(m.User, people.owen)
+        svc = vs.VaultService(db, PermissionService(db))
+        info, ctx = svc.upload_file_streaming(people.vault, "in.bin", user, folder_id=folder,
+                                              mime_type="application/octet-stream")
+        with ctx:
+            ctx.write_chunk(b"y" * (5 * KIB))
+        svc.finalize_streaming_upload(info, ctx.get_total_size(), ctx.get_checksum())
+    _own(people.w, people.owen, file_size_limit_bytes=4 * KIB)
+    folders_before = len(_rows(people.w, "folders", vault_id=people.vault))
+    with pytest.raises(vs.StorageLimitExceeded) as refused:
+        _copy(people.w, "folder", people.owen, None, people.vault, folder_id=folder)
+    assert refused.value.kind == "file_size"
+    assert len(_rows(people.w, "folders", vault_id=people.vault)) == folders_before, "no folder was made"
+    _own(people.w, people.owen, file_size_limit_bytes=None, storage_quota_bytes=6 * KIB)
+    with pytest.raises(vs.StorageLimitExceeded) as refused:
+        _copy(people.w, "folder", people.owen, None, people.vault, folder_id=folder)
+    assert refused.value.kind == "account" and len(_rows(people.w, "folders", vault_id=people.vault)) == folders_before
+
+
+# --------------------------------------------------------------------------- the early answers of the routes
+
+def test_the_routes_early_file_size_is_the_owners(people):
+    with people.w.factory() as db:
+        vault = db.get(m.Vault, people.vault)
+        owen, mia = db.get(m.User, people.owen), db.get(m.User, people.mia)
+        assert api._owner_file_size(db, vault, 5 * MIB) == (5 * MIB, owen), "no value of the owner's: the deployment's"
+        assert api._file_size_detail(6 * MIB, 5 * MIB, owen, mia, "the deployment's words") == "the deployment's words"
+    _own(people.w, people.owen, file_size_limit_bytes=40 * MIB)
+    with people.w.factory() as db:
+        vault = db.get(m.Vault, people.vault)
+        owen, mia = db.get(m.User, people.owen), db.get(m.User, people.mia)
+        cap, owner = api._owner_file_size(db, vault, 5 * MIB)
+        assert cap == 40 * MIB, "above the deployment's, under the ceiling"
+        assert api._file_size_detail(41 * MIB, cap, owner, mia, "x") == (
+            "This file (41 MB) is larger than the 40 MB per file the owner of this vault may store.")
+        assert api._file_size_detail(41 * MIB, cap, owner, owen, "x") == (
+            "This file (41 MB) is larger than your limit of 40 MB per file.")
+    _own(people.w, people.owen, file_size_limit_bytes=900 * MIB)
+    with people.w.factory() as db:
+        assert api._owner_file_size(db, db.get(m.Vault, people.vault), 5 * MIB)[0] == 100 * MIB, (
+            "never past MAX_FILE_SIZE_MB")
+    # A vault with no owner to read (a stand-in) keeps the deployment's.
+    assert api._owner_file_size(None, SimpleNamespace(id=uuid.uuid4()), 7) == (7, None)
+
+
+def test_the_routes_early_storage_answer_is_the_owners_and_says_nothing_to_a_links_sender(people):
+    _count_stored(people.w)
+    _store(people.w, people.vault, people.owen, 3 * KIB)
+    _own(people.w, people.owen, storage_quota_bytes=4 * KIB)
+    with people.w.factory() as db:
+        vault, owen, mia = db.get(m.Vault, people.vault), db.get(m.User, people.owen), db.get(m.User, people.mia)
+        api._refuse_over_owner_storage(db, vault, KIB, owen)              # at the limit
+        for who, said in ((owen, "Your storage limit leaves room for 4.00 KB in your vaults, and they store 3.00 KB"),
+                          (mia, "The owner of this vault has used the storage their limit allows")):
+            with pytest.raises(api.HTTPException) as refused:
+                api._refuse_over_owner_storage(db, vault, KIB + 1, who)
+            assert refused.value.status_code == 413 and refused.value.detail.startswith(said)
+        with pytest.raises(api.HTTPException) as refused:
+            api._refuse_over_owner_storage(db, vault, KIB + 1, None, anonymous_detail="The link is full.")
+        assert refused.value.detail == "The link is full."
+
+
+@pytest.mark.parametrize("saved", [None, False])
+def test_with_stored_bytes_not_counted_the_early_storage_answer_sends_no_statement(people, saved):
+    """Off, the routes' early storage answer costs nothing: the switch is read from the settings the route loaded
+    already (_upload_policy), and nothing else is asked. On, it reads the owner and sums their vaults."""
+    from sqlalchemy import event
+    if saved is not None:
+        _count_stored(people.w, on=saved)
+    _own(people.w, people.owen, storage_quota_bytes=KIB)
+
+    def asked(db, vault, owner):
+        """The statements the early answer sends, and whether it refused."""
+        sent, refused = [], False
+
+        def record(conn, cursor, statement, *a):
+            sent.append(statement)
+        event.listen(people.w.engine, "before_cursor_execute", record)
+        try:
+            api._refuse_over_owner_storage(db, vault, 5 * KIB, owner)
+        except api.HTTPException:
+            refused = True
+        finally:
+            event.remove(people.w.engine, "before_cursor_execute", record)
+        return sent, refused
+    with people.w.factory() as db:
+        vault, owen = db.get(m.Vault, people.vault), db.get(m.User, people.owen)
+        api._upload_policy(db)                                  # what each route reads first
+        assert asked(db, vault, owen) == ([], False)
+    _count_stored(people.w)
+    with people.w.factory() as db:
+        vault, owen = db.get(m.Vault, people.vault), db.get(m.User, people.owen)
+        api._upload_policy(db)
+        sent, refused = asked(db, vault, owen)
+        assert sent and refused, "counted: the owner is read and their vaults summed"
+
+
+class _Part:
+    """One file of a multipart body, as the route reads it (starlette's UploadFile: filename, content_type, read)."""
+
+    def __init__(self, name, size):
+        self.filename, self.content_type, self._left = name, "application/octet-stream", size
+
+    async def read(self, n=-1):
+        take = self._left if n is None or n < 0 else min(n, self._left)
+        self._left -= take
+        return b"x" * take
+
+
+def _multipart(w, monkeypatch, user_id, vault_id, size, name="big.bin"):
+    """``size`` bytes sent to POST /vaults/{id}/files by ``user_id``: the real route, its stream and its finish on the
+    real database; only what is not this test's subject is stood in for (the progress record, the live events, the
+    transfer slot's second look at the token)."""
+    from app.services import activity_monitor
+
+    class _Tracker:
+        def start_operation(self, **k):
+            pass
+
+        def is_cancelled(self, operation_id):
+            return False
+
+        def complete_operation(self, *a, **k):
+            pass
+    monkeypatch.setattr(activity_monitor, "ProgressTracker", _Tracker)
+    monkeypatch.setattr(api, "broadcast_event", lambda *a, **k: None)
+    monkeypatch.setattr(api, "_admitted_again",
+                        lambda db, token, vid, *a, **k: (db.get(m.User, user_id), db.get(m.Vault, vid)))
+    request = SimpleNamespace(headers={"authorization": "Bearer t"}, client=SimpleNamespace(host="192.0.2.8"),
+                              url=SimpleNamespace(path="/"), method="POST")
+    with w.factory() as db:
+        return run_coroutine(_raw(api.upload_file)(vault_id=vault_id, files=[_Part(name, size)], request=request,
+                                                   folder_id=None, current_user=db.get(m.User, user_id), db=db,
+                                                   x_vault_password=None))
+
+
+def _resumable_start(w, user_id, vault_id, size, name="big.bin"):
+    """POST /vaults/{id}/uploads for a file of ``size`` bytes, the real route on the real database."""
+    chunks = max(1, -(-size // (4 * MIB)))
+    body = api.ChunkedUploadInit(file_name=name, total_size=size, total_chunks=chunks, chunk_size=4 * MIB)
+    with w.factory() as db:
+        return run_coroutine(_raw(api.init_chunked_upload)(vault_id=vault_id, body=body, request=_request(),
+                                                           current_user=db.get(m.User, user_id), db=db,
+                                                           x_vault_password=None))
+
+
+@pytest.mark.parametrize("door", ["multipart", "resumable"])
+def test_the_routes_early_file_size_is_the_owners_raised_or_lowered(people, monkeypatch, door):
+    """The deployment's file size is 5 MB. owen's own 12 MB lets a 6 MB file through the route's early check, to a
+    member as to owen; his own 2 MB refuses a 3 MB one there, in the owner's words, with nothing stored or opened."""
+    _settings(people.w, max_file_size=5)
+    six, three = 6 * MIB, 3 * MIB
+
+    def send(user_id, size):
+        name = f"f-{uuid.uuid4().hex[:6]}.bin"
+        if door == "multipart":
+            return _multipart(people.w, monkeypatch, user_id, people.vault, size, name)
+        return _resumable_start(people.w, user_id, people.vault, size, name)
+    with pytest.raises(api.HTTPException) as refused:
+        send(people.owen, six)
+    assert refused.value.status_code == 413 and "5MB" in refused.value.detail, "the deployment's, in its words"
+    _own(people.w, people.owen, file_size_limit_bytes=12 * MIB)
+    for who in (people.owen, people.mia):
+        send(who, six)
+    if door == "multipart":
+        assert sorted(f["size_bytes"] for f in _rows(people.w, "files", vault_id=people.vault)) == [six, six]
+    else:
+        assert [s["total_size"] for s in _rows(people.w, "chunked_upload_sessions", vault_id=people.vault)] == [six,
+                                                                                                                six]
+    _own(people.w, people.owen, file_size_limit_bytes=2 * MIB)
+    before = (len(_rows(people.w, "files")), len(_rows(people.w, "chunked_upload_sessions")))
+    for who, said in ((people.owen, "This file (3.00 MB) is larger than your limit of 2.00 MB per file."),
+                      (people.mia, "This file (3.00 MB) is larger than the 2.00 MB per file the owner of this vault "
+                                   "may store.")):
+        with pytest.raises(api.HTTPException) as refused:
+            send(who, three)
+        assert (refused.value.status_code, refused.value.detail) == (413, said)
+    assert (len(_rows(people.w, "files")), len(_rows(people.w, "chunked_upload_sessions"))) == before
+
+
+def test_a_file_size_raised_above_the_deployments_holds_at_the_finish_and_at_an_sftp_open(people):
+    """The deployment's file size is 1 MB and owen's own is 3 MB: a member's 2 MB file is stored into his vault and a
+    file over 3 MB is not; an SFTP open into it takes 3 MB."""
+    from app.sftp import sftp_server as sftp
+    _settings(people.w, max_file_size=1)
+    _own(people.w, people.owen, file_size_limit_bytes=3 * MIB)
+    _store(people.w, people.vault, people.mia, 2 * MIB)
+    assert _refused(people.w, people.vault, people.mia, 3 * MIB + 1).kind == "file_size"
+    with people.w.factory() as db:
+        vault, mia = db.get(m.Vault, people.vault), db.get(m.User, people.mia)
+        assert sftp._owner_file_size(db, vault, mia, {"max_file_size": 1})[0] == 3 * MIB
+
+
+def test_a_refusal_at_the_finish_is_answered_in_the_senders_terms():
+    words = "This upload would exceed the link's space."
+    storage = vs.StorageLimitExceeded("Your storage limit leaves room ...", kind="account", used=5, cap=4)
+    size = vs.StorageLimitExceeded("This file (9 MB) is larger than your limit ...", kind="file_size",
+                                   used=9 * MIB, cap=8 * MIB)
+    assert api._no_room(storage, "vault words").detail == "Your storage limit leaves room ..."
+    assert api._no_room(storage, words, anonymous=True).detail == words
+    assert api._no_room(size, "vault words").detail.startswith("This file (9 MB)")
+    assert api._no_room(size, words, anonymous=True).detail == "File exceeds the maximum size of 8 MB."
+    assert {api._no_room(r, "w").status_code for r in (storage, size)} == {413}
+
+
+def _calls_in_order(route, *texts, inner=None):
+    node = _function(ast.parse(API.read_text(encoding="utf-8")), route)
+    if inner is not None:
+        node = _function(node, inner)
+    found = []
+    for text in texts:
+        lines = _lines(node, text)
+        assert lines, f"{route}: no call with {text!r}"
+        found.append(lines[0])
+    return found
+
+
+def test_the_multipart_stream_holds_each_file_to_the_owners_file_size_and_storage():
+    policy, owner, stream_check, stored, finish = _calls_in_order(
+        "upload_file", "_upload_policy(db)", "_owner_file_size(db, vault, _max_upload_bytes)",
+        "_file_size_detail(", "_refuse_over_owner_storage(db, vault, final_size, current_user)",
+        "finalize_streaming_upload")
+    assert policy < owner < stream_check < stored < finish
+    node = _function(ast.parse(API.read_text(encoding="utf-8")), "upload_file")
+    guard = [n for n in ast.walk(node) if isinstance(n, ast.If) and "_max_upload_bytes" in ast.unparse(n.test)]
+    assert [ast.unparse(g.test) for g in guard] == ["bytes_uploaded + len(chunk) > _max_upload_bytes"]
+
+
+def test_a_resumable_uploads_start_and_finish_ask_the_owners_limits():
+    owner, size_words, stored, session = _calls_in_order(
+        "init_chunked_upload", "_owner_file_size(db, vault, _max_file_bytes)", "_file_size_detail(",
+        "_refuse_over_owner_storage(db, vault, body.total_size, current_user)", "ChunkedUploadSession(")
+    assert owner < size_words < stored < session
+    owner, stored, assembled = _calls_in_order(
+        "_complete_chunked_upload", "_owner_file_size(db, vault, _upload_policy(db)[1])",
+        "_refuse_over_owner_storage(db, vault, session.total_size, current_user)",
+        "run_to_end_on_session(db, _assemble)")
+    assert owner < stored < assembled
+
+
+def test_an_upload_links_start_asks_the_owners_limits_and_its_finish_answers_as_a_stranger():
+    owner, stored, session = _calls_in_order(
+        "open_receiver_upload_session", "_owner_file_size(db, vault, _deploy_max_file)",
+        "_refuse_over_owner_storage(db, vault, size, None, anonymous_detail=", "ChunkedUploadSession(")
+    assert owner < stored < session
+    node = _function(_function(ast.parse(API.read_text(encoding="utf-8")), "receiver_complete_upload"), "_record")
+    assert all("anonymous=True" in ast.unparse(n) for n in ast.walk(node)
+               if isinstance(n, ast.Call) and ast.unparse(n.func) == "_no_room")
+
+
+# --------------------------------------------------------------------------- SFTP (and the desktop app's sync)
+
+def test_an_sftp_open_takes_the_owners_file_size_and_says_whose_it_is(people):
+    from app.sftp import sftp_server as sftp
+    with people.w.factory() as db:
+        vault, owen, mia = db.get(m.Vault, people.vault), db.get(m.User, people.owen), db.get(m.User, people.mia)
+        assert sftp._owner_file_size(db, vault, mia, {"max_file_size": 3}) == (3 * MIB, None)
+    _own(people.w, people.owen, file_size_limit_bytes=2 * MIB)
+    with people.w.factory() as db:
+        vault, owen, mia = db.get(m.Vault, people.vault), db.get(m.User, people.owen), db.get(m.User, people.mia)
+        assert sftp._owner_file_size(db, vault, mia, {}) == (
+            2 * MIB, "file exceeds the 2.00 MB per file the vault's owner may store")
+        assert sftp._owner_file_size(db, vault, owen, {})[1] == "file exceeds your limit of 2.00 MB per file"
+    tree = ast.parse(SFTP.read_text(encoding="utf-8"))
+    opened = _function(tree, "_open_write")
+    assert _lines(opened, "_owner_file_size(db, vault, user, _sblob)")
+
+
+@pytest.mark.parametrize("persisting", [False, True])
+def test_an_sftp_persist_is_held_to_the_owners_file_size_and_storage(people, persisting):
+    _count_stored(people.w)
+    from app.sftp import sftp_server as sftp
+    _store(people.w, people.vault, people.owen, 3 * KIB)
+    _own(people.w, people.owen, storage_quota_bytes=4 * KIB, file_size_limit_bytes=2 * KIB)
+
+    def refusal(user_id, size):
+        with people.w.factory() as db:
+            svc = vs.VaultService(db, PermissionService(db))
+            vault, user = db.get(m.Vault, people.vault), db.get(m.User, user_id)
+            if persisting:
+                svc.take_storage_turn(owner_of=vault)
+            return sftp._owner_limit_refusal(db, vault, user, size, svc, persisting=persisting)
+    assert refusal(people.mia, KIB) is None
+    assert refusal(people.mia, 2 * KIB + 1).startswith(
+        "This file (2.00 KB) is larger than the 2.00 KB per file the owner")
+    _own(people.w, people.owen, file_size_limit_bytes=None)
+    assert refusal(people.owen, KIB) is None                           # at the limit
+    assert refusal(people.owen, KIB + 1).startswith("Your storage limit leaves room for 4.00 KB")
+    tree = ast.parse(SFTP.read_text(encoding="utf-8"))
+    persist = _function(tree, "_authorize_upload_persist")
+    turn, row, asked = (_lines(persist, "take_storage_turn(owner_of=vault)")[0],
+                        _lines(persist, "with_for_update(key_share=True)")[0],
+                        _lines(persist, "_owner_limit_refusal(db, vault, user, size, vault_service")[0])
+    assert turn < row < asked
+
+
+# --------------------------------------------------------------------------- the owner's turn
+
+def test_the_owners_turn_is_taken_with_the_deployments_before_the_vaults_row(people, monkeypatch):
+    """On PostgreSQL the finish takes, in order: the deployment's turn (when it has a storage limit), the owner's turn
+    (when the owner has a storage limit), then the vault's row. Recorded here from the statements sent."""
+    _count_stored(people.w)
+    sent = []
+    from app.core import account_limits
+    monkeypatch.setattr(account_limits, "_on_postgres", lambda db: True)
+    real = account_limits.take_stored_turn
+
+    def turn(db, owner_id):
+        sent.append(("owner", str(owner_id)))
+    monkeypatch.setattr(account_limits, "take_stored_turn", turn)
+    _own(people.w, people.owen, storage_quota_bytes=GIB)
+    with people.w.factory() as db:
+        svc = vs.VaultService(db, PermissionService(db))
+        vault = db.get(m.Vault, people.vault)
+        svc.take_storage_turn(owner_of=vault)
+        svc.take_storage_turn(owner_of=vault)                          # asked again: decided once
+        assert sent == [("owner", str(people.owen))]
+        db.rollback()
+        svc.take_storage_turn(owner_of=vault)                          # a new transaction takes it again
+        assert len(sent) == 2
+    _own(people.w, people.owen, storage_quota_bytes=-1)
+    sent.clear()
+    with people.w.factory() as db:
+        vs.VaultService(db, PermissionService(db)).take_storage_turn(owner_of=db.get(m.Vault, people.vault))
+    assert sent == [], "no storage limit: no turn"
+    _own(people.w, people.owen, storage_quota_bytes=GIB)
+    _count_stored(people.w, on=False)
+    with people.w.factory() as db:
+        vs.VaultService(db, PermissionService(db)).take_storage_turn(owner_of=db.get(m.Vault, people.vault))
+    assert sent == [], "stored bytes not counted: no turn, as before"
+    assert real is not turn
+    # In the finish itself: the turns (the deployment's, then the owner's), then the vault's row, then the sums.
+    claim = _function(ast.parse((ROOT / "app" / "services" / "vault_service.py").read_text(encoding="utf-8")),
+                      "_claim_room")
+    turn = _lines(claim, "self.take_storage_turn(owner_of=vault_obj)")[0]
+    row = _lines(claim, "with_for_update(key_share=True)")[0]
+    sums = _lines(claim, "account_limits.owned_room(self.db, owner.id)")[0]
+    assert turn < row < sums
+
+
+@pytest.mark.parametrize("how", ["resize", "fund"])
+def test_a_resize_or_a_funding_takes_the_actors_turn_before_the_vaults_row_and_asks_the_budget_under_it(
+        people, monkeypatch, how):
+    """A resize (PATCH /vaults/{id}/settings' size) and a funding (PUT /vaults/{id}/storage) take the actor's turn at
+    what they allocate first, then the vault's row, then ask the budget and write the grant: two of them at once, to
+    two vaults, cannot together spend past the budget (tests/test_account_limits_pg.py)."""
+    events = []
+    monkeypatch.setattr(al, "take_vault_turn", lambda db, owner_id: events.append(("turn", owner_id)))
+    real_row, real_budget = api._lock_vault_for_allocation, api._enforce_grant
+    monkeypatch.setattr(api, "_lock_vault_for_allocation",
+                        lambda db, vault: (events.append(("row", vault.id)), real_row(db, vault))[1])
+    monkeypatch.setattr(api, "_enforce_grant", lambda *a, **k: (events.append(("budget",)), real_budget(*a, **k))[1])
+    with people.w.factory() as db:
+        owen = db.get(m.User, people.owen)
+        if how == "resize":
+            api._apply_vault_total(db, db.get(m.Vault, people.vault), owen, 2 * GIB)
+            db.commit()
+        else:
+            run_coroutine(_raw(api.set_vault_storage)(vault_id=people.vault,
+                                                      payload=api.VaultStorageUpdate(granted_bytes=2 * GIB),
+                                                      request=_request(), current_user=owen, db=db))
+    assert events == [("turn", people.owen), ("row", people.vault), ("budget",)]
+    assert [g["granted_bytes"] for g in _rows(people.w, "vault_storage_grants", vault_id=people.vault)] == [2 * GIB]
+
+
+def test_the_owners_turn_is_an_advisory_lock_of_its_own_class_keyed_by_the_owner():
+    executed = []
+    db = SimpleNamespace(get_bind=lambda: SimpleNamespace(dialect=SimpleNamespace(name="postgresql")),
+                         execute=lambda statement, params: executed.append((str(statement), params)))
+    owner = uuid.uuid4()
+    al.take_stored_turn(db, owner)
+    al.take_vault_turn(db, owner)
+    assert executed == [("SELECT pg_advisory_xact_lock(:c, hashtext(:k))", {"c": al.STORED_LOCK, "k": str(owner)}),
+                        ("SELECT pg_advisory_xact_lock(:c, hashtext(:k))", {"c": al.VAULTS_LOCK, "k": str(owner)})]

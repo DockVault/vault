@@ -58,8 +58,6 @@ NOTHING_CHANGED = " Nothing was changed."
 NOTHING_DELETED = " Nothing was deleted."
 
 NO_EMAIL = "Name the person's email address with --email." + NOTHING_MADE
-NO_ENTITLEMENTS = ("--entitlements is not available yet: an invitation's account gets the deployment's defaults. "
-                   "Invite without it." + NOTHING_MADE)
 NO_PEPPER = ("Invitations are unavailable: the invite-token secret is not configured (INVITE_TOKEN_PEPPER)."
              + NOTHING_MADE)
 NO_SUCH_INVITATION = ("No invitation waiting to be used has that token: it may be unknown, used, expired or revoked "
@@ -166,11 +164,12 @@ def _address_taken(db, email: str, now: datetime) -> bool:
 
 
 def make_invitation(db, *, email: str, username: str, drawn: bool, ttl_hours: int, pepper: str, cap,
-                    now: Optional[datetime] = None) -> dict:
+                    now: Optional[datetime] = None, limits: Optional[dict] = None) -> dict:
     """Make the invitation and commit it with its record, under the places' turn: refused (with ``db`` rolled back)
     when the deployment is full (``cap``: PLAN_MAX_USERS, -1 or None for no limit), when the address is taken, or
-    when the username is (one ``drawn`` here is drawn again instead). Returns the answer's fields; the token in them
-    is the only copy there is."""
+    when the username is (one ``drawn`` here is drawn again instead). ``limits``: what the invitation grants its
+    account ({column: value}, app/core/account_limits.py), kept on it and written onto the account at its acceptance.
+    Returns the answer's fields; the token in them is the only copy there is."""
     from app.core import invitations
     from app.core.models import AccountInvitation
     from app.services.audit_logger import AuditLogger
@@ -190,32 +189,47 @@ def make_invitation(db, *, email: str, username: str, drawn: bool, ttl_hours: in
     expires_at = now + timedelta(hours=int(ttl_hours))
     inv = AccountInvitation(username=username, email=email, role="user", token_prefix=prefix,
                             token_hash=invitations.hash_invite_token(plaintext, pepper), expires_at=expires_at,
-                            created_at=now, created_by=None, made_by_host=True)
+                            created_at=now, created_by=None, made_by_host=True, limits=limits or None)
     db.add(inv)
     db.flush()
     # Recorded in the transaction that makes it, as the server's operator's: the token's public prefix, as an
-    # administrator's invitation's record keeps it, never the token.
+    # administrator's invitation's record keeps it, never the token; and the limits it grants, when it grants any.
+    details = {"username": username, "email": email, "role": "user", "token_prefix": prefix,
+               "expires_at": _iso(expires_at), "by": BY}
+    if limits:
+        details["limits"] = dict(limits)
     db.add(AuditLogger(db).build_row(
         action="account_invitation_created", status="success", user=HOST,
-        resource_type="account_invitation", resource_id=str(inv.id),
-        details={"username": username, "email": email, "role": "user", "token_prefix": prefix,
-                 "expires_at": _iso(expires_at), "by": BY}))
+        resource_type="account_invitation", resource_id=str(inv.id), details=details))
     db.commit()
-    return {"token": plaintext, "path": f"/?invite={plaintext}", "expires_at": _iso(expires_at),
-            "username": username, "email": email}
+    answer = {"token": plaintext, "path": f"/?invite={plaintext}", "expires_at": _iso(expires_at),
+              "username": username, "email": email}
+    if limits:
+        # Under the names limits and set-limits answer them (the row and its record keep the columns' names).
+        from app.core.account_limits import ANSWER_KEYS
+        answer["limits"] = {ANSWER_KEYS[column]: value for column, value in limits.items()}
+    return answer
 
 
 def invite(db, api, *, email, ttl_hours, username=None, entitlements=None) -> dict:
     """``invite``: the checks an administrator's invitation makes, less the invitation switch, then make_invitation.
     The username and the address are read by the administrators' own form (api_server.InviteCreate), and the
-    address by the deployment's rules for the email of new accounts (ASCII, the sign-up domain rules)."""
+    address by the deployment's rules for the email of new accounts (ASCII, the sign-up domain rules).
+    ``entitlements`` (``--entitlements``): the limits the account gets instead of the deployment's defaults,
+    storage-gb=N, vaults=N and file-size-mb=N, read as set-limits reads them (app/core/account_limits.py); a name
+    this release does not grant is refused."""
     from pydantic import ValidationError
-    from app.core import invitations
+    from app.core import account_limits, invitations
     from app.core.account_policy import MAX_INVITE_TTL_HOURS, MIN_INVITE_TTL_HOURS
     from app.core.config import settings
     from app.core.email_identity import normalize_email
+    limits = None
     if entitlements is not None:
-        raise Refused(NO_ENTITLEMENTS)
+        try:
+            limits = account_limits.parse_entitlements(entitlements, max_storage_gb=settings.max_storage_gb,
+                                                       ceiling_mb=settings.max_file_size_mb)
+        except account_limits.Refused as refused:
+            raise Refused(str(refused) + NOTHING_MADE)
     if not (email or "").strip():
         raise Refused(NO_EMAIL)
     if ttl_hours is None or not MIN_INVITE_TTL_HOURS <= int(ttl_hours) <= MAX_INVITE_TTL_HOURS:
@@ -240,7 +254,7 @@ def invite(db, api, *, email, ttl_hours, username=None, entitlements=None) -> di
     if not invitations.pepper_ok(pepper):
         raise Refused(NO_PEPPER)
     return make_invitation(db, email=address, username=form.username, drawn=drawn, ttl_hours=int(ttl_hours),
-                           pepper=pepper, cap=settings.plan_max_users)
+                           pepper=pepper, cap=settings.plan_max_users, limits=limits)
 
 
 def revoke_invitation(db, api, token, now: Optional[datetime] = None) -> None:
@@ -316,6 +330,65 @@ def set_active(db, api, user, active: bool) -> bool:
         details={"target_username": user.username, "is_active": bool(active), "by": BY})
     api._notify_account_status_changes(db, user, by_name=HOST_OPERATOR, active=(not active, bool(active)))
     return True
+
+
+# --------------------------------------------------------------------------- a person's limits
+
+NO_LIMIT_NAMED = ("Name what to set: --storage-gb N|default, --vaults N|default or --file-size-mb N|default."
+                  + NOTHING_CHANGED)
+
+def _answer_key(column: str) -> str:
+    """The answer's name for the column a limit is kept in (account_limits.ANSWER_KEYS)."""
+    from app.core.account_limits import ANSWER_KEYS
+    return ANSWER_KEYS[column]
+
+
+def limits_of(db, user) -> dict:
+    """``limits``: the person's limits in force where the account signs in, what they use, and their own values
+    (app/core/account_limits.py answer). Changes nothing."""
+    from app.core import account_limits
+    return {"account": user.username, **account_limits.answer(db, user)}
+
+
+def set_limits(db, user, *, storage_gb=None, vaults=None, file_size_mb=None) -> dict:
+    """``set-limits``: the person's own storage limit, vault count and file size, each as its option gives it (``N``
+    or ``default``, which sets it back to the deployment's), each one not given left as it is. Every value is read
+    before anything is written: one that does not read, is out of range or is above the deployment's ceiling
+    (MAX_STORAGE_GB, MAX_FILE_SIZE_MB) refuses the whole change. The values that move are written with one
+    ``user_updated`` record, its ``changes`` saying what each was and is, as the server's operator's, in one
+    transaction; none moving writes no record. A limit set below what the person uses keeps what they have, readable,
+    and refuses only what is new. Returns the account's limits as ``limits`` answers them, with ``changed``."""
+    from datetime import timezone
+    from app.core import account_limits
+    from app.core.config import settings
+    from app.services.audit_logger import AuditLogger
+    if storage_gb is None and vaults is None and file_size_mb is None:
+        raise Refused(NO_LIMIT_NAMED)
+    wanted = {}
+    try:
+        if storage_gb is not None:
+            wanted["storage_quota_bytes"] = account_limits.host_storage(storage_gb,
+                                                                       max_storage_gb=settings.max_storage_gb)
+        if vaults is not None:
+            wanted["vault_limit"] = account_limits.host_vaults(vaults)
+        if file_size_mb is not None:
+            wanted["file_size_limit_bytes"] = account_limits.host_file_size(file_size_mb,
+                                                                            ceiling_mb=settings.max_file_size_mb)
+    except account_limits.Refused as refused:
+        raise Refused(str(refused) + NOTHING_CHANGED)
+    changes = {}
+    for column, value in wanted.items():
+        old = getattr(user, column)
+        if old != value:
+            changes[column] = {"old": old, "new": value}
+            setattr(user, column, value)
+    if changes:
+        user.updated_at = datetime.now(timezone.utc)
+        db.add(AuditLogger(db).build_row(
+            action="user_updated", status="success", user=HOST, resource_type="user", resource_id=str(user.id),
+            details={"updated_username": user.username, "changes": changes, "by": BY}))
+    db.commit()
+    return {**limits_of(db, user), "changed": [_answer_key(column) for column in changes]}
 
 
 # --------------------------------------------------------------------------- delete with data

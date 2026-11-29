@@ -24,10 +24,14 @@ network::
     python -m app.core.host_operator admin-surface status
     python -m app.core.host_operator status
     python -m app.core.host_operator invite --email ada@example.com --ttl-hours 72 [--username ada]
+                                            [--entitlements storage-gb=25,vaults=10,file-size-mb=500]
     python -m app.core.host_operator revoke-invite --token <the token invite answered>
     python -m app.core.host_operator suspend --username alice --confirm-username alice
     python -m app.core.host_operator reactivate --username alice --confirm-username alice
     python -m app.core.host_operator delete-person --with-data --username alice --confirm-username alice
+    python -m app.core.host_operator set-limits --username alice --confirm-username alice
+                                                [--storage-gb N|default] [--vaults N|default] [--file-size-mb N|default]
+    python -m app.core.host_operator limits --username alice
 
 It is the way round the rule that a second change to someone's sign-in details within 14 days needs a
 second administrator (app/core/credential_changes.py): on a deployment with one administrator, or
@@ -67,7 +71,10 @@ one address (the account takes that address and no other), standing for ``--ttl-
 the administrators' invitation switch is on, and refused when the deployment is full (PLAN_MAX_USERS counts the
 active accounts and the invitations not yet used); it answers ``token`` (the secret), ``path`` (where the person
 opens it, ``/?invite=<token>``), ``expires_at``, ``username`` (the one ``--username`` names, else one drawn at
-random) and ``email``. ``--entitlements`` is refused: it is not available yet. ``revoke-invite`` revokes an
+random) and ``email``. ``--entitlements`` grants the account limits of its own in place of the deployment's
+defaults, ``storage-gb=N`` (GB), ``vaults=N`` and ``file-size-mb=N`` (MB), comma- or space-separated, read as
+``set-limits`` reads them; they are kept with the invitation, written onto the account when it is accepted, and
+answered as ``limits``; a name this release does not grant is refused. ``revoke-invite`` revokes an
 invitation not used yet (``revoked``); an unknown, used or expired one is refused without saying which.
 ``suspend`` and ``reactivate`` turn an account off and on exactly as an administrator does (off: every session ends
 at once, and nothing signs in as it), and answer the account as ``lookup`` does, with ``changed``; ``reactivate`` takes
@@ -75,6 +82,20 @@ a place as ``invite`` does, and is refused (``full``) when there is none. ``dele
 account and everything it alone owns, its vaults and their files among them, and answers the counts of what went
 (``vaults``, ``files``, ``bytes``) and ``dirs_left``, the vaults' directories it could not remove; it is refused while
 a legal hold or an open compliance case covers the person or a vault of theirs.
+
+``set-limits`` sets a person's own limits (app/core/account_limits.py): ``--storage-gb`` (what they may allocate to
+vaults, and, with the setting storage_counts_stored_bytes on, what the vaults they own may store), ``--vaults`` (how
+many vaults they may own) and ``--file-size-mb``
+(the largest file their vaults take, whoever sends it), each ``N`` or ``default`` (back to the deployment's), each one
+not given left as it is; a value out of range or above MAX_STORAGE_GB or MAX_FILE_SIZE_MB refuses the whole change. A
+limit below what the person uses keeps everything they have, readable, and refuses only what is new. It is recorded as
+``user_updated`` with ``changes`` under ``operator@host``. ``limits`` reads the same answer and changes nothing:
+``limits`` (``storage_bytes``, ``vaults``: null for no limit, ``file_size_bytes``) in force where the account signs
+in (an administrator's exemption from storage and the vault count holds only where the web address serves the
+administration), ``exempt``, ``use`` (``storage_bytes`` allocated, ``vaults`` owned, ``stored_bytes`` stored in the
+vaults they own, given whether or not it is counted), ``stored_bytes_counted`` (whether the storage limit bounds
+``stored_bytes`` too) and ``own`` (their own values: null follows the deployment's default); ``set-limits`` adds
+``changed``.
 
 ``admin-access`` shows where the administration can be reached from: ADMIN_ALLOWED_NETWORKS and
 ADMIN_ALLOWED_HOSTS, the narrowing administrators set in Settings, Security (app/core/admin_access_settings.py) as it
@@ -117,12 +138,13 @@ ACTIONS = ("lookup", "list", "reset-password", "reset-second-factor", "approve",
            "regranted-defaults", "unlock", "zk-status", "downgrade-blockers", "release-key-hold",
            "clear-passkey-requirement", "restore-passkey-requirement", "passkey-addresses",
            "admin-access", "clear-admin-access", "admin-surface", "status",
-           "invite", "revoke-invite", "suspend", "reactivate", "delete-person")
+           "invite", "revoke-invite", "suspend", "reactivate", "delete-person", "set-limits", "limits")
 
 # The options that go with one action only: (the option, its argparse name, the action).
 ONE_ACTIONS_OPTIONS = (("--email", "email", "invite"), ("--ttl-hours", "ttl_hours", "invite"),
                        ("--entitlements", "entitlements", "invite"), ("--token", "token", "revoke-invite"),
-                       ("--with-data", "with_data", "delete-person"))
+                       ("--with-data", "with_data", "delete-person"), ("--storage-gb", "storage_gb", "set-limits"),
+                       ("--vaults", "vaults", "set-limits"), ("--file-size-mb", "file_size_mb", "set-limits"))
 
 # What admin-surface does: run the administration on demand, stop it, or say whether it runs.
 ADMIN_SURFACE_ACTIONS = ("start", "stop", "status")
@@ -136,9 +158,9 @@ BEFORE_THE_APP = ("admin-surface", "status")
 # first, and answers when it cannot).
 WRITING_ACTIONS = ("reset-password", "reset-second-factor", "approve", "unlock", "release-key-hold",
                    "clear-passkey-requirement", "restore-passkey-requirement", "clear-admin-access",
-                   "invite", "revoke-invite", "suspend", "reactivate", "delete-person")
+                   "invite", "revoke-invite", "suspend", "reactivate", "delete-person", "set-limits")
 READING_ACTIONS = ("lookup", "list", "user-managers", "regranted-defaults", "zk-status", "downgrade-blockers",
-                   "passkey-addresses", "admin-access")
+                   "passkey-addresses", "admin-access", "limits")
 STILL_STARTING = "The vault is still starting, so nothing was changed: run it again once the vault answers."
 
 # What clear-admin-access must be given with --confirm: the action's own name, typed again.
@@ -209,10 +231,17 @@ def build_parser():
                                      "changes unless it matches")
     p.add_argument("--email", help="invite: the address of the person invited (the account takes it and no other)")
     p.add_argument("--ttl-hours", dest="ttl_hours", type=int, help="invite: how long the invitation stands, in hours")
-    p.add_argument("--entitlements", nargs="*", help="invite: not available yet (refused)")
+    p.add_argument("--entitlements", nargs="*",
+                   help="invite: the limits the account gets instead of the deployment's defaults: "
+                        "storage-gb=N,vaults=N,file-size-mb=N (any of them)")
     p.add_argument("--token", help="revoke-invite: the token the invitation's invite answered")
     p.add_argument("--with-data", dest="with_data", action="store_true",
                    help="delete-person: delete the account with everything it alone owns")
+    p.add_argument("--storage-gb", dest="storage_gb",
+                   help="set-limits: the account's storage limit in GB, or default (the deployment's)")
+    p.add_argument("--vaults", help="set-limits: how many vaults the account may own, or default")
+    p.add_argument("--file-size-mb", dest="file_size_mb",
+                   help="set-limits: the largest file the account's vaults take, in MB, or default")
     return p
 
 
@@ -909,10 +938,22 @@ def _run(args, api) -> int:
                            else "Name the account with --username.")
         if args.action == "lookup":
             return _answer({"ok": True, "account": _describe(db, user)})
+        if args.action == "limits":
+            # The person's limits in force where the account signs in, and what they use (app/core/account_limits.py).
+            from app.core import host_accounts
+            return _answer({"ok": True, **host_accounts.limits_of(db, user)})
 
         problem = confirmation_problem(args.username, args.confirm_username)
         if problem:
             return _refuse(problem)
+
+        if args.action == "set-limits":
+            from app.core import host_accounts
+            try:
+                return _answer({"ok": True, **host_accounts.set_limits(
+                    db, user, storage_gb=args.storage_gb, vaults=args.vaults, file_size_mb=args.file_size_mb)})
+            except host_accounts.Refused as refused:
+                return _answer(refused.answer, 2)
 
         if args.action in ("suspend", "reactivate", "delete-person"):
             # The account off or on as an administrator's toggle turns it, or deleted with what it alone owns

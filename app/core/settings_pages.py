@@ -24,7 +24,6 @@ FIELDS: dict[str, tuple] = {
         ("update_check_interval", A, "0.7.0"),
         ("app_name", E, "0.6.0"),
         ("app_description", A, "0.6.0"),
-        ("max_file_size", E, "0.6.0"),
         ("allowed_file_types", A, "0.6.0"),
     ),
     "branding": (
@@ -61,8 +60,6 @@ FIELDS: dict[str, tuple] = {
     ),
     "storage": (
         ("deployment_storage_limit", E, "0.11.0"),
-        ("default_quota", E, "0.6.0"),
-        ("max_vaults_per_user", A, "0.24.0"),
         ("max_vault_size", A, "0.6.0"),
     ),
     "email": (

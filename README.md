@@ -491,6 +491,8 @@ docker exec vault python -m app.core.host_operator revoke-invite --token <the to
 docker exec vault python -m app.core.host_operator suspend --username ada --confirm-username ada
 docker exec vault python -m app.core.host_operator reactivate --username ada --confirm-username ada
 docker exec vault python -m app.core.host_operator delete-person --with-data --username ada --confirm-username ada
+docker exec vault python -m app.core.host_operator set-limits --username ada --confirm-username ada --storage-gb 25 --vaults 10 --file-size-mb 500
+docker exec vault python -m app.core.host_operator limits --username ada
 ```
 
 - `status` says which address serves what, the version, and counts from the database: how many people
@@ -501,7 +503,9 @@ docker exec vault python -m app.core.host_operator delete-person --with-data --u
   prints the link's secret part and the path to open (`/?invite=...`) once, and nowhere else; give it to
   the person yourself, as no email is sent. The account's username is the one `--username` names, or one
   drawn at random (`user-` and eight hexadecimal digits), printed with it. It is refused when the
-  deployment is full: `PLAN_MAX_USERS` counts the active accounts and the invitations not yet used.
+  deployment is full: `PLAN_MAX_USERS` counts the active accounts and the invitations not yet used. With
+  `--entitlements storage-gb=N,vaults=N,file-size-mb=N` (any of them) the account gets those limits of its own
+  instead of the deployment's defaults, as `set-limits` sets them, from the moment it is made.
 - `revoke-invite` cancels an invitation that was not used yet.
 - `suspend` turns an account off exactly as an administrator does: every session ends at once, nothing signs
   in as it, its links stop working, and the person is told. `reactivate` turns it back on, when there is a
@@ -513,6 +517,19 @@ docker exec vault python -m app.core.host_operator delete-person --with-data --u
   vaults and files went, their size, and how many of the vaults' directories could not be removed from the
   disk (`dirs_left`; nothing removes them later). It is refused while a legal hold or an open compliance case
   covers the person or one of their vaults, and for the last administrator.
+- `set-limits` gives one person limits of their own: `--storage-gb` (how much they may allocate to vaults;
+  with the setting `storage_counts_stored_bytes` on, also how much the vaults they own may store, so a limit
+  lowered below what they allocated stops new uploads into them), `--vaults` (how many vaults they may own)
+  and `--file-size-mb` (the largest file their vaults take, whoever sends it), each a number or `default` to
+  follow the deployment's again; an option left out stays as it is. A file size above `MAX_FILE_SIZE_MB`, or
+  a storage limit above `MAX_STORAGE_GB`, is refused. Lowering a limit below what the person uses keeps
+  everything they have, readable; only what is new is refused. `limits` prints the limits in force, what
+  the person uses (storage allocated, vaults owned, bytes stored), whether the bytes stored are counted
+  (`stored_bytes_counted`) and their own values, and changes nothing. The deployment's defaults are the
+  settings Settings, Storage and General show, and `storage_counts_stored_bytes` (off unless saved on with
+  `PUT /settings`); `SETTINGS_LOCKED_KEYS` naming the group `person_limits` (or one of its keys; `*` does
+  not cover it) keeps them as they are, the values saved or else the shipped ones (50 GB, 50 vaults,
+  `MAX_FILE_SIZE_MB`, off), and the panel cannot change them.
 
 The account is named twice for each change, as above.
 

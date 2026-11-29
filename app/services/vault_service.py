@@ -343,6 +343,8 @@ def _disk_refusal(room) -> "StorageLimitExceeded":
 STORAGE_TURN = (0x7362, 1)
 # In a session's info: the transaction that decided its turn, and the deployment's storage limit it read.
 STORAGE_TURN_TAKEN = "storage_turn"
+# In a session's info: the transaction that took a vault owner's turn, the owner's id, and (owner, limits).
+OWNER_TURN_TAKEN = "owner_storage_turn"
 # How long a finish waits for its turn, and for its vault's row, at most (VaultService._waiting_longer).
 STORAGE_TURN_WAIT_SECONDS = 30
 
@@ -664,10 +666,12 @@ class VaultService:
         enc_name: Optional[str] = None,
         enc_description: Optional[str] = None,
         name_key_version: Optional[int] = None,
+        recheck=None,
+        with_vault=None,
     ) -> Vault:
         """
         Create a new vault.
-        
+
         Args:
             name: Vault name
             owner: Owner user
@@ -679,7 +683,14 @@ class VaultService:
                 A zero-knowledge client needs the id BEFORE it locks the vault key, because
                 the newer lock format stamps the key with the vault it belongs to and the
                 key is sent in this same request. Absent, the server assigns one as before.
-            
+            recheck: Called in the insert's transaction just before the vault is added, and
+                raising to refuse it: the owner's vault count and allocation budget, asked again
+                under the owner's turn (app/core/account_limits.py), so two creates at once cannot
+                both pass them.
+            with_vault: Called with the vault once it is added, in the same transaction, before
+                the commit: the owner's storage grant, so the next create in the owner's turn
+                counts it.
+
         Returns:
             Created Vault object
         """
@@ -758,7 +769,12 @@ class VaultService:
         if name_key_version is not None:
             vault.name_key_version = name_key_version
 
+        if recheck is not None:
+            recheck()
         self.db.add(vault)
+        if with_vault is not None:
+            self.db.flush()
+            with_vault(vault)
         self.db.commit()
         self.db.refresh(vault)
         
@@ -1810,7 +1826,7 @@ class VaultService:
             synchronize_session=False,
         )
 
-    def take_storage_turn(self):
+    def take_storage_turn(self, owner_of=None):
         """Take this transaction's turn at the deployment's stored total, and return the deployment's
         storage limit in bytes: None when it has none, and then no turn is taken. Decided once per
         transaction; asked again in it, this answers as it did the first time.
@@ -1821,18 +1837,54 @@ class VaultService:
         queue. A caller that locks the vault's row itself before it calls finalize_streaming_upload
         (a zero-knowledge completion, an SFTP write) calls this first, for the same order; finalize
         then reuses the decision, so a limit set meanwhile cannot put the turn after the row. The
-        wait is up to STORAGE_TURN_WAIT_SECONDS (_waiting_longer)."""
+        wait is up to STORAGE_TURN_WAIT_SECONDS (_waiting_longer).
+
+        ``owner_of``: the vault the file goes into. Its owner's turn at what their vaults store is
+        taken right after the deployment's, and before the vault's row, when the owner has a storage
+        limit (owner_limits); a caller that locks the row itself names the vault here for that order."""
         held = self.db.info.get(STORAGE_TURN_TAKEN)
         if held is not None and held[0] is not None and held[0] is self.db.get_transaction():
-            return held[1]
-        cap = deployment_storage_limit_bytes(self.db)
-        if cap is not None and self._on_postgres():
-            from sqlalchemy import text
-            with self._waiting_longer():
-                self.db.execute(text("SELECT pg_advisory_xact_lock(:c, :k)"),
-                                {"c": STORAGE_TURN[0], "k": STORAGE_TURN[1]})
-        self.db.info[STORAGE_TURN_TAKEN] = (self.db.get_transaction(), cap)
+            cap = held[1]
+        else:
+            cap = deployment_storage_limit_bytes(self.db)
+            if cap is not None and self._on_postgres():
+                from sqlalchemy import text
+                with self._waiting_longer():
+                    self.db.execute(text("SELECT pg_advisory_xact_lock(:c, :k)"),
+                                    {"c": STORAGE_TURN[0], "k": STORAGE_TURN[1]})
+            self.db.info[STORAGE_TURN_TAKEN] = (self.db.get_transaction(), cap)
+        if owner_of is not None:
+            self.owner_limits(owner_of)
         return cap
+
+    def owner_limits(self, vault):
+        """(the owner of ``vault``, their limits in force: app/core/account_limits.py), or (None, None) for a vault
+        whose owner cannot be read. When the owner's storage limit bounds what their vaults store (the deployment
+        counts stored bytes: account_limits.STORED_KEY, off by default, and the owner has a limit) their turn at
+        it is taken, held until this transaction ends, so two files finishing into two of their vaults at once read
+        each other's bytes; otherwise no turn is taken, as before. Decided once per transaction and vault; asked
+        again in it, this answers as it did.
+        The exemption is the owner's where they sign in (account_limits.exempt_where_they_sign_in), whoever sends
+        the file."""
+        owner_id = getattr(vault, 'owner_id', None)
+        if owner_id is None:
+            return None, None
+        txn = self.db.get_transaction()
+        held = self.db.info.get(OWNER_TURN_TAKEN)
+        if held is not None and held[0] is txn and held[1] == owner_id:
+            return held[2]
+        from app.core import account_limits
+        owner = self.db.query(User).filter(User.id == owner_id).first()
+        limits = None
+        if owner is not None:
+            limits = account_limits.effective_limits(
+                self.db, owner, exempt=account_limits.exempt_where_they_sign_in(owner))
+            if limits.stored_limit is not None:
+                with self._waiting_longer():
+                    account_limits.take_stored_turn(self.db, owner.id)
+        decided = (owner, limits)
+        self.db.info[OWNER_TURN_TAKEN] = (txn, owner_id, decided)
+        return decided
 
     def _on_postgres(self) -> bool:
         bind = self.db.get_bind()
@@ -1878,9 +1930,23 @@ class VaultService:
         A refusal rolls the transaction back, removes the new file (a copy or a move has no removal
         of its own) and raises StorageLimitExceeded; DestinationGoneError when the vault was deleted
         meanwhile. The file counts whole, also when it replaces a file of the same name, as in the
-        callers' own checks."""
-        from app.core import storage_quota
-        cap = self.take_storage_turn()
+        callers' own checks.
+
+        The vault's owner's limits too (app/core/account_limits.py), whoever sends the file: their
+        file size (``kind`` 'file_size', ``used`` the file's size), and, when the deployment counts
+        stored bytes (account_limits.STORED_KEY, off by default), their storage limit on what the
+        vaults they own store, read under the owner's turn, taken with the deployment's before the
+        vault's row (take_storage_turn): ``kind`` 'account', ``used`` what those vaults store, ``cap``
+        their room (the limit and what others gave them)."""
+        from app.core import account_limits, storage_quota
+        vault_obj = file_info.get('vault')
+        cap = self.take_storage_turn(owner_of=vault_obj)
+        owner, owner_limits = self.owner_limits(vault_obj)
+        own = owner is not None and file_info.get('uploaded_by') == owner.id
+        if owner_limits is not None and total_size > owner_limits.file_size_bytes:
+            self._give_up(file_info, StorageLimitExceeded(
+                account_limits.file_size_refusal(total_size, owner_limits.file_size_bytes, own=own),
+                kind='file_size', used=total_size, cap=owner_limits.file_size_bytes))
         with self._waiting_longer():
             locked = (self.db.query(Vault.total_size_bytes, Vault.size_limit)
                       .filter(Vault.id == file_info['vault_id'])
@@ -1893,6 +1959,16 @@ class VaultService:
             self._give_up(file_info, StorageLimitExceeded(
                 "The file would exceed the vault's size limit",
                 kind='vault', used=stored, cap=limit))
+        if owner_limits is not None and owner_limits.stored_limit is not None and total_size > 0:
+            owned, given = account_limits.owned_room(self.db, owner.id)
+            room = int(owner_limits.stored_limit) + given
+            # A move between two vaults of one owner: the bytes leave the source as they reach the destination,
+            # so they are counted once (move_file sets the credit; anything else has none).
+            owned = max(0, owned - int(file_info.get('stored_credit') or 0))
+            if owned + total_size > room:
+                self._give_up(file_info, StorageLimitExceeded(
+                    account_limits.storage_refusal(owned, room, total_size, own=own),
+                    kind='account', used=owned, cap=room))
         # The free space the storage volume keeps, with this file's bytes on it already (app/core/free_space.py).
         # The disk counts every file finishing at once, so this needs no turn.
         from app.core import free_space
@@ -2921,14 +2997,22 @@ class VaultService:
             node = (self.db.query(Folder).filter(Folder.id == node.parent_folder_id).first()
                     if node.parent_folder_id else None)
 
-    def _refuse_a_copy_without_room(self, dest_vault_id, add_bytes: int) -> None:
+    def _refuse_a_copy_without_room(self, dest_vault_id, add_bytes: int, *, largest: Optional[int] = None,
+                                    user=None, stored_credit: int = 0) -> None:
         """Refuse, before anything of it is written, a copy of ``add_bytes`` into ``dest_vault_id`` that the
         destination vault's size limit, the deployment's storage limit or the free space the storage volume keeps
-        (app/core/free_space.py) has no room for."""
+        (app/core/free_space.py) has no room for; or that the destination vault's owner's limits refuse
+        (app/core/account_limits.py): a file larger than their file size (``largest``: the largest file copied,
+        ``add_bytes`` when not given), or more than their storage limit leaves their vaults room for. ``user``: who
+        copies, for the words. ``stored_credit``: bytes that leave the owner's vaults as these arrive (a move between
+        two of their vaults), not counted twice. Finalize asks them all again as each file's row is written."""
         dest_vault = self.db.query(Vault).filter(Vault.id == dest_vault_id).first()
         if (dest_vault is not None and dest_vault.size_limit
                 and (dest_vault.total_size_bytes or 0) + add_bytes > dest_vault.size_limit):
             raise FileTooLargeError(_COPY_REFUSALS['vault'])
+        if dest_vault is not None and getattr(dest_vault, 'owner_id', None) is not None:
+            self._refuse_over_the_owners_limits(dest_vault, add_bytes, add_bytes if largest is None else largest,
+                                                user, stored_credit=stored_credit)
         exceeds, _used, _cap = would_exceed_deployment_storage(self.db, add_bytes)
         if exceeds:
             raise FileTooLargeError(_COPY_REFUSALS['deployment'])
@@ -2937,8 +3021,31 @@ class VaultService:
         if short is not None:
             raise _disk_refusal(short)
 
+    def _refuse_over_the_owners_limits(self, vault, add_bytes: int, largest: int, user, *,
+                                       stored_credit: int = 0) -> None:
+        """The early answer of _refuse_a_copy_without_room for ``vault``'s owner's limits, read without a turn:
+        StorageLimitExceeded ('file_size' or 'account', as _claim_room raises them) when the largest file is over
+        the owner's file size, or ``add_bytes`` more than the owner's storage limit leaves their vaults room for."""
+        from app.core import account_limits
+        owner = self.db.query(User).filter(User.id == vault.owner_id).first()
+        if owner is None:
+            return
+        limits = account_limits.effective_limits(self.db, owner,
+                                                 exempt=account_limits.exempt_where_they_sign_in(owner))
+        own = user is not None and getattr(user, 'id', None) == owner.id
+        if largest > limits.file_size_bytes:
+            raise StorageLimitExceeded(account_limits.file_size_refusal(largest, limits.file_size_bytes, own=own),
+                                       kind='file_size', used=largest, cap=limits.file_size_bytes)
+        if limits.stored_limit is not None and add_bytes > 0:
+            owned, given = account_limits.owned_room(self.db, owner.id)
+            room = int(limits.stored_limit) + given
+            owned = max(0, owned - int(stored_credit or 0))
+            if owned + add_bytes > room:
+                raise StorageLimitExceeded(account_limits.storage_refusal(owned, room, add_bytes, own=own),
+                                           kind='account', used=owned, cap=room)
+
     def _stream_copy_file_record(self, source_file, user, dest_vault_id, dest_folder_id, *,
-                                 source_file_password=None, replace_same_name=False):
+                                 source_file_password=None, replace_same_name=False, moving_within_owner=False):
         """Re-encrypt one file's content + name into dest as a NEW file; returns the new File.
 
         Content is read through open_download_stream (decrypts under the deployment key + the source
@@ -2954,7 +3061,10 @@ class VaultService:
         # so none can bypass a limit the normal upload honours. This is the early answer, before the
         # whole file is re-encrypted; finalize checks both again under lock as the row is written, which
         # is what holds when several copies finish at once.
-        self._refuse_a_copy_without_room(dest_vault_id, source_file.size_bytes or 0)
+        # A move between two vaults of one owner leaves their stored bytes as they were: the moved file's bytes are
+        # credited to the owner's storage limit, here and at the finish (_claim_room), never counted twice.
+        credit = int(source_file.size_bytes or 0) if moving_within_owner else 0
+        self._refuse_a_copy_without_room(dest_vault_id, source_file.size_bytes or 0, user=user, stored_credit=credit)
         name = source_file.original_name or source_file.name
         mime = source_file.mime_type
         # Open the decrypting reader first: this authorizes READ on the source vault and enforces any
@@ -2973,13 +3083,15 @@ class VaultService:
             total = ctx.total_bytes
         finally:
             reader.close()
+        file_info['stored_credit'] = min(credit, total)
         try:
             new_file = self.finalize_streaming_upload(
                 file_info, total, hasher.hexdigest(), replace_same_name=replace_same_name,
             )
         except StorageLimitExceeded as refused:
-            # Another file took the room since the check above; the copy is removed already.
-            if refused.kind == 'disk':
+            # Another file took the room since the check above; the copy is removed already. Over the
+            # destination owner's limits, the sentence finalize gave already says which.
+            if refused.kind not in _COPY_REFUSALS:
                 raise
             raise StorageLimitExceeded(_COPY_REFUSALS[refused.kind], kind=refused.kind,
                                        used=refused.used, cap=refused.cap) from None
@@ -3048,10 +3160,13 @@ class VaultService:
         # Removing the source is a DELETE; the destination write authorizes WRITE inside the copy.
         self.permission_service.require_vault_permission(
             user, src_file.vault_id, VaultPermissionEnum.DELETE)
-        # Quota is enforced in _stream_copy_file_record (per-vault size_limit + deployment cap).
+        # Quota is enforced in _stream_copy_file_record (per-vault size_limit + deployment cap). Between two vaults
+        # of one owner the file's bytes leave one as they reach the other: credited to the owner's storage limit.
         new_file = self._stream_copy_file_record(
             src_file, user, dest_vault_id, dest_folder_id,
             source_file_password=source_file_password, replace_same_name=replace_same_name,
+            moving_within_owner=(getattr(src_vault, 'owner_id', None) is not None
+                                 and src_vault.owner_id == getattr(dest_vault, 'owner_id', None)),
         )
         # Copy is durable before the source is removed: a failure here leaves a copy (safe), never a
         # hole. delete_file re-checks DELETE and securely destroys the source blob.
@@ -3098,31 +3213,32 @@ class VaultService:
         # The whole tree is measured before its first folder is made: each file is checked again as it is copied,
         # but a copy refused there (the item limit, the vault's or the deployment's storage limit, the free space
         # the volume keeps) kept the folders and files it had made, and the refusal said nothing of them.
-        folders, files, size = self._folder_tree_size(folder)
+        folders, files, size, largest = self._folder_tree_size(folder)
         if folders + files > self._COPY_MAX_ITEMS:
             raise FileServiceError("Folder is too large to copy (item limit reached).")
         if files:
-            # As the first file's own check would ask, with the bytes of them all. A tree of folders alone copies
-            # no bytes, and is not asked, as before.
-            self._refuse_a_copy_without_room(dest_vault_id, size)
+            # As the first file's own check would ask, with the bytes of them all, and the largest of them against
+            # the vault owner's file size. A tree of folders alone copies no bytes, and is not asked, as before.
+            self._refuse_a_copy_without_room(dest_vault_id, size, largest=largest, user=user)
         counter = [0]
         return self._copy_folder_recursive(folder, user, dest_vault_id, dest_parent_folder_id, counter)
 
     def _folder_tree_size(self, folder):
-        """(folders, files, bytes) of the copy of ``folder`` that _copy_folder_recursive makes: the folder and every
-        folder under it, and the files in them that have not expired, with their bytes. Stops counting once past
-        _COPY_MAX_ITEMS: no level reads more rows than that."""
+        """(folders, files, bytes, the largest file's bytes) of the copy of ``folder`` that _copy_folder_recursive
+        makes: the folder and every folder under it, and the files in them that have not expired, with their bytes.
+        Stops counting once past _COPY_MAX_ITEMS: no level reads more rows than that."""
         past = self._COPY_MAX_ITEMS + 1
-        folders, files, size, level = 0, 0, 0, [folder.id]
+        folders, files, size, largest, level = 0, 0, 0, 0, [folder.id]
         while level and folders + files <= self._COPY_MAX_ITEMS:
             folders += len(level)
             sizes = self.db.query(File.size_bytes).filter(
                 File.vault_id == folder.vault_id, File.folder_id.in_(level), file_expiry.live_clause()).limit(past).all()
             files += len(sizes)
             size += sum(int(row[0] or 0) for row in sizes)
+            largest = max([largest, *(int(row[0] or 0) for row in sizes)])
             level = [row[0] for row in self.db.query(Folder.id).filter(
                 Folder.vault_id == folder.vault_id, Folder.parent_folder_id.in_(level)).limit(past).all()]
-        return folders, files, size
+        return folders, files, size, largest
 
     def _copy_folder_recursive(self, folder, user, dest_vault_id, dest_parent_folder_id, counter):
         counter[0] += 1

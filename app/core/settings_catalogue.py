@@ -4,8 +4,8 @@ administrator looking, and whether the deployment has locked it.
 
 A locked entry says what it is set to and why: the pages fold it into "Set by your provider (N)", read-only.
 Its reason names the .env setting that gives the value and SETTINGS_LOCKED_KEYS, which locks it; a setting
-no .env line sets keeps its default under the lock, and a group no line sets (the single sign-on providers) is
-kept as it is: their reasons say so instead. The words for whoever set it are "your provider" (a managing
+no .env line sets keeps its default under the lock, and a group no line sets (the single sign-on providers) and a
+listed key no line sets (each person's defaults) are kept as they are: their reasons say so instead. The words for whoever set it are "your provider" (a managing
 operator, or the person who runs the vault). A fixed setting is the same on every install and a field is never
 covered by the lock, so neither is ever locked.
 
@@ -74,7 +74,9 @@ def entries(*, current: str, seen: Optional[str] = None, settings=None) -> list[
     for listed in registry.all_listed():
         row = _row(listed.key, listed, current, seen, "listed")
         if registry.listed_locked(listed.key, settings):
-            _lock(row, listed.shown() if listed.shown else "", reason(listed.env))
+            # A listed key no .env line sets (each person's defaults) keeps the value it holds while locked.
+            _lock(row, listed.shown() if listed.shown else "",
+                  reason(listed.env) if listed.env else group_reason())
         rows.append(row)
     for group in registry.all_lock_groups():
         row = _row(group.name, group, current, seen, "group")
