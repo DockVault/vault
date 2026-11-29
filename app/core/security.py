@@ -1437,6 +1437,10 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -
     if audience is None:
         raise RuntimeError("no token is minted on a surface app/core/surfaces.py does not know")
     to_encode["aud"] = audience
+    # On the administration on demand, the token belongs to the run that minted it and ends no later than the run
+    # (app/core/admin_run.py); anywhere else nothing changes.
+    from app.core import admin_run
+    admin_run.bind(to_encode)
 
     encoded_jwt = jwt.encode(
         to_encode,
@@ -1486,8 +1490,11 @@ def verify_access_token(token: str) -> Optional[dict]:
         # PyJWT before 2.14.0 let the RecursionError from a header nested deeper than the stack out
         # of jwt.decode. Such a token is invalid like any other, whatever the library does.
         return None
-    from app.core import surfaces
+    from app.core import admin_run, surfaces
     if not surfaces.accepts_audience(surfaces.current_surface(), payload.get("aud")):
+        return None
+    # The administration on demand takes only its own run's tokens: one from an earlier run is refused there.
+    if not admin_run.takes(payload):
         return None
     return payload
 

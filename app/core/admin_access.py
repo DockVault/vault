@@ -18,8 +18,10 @@ match, then a method mismatch, then the trailing-slash redirect) decides the ans
 
 The client address is the one app/core/net_utils.client_ip decides from TRUSTED_PROXIES. A range never covers the
 container's gateway (every connection Docker relays arrives from it): only the gateway's own address, listed alone,
-allows it, the rule TRUSTED_PROXIES follows. The host is the Host header, in lower case, without its port or a final
-dot; X-Forwarded-Host is not read anywhere in the app, and a reverse proxy must pass the Host on.
+allows it, the rule TRUSTED_PROXIES follows. ADMIN_ALLOWED_NETWORKS may name it by the token ``gateway`` too, as
+TRUSTED_PROXIES may: it stands for exactly the container's default gateway(s), each an address alone, read once at the
+start (a start with the token and no default route stops). The host is the Host header, in lower case, without its
+port or a final dot; X-Forwarded-Host is not read anywhere in the app, and a reverse proxy must pass the Host on.
 
 An administrator may narrow the two lists in Settings, Security, never widen them (app/core/admin_access_settings.py):
 a list of networks and a list of host names kept in the settings registry. The rule in force is the four lists
@@ -127,11 +129,29 @@ def _admitted_by_allowed_hosts(name: str, allowed_hosts_raw) -> bool:
     return False
 
 
+def names_the_gateway(entry: str) -> bool:
+    """Whether ``entry`` of ADMIN_ALLOWED_NETWORKS is the token for the container's default gateway(s)."""
+    return entry.strip().lower() == GATEWAY_TOKEN
+
+
+# The token, as TRUSTED_PROXIES has it (app/core/net_utils.py).
+GATEWAY_TOKEN = "gateway"
+# What the token stands for when this process has no default route: no address at all. A list that names it never
+# becomes an empty list, which would allow any (the start refuses it first; this is the floor).
+_NOWHERE = ipaddress.ip_network("::/128")
+
+
 def problems(candidate) -> List[str]:
     """What stops the start in the two lists, one sentence each (none is a secret): every entry must read as what
-    its list takes, since an entry dropped quietly could leave the list empty, which allows any."""
+    its list takes, since an entry dropped quietly could leave the list empty, which allows any. The token
+    ``gateway`` reads where this process has a default route to stand for."""
     out = []
     for entry in _entries(getattr(candidate, "admin_allowed_networks", "")):
+        if names_the_gateway(entry):
+            if not _gateways():
+                out.append(f"ADMIN_ALLOWED_NETWORKS: {entry!r} names the container's gateway, but this process has no "
+                           "default route to take it from")
+            continue
         _net, wrong = _network(entry)
         if wrong:
             out.append(f"ADMIN_ALLOWED_NETWORKS: {wrong}")
@@ -161,9 +181,19 @@ class Rule:
 
 @lru_cache(maxsize=8)
 def _parse(networks_raw: str, hosts_raw: str) -> Rule:
-    nets = tuple(net for net, wrong in (_network(e) for e in _entries(networks_raw)) if net is not None)
+    nets = []
+    for entry in _entries(networks_raw):
+        if names_the_gateway(entry):
+            # Each gateway an address alone, which the rule that a range never covers it lets in.
+            nets.extend(ipaddress.ip_network(g) for g in _gateways())
+            if not _gateways():
+                nets.append(_NOWHERE)
+            continue
+        net, _wrong = _network(entry)
+        if net is not None:
+            nets.append(net)
     hosts = tuple(name for name, wrong in (_host(e) for e in _entries(hosts_raw)) if name is not None)
-    return Rule(nets, hosts)
+    return Rule(tuple(dict.fromkeys(nets)), hosts)
 
 
 # What rule() worked out last: (.env networks, .env hosts, SETTINGS_LOCKED_KEYS, the registry's copy, the rule). The
@@ -356,8 +386,16 @@ def address_caveats(networks, candidate, subject: str, lists: str) -> List[str]:
                    "only if the range holds proxies alone (list each proxy's address instead where you can).")
     listed_gateways = [str(g) for g in _gateways() if any(net.num_addresses == 1 and g in net for net in networks)]
     if listed_gateways:
-        out.append(f"{lists} the container's gateway ({', '.join(listed_gateways)}): {GATEWAY_RELAYS}.")
+        on_demand = str(getattr(candidate, "admin_surface", "") or "").strip().lower() == "on_demand"
+        out.append(f"{lists} the container's gateway ({', '.join(listed_gateways)}): "
+                   f"{GATEWAY_RELAYS_ON_DEMAND if on_demand else GATEWAY_RELAYS}.")
     return out
+
+
+# The same, where the administration is served on demand only: on its own port, which is the one to publish on loopback.
+GATEWAY_RELAYS_ON_DEMAND = ("every connection Docker relays to a published port arrives from it (IPv6 clients, clients "
+                            "on this host, on Docker Desktop every client), so it is safe only with the administration's "
+                            "port (ADMIN_API_PORT) published on the host's loopback alone")
 
 
 def warnings(candidate=None) -> List[str]:

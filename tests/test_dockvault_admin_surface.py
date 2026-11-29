@@ -167,17 +167,22 @@ def test_setup_says_which_flags_it_did_not_apply_to_an_existing_env():
 # --- where the administration may be reached from -----------------------------------------------------------------
 
 _NETWORK_CASES = ["192.0.2.0/24", "192.0.2.10", "2001:db8::/32", "::1", "nonsense", "10.0.0.1/8", "fe80::1%eth0",
-                  "::ffff:10.0.0.0/104", "300.1.1.1", "192.0.2.0/33"]
+                  "::ffff:10.0.0.0/104", "300.1.1.1", "192.0.2.0/33", "gateway", " Gateway ", "gateway,192.0.2.0/24",
+                  "gateways"]
 _HOST_CASES = ["admin.example.com", "Admin.Example.COM.", "*.example.com", "admin.example.com:8443", "*",
                "https://admin.example.com", "[::1]", "10.0.0.1", "bad_name.example", "a.*.example", "*.",
                "localhost", "127.0.0.1"]
 
 
 @pytest.mark.parametrize("entry", _NETWORK_CASES)
-def test_the_tool_and_the_vault_take_the_same_networks(entry):
+def test_the_tool_and_the_vault_take_the_same_networks(entry, monkeypatch):
+    """In a container, which always has a default gateway: the token `gateway` reads for both (the tool cannot see
+    the container's routes; the vault alone refuses the token where it has none, tests/test_admin_run.py)."""
     from _bare_api_env import set_bare_api_env
     set_bare_api_env()
+    import ipaddress
     from app.core import admin_access
+    monkeypatch.setattr(admin_access, "_gateways", lambda: (ipaddress.ip_address("172.18.0.1"),))
     vault = admin_access.problems(type("S", (), {"admin_allowed_networks": entry})())
     assert [p for p in dv.admin_access_problems({"ADMIN_ALLOWED_NETWORKS": entry})] == vault
 

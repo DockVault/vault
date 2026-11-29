@@ -98,11 +98,14 @@ def test_a_loopback_peer_is_not_trusted_by_default(trust):
 
 def test_uvicorn_does_not_rewrite_the_peer():
     # uvicorn's own proxy-header handling believes X-Forwarded-For from 127.0.0.1 and rewrites the
-    # peer before the app sees it; the vault's launch turns it off so TRUSTED_PROXIES alone decides.
+    # peer before the app sees it; the vault's launch turns it off so TRUSTED_PROXIES alone decides. Both servers of
+    # the app (the web process's uvicorn.run, the administration on demand's uvicorn.Config) take their options from
+    # uvicorn_options (tests/test_websocket_guard.py holds that).
     src = (ROOT / "app" / "api" / "api_server.py").read_text(encoding="utf-8")
-    launch = src[src.index("    uvicorn.run(\n"):]
+    launch = src[src.index("def uvicorn_options("):]
     launch = launch[:launch.index("\n    )\n")]
-    assert re.search(r"^\s*proxy_headers=False,$", launch, re.M), "uvicorn.run must pass proxy_headers=False"
+    assert re.search(r"^\s*proxy_headers=False,$", launch, re.M), "uvicorn_options must pass proxy_headers=False"
+    assert "uvicorn.run(app, **uvicorn_options(" in src
 
 
 class _CountingLimiter:

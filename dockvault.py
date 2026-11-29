@@ -2650,8 +2650,11 @@ def admin_surface_flags_not_applied(args, existing):
 
 def admin_network_problem(entry):
     """Why ``entry`` (one of ADMIN_ALLOWED_NETWORKS) is no address or range the vault takes, in its words, or
-    None (app/core/admin_access.py reads it the same way)."""
+    None (app/core/admin_access.py reads it the same way). The token ``gateway`` names the container's default
+    gateway, as in TRUSTED_PROXIES: the vault reads it from inside the container, where the tool cannot look."""
     import ipaddress
+    if entry.strip().lower() == "gateway":
+        return None
     if "%" in entry:
         return "%r names an interface (a zone id): write the address alone" % entry
     try:

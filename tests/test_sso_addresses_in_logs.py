@@ -67,13 +67,23 @@ def test_the_access_logs_own_filter_reduces_the_callbacks_line(case):
 
 
 def test_the_filter_is_put_on_the_access_log_when_the_app_starts():
-    """The app's start-up installs it on the logger the web server's access lines go through."""
+    """The app's start-up installs it on the logger the web server's access lines go through: each of its two starts
+    (the web process's, and the administration's own process's where it is served on demand) once, and nothing
+    else."""
+    import ast
     import inspect
     import logging
     from app.core.log_redaction import AccessLogRedactFilter
-    source = inspect.getsource(api)
-    calls = [line for line in source.splitlines() if line.strip() == "_install_access_log_redaction()"]
-    assert len(calls) == 1
+    tree = ast.parse(inspect.getsource(api))
+    callers = []
+    for fn in ast.walk(tree):
+        if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            callers += [fn.name for n in ast.walk(fn) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+                        and n.func.id == "_install_access_log_redaction"]
+    assert sorted(callers) == ["_on_demand_administration_lifespan", "lifespan"]
+    every = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+             and n.func.id == "_install_access_log_redaction"]
+    assert len(every) == 2                                  # none at import, none elsewhere
     api._install_access_log_redaction()
     api._install_access_log_redaction()                    # once, however often it is asked
     installed = [f for f in logging.getLogger("uvicorn.access").filters if isinstance(f, AccessLogRedactFilter)]

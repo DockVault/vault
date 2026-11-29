@@ -19,6 +19,10 @@ network::
     python -m app.core.host_operator passkey-addresses
     python -m app.core.host_operator admin-access
     python -m app.core.host_operator clear-admin-access --confirm clear-admin-access
+    python -m app.core.host_operator admin-surface start --minutes 30
+    python -m app.core.host_operator admin-surface stop
+    python -m app.core.host_operator admin-surface status
+    python -m app.core.host_operator status
 
 It is the way round the rule that a second change to someone's sign-in details within 14 days needs a
 second administrator (app/core/credential_changes.py): on a deployment with one administrator, or
@@ -33,6 +37,17 @@ switches, read without an account or a password and without changing anything (s
 that cannot make one). It applies again when the account adds a passkey or its role changes, or when
 ``restore-passkey-requirement`` puts it back (app/core/webauthn_settings.py). ``passkey-addresses`` is for
 dockvault.py: where the passkeys in use were made, read without changing anything (see passkey_addresses).
+
+``admin-surface start --minutes N``, ``admin-surface stop`` and ``admin-surface status`` run the administration on
+demand, where the deployment serves it so (ADMIN_SURFACE=on_demand): ``start`` asks the vault's launcher to run it on
+ADMIN_API_PORT for N minutes (at most ADMIN_ON_DEMAND_MAX_MINUTES; a start while it runs leaves the run as it is),
+``stop`` ends it early, ``status`` says whether it runs and until when (app/core/admin_on_demand.py). Each answers
+``running``, ``starting``, ``stopping`` (a stop was taken and it is still closing), ``until`` (ISO-8601 UTC) and
+``port`` (inside the container); ``start`` answers within a few seconds, ``starting`` until the administration serves,
+so the caller asks ``status`` after it, and is refused when the process exited before it served. Its start, its stop and
+its end are each recorded in Activity, the first two as ``operator@host``. ``status`` alone says which surface the web
+address serves (``user`` on demand, ``combined`` otherwise) and, on demand, whether the administration runs. These four
+answer before the web app is loaded, and so within a short alarm.
 
 ``admin-access`` shows where the administration can be reached from: ADMIN_ALLOWED_NETWORKS and
 ADMIN_ALLOWED_HOSTS, the narrowing administrators set in Settings, Security (app/core/admin_access_settings.py) as it
@@ -68,7 +83,13 @@ import uuid
 ACTIONS = ("lookup", "list", "reset-password", "reset-second-factor", "approve", "user-managers",
            "regranted-defaults", "unlock", "zk-status", "downgrade-blockers", "release-key-hold",
            "clear-passkey-requirement", "restore-passkey-requirement", "passkey-addresses",
-           "admin-access", "clear-admin-access")
+           "admin-access", "clear-admin-access", "admin-surface", "status")
+
+# What admin-surface does: run the administration on demand, stop it, or say whether it runs.
+ADMIN_SURFACE_ACTIONS = ("start", "stop", "status")
+# The actions answered before the web app is loaded (app/core/admin_on_demand.py): they must answer within a short
+# alarm, and loading the web app alone takes seconds.
+BEFORE_THE_APP = ("admin-surface", "status")
 
 # What clear-admin-access must be given with --confirm: the action's own name, typed again.
 CLEAR_ADMIN_ACCESS = "clear-admin-access"
@@ -104,9 +125,29 @@ def temporary_password(length=20) -> str:
             return pw
 
 
+class ArgumentRefused(Exception):
+    """The arguments do not read: answered as a refusal (exit 2) in JSON like any other, never by argparse's own exit
+    with nothing on standard output."""
+
+
+class _Parser(argparse.ArgumentParser):
+    def error(self, message):
+        # Said on standard error too, as argparse says it (a tool that reads the words "invalid choice" there still
+        # finds them), and raised for run() to answer.
+        try:
+            self.print_usage(sys.stderr)
+            sys.stderr.write(f"{self.prog}: error: {message}\n")
+        except Exception:  # noqa: BLE001 -- the answer is what counts
+            pass
+        raise ArgumentRefused(message)
+
+
 def build_parser():
-    p = argparse.ArgumentParser(prog="python -m app.core.host_operator")
+    p = _Parser(prog="python -m app.core.host_operator")
     p.add_argument("action", choices=ACTIONS)
+    p.add_argument("what", nargs="?", choices=ADMIN_SURFACE_ACTIONS,
+                   help="admin-surface: start, stop or status")
+    p.add_argument("--minutes", type=int, help="admin-surface start: for how long, in minutes")
     p.add_argument("--username", help="the account to act on")
     p.add_argument("--confirm-username", dest="confirm_username",
                    help="the same username again; nothing changes unless it matches")
@@ -439,13 +480,42 @@ def load_the_stored_settings() -> None:
         _refuse(SETTINGS_NOT_READ)
 
 
+def _say(answer, code) -> int:
+    sys.stdout.write(json.dumps(answer) + "\n")
+    sys.stdout.flush()
+    return code
+
+
+def _parse(argv):
+    """``(args, None)``, or ``(None, (answer, code))`` when the arguments do not read (refused, exit 2) or asked for
+    the help (written on standard error)."""
+    import contextlib
+    try:
+        with contextlib.redirect_stdout(sys.stderr):
+            args = build_parser().parse_args(argv)
+    except ArgumentRefused as refused:
+        return None, ({"ok": False, "error": f"The arguments do not read: {refused}. Nothing was done."}, 2)
+    except SystemExit as done:              # --help, said on standard error
+        code = done.code if isinstance(done.code, int) else 2
+        return None, (({"ok": True} if code == 0 else {"ok": False, "error": "The arguments do not read."}), code)
+    if args.what is not None and args.action != "admin-surface":
+        return None, ({"ok": False, "error": f"{args.what} goes with admin-surface only. Nothing was done."}, 2)
+    if args.minutes is not None and (args.action, args.what) != ("admin-surface", "start"):
+        return None, ({"ok": False, "error": "--minutes goes with admin-surface start only. Nothing was done."}, 2)
+    return args, None
+
+
 def run(argv=None) -> int:
     """Do what was asked and print the answer as the last line on standard output. Everything the web
     app prints while it works (start-up notes, a mail failure) is sent to standard error instead, so
-    standard output carries the answer alone."""
+    standard output carries the answer alone. Arguments that do not read are a refusal like any other."""
     import contextlib
     import threading
-    args = build_parser().parse_args(argv)
+    args, refused = _parse(argv)
+    if refused is not None:
+        return _say(*refused)
+    if args.action in BEFORE_THE_APP:
+        return _say(*before_the_app(args))
     answer = {"ok": False, "error": "The account tool stopped before it could answer."}
     code = 1
     with contextlib.redirect_stdout(sys.stderr):
@@ -484,6 +554,129 @@ def run(argv=None) -> int:
     sys.stdout.write(json.dumps(answer) + "\n")
     sys.stdout.flush()
     return code
+
+
+# --- the administration on demand, before the web app is loaded ----------------------------------------------------
+
+NOT_ON_DEMAND = ("This deployment serves the administration at its web address (ADMIN_SURFACE=combined): there is no "
+                 "administration on demand to start, stop or ask about. Nothing was done.")
+NO_LAUNCHER = ("The administration on demand is run by the vault's launcher (run_combined.py, the image's default "
+               "command), which does not run in this container: a vault started another way (the split profile, a "
+               "command of its own) cannot run it. Nothing was done.")
+NOT_TAKEN = ("The vault's launcher did not take the request in time (it may be busy with the vault's start). Nothing "
+             "was done: try again in a moment.")
+SETTINGS_INVALID = ("This container's settings could not be read, so nothing was done. Check .env, then try again.")
+WHAT_TO_DO = "Name what to do: admin-surface start --minutes N, admin-surface stop or admin-surface status."
+EXITED_AS_IT_STARTED = ("The administration's process exited as it started (exit status {code}); the container's log "
+                        "has its [admin] lines. Nothing serves.")
+
+# How long a start or a stop waits for the administration to serve, or to close, before it answers (the caller asks
+# status after): within the shortest alarm a managing operator's tooling gives the host command.
+SETTLE_SECONDS = 4.0
+POLL_SECONDS = 0.05
+
+
+def _container_settings():
+    """This container's settings as the vault reads them (its environment, or the .env of a host run), without the
+    credentials or anything of the web app: what an administration on demand needs."""
+    from app.core.config import Settings, load_runtime_environment
+    load_runtime_environment()
+    return Settings()
+
+
+def _launcher_state(run_dir=None):
+    from app.core import admin_on_demand as aod
+    state = aod.read_state(run_dir)
+    return state if aod.launcher_alive(state) else None
+
+
+def _surface_answer(view, port) -> dict:
+    return {"ok": True, "running": view["running"], "starting": view["starting"], "stopping": view["stopping"],
+            "until": view["until"], "port": int(port)}
+
+
+def before_the_app(args, *, run_dir=None, clock=None, sleep=None):
+    """``(answer, exit status)`` of ``status`` and ``admin-surface``, worked out without loading the web app."""
+    import time
+    clock = clock or time.monotonic
+    sleep = sleep or time.sleep
+    try:
+        from app.core import admin_on_demand as aod
+        try:
+            settings = _container_settings()
+        except Exception:  # noqa: BLE001 -- a setting that does not read: the vault would not start on it either
+            import traceback
+            traceback.print_exc()
+            return {"ok": False, "error": SETTINGS_INVALID}, 2
+        on_demand = str(settings.admin_surface or "").strip().lower() == "on_demand"
+        if args.action == "status":
+            answer = {"ok": True, "surface": "user" if on_demand else "combined"}
+            if on_demand:
+                view = aod.admin_view(_launcher_state(run_dir))
+                answer["admin_surface"] = {"running": view["running"], "stopping": view["stopping"],
+                                           "until": view["until"]}
+            return answer, 0
+        if args.what is None:
+            return {"ok": False, "error": WHAT_TO_DO}, 2
+        if not on_demand:
+            return {"ok": False, "error": NOT_ON_DEMAND}, 2
+        port = settings.admin_api_port
+        if args.what == "start":
+            ceiling = int(settings.admin_on_demand_max_minutes)
+            if args.minutes is None:
+                return {"ok": False, "error": f"Name how long with --minutes N, from 1 to {ceiling}. Nothing was "
+                                              "started."}, 2
+            if not 1 <= args.minutes <= ceiling:
+                return {"ok": False, "error": f"--minutes must be from 1 to {ceiling} (ADMIN_ON_DEMAND_MAX_MINUTES): "
+                                              f"{args.minutes} is not. Nothing was started."}, 2
+            from app.core import admin_access, admin_run
+            if not admin_access._entries(settings.admin_allowed_networks):
+                return {"ok": False, "error": admin_run.EMPTY_NETWORKS}, 2
+        state = _launcher_state(run_dir)
+        if state is None:
+            return {"ok": False, "error": NO_LAUNCHER}, 2
+        view = aod.admin_view(state)
+        if args.what == "status":
+            return _surface_answer(view, port), 0
+        if args.what == "stop" and not (view["running"] or view["starting"]):
+            return _surface_answer(view, port), 0                       # off already: nothing is asked or written
+        began = clock()
+        request = aod.new_request(args.what, minutes=args.minutes if args.what == "start" else None)
+        if not aod.write_request(request, run_dir):
+            return {"ok": False, "error": "The request could not be written for the vault's launcher. Nothing was "
+                                          "done."}, 1
+        taken = None
+        while clock() - began < aod.REQUEST_LIFETIME_SECONDS + 0.5:
+            state = _launcher_state(run_dir) or state
+            taken = aod.answer_of(state, request["id"])
+            if taken is not None:
+                break
+            sleep(POLL_SECONDS)
+        if taken is None:
+            aod.withdraw_request(request, run_dir)
+            return {"ok": False, "error": NOT_TAKEN}, 2
+        if not taken.get("ok"):
+            return {"ok": False, "error": str(taken.get("error") or "The vault's launcher refused it.")}, 2
+        # The run this request started (none for a start that found one running, or a stop).
+        started = taken.get("run") if taken.get("started") else None
+        while True:
+            last = (state or {}).get("last") or {}
+            if started and last.get("run") == started and not last.get("served"):
+                return {"ok": False, "error": EXITED_AS_IT_STARTED.format(code=last.get("code"))}, 2
+            view = aod.admin_view(state)
+            settled = view["running"] if args.what == "start" else not (view["running"] or view["starting"])
+            if settled or clock() - began >= SETTLE_SECONDS:
+                break
+            sleep(POLL_SECONDS)
+            state = _launcher_state(run_dir) or state
+        answer = _surface_answer(view, port)
+        if taken.get("already_running"):
+            answer["already_running"] = True
+        return answer, 0
+    except Exception:  # noqa: BLE001 -- whatever stopped it, the caller still gets one answer
+        import traceback
+        traceback.print_exc()
+        return {"ok": False, "error": "The account tool stopped before it could answer."}, 1
 
 
 def _run(args, api) -> int:

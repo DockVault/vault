@@ -890,6 +890,11 @@ def finish(db, result: SignInResult):
     carry_provider_session(result)
     enrollment_methods = []
     if result.is_temporary:
+        # A temporary credential is no administrator and holds no management grant: the administration on demand
+        # refuses it as a wrong password (its door refuses it before the credential is checked; this is the floor).
+        from app.core import admin_run
+        if admin_run.signs_in_managers_only():
+            raise HTTPException(status_code=401, detail=admin_run.REFUSED_SIGN_IN)
         stage = DONE
     else:
         refuse_unless_the_account_may_sign_in(db, user, result.client_ip)
@@ -1059,10 +1064,15 @@ def refuse_unless_the_account_may_sign_in(db, user, client_ip: Optional[str]) ->
     """The account-state checks the password check makes, for every other way in: an inactive account is
     refused like an unknown one; a locked account (an administrator's lock, a timed one) and an automatic
     sign-in lock from this address or account-wide are refused with the lock's own answer, as at the form.
-    A proof made moments before a lock does not finish a sign-in after it."""
+    A proof made moments before a lock does not finish a sign-in after it.
+
+    On the administration on demand only administrators and holders of a management grant sign in: anyone else is
+    refused as a wrong password is (app/core/admin_run.py), whatever proved who they are."""
     from app.api import api_server as api
-    from app.core import sign_in_lockout
+    from app.core import admin_run, sign_in_lockout
     from app.services.auth_service import AccountLockedError, account_locked
+    if not admin_run.may_sign_in(db, user):
+        raise HTTPException(status_code=401, detail=admin_run.REFUSED_SIGN_IN)
     if not getattr(user, "is_active", True):
         raise HTTPException(status_code=401, detail="Invalid username or password")
     if account_locked(user):
@@ -1469,8 +1479,14 @@ def refuse_renewal_by_the_sign_in_rules(db, user, old: dict) -> None:
 
     An account whose sign-in through its provider has lapsed, where the provider closes the other ways in then
     (``sso_freshness.held_to_a_provider``), with a session that came through no provider: refused, with what to
-    use instead. Signing in again now would be refused the same way."""
+    use instead. Signing in again now would be refused the same way.
+
+    On the administration on demand: an account that is no longer an administrator nor holds a management grant
+    (app/core/admin_run.py)."""
     from app.api import api_server as api
+    from app.core import admin_run
+    if not admin_run.may_sign_in(db, user):
+        raise HTTPException(status_code=403, detail="This session cannot be extended here; sign in again.")
     methods = proofs_of(old)
     if PASSWORD not in methods:
         if holds_admin_role(user):

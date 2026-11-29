@@ -87,6 +87,8 @@ IN_MEMORY = "the case export's ZIP, built in memory as it streams to the client:
 NOT_A_FILE = "not a file: an in-memory cache's replace()"
 QR_IN_MEMORY = "the second factor's QR code, drawn into a buffer in memory and sent in the answer: never stored"
 LOCK = "the head record's lock file: empty, it holds only the lock (its directory made through durable_write)"
+CONTROL = ("the administration on demand's requests and state, between the host command and the launcher: made afresh "
+           "at every start of the launcher, never stored bytes")
 
 # (file, enclosing function) -> (the writing calls in it that hold no stored bytes, and why).
 NO_STORED_BYTES = {
@@ -105,6 +107,10 @@ NO_STORED_BYTES = {
     ("app/core/audit_head_record.py", "_file_lock"): (["os.open"], LOCK),
     ("app/core/second_factor.py", "otpauth_qr_svg"): (["qr.make_image(image_factory=SvgPathImage).save"],
                                                       QR_IN_MEMORY),
+    # The administration on demand's run directory under /tmp (app/core/admin_on_demand.py): made afresh at each
+    # start of the launcher, it holds requests, the launcher's state and a serving mark, none of which outlives it.
+    ("app/core/admin_on_demand.py", "prepare_run_dir"): (["os.mkdir"], CONTROL),
+    ("app/core/admin_on_demand.py", "write_whole"): (["os.open", "os.replace"], CONTROL),
 }
 
 # --------------------------------------------------------------------------- the scan
@@ -1100,4 +1106,4 @@ def test_each_synced_writer_is_synced_through_durable_write_where_its_entry_says
 def test_every_entry_says_why():
     for key, (calls, reason) in NO_STORED_BYTES.items():
         assert calls and reason in (HELPER, LOG, LIVENESS, WRITE_TEST, SCRATCH, RESUME_HINT, IN_MEMORY, NOT_A_FILE,
-                                    LOCK, QR_IN_MEMORY), key
+                                    LOCK, QR_IN_MEMORY, CONTROL), key

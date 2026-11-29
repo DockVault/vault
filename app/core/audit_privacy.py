@@ -262,6 +262,9 @@ _IDENTIFIER_KEYS = (
     # single sign-on: a role before and after the group mappings applied it, whether the change was a demotion, the
     # provider's group a held administrator request came from (a group name as the provider's token carries it)
     "from_role", "to_role", "demoted", "provider_group",
+    # the administration on demand: its run's id (random, made by the vault's launcher) and the port it listens on
+    # inside the container
+    "run_id", "port",
 )
 
 DETAIL_KEYS: Dict[str, str] = {key: IDENTIFIER for key in _IDENTIFIER_KEYS}

@@ -2603,6 +2603,13 @@ async def health_check():
         # wrong with it. The detail is in schema_steps, for someone with database access.
         "schema": schema,
     }
+    # Where the administration is served on demand only: whether it runs now, `off` or `running`, never until when
+    # (app/core/admin_on_demand.py, read from the launcher's state, no database). Not part of `status`: the
+    # administration stopping is never a reason to restart the vault.
+    from app.core import surfaces as surfaces_here
+    if surfaces_here.deployment_mode() == surfaces_here.ON_DEMAND:
+        from app.core import admin_on_demand
+        body["admin_surface"] = admin_on_demand.health_word()
 
     # An incomplete schema is the one state here that answers non-2xx, and the asymmetry is
     # deliberate.
@@ -9400,6 +9407,12 @@ async def login(
         # Check if this is a temporary credential (starts with "temp_")
         if login_request.username.startswith("temp_"):
             if pending is not None:
+                raise InvalidCredentialsError("Invalid username or password")
+            # The administration on demand takes sign-ins from administrators and holders of a management grant
+            # only (app/core/admin_run.py): a temporary credential is refused like a wrong one, before it is checked,
+            # so a single-use credential is not spent here.
+            from app.core import admin_run as _admin_run
+            if _admin_run.signs_in_managers_only():
                 raise InvalidCredentialsError("Invalid username or password")
             # Authenticate as temporary credential
             user, session_token = await run_offloaded(
@@ -28253,7 +28266,9 @@ def _renewal_terms(db, user, old: dict, now: datetime = None):
     if _login_second_factor_in_effect(db, user) and not shown:
         raise HTTPException(status_code=403, detail="Signing in now needs your second factor; sign in again.")
     timeout = timedelta(minutes=_setting_int(db, "session_timeout", settings.jwt_access_token_expire_minutes))
-    return auth_time, min(now + timeout, limit_end)
+    # On the administration on demand a renewal ends no later than the run (app/core/admin_run.py).
+    from app.core import admin_run
+    return auth_time, admin_run.cap(min(now + timeout, limit_end))
 
 
 def _renewed_token(user, old: dict, session_token: str, auth_time: int, expires_at: datetime, now: datetime = None) -> str:
@@ -29069,6 +29084,19 @@ async def cleanup_expired_sessions():
                 except Exception as e:
                     db.rollback()
                     print(f"⚠ sso administrator request expiry failed: {type(e).__name__}")
+
+                # A run of the administration on demand whose process stopped without closing it (killed, wedged):
+                # its record is closed once its heartbeat is old, with its row and the end of its sessions
+                # (app/core/admin_run.py). Only where the administration is served on demand.
+                try:
+                    from app.core import admin_run
+                    if admin_run.on_demand():
+                        closed_run = admin_run.close_if_stale(db)
+                        if closed_run:
+                            print(f"🧹 Closed a run of the administration on demand that stopped beating ({closed_run})")
+                except Exception as e:
+                    db.rollback()
+                    print(f"⚠ the administration's record could not be checked: {type(e).__name__}")
 
                 # Backstop for the connection-close slot release: a SIGKILLed sync connection leaves
                 # its credential's slot unreleased. Release the slots of credentials past their
@@ -30376,6 +30404,21 @@ def _end_sessions_on_a_new_surface_mode():
         print(f"⚠ Sessions of the earlier way of serving not ended ({type(e).__name__})")
 
 
+def _close_an_administration_left_open():
+    """A run of the administration on demand never outlives the launcher's start that ran it: at the start, close a
+    run's record another start left open, with its Activity row and the end of its sessions (app/core/admin_run.py).
+    Never stops the start: that run's tokens are refused anyway, by their run."""
+    try:
+        from app.core import admin_run
+        from app.core.database import get_db_context
+        with get_db_context() as db:
+            reason = admin_run.close_left_open(db, boot=admin_run.current_boot())
+        if reason:
+            print(f"[OK] The administration on demand left open by an earlier start was closed ({reason})")
+    except Exception as e:  # noqa: BLE001
+        print(f"⚠ A run of the administration left open by an earlier start was not closed ({type(e).__name__})")
+
+
 def _confirm_invited_addresses():
     """Once, at the first start with the confirmation mark: the accounts whose address is proved by what is stored
     (made from an invitation that carried the address they still hold) are marked confirmed. Marker-guarded, in
@@ -30709,8 +30752,82 @@ def _say_the_passkeys_made_at_another_address() -> None:
 
 
 @asynccontextmanager
+async def _on_demand_administration_lifespan(app: FastAPI):
+    """The start and the end of the administration's own process on demand (app/api/admin_server.py).
+
+    It does none of the start's database work and runs no background loop: the web process does both, and this one
+    starts only once the schema is marked ready for its version (app/core/one_at_a_time.py). It makes the checks
+    every process makes for itself, and keeps the settings and the recording levels fresh as every process does.
+    Then, before its port is bound, it opens its run's record in one transaction with the "started" row and the end of
+    every earlier session of the admin surface; if that fails, it never serves. As it stops it closes the record with
+    its reason, in one transaction with the end of its sessions and the matching row (app/core/admin_run.py)."""
+    from app.core import admin_run, one_at_a_time
+    run = admin_run.current()
+    if run is None:
+        raise RuntimeError("the administration on demand serves only the run its launcher handed it")
+    initialize_runtime()
+    from app.core.data_requirements import check_at_startup, running_version
+    check_at_startup("admin")
+    version = running_version()
+    ready = await asyncio.to_thread(one_at_a_time.wait_until_ready, version,
+                                    timeout=admin_run.READY_WAIT_SECONDS)
+    if not ready:
+        raise RuntimeError(f"the schema is not marked ready for {version or 'this version'}: the web process has not "
+                           "finished its start")
+    from app.core.health import refresh_schema_state
+    refresh_schema_state(recorded=True)
+    from app.core import audit_privacy
+    audit_privacy.start()
+    _verify_encryption_key_canary()
+    from app.core.admin_password_hygiene import scrub_bootstrap_password_source
+    scrub_bootstrap_password_source("already-bootstrapped")
+    _assert_step_up_boot_contract()
+    _install_access_log_redaction()
+    from app.core import settings_registry
+    settings_registry.start()
+    from app.core import admin_access_settings
+    for _warning in admin_access_settings.start_warnings():
+        print(f"⚠ {_warning}")
+    from app.core import audit_integrity
+    from app.core.database import _require_engine
+    try:
+        await asyncio.to_thread(audit_integrity.read_at_start, _require_engine())
+    except Exception as e:  # noqa: BLE001 -- never stops the start
+        print(f"⚠ The audit log's integrity chain was not read at the start ({type(e).__name__})")
+    # The record, its row and the end of the earlier sessions, in one transaction: raises (and nothing serves) when
+    # any of them cannot be written, or when the launcher asked it to stop while it started (then nothing is opened).
+    ended = await asyncio.to_thread(admin_run.open_unless_stopped, run, port=settings.admin_api_port)
+    print(f"[OK] The administration on demand opened until {run.until.strftime('%Y-%m-%dT%H:%M:%SZ')}: "
+          f"{ended} earlier session(s) ended")
+    # The heartbeat: a beat that finds the record closed stops the process (app/core/admin_run.py, beat_forever).
+    beat_task = asyncio.create_task(admin_run.beat_forever(run))
+    try:
+        yield
+    finally:
+        beat_task.cancel()
+        try:
+            await beat_task
+        except asyncio.CancelledError:
+            pass
+        try:
+            closed = await asyncio.to_thread(admin_run.close_now, run)
+            print(f"[OK] The administration on demand closed ({admin_run.stop_reason(run)})" if closed else
+                  "The administration's record was already closed")
+        except Exception as e:  # noqa: BLE001 -- its tokens end with the run; the backstops close the record
+            print(f"⚠ The administration's record was not closed ({type(e).__name__})")
+        settings_registry.stop()
+        audit_privacy.stop()
+
+
+@asynccontextmanager
 async def lifespan(app: FastAPI):
     """Lifespan event handler for startup and shutdown."""
+    # The administration's own process on demand starts and ends its own way: none of the start's work below, no loop.
+    from app.core import surfaces as surfaces_at_start
+    if surfaces_at_start.current_surface() == surfaces_at_start.ADMIN:
+        async with _on_demand_administration_lifespan(app):
+            yield
+        return
     # Startup
     initialize_runtime()
     # Before anything touches the database: a newer release may have changed it in a way this one
@@ -30789,6 +30906,8 @@ async def lifespan(app: FastAPI):
             # A start that serves the administration another way than the last one ends every session: no token
             # still in use is taken any more (app/core/surface_mode.py). Their refusal never waits for this.
             _end_sessions_on_a_new_surface_mode()
+            # A run of the administration on demand another start left open is closed (app/core/admin_run.py).
+            _close_an_administration_left_open()
             try:
                 one_at_a_time.mark_ready(_version)
             except Exception as e:  # noqa: BLE001 -- the mark only spares a waiting process the work; never stops the start
@@ -30943,17 +31062,41 @@ def _should_warn_plaintext_transport(use_https, environment, trusted_proxies):
             and not (trusted_proxies or "").strip())
 
 
-if __name__ == "__main__":
-    import uvicorn
+def uvicorn_options(*, host: str, port: int) -> dict:
+    """How this app is served by uvicorn, the web process's way and the administration's own process's (app/api/
+    admin_server.py) alike: the address, the log level, TLS when API_USE_HTTPS, and the server's own settings below."""
     from app.core import websocket_guard
-
-    # Configure SSL if enabled
     ssl_config = {}
     if settings.api_use_https:
         ssl_config = {
             "ssl_keyfile": settings.api_ssl_keyfile,
             "ssl_certfile": settings.api_ssl_certfile,
         }
+    return dict(
+        host=host,
+        port=port,
+        log_level=settings.log_level.lower(),
+        # Do not advertise the server software. uvicorn adds its `Server:` header at the transport
+        # layer, below the app, so a response-header middleware cannot strip it — it has to be turned
+        # off here in the server config.
+        server_header=False,
+        # One parser decides the client address: app.core.net_utils, from TRUSTED_PROXIES. uvicorn's
+        # own proxy-header handling trusts X-Forwarded-For from 127.0.0.1 by default and rewrites the
+        # peer before the app sees it, so a loopback peer's header would be believed even with no
+        # trusted proxy configured.
+        proxy_headers=False,
+        # A WebSocket message is at most a few KiB, with per-message compression off: uvicorn's
+        # defaults (16 MiB, compression on) let ~16 KB on the wire become a 16 MiB message parsed
+        # before the caller is known. See app/core/websocket_guard.py.
+        **websocket_guard.server_options(),
+        **ssl_config
+    )
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    if settings.api_use_https:
         print(f"🔒 HTTPS enabled")
         print(f"📁 Certificate: {settings.api_ssl_certfile}")
         print(f"🔑 Private Key: {settings.api_ssl_keyfile}")
@@ -30977,23 +31120,4 @@ if __name__ == "__main__":
         print("   reachable off-host. Enable TLS (API_USE_HTTPS=true) or front the app with an HTTPS")
         print("   reverse proxy (deploy/docker-compose.secure.yml / 'python3 dockvault.py setup' do this for you).")
 
-    uvicorn.run(
-        app,
-        host=settings.api_host,
-        port=settings.api_port,
-        log_level=settings.log_level.lower(),
-        # Do not advertise the server software. uvicorn adds its `Server:` header at the transport
-        # layer, below the app, so a response-header middleware cannot strip it — it has to be turned
-        # off here in the server config.
-        server_header=False,
-        # One parser decides the client address: app.core.net_utils, from TRUSTED_PROXIES. uvicorn's
-        # own proxy-header handling trusts X-Forwarded-For from 127.0.0.1 by default and rewrites the
-        # peer before the app sees it, so a loopback peer's header would be believed even with no
-        # trusted proxy configured.
-        proxy_headers=False,
-        # A WebSocket message is at most a few KiB, with per-message compression off: uvicorn's
-        # defaults (16 MiB, compression on) let ~16 KB on the wire become a 16 MiB message parsed
-        # before the caller is known. See app/core/websocket_guard.py.
-        **websocket_guard.server_options(),
-        **ssl_config
-    )
+    uvicorn.run(app, **uvicorn_options(host=settings.api_host, port=settings.api_port))

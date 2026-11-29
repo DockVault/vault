@@ -377,6 +377,14 @@ ACTIONS: Tuple[AuditAction, ...] = (
     AuditAction("receiver_tag_updated", "administration", "Upload-link tag changed", "notice"),
     # A managed setting (app/core/settings_registry.py): the row carries the values before and after.
     AuditAction("setting_changed", "administration", "Managed setting changed", "notice"),
+    # The administration on demand (app/core/admin_run.py): started and stopped by the server's operator from the
+    # host, or ended on its own (its time up, or its process ended otherwise: the row's reason says which). Each row
+    # gives the run's id and how many sessions of the administration ended (terminated_count); the start, its minutes,
+    # its end and its port.
+    AuditAction("admin_surface_started", "administration", "Administration opened on demand", "warning"),
+    AuditAction("admin_surface_stopped", "administration", "Administration on demand closed", "notice"),
+    AuditAction("admin_surface_ended", "administration", "Administration on demand ended (time up, or it stopped)",
+                "notice", automatic=True),
     # A change that deletes records sooner waits (app/core/setting_changes.py): asked for, cancelled by any
     # administrator (or kept at the value in force), and applied by the server once it is due.
     AuditAction("setting_change_applied", "administration", "Waiting setting change applied", "warning",

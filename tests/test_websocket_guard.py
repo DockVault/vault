@@ -373,22 +373,39 @@ def test_the_largest_sign_in_message_the_page_sends_fits_twice_over():
     assert app_js.count("ws.send(") == 1 and "ws.send(JSON.stringify({ type: 'auth', token: authToken }))" in app_js
 
 
+def _calls(path, name):
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    return [node for node in ast.walk(tree) if isinstance(node, ast.Call) and ast.unparse(node.func) == name]
+
+
 def test_the_server_is_started_with_them():
-    """The one place the web app's server starts (run_combined.py and every compose file run
-    `python -m app.api.api_server`) passes the options to uvicorn.run."""
-    tree = ast.parse((ROOT / "app" / "api" / "api_server.py").read_text(encoding="utf-8"))
-    runs = [node for node in ast.walk(tree) if isinstance(node, ast.Call)
-            and ast.unparse(node.func) == "uvicorn.run"]
-    assert len(runs) == 1, "expected exactly one uvicorn.run"
-    spread = [ast.unparse(k.value) for k in runs[0].keywords if k.arg is None]
+    """The two places the web app's server starts pass the options to uvicorn, through the one helper that holds
+    them: the web process (run_combined.py and every compose file run `python -m app.api.api_server`, whose one
+    uvicorn.run spreads it) and the administration's own process on demand (app/api/admin_server.py, whose one
+    uvicorn.Config spreads it)."""
+    api_server = ROOT / "app" / "api" / "api_server.py"
+    (helper,) = [node for node in ast.walk(ast.parse(api_server.read_text(encoding="utf-8")))
+                 if isinstance(node, ast.FunctionDef) and node.name == "uvicorn_options"]
+    (built,) = [node for node in ast.walk(helper) if isinstance(node, ast.Call) and ast.unparse(node.func) == "dict"]
+    spread = [ast.unparse(k.value) for k in built.keywords if k.arg is None]
     assert "websocket_guard.server_options()" in spread, spread
-    named = {k.arg for k in runs[0].keywords if k.arg}
+    named = {k.arg for k in built.keywords if k.arg}
     assert not named & {"ws_max_size", "ws_per_message_deflate"}, "set in two places"
+    starts = {api_server: ("uvicorn.run", "uvicorn_options(host=settings.api_host, port=settings.api_port)"),
+              ROOT / "app" / "api" / "admin_server.py": (
+                  "uvicorn.Config", "api.uvicorn_options(host=LISTEN_HOST, port=settings.admin_api_port)")}
+    for path, (how, options) in starts.items():
+        runs = _calls(path, how)
+        assert len(runs) == 1, f"expected exactly one {how} in {path.name}"
+        assert options in [ast.unparse(k.value) for k in runs[0].keywords if k.arg is None], path.name
+        named = {k.arg for k in runs[0].keywords if k.arg}
+        assert not named & {"ws_max_size", "ws_per_message_deflate", "proxy_headers", "server_header"}, \
+            "set in two places"
     # Nothing starts the server another way, which would miss the options.
-    starts_uvicorn = re.compile(r'uvicorn\.run\(|-m",?\s*"?uvicorn|\buvicorn\s+app[.:]|\["uvicorn"')
+    starts_uvicorn = re.compile(r'uvicorn\.run\(|uvicorn\.Config\(|-m",?\s*"?uvicorn|\buvicorn\s+app[.:]|\["uvicorn"')
     entries = [ROOT / name for name in ("run_combined.py", "Dockerfile", "docker-entrypoint.py",
                                          "deploy/docker-compose.yml", "deploy/docker-compose.secure.yml")]
-    entries += [p for p in (ROOT / "app").rglob("*.py") if p.name != "api_server.py"]
+    entries += [p for p in (ROOT / "app").rglob("*.py") if p.name not in ("api_server.py", "admin_server.py")]
     for path in entries:
         assert not starts_uvicorn.search(path.read_text(encoding="utf-8")), path
     assert '_spawn("app.api.api_server", "web")' in (ROOT / "run_combined.py").read_text(encoding="utf-8")

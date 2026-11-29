@@ -693,6 +693,13 @@ class AuthService:
         # Credentials are valid — now enforce account state. (The distinct exception type is
         # for audit / internal handling; the endpoint surfaces a generic message.) A right password is
         # never a guess, so nothing was counted for it.
+        # On the administration on demand only administrators and holders of a management grant sign in
+        # (app/core/admin_run.py): anyone else gets the answer a wrong password gets, before anything of a
+        # sign-in is written (its last sign-in, its other sessions ended, a session of its own).
+        from app.core import admin_run
+        if not admin_run.may_sign_in(self.db, user):
+            self.db.commit()
+            raise InvalidCredentialsError(admin_run.NOT_A_MANAGER_REASON)
         if getattr(user, "sso_only", False):
             # The account signs in only through its identity provider (app/core/sso_only.py). Judged after the
             # hash check so the door's timing says nothing; the same generic answer, the reason in the audit log.
@@ -1820,6 +1827,9 @@ class AuthService:
         transaction (a renewal commits the new session and the end of the old one together). No cache entry is
         made for a row that may never exist."""
         session_token = generate_session_token()
+        # On the administration on demand a session ends no later than its run (app/core/admin_run.py).
+        from app.core import admin_run
+        expires_at = admin_run.cap(expires_at)
 
         # Store the token's SHA-256 hash at rest, not the token itself: a database read then yields
         # no usable session credential. The plaintext is returned to the caller (and embedded in the

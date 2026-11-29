@@ -216,9 +216,11 @@ class Settings(BaseSettings):
     admin_surface_url: str = Field(default="")
     # Where the administration may be reached from, on every surface that serves it (combined too;
     # app/core/admin_access.py). ADMIN_ALLOWED_NETWORKS: addresses and ranges (IPv4, IPv6) the client address (as
-    # TRUSTED_PROXIES decides it) must be in. ADMIN_ALLOWED_HOSTS: host names (or *.patterns) the Host header must
-    # name. Comma-separated; empty (the default) allows any. Outside, every administration route answers as a path
-    # that does not exist, and Activity records the attempt. An entry that does not read stops the start.
+    # TRUSTED_PROXIES decides it) must be in, and the token `gateway` for the container's default gateway(s) alone.
+    # ADMIN_ALLOWED_HOSTS: host names (or *.patterns) the Host header must name. Comma-separated; empty (the default)
+    # allows any, except that the administration on demand is never started with no ADMIN_ALLOWED_NETWORKS (it
+    # listens on the container's network address). Outside, every administration route answers as a path that does
+    # not exist, and Activity records the attempt. An entry that does not read stops the start.
     # Administrators may narrow both lists in Settings, Security, never widen them (app/core/admin_access_settings.py).
     # A narrowing is undone from the host, inside the web container, with
     # `python -m app.core.host_operator clear-admin-access --confirm clear-admin-access`, or set aside while
@@ -894,13 +896,15 @@ def initialize_runtime(*, dotenv_path=None, master_password=None, interactive=Tr
         return settings
 
 
-def bootstrap_entrypoint(component: str, *, dotenv_path=None, master_password=None) -> Settings:
-    """Initialize one server process or exit nonzero with a sanitized operator error."""
+def bootstrap_entrypoint(component: str, *, dotenv_path=None, master_password=None, interactive=True) -> Settings:
+    """Initialize one server process or exit nonzero with a sanitized operator error. ``interactive``: whether an
+    encrypted credential store may ask for its master password on the terminal (the web and SFTP servers may; the
+    administration's own process on demand, whose standard input is its launcher's, never does)."""
     try:
         active = initialize_runtime(
             dotenv_path=dotenv_path,
             master_password=master_password,
-            interactive=True,
+            interactive=interactive,
         )
         # Import only after credentials/settings are installed; database.py is import-safe
         # and this explicit call constructs the SQLAlchemy/Redis consumers once. Only the web server

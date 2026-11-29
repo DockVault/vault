@@ -180,9 +180,9 @@ def _declared_admin_in(tree):
                 yield node
 
 
-def test_only_the_host_command_declares_the_admin_surface():
+def test_only_the_host_command_and_the_administrations_own_process_declare_the_admin_surface():
     """The SFTP server and every other process serve the user surface where the deployment splits them: nothing
-    but the host command declares the admin surface (the administration's own process will be the second)."""
+    but the host command and the administration's own process on demand declares the admin surface."""
     found = {}
     for path in (ROOT / "app").rglob("*.py"):
         if path.name == "surfaces.py":
@@ -190,7 +190,27 @@ def test_only_the_host_command_declares_the_admin_surface():
         calls = list(_declared_admin_in(ast.parse(path.read_text(encoding="utf-8"))))
         if calls:
             found[path.relative_to(ROOT).as_posix()] = len(calls)
-    assert found == {"app/core/host_operator.py": 1}
+    assert found == {"app/core/host_operator.py": 1, "app/api/admin_server.py": 1}
+
+
+def test_the_administrations_own_process_declares_it_before_it_loads_the_web_app():
+    """The web app takes off, as it is imported, every route its process's surface does not serve: declared after,
+    the administration's own process would serve the user surface's routes alone."""
+    tree = ast.parse((ROOT / "app" / "api" / "admin_server.py").read_text(encoding="utf-8"))
+    (main,) = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "main"]
+    lines = {"declared": [], "app": []}
+    for node in ast.walk(main):
+        if isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "serve_as":
+            lines["declared"].append(node.lineno)
+        if isinstance(node, ast.Import) and any(a.name.startswith("app.api.api_server") for a in node.names):
+            lines["app"].append(node.lineno)
+        if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("app.api"):
+            lines["app"].append(node.lineno)
+    assert lines["declared"] and lines["app"] and max(lines["declared"]) < min(lines["app"]), lines
+    # Nothing at the module's top level imports anything of the app before main runs.
+    top = [n for n in tree.body if isinstance(n, (ast.Import, ast.ImportFrom))]
+    assert not [n for n in top if (getattr(n, "module", None) or "").startswith("app")
+                or any(a.name.startswith("app") for a in n.names)]
 
 
 def test_the_host_command_declares_it_before_it_loads_the_web_app():

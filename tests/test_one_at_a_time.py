@@ -98,7 +98,8 @@ ONCE = {"init_db", "_run_lightweight_migrations", "_rehash_plaintext_session_tok
         "_settle_privileged_provider_only_accounts", "_add_name_uniqueness", "_seed_admin_user",
         "_seed_default_settings", "_seed_default_share_tags", "_seed_default_note_link_tags",
         "_seed_default_receiver_tags", "_seed_second_factor_actions", "_backfill_default_permissions",
-        "_seed_default_email_profile", "report_server_named", "_end_sessions_on_a_new_surface_mode", "mark_ready"}
+        "_seed_default_email_profile", "report_server_named", "_end_sessions_on_a_new_surface_mode",
+        "_close_an_administration_left_open", "mark_ready"}
 EVERY = {"report_connection_room", "refresh_schema_state", "start", "ensure_host_key", "_verify_encryption_key_canary",
          "scrub_bootstrap_password_source", "_assert_step_up_boot_contract"}
 
