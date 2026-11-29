@@ -280,6 +280,13 @@ class Settings(BaseSettings):
     # app/core/account_limits.py): it is locked only when the group or one of its keys is named, and a locked key
     # keeps the value in force (the one saved, else the shipped default).
     settings_locked_keys: str = Field(default="")
+    # How people find each other and who may share with whom (app/core/contacts.py): the deployment's values, which
+    # an administrator's saved value replaces unless SETTINGS_LOCKED_KEYS names the key, the group discovery or *
+    # (then the value here holds). Unset, each is what the vault always did. A value that is not one stops the start.
+    directory_discovery: str = Field(default="prefix")          # prefix, exact_username or off
+    share_with_contacts_only: bool = Field(default=False)       # share only between accepted contacts
+    default_findable_by: str = Field(default="anyone")          # anyone, contacts or nobody, for a person who chose none
+    default_reachable_by: str = Field(default="anyone")         # anyone (who may find them) or contacts
 
     # Security Configuration (loaded from credential_manager)
     encryption_key: str = Field(

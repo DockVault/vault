@@ -1,0 +1,689 @@
+"""Who may find a person, and the contacts people make with each other.
+
+The deployment's policy is four settings of the general settings store, listed in the settings registry as the group
+``discovery`` and locked as the rate limits are: SETTINGS_LOCKED_KEYS naming a key, the group or ``*`` holds each at
+its .env value, whatever the store says, and PUT /settings refuses a change to it.
+
+- ``directory_discovery`` (DIRECTORY_DISCOVERY): how one person finds another. ``prefix``, the default and what the
+  vault always did: GET /users/search matches the start of a username or of an email address, two characters at
+  least. ``exact_username``: only a username typed exactly as it is, byte for byte as sign-in compares it, never an
+  email address, one account or none, with the person's own contacts as the only suggestions. ``off``: nobody is
+  found.
+- ``share_with_contacts_only`` (SHARE_WITH_CONTACTS_ONLY): whether people may share only with their accepted
+  contacts. Kept and answered here; the places one person reaches another ask it in a later change.
+- ``default_findable_by`` (DEFAULT_FINDABLE_BY) and ``default_reachable_by`` (DEFAULT_REACHABLE_BY): what a person who
+  chose nothing has for "who may find me" (``anyone``, ``contacts``, ``nobody``) and for "who may share with me or
+  invite me" (``anyone``, which is anyone who may find me, or ``contacts``).
+
+A deployment that sets none of them behaves as before: prefix search, everyone findable by anyone, reachable by anyone.
+
+Each person's own choices are two nullable columns of ``users``, ``findable_by`` and ``reachable_by`` (NULL: the
+deployment's default), which the person sets through PUT /account/privacy, never kept with their display preferences.
+The policy is their ceiling: under ``off`` nobody is findable, whatever they chose (the choice is kept for when the
+policy changes); under ``exact_username`` "anyone" means anyone who types their exact username; with
+share_with_contacts_only only contacts may share with them. A value that cannot be read counts as the most closed one.
+
+Who a person ``me`` may find (visible): an active account that is not external, and either one of ``me``'s contacts
+that did not choose ``nobody``, or one findable by ``anyone`` (and, with directory_search_scope ``same_department``,
+sharing a department with ``me``). "Anyone who found me" keeps no record of any search: it is anyone this rule lets
+find me, now.
+
+A lookup by username (GET /contacts/lookup, and GET /users/search under ``exact_username``) answers one account or
+none, and an account that does not exist, hides from the asker, is suspended or is external is answered exactly
+alike: the rule is the WHERE of the one statement that finds the account, so the same statements run whatever the
+answer, and the answer comes no sooner than MIN_ANSWER_SECONDS after the request began (answer_no_sooner), as the
+stand-in password check evens out a sign-in. The rate limits are charged before anything is looked up, failing closed.
+
+Contacts (``contacts``): one row per accepted pair, the two ids in order (the smaller first), deleted with either
+account. A suspended account keeps its contacts and is found by nobody, its contacts included, until it is active
+again.
+
+Requests (``contact_requests``): who asked whom, when, and the state: pending, declined (``decided_at``: the requester
+still sees it as waiting, and cannot ask the same person again while it stands), or withdrawn (by its requester,
+whether it waited or had been declined: listed to nobody; asking the same person again brings the same row back as it
+was, its id and its time, waiting or declined, and tells nobody). So nothing the requester can see, their own records
+included, tells a declined request from one still waiting. A request carries nothing else. Anyone who may find a
+person may ask them; the answer is "sent" whatever came of it, the requester's own record of it says ``sent`` too,
+and a request that was not delivered (nobody by that name, one hidden from the asker, or one who has too many
+requests waiting) writes nothing that names its target: no row, no notice, and an audit row with no target. Only a
+first delivery tells the target. Asking someone who asked you already makes you contacts, whatever became of your own
+earlier request. Accepting deletes the request and makes the contact in one transaction; declining keeps it; removing
+a contact stops what a contact may do from then on. A suspended account is answered as one that is gone.
+
+A request, an acceptance and a removal take the pair's turn (an advisory lock on PostgreSQL, PAIR_LOCK) before they
+read what the pair has, so two at once between the same two people make one contact or one request; the primary key
+of ``contacts`` and the unique pair of ``contact_requests`` stand behind it.
+
+The functions that read a database say so and import what they need when called.
+"""
+from __future__ import annotations
+
+import asyncio
+import time
+import uuid
+from datetime import datetime
+from typing import NamedTuple, Optional
+
+# --------------------------------------------------------------------------- the policy
+
+GROUP = "discovery"
+DISCOVERY_KEY = "directory_discovery"
+CONTACTS_ONLY_KEY = "share_with_contacts_only"
+FINDABLE_KEY = "default_findable_by"
+REACHABLE_KEY = "default_reachable_by"
+KEYS = (DISCOVERY_KEY, CONTACTS_ONLY_KEY, FINDABLE_KEY, REACHABLE_KEY)
+
+PREFIX, EXACT, OFF = "prefix", "exact_username", "off"
+MODES = (PREFIX, EXACT, OFF)
+ANYONE, CONTACTS, NOBODY = "anyone", "contacts", "nobody"
+FINDABLE = (ANYONE, CONTACTS, NOBODY)
+REACHABLE = (ANYONE, CONTACTS)
+CHOICES = {DISCOVERY_KEY: MODES, FINDABLE_KEY: FINDABLE, REACHABLE_KEY: REACHABLE}
+
+# What each setting is when nothing sets it: what the vault always did.
+SHIPPED = {DISCOVERY_KEY: PREFIX, CONTACTS_ONLY_KEY: False, FINDABLE_KEY: ANYONE, REACHABLE_KEY: ANYONE}
+
+# The columns of users that hold a person's own choices, and the choices each takes.
+FINDABLE_COLUMN = "findable_by"
+REACHABLE_COLUMN = "reachable_by"
+PERSON_CHOICES = {FINDABLE_COLUMN: FINDABLE, REACHABLE_COLUMN: REACHABLE}
+
+# The shortest text a prefix search or a contact suggestion takes, as GET /users/search always required.
+MIN_PREFIX = 2
+# At most this many rows in a search's answer.
+SEARCH_LIMIT = 10
+
+# --------------------------------------------------------------------------- the limits
+
+# Lookups by username: per account and per source address, each a minute, failing closed. GET /contacts/lookup and
+# GET /users/search outside ``prefix`` share them.
+LOOKUP_LIMIT = 60
+LOOKUP_WINDOW = 60
+# Contact requests: per account, an hour and a day, failing closed, charged before the target is looked up.
+REQUEST_HOUR_LIMIT = 20
+REQUEST_DAY_LIMIT = 100
+HOUR = 3600
+DAY = 86400
+# The most requests one person may have waiting for an answer: refused in words (it is the asker's own state).
+PENDING_CAP = 100
+# The most requests one person may have waiting for them: past it a request to them is not delivered, and answered as
+# one that was (a refusal would tell the asker something of the target).
+INCOMING_CAP = 200
+# The least time a lookup or a request takes to answer, in seconds: above what the one statement takes, so a lookup
+# that finds nobody, one hidden and one suspended cannot be told apart by their time.
+MIN_ANSWER_SECONDS = 0.12
+
+# Advisory lock (app/core/one_at_a_time.py lists every class): a pair's turn at their contact and their requests,
+# keyed by the two ids in order.
+PAIR_LOCK = 0x6374
+
+# The states of a request.
+PENDING, DECLINED, WITHDRAWN = "pending", "declined", "withdrawn"
+
+# What a request came to (deliver): known to the server only.
+DELIVERED = "delivered"
+REVIVED = "revived"
+NOT_DELIVERED = "not_delivered"
+ALREADY_ASKED = "already_asked"
+ALREADY_CONTACTS = "already_contacts"
+BECAME_CONTACTS = "became_contacts"
+# What the asker's own record of a request says, whatever came of it: the asker reads their own audit rows (the
+# dashboard's feed), so any other word would tell them whether the other declined, hides or is full.
+SENT = "sent"
+
+# The audit log's actions (app/core/audit_catalog.py).
+REQUEST_SENT = "contact_request_sent"
+REQUEST_ACCEPTED = "contact_request_accepted"
+REQUEST_DECLINED = "contact_request_declined"
+REQUEST_WITHDRAWN = "contact_request_withdrawn"
+CONTACT_REMOVED = "contact_removed"
+PRIVACY_CHANGED = "privacy_changed"
+
+# The in-app notices and the optional email (app/core/email_actions.py).
+NOTICE_REQUEST = "contact_request"
+NOTICE_ACCEPTED = "contact_accepted"
+EMAIL_ACTION = "contact_request_received"
+NOTICE_TARGET = "#contacts"
+
+# What a person is told when they may not use contacts at all.
+NOT_FOR_TEMPORARY = "A temporary credential cannot look people up or make contacts."
+NOT_FOR_EXTERNAL = "This account cannot look people up or make contacts."
+TOO_MANY_WAITING = ("You have {n} contact requests waiting for an answer, the most there may be. Withdraw some, or wait "
+                    "for answers, before you send another.")
+
+
+class Policy(NamedTuple):
+    """The deployment's discovery policy in force."""
+    discovery: str
+    contacts_only: bool
+    findable: str
+    reachable: str
+
+
+def _valid(key: str, value) -> bool:
+    if key == CONTACTS_ONLY_KEY:
+        return isinstance(value, bool)
+    return isinstance(value, str) and value in CHOICES[key]
+
+
+def _settings():
+    from app.core.config import settings
+    return settings
+
+
+def _read_env(key: str, settings=None):
+    """The .env value of ``key`` as config read it, a word in lower case; an empty line is no value."""
+    settings = settings if settings is not None else _settings()
+    raw = getattr(settings, key, SHIPPED[key])
+    if isinstance(raw, str):
+        raw = raw.strip().lower() or SHIPPED[key]
+    return raw
+
+
+def deployment_value(key: str, settings=None):
+    """The deployment's value of ``key``: its .env line, else the shipped value. An .env value that is not one is
+    refused at the start (the registry's contract), never read as another."""
+    raw = _read_env(key, settings)
+    return raw if _valid(key, raw) else SHIPPED[key]
+
+
+def is_locked(key: str, settings=None) -> bool:
+    """Whether SETTINGS_LOCKED_KEYS holds ``key`` at its .env value (its key, the group, or ``*``)."""
+    from app.core import settings_registry
+    return settings_registry.listed_locked(key, settings)
+
+
+def in_force(key: str, blob, settings=None):
+    """The value of ``key`` in force: the one saved in the general settings ``blob`` when it is valid and the key is
+    not locked, else the deployment's (deployment_value)."""
+    if isinstance(blob, dict) and not is_locked(key, settings):
+        saved = blob.get(key)
+        if _valid(key, saved):
+            return saved
+    return deployment_value(key, settings)
+
+
+def stored_settings(db) -> dict:
+    """The general settings store, read from ``db``."""
+    from app.core.account_limits import stored_settings as read
+    return read(db)
+
+
+def policy(db=None, *, blob=None, settings=None) -> Policy:
+    """The discovery policy in force, from the stored settings ``blob`` (read from ``db`` when not given)."""
+    blob = blob if blob is not None else (stored_settings(db) if db is not None else {})
+    return Policy(*(in_force(key, blob, settings) for key in KEYS))
+
+
+def values_in_force(blob, settings=None) -> dict:
+    """{key: value in force}: what GET /settings shows for the four settings."""
+    return {key: in_force(key, blob, settings) for key in KEYS}
+
+
+def locked_keys(settings=None) -> list:
+    return [key for key in KEYS if is_locked(key, settings)]
+
+
+def settings_refusal(key: str, value, settings=None) -> Optional[str]:
+    """Why PUT /settings refuses ``value`` for ``key``, in plain words, or None. ``None`` clears a saved value (the
+    deployment's applies). A locked key takes only the value it is held at, which a whole-page save sends back."""
+    if value is not None and not _valid(key, value):
+        if key == CONTACTS_ONLY_KEY:
+            return f"{key} must be true or false"
+        return f"{key} must be one of {', '.join(CHOICES[key])}"
+    if is_locked(key, settings) and value is not None and value != deployment_value(key, settings):
+        return f"{key} is locked by the deployment"
+    return None
+
+
+def contract_problems(settings) -> list:
+    """The .env values of the discovery policy that are not values: the start refuses them (register_contract)."""
+    problems = []
+    for key in (DISCOVERY_KEY, FINDABLE_KEY, REACHABLE_KEY):
+        raw = _read_env(key, settings)
+        if not _valid(key, raw):
+            problems.append(f"{key.upper()} is not valid ({key.upper()} must be one of {', '.join(CHOICES[key])})")
+    if not isinstance(getattr(settings, CONTACTS_ONLY_KEY, SHIPPED[CONTACTS_ONLY_KEY]), bool):
+        problems.append(f"{CONTACTS_ONLY_KEY.upper()} is not valid (it must be true or false)")
+    return problems
+
+
+# --------------------------------------------------------------------------- a person's privacy
+
+def findable_in_force(own, pol: Policy) -> str:
+    """Who may find a person whose own choice is ``own`` (None: the deployment's default), under ``pol``: nobody
+    under ``off``; a value that cannot be read counts as nobody."""
+    if pol.discovery == OFF:
+        return NOBODY
+    value = own if own is not None else pol.findable
+    return value if value in FINDABLE else NOBODY
+
+
+def reachable_in_force(own, pol: Policy) -> str:
+    """Who may share with a person, or invite them, whose own choice is ``own`` (None: the deployment's default),
+    under ``pol``: contacts only while share_with_contacts_only holds; a value that cannot be read counts as
+    contacts."""
+    if pol.contacts_only:
+        return CONTACTS
+    value = own if own is not None else pol.reachable
+    return value if value in REACHABLE else CONTACTS
+
+
+def read_choice(column: str, value) -> Optional[str]:
+    """A person's ``findable_by`` or ``reachable_by`` as they send it -> what the column holds: one of the choices,
+    or None (also "default") for the deployment's default. Raises ValueError, in words, for anything else."""
+    if value is None or (isinstance(value, str) and value.strip().lower() == "default"):
+        return None
+    if isinstance(value, str) and value in PERSON_CHOICES[column]:
+        return value
+    raise ValueError(f"{column} must be one of {', '.join(PERSON_CHOICES[column])}, or null for the deployment's "
+                     f"default")
+
+
+def privacy_answer(user, pol: Policy) -> dict:
+    """What GET /account/privacy answers: the person's own choices (null: the deployment's default), the
+    deployment's defaults, what is in force under the policy, the policy itself, and the choices."""
+    own_find, own_reach = getattr(user, FINDABLE_COLUMN, None), getattr(user, REACHABLE_COLUMN, None)
+    return {
+        FINDABLE_COLUMN: own_find, REACHABLE_COLUMN: own_reach,
+        "default": {FINDABLE_COLUMN: pol.findable, REACHABLE_COLUMN: pol.reachable},
+        "in_force": {FINDABLE_COLUMN: findable_in_force(own_find, pol),
+                     REACHABLE_COLUMN: reachable_in_force(own_reach, pol)},
+        DISCOVERY_KEY: pol.discovery, CONTACTS_ONLY_KEY: pol.contacts_only,
+        "choices": {FINDABLE_COLUMN: list(FINDABLE), REACHABLE_COLUMN: list(REACHABLE)},
+    }
+
+
+def policy_answer(pol: Policy) -> dict:
+    """What GET /discovery-policy answers: what the web app may offer a person."""
+    return {DISCOVERY_KEY: pol.discovery, CONTACTS_ONLY_KEY: pol.contacts_only, "min_prefix": MIN_PREFIX}
+
+
+def may_use(user) -> Optional[str]:
+    """Why ``user`` may not look people up or make contacts, or None: a temporary credential never may (it must not
+    act on its owner's contacts), nor an external account."""
+    from app.core.models import RoleEnum
+    if getattr(user, "_is_temp_session", False):
+        return NOT_FOR_TEMPORARY
+    if getattr(user, "role", None) == RoleEnum.EXTERNAL:
+        return NOT_FOR_EXTERNAL
+    return None
+
+
+# --------------------------------------------------------------------------- who may be found
+
+def ordered(a, b) -> tuple:
+    """The two ids of a pair as ``contacts`` keeps them: the smaller first."""
+    a, b = uuid.UUID(str(a)), uuid.UUID(str(b))
+    return (a, b) if a < b else (b, a)
+
+
+def contact_exists(me_id, other):
+    """The condition that ``other`` (a column or an id) and ``me_id`` are contacts: one probe of the primary key, the
+    pair in either order."""
+    from sqlalchemy import and_, exists, or_
+    from app.core.models import Contact
+    return exists().where(or_(and_(Contact.user_a_id == other, Contact.user_b_id == me_id),
+                              and_(Contact.user_a_id == me_id, Contact.user_b_id == other)))
+
+
+def same_department(me_id):
+    """The condition that a user shares at least one department with ``me_id`` (directory_search_scope
+    ``same_department``)."""
+    from sqlalchemy import exists, select
+    from app.core.models import User, user_groups
+    mine = select(user_groups.c.group_id).where(user_groups.c.user_id == me_id)
+    return exists().where(user_groups.c.user_id == User.id, user_groups.c.group_id.in_(mine))
+
+
+def visible(me_id, pol: Policy, *, strangers=None, through_contacts: bool = True):
+    """The condition on ``users`` for the accounts ``me_id`` may find under ``pol``: active, not external, and a
+    contact that did not choose nobody, or findable by anyone (and ``strangers``, the department scope, when given).
+    ``through_contacts=False`` leaves the contacts out (a temporary credential's search). Under ``off``, none."""
+    from sqlalchemy import and_, false, func, or_
+    from app.core.models import RoleEnum, User
+    if pol.discovery == OFF:
+        return false()
+    findable = func.coalesce(User.findable_by, pol.findable)
+    stranger = findable == ANYONE
+    if strangers is not None:
+        stranger = and_(stranger, strangers)
+    ways = [stranger]
+    if through_contacts:
+        ways.append(and_(findable.in_((ANYONE, CONTACTS)), contact_exists(me_id, User.id)))
+    return and_(User.is_active == True, User.role != RoleEnum.EXTERNAL, or_(*ways))  # noqa: E712
+
+
+def in_my_department(me_id, group_id):
+    """The condition that a user belongs to the department ``group_id`` and that ``me_id`` does too: a search's
+    ``group_id``, which can never sweep a department the searcher is not in."""
+    from sqlalchemy import exists, select
+    from app.core.models import User, user_groups
+    mine = select(user_groups.c.group_id).where(user_groups.c.user_id == me_id)
+    return exists().where(user_groups.c.user_id == User.id, user_groups.c.group_id == group_id,
+                          user_groups.c.group_id.in_(mine))
+
+
+def find_exact(db, me_id, username, pol: Policy, *, strangers=None, narrow=()):
+    """The account named exactly ``username`` (byte for byte, as sign-in compares it) that ``me_id`` may find, as
+    (id, username), or None. One statement, the rule in its WHERE: nobody by that name, one hidden from ``me_id``,
+    suspended or external are the same None, read the same way. ``narrow``: more conditions (a search's department).
+    Under ``off`` nothing is read."""
+    from app.core.models import User
+    if pol.discovery == OFF or not isinstance(username, str) or not username:
+        return None
+    row = (db.query(User.id, User.username)
+           .filter(User.username == username, User.id != me_id, visible(me_id, pol, strangers=strangers), *narrow)
+           .limit(1).first())
+    return (row[0], row[1]) if row is not None else None
+
+
+def contact_suggestions(db, me_id, text: str, pol: Policy, *, limit: int = SEARCH_LIMIT, narrow=()) -> list:
+    """The contacts of ``me_id`` whose username starts with ``text`` (as a prefix search compares it, wildcards
+    escaped) and whom ``me_id`` may find (visible: active, not external, and not one who chose nobody): the only
+    suggestions under ``exact_username``. ``narrow``: more conditions (a search's department). [(id, username)]"""
+    from app.core.models import User
+    if pol.discovery == OFF or len(text or "") < MIN_PREFIX:
+        return []
+    like = escape_like(text) + "%"
+    rows = (db.query(User.id, User.username)
+            .filter(User.username.ilike(like, escape="\\"), User.id != me_id, contact_exists(me_id, User.id),
+                    visible(me_id, pol), *narrow)
+            .order_by(User.username).limit(limit).all())
+    return [(r[0], r[1]) for r in rows]
+
+
+def escape_like(text: str) -> str:
+    """``text`` with LIKE's wildcards escaped, so a query like "%" cannot sweep the directory."""
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def clock() -> float:
+    """When a lookup or a request began, for answer_no_sooner."""
+    return time.monotonic()
+
+
+async def answer_no_sooner(started: float) -> None:
+    """Wait until MIN_ANSWER_SECONDS have passed since ``started`` (clock()), on the loop."""
+    left = MIN_ANSWER_SECONDS - (time.monotonic() - started)
+    if left > 0:
+        await asyncio.sleep(left)
+
+
+# --------------------------------------------------------------------------- the pair's turn
+
+def _on_postgres(db) -> bool:
+    try:
+        bind = db.get_bind()
+    except Exception:  # noqa: BLE001 -- a stand-in session
+        return False
+    return bind is not None and getattr(getattr(bind, "dialect", None), "name", "") == "postgresql"
+
+
+def take_pair_turn(db, a, b) -> None:
+    """The pair's turn at their contact and their requests, held until ``db``'s transaction ends: a request, an
+    acceptance and a removal read what the pair has under it. PostgreSQL only (its wait bounded by the connection's
+    lock_timeout); elsewhere nothing."""
+    if _on_postgres(db):
+        from sqlalchemy import text
+        first, second = ordered(a, b)
+        db.execute(text("SELECT pg_advisory_xact_lock(:c, hashtext(:k))"),
+                   {"c": PAIR_LOCK, "k": f"{first}:{second}"})
+
+
+def are_contacts(db, a, b) -> bool:
+    from app.core.models import Contact
+    first, second = ordered(a, b)
+    return db.query(Contact.user_a_id).filter(Contact.user_a_id == first, Contact.user_b_id == second).first() \
+        is not None
+
+
+def waiting_from(db, user_id) -> int:
+    """How many of ``user_id``'s requests wait for an answer (pending or declined: the requester sees both as
+    waiting)."""
+    from app.core.models import ContactRequest
+    return db.query(ContactRequest.id).filter(ContactRequest.from_user_id == user_id,
+                                              ContactRequest.state.in_((PENDING, DECLINED))).count()
+
+
+def waiting_for(db, user_id) -> int:
+    from app.core.models import ContactRequest
+    return db.query(ContactRequest.id).filter(ContactRequest.to_user_id == user_id,
+                                              ContactRequest.state == PENDING).count()
+
+
+class Delivery(NamedTuple):
+    """What a request did: ``outcome`` (DELIVERED, REVIVED, ALREADY_ASKED, ALREADY_CONTACTS, BECAME_CONTACTS or
+    NOT_DELIVERED), the request it concerns (its id, or None), and for BECAME_CONTACTS the asker's own earlier request
+    that went with it (``dropped``, or None). None of these reaches the asker: every request answers and is recorded
+    for them in one word."""
+    outcome: str
+    request_id: Optional[uuid.UUID] = None
+    dropped: Optional[uuid.UUID] = None
+
+
+def deliver(db, me_id, target_id, *, now: Optional[datetime] = None) -> Delivery:
+    """``me_id``'s request to ``target_id``, a person they may find, under the pair's turn, committed.
+
+    Asked by the target already (their request waiting, or one ``me_id`` declined): the two become contacts, both
+    directions' requests go, whatever became of ``me_id``'s own earlier request. Read first, so nothing of
+    ``me_id``'s own request stands in its way. Already contacts: nothing. Asked already: nothing new. A request
+    ``me_id`` withdrew comes back as it was (REVIVED): the same row, with its id and its time, waiting again, or
+    declined again when it had been declined (``decided_at``), and nobody is told; so withdrawing and asking again
+    looks the same to the asker whether or not the other had declined. The target with INCOMING_CAP requests waiting:
+    not delivered. Otherwise the request is written (DELIVERED): the only outcome that tells the target."""
+    from sqlalchemy.exc import IntegrityError
+    from app.core.models import Contact, ContactRequest
+    now = now or datetime.utcnow()
+    take_pair_turn(db, me_id, target_id)
+    if are_contacts(db, me_id, target_id):
+        db.rollback()
+        return Delivery(ALREADY_CONTACTS)
+    theirs = (db.query(ContactRequest)
+              .filter(ContactRequest.from_user_id == target_id, ContactRequest.to_user_id == me_id,
+                      ContactRequest.state.in_((PENDING, DECLINED))).first())
+    mine = (db.query(ContactRequest)
+            .filter(ContactRequest.from_user_id == me_id, ContactRequest.to_user_id == target_id).first())
+    try:
+        if theirs is not None:
+            request_id, dropped = theirs.id, (mine.id if mine is not None else None)
+            db.delete(theirs)
+            if mine is not None:
+                db.delete(mine)
+            first, second = ordered(me_id, target_id)
+            db.add(Contact(user_a_id=first, user_b_id=second, created_at=now))
+            db.commit()
+            return Delivery(BECAME_CONTACTS, request_id, dropped)
+        if mine is not None:
+            if mine.state == WITHDRAWN:
+                mine.state = DECLINED if mine.decided_at is not None else PENDING
+                db.commit()
+                return Delivery(REVIVED, mine.id)
+            db.rollback()
+            return Delivery(ALREADY_ASKED, mine.id)
+        if waiting_for(db, target_id) >= INCOMING_CAP:
+            db.rollback()
+            return Delivery(NOT_DELIVERED)
+        request = ContactRequest(id=uuid.uuid4(), from_user_id=me_id, to_user_id=target_id, state=PENDING,
+                                 created_at=now)
+        db.add(request)
+        db.commit()
+        return Delivery(DELIVERED, request.id)
+    except IntegrityError:
+        # Only where nothing took the turn (not PostgreSQL): another request or contact of the pair came first.
+        db.rollback()
+        return Delivery(ALREADY_ASKED)
+
+
+def accept(db, me_id, request_id, *, now: Optional[datetime] = None):
+    """``me_id`` accepts the request ``request_id`` sent to them (pending, or one they declined), from an account that
+    is active: the request goes, any request between the two the other way goes, and the contact is made, in one
+    transaction under the pair's turn. The requester's id, or None when there is no such request."""
+    from app.core.models import Contact, ContactRequest
+    now = now or datetime.utcnow()
+    found = _incoming(db, me_id, request_id, (PENDING, DECLINED))
+    if found is None:
+        return None
+    requester = found.from_user_id
+    db.rollback()
+    take_pair_turn(db, me_id, requester)
+    found = _incoming(db, me_id, request_id, (PENDING, DECLINED))
+    if found is None:
+        db.rollback()
+        return None
+    (db.query(ContactRequest)
+     .filter(((ContactRequest.from_user_id == requester) & (ContactRequest.to_user_id == me_id))
+             | ((ContactRequest.from_user_id == me_id) & (ContactRequest.to_user_id == requester)))
+     .delete(synchronize_session=False))
+    if not are_contacts(db, me_id, requester):
+        first, second = ordered(me_id, requester)
+        db.add(Contact(user_a_id=first, user_b_id=second, created_at=now))
+    db.commit()
+    return requester
+
+
+def _incoming(db, me_id, request_id, states):
+    from app.core.models import ContactRequest, User
+    return (db.query(ContactRequest).join(User, User.id == ContactRequest.from_user_id)
+            .filter(ContactRequest.id == request_id, ContactRequest.to_user_id == me_id,
+                    ContactRequest.state.in_(states), User.is_active == True)  # noqa: E712
+            .populate_existing().first())
+
+
+def _active(user_id):
+    """The condition that the account ``user_id`` is active: a suspended one answers as one that is gone."""
+    from sqlalchemy import exists
+    from app.core.models import User
+    return exists().where(User.id == user_id, User.is_active == True)  # noqa: E712
+
+
+def decline(db, me_id, request_id, *, now: Optional[datetime] = None):
+    """``me_id`` declines the request ``request_id`` waiting for them, from an active account: it stays, declined
+    (``decided_at``), and its requester still sees it as waiting. The requester's id, or None when the one conditional
+    statement changed no row: no such request, one declined already, or one accepted or withdrawn meanwhile."""
+    from app.core.models import ContactRequest
+    found = _incoming(db, me_id, request_id, (PENDING,))
+    if found is None:
+        return None
+    requester = found.from_user_id
+    changed = (db.query(ContactRequest)
+               .filter(ContactRequest.id == request_id, ContactRequest.to_user_id == me_id,
+                       ContactRequest.state == PENDING, _active(requester))
+               .update({"state": DECLINED, "decided_at": now or datetime.utcnow()}, synchronize_session=False))
+    db.commit()
+    return requester if changed else None
+
+
+def _outgoing(db, me_id, request_id):
+    """The target of ``me_id``'s own request ``request_id`` that waits (pending or declined), or None."""
+    from app.core.models import ContactRequest
+    found = (db.query(ContactRequest.to_user_id)
+             .filter(ContactRequest.id == request_id, ContactRequest.from_user_id == me_id,
+                     ContactRequest.state.in_((PENDING, DECLINED))).first())
+    return found[0] if found is not None else None
+
+
+def withdraw(db, me_id, request_id):
+    """``me_id`` withdraws the request ``request_id`` they sent, to an active account: kept, withdrawn, whether it
+    waited or had been declined (``decided_at`` remembers which), and listed to nobody; asking the same person again
+    brings that same row back as it was (deliver). So the asker sees the same whether or not they were declined, and
+    a declined request still stands in the way of asking again. The target's id, or None when the one conditional
+    statement changed no row: no such request, one withdrawn already, one accepted meanwhile, or a target that is
+    not active."""
+    from app.core.models import ContactRequest
+    target = _outgoing(db, me_id, request_id)
+    if target is None:
+        return None
+    changed = (db.query(ContactRequest)
+               .filter(ContactRequest.id == request_id, ContactRequest.from_user_id == me_id,
+                       ContactRequest.to_user_id == target, ContactRequest.state.in_((PENDING, DECLINED)),
+                       _active(target))
+               .update({"state": WITHDRAWN}, synchronize_session=False))
+    db.commit()
+    return target if changed else None
+
+
+def remove(db, me_id, other_id) -> bool:
+    """``me_id`` removes ``other_id``, an active account, from their contacts, under the pair's turn. Whether the
+    one conditional statement removed a contact (a suspended one answers as one that is gone)."""
+    from app.core.models import Contact
+    take_pair_turn(db, me_id, other_id)
+    first, second = ordered(me_id, other_id)
+    gone = (db.query(Contact).filter(Contact.user_a_id == first, Contact.user_b_id == second, _active(other_id))
+            .delete(synchronize_session=False))
+    db.commit()
+    return bool(gone)
+
+
+# --------------------------------------------------------------------------- the lists
+
+def contacts_of(db, me_id) -> list:
+    """``me_id``'s contacts that are active, by username: [{"id", "username", "since"}]. A suspended one is left
+    out until it is active again."""
+    from sqlalchemy import and_, or_
+    from app.core.models import Contact, User
+    rows = (db.query(User.id, User.username, Contact.created_at)
+            .join(Contact, or_(and_(Contact.user_a_id == me_id, Contact.user_b_id == User.id),
+                               and_(Contact.user_b_id == me_id, Contact.user_a_id == User.id)))
+            .filter(User.is_active == True)  # noqa: E712
+            .order_by(User.username).all())
+    return [{"id": str(uid), "username": name, "since": _iso(since)} for uid, name, since in rows]
+
+
+def requests_of(db, me_id) -> dict:
+    """``me_id``'s requests: ``incoming`` (pending, from active accounts) and ``outgoing`` (to active accounts, each
+    shown as waiting, declined or not)."""
+    from app.core.models import ContactRequest, User
+    incoming = (db.query(ContactRequest.id, User.id, User.username, ContactRequest.created_at)
+                .join(User, User.id == ContactRequest.from_user_id)
+                .filter(ContactRequest.to_user_id == me_id, ContactRequest.state == PENDING,
+                        User.is_active == True)  # noqa: E712
+                .order_by(ContactRequest.created_at.desc()).all())
+    outgoing = (db.query(ContactRequest.id, User.id, User.username, ContactRequest.created_at)
+                .join(User, User.id == ContactRequest.to_user_id)
+                .filter(ContactRequest.from_user_id == me_id, ContactRequest.state.in_((PENDING, DECLINED)),
+                        User.is_active == True)  # noqa: E712
+                .order_by(ContactRequest.created_at.desc()).all())
+    return {"incoming": [{"id": str(rid), "from": {"id": str(uid), "username": name}, "created_at": _iso(at)}
+                         for rid, uid, name, at in incoming],
+            "outgoing": [{"id": str(rid), "to": {"id": str(uid), "username": name}, "created_at": _iso(at),
+                          "state": PENDING} for rid, uid, name, at in outgoing]}
+
+
+def _iso(when) -> Optional[str]:
+    return when.isoformat() if when is not None else None
+
+
+# --------------------------------------------------------------------------- the settings registry
+
+def _register() -> None:
+    from app.core import settings_registry as registry
+    entries = (
+        (DISCOVERY_KEY, "How people find each other",
+         "prefix (the default): the start of a username or an email address. exact_username: only a username typed "
+         "exactly, never an email address, with a person's own contacts as suggestions. off: nobody is found."),
+        (CONTACTS_ONLY_KEY, "Share only with contacts",
+         "On: people share only with the contacts they accepted. Off (the default): with anyone they may find."),
+        (FINDABLE_KEY, "Who may find a person, unless they choose",
+         "anyone (the default), contacts or nobody: what a person who chose nothing has for who may find them."),
+        (REACHABLE_KEY, "Who may share with a person, unless they choose",
+         "anyone who may find them (the default) or contacts: what a person who chose nothing has for who may share "
+         "with them or invite them."),
+    )
+    for key, label, help_ in entries:
+        if key not in registry._LISTED:
+            registry.register_listed(key, group=GROUP, level=registry.ADVANCED, since="0.37.0", page="sharing",
+                                     label=label, help=help_ + " Locked by SETTINGS_LOCKED_KEYS (this key, discovery "
+                                     "or *) at its .env value.", env=key.upper(),
+                                     shown=lambda key=key: _in_words(key))
+    registry.register_contract(contract_problems, beyond_chain_inputs=True)
+
+
+def _in_words(key: str) -> str:
+    value = deployment_value(key)
+    if isinstance(value, bool):
+        return "on" if value else "off"
+    return str(value)
+
+
+_register()

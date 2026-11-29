@@ -288,6 +288,14 @@ class User(Base):
     # deployment offers them).
     zero_knowledge_entitled = Column(Boolean, nullable=True)
     public_links_entitled = Column(Boolean, nullable=True)
+    # The person's own privacy (app/core/contacts.py), set by the person (PUT /account/privacy), never by an
+    # administrator and never kept with their display preferences: findable_by, who may find them (anyone, contacts,
+    # nobody); reachable_by, who may share with them or invite them (anyone who may find them, or contacts only).
+    # NULL follows the deployment's default (default_findable_by, default_reachable_by), and the deployment's policy
+    # is their ceiling. Added to existing deployments by the lightweight migrations; a release that does not know them
+    # ignores them (anyone finds anyone, as before).
+    findable_by = Column(String(16), nullable=True)
+    reachable_by = Column(String(16), nullable=True)
 
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
@@ -1787,6 +1795,12 @@ class AccountInvitation(Base):
     # the deployment's defaults. Added to existing deployments by the lightweight migrations; a release that does not
     # know it makes the account with the defaults.
     limits = Column(JSON(none_as_null=True), nullable=True)
+    # True when the server's operator named no username and the host drew ``username`` (``user-`` and eight hex
+    # digits, app/core/host_accounts.py): the person may then choose their own username when they accept (the same
+    # rules as sign-up), and the drawn one stays if they choose none. NULL for every other invitation, whose username
+    # is fixed. Added to existing deployments by the lightweight migrations; a release that does not know it keeps
+    # the drawn username.
+    username_drawn = Column(Boolean, nullable=True)
 
     __table_args__ = (
         Index('idx_account_invitation_prefix', 'token_prefix'),
@@ -1887,6 +1901,49 @@ class NoticeLedger(Base):
     __table_args__ = (
         UniqueConstraint('user_id', 'dedup_key', name='uq_notice_ledger_user_dedup'),
         Index('idx_notice_ledger_created', 'created_at'),
+    )
+
+
+class Contact(Base):
+    """Two people who accepted each other as contacts (app/core/contacts.py): one row per pair, the two ids in a fixed
+    order (the smaller first, as PostgreSQL compares uuids and Python compares uuid.UUID), so a pair is stored once
+    and "are A and B contacts" is one probe of the primary key. Holds nothing but the two ids and when the pair was
+    made. No relationship: the database deletes the row with either account (ON DELETE CASCADE), as it deletes
+    notifications. A whole new table, created by create_all(), so it needs no lightweight-migration entry."""
+    __tablename__ = 'contacts'
+
+    user_a_id = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='CASCADE'), primary_key=True)
+    user_b_id = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='CASCADE'), primary_key=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+    __table_args__ = (
+        CheckConstraint('user_a_id < user_b_id', name='ck_contact_order'),
+        Index('idx_contact_b', 'user_b_id'),
+    )
+
+
+class ContactRequest(Base):
+    """One person's request to another to become contacts (app/core/contacts.py). It carries nothing but who asked
+    whom and when: no message, no text of any kind, by construction. ``state``: ``pending``; ``declined`` (the
+    requester still sees it as waiting, and cannot ask the same person again while it stands); ``withdrawn``, by its
+    requester, listed to nobody, whether it waited or had been declined (``decided_at``, set by a decline, says
+    which): asking again brings the same row back as it was, so a requester cannot tell a decline by withdrawing and
+    asking again. An accepted request is deleted as its contact is made. Written only for a request that was
+    delivered: a request to
+    someone who does not exist or who hides from the requester writes no row. The database deletes it with either
+    account. A whole new table, created by create_all(), so it needs no lightweight-migration entry."""
+    __tablename__ = 'contact_requests'
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    from_user_id = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='CASCADE'), nullable=False)
+    to_user_id = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='CASCADE'), nullable=False)
+    state = Column(String(16), nullable=False, default='pending')
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    decided_at = Column(DateTime, nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint('from_user_id', 'to_user_id', name='uq_contact_request_pair'),
+        Index('idx_contact_request_to', 'to_user_id', 'state'),
     )
 
 

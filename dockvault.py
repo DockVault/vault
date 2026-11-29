@@ -372,6 +372,11 @@ ADMIN_ACTIONS = (
 # fresh volume set. An empty line is kept too: for WEBAUTHN_SIGN_IN it says that no role signs in with a passkey alone.
 WEBAUTHN_ENV_KEYS = ("WEBAUTHN_MODE", "WEBAUTHN_REQUIRED_ROLES", "WEBAUTHN_ENROLLMENT_GRACE_DAYS", "WEBAUTHN_SIGN_IN",
                      "WEBAUTHN_REQUIRE_UV", "WEBAUTHN_ALLOWED_ALGS", "WEBAUTHN_DEVICE_BOUND_ROLES")
+# How people find each other and who may share with whom (see .env.example): the deployment's values, which
+# SETTINGS_LOCKED_KEYS holds when it names them (or the group discovery, or *). Setup asks for none of them; each one the
+# current .env sets is kept, as written, across a fresh volume set, and an install that never set them is written
+# without them (what the vault always did).
+DISCOVERY_ENV_KEYS = ("DIRECTORY_DISCOVERY", "SHARE_WITH_CONTACTS_ONLY", "DEFAULT_FINDABLE_BY", "DEFAULT_REACHABLE_BY")
 # A size as Docker reads it (a number, then k/m/g/t/p, optionally "i" and "b"; decimal units).
 _LOG_SIZE = re.compile(r"^(\d+(?:\.\d+)?) ?([kmgtp])?i?b?$", re.IGNORECASE)
 _LOG_SIZE_UNITS = {None: 1, "k": 10 ** 3, "m": 10 ** 6, "g": 10 ** 9, "t": 10 ** 12, "p": 10 ** 15}
@@ -1310,6 +1315,11 @@ def build_env_lines(cfg):
         if value is not None:
             value = str(value).strip()
             bare(name, "'%s'" % value if re.search(r"\s", value) else value)
+    # How people find each other: each value the .env before this one set, as it was written; none otherwise.
+    for name in DISCOVERY_ENV_KEYS:
+        value = str(cfg.get(name.lower()) or "").strip()
+        if value:
+            bare(name, value)
     # The certificate authorities of a single sign-on provider inside the network: written only when the operator
     # named a file, so a fresh volume set keeps it. The file goes in certs/, as the attestation roots do.
     sso_ca = str(cfg.get("sso_ca_bundle") or "").strip()
@@ -3249,6 +3259,9 @@ def new_set_config(current_env, new_prefix, new_id):
         "webauthn_attestation_roots": (current_env.get("WEBAUTHN_ATTESTATION_ROOTS") or "").strip() or None,
         # And the passkey settings' deployment values, each one the current .env sets (an empty one too).
         **{name.lower(): str(current_env[name]).strip() for name in WEBAUTHN_ENV_KEYS if name in current_env},
+        # And how people find each other, each value the current .env sets.
+        **{name.lower(): str(current_env[name]).strip() for name in DISCOVERY_ENV_KEYS
+           if str(current_env.get(name) or "").strip()},
         # And the certificate authorities of a single sign-on provider inside the network.
         "sso_ca_bundle": (current_env.get("SSO_CA_BUNDLE") or "").strip() or None,
     }

@@ -37,6 +37,7 @@ from sqlalchemy import text
 #   0x6170  app/core/audit_privacy.py         the writer of a version of the recording levels
 #   0x6273  app/core/one_at_a_time.py         the start's work and the background loops (below)
 #   0x6372  app/core/compliance_marker.py     the compliance records' marker
+#   0x6374  app/core/contacts.py              a pair's turn at their contact and their contact requests
 #   0x6976  app/core/host_accounts.py         the places an invitation from the host counts
 #   0x6978  app/core/background_maintenance.py  the database maintenance
 #   0x6c68  app/core/legal_holds.py           a hold or a case, and the deletions they hold back

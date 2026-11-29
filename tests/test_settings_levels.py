@@ -71,14 +71,19 @@ def test_the_managed_settings_are_on_their_page_and_the_rate_limits_on_security(
     # The rate limits are listed on the security page; the per-person defaults (app/core/account_limits.py) where
     # their fields always were, the storage quota and the vault count on Storage, the file size on General, and the
     # switch that makes the storage quota count what is stored on Storage; the defaults of the two extras beside the
-    # deployment's own switches for them, zero-knowledge on SFTP & Encryption and public links on Public Links.
+    # deployment's own switches for them, zero-knowledge on SFTP & Encryption and public links on Public Links; how
+    # people find each other (app/core/contacts.py) on Sharing, beside the directory search scope.
     assert {(listed.page, listed.group) for listed in reg.all_listed()} == {
         ("security", "rate_limits"), ("storage", "person_limits"), ("general", "person_limits"),
-        ("sftp", "person_limits"), ("notelinks", "person_limits")}
+        ("sftp", "person_limits"), ("notelinks", "person_limits"), ("sharing", "discovery")}
     assert {listed.key: listed.page for listed in reg.all_listed() if listed.group == "person_limits"} == {
         "default_user_quota": "storage", "max_vaults_per_user": "storage", "max_file_size": "general",
         "storage_counts_stored_bytes": "storage", "default_zero_knowledge_entitled": "sftp",
         "default_public_links_entitled": "notelinks"}
+    # Locked as the rate limits are: an .env value each, and * covers them.
+    assert {(listed.key, listed.env, listed.by_star) for listed in reg.all_listed() if listed.group == "discovery"} == {
+        ("directory_discovery", "DIRECTORY_DISCOVERY", True), ("share_with_contacts_only", "SHARE_WITH_CONTACTS_ONLY", True),
+        ("default_findable_by", "DEFAULT_FINDABLE_BY", True), ("default_reachable_by", "DEFAULT_REACHABLE_BY", True)}
 
 
 def test_the_records_page_draws_every_group_of_its_settings():

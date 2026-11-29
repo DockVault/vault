@@ -311,12 +311,15 @@ async def list_users(
     role: Optional[RoleEnum] = Query(None, description="Filter by role"),
     is_active: Optional[bool] = Query(None, description="Filter by active status"),
     is_locked: Optional[bool] = Query(None, description="Filter by locked status"),
+    internal_only: bool = Query(False, description="Leave out external accounts"),
     skip: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=1000),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    """List all users with filtering and search (supports ETag for conditional updates)"""
+    """List all users with filtering and search (supports ETag for conditional updates). ``internal_only`` leaves
+    external accounts out before the page is cut, so a picker of the administration's that asks for ten people gets
+    ten it can offer (the people /users/search finds: active and not external)."""
 
     # USER_VIEW is admin-only by default; a fleet-wide user listing has no "own" subset, so if an
     # operator grants USER_VIEW to a non-admin, restrict the listing to admins (mirrors the
@@ -344,6 +347,9 @@ async def list_users(
     
     if is_locked is not None:
         query = query.filter(User.is_locked == is_locked)
+
+    if internal_only:
+        query = query.filter(User.role != RoleEnum.EXTERNAL)
     
     # Order by creation date (newest first)
     query = query.order_by(User.created_at.desc())

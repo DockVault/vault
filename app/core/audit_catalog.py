@@ -165,6 +165,8 @@ ACTIONS: Tuple[AuditAction, ...] = (
     # A start gives an account a permission its role gained by default in a newer release, once.
     AuditAction("permission_default_granted", "accounts", "New role default permission granted", "notice",
                 automatic=True),
+    # A person changed who may find them or share with them (app/core/contacts.py): the values before and after.
+    AuditAction("privacy_changed", "accounts", "Own privacy changed", "info"),
     AuditAction("role_changed", "accounts", "User role changed", "notice"),
     AuditAction("self_account_update", "accounts", "Own account details changed", "notice"),
     AuditAction("ssh_key_add", "accounts", "SSH key added", "notice"),
@@ -214,6 +216,13 @@ ACTIONS: Tuple[AuditAction, ...] = (
     AuditAction("note_deleted", "notes", "Note deleted", "notice"),
     AuditAction("note_updated", "notes", "Note edited", "info"),
     # Internal shares
+    # Contacts (app/core/contacts.py). A request's row says what came of it (its outcome); one that was not delivered
+    # names no target.
+    AuditAction("contact_removed", "shares", "Contact removed", "info"),
+    AuditAction("contact_request_accepted", "shares", "Contact request accepted", "info"),
+    AuditAction("contact_request_declined", "shares", "Contact request declined", "info"),
+    AuditAction("contact_request_sent", "shares", "Contact request sent", "info"),
+    AuditAction("contact_request_withdrawn", "shares", "Contact request withdrawn", "info"),
     AuditAction("note_send", "shares", "Note sent to a member", "info"),
     AuditAction("permission_revoked", "shares", "Share recipient removed", "notice"),
     AuditAction("share_claimed", "shares", "Share accepted", "info"),

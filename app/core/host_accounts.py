@@ -9,7 +9,10 @@ counts of status). app/core/host_operator.py parses the command and answers; the
   judge_invitation, already hold an invitation that names an address to it). It is refused when the deployment is
   full: PLAN_MAX_USERS counts the active accounts and the invitations not yet used, both read under one turn (an
   advisory lock on PostgreSQL), so two invitations made at once cannot take one last place. Its secret goes into
-  the answer alone: the record keeps the token's public prefix, as an administrator's invitation's does.
+  the answer alone: the record keeps the token's public prefix, as an administrator's invitation's does. With no
+  ``--username`` the username is drawn (``user-`` and eight hex digits) and the invitation says so
+  (``username_drawn``): the person may then choose their own when they accept, by the rules of sign-up, and keeps
+  the drawn one if they choose none.
 * ``revoke-invite`` revokes an invitation that has not been used yet, by its token.
 * ``suspend`` and ``reactivate`` turn an account off and on exactly as an administrator's toggle does: the same
   code (app/api/user_management_api.py set_account_active).
@@ -187,9 +190,11 @@ def make_invitation(db, *, email: str, username: str, drawn: bool, ttl_hours: in
         username = draw_username()
     plaintext, prefix = invitations.mint_invite()
     expires_at = now + timedelta(hours=int(ttl_hours))
+    # A drawn username is the person's to replace when they accept (accept_invite, the single sign-on acceptance).
     inv = AccountInvitation(username=username, email=email, role="user", token_prefix=prefix,
                             token_hash=invitations.hash_invite_token(plaintext, pepper), expires_at=expires_at,
-                            created_at=now, created_by=None, made_by_host=True, limits=limits or None)
+                            created_at=now, created_by=None, made_by_host=True, limits=limits or None,
+                            username_drawn=True if drawn else None)
     db.add(inv)
     db.flush()
     # Recorded in the transaction that makes it, as the server's operator's: the token's public prefix, as an

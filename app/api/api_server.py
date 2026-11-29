@@ -55,6 +55,7 @@ from app.core import note_link_policy
 from app.core import receiver_policy
 from app.core import storage_quota
 from app.core import account_limits
+from app.core import contacts
 from app.core import file_expiry
 from app.core.admin_power import acts_as_admin, acts_as_interactive_admin, holds_admin_role, is_admin_role
 from app.core.last_admin import LAST_ADMIN_DETAIL, removes_last_admin
@@ -1056,9 +1057,17 @@ class InviteCreate(BaseModel):
 class InviteAccept(BaseModel):
     # Mass-assignment defense: the ONLY fields an invitee may supply. Username and role come from the
     # invitation ROW, never the request body — so role/is_active/is_locked/quota are structurally
-    # unrepresentable here. `email` is used only when the invitation carries no address.
+    # unrepresentable here. `email` is used only when the invitation carries no address. `username` only for an
+    # invitation whose username the host drew (username_drawn): the person's own choice, by the rules of sign-up; the
+    # drawn name stays when none is given. Any other invitation's username is fixed, and one sent is refused.
     password: str = Field(..., min_length=8)
     email: Optional[EmailStr] = None
+    username: Optional[str] = Field(default=None, min_length=3, max_length=50)
+
+    @field_validator('username')
+    @classmethod
+    def _clean_username(cls, v):
+        return _validate_new_username(v)
 
 
 class SignupRequest(BaseModel):
@@ -4560,6 +4569,13 @@ def _validate_settings_payload(payload: dict, db: Session) -> None:
             status_code=400,
             detail="directory_search_scope must be 'deployment' or 'same_department'",
         )
+    # How people find each other and who may share with whom (app/core/contacts.py): each one of its values, and one
+    # the deployment locked only at the value it is held at (its .env value), which a whole-page save sends back.
+    for _key in contacts.KEYS:
+        if _key in payload:
+            _why = contacts.settings_refusal(_key, payload[_key])
+            if _why:
+                raise HTTPException(status_code=400, detail=_why)
 
     # Storage quotas (GB). default_user_quota = the per-account budget an account spends by
     # ALLOCATING storage to vaults; max_vault_size = the per-vault ceiling. Both are enforced at
@@ -4783,6 +4799,10 @@ async def get_settings(
     for _column, _key in account_limits.ENTITLEMENT_DEFAULTS.items():
         data[_key] = _person_defaults[_column]
     data["person_limits_locked"] = [k for k in account_limits.GROUP_KEYS if account_limits.key_locked(k)]
+    # How people find each other and who may share with whom, each the value in force (a locked one its .env value),
+    # and which the deployment locked (app/core/contacts.py).
+    data.update(contacts.values_in_force(_settings_blob(db)))
+    data["discovery_locked"] = contacts.locked_keys()
     # The EFFECTIVE per-file SFTP upload limit (MB). A BUFFERED SFTP upload cannot exceed the RAM
     # staging tmpfs, so with streaming off the limit is min(the file-size limit,
     # SFTP_STAGING_TMPFS_MB) — which can be BELOW the web limit. Surface it so the admin sees why SFTP
@@ -6192,6 +6212,9 @@ async def get_invite(token: str, request: Request, db: Session = Depends(get_db)
         "expires_at": inv.expires_at.isoformat(),
         "providers": _sign_in_providers(db) if sso_sign_in.invitation_takes_a_provider(inv) else [],
         "origin": public_url.public_base_url() or None,
+        # Whether the person may choose their own username in place of ``username`` (one the host drew), with the
+        # password or through a provider (the ``username`` of the acceptance and of the provider's start).
+        "username_choosable": bool(getattr(inv, "username_drawn", None)),
     }
 
 
@@ -6295,6 +6318,16 @@ async def accept_invite(token: str, payload: InviteAccept, request: Request,
                 raise HTTPException(status_code=400, detail="That email address is already in use.")
         acct_email = body_email
 
+    # (d2) The username: the invitation's, or for one whose username the host drew, the one the person chose. The
+    # invitation's own name sent back, byte for byte, is no choice (a form that sends what it showed).
+    account_username = inv.username
+    if payload.username is not None and payload.username != inv.username:
+        why = _chosen_username_refusal(db, inv, payload.username)
+        if why is not None:
+            _audit_accept_failure(db, prefix, client_ip, reason=why)
+            raise HTTPException(status_code=400, detail=CHOSEN_USERNAME_WORDS[why])
+        account_username = payload.username
+
     # (e) Plan cap — invited accounts count too. Genericize the count-bearing cap message the same way
     # self_signup does: this is a public surface and an invitee has no need for the exact cap/count.
     try:
@@ -6306,7 +6339,7 @@ async def accept_invite(token: str, payload: InviteAccept, request: Request,
     # (f) Build the user inline + flush (NO commit) so it lives in the same transaction as the claim.
     # The username==existing-email impersonation guard has no DB backstop, so re-run it here; the
     # username/email UNIQUE constraints cover the other collisions via IntegrityError on flush.
-    if email_in_use(db, inv.username):
+    if email_in_use(db, account_username):
         _audit_accept_failure(db, prefix, client_ip, reason="username_email_conflict")
         raise HTTPException(status_code=409, detail="This invitation cannot be completed.")
     try:
@@ -6315,7 +6348,7 @@ async def accept_invite(token: str, payload: InviteAccept, request: Request,
         _audit_accept_failure(db, prefix, client_ip, reason="bad_role")
         raise HTTPException(status_code=400, detail="This invitation cannot be completed.")
     # The limits an invitation from the host granted (invite --entitlements), set as the account is made.
-    user = User(username=inv.username, email=acct_email,
+    user = User(username=account_username, email=acct_email,
                 password_hash=hash_password(payload.password),
                 role=role, created_by=inv.created_by,
                 **account_limits.granted_columns(getattr(inv, "limits", None)))
@@ -6369,7 +6402,7 @@ async def accept_invite(token: str, payload: InviteAccept, request: Request,
         AuditLogger(db).log_action(
             action="account_invitation_accepted", status="success", user=user, ip_address=client_ip,
             resource_type="account_invitation", resource_id=str(inv.id),
-            details={"username": inv.username, "role": str(user.role), "token_prefix": prefix})
+            details={"username": account_username, "role": str(user.role), "token_prefix": prefix})
     except Exception:
         pass
     if is_admin_role(role):
@@ -6381,7 +6414,40 @@ async def accept_invite(token: str, payload: InviteAccept, request: Request,
 
     # Deliberately NOT auto-logged-in and NO token returned: an invitation link sitting in a mail
     # client's history must not become a live session.
-    return {"ok": True, "username": inv.username}
+    return {"ok": True, "username": account_username}
+
+
+# Why a username chosen at an invitation's acceptance is refused (the audit's reason), and what the person is told:
+# the words sign-up uses for a name that is taken.
+CHOSEN_USERNAME_WORDS = {
+    "username_not_choosable": "This invitation's username is set: it cannot be chosen.",
+    "username_taken": "That username is already taken.",
+    "username_email_conflict": "That username is already taken.",
+}
+
+
+def _chosen_username_refusal(db, inv, chosen: str) -> Optional[str]:
+    """Why ``chosen`` cannot replace the username of the invitation ``inv`` at its acceptance (a key of
+    CHOSEN_USERNAME_WORDS), or None. Only an invitation whose username the host drew (``username_drawn``) takes one;
+    the rules are sign-up's (the form, InviteAccept and SsoStartRequest, read it as SignupRequest does): no account
+    has that username, compared byte for byte as sign-in compares it, nor that address; and, as the host's own
+    invitations are held, no other invitation still waiting has it. The drawn name of an invitation accepted under
+    another name is free again: it was random, and names nobody (the host's answer that gave it said what the
+    invitation was for, and tooling that kept it reads the account by its address or asks again)."""
+    from app.core.email_identity import email_in_use
+    from app.core.models import AccountInvitation
+    if not getattr(inv, "username_drawn", None):
+        return "username_not_choosable"
+    if db.query(User.id).filter(User.username == chosen).first() is not None:
+        return "username_taken"
+    if email_in_use(db, chosen):
+        return "username_email_conflict"
+    now = datetime.utcnow()
+    other = (db.query(AccountInvitation.id)
+             .filter(AccountInvitation.username == chosen, AccountInvitation.id != inv.id,
+                     AccountInvitation.revoked_at.is_(None), AccountInvitation.accepted_at.is_(None),
+                     AccountInvitation.expires_at > now).first())
+    return "username_taken" if other is not None else None
 
 
 @app.get("/auth/policy")
@@ -14003,6 +14069,7 @@ async def update_my_preferences(
 
 @app.get("/users/search")
 async def search_users(
+    request: Request,
     q: str = "",
     group_id: str = "",
     current_user: User = Depends(get_current_user),
@@ -14017,11 +14084,20 @@ async def search_users(
     >=2-char prefix, LIKE-wildcards escaped, result set capped, and rate-limited (fail-closed). This
     matches the existing /ecc/users/{id}/public-key scoping and feeds the share/grant picker for
     non-admin owners (who cannot read the admin-only /users list). Scoping the search to the
-    specific vault being shared (rather than the whole directory) is a possible future refinement."""
+    specific vault being shared (rather than the whole directory) is a possible future refinement.
+
+    The deployment's ``directory_discovery`` (app/core/contacts.py) decides how people are found. ``prefix`` (the
+    default) is the search above, except that each person's own "who may find me" holds: one who chose nobody is
+    found by nobody, one who chose contacts by their contacts only, and a temporary credential finds nobody through
+    its owner's contacts. ``exact_username`` and ``off``: _search_exact_username."""
     from app.api.ecc_router import _manages_any_vault
     from app.core.rate_limiter import rate_limiter as _rl
     from app.core.rate_limiter import RateLimiterUnavailable
     from sqlalchemy import or_
+
+    pol = contacts.policy(db)
+    if pol.discovery != contacts.PREFIX:
+        return await _search_exact_username(request, q, group_id, current_user, db, pol)
 
     q = (q or "").strip()
     if len(q) < 2:
@@ -14048,21 +14124,14 @@ async def search_users(
         )
 
     # Prefix match; escape the LIKE wildcards so a query like "%" can't sweep the directory.
-    esc = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    like = esc + "%"
-    query = db.query(User.id, User.username).filter(
-        User.is_active == True,  # noqa: E712
-        User.role != RoleEnum.EXTERNAL,
-        or_(User.username.ilike(like, escape="\\"), User.email.ilike(like, escape="\\")),
-    )
+    like = contacts.escape_like(q) + "%"
 
     # Org policy: 'same_department' limits discovery to accounts that share at least one group with
     # the caller (a caller in no groups therefore finds no one); 'deployment' (default) keeps the
     # whole-directory behavior. Applied uniformly — an interactive admin still has the /users list.
+    # A person's contacts find them whatever the department (app/core/contacts.py, visible).
     # The optional group_id narrows to ONE department the caller belongs to (a foreign group id
-    # yields no results — the join to the caller's memberships makes it fail closed either way).
-    from app.core.models import user_groups
-    from sqlalchemy import select as _select
+    # yields no results — the condition on the caller's memberships makes it fail closed either way).
     scope = _directory_search_scope(db)
     gid = None
     if group_id:
@@ -14070,21 +14139,83 @@ async def search_users(
             gid = uuid.UUID(str(group_id))
         except (ValueError, TypeError):
             return []  # an unparseable group filter matches nothing rather than sweeping the directory
-    if scope == "same_department" or gid is not None:
-        caller_group_ids = _select(user_groups.c.group_id).where(user_groups.c.user_id == current_user.id)
-        query = query.join(user_groups, User.id == user_groups.c.user_id)
-        if scope == "same_department":
-            query = query.filter(user_groups.c.group_id.in_(caller_group_ids))
-        if gid is not None:
-            # A specific-department filter is only honored for a group the caller belongs to, so it
-            # can't be used to enumerate a department the caller isn't in.
-            query = query.filter(
-                user_groups.c.group_id == gid,
-                user_groups.c.group_id.in_(caller_group_ids),
-            )
-        query = query.distinct()
-    rows = query.order_by(User.username).limit(10).all()
+    strangers = contacts.same_department(current_user.id) if scope == "same_department" else None
+    query = db.query(User.id, User.username).filter(
+        or_(User.username.ilike(like, escape="\\"), User.email.ilike(like, escape="\\")),
+        # Active, not external, and found by the caller under each person's own choice. A temporary credential
+        # finds nobody through its owner's contacts.
+        contacts.visible(current_user.id, pol, strangers=strangers,
+                         through_contacts=not getattr(current_user, "_is_temp_session", False)),
+    )
+    if gid is not None:
+        # A specific-department filter is only honored for a group the caller belongs to, so it
+        # can't be used to enumerate a department the caller isn't in.
+        query = query.filter(contacts.in_my_department(current_user.id, gid))
+    rows = query.order_by(User.username).limit(contacts.SEARCH_LIMIT).all()
     return [{"id": str(uid), "username": uname} for uid, uname in rows]
+
+
+def _charge_lookup(current_user, request) -> None:
+    """Charge a lookup of a person to the caller's address (its throttle subject: an IPv6 client's /64) and to their
+    account (app/core/contacts.py, LOOKUP_*), before anything is looked up: refused (429) past either, and while the
+    rate limiter cannot be reached (503), failing closed."""
+    from app.core.rate_limiter import rate_limiter as _rl, RateLimiterUnavailable
+    for ident, prefix in ((source_of(get_client_ip(request)), "contact_lookup_ip"),
+                          (str(current_user.id), "contact_lookup")):
+        try:
+            allowed, _, reset = _rl.check_rate_limit(identifier=ident, limit=contacts.LOOKUP_LIMIT,
+                                                     window=contacts.LOOKUP_WINDOW, prefix=prefix, fail_open=False)
+        except RateLimiterUnavailable:
+            raise HTTPException(status_code=503, detail="Looking people up is temporarily unavailable.")
+        if not allowed:
+            raise HTTPException(status_code=429, detail="Too many lookups; please slow down.",
+                                headers={"Retry-After": str(retry_after_seconds(reset, contacts.LOOKUP_WINDOW))})
+
+
+def _discovery(db, me_id):
+    """The discovery policy in force and the department scope a stranger must pass (None: none), from one read of the
+    settings."""
+    blob = contacts.stored_settings(db)
+    scope = blob.get("directory_search_scope") if isinstance(blob, dict) else None
+    return contacts.policy(blob=blob), (contacts.same_department(me_id) if scope == "same_department" else None)
+
+
+async def _search_exact_username(request, q, group_id, current_user, db, pol):
+    """GET /users/search under ``exact_username`` or ``off`` (app/core/contacts.py): never an email address, never a
+    prefix of a stranger's username. The account whose username is exactly ``q`` (byte for byte, as sign-in compares
+    it), when the caller may find it, then the caller's own contacts whose username starts with ``q`` as suggestions;
+    under ``off``, nothing. ``group_id`` narrows both to one department the caller is in, as the prefix search does
+    (one they are not in, or that does not read, finds nothing). A temporary credential is refused. The lookup's
+    limits are charged first, and the answer comes no sooner than the lookup's least time, whatever it is."""
+    from app.api.ecc_router import _manages_any_vault
+    started = contacts.clock()
+    try:
+        refusal = contacts.may_use(current_user)
+        if refusal:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=refusal)
+        _charge_lookup(current_user, request)
+        if not _manages_any_vault(db, current_user):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only a vault owner or manager may search for users to share with.",
+            )
+        if pol.discovery == contacts.OFF:
+            return []
+        narrow = ()
+        if group_id:
+            try:
+                narrow = (contacts.in_my_department(current_user.id, uuid.UUID(str(group_id))),)
+            except (ValueError, TypeError):
+                return []  # an unparseable group filter matches nothing, as under prefix
+        pol, strangers = _discovery(db, current_user.id)
+        text_ = q or ""
+        found = contacts.find_exact(db, current_user.id, text_, pol, strangers=strangers, narrow=narrow)
+        rows = [found] if found is not None else []
+        rows += [s for s in contacts.contact_suggestions(db, current_user.id, text_.strip(), pol, narrow=narrow)
+                 if found is None or s[0] != found[0]]
+        return [{"id": str(uid), "username": uname} for uid, uname in rows[:contacts.SEARCH_LIMIT]]
+    finally:
+        await contacts.answer_no_sooner(started)
 
 
 @app.get("/users/{user_id}", response_model=UserResponse)
@@ -21287,6 +21418,343 @@ async def account_plan(
     not the deployment offers each: ``zero_knowledge``, ``public_links``) and its own values (``own``: null follows the
     deployment's default). The answer the host command's ``limits`` gives (app/core/account_limits.py, plan_of)."""
     return account_limits.plan_of(db, current_user)
+
+
+# ---------------------------------------------------------------------------
+# Privacy and contacts (app/core/contacts.py): who may find a person and share with them, set by the person, and the
+# contacts people make by asking and accepting. Every route is the person's own; a temporary credential is refused
+# (it must never change its owner's privacy or contacts, nor learn them).
+# ---------------------------------------------------------------------------
+
+class PrivacyUpdate(BaseModel):
+    # Only the fields sent change; null (or "default") puts the deployment's default back.
+    findable_by: Optional[str] = None
+    reachable_by: Optional[str] = None
+
+
+class ContactRequestCreate(BaseModel):
+    # A request names the person by their username, typed exactly, and carries nothing else.
+    username: str = Field(..., min_length=1, max_length=255)
+
+
+def _contacts_refusal(current_user) -> None:
+    """Refuse (403) a caller who may not use contacts: a temporary credential, an external account."""
+    why = contacts.may_use(current_user)
+    if why:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=why)
+
+
+def _privacy_refusal(current_user) -> None:
+    if getattr(current_user, "_is_temp_session", False):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="A temporary credential cannot read or change its owner's privacy.")
+
+
+def _forget_notice(user_id, dedup_key: str) -> None:
+    """Delete ``user_id``'s notification with ``dedup_key`` (a request answered or withdrawn leaves none in their
+    bell), in a session of its own. Best-effort."""
+    from app.core.database import get_db_context
+    from app.core.models import Notification
+    try:
+        with get_db_context() as s:
+            s.query(Notification).filter(Notification.user_id == user_id, Notification.dedup_key == dedup_key) \
+                .delete(synchronize_session=False)
+    except Exception as exc:  # noqa: BLE001 -- the answer stands; the notice stays until dismissed
+        print(f"⚠ a contact notice was not removed: {type(exc).__name__}")
+
+
+@app.get("/discovery-policy")
+async def discovery_policy(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """How people find each other on this deployment, for what the web app offers: ``directory_discovery``
+    (``prefix``, ``exact_username`` or ``off``), ``share_with_contacts_only``, and the shortest text a prefix search
+    takes."""
+    return contacts.policy_answer(contacts.policy(db))
+
+
+@app.get("/account/privacy")
+async def account_privacy(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """The current account's privacy: its own ``findable_by`` (who may find it: ``anyone``, ``contacts``,
+    ``nobody``) and ``reachable_by`` (who may share with it or invite it: ``anyone`` who may find it, or
+    ``contacts``), each null for the deployment's ``default``; what is ``in_force`` under the deployment's policy
+    (under ``off`` nobody finds anyone; with share_with_contacts_only only contacts may share), the policy, and the
+    choices."""
+    _privacy_refusal(current_user)
+    return contacts.privacy_answer(current_user, contacts.policy(db))
+
+
+@app.put("/account/privacy")
+async def update_account_privacy(
+    payload: PrivacyUpdate,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Set the current account's own ``findable_by`` and ``reachable_by`` (a field left out keeps its value; null
+    or "default" puts the deployment's default back). Any of the choices may be saved: the deployment's policy
+    stays their ceiling, and a choice above it waits for the policy to allow it. Recorded as ``privacy_changed``."""
+    _privacy_refusal(current_user)
+    # The account's row in this request's session, as PATCH /users/me reads it.
+    user = db.query(User).filter(User.id == current_user.id).first()
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    changes = {}
+    for column in (contacts.FINDABLE_COLUMN, contacts.REACHABLE_COLUMN):
+        if column not in payload.model_fields_set:
+            continue
+        try:
+            value = contacts.read_choice(column, getattr(payload, column))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        old = getattr(user, column, None)
+        if value != old:
+            changes[column] = {"old": old, "new": value}
+    # Each column by its name (never a field named at run time): neither is a standing of the account.
+    if "findable_by" in changes:
+        user.findable_by = changes["findable_by"]["new"]
+    if "reachable_by" in changes:
+        user.reachable_by = changes["reachable_by"]["new"]
+    if changes:
+        db.commit()
+        try:
+            AuditLogger(db).log_action(action="privacy_changed", status="success", user=user,
+                                       ip_address=get_client_ip(request), resource_type="user",
+                                       resource_id=str(user.id), details={"changes": changes})
+        except Exception:  # noqa: BLE001 -- the change stands without its row, as a profile change does
+            pass
+        db.refresh(user)
+    return contacts.privacy_answer(user, contacts.policy(db))
+
+
+@app.get("/contacts/lookup")
+async def lookup_contact(
+    request: Request,
+    username: str = Query("", max_length=255),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """The account named exactly ``username`` (byte for byte, as sign-in compares it) that the caller may find, to
+    make a contact with: ``[{"id", "username"}]``, or ``[]``. Never an email address, never a prefix, and nobody
+    under ``off``. Whether nobody has that name, or it is hidden from the caller, suspended or external, the answer
+    is the same ``[]`` from the same one statement, no sooner than the lookup's least time; the caller need not
+    manage a vault. Limited per account and per address, charged first and failing closed."""
+    started = contacts.clock()
+    try:
+        _contacts_refusal(current_user)
+        _charge_lookup(current_user, request)
+        pol, strangers = _discovery(db, current_user.id)
+        found = contacts.find_exact(db, current_user.id, username, pol, strangers=strangers)
+        return [{"id": str(found[0]), "username": found[1]}] if found is not None else []
+    finally:
+        await contacts.answer_no_sooner(started)
+
+
+@app.get("/contacts")
+async def list_contacts(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """The caller's contacts that are active, by username: ``{"contacts": [{"id", "username", "since"}]}``. A
+    suspended contact is left out until it is active again."""
+    _contacts_refusal(current_user)
+    return {"contacts": contacts.contacts_of(db, current_user.id)}
+
+
+@app.delete("/contacts/{user_id}")
+async def remove_contact(
+    user_id: uuid.UUID,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Remove ``user_id`` from the caller's contacts (both sides lose it). What the two may do because they were
+    contacts stops for anything new; what was given before stays. A contact whose account is suspended answers as
+    one that is gone (404). Recorded as ``contact_removed``."""
+    _contacts_refusal(current_user)
+    if not contacts.remove(db, current_user.id, user_id):
+        raise HTTPException(status_code=404, detail="No such contact.")
+    try:
+        AuditLogger(db).log_action(action="contact_removed", status="success", user=current_user,
+                                   ip_address=get_client_ip(request), resource_type="user", resource_id=str(user_id),
+                                   details={"target_user_id": str(user_id)})
+    except Exception:  # noqa: BLE001
+        pass
+    return {"status": "removed"}
+
+
+@app.get("/contacts/requests")
+async def list_contact_requests(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """The caller's contact requests: ``incoming`` (waiting for the caller, from active accounts) and ``outgoing``
+    (the caller's, to active accounts, each shown as waiting until it is answered by an acceptance: a declined one
+    too)."""
+    _contacts_refusal(current_user)
+    return contacts.requests_of(db, current_user.id)
+
+
+@app.post("/contacts/requests", status_code=202)
+async def send_contact_request(
+    payload: ContactRequestCreate,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Ask the person named exactly ``username`` to become contacts. Anyone the caller may find may be asked (the
+    lookup's rule, app/core/contacts.py). The answer is ``{"status": "sent"}`` whatever came of it, no sooner than
+    the lookup's least time: delivered; not delivered because nobody has that name, they hide from the caller, are
+    suspended or external, or have too many requests waiting (then nothing names them: no row, no notice, and the
+    record of the request names no target); asked already; a request the caller withdrew, back as it was; contacts
+    already; or contacts now, because they had asked the caller first. The caller's own record of it (which they read
+    on their dashboard) says ``sent`` whatever came of it; the request's id, kept beside it where only administrators
+    read it, is there when a request was stored. Limited per account by the hour and the day, charged first and
+    failing closed; a caller with too many requests waiting is told so (409). Only a first delivery tells its target,
+    in the app (and by email, when an administrator turned that email on), naming only the caller's username."""
+    started = contacts.clock()
+    try:
+        _contacts_refusal(current_user)
+        _charge_contact_request(current_user)
+        waiting = contacts.waiting_from(db, current_user.id)
+        if waiting >= contacts.PENDING_CAP:
+            raise HTTPException(status_code=409, detail=contacts.TOO_MANY_WAITING.format(n=waiting))
+        pol, strangers = _discovery(db, current_user.id)
+        found = contacts.find_exact(db, current_user.id, payload.username, pol, strangers=strangers)
+        if found is None:
+            delivery = contacts.Delivery(contacts.NOT_DELIVERED)
+        else:
+            delivery = contacts.deliver(db, current_user.id, found[0])
+        # The caller reads their own rows (the dashboard's feed shows a person's details, never a row's resource): one
+        # word whatever came of it, and nothing that names the target, not whom, not the name typed. The stored
+        # request's id goes where only administrators read it.
+        try:
+            AuditLogger(db).log_action(action="contact_request_sent", status="success", user=current_user,
+                                       ip_address=get_client_ip(request), resource_type="contact_request",
+                                       resource_id=str(delivery.request_id) if delivery.request_id else None,
+                                       details={"outcome": contacts.SENT})
+        except Exception:  # noqa: BLE001 -- the request stands without its row
+            pass
+        if delivery.outcome == contacts.DELIVERED:
+            _notify_users([found[0]], contacts.NOTICE_REQUEST,
+                          title=f"{current_user.username} wants to add you as a contact",
+                          body="Open Contacts to accept or decline.", target=contacts.NOTICE_TARGET,
+                          dedup_prefix=f"contact_request:{delivery.request_id}")
+            target = db.query(User.email, User.username).filter(User.id == found[0]).first()
+            if target is not None and target[0]:
+                _fire_action_email_bulk(db, contacts.EMAIL_ACTION, [(target[0], target[1])],
+                                        {"change": f"{current_user.username} asked to add you as a contact."})
+        elif delivery.outcome == contacts.BECAME_CONTACTS:
+            # The target had asked the caller first: this answers their request (and the caller's own earlier one,
+            # if any, goes from the target's bell).
+            _forget_notice(current_user.id, f"contact_request:{delivery.request_id}:{current_user.id}")
+            if delivery.dropped is not None:
+                _forget_notice(found[0], f"contact_request:{delivery.dropped}:{found[0]}")
+            _notify_users([found[0]], contacts.NOTICE_ACCEPTED,
+                          title=f"{current_user.username} accepted your contact request", body="You are now contacts.",
+                          target=contacts.NOTICE_TARGET, dedup_prefix=f"contact_accepted:{delivery.request_id}")
+        return {"status": "sent"}
+    finally:
+        await contacts.answer_no_sooner(started)
+
+
+def _charge_contact_request(current_user) -> None:
+    """Charge a contact request to the caller's account, by the hour and by the day (app/core/contacts.py), before
+    the target is looked up: refused (429) past either, and while the rate limiter cannot be reached (503)."""
+    from app.core.rate_limiter import rate_limiter as _rl, RateLimiterUnavailable
+    for limit, window, prefix in ((contacts.REQUEST_HOUR_LIMIT, contacts.HOUR, "contact_request_hour"),
+                                  (contacts.REQUEST_DAY_LIMIT, contacts.DAY, "contact_request_day")):
+        try:
+            allowed, _, reset = _rl.check_rate_limit(identifier=str(current_user.id), limit=limit, window=window,
+                                                     prefix=prefix, fail_open=False)
+        except RateLimiterUnavailable:
+            raise HTTPException(status_code=503, detail="Contact requests are temporarily unavailable.")
+        if not allowed:
+            raise HTTPException(status_code=429, detail="Too many contact requests; try again later.",
+                                headers={"Retry-After": str(retry_after_seconds(reset, window))})
+
+
+@app.post("/contacts/requests/{request_id}/accept")
+async def accept_contact_request(
+    request_id: uuid.UUID,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Accept a request sent to the caller (waiting, or one the caller declined) from an active account: the two
+    become contacts, the request goes, and its requester is told in the app. Recorded as
+    ``contact_request_accepted``."""
+    _contacts_refusal(current_user)
+    requester = contacts.accept(db, current_user.id, request_id)
+    if requester is None:
+        raise HTTPException(status_code=404, detail="No such contact request.")
+    _forget_notice(current_user.id, f"contact_request:{request_id}:{current_user.id}")
+    _notify_users([requester], contacts.NOTICE_ACCEPTED,
+                  title=f"{current_user.username} accepted your contact request", body="You are now contacts.",
+                  target=contacts.NOTICE_TARGET, dedup_prefix=f"contact_accepted:{request_id}")
+    try:
+        AuditLogger(db).log_action(action="contact_request_accepted", status="success", user=current_user,
+                                   ip_address=get_client_ip(request), resource_type="contact_request",
+                                   resource_id=str(request_id),
+                                   details={"target_user_id": str(requester), "request_id": str(request_id)})
+    except Exception:  # noqa: BLE001
+        pass
+    return {"status": "accepted", "user_id": str(requester)}
+
+
+@app.post("/contacts/requests/{request_id}/decline")
+async def decline_contact_request(
+    request_id: uuid.UUID,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Decline a request waiting for the caller. Its requester is not told: they still see it as waiting, and cannot
+    ask the caller again while it stands. One declined already, or answered or withdrawn meanwhile, answers as one that
+    does not exist (404), and nothing is recorded. Recorded as ``contact_request_declined``."""
+    _contacts_refusal(current_user)
+    requester = contacts.decline(db, current_user.id, request_id)
+    if requester is None:
+        raise HTTPException(status_code=404, detail="No such contact request.")
+    _forget_notice(current_user.id, f"contact_request:{request_id}:{current_user.id}")
+    try:
+        AuditLogger(db).log_action(action="contact_request_declined", status="success", user=current_user,
+                                   ip_address=get_client_ip(request), resource_type="contact_request",
+                                   resource_id=str(request_id),
+                                   details={"target_user_id": str(requester), "request_id": str(request_id)})
+    except Exception:  # noqa: BLE001
+        pass
+    return {"status": "declined"}
+
+
+@app.delete("/contacts/requests/{request_id}")
+async def withdraw_contact_request(
+    request_id: uuid.UUID,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Withdraw a request the caller sent: it leaves their list and its target's, kept as withdrawn whether it waited
+    or had been declined, so asking again brings it back as it was and the caller learns nothing of a decline. One
+    withdrawn already, accepted meanwhile, or to an account that is suspended answers as one that does not exist
+    (404), and nothing is recorded. Recorded as ``contact_request_withdrawn``."""
+    _contacts_refusal(current_user)
+    target = contacts.withdraw(db, current_user.id, request_id)
+    if target is None:
+        raise HTTPException(status_code=404, detail="No such contact request.")
+    _forget_notice(target, f"contact_request:{request_id}:{target}")
+    try:
+        AuditLogger(db).log_action(action="contact_request_withdrawn", status="success", user=current_user,
+                                   ip_address=get_client_ip(request), resource_type="contact_request",
+                                   resource_id=str(request_id),
+                                   details={"target_user_id": str(target), "request_id": str(request_id)})
+    except Exception:  # noqa: BLE001
+        pass
+    return {"status": "withdrawn"}
 
 
 @app.post("/vaults", response_model=VaultResponse)
@@ -30193,6 +30661,9 @@ END $$;""",
             "ALTER TABLE account_invitations ADD COLUMN IF NOT EXISTS made_by_host BOOLEAN",
             # The limits an invitation from the host grants its account (app/core/account_limits.py). Nullable.
             "ALTER TABLE account_invitations ADD COLUMN IF NOT EXISTS limits JSON",
+            # An invitation whose username the host drew lets the person choose theirs at acceptance
+            # (app/core/host_accounts.py). Nullable.
+            "ALTER TABLE account_invitations ADD COLUMN IF NOT EXISTS username_drawn BOOLEAN",
             # A held credential change keeps what its approval rule read when it was held
             # (credential_changes.snapshot). For a database whose table an earlier build of this
             # release made; create_all builds it with the column everywhere else. Nullable.
@@ -30349,6 +30820,10 @@ END $$;""",
             # per-person default; app/core/account_limits.py). Nullable, for the same reason.
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS zero_knowledge_entitled BOOLEAN",
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS public_links_entitled BOOLEAN",
+            # A person's own privacy: who may find them and who may share with them (NULL follows the
+            # deployment's defaults; app/core/contacts.py). Nullable, for the same reason.
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS findable_by VARCHAR(16)",
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS reachable_by VARCHAR(16)",
             # Email becomes optional. This ALTER is what makes an UPGRADED install match a fresh
             # one: create_all() only ever creates tables, so without this line the model would say
             # nullable while every existing deployment kept NOT NULL -- and creating an email-less

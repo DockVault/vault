@@ -192,6 +192,20 @@ DEFAULT_TEMPLATES: dict[str, dict] = {
             "<p><small>Sent by {{vault.name}}.</small></p>"
         ),
     },
+    # A contact request (app/core/contacts.py): {{action.change}} is "<the requester's username> asked to add you as
+    # a contact.", the only thing it names.
+    "contact_request_received": {
+        "name": "Contact request received",
+        "subject": "A contact request on {{vault.name}}",
+        "body_html": (
+            "<h2>A contact request</h2>"
+            "<p>Hi {{user.username}},</p>"
+            "<p>{{action.change}} Open {{vault.name}} to accept or decline it.</p>"
+            "<p><a href=\"{{vault.url}}\">Open {{vault.name}}</a></p>"
+            "<hr>"
+            "<p><small>Sent by {{vault.name}}.</small></p>"
+        ),
+    },
     "temp_credential_issued": {
         "name": "Temporary credential issued",
         "subject": "A temporary access credential was issued",
@@ -425,6 +439,9 @@ _ACTION_META: tuple[tuple[str, str, str, str], ...] = (
      "days is not reminded).", OPTIONAL),
     ("vault_member_added", "Added to a vault",
      "Optional — notify a user when they're added to a vault or team.", OPTIONAL),
+    ("contact_request_received", "Contact request received",
+     "Optional — tell a person that someone asked to add them as a contact, naming only that person's username.",
+     OPTIONAL),
     ("temp_credential_issued", "Temporary credential issued",
      "Optional — notify a user when a temporary access credential is created for them.", OPTIONAL),
     ("account_changed_by_admin", "Account changed by an administrator",

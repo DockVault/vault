@@ -91,6 +91,18 @@ ROUTES = {
     # What people do with their own data (vaults, files, notes, shares, links, devices, their own credentials), and
     # the public pages of links.
     "GET /account/plan": USER,
+    # A person's own privacy, and the contacts they make (app/core/contacts.py).
+    "GET /account/privacy": USER,
+    "PUT /account/privacy": USER,
+    "GET /discovery-policy": USER,
+    "GET /contacts": USER,
+    "GET /contacts/lookup": USER,
+    "DELETE /contacts/{user_id}": USER,
+    "GET /contacts/requests": USER,
+    "POST /contacts/requests": USER,
+    "POST /contacts/requests/{request_id}/accept": USER,
+    "POST /contacts/requests/{request_id}/decline": USER,
+    "DELETE /contacts/requests/{request_id}": USER,
     "GET /account/storage": USER,
     "GET /api": USER,
     "POST /api/logout": USER,

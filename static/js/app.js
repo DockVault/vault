@@ -12324,8 +12324,18 @@ function renderShareTagDeptPicker() {
     );
 }
 
+// The administrators' own directory, searched (the Users page's list): active accounts whose username or email
+// contains the text, external ones left out by the server before the page is cut, as {id, username}. The
+// administration's pickers use it rather than the people's /users/search, which the deployment's discovery policy can
+// narrow to exact usernames or turn off.
+async function _adminUserSearch(q, limit) {
+    const rows = await apiRequest('/api/user-management/users?is_active=true&internal_only=true&limit=' + (limit || 10)
+        + '&search=' + encodeURIComponent(q), { silent: true });
+    return (Array.isArray(rows) ? rows : []).map(u => ({ id: String(u.id), username: u.username }));
+}
+
 // Per-user create-allowlist pickers (allowed_user_ids / blocked_user_ids). Search is server-side
-// (/users/search, scoped + rate-limited); the admin /users list is fetched once only to resolve the
+// (the administrators' directory, _adminUserSearch); the admin /users list is fetched once only to resolve the
 // stored ids of an existing tag into usernames for the chips. All rendering is textContent/DOM.
 async function loadShareTagUsers() {
     try {
@@ -12391,7 +12401,7 @@ function _tagUserSearch(kind) {
     if (!host) return;
     const q = (_stEl(search)?.value || '').trim();
     if (q.length < 2) { host.replaceChildren(); _collapseTagUser(kind); return; }
-    apiRequest(`/users/search?q=${encodeURIComponent(q)}`, { silent: true }).then(users => {
+    _adminUserSearch(q).then(users => {
         if (seq !== _tagUserSearchSeq[kind]) return;  // a newer keystroke superseded this one
         _renderTagUserResults(kind, Array.isArray(users) ? users : []);
     }).catch(() => {
@@ -13313,7 +13323,7 @@ async function _testUserSearch(q) {
     if (q.length < 2) { results.replaceChildren(); search.setAttribute('aria-expanded', 'false'); return; }
     const seq = ++_testSearchSeq;
     try {
-        const data = await apiRequest('/users/search?q=' + encodeURIComponent(q), { silent: true });
+        const data = await _adminUserSearch(q);
         if (seq !== _testSearchSeq) return;   // drop a stale/out-of-order response
         results.replaceChildren();
         (data || []).slice(0, 8).forEach(u => {

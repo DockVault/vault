@@ -16,7 +16,7 @@ _ACTION_KEYS = {"email_change", "email_confirm", "password_reset", "account_invi
                 "account_changed_by_admin", "administrator_added", "ssh_keys_adder_left", "sign_in_method_changed",
                 "retention_change", "sign_in_policy_change", "admin_access_change", "auditor_right",
                 "recorded_values_removal",
-                "expiry_reminder", "receiver_upload_received"}
+                "expiry_reminder", "receiver_upload_received", "contact_request_received"}
 
 
 def _defaults(admin):
