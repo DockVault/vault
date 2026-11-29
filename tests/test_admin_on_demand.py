@@ -622,7 +622,8 @@ def test_a_start_answers_running_until_and_port_and_a_second_start_leaves_the_ru
                                     "port": 8001}
     whole, code = host.ask("status")
     assert code == 0 and whole == {"ok": True, "surface": "user",
-                                   "admin_surface": {"running": True, "stopping": False, "until": until}}
+                                   "admin_surface": {"running": True, "starting": False, "stopping": False,
+                                                     "until": until}}
     stopped, code = host.ask("admin-surface", "stop")
     assert code == 0 and stopped["running"] is False and stopped["until"] is None
     assert host.spawned[0].stdin.lines == ["stop stopped\n"]
@@ -634,6 +635,10 @@ def test_a_start_answers_starting_when_it_does_not_serve_within_the_wait(host, m
     host.start_launcher()
     answer, code = host.ask("admin-surface", "start", "--minutes", "30")
     assert code == 0 and answer["running"] is False and answer["starting"] is True and answer["until"]
+    # The general status says it is starting too, not that it is off.
+    whole, code = host.ask("status")
+    assert code == 0 and whole["admin_surface"] == {"running": False, "starting": True, "stopping": False,
+                                                    "until": answer["until"]}
 
 
 def test_a_start_whose_process_exits_before_it_serves_is_refused_with_its_exit_status(host):
@@ -782,5 +787,5 @@ def test_the_actions_answer_before_the_web_app_is_loaded(tmp_path):
     assert found["loaded"] == [], found
     answers = [json.loads(ln) for ln in proc.stdout.splitlines() if ln.strip()]
     assert len(answers) == 5 and answers[3] == {"ok": True, "surface": "user",
-                                                "admin_surface": {"running": False, "stopping": False,
-                                                                  "until": None}}
+                                                "admin_surface": {"running": False, "starting": False,
+                                                                  "stopping": False, "until": None}}

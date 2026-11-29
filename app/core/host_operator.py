@@ -46,7 +46,8 @@ ADMIN_API_PORT for N minutes (at most ADMIN_ON_DEMAND_MAX_MINUTES; a start while
 ``port`` (inside the container); ``start`` answers within a few seconds, ``starting`` until the administration serves,
 so the caller asks ``status`` after it, and is refused when the process exited before it served. Its start, its stop and
 its end are each recorded in Activity, the first two as ``operator@host``. ``status`` alone says which surface the web
-address serves (``user`` on demand, ``combined`` otherwise) and, on demand, whether the administration runs. These four
+address serves (``user`` on demand, ``combined`` otherwise) and, on demand, whether the administration runs or is
+starting (``admin_surface``: ``running``, ``starting``, ``stopping``, ``until``). These four
 answer before the web app is loaded, and so within a short alarm.
 
 ``admin-access`` shows where the administration can be reached from: ADMIN_ALLOWED_NETWORKS and
@@ -613,8 +614,8 @@ def before_the_app(args, *, run_dir=None, clock=None, sleep=None):
             answer = {"ok": True, "surface": "user" if on_demand else "combined"}
             if on_demand:
                 view = aod.admin_view(_launcher_state(run_dir))
-                answer["admin_surface"] = {"running": view["running"], "stopping": view["stopping"],
-                                           "until": view["until"]}
+                answer["admin_surface"] = {"running": view["running"], "starting": view["starting"],
+                                           "stopping": view["stopping"], "until": view["until"]}
             return answer, 0
         if args.what is None:
             return {"ok": False, "error": WHAT_TO_DO}, 2

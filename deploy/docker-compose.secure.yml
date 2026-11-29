@@ -18,6 +18,9 @@
 # generates certs/{cert.pem,key.pem} there, and starts this file. Manual start
 # (from the repo root; the root docker-compose.secure.yml shim auto-loads ./.env):
 #   docker compose -f docker-compose.secure.yml up --build -d --force-recreate --remove-orphans
+# With ADMIN_SURFACE=on_demand in .env, name the file that publishes the administration's port as well, in this
+# command and every other one you run by hand (dockvault.py names it for you):
+#   docker compose -f docker-compose.secure.yml -f deploy/docker-compose.admin-on-demand.yml up --build -d --force-recreate --remove-orphans
 #
 # Differences from deploy/docker-compose.yml (the local dev stack):
 #   - the app publishes 443:8000 (not 8200:8000) and runs with
@@ -166,6 +169,8 @@ services:
       # WEB_HOST_PORT / SFTP_HOST_PORT in .env to publish on a different host port (the container
       # keeps 8000/2222); dockvault.py can pick free ports for you. WEB_BIND=127.0.0.1 publishes the
       # web port on this host's loopback only (for a reverse proxy on this host; see .env.example).
+      # The administration on demand's port is not published here: deploy/docker-compose.admin-on-demand.yml
+      # publishes it, on 127.0.0.1 alone, and dockvault.py adds that file only when ADMIN_SURFACE=on_demand.
       - "${WEB_BIND:+${WEB_BIND}:}${WEB_HOST_PORT:-443}:8000"
       - "${SFTP_HOST_PORT:-2322}:2222"
     depends_on:

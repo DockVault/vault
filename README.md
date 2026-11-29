@@ -143,6 +143,11 @@ docker compose -f docker-compose.secure.yml pull
 docker compose -f docker-compose.secure.yml up -d
 ```
 
+With `ADMIN_SURFACE=on_demand` in `.env` (see [Administration on its own address](#administration-on-its-own-address)),
+name the second file in each of these commands, as in
+`docker compose -f docker-compose.secure.yml -f deploy/docker-compose.admin-on-demand.yml up -d --build`:
+a container started without it does not publish the administration's port.
+
 > **Never add `--build` while `DOCKVAULT_IMAGE` names a release.** Compose tags a local build with
 > whatever that variable says, so the build would replace the published image under its own version
 > tag — and the deployment would then report a version it is not running.
@@ -225,6 +230,10 @@ docker compose -f docker-compose.secure.yml --profile split rm -s -f vault-api v
 docker compose -f docker-compose.secure.yml up --build -d --force-recreate --remove-orphans
 ```
 
+With `ADMIN_SURFACE=on_demand` in `.env`, the `up` that brings back `combined` names the second file, as in
+`docker compose -f docker-compose.secure.yml -f deploy/docker-compose.admin-on-demand.yml up --build -d --force-recreate --remove-orphans`,
+or the container does not publish the administration's port (the split layout does not run it at all).
+
 If Compose says an existing volume does not match the configuration and asks to recreate it with
 data loss, answer **no**. Use `dockvault.py setup`, which takes the safe default without exposing
 that prompt, and resolve the deployment/environment pairing before retrying. Keep `-v` out of
@@ -248,6 +257,119 @@ data volumes.
 The **local HTTP trial** (`docker compose up`) always runs the simple two-container dev stack; the
 combined/split choice applies to the production `docker compose.secure.yml` stack.
 
+Apart from the layout, `ADMIN_SURFACE` says where the administration is served: at the web address with
+everything else (`combined`, the default), or only on demand, opened from the server for a set time on a port
+of its own (`on_demand`), which only the combined layout runs. See
+[Administration on its own address](#administration-on-its-own-address).
+
+## Administration on its own address
+
+With `ADMIN_SURFACE=on_demand` in `.env`, the web address serves only what people use: their own vaults and
+files, sharing, and the sign-in. Every administration address answers 404 there, and an administrator who signs
+in there works as a user. The administration (users, settings, Activity, email) opens only when the server's
+operator starts it from the server, for a set time, on a port of its own that is published on the server's
+loopback address (`127.0.0.1`) and nowhere else, so nothing on the network reaches it; you reach it through an
+SSH tunnel to the server. Someone who has an administrator's password then still finds no administration at the
+web address. Only the combined layout (`COMPOSE_PROFILES=combined`) runs it; the split layout cannot.
+
+`python dockvault.py setup` asks for it ("Serve the administration only on demand", or
+`--admin-surface on_demand`) and writes these lines; the commented ones are the defaults:
+
+```bash
+ADMIN_SURFACE=on_demand
+ADMIN_ALLOWED_NETWORKS=gateway
+# ADMIN_API_PORT=8001
+# ADMIN_HOST_PORT=
+# ADMIN_ON_DEMAND_MAX_MINUTES=120
+# ADMIN_SURFACE_URL=
+```
+
+`ADMIN_API_PORT` is the port inside the container, `ADMIN_HOST_PORT` the port on `127.0.0.1` (the same number
+when it is empty), and `ADMIN_ON_DEMAND_MAX_MINUTES` the longest one run may last. The administration is never
+started while `ADMIN_ALLOWED_NETWORKS` is empty, since it listens on the container's network address. A browser
+on the server, or at the end of an SSH tunnel to it, arrives through Docker's port publishing, from the
+container's gateway, which the word `gateway` allows and nothing else; setup writes it when the list is empty,
+and never changes a list you wrote. A list of your own that names neither `gateway` nor the gateway's address
+refuses every connection through that publish, and setup, `status` and `admin` say so: add `gateway` to the list
+to let them in. The container does not start while its port on the server is taken, so setup asks for a free
+one (`--admin-host-port` sets it without asking), and `restart` and `start` refuse before they take anything
+down. It cannot be the web port or SFTP's (`WEB_HOST_PORT`, `SFTP_HOST_PORT`), which the container publishes
+already: setup refuses that, and `status` flags it. `.env` is read as Compose reads it: when a name is set on
+more than one line, the last one counts, and `status` says when `ADMIN_SURFACE` is.
+
+`dockvault.py` adds `deploy/docker-compose.admin-on-demand.yml`, which publishes that port on `127.0.0.1` alone,
+to every compose command it runs while `.env` says `ADMIN_SURFACE=on_demand`, and to none otherwise: a
+deployment that serves the administration at its web address publishes nothing more than it always did.
+Setting `ADMIN_SURFACE=combined` again and running `python dockvault.py restart` takes the port away. Take
+`gateway` out of `ADMIN_ALLOWED_NETWORKS` then too, or put your own list back: left there, it hides the
+administration from people who reach the web address directly, and lets in every connection Docker relays
+(`status` warns while it is so; the tool never changes the list). If you run Compose yourself on an on-demand
+deployment, name both files in every command, as in
+`docker compose -f docker-compose.secure.yml -f deploy/docker-compose.admin-on-demand.yml up -d`; a container
+recreated without the second file does not publish the port, and `admin status` says so.
+
+```bash
+python dockvault.py admin start --minutes 30   # open it for 30 minutes (1 to ADMIN_ON_DEMAND_MAX_MINUTES)
+python dockvault.py admin status               # off, starting, running or stopping; until when; how to reach it
+python dockvault.py admin stop                 # close it now
+python dockvault.py admin access               # where the administration may be reached from
+python dockvault.py admin access clear         # remove the narrowing set in Settings, Security
+```
+
+`admin start` without `--minutes` asks how long, 30 minutes by default; a number outside 1 to
+`ADMIN_ON_DEMAND_MAX_MINUTES` is refused before the vault is asked. A start while it runs leaves the run as it
+is. `admin start` waits up to a minute for it to serve and then says how to reach it, as `admin status` does
+while it runs; both give the end in UTC and in the server's local time, with the minutes left. A refusal prints
+the vault's own sentence and exits with status 2. The menu (`python dockvault.py`) has the same entries under
+Administration, and `python dockvault.py status` says whether it runs.
+
+**Reaching it.** The administration uses the web address's certificate, made for the vault's name
+(`SERVER_NAME`), and a certificate holds at any port, so open the administration at that name. A browser that
+trusts that certificate (Let's Encrypt, your own authority, or setup's self-signed certificate once you have added
+`certs/cert.pem` to that computer's trust store, as for the web address) trusts this address too; with a
+self-signed certificate it does not trust yet, it warns here as it does at the web address, and `admin status`
+says when the certificate is self-signed. At `https://localhost:8001` or `https://127.0.0.1:8001` a browser warns
+that the name does not match. Never accept either warning: trust the certificate first, or open the name. From
+your computer, open the tunnel (`admin status` prints these lines with your name and port):
+
+```bash
+ssh -L 8001:127.0.0.1:8001 you@<ssh-address>
+```
+
+Use the server's SSH address there (its IP address, or another name than `vault.example.com`): the hosts-file
+line below sends `vault.example.com` to your own computer, so a tunnel opened again to that name would go
+nowhere. While you administer, add the line `127.0.0.1 vault.example.com` to that computer's hosts file
+(`/etc/hosts`; on Windows `C:\Windows\System32\drivers\etc\hosts`), and open `https://vault.example.com:8001`.
+Remove the line when you are done: while it is there, that computer looks for `vault.example.com` on itself, so
+the web address does not open on it. Nothing more needs setting: the vault's Host check compares a name without
+its port, and `ALLOWED_HOSTS` already lists the vault's name. With `ADMIN_ALLOWED_HOSTS` set, open it at a name
+that list holds, and one the certificate names. A vault named by an IP address has a certificate for that address,
+which a tunnel cannot give a browser: give it a host name. `ADMIN_SURFACE_URL` (for example
+`https://vault.example.com:8001`) shows administrators a link to the administration in the web app, and
+`admin status` prints it.
+
+**Who signs in there.** Administrators, those who hold a management grant (to view or to manage users), and
+auditors whose right is in force; anyone else is refused as a wrong password is, and so is a temporary
+credential. A passkey works only at the address it was made at, and a sign-in through a provider returns to the
+web address, so sign in there with your password and an authenticator code (or a recovery code). An
+administrator whose only second factor is a passkey cannot sign in there: add an authenticator app at the web
+address first, or keep recovery codes at hand.
+
+**It ends.** At the end of its time, at `admin stop`, or when the container stops or restarts: a run never
+survives a restart. The sessions made there end with it (each sign-in there expires by the run's end), and a
+start ends any session an earlier run left.
+
+**What Activity records.** The start, with its minutes and its port, and the stop, each as `operator@host`; its
+end, when its time is up or its process stopped; the sign-ins there, as anywhere; and each attempt to reach an
+administration address from outside `ADMIN_ALLOWED_NETWORKS` or `ADMIN_ALLOWED_HOSTS`, at most once per source
+every five minutes.
+
+**Where it may be reached from**, on every deployment (combined too): `admin access` shows the `.env` lists, the
+narrowing administrators set in Settings, Security (they may narrow the lists there, never widen them), and what
+the vault says of them at its start. `admin access clear` removes that narrowing, both lists, whatever
+`SETTINGS_LOCKED_KEYS` says, once you type `clear-admin-access` (or give `--confirm clear-admin-access`); it is
+recorded as `operator@host`, every administrator is told, and the web processes take it up within seconds.
+
 ## Everyday commands
 
 Once set up, drive the deployment through `dockvault.py` instead of raw `docker compose`:
@@ -264,6 +386,16 @@ python dockvault.py restart    # recreate (down + start), health-checked; picks 
 config); `down` mirrors `docker compose down` (the containers are removed, clearing those secrets — it
 never passes `-v`, so your data volumes always survive). To clear *every* at-rest copy of the secrets in
 one step, use `python dockvault.py down --lock` (removes the containers **and** seals `.env`).
+
+Where the administration is served on demand, it is opened and closed from the server (see
+[Administration on its own address](#administration-on-its-own-address)):
+
+```bash
+python dockvault.py admin start --minutes 30   # open the administration for 30 minutes, on 127.0.0.1 only
+python dockvault.py admin status               # whether it runs, until when, and how to reach it
+python dockvault.py admin stop                 # close it now; its sessions end with it
+python dockvault.py admin access               # where the administration may be reached from (every deployment)
+```
 
 ### Account changes from the host
 
@@ -507,6 +639,11 @@ docker compose -f docker-compose.secure.yml up -d
 git pull
 docker compose -f docker-compose.secure.yml up -d --build   # or `docker compose up -d --build` for the local trial
 ```
+
+On a deployment with `ADMIN_SURFACE=on_demand`, name the second file in these commands too, as in
+`docker compose -f docker-compose.secure.yml -f deploy/docker-compose.admin-on-demand.yml up -d`, or upgrade with
+`python dockvault.py update`, which names it: a container recreated without it does not publish the
+administration's port ([Administration on its own address](#administration-on-its-own-address)).
 
 Re-running `dockvault.py setup` also upgrades, keeping your `.env` and data. It follows whichever
 path `DOCKVAULT_IMAGE` describes — pulling a release-image deployment, rebuilding a source one — so
@@ -897,6 +1034,9 @@ The [hardening guide](docs/guides/hardening.md#sign-in-passkeys-and-single-sign-
   `SFTP_KEX_POLICY=pq-required` refuses clients that do not offer it (see `.env.example`).
 - **Container hardening:** runs as a non-root user on a read-only root filesystem with no
   new privileges; login throttling and account lockout are built in.
+- **Administration:** `ADMIN_SURFACE=on_demand` keeps it off the web address; it opens from the server for a set
+  time, on `127.0.0.1` alone (see [Administration on its own address](#administration-on-its-own-address)).
+  `ADMIN_ALLOWED_NETWORKS` and `ADMIN_ALLOWED_HOSTS` limit where it may be reached from in every mode.
 - **Secrets:** all keys and passwords come from `.env`. Use fresh encryption/JWT keys per deployment.
 - **What the operator can do outside the app**, what stays the operator's to do, and how compliance access is run
   safely: the [hardening guide](docs/guides/hardening.md).
