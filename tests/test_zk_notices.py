@@ -469,10 +469,13 @@ def test_when_a_key_was_set_up_is_told_only_for_someone_the_caller_could_share_w
     administrator changed the account. For anyone the caller could not pick there, that would say of any
     account that an administrator changed its sign-in details: the lookup leaves both out."""
     from app.api import ecc_router as E
-    from app.core.models import UserKeyPair, user_groups
+    from app.core.models import Contact, SystemSetting, UserKeyPair, VaultMemberKey, user_groups
     from _async_run import run_coroutine
     engine = world.db.get_bind()
-    for table in (UserKeyPair.__table__, user_groups):
+    # The lookup asks first whether the caller may reach the person (the discovery policy, read from the settings,
+    # the caller's contacts, and the vaults they share with the person); nothing set there, as here, reaches everyone.
+    for table in (UserKeyPair.__table__, user_groups, SystemSetting.__table__, Contact.__table__,
+                  VaultMemberKey.__table__):
         table.create(engine, checkfirst=True)
     monkeypatch.setattr(E, "_ecc_rate_limit", lambda *a, **k: None)
     monkeypatch.setattr(E, "_manages_any_vault", lambda db, user: True)

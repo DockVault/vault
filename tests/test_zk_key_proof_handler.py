@@ -46,8 +46,8 @@ import zk_key_proof_reference as ref  # noqa: E402
 from app.api import ecc_router as E  # noqa: E402
 from app.core.key_wrap_algorithms import DIRECT_DEK_ALGO, TEAMPRIV_ALGO  # noqa: E402
 from app.core.models import (  # noqa: E402
-    AuditLog, RoleEnum, User, UserKeyPair, Vault, VaultKeyProof, VaultMemberIndexKey, VaultMemberKey,
-    ZkKeyProofChallenge, vault_members,
+    AuditLog, Contact, RoleEnum, SystemSetting, User, UserKeyPair, Vault, VaultKeyProof, VaultMemberIndexKey,
+    VaultMemberKey, ZkKeyProofChallenge, vault_members,
 )
 from app.core.security import encrypt_secret  # noqa: E402
 from app.services.zk_key_proof import KeyProofRefusal  # noqa: E402
@@ -103,9 +103,11 @@ def world(monkeypatch):
     monkeypatch.setattr(fixed_step_up, "enforce", step_up)
     with tempfile.TemporaryDirectory() as tmp:
         engine = sa.create_engine(f"sqlite:///{Path(tmp) / 'zk.db'}", connect_args={"check_same_thread": False})
+        # The settings and the contacts too: a share first asks whether the caller may reach the person (the
+        # discovery policy and the caller's contacts); nothing set there, as here, reaches everyone.
         for table in (User.__table__, Vault.__table__, vault_members, VaultMemberKey.__table__,
                       UserKeyPair.__table__, VaultMemberIndexKey.__table__, VaultKeyProof.__table__,
-                      ZkKeyProofChallenge.__table__, AuditLog.__table__):
+                      ZkKeyProofChallenge.__table__, AuditLog.__table__, SystemSetting.__table__, Contact.__table__):
             table.create(engine)
         yield World(sessionmaker(bind=engine, autocommit=False, autoflush=False), audit, state)
         engine.dispose()

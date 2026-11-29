@@ -828,6 +828,18 @@ How people find each other, and contacts:
   typed; and `contact_request_accepted`, `contact_request_declined`, `contact_request_withdrawn` and
   `contact_removed`, each naming the other account's id. A lookup by username
   records nothing, as a search never did.
+- Where one person reaches another (a share pushed to named people, a vault's member, a zero-knowledge vault's key,
+  invitation or public-key lookup, a note sent), the person reached must be one the other may reach: with
+  `share_with_contacts_only`, or when they chose contacts, one of their contacts; otherwise anyone who may find them.
+  Someone who already shares the vault is outside this: a member's level may be changed and their pending key given,
+  and the key lookup answers anyone who shares a vault with the one asking. Nothing more is stored for it. With
+  `share_with_contacts_only`, or `default_reachable_by` contacts, a share to a department or to anyone with the
+  link, and a department's access to a vault, are refused. A person's own `reachable_by` contacts does not take them
+  out of a department an administrator placed them in: what is shared with that department still reaches them.
+  Under `exact_username` or `off`, or with `share_with_contacts_only`, a vault's member list shows its owner or a
+  manager the email addresses of their own contacts only (the others by username); under `prefix` without it, also
+  those of members whom anyone may find, so a member who chose to be found by contacts or by nobody shows their
+  address to their contacts only. With nothing set, every member's, as before.
 - Notifications (see [`notifications`](#audit-and-security-records)): that someone wants to add the person as a
   contact, and that someone accepted their request, each naming only that someone's username. Emails (see
   [Email](#email)): "Contact request received", off until an administrator turns it on, naming only the username of

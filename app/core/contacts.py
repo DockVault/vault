@@ -10,7 +10,9 @@ its .env value, whatever the store says, and PUT /settings refuses a change to i
   email address, one account or none, with the person's own contacts as the only suggestions. ``off``: nobody is
   found.
 - ``share_with_contacts_only`` (SHARE_WITH_CONTACTS_ONLY): whether people may share only with their accepted
-  contacts. Kept and answered here; the places one person reaches another ask it in a later change.
+  contacts: every place one person reaches another asks it (may_reach), and a share to a department or to anyone
+  inside by link, and a vault's access for a department, are refused (bound_to_contacts), as they are under
+  ``default_reachable_by`` contacts.
 - ``default_findable_by`` (DEFAULT_FINDABLE_BY) and ``default_reachable_by`` (DEFAULT_REACHABLE_BY): what a person who
   chose nothing has for "who may find me" (``anyone``, ``contacts``, ``nobody``) and for "who may share with me or
   invite me" (``anyone``, which is anyone who may find me, or ``contacts``).
@@ -48,7 +50,24 @@ and a request that was not delivered (nobody by that name, one hidden from the a
 requests waiting) writes nothing that names its target: no row, no notice, and an audit row with no target. Only a
 first delivery tells the target. Asking someone who asked you already makes you contacts, whatever became of your own
 earlier request. Accepting deletes the request and makes the contact in one transaction; declining keeps it; removing
-a contact stops what a contact may do from then on. A suspended account is answered as one that is gone.
+a contact stops what a contact may do from then on (new reach only: a membership, a key, an invitation, a share or a
+note given before stays). A suspended account is answered as one that is gone.
+
+Who a person ``me`` may reach (may_reach: share with by name, add to a vault, give a vault's key or an invitation to
+one, look up the key of, send a note to): themselves; one of their contacts that is active, whatever that contact
+chose (never through a temporary credential, which is nobody's contact); or, while share_with_contacts_only is off,
+one whose "who may share with me" in force is anyone and whom anyone may find ("anyone who may find me", with no
+record of any search: under prefix and exact_username one findable by anyone, under off nobody). The person must also
+be active and not external: always where a place always asked it (a share, a note), and elsewhere once anything is
+set, the policy or the person's own choice (ONCE_SET), so every mode answers a switched-off or external account as
+nobody. Under directory_search_scope ``same_department`` a share pushed to named people also needs a shared
+department, as it always did. An administrator acting with administrator power is bound by neither the rule nor the
+department, as the department never bound them. Someone a place already relates the actor to is outside the rule
+there, as nothing new reaches them: a vault's member for a change of their level, their pending key or an invitation
+to set one up, and for the key lookup anyone who shares a vault with the actor (or the vault's next key could not be
+given to its members). With nothing set everyone passes the rule, so each place reaches whom it always did. The rule
+is the WHERE of the one statement that reads the person, so a person who does not exist and one out of reach are
+answered alike, through the same statements.
 
 A request, an acceptance and a removal take the pair's turn (an advisory lock on PostgreSQL, PAIR_LOCK) before they
 read what the pair has, so two at once between the same two people make one contact or one request; the primary key
@@ -150,6 +169,12 @@ NOT_FOR_TEMPORARY = "A temporary credential cannot look people up or make contac
 NOT_FOR_EXTERNAL = "This account cannot look people up or make contacts."
 TOO_MANY_WAITING = ("You have {n} contact requests waiting for an answer, the most there may be. Withdraw some, or wait "
                     "for answers, before you send another.")
+# What the contacts rule answers a share or a vault's access for people it does not name one by one
+# (bound_to_contacts).
+CONTACTS_ONLY_AUDIENCE = ("Here people are shared with one by one, through their contacts: choose the people to share "
+                          "with, not a department or anyone who has the link.")
+CONTACTS_ONLY_DEPARTMENT = ("Here people are given access one by one, through their contacts, so a department cannot "
+                            "be given access.")
 
 
 class Policy(NamedTuple):
@@ -410,6 +435,177 @@ async def answer_no_sooner(started: float) -> None:
         await asyncio.sleep(left)
 
 
+# --------------------------------------------------------------------------- who may be reached
+
+def _acts_as_admin(actor) -> bool:
+    from app.core.admin_power import acts_as_admin
+    return acts_as_admin(actor)
+
+
+def _is_temporary(actor) -> bool:
+    return bool(getattr(actor, "_is_temp_session", False))
+
+
+def reach_rule(me_id, pol: Policy, *, through_contacts: bool = True):
+    """The condition on ``users`` for the accounts ``me_id`` may reach under ``pol`` (the module docstring):
+    ``me_id`` themselves; a contact that is active (a suspended one is gone; ``through_contacts=False`` leaves the
+    contacts out: a temporary credential); or, while share_with_contacts_only is off and discovery is not off, one
+    whose "who may share with me" and "who may find me" in force are both anyone. A value of either that cannot be
+    read is not anyone."""
+    from sqlalchemy import and_, func, or_
+    from app.core.models import User
+    ways = [User.id == me_id]
+    if not pol.contacts_only and pol.discovery != OFF:
+        ways.append(and_(func.coalesce(User.reachable_by, pol.reachable) == ANYONE,
+                         func.coalesce(User.findable_by, pol.findable) == ANYONE))
+    if through_contacts:
+        ways.append(and_(User.is_active == True, contact_exists(me_id, User.id)))  # noqa: E712
+    return or_(*ways)
+
+
+# What a deployment that sets nothing has in force (SHIPPED).
+NOTHING_SET = Policy(SHIPPED[DISCOVERY_KEY], SHIPPED[CONTACTS_ONLY_KEY], SHIPPED[FINDABLE_KEY], SHIPPED[REACHABLE_KEY])
+# ``standing`` for a place that never asked it: asked once anything is set, the policy or the person's own choice, so
+# every mode answers a switched-off or external account as nobody, while a deployment that sets nothing reaches them
+# as it always did.
+ONCE_SET = "once_set"
+
+
+def _standing(pol: Policy, standing):
+    """The condition on ``users`` that ``standing`` asks under ``pol`` (reach_conditions), or None."""
+    from sqlalchemy import and_, or_
+    from app.core.models import RoleEnum, User
+    stands = and_(User.is_active == True, User.role != RoleEnum.EXTERNAL)  # noqa: E712
+    if standing is True or (standing == ONCE_SET and pol != NOTHING_SET):
+        return stands
+    if standing == ONCE_SET:
+        return or_(and_(User.findable_by.is_(None), User.reachable_by.is_(None)), stands)
+    return None
+
+
+def reach_conditions(actor, pol: Policy, *, standing=False, scope: Optional[str] = None, exempt=None) -> list:
+    """The conditions on ``users`` for the accounts ``actor`` may reach under ``pol``: ``standing``, active and not
+    external (True where a place always asked it; ONCE_SET where it never did: once the policy or the person's own
+    choice is set); ``scope``, the deployment's directory_search_scope where a place always applied it
+    (``same_department``: sharing a department with ``actor``; None where it never applied); and the rule
+    (reach_rule). An administrator acting with administrator power passes the scope and the rule. ``exempt``: a
+    condition on ``users`` for people the place already relates the actor to (a member of the vault in hand), who are
+    outside all of it: the place reaches nobody new in them."""
+    from sqlalchemy import and_, or_, true
+    conditions = []
+    stands = _standing(pol, standing)
+    if stands is not None:
+        conditions.append(stands)
+    if not _acts_as_admin(actor):
+        if scope == "same_department":
+            conditions.append(same_department(actor.id))
+        conditions.append(reach_rule(actor.id, pol, through_contacts=not _is_temporary(actor)))
+    if exempt is not None:
+        return [or_(exempt, and_(true(), *conditions))]
+    return conditions
+
+
+def member_of(vault_id):
+    """The condition that a user holds a member row on the vault ``vault_id``: someone its owner and managers see in
+    its member list already."""
+    from sqlalchemy import exists
+    from app.core.models import User, vault_members
+    return exists().where(vault_members.c.vault_id == vault_id, vault_members.c.user_id == User.id)
+
+
+def shares_a_vault_with(me_id, *, within=None):
+    """The condition that a user owns, is a member of, or holds an active key of a vault that ``me_id`` owns, is a
+    member of or holds an active key of (``within``: only those vaults among these ids): someone ``me_id`` sees
+    already in that vault's owner, member list or key holders. The key lookup answers them whatever the rule says,
+    or a vault's members could not be given its next key."""
+    from sqlalchemy import and_, exists, or_, select, union
+    from app.core.models import User, Vault, VaultMemberKey, vault_members
+    # The vaults of ``me_id``, from tables of their own, so nothing in them is read as the other person's rows.
+    owned, member, key = Vault.__table__.alias(), vault_members.alias(), VaultMemberKey.__table__.alias()
+    ways = ((owned.c.id, owned.c.owner_id == me_id), (member.c.vault_id, member.c.user_id == me_id),
+            (key.c.vault_id, and_(key.c.user_id == me_id, key.c.is_active == True)))  # noqa: E712
+    mine = select(union(*(select(column.label("vid")).where(condition,
+                                                             *(() if within is None else (column.in_(within),)))
+                          for column, condition in ways)).subquery().c.vid)
+    return or_(exists().where(Vault.owner_id == User.id, Vault.id.in_(mine)),
+               exists().where(vault_members.c.user_id == User.id, vault_members.c.vault_id.in_(mine)),
+               exists().where(VaultMemberKey.user_id == User.id, VaultMemberKey.is_active == True,  # noqa: E712
+                              VaultMemberKey.vault_id.in_(mine)))
+
+
+def _read_ids(target_ids) -> list:
+    """``target_ids`` as UUIDs; one that does not read as one is nobody."""
+    ids = []
+    for raw in target_ids:
+        try:
+            ids.append(raw if isinstance(raw, uuid.UUID) else uuid.UUID(str(raw)))
+        except (ValueError, TypeError, AttributeError):
+            continue
+    return ids
+
+
+def may_reach(db, actor, target_ids, pol: Policy, *, standing=False, scope: Optional[str] = None,
+              exempt=None) -> set:
+    """The ids among ``target_ids`` that ``actor`` may reach under ``pol`` (reach_conditions), as strings, from one
+    statement. One that does not exist, does not read as an id, or is out of reach is left out alike."""
+    from app.core.models import User
+    ids = _read_ids(target_ids)
+    if not ids:
+        return set()
+    rows = db.query(User.id).filter(User.id.in_(ids), *reach_conditions(actor, pol, standing=standing,
+                                                                      scope=scope, exempt=exempt)).all()
+    return {str(r[0]) for r in rows}
+
+
+def reachable_account(db, actor, target_id, pol: Policy, *, standing=False, scope: Optional[str] = None,
+                      exempt=None):
+    """The account ``target_id`` when ``actor`` may reach it under ``pol`` (reach_conditions), else None, from one
+    statement: nobody by that id, an id that does not read as one, and one out of reach are the same None."""
+    from app.core.models import User
+    ids = _read_ids([target_id])
+    if not ids:
+        return None
+    return db.query(User).filter(User.id == ids[0], *reach_conditions(actor, pol, standing=standing,
+                                                                      scope=scope, exempt=exempt)).first()
+
+
+def bound_to_contacts(actor, pol: Policy) -> bool:
+    """Whether the contacts rule binds ``actor`` for what names nobody to check (a share to a department or to anyone
+    inside by link, a vault's access for a department), which it then refuses (CONTACTS_ONLY_AUDIENCE,
+    CONTACTS_ONLY_DEPARTMENT): when the deployment's own "who may share with a person" in force is contacts
+    (share_with_contacts_only, or default_reachable_by contacts), and ``actor`` does not act with administrator
+    power. A person's own reachable_by does not take them out of a department an administrator placed them in: a
+    department's share and access reach every member, as they always did."""
+    return reachable_in_force(None, pol) == CONTACTS and not _acts_as_admin(actor)
+
+
+def emails_shown(db, viewer, member_ids, pol: Policy):
+    """Whose email addresses a vault's member list shows ``viewer`` (ids as strings), or None for everyone's: to an
+    administrator acting with administrator power. Else ``viewer``'s own and their contacts' (a temporary credential
+    has no contacts), and, under prefix with share_with_contacts_only off, every member whom anyone may find
+    (findable_by in force anyone): the others' are not found by an email address, under exact_username or off nobody's
+    is, and with share_with_contacts_only a member list must not hand a manager the addresses of people they never
+    made contact with. With nothing set, as always, everyone's."""
+    from sqlalchemy import and_, func, or_
+    from app.core.models import Contact, User
+    if _acts_as_admin(viewer):
+        return None
+    shown = {str(viewer.id)}
+    ids = _read_ids(member_ids)
+    if not ids:
+        return shown
+    if pol.discovery == PREFIX and not pol.contacts_only:
+        shown |= {str(r[0]) for r in db.query(User.id).filter(
+            User.id.in_(ids), func.coalesce(User.findable_by, pol.findable) == ANYONE).all()}
+    if not _is_temporary(viewer):
+        rows = db.query(Contact.user_a_id, Contact.user_b_id).filter(or_(
+            and_(Contact.user_a_id == viewer.id, Contact.user_b_id.in_(ids)),
+            and_(Contact.user_b_id == viewer.id, Contact.user_a_id.in_(ids)))).all()
+        for a, b in rows:
+            shown.add(str(b) if str(a) == str(viewer.id) else str(a))
+    return shown
+
+
 # --------------------------------------------------------------------------- the pair's turn
 
 def _on_postgres(db) -> bool:
@@ -663,12 +859,15 @@ def _register() -> None:
          "prefix (the default): the start of a username or an email address. exact_username: only a username typed "
          "exactly, never an email address, with a person's own contacts as suggestions. off: nobody is found."),
         (CONTACTS_ONLY_KEY, "Share only with contacts",
-         "On: people share only with the contacts they accepted. Off (the default): with anyone they may find."),
+         "On: people share only with the contacts they accepted, and a share to a department or to anyone with the "
+         "link, and a department's access to a vault, are refused. Off (the default): with anyone they may find."),
         (FINDABLE_KEY, "Who may find a person, unless they choose",
          "anyone (the default), contacts or nobody: what a person who chose nothing has for who may find them."),
         (REACHABLE_KEY, "Who may share with a person, unless they choose",
          "anyone who may find them (the default) or contacts: what a person who chose nothing has for who may share "
-         "with them or invite them."),
+         "with them or invite them. contacts also refuses a share to a department or to anyone with the link, and a "
+         "department's access to a vault. A person's own choice of contacts does not take them out of a department "
+         "an administrator placed them in: what is shared with that department reaches them."),
     )
     for key, label, help_ in entries:
         if key not in registry._LISTED:

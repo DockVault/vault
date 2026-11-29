@@ -46,7 +46,7 @@ set_bare_api_env()
 from app.api import ecc_router as E  # noqa: E402
 from app.core.key_wrap_algorithms import DIRECT_DEK_ALGO, TEAMPRIV_ALGO  # noqa: E402
 from app.core.models import (  # noqa: E402
-    RoleEnum, User, UserKeyPair, Vault, VaultMemberIndexKey, VaultMemberKey, vault_members,
+    Contact, RoleEnum, SystemSetting, User, UserKeyPair, Vault, VaultMemberIndexKey, VaultMemberKey, vault_members,
 )
 
 pytestmark = pytest.mark.unit
@@ -88,9 +88,11 @@ def Session(monkeypatch):
     with tempfile.TemporaryDirectory() as tmp:
         engine = sa.create_engine(f"sqlite:///{Path(tmp) / 'zk.db'}",
                                   connect_args={"check_same_thread": False})
+        # The settings and the contacts too: a share first asks whether the caller may reach the person (the
+        # discovery policy and the caller's contacts); nothing set there, as here, reaches everyone.
         for table in (User.__table__, Vault.__table__, vault_members,
                       VaultMemberKey.__table__, UserKeyPair.__table__,
-                      VaultMemberIndexKey.__table__):
+                      VaultMemberIndexKey.__table__, SystemSetting.__table__, Contact.__table__):
             table.create(engine)
         # The application's own session flags (app/core/database.py).
         yield sessionmaker(bind=engine, autocommit=False, autoflush=False)

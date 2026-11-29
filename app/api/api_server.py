@@ -19825,42 +19825,34 @@ def _user_group_ids(db: Session, user_id) -> list:
 
 
 def _share_eligible_ids(db: Session, current_user: User, user_ids) -> set:
-    """The ids among ``user_ids`` that ``current_user`` could reach through the recipient picker (GET
-    /users/search): active, non-EXTERNAL accounts, and -- when the org sets
-    directory_search_scope='same_department' -- accounts sharing a department with them. An interactive admin
-    is not department-scoped (they have the unrestricted /users directory). As strings."""
-    ids = [u for u in user_ids if u]
-    if not ids:
-        return set()
-    from sqlalchemy import select as _select
-    q = db.query(User.id).filter(
-        User.id.in_(ids),
-        User.is_active == True,  # noqa: E712
-        User.role != RoleEnum.EXTERNAL,
-    )
-    if not acts_as_admin(current_user) and _directory_search_scope(db) == "same_department":
-        caller_gids = _select(user_groups.c.group_id).where(user_groups.c.user_id == current_user.id)
-        q = q.join(user_groups, User.id == user_groups.c.user_id).filter(
-            user_groups.c.group_id.in_(caller_gids)).distinct()
-    return {str(r[0]) for r in q.all()}
+    """The ids among ``user_ids`` that ``current_user`` may push a share to (app/core/contacts.py, may_reach):
+    active, non-EXTERNAL accounts, and -- when the org sets directory_search_scope='same_department' -- accounts
+    sharing a department with them, that the deployment's discovery policy and each person's own choice let them
+    reach (with nothing set, every such account). An administrator acting with administrator power is bound by
+    neither the department nor the policy (they have the unrestricted /users directory). As strings, from one
+    statement."""
+    return contacts.may_reach(db, current_user, [u for u in user_ids if u], contacts.policy(db), standing=True,
+                              scope=_directory_search_scope(db))
+
+
+# The one answer of POST /shares for named people any of whom it may not push to: nobody by that id, someone out of
+# reach, switched off or external alike, never saying which or how many.
+_SHARE_RECIPIENTS_REFUSED = "One or more selected recipients aren't eligible to receive this share."
 
 
 def _validate_share_audience_users(db: Session, current_user: User, aud_users: list) -> None:
-    """A direct-push 'users' audience must be limited to recipients the creator could actually reach
-    through the recipient picker (GET /users/search): active, non-EXTERNAL accounts, and — when the org
-    sets directory_search_scope='same_department' — accounts sharing a department with the creator.
-    Existence is already checked by _validate_ids_exist; this applies the SAME eligibility filter the
-    picker applies, so a crafted POST /shares can't push a share to a user the picker would never
-    surface (an out-of-scope, EXTERNAL, or inactive account). An interactive admin is NOT
-    department-scoped — they have the unrestricted /users directory — mirroring /users/search. Fail-
-    closed: any ineligible id is rejected with a non-enumerating 400 (the specific ids are not echoed)."""
+    """A direct-push 'users' audience must be limited to recipients the creator may reach (_share_eligible_ids):
+    active, non-EXTERNAL accounts, in the creator's department under directory_search_scope='same_department', and
+    within the discovery policy and each person's own choice (app/core/contacts.py), so a crafted POST /shares can't
+    push a share to a user the picker would never surface. An administrator acting with administrator power is not
+    department-scoped or bound by the policy. One statement, and one non-enumerating 400 for the whole request when
+    any id is not one it may push to: unknown, out of reach, inactive or external answer alike, and the ids are not
+    echoed or counted."""
     if not aud_users:
         return
     eligible = _share_eligible_ids(db, current_user, aud_users)
     if any(str(u) not in eligible for u in aud_users):
-        raise HTTPException(
-            status_code=400,
-            detail="One or more selected recipients aren't eligible to receive this share.")
+        raise HTTPException(status_code=400, detail=_SHARE_RECIPIENTS_REFUSED)
 
 
 def _share_effective_status(share: Share) -> str:
@@ -20006,12 +19998,16 @@ async def create_share(
     # --- Audience within the tag's allowed audiences ---
     if payload.claim_audience not in sharing_policy.normalize_audiences(tag.allowed_audiences):
         raise HTTPException(status_code=400, detail=f"This tag does not allow the '{payload.claim_audience}' audience.")
+    # With share_with_contacts_only, a share names its people one by one, each a contact: an audience that names
+    # nobody to check (a department, anyone inside who has the link) is refused (app/core/contacts.py).
+    if payload.claim_audience != "users" and contacts.bound_to_contacts(current_user, contacts.policy(db)):
+        raise HTTPException(status_code=403, detail=contacts.CONTACTS_ONLY_AUDIENCE)
     aud_users = [str(x) for x in (payload.audience_user_ids or [])]
     aud_depts = [str(x) for x in (payload.audience_department_ids or [])]
     if payload.claim_audience == "users":
         if not aud_users:
             raise HTTPException(status_code=400, detail="Select at least one user for a user-audience share.")
-        _validate_ids_exist(db, User, aud_users, "audience_user_ids")
+        # One check and one answer: nobody by that id and someone it may not reach are refused alike.
         _validate_share_audience_users(db, current_user, aud_users)
         aud_depts = []
     elif payload.claim_audience == "departments":
@@ -20935,8 +20931,11 @@ async def send_note(
     src = _get_owned_note(db, current_user, note_id)
     if str(body.recipient_user_id) == str(current_user.id):
         raise HTTPException(status_code=400, detail="You cannot send a note to yourself")
-    recipient = db.query(User).filter(User.id == body.recipient_user_id).first()
-    if not recipient or not recipient.is_active or recipient.role == RoleEnum.EXTERNAL:
+    # Active, not external, and someone the sender may reach (app/core/contacts.py), from one statement: nobody by
+    # that id and someone out of reach are the same 404.
+    recipient = contacts.reachable_account(db, current_user, body.recipient_user_id, contacts.policy(db),
+                                           standing=True)
+    if recipient is None:
         raise HTTPException(status_code=404, detail="Recipient not found")
     sender_name = current_user.username or (current_user.email or "Someone")
     copy = Note(owner_id=recipient.id, title=src.title, body=src.body,
@@ -21483,7 +21482,10 @@ async def account_privacy(
     ``nobody``) and ``reachable_by`` (who may share with it or invite it: ``anyone`` who may find it, or
     ``contacts``), each null for the deployment's ``default``; what is ``in_force`` under the deployment's policy
     (under ``off`` nobody finds anyone; with share_with_contacts_only only contacts may share), the policy, and the
-    choices."""
+    choices. ``reachable_by`` is about people one by one: it does not take the person out of a department an
+    administrator placed them in, and what is shared with that department, or a vault it is given, reaches them as
+    it reaches every member. Someone who already shares a vault with them keeps what that vault lets them do (their
+    level changed, their pending key, the vault's next key)."""
     _privacy_refusal(current_user)
     return contacts.privacy_answer(current_user, contacts.policy(db))
 
@@ -21497,7 +21499,9 @@ async def update_account_privacy(
 ):
     """Set the current account's own ``findable_by`` and ``reachable_by`` (a field left out keeps its value; null
     or "default" puts the deployment's default back). Any of the choices may be saved: the deployment's policy
-    stays their ceiling, and a choice above it waits for the policy to allow it. Recorded as ``privacy_changed``."""
+    stays their ceiling, and a choice above it waits for the policy to allow it. Recorded as ``privacy_changed``.
+    ``reachable_by`` contacts does not take the person out of a department an administrator placed them in: what is
+    shared with that department, or a vault it is given, still reaches them."""
     _privacy_refusal(current_user)
     # The account's row in this request's session, as PATCH /users/me reads it.
     user = db.query(User).filter(User.id == current_user.id).first()
@@ -23380,13 +23384,17 @@ async def list_vault_permissions(
                     UserKeyPair.user_id.in_(member_ids)).all()
             }
 
+        # Under exact_username or off, or with share_with_contacts_only, the viewer sees the email addresses of their
+        # own contacts only (and their own); the others by username (app/core/contacts.py, emails_shown).
+        shown = contacts.emails_shown(db, current_user, [row.user_id for row in result], contacts.policy(db))
+
         permissions = []
         for row in result:
             has_key = row.user_id in keyed_user_ids
             permissions.append({
                 "user_id": row.user_id,
                 "username": row.username,
-                "email": row.email,
+                "email": row.email if shown is None or str(row.user_id) in shown else None,
                 "read_permission": row.read_permission,
                 "write_permission": row.write_permission,
                 "delete_permission": row.delete_permission,
@@ -23462,8 +23470,12 @@ async def grant_vault_permission(
         # authz-vs-key separation, and metadata is ZK-encrypted / deletion is a normal delete
         # grant, so there is no plaintext exposure to prevent.)
 
-        # Check if user exists
-        user = db.query(User).filter(User.id == permission.user_id).first()
+        # The person, when the caller may reach them (app/core/contacts.py: the caller's own contacts, a manager's
+        # not the owner's), from one statement: nobody by that id and someone out of reach are the same 404. The
+        # answer below names them only then. A member of this vault, whose level this changes, is reached already
+        # (the member list shows them to whoever may change it).
+        user = contacts.reachable_account(db, current_user, permission.user_id, contacts.policy(db),
+                                          standing=contacts.ONCE_SET, exempt=contacts.member_of(vault_id))
         if not user:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -23787,6 +23799,10 @@ async def grant_vault_group_access(
             detail="Zero-knowledge vaults can't be shared with a department. "
                    "Share with individual users instead so their key is provisioned.",
         )
+    # With share_with_contacts_only, access goes to people one by one, each a contact; a department is not one
+    # (app/core/contacts.py). Refused before the department is looked up.
+    if contacts.bound_to_contacts(current_user, contacts.policy(db)):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=contacts.CONTACTS_ONLY_DEPARTMENT)
     # The department's row is locked for the rest of the request, as POST /groups/{id}/members
     # locks it: a concurrent request that adds the caller to this department waits for this one and
     # then sees this grant, and the reverse, so the two cannot pass the self-access check below
