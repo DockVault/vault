@@ -193,9 +193,11 @@ def test_put_refuses_self_changes_and_asks_before_writing():
 
 
 @pytest.mark.parametrize("path,marker,check,write", [
-    (USER_MGMT, '@router.post("/users/{user_id}/toggle-active")',
-     "user.is_active and holds_admin_role(user) and removes_last_admin(db, user)",
-     "user.is_active = not user.is_active"),
+    # The toggle's deactivation, which the server's operator's suspend runs too (test_host_accounts.py holds that
+    # both call it).
+    (USER_MGMT, "def set_account_active(",
+     "turning_off and holds_admin_role(user) and removes_last_admin(db, user)",
+     "user.is_active = bool(active)"),
     (USER_MGMT, '@router.post("/users/{user_id}/toggle-locked")',
      "not user.is_locked and holds_admin_role(user) and removes_last_admin(db, user)",
      "user.is_locked = new_locked"),
@@ -213,7 +215,8 @@ def test_each_other_route_asks_before_it_writes(path, marker, check, write):
 def test_no_other_route_changes_a_role_activity_lock_or_deletes_a_user():
     """Every place that writes one of these is one of the routes above, or the host operator's unlock,
     which only ever clears a lock and so cannot leave the deployment without an administrator who can
-    act. The automatic lock that failed sign-ins arm lives in its own table and never writes
+    act, or the host operator's deletion with data, which asks as the delete route does (test_host_accounts.py
+    holds that it refuses). The automatic lock that failed sign-ins arm lives in its own table and never writes
     users.is_locked. A role is written only by _set_role, which only those routes call
     (test_role_change_permissions.py holds that)."""
     writers = []
@@ -229,9 +232,10 @@ def test_no_other_route_changes_a_role_activity_lock_or_deletes_a_user():
         "app/api/api_server.py: user.is_locked = user_update.is_locked",
         "app/api/api_server.py: db.delete(user)",
         "app/api/user_management_api.py: user.is_active = update_data.is_active",
-        "app/api/user_management_api.py: user.is_active = not user.is_active",
+        "app/api/user_management_api.py: user.is_active = bool(active)",
         "app/api/user_management_api.py: user.is_locked = new_locked",
         "app/core/host_operator.py: user.is_locked = False",
+        "app/core/host_accounts.py: db.delete(user)",
     ]), writers
 
 

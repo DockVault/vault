@@ -23,6 +23,11 @@ network::
     python -m app.core.host_operator admin-surface stop
     python -m app.core.host_operator admin-surface status
     python -m app.core.host_operator status
+    python -m app.core.host_operator invite --email ada@example.com --ttl-hours 72 [--username ada]
+    python -m app.core.host_operator revoke-invite --token <the token invite answered>
+    python -m app.core.host_operator suspend --username alice --confirm-username alice
+    python -m app.core.host_operator reactivate --username alice --confirm-username alice
+    python -m app.core.host_operator delete-person --with-data --username alice --confirm-username alice
 
 It is the way round the rule that a second change to someone's sign-in details within 14 days needs a
 second administrator (app/core/credential_changes.py): on a deployment with one administrator, or
@@ -45,10 +50,31 @@ ADMIN_API_PORT for N minutes (at most ADMIN_ON_DEMAND_MAX_MINUTES; a start while
 ``running``, ``starting``, ``stopping`` (a stop was taken and it is still closing), ``until`` (ISO-8601 UTC) and
 ``port`` (inside the container); ``start`` answers within a few seconds, ``starting`` until the administration serves,
 so the caller asks ``status`` after it, and is refused when the process exited before it served. Its start, its stop and
-its end are each recorded in Activity, the first two as ``operator@host``. ``status`` alone says which surface the web
-address serves (``user`` on demand, ``combined`` otherwise) and, on demand, whether the administration runs or is
-starting (``admin_surface``: ``running``, ``starting``, ``stopping``, ``until``). These four
-answer before the web app is loaded, and so within a short alarm.
+its end are each recorded in Activity, the first two as ``operator@host``. These three answer before the web app is
+loaded, and so within a short alarm.
+
+``status`` is the deployment at a glance, for a managing operator's tooling: which surface the web address serves
+(``surface``: ``user`` on demand, ``combined`` otherwise), the image's ``version``, its ``profile`` (``standard``: this
+release has no other), on demand whether the administration runs or is starting (``admin_surface``: ``running``,
+``starting``, ``stopping``, ``until``), and from the database's own totals ``people`` (``total``, ``active``,
+``suspended``, ``invited_pending``), ``storage`` (``used_bytes``, ``limit_bytes``: null for no limit) and ``vaults``.
+It loads the database layer, never the web app; when the database does not answer within a few seconds, people,
+storage and vaults are null, ``counts_unavailable`` says so, and the rest stands (app/core/host_accounts.py).
+
+``invite``, ``revoke-invite``, ``suspend``, ``reactivate`` and ``delete-person --with-data`` let a managing operator
+run a deployment that has no administrator (app/core/host_accounts.py). ``invite`` makes a single-use invitation for
+one address (the account takes that address and no other), standing for ``--ttl-hours`` (1 to 720) whether or not
+the administrators' invitation switch is on, and refused when the deployment is full (PLAN_MAX_USERS counts the
+active accounts and the invitations not yet used); it answers ``token`` (the secret), ``path`` (where the person
+opens it, ``/?invite=<token>``), ``expires_at``, ``username`` (the one ``--username`` names, else one drawn at
+random) and ``email``. ``--entitlements`` is refused: it is not available yet. ``revoke-invite`` revokes an
+invitation not used yet (``revoked``); an unknown, used or expired one is refused without saying which.
+``suspend`` and ``reactivate`` turn an account off and on exactly as an administrator does (off: every session ends
+at once, and nothing signs in as it), and answer the account as ``lookup`` does, with ``changed``; ``reactivate`` takes
+a place as ``invite`` does, and is refused (``full``) when there is none. ``delete-person --with-data`` deletes the
+account and everything it alone owns, its vaults and their files among them, and answers the counts of what went
+(``vaults``, ``files``, ``bytes``) and ``dirs_left``, the vaults' directories it could not remove; it is refused while
+a legal hold or an open compliance case covers the person or a vault of theirs.
 
 ``admin-access`` shows where the administration can be reached from: ADMIN_ALLOWED_NETWORKS and
 ADMIN_ALLOWED_HOSTS, the narrowing administrators set in Settings, Security (app/core/admin_access_settings.py) as it
@@ -62,16 +88,20 @@ restart.
 Safety:
   * every change names the account twice (``--username`` or the request's account, and
     ``--confirm-username``), and nothing happens unless the two match; ``clear-admin-access``, which names no
-    account, asks for ``--confirm clear-admin-access`` instead;
-  * the one secret it can produce (a password reset link, or a temporary password when reset links are
-    not configured) is written only into the JSON answer on this process's standard output, which
-    dockvault.py reads through the exec pipe and shows on the operator's terminal alone. It is never
-    logged, stored in plain text, or put in the audit log.
+    account, asks for ``--confirm clear-admin-access`` instead; ``invite`` and ``revoke-invite`` change no
+    account (an invitation is made, or revoked by its token);
+  * the secrets it can produce (a password reset link, or a temporary password when reset links are
+    not configured, and an invitation's token) are written only into the JSON answer on this process's
+    standard output, which dockvault.py reads through the exec pipe and shows on the operator's terminal
+    alone. They are never logged, stored in plain text, or put in the audit log.
 
 Answers are one JSON object on standard output; the exit status is 0 when it succeeded, 2 when it was
 refused (the answer's ``error`` says why; ``busy`` is true when another change held what it needed for
 longer than it waits, which the web app answers busy too, and the operator tries again in a moment), and
-1 when something unexpected stopped it (the answer says it stopped; what happened is on standard error).
+1 when something unexpected stopped it (the answer says it stopped; what happened is on standard error). The
+answer is written before the tool waits for the emails a change sends, and that wait ends a second before the alarm
+the caller set (signal.alarm), so the alarm never takes the answer with it; nothing is written on standard output
+after the answer.
 """
 import argparse
 import json
@@ -84,7 +114,13 @@ import uuid
 ACTIONS = ("lookup", "list", "reset-password", "reset-second-factor", "approve", "user-managers",
            "regranted-defaults", "unlock", "zk-status", "downgrade-blockers", "release-key-hold",
            "clear-passkey-requirement", "restore-passkey-requirement", "passkey-addresses",
-           "admin-access", "clear-admin-access", "admin-surface", "status")
+           "admin-access", "clear-admin-access", "admin-surface", "status",
+           "invite", "revoke-invite", "suspend", "reactivate", "delete-person")
+
+# The options that go with one action only: (the option, its argparse name, the action).
+ONE_ACTIONS_OPTIONS = (("--email", "email", "invite"), ("--ttl-hours", "ttl_hours", "invite"),
+                       ("--entitlements", "entitlements", "invite"), ("--token", "token", "revoke-invite"),
+                       ("--with-data", "with_data", "delete-person"))
 
 # What admin-surface does: run the administration on demand, stop it, or say whether it runs.
 ADMIN_SURFACE_ACTIONS = ("start", "stop", "status")
@@ -158,6 +194,12 @@ def build_parser():
     p.add_argument("--target", help="downgrade-blockers: the version to go back to (X.Y.Z)")
     p.add_argument("--confirm", help="clear-admin-access: the action's name again (clear-admin-access); nothing "
                                      "changes unless it matches")
+    p.add_argument("--email", help="invite: the address of the person invited (the account takes it and no other)")
+    p.add_argument("--ttl-hours", dest="ttl_hours", type=int, help="invite: how long the invitation stands, in hours")
+    p.add_argument("--entitlements", nargs="*", help="invite: not available yet (refused)")
+    p.add_argument("--token", help="revoke-invite: the token the invitation's invite answered")
+    p.add_argument("--with-data", dest="with_data", action="store_true",
+                   help="delete-person: delete the account with everything it alone owns")
     return p
 
 
@@ -434,12 +476,47 @@ def _find(db, username):
     return db.query(User).filter(User.username == username).first()
 
 
-def _wait_for_background_work(started_before, timeout=30.0):
+# How long the tool waits at most for the emails a run started, and how long before the caller's alarm it stops
+# waiting, so that it exits with its own status rather than the alarm's.
+WAIT_SECONDS = 30.0
+ALARM_MARGIN_SECONDS = 1.0
+
+
+def _alarm_left():
+    """The whole seconds before the alarm the caller set (``signal.alarm``: a managing operator's tooling sets one,
+    at most 14 s), read with alarm(0) and set again at once; None where none is set or the platform has none."""
+    import signal
+    alarm = getattr(signal, "alarm", None)
+    if alarm is None:
+        return None
+    try:
+        left = alarm(0)
+    except (ValueError, OSError):     # not the main thread: the alarm is not this thread's to read
+        return None
+    if not left:
+        return None
+    alarm(left)
+    return left
+
+
+def wait_budget() -> float:
+    """How long the wait for a run's emails may last: WAIT_SECONDS, and never past the caller's alarm less
+    ALARM_MARGIN_SECONDS. An email still being sent then is left to the process's exit."""
+    left = _alarm_left()
+    if left is None:
+        return WAIT_SECONDS
+    return max(0.0, min(WAIT_SECONDS, left - ALARM_MARGIN_SECONDS))
+
+
+def _wait_for_background_work(started_before, timeout=None):
     """The web app sends its emails on background threads, which a short-lived process would kill as
-    it exits. Give the ones this run started time to finish."""
+    it exits. Give the ones this run started time to finish, for ``timeout`` seconds (wait_budget by default).
+    The answer is out before this runs (run)."""
     import threading
     import time
     from app.core import audit_signal
+    if timeout is None:
+        timeout = wait_budget()
     deadline = time.monotonic() + timeout
     # The Activity page's signals for this run's audit rows go out first. Their publisher lives as long
     # as the process, so it is flushed, never joined: a join would always wait out the whole timeout.
@@ -487,13 +564,23 @@ def _say(answer, code) -> int:
     return code
 
 
+def _token_as_one(argv) -> list:
+    """``argv`` with ``--token T`` given as one item, ``--token=T``. An invitation's token may begin with ``-``, which
+    argparse would read as the next option, and the token goes in as the item after ``--token``."""
+    argv, out = list(argv), []
+    while argv:
+        item = argv.pop(0)
+        out.append(f"{item}={argv.pop(0)}" if item == "--token" and argv else item)
+    return out
+
+
 def _parse(argv):
     """``(args, None)``, or ``(None, (answer, code))`` when the arguments do not read (refused, exit 2) or asked for
     the help (written on standard error)."""
     import contextlib
     try:
         with contextlib.redirect_stdout(sys.stderr):
-            args = build_parser().parse_args(argv)
+            args = build_parser().parse_args(_token_as_one(sys.argv[1:] if argv is None else argv))
     except ArgumentRefused as refused:
         return None, ({"ok": False, "error": f"The arguments do not read: {refused}. Nothing was done."}, 2)
     except SystemExit as done:              # --help, said on standard error
@@ -503,6 +590,10 @@ def _parse(argv):
         return None, ({"ok": False, "error": f"{args.what} goes with admin-surface only. Nothing was done."}, 2)
     if args.minutes is not None and (args.action, args.what) != ("admin-surface", "start"):
         return None, ({"ok": False, "error": "--minutes goes with admin-surface start only. Nothing was done."}, 2)
+    for option, name, action in ONE_ACTIONS_OPTIONS:
+        given = getattr(args, name)
+        if given is not None and given is not False and args.action != action:
+            return None, ({"ok": False, "error": f"{option} goes with {action} only. Nothing was done."}, 2)
     return args, None
 
 
@@ -519,6 +610,14 @@ def run(argv=None) -> int:
         return _say(*before_the_app(args))
     answer = {"ok": False, "error": "The account tool stopped before it could answer."}
     code = 1
+    # Standard output as the caller gave it: the answer goes there, once, and nothing after it.
+    out, said = sys.stdout, []
+
+    def say_once():
+        if not said:
+            out.write(json.dumps(answer) + "\n")
+            out.flush()
+            said.append(True)
     with contextlib.redirect_stdout(sys.stderr):
         try:
             # Importing the web app sets up the configuration, the database and the cache exactly as the
@@ -545,6 +644,10 @@ def run(argv=None) -> int:
                     raise
                 answer, code = {"ok": False, "busy": True, "error": api.BUSY_TRY_AGAIN}, 2
             finally:
+                # The answer goes out first, then the wait for the emails this run started (bounded by the caller's
+                # alarm): the alarm may end the process while an email is still on its way, never before the answer
+                # is out. A change is never left without its answer.
+                say_once()
                 _wait_for_background_work(started_before)
         except (Exception, SystemExit):  # noqa: BLE001 - whatever stopped it, the caller still gets one answer
             # Something nothing here expected (the database out of reach, say, or a start-up that refused this
@@ -552,8 +655,10 @@ def run(argv=None) -> int:
             # and what happened goes to standard error, never into it.
             import traceback
             traceback.print_exc()
-    sys.stdout.write(json.dumps(answer) + "\n")
-    sys.stdout.flush()
+    say_once()
+    if out is sys.__stdout__:
+        # The process's own standard output: an email thread still running prints nothing after the answer.
+        sys.stdout = sys.stderr
     return code
 
 
@@ -596,8 +701,9 @@ def _surface_answer(view, port) -> dict:
             "until": view["until"], "port": int(port)}
 
 
-def before_the_app(args, *, run_dir=None, clock=None, sleep=None):
-    """``(answer, exit status)`` of ``status`` and ``admin-surface``, worked out without loading the web app."""
+def before_the_app(args, *, run_dir=None, clock=None, sleep=None, counts=None):
+    """``(answer, exit status)`` of ``status`` and ``admin-surface``, worked out without loading the web app.
+    ``counts``: what reads status's counts (host_accounts.counts_from_the_database by default)."""
     import time
     clock = clock or time.monotonic
     sleep = sleep or time.sleep
@@ -611,11 +717,16 @@ def before_the_app(args, *, run_dir=None, clock=None, sleep=None):
             return {"ok": False, "error": SETTINGS_INVALID}, 2
         on_demand = str(settings.admin_surface or "").strip().lower() == "on_demand"
         if args.action == "status":
-            answer = {"ok": True, "surface": "user" if on_demand else "combined"}
+            from app.core import data_requirements, host_accounts
+            answer = {"ok": True, "surface": "user" if on_demand else "combined",
+                      "version": data_requirements.running_version() or None, "profile": host_accounts.PROFILE}
             if on_demand:
                 view = aod.admin_view(_launcher_state(run_dir))
                 answer["admin_surface"] = {"running": view["running"], "starting": view["starting"],
                                            "stopping": view["stopping"], "until": view["until"]}
+            # Then the database's counts, within a few seconds: a database out of reach or slow leaves them out and
+            # the answer above stands (host_accounts.counts_from_the_database).
+            answer.update((counts or host_accounts.counts_from_the_database)())
             return answer, 0
         if args.what is None:
             return {"ok": False, "error": WHAT_TO_DO}, 2
@@ -729,6 +840,19 @@ def _run(args, api) -> int:
                                "reached from. Nothing was changed.")
             return _answer({"ok": True, **clear_admin_access(db)})
 
+        if args.action in ("invite", "revoke-invite"):
+            # A person invited from the host, or an invitation revoked: no account to name (app/core/host_accounts.py).
+            from app.core import host_accounts
+            try:
+                if args.action == "invite":
+                    return _answer({"ok": True, **host_accounts.invite(
+                        db, api, email=args.email, ttl_hours=args.ttl_hours, username=args.username,
+                        entitlements=args.entitlements)})
+                host_accounts.revoke_invitation(db, api, args.token)
+                return _answer({"ok": True, "revoked": True})
+            except host_accounts.Refused as refused:
+                return _answer(refused.answer, 2)
+
         if args.action == "approve":
             if not args.request_id:
                 return _refuse("Name the request with --request-id (see: list).")
@@ -765,6 +889,21 @@ def _run(args, api) -> int:
         problem = confirmation_problem(args.username, args.confirm_username)
         if problem:
             return _refuse(problem)
+
+        if args.action in ("suspend", "reactivate", "delete-person"):
+            # The account off or on as an administrator's toggle turns it, or deleted with what it alone owns
+            # (app/core/host_accounts.py).
+            from app.core import host_accounts
+            try:
+                if args.action == "delete-person":
+                    if not args.with_data:
+                        return _refuse(host_accounts.WITH_DATA)
+                    gone = host_accounts.delete_person(db, api, user)
+                    return _answer({"ok": True, "account": args.username, "deleted": True, **gone})
+                changed = host_accounts.set_active(db, api, user, args.action == "reactivate")
+                return _answer({"ok": True, "account": _describe(db, user), "changed": changed})
+            except host_accounts.Refused as refused:
+                return _answer(refused.answer, 2)
 
         if args.action == "reset-password":
             from fastapi import HTTPException

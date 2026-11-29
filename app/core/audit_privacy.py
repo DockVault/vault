@@ -247,6 +247,8 @@ _IDENTIFIER_KEYS = (
     "repeat_count", "last_repeat", "change",
     "password_set_at", "sign_in_locks_cleared", "from_revision", "to_revision", "dek_epoch", "team_epoch",
     "proof_rows_deleted",
+    # a person deleted with their data from the host: how many of their vaults' directories could not be removed
+    "dirs_left",
     # how a sign-in proved who the person is: the session's amr values (pwd, totp, a passkey, ...)
     "methods",
     # an administrator's clean-up of unfinished uploads

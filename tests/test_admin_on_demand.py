@@ -556,6 +556,21 @@ def test_a_real_process_that_ignores_sigterm_is_killed_after_the_graces(real, mo
 
 # --- the host command -------------------------------------------------------------------------------------------
 
+# What status's database counts read as here (tests/test_host_accounts.py reads them from a database).
+COUNTS = {"people": {"total": 3, "active": 2, "suspended": 1, "invited_pending": 1},
+          "storage": {"used_bytes": 10, "limit_bytes": None}, "vaults": 2}
+
+
+def _status(surface, admin_surface=None):
+    """The whole status answer, with the counts above."""
+    from app.core import data_requirements
+    answer = {"ok": True, "surface": surface, "version": data_requirements.running_version() or None,
+              "profile": "standard", **COUNTS}
+    if admin_surface is not None:
+        answer["admin_surface"] = admin_surface
+    return answer
+
+
 @pytest.fixture
 def host(tmp_path, monkeypatch):
     """The host command's actions against a launcher running on a thread of its own, with stand-in children, and
@@ -563,6 +578,8 @@ def host(tmp_path, monkeypatch):
     run_dir = str(tmp_path / "admin-run")
     assert aod.prepare_run_dir(run_dir) is None
     monkeypatch.setattr(aod, "RUN_DIR", run_dir)
+    from app.core import host_accounts
+    monkeypatch.setattr(host_accounts, "counts_from_the_database", lambda: dict(COUNTS))
     from app.core import host_operator
     from app.core.config import Settings
     values = {"admin_surface": "on_demand", "admin_allowed_networks": "gateway", "admin_on_demand_max_minutes": 60}
@@ -621,9 +638,8 @@ def test_a_start_answers_running_until_and_port_and_a_second_start_leaves_the_ru
     assert code == 0 and status == {"ok": True, "running": True, "starting": False, "stopping": False, "until": until,
                                     "port": 8001}
     whole, code = host.ask("status")
-    assert code == 0 and whole == {"ok": True, "surface": "user",
-                                   "admin_surface": {"running": True, "starting": False, "stopping": False,
-                                                     "until": until}}
+    assert code == 0 and whole == _status("user", {"running": True, "starting": False, "stopping": False,
+                                                   "until": until})
     stopped, code = host.ask("admin-surface", "stop")
     assert code == 0 and stopped["running"] is False and stopped["until"] is None
     assert host.spawned[0].stdin.lines == ["stop stopped\n"]
@@ -706,7 +722,7 @@ def test_on_a_combined_deployment_there_is_nothing_to_run(host):
     for argv in (["admin-surface", "start", "--minutes", "5"], ["admin-surface", "stop"], ["admin-surface", "status"]):
         answer, code = host.ask(*argv)
         assert code == 2 and answer["error"] == host.host_operator.NOT_ON_DEMAND
-    assert host.ask("status") == ({"ok": True, "surface": "combined"}, 0)
+    assert host.ask("status") == (_status("combined"), 0)
 
 
 def test_an_empty_list_of_networks_refuses_the_start(host):
@@ -765,17 +781,33 @@ _BEFORE_THE_APP = textwrap.dedent('''
     admin_on_demand.RUN_DIR = {run_dir!r}
     from app.core.host_operator import run
     codes = [run(["admin-surface", "status"]), run(["admin-surface", "start", "--minutes", "5"]),
-             run(["admin-surface", "stop"]), run(["status"]), run(["admin-surface", "start", "--minutes", "x"])]
+             run(["admin-surface", "stop"]), run(["admin-surface", "start", "--minutes", "x"])]
     loaded = sorted(m for m in sys.modules if m == "app.api.api_server" or m.startswith("sqlalchemy"))
-    sys.stderr.write("LOADED " + json.dumps({{"codes": codes, "loaded": loaded}}) + "\\n")
+    codes.append(run(["status"]))
+    with_status = sorted(m for m in sys.modules if m.startswith("app.api"))
+    # And with a database that answers: the counts are read, the web app still never loaded.
+    import sqlalchemy as sa
+    from sqlalchemy.orm import sessionmaker
+    from app.core import database, models
+    engine = sa.create_engine("sqlite:///" + {db!r}, connect_args={{"check_same_thread": False}})
+    models.Base.metadata.create_all(engine, tables=[models.User.__table__, models.AccountInvitation.__table__,
+                                                    models.Vault.__table__, models.SystemSetting.__table__])
+    database.SessionLocal = sessionmaker(bind=engine)
+    codes.append(run(["status"]))
+    counted = sorted(m for m in sys.modules if m.startswith("app.api"))
+    sys.stderr.write("LOADED " + json.dumps({{"codes": codes, "loaded": loaded, "with_status": with_status,
+                                              "counted": counted}}) + "\\n")
 ''')
 
 
 def test_the_actions_answer_before_the_web_app_is_loaded(tmp_path):
-    """A fresh interpreter, as the host command always is: after every admin-surface action and status, neither the
-    web app nor even the database layer has been imported."""
+    """A fresh interpreter, as the host command always is: after every admin-surface action, neither the web app nor
+    even the database layer has been imported. status reads the database's counts, and loads the database layer for
+    them but never the web app: with no database to answer (it is at 0.0.0.0 here), it still says the surface, and
+    with one that answers, it gives the counts."""
     script = tmp_path / "before_the_app.py"
-    script.write_text(_BEFORE_THE_APP.format(root=str(ROOT), run_dir=str(tmp_path / "no-launcher")), encoding="utf-8")
+    script.write_text(_BEFORE_THE_APP.format(root=str(ROOT), run_dir=str(tmp_path / "no-launcher"),
+                                             db=str(tmp_path / "counts.db")), encoding="utf-8")
     env = dict(os.environ, PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1")
     env.pop("ADMIN_SURFACE", None)
     proc = subprocess.run([sys.executable, str(script)], cwd=str(tmp_path), env=env, stdin=subprocess.DEVNULL,
@@ -783,9 +815,17 @@ def test_the_actions_answer_before_the_web_app_is_loaded(tmp_path):
     assert proc.returncode == 0, proc.stderr[-3000:]
     line = [ln for ln in proc.stderr.splitlines() if ln.startswith("LOADED ")][-1]
     found = json.loads(line[len("LOADED "):])
-    assert found["codes"] == [2, 2, 2, 0, 2], found                   # no launcher in this process tree
+    assert found["codes"] == [2, 2, 2, 2, 0, 0], found                # no launcher in this process tree
     assert found["loaded"] == [], found
+    assert found["with_status"] == [] and found["counted"] == [], found
     answers = [json.loads(ln) for ln in proc.stdout.splitlines() if ln.strip()]
-    assert len(answers) == 5 and answers[3] == {"ok": True, "surface": "user",
-                                                "admin_surface": {"running": False, "starting": False,
-                                                                  "stopping": False, "until": None}}
+    assert len(answers) == 6
+    status = answers[4]
+    assert status["counts_unavailable"] and (status["people"], status["storage"], status["vaults"]) == (None,) * 3
+    assert {k: status[k] for k in ("ok", "surface", "profile", "admin_surface")} == {
+        "ok": True, "surface": "user", "profile": "standard",
+        "admin_surface": {"running": False, "starting": False, "stopping": False, "until": None}}
+    counted = answers[5]
+    assert "counts_unavailable" not in counted, counted
+    assert counted["people"] == {"total": 0, "active": 0, "suspended": 0, "invited_pending": 0}
+    assert counted["vaults"] == 0 and counted["storage"]["used_bytes"] == 0

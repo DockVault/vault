@@ -1759,6 +1759,12 @@ class AccountInvitation(Base):
     # any other invitation, and for one made before this column existed. Added to existing deployments
     # by the lightweight migrations; a release that does not know it ignores it.
     inviter_lineage = Column(JSON(none_as_null=True), nullable=True)   # None is stored as SQL NULL
+    # True for an invitation the server's operator made from the host (python -m app.core.host_operator invite):
+    # the way a person enters a deployment that has no administrator, so it stands whether or not the
+    # administrators' invitation switch (``invite_enabled``) is on (app/core/host_accounts.py). NULL for an
+    # administrator's invitation and for one made before this column existed. Added to existing deployments by
+    # the lightweight migrations; a release that does not know it holds such an invitation to the switch.
+    made_by_host = Column(Boolean, nullable=True)
 
     __table_args__ = (
         Index('idx_account_invitation_prefix', 'token_prefix'),

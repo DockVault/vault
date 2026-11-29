@@ -5911,16 +5911,17 @@ async def revoke_invite(
 # ---------------------------------------------------------------------------
 def _resolve_valid_invite(db: Session, token: str):
     """Return the AccountInvitation iff it is presently claimable (pending — not revoked, not
-    accepted, not expired), else None. Fail CLOSED: any exception, disabled feature, unusable pepper,
-    wrong prefix, no match, or non-pending lifecycle -> None, so callers have ONE generic branch and
-    the surface is not an enumeration oracle. Mirrors require_log_pull_token: match the hash FIRST
-    (constant-time), evaluate lifecycle in Python AFTER — never filter lifecycle in SQL (an expired
-    row's absence would otherwise be distinguishable from a never-existed token)."""
+    accepted, not expired), else None. Fail CLOSED: any exception, disabled feature (for an
+    administrator's invitation: one the server's operator made from the host stands without it,
+    _invitation_switch_holds), unusable pepper, wrong prefix, no match, or non-pending lifecycle -> None,
+    so callers have ONE generic branch and the surface is not an enumeration oracle. Mirrors
+    require_log_pull_token: match the hash FIRST (constant-time), evaluate lifecycle in Python AFTER —
+    never filter lifecycle in SQL (an expired row's absence would otherwise be distinguishable from a
+    never-existed token)."""
     from app.core.models import AccountInvitation
     from app.core import invitations
     try:
-        if not _account_policy(db).get("invite_enabled"):
-            return None
+        policy = _account_policy(db)
         pepper = _invite_pepper()
         if not invitations.pepper_ok(pepper):
             return None
@@ -5932,10 +5933,19 @@ def _resolve_valid_invite(db: Session, token: str):
             if invitations.invite_tokens_match(token, pepper, r.token_hash):
                 if r.revoked_at is not None or r.accepted_at is not None or r.expires_at <= now:
                     return None
+                if _invitation_switch_holds(policy, r):
+                    return None
                 return r
         return None
     except Exception:  # noqa: BLE001 — fail closed, like require_log_pull_token
         return None
+
+
+def _invitation_switch_holds(policy, inv) -> bool:
+    """Whether the administrators' invitation switch keeps ``inv`` from being accepted now: the switch is off and
+    the invitation is an administrator's. One the server's operator made from the host (``made_by_host``) is how a
+    person enters a deployment that has no administrator (app/core/host_accounts.py): it stands either way."""
+    return not policy.get("invite_enabled") and not getattr(inv, "made_by_host", None)
 
 
 def _invitation_inviter_can_act(db: Session, inv, *, lock: bool = False) -> bool:
@@ -29810,6 +29820,9 @@ END $$;""",
             # An administrator's invitation keeps its inviter's lineage from the moment it is made, for
             # the two-administrator rule (app/core/admin_grants.py). Nullable, for the same reason.
             "ALTER TABLE account_invitations ADD COLUMN IF NOT EXISTS inviter_lineage JSON",
+            # An invitation the server's operator made from the host stands without the administrators'
+            # invitation switch (app/core/host_accounts.py). Nullable, for the same reason.
+            "ALTER TABLE account_invitations ADD COLUMN IF NOT EXISTS made_by_host BOOLEAN",
             # A held credential change keeps what its approval rule read when it was held
             # (credential_changes.snapshot). For a database whose table an earlier build of this
             # release made; create_all builds it with the column everywhere else. Nullable.

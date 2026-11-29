@@ -1197,7 +1197,38 @@ class VaultService:
         self.db.delete(vault)
         self.db.commit()
         self._destroy_vault_dir(vault_id)
-    
+
+    def delete_vaults_rows_at_once(self, vault_ids, actor) -> None:
+        """The rows of ``vault_ids`` and everything they hold, in the caller's transaction and in three statements:
+        their files, their folders, then the vaults, with the rest (members and their keys, links, shares, upload
+        links, grants, favourites, unfinished uploads) by the database's own cascades, which every table that names
+        a vault, a folder or a file has. delete_vault deletes the same rows through the ORM's cascades, a file at a
+        time, which takes seconds for every few thousand files (tests/test_host_accounts.py compares the two table
+        by table). Deleted as by ``actor`` (an account, or a name: what a kept row records, kept_tables.mark_deletes);
+        a legal hold refuses it as it refuses delete_vault (the vaults trigger). Nothing on the disk: once the caller
+        has committed, it removes each vault's directory with remove_vault_dir. For the server's operator deleting a
+        person with their data (app/core/host_accounts.py). The session holds nothing of these vaults afterwards."""
+        from sqlalchemy import delete
+        ids = list(vault_ids)
+        if not ids:
+            return
+        kept_tables.mark_deletes(self.db, "deleted", actor)
+        self.db.flush()                     # what the session holds of them goes first, as it would in a flush
+        for statement in (delete(File).where(File.vault_id.in_(ids)), delete(Folder).where(Folder.vault_id.in_(ids)),
+                          delete(Vault).where(Vault.id.in_(ids))):
+            self.db.execute(statement.execution_options(synchronize_session=False))
+        gone = set(ids)
+        for obj in list(self.db.identity_map.values()):
+            held = vars(obj)                  # what was loaded, read without loading anything again
+            if (isinstance(obj, Vault) and held.get("id") in gone) or (
+                    isinstance(obj, (File, Folder)) and held.get("vault_id") in gone):
+                self.db.expunge(obj)
+
+    def remove_vault_dir(self, vault_id) -> bool:
+        """The directory of a vault whose rows a committed transaction deleted (delete_vaults_rows_at_once), removed
+        as delete_vault removes it. Returns whether it was."""
+        return self._destroy_vault_dir(vault_id)
+
     def create_folder(
         self,
         vault_id: uuid.UUID,

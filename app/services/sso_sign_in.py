@@ -863,7 +863,7 @@ def judge_invitation(db, row, answer: ProviderAnswer, invitation_id, *, lock: bo
     if inv is None or inv.accepted_at is not None or inv.revoked_at is not None or inv.expires_at <= now:
         raise Refusal(INVITATION_UNUSABLE, "not_pending")
     account_policy = api._account_policy(db)
-    if not account_policy.get("invite_enabled"):
+    if api._invitation_switch_holds(account_policy, inv):          # not the server's operator's, from the host
         raise Refusal(INVITATION_UNUSABLE, "invitations_off")
     if not api._invitation_inviter_can_act(db, inv, lock=lock):
         raise Refusal(INVITATION_UNUSABLE, "inviter_not_admin")

@@ -1,0 +1,539 @@
+"""What the server's operator does to the people of a deployment from the host, for a managing operator's tooling
+(python -m app.core.host_operator: invite, revoke-invite, suspend, reactivate, delete-person --with-data, and the
+counts of status). app/core/host_operator.py parses the command and answers; the work is here.
+
+* ``invite`` makes a single-use invitation for one email address. It is the way a person enters a deployment that
+  has no administrator, so it stands whether or not the administrators' invitation switch is on (the invitation is
+  marked ``made_by_host``), and it binds that one address: the account it makes takes the invitation's address and
+  no other (the acceptance, app/api/api_server.py accept_invite, and single sign-on's, app/services/sso_sign_in.py
+  judge_invitation, already hold an invitation that names an address to it). It is refused when the deployment is
+  full: PLAN_MAX_USERS counts the active accounts and the invitations not yet used, both read under one turn (an
+  advisory lock on PostgreSQL), so two invitations made at once cannot take one last place. Its secret goes into
+  the answer alone: the record keeps the token's public prefix, as an administrator's invitation's does.
+* ``revoke-invite`` revokes an invitation that has not been used yet, by its token.
+* ``suspend`` and ``reactivate`` turn an account off and on exactly as an administrator's toggle does: the same
+  code (app/api/user_management_api.py set_account_active).
+* ``delete-person --with-data`` deletes the account with everything it alone owns, in one transaction: its vaults
+  with their folders and files (zero-knowledge ones too): the rows a vault's own deletion deletes, in a few statements
+  (app/services/vault_service.py delete_vaults_rows_at_once), then each vault's directory once the transaction has
+  committed, and what could not be removed said (``dirs_left``: nothing sweeps such a directory later);
+  its notes, links, upload links and shares, and its memberships in other people's vaults, which go with the account
+  as they go when an administrator deletes one. A vault it owns that other people are members of is the person's
+  and goes with them. Refused while a legal hold keeps the person or a vault of theirs, while an open compliance case
+  covers them or a vault of theirs, while they are a case's auditor, and for the last administrator who can act.
+
+Every change is recorded as the server's operator's (``operator@host``) and told as an administrator's would be.
+"""
+from __future__ import annotations
+
+import secrets
+import types
+from datetime import datetime, timedelta
+from typing import Optional
+
+from app.core.credential_changes import HOST_OPERATOR
+
+# Who the records and the notices name for a change made here: no account (its id is None), the server's operator.
+HOST = types.SimpleNamespace(id=None, username=HOST_OPERATOR)
+BY = "host operator"
+
+# The turn every invitation made here takes before it counts the places (PostgreSQL's advisory locks: a class of its
+# own, app/core/one_at_a_time.py lists the others).
+PLACES_LOCK = (0x6976, 1)
+
+# The username an invitation pre-assigns when the operator names none: a form no account can be mistaken for.
+DRAWN_PREFIX = "user-"
+
+# The least time a managing operator's tooling leaves a command it starts (its alarm is at most 14 seconds, and a
+# command is not started with less than 8 left): status answers within it, the web app never loaded.
+SHORTEST_ALARM_SECONDS = 8
+# How many seconds status waits for the database's counts before it answers without them: what the shortest alarm
+# leaves once the command has started (about two seconds) and with a second to spare.
+COUNTS_SECONDS = 5.0
+# The longest a statement of those counts may run, in milliseconds (PostgreSQL): within COUNTS_SECONDS.
+COUNTS_STATEMENT_MS = 4000
+
+NOTHING_MADE = " Nothing was made."
+NOTHING_CHANGED = " Nothing was changed."
+NOTHING_DELETED = " Nothing was deleted."
+
+NO_EMAIL = "Name the person's email address with --email." + NOTHING_MADE
+NO_ENTITLEMENTS = ("--entitlements is not available yet: an invitation's account gets the deployment's defaults. "
+                   "Invite without it." + NOTHING_MADE)
+NO_PEPPER = ("Invitations are unavailable: the invite-token secret is not configured (INVITE_TOKEN_PEPPER)."
+             + NOTHING_MADE)
+NO_SUCH_INVITATION = ("No invitation waiting to be used has that token: it may be unknown, used, expired or revoked "
+                      "already." + NOTHING_CHANGED)
+FULL_PLACES = ("This deployment is full: PLAN_MAX_USERS allows {cap} account(s), and {accounts} active account(s) "
+               "and {pending} invitation(s) not yet used take them.")
+FULL = FULL_PLACES + NOTHING_MADE
+NAME_TAKEN = "The username {name!r} is taken: an account, an account's email address or an invitation waiting has it."
+ADDRESS_TAKEN = "The address {email} is taken: an account or an invitation waiting has it."
+WITH_DATA = ("delete-person deletes the account and everything it alone owns (its vaults and their files, its notes, "
+             "links and shares): say so with --with-data." + NOTHING_DELETED)
+IN_A_CASE = ("{name} or a vault {name} owns is in {case}, which is {status}: the account cannot be deleted while the "
+             "case is open." + NOTHING_DELETED)
+AN_AUDITOR = ("{name} is the auditor of {case}: an auditor's account is kept with the records of its cases."
+              + NOTHING_DELETED)
+
+
+class Refused(Exception):
+    """A refusal, with the answer the host command gives for it (exit status 2): the sentence that says why, and
+    anything a tool reads beside it (``full`` when the deployment has no place left)."""
+
+    def __init__(self, message: str, **extra):
+        super().__init__(message)
+        self.answer = {"ok": False, "error": message, **extra}
+
+
+def _iso(when: Optional[datetime]) -> Optional[str]:
+    return when.replace(microsecond=0).isoformat() + "Z" if when is not None else None
+
+
+def _on_postgres(db) -> bool:
+    try:
+        return db.get_bind().dialect.name == "postgresql"
+    except Exception:  # noqa: BLE001 -- a stand-in session
+        return False
+
+
+# --------------------------------------------------------------------------- the places
+
+def _pending(query, now: datetime):
+    """``query`` narrowed to the invitations that can still be used: not revoked, not accepted, not expired."""
+    from app.core.models import AccountInvitation as Inv
+    return query.filter(Inv.revoked_at.is_(None), Inv.accepted_at.is_(None), Inv.expires_at > now)
+
+
+def places_taken(db, now: Optional[datetime] = None) -> tuple:
+    """(active accounts, invitations not yet used): what PLAN_MAX_USERS counts against a new invitation and a
+    reactivation from the host. An account counts while it is active, as an administrator's limit counts it
+    (app/api/api_server.py _enforce_user_cap). Both in one statement, so both are read in one snapshot: an
+    acceptance (an invitation used, an account made, in one commit) is counted once, never in neither."""
+    from sqlalchemy import func, select
+    from app.core.models import AccountInvitation, User
+    now = now or datetime.utcnow()
+    accounts = select(func.count(User.id)).where(User.is_active == True).scalar_subquery()  # noqa: E712
+    pending = select(func.count(AccountInvitation.id)).where(
+        AccountInvitation.revoked_at.is_(None), AccountInvitation.accepted_at.is_(None),
+        AccountInvitation.expires_at > now).scalar_subquery()
+    counted = db.execute(select(accounts, pending)).one()
+    return int(counted[0] or 0), int(counted[1] or 0)
+
+
+def take_a_place(db, cap, tail: str, now: Optional[datetime] = None) -> None:
+    """Take the places' turn (held until ``db``'s transaction ends) and refuse, with ``db`` rolled back, when no
+    place is left: ``cap`` (PLAN_MAX_USERS; -1 or None for no limit) reached by the active accounts and the
+    invitations not yet used. ``tail`` ends the refusal (what was not done)."""
+    take_the_places_turn(db)
+    if cap is None or int(cap) < 0:
+        return
+    accounts, pending = places_taken(db, now)
+    if accounts + pending >= int(cap):
+        db.rollback()
+        raise Refused(FULL_PLACES.format(cap=int(cap), accounts=accounts, pending=pending) + tail, full=True)
+
+
+def take_the_places_turn(db) -> None:
+    """The turn at the deployment's places, held until ``db``'s transaction ends: an invitation counts the places and
+    is written under it, so a second one made meanwhile counts it. On PostgreSQL a transaction-scoped advisory lock,
+    whose wait the connection's lock_timeout bounds (a wait that ran out is answered busy); elsewhere nothing."""
+    if not _on_postgres(db):
+        return
+    from sqlalchemy import text
+    db.execute(text("SELECT pg_advisory_xact_lock(:c, :k)"), {"c": PLACES_LOCK[0], "k": PLACES_LOCK[1]})
+
+
+def draw_username() -> str:
+    """A username for an invitation the operator named none for: ``user-`` and eight random hex digits, nothing
+    taken from the person's address (a stranger who knows the address cannot guess it)."""
+    return DRAWN_PREFIX + secrets.token_hex(4)
+
+
+def _name_taken(db, name: str, now: datetime) -> bool:
+    from app.core.email_identity import email_in_use
+    from app.core.models import AccountInvitation, User
+    return bool(db.query(User.id).filter(User.username == name).first() or email_in_use(db, name)
+                or _pending(db.query(AccountInvitation.id).filter(AccountInvitation.username == name), now).first())
+
+
+def _address_taken(db, email: str, now: datetime) -> bool:
+    from sqlalchemy import func
+    from app.core.email_identity import email_in_use
+    from app.core.models import AccountInvitation
+    return bool(email_in_use(db, email) or _pending(db.query(AccountInvitation.id).filter(
+        func.lower(AccountInvitation.email) == email.lower()), now).first())
+
+
+def make_invitation(db, *, email: str, username: str, drawn: bool, ttl_hours: int, pepper: str, cap,
+                    now: Optional[datetime] = None) -> dict:
+    """Make the invitation and commit it with its record, under the places' turn: refused (with ``db`` rolled back)
+    when the deployment is full (``cap``: PLAN_MAX_USERS, -1 or None for no limit), when the address is taken, or
+    when the username is (one ``drawn`` here is drawn again instead). Returns the answer's fields; the token in them
+    is the only copy there is."""
+    from app.core import invitations
+    from app.core.models import AccountInvitation
+    from app.services.audit_logger import AuditLogger
+    now = now or datetime.utcnow()
+    take_a_place(db, cap, NOTHING_MADE, now)
+    if _address_taken(db, email, now):
+        db.rollback()
+        raise Refused(ADDRESS_TAKEN.format(email=email) + NOTHING_MADE)
+    tries = 0
+    while _name_taken(db, username, now):
+        tries += 1
+        if not drawn or tries > 5:
+            db.rollback()
+            raise Refused(NAME_TAKEN.format(name=username) + NOTHING_MADE)
+        username = draw_username()
+    plaintext, prefix = invitations.mint_invite()
+    expires_at = now + timedelta(hours=int(ttl_hours))
+    inv = AccountInvitation(username=username, email=email, role="user", token_prefix=prefix,
+                            token_hash=invitations.hash_invite_token(plaintext, pepper), expires_at=expires_at,
+                            created_at=now, created_by=None, made_by_host=True)
+    db.add(inv)
+    db.flush()
+    # Recorded in the transaction that makes it, as the server's operator's: the token's public prefix, as an
+    # administrator's invitation's record keeps it, never the token.
+    db.add(AuditLogger(db).build_row(
+        action="account_invitation_created", status="success", user=HOST,
+        resource_type="account_invitation", resource_id=str(inv.id),
+        details={"username": username, "email": email, "role": "user", "token_prefix": prefix,
+                 "expires_at": _iso(expires_at), "by": BY}))
+    db.commit()
+    return {"token": plaintext, "path": f"/?invite={plaintext}", "expires_at": _iso(expires_at),
+            "username": username, "email": email}
+
+
+def invite(db, api, *, email, ttl_hours, username=None, entitlements=None) -> dict:
+    """``invite``: the checks an administrator's invitation makes, less the invitation switch, then make_invitation.
+    The username and the address are read by the administrators' own form (api_server.InviteCreate), and the
+    address by the deployment's rules for the email of new accounts (ASCII, the sign-up domain rules)."""
+    from pydantic import ValidationError
+    from app.core import invitations
+    from app.core.account_policy import MAX_INVITE_TTL_HOURS, MIN_INVITE_TTL_HOURS
+    from app.core.config import settings
+    from app.core.email_identity import normalize_email
+    if entitlements is not None:
+        raise Refused(NO_ENTITLEMENTS)
+    if not (email or "").strip():
+        raise Refused(NO_EMAIL)
+    if ttl_hours is None or not MIN_INVITE_TTL_HOURS <= int(ttl_hours) <= MAX_INVITE_TTL_HOURS:
+        said = "" if ttl_hours is None else f": {ttl_hours} is not"
+        raise Refused(f"Say how long the invitation stands with --ttl-hours H, from {MIN_INVITE_TTL_HOURS} to "
+                      f"{MAX_INVITE_TTL_HOURS} hours{said}." + NOTHING_MADE)
+    drawn = username is None
+    try:
+        form = api.InviteCreate(username=draw_username() if drawn else username, email=email.strip(), role="user")
+    except ValidationError as exc:
+        errors = exc.errors()
+        where = ".".join(str(p) for p in errors[0].get("loc", ())) if errors else ""
+        what = errors[0].get("msg", "it does not read") if errors else "it does not read"
+        raise Refused(f"The invitation's {where or 'details'} does not read: {what}." + NOTHING_MADE)
+    address = normalize_email(form.email)
+    if not address:
+        raise Refused(NO_EMAIL)
+    refusal = api._invite_email_refusal(api._account_policy(db), address)
+    if refusal:
+        raise Refused(refusal + NOTHING_MADE)
+    pepper = api._invite_pepper()
+    if not invitations.pepper_ok(pepper):
+        raise Refused(NO_PEPPER)
+    return make_invitation(db, email=address, username=form.username, drawn=drawn, ttl_hours=int(ttl_hours),
+                           pepper=pepper, cap=settings.plan_max_users)
+
+
+def revoke_invitation(db, api, token, now: Optional[datetime] = None) -> None:
+    """``revoke-invite``: the invitation with this token, while it can still be used, is revoked and recorded. An
+    unknown, used, expired or revoked one is refused in one sentence, which says none of these: a token is a
+    secret, and the refusal tells nothing of one. Revoked by one conditional statement, so an acceptance that
+    claims it at the same moment either comes first (and this is refused) or finds it revoked."""
+    from app.core import invitations
+    from app.core.models import AccountInvitation
+    from app.services.audit_logger import AuditLogger
+    pepper = api._invite_pepper()
+    if not invitations.pepper_ok(pepper):
+        raise Refused(NO_PEPPER.replace(NOTHING_MADE, NOTHING_CHANGED))
+    token = (token or "").strip()
+    if not token:
+        raise Refused("Name the invitation with --token, the token its invite answered." + NOTHING_CHANGED)
+    now = now or datetime.utcnow()
+    found = None
+    for row in db.query(AccountInvitation).filter(
+            AccountInvitation.token_prefix == invitations.token_prefix(token)).all():
+        if invitations.invite_tokens_match(token, pepper, row.token_hash):
+            found = row
+            break
+    if found is None:
+        raise Refused(NO_SUCH_INVITATION)
+    claimed = _pending(db.query(AccountInvitation).filter(AccountInvitation.id == found.id), now).update(
+        {AccountInvitation.revoked_at: now}, synchronize_session=False)
+    if claimed != 1:
+        db.rollback()
+        raise Refused(NO_SUCH_INVITATION)
+    db.add(AuditLogger(db).build_row(
+        action="account_invitation_revoked", status="success", user=HOST,
+        resource_type="account_invitation", resource_id=str(found.id),
+        details={"username": found.username, "email": found.email, "token_prefix": found.token_prefix, "by": BY}))
+    db.commit()
+
+
+# --------------------------------------------------------------------------- suspend and reactivate
+
+def _http_refusal(exc, tail: str) -> str:
+    detail = getattr(exc, "detail", None)
+    if isinstance(detail, dict):
+        detail = detail.get("message") or detail.get("reason")
+    return str(detail or "The change was refused.") + tail
+
+
+def set_active(db, api, user, active: bool) -> bool:
+    """``suspend`` (``active`` False) and ``reactivate``: the account turned off or on by the code an administrator's
+    toggle runs (app/api/user_management_api.py set_account_active): off, its zero-knowledge keys to other people's
+    vaults are switched off, every session ends at once and for good (web, SFTP, a sign-in on its way), and it loses
+    its standing (an administrator's open requests and invitations, an auditor right); off, nothing signs in as it
+    (SFTP keys, temporary credentials, devices) and its links stop answering, as the checks at every request say.
+    On, it takes a place as an invitation does: refused (``full``) when the active accounts and the invitations not yet
+    used fill PLAN_MAX_USERS, counted under the places' turn, so a reactivation never takes the place an invitation
+    holds (the toggle's own limit, which counts the active accounts, applies too). Recorded and told as the server's
+    operator's. Returns whether it changed: an account that already is so is left alone, with no record and no
+    notice."""
+    from fastapi import HTTPException
+    from app.api import user_management_api as um
+    from app.core.config import settings
+    from app.services.audit_logger import AuditLogger
+    if bool(user.is_active) == bool(active):
+        return False
+    if active:
+        take_a_place(db, settings.plan_max_users, NOTHING_CHANGED)
+    try:
+        um.set_account_active(db, user, bool(active), actor=HOST)
+    except HTTPException as exc:
+        db.rollback()
+        raise Refused(_http_refusal(exc, NOTHING_CHANGED))
+    AuditLogger(db).log_action(
+        action="USER_STATUS_CHANGED", status="success", user=HOST, resource_type="user", resource_id=str(user.id),
+        details={"target_username": user.username, "is_active": bool(active), "by": BY})
+    api._notify_account_status_changes(db, user, by_name=HOST_OPERATOR, active=(not active, bool(active)))
+    return True
+
+
+# --------------------------------------------------------------------------- delete with data
+
+def _case_name(case) -> str:
+    if getattr(case, "number", None):
+        return f"compliance case {case.number}"
+    return "a compliance case waiting for approval"
+
+
+def case_in_the_way(db, user_id, vault_ids) -> Optional[tuple]:
+    """(the kind of refusal, the case) when a compliance case keeps the account: the person is a case's auditor (its
+    account is kept with the case, closed or not: AN_AUDITOR), or an open case (waiting, active or suspended) is
+    about the person, or covers or asks for a vault they own or a folder in one (IN_A_CASE). None otherwise."""
+    from sqlalchemy import select
+    from app.core import case_rules as rules
+    from app.core.models import (ComplianceCase, ComplianceCasePerson, ComplianceCaseScope, ComplianceCaseVault,
+                                 Folder)
+    audited = (db.query(ComplianceCase).filter(ComplianceCase.auditor_id == user_id)
+               .order_by(ComplianceCase.requested_at).first())
+    if audited is not None:
+        return AN_AUDITOR, audited
+    ids = set(r[0] for r in db.query(ComplianceCasePerson.case_id).filter(ComplianceCasePerson.user_id == user_id))
+    ids |= set(r[0] for r in db.query(ComplianceCaseScope.case_id).filter(
+        ComplianceCaseScope.kind == "custodian", ComplianceCaseScope.target_id == user_id))
+    vault_ids = list(vault_ids)
+    if vault_ids:
+        ids |= set(r[0] for r in db.query(ComplianceCaseVault.case_id).filter(
+            ComplianceCaseVault.vault_id.in_(vault_ids)))
+        ids |= set(r[0] for r in db.query(ComplianceCaseScope.case_id).filter(
+            ComplianceCaseScope.kind == "vault", ComplianceCaseScope.target_id.in_(vault_ids)))
+        folders = select(Folder.id).where(Folder.vault_id.in_(vault_ids))
+        ids |= set(r[0] for r in db.query(ComplianceCaseScope.case_id).filter(
+            ComplianceCaseScope.kind == "folder", ComplianceCaseScope.target_id.in_(folders)))
+    if not ids:
+        return None
+    case = (db.query(ComplianceCase).filter(ComplianceCase.id.in_(sorted(ids, key=str)),
+                                            ComplianceCase.status.in_(rules.OPEN))
+            .order_by(ComplianceCase.requested_at).first())
+    return (IN_A_CASE, case) if case is not None else None
+
+
+def delete_person(db, api, user) -> dict:
+    """``delete-person --with-data``: see the module's text. The refusals come first, each before anything is
+    changed and in the order of the locks an administrator's deletion takes (the turn of holds and deletions, then
+    the vault rows, then the account's turn at its sessions, then the administrators' rows: app/services/sign_in.py,
+    "The order of the locks"); a hold refusal is recorded under its case. Then, in one transaction, as when an
+    administrator deletes an account: the zero-knowledge vaults of other people where it held the current key marked
+    as owing a rotation, its standing lost, then each vault it owns with its rows, and the account, each with its
+    record. Once that has committed, each vault's directory is removed, the account's deletion is recorded with what
+    went, and what the lost standing tells is told. Returns the counts of what went: ``vaults``, ``files`` and
+    ``bytes`` (the files' sizes as the database holds them), and ``dirs_left``: the vaults' directories still on the
+    disk (a removal that failed; nothing removes them later)."""
+    from sqlalchemy import func
+    from app.api.ecc_router import record_rotations_owed_by
+    from app.core import hold_refusals
+    from app.core.admin_power import holds_admin_role
+    from app.core.authorization import PermissionService
+    from app.core.last_admin import LAST_ADMIN_DETAIL, removes_last_admin
+    from app.core.models import File, Vault
+    from app.services.audit_logger import AuditLogger
+    from app.services.vault_service import VaultService
+    name, user_id = user.username, user.id
+    # A held case about the person (its custodian) keeps the account; asked in the turn of holds and deletions,
+    # before any vault row is locked, as the administrators' deletion asks it.
+    keeping = hold_refusals.custodian_keeping(db, user.id)
+    if keeping is not None:
+        hold_refusals.record(db, HOST, hold_refusals.ACCOUNT, keeping, target=user)
+        raise Refused(hold_refusals.account_text(keeping) + NOTHING_DELETED)
+    owned = [vid for (vid,) in db.query(Vault.id).filter(Vault.owner_id == user.id).order_by(Vault.id).all()]
+    for vault_id in owned:
+        keeping = hold_refusals.vault_keeping(db, vault_id)
+        if keeping is not None:
+            hold_refusals.record(db, HOST, hold_refusals.VAULT, keeping, vault_id=vault_id)
+            raise Refused(hold_refusals.vault_text(keeping).replace(" Your administrator can tell you more.", "")
+                          + NOTHING_DELETED)
+    in_the_way = case_in_the_way(db, user.id, owned)
+    if in_the_way is not None:
+        sentence, case = in_the_way
+        db.rollback()
+        raise Refused(sentence.format(name=name, case=_case_name(case), status=case.status))
+
+    # Vault rows first (a rotation holding one goes on to write key rows, which lock the users they name), then the
+    # account's turn at its sessions, then the last-administrator check, which locks every administrator's row.
+    record_rotations_owed_by(db, user.id)
+    api._sessions_turn(db, user.id)
+    if holds_admin_role(user) and removes_last_admin(db, user):
+        db.rollback()
+        raise Refused(LAST_ADMIN_DETAIL + NOTHING_DELETED)
+
+    files, size = (db.query(func.count(File.id), func.coalesce(func.sum(File.size_bytes), 0))
+                   .filter(File.vault_id.in_(owned)).one()) if owned else (0, 0)
+    lost = api._account_lost_standing(db, user, actor=HOST, because="deleted")
+    service = VaultService(db, PermissionService(db))
+    logger = AuditLogger(db)
+    vaults = db.query(Vault).filter(Vault.id.in_(owned)).order_by(Vault.id).all() if owned else []
+    for vault in vaults:
+        # None for a zero-knowledge vault without a label: its name is sealed in the browser (as delete_vault says).
+        vault_name = str(vault.name) if vault.name else None
+        db.add(logger.build_row(action="vault_deleted", status="success", user=HOST, resource_type="vault",
+                                resource_id=str(vault.id), details={"vault_name": vault_name, "by": BY}))
+    try:
+        # In a few statements, not a file at a time: a person within the free limits may hold tens of thousands of
+        # files. The vaults trigger refuses a held vault's deletion as its statement runs.
+        service.delete_vaults_rows_at_once(owned, HOST_OPERATOR)
+        db.delete(user)
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        if hold_refusals.is_trigger_refusal(exc):
+            raise Refused(_held_meanwhile(db, owned) + NOTHING_DELETED)
+        raise
+    # The directories once the rows are gone, never before (as a vault's own deletion removes it). What could not be
+    # removed is said, in the answer and in the account's record: nothing sweeps such a directory later.
+    dirs_left = 0
+    for vault_id in owned:
+        service.remove_vault_dir(vault_id)
+        if service._get_vault_path(vault_id).exists():
+            dirs_left += 1
+    logger.log_action(action="user_deleted", status="success", user=HOST, resource_type="user",
+                      resource_id=str(user_id),
+                      details={"deleted_username": name, "vaults": len(owned), "file_count": int(files),
+                               "bytes": int(size), "dirs_left": dirs_left, "by": BY})
+    api._announce_lost_standing(db, lost)
+    return {"vaults": len(owned), "files": int(files), "bytes": int(size), "dirs_left": dirs_left}
+
+
+HELD_MEANWHILE = "A legal hold was placed on a vault of this person's while it was being deleted."
+
+
+def _held_meanwhile(db, owned) -> str:
+    """The database refused to delete a vault (the vaults trigger: a hold placed after the checks above): the
+    refusal recorded under the case that holds the vault, as a vault's own deletion records it
+    (app/api/api_server.py delete_vault), and its sentence. Never raises."""
+    from app.core import hold_refusals
+    held, keeping = None, None
+    try:
+        for vault_id in owned:
+            keeping = hold_refusals.vault_keeping(db, vault_id)
+            if keeping is not None:
+                held = vault_id
+                break
+    except Exception:  # noqa: BLE001 -- the refusal stands without naming its case
+        db.rollback()
+        keeping = None
+    hold_refusals.record(db, HOST, hold_refusals.VAULT, keeping or hold_refusals.Keeping(), vault_id=held)
+    if keeping is None:
+        return HELD_MEANWHILE
+    return hold_refusals.vault_text(keeping).replace(" Your administrator can tell you more.", "")
+
+
+# --------------------------------------------------------------------------- the counts of status
+
+PROFILE = "standard"          # the deployment's profile: this release has no setting for another one
+
+
+def status_counts(db, now: Optional[datetime] = None) -> dict:
+    """What status says of the deployment from the database's own totals, counts only (never a walk over files):
+    ``people`` (``total`` accounts, ``active``, ``suspended``, and ``invited_pending``: invitations not yet used),
+    ``storage`` (``used_bytes``, what the deployment's storage limit counts; ``limit_bytes``, that limit or None),
+    and ``vaults`` (the active vaults)."""
+    from sqlalchemy import func
+    from app.core.models import AccountInvitation, User, Vault
+    from app.services import vault_service
+    now = now or datetime.utcnow()
+    total = db.query(func.count(User.id)).scalar() or 0
+    active = db.query(func.count(User.id)).filter(User.is_active == True).scalar() or 0  # noqa: E712
+    pending = _pending(db.query(func.count(AccountInvitation.id)), now).scalar() or 0
+    vaults = db.query(func.count(Vault.id)).filter(Vault.is_active == True).scalar() or 0  # noqa: E712
+    return {"people": {"total": int(total), "active": int(active), "suspended": int(total) - int(active),
+                       "invited_pending": int(pending)},
+            "storage": {"used_bytes": int(vault_service.deployment_storage_used(db)),
+                        "limit_bytes": vault_service.deployment_storage_limit_bytes(db)},
+            "vaults": int(vaults)}
+
+
+COUNTS_FAILED = ("The database could not be read, so people, storage and vaults are not given; the rest of the "
+                 "answer stands. The container's standard error says why.")
+COUNTS_LATE = ("The database did not answer within {seconds:g} seconds, so people, storage and vaults are not given; "
+               "the rest of the answer stands.")
+
+
+def counts_from_the_database(seconds: float = COUNTS_SECONDS) -> dict:
+    """status_counts read through this container's own database connection, without the web app, within
+    ``seconds``: on time, the counts; late or failing (a database out of reach or slow), the same keys with None
+    and ``counts_unavailable``, the sentence that says so, so that status still says which surface the web address
+    serves. What went wrong is written on standard error. The runtime is set up here, on the calling thread (it sets
+    the process's settings, which only its own start does); the database is read on a thread of its own, which the
+    process leaves behind if it is late."""
+    import threading
+    import traceback
+
+    def unavailable(why):
+        return {"people": None, "storage": None, "vaults": None, "counts_unavailable": why}
+    try:
+        from app.core import database
+        database.initialize_consumers()
+    except Exception:  # noqa: BLE001 -- the counts are not given; the rest of the answer stands
+        traceback.print_exc()
+        return unavailable(COUNTS_FAILED)
+    read = {}
+
+    def count():
+        try:
+            with database.SessionLocal() as db:
+                if _on_postgres(db):
+                    from sqlalchemy import text
+                    db.execute(text("SELECT set_config('statement_timeout', :ms, true)"),
+                               {"ms": str(COUNTS_STATEMENT_MS)})
+                read["counts"] = status_counts(db)
+                db.rollback()
+        except Exception:  # noqa: BLE001
+            read["failed"] = True
+            traceback.print_exc()
+
+    worker = threading.Thread(target=count, name="status-counts", daemon=True)
+    worker.start()
+    worker.join(seconds)
+    if "counts" in read:
+        return read["counts"]
+    return unavailable(COUNTS_FAILED if read.get("failed") else COUNTS_LATE.format(seconds=seconds))

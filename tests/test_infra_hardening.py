@@ -219,13 +219,16 @@ def test_toggle_active_enforces_seat_cap_on_reactivation():
     # a user, create a replacement (a seat freed up), then reactivate the original via the toggle to
     # land above the cap. The cap can't be exercised against an uncapped live instance, so this
     # static guard locks the wiring (mirrors the already-guarded PATCH /users/{id} path).
+    # The toggle's work is in set_account_active, which the server's operator's reactivate runs too.
     src = _read("app/api/user_management_api.py")
-    body = src[src.index("async def toggle_user_active"):src.index("async def toggle_user_locked")]
+    route = src[src.index("async def toggle_user_active"):src.index("async def toggle_user_locked")]
+    assert "set_account_active(db, user, not user.is_active, actor=current_user, request=request)" in route
+    body = src[src.index("def set_account_active("):src.index('@router.put("/users/{user_id}"')]
     assert "_enforce_user_cap" in body, \
         "toggle-active must enforce the seat cap on reactivation"
-    assert "if not user.is_active:" in body, \
+    assert "turning_on = not user.is_active and bool(active)" in body and "if turning_on:" in body, \
         "the seat-cap check must gate on the inactive->active (reactivation) transition"
-    assert body.index("_enforce_user_cap") < body.index("user.is_active = not user.is_active"), \
+    assert body.index("_enforce_user_cap") < body.index("user.is_active = bool(active)"), \
         "the seat-cap check must run BEFORE is_active is flipped (so the active count excludes this user)"
 
 

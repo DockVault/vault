@@ -1086,8 +1086,9 @@ def record_rotations_owed_by(db: Session, user_id) -> List[str]:
     ).distinct().all()})
     marked = []
     for vid in vault_ids:
+        # As a UUID, not its text: the column takes either on PostgreSQL, the tests' SQLite the UUID alone.
         locked = (db.query(Vault).populate_existing()
-                  .filter(Vault.id == vid).with_for_update().first())
+                  .filter(Vault.id == uuid.UUID(vid)).with_for_update().first())
         if locked is None or not _had_current_key(db, locked, user_id):
             continue
         axis = 'team_key_version' if _is_hierarchical(locked) else 'dek_version'

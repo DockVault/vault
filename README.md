@@ -477,6 +477,43 @@ It is not audited, since it changes nothing. When something stops it, the databa
 still prints one JSON object, `{"ok": false, ...}`, exits with status 1 and says what happened on standard
 error.
 
+The same tool lets a managing operator run a deployment that has no administrator: invite people, suspend
+and reactivate them, and delete them with their data. Each prints one JSON object as its last line, exits
+with 0 when it was done, 2 when it was refused (the answer says why) and 1 when something stopped it, and
+each change is recorded in Activity as `operator@host`:
+
+```bash
+docker exec vault python -m app.core.host_operator status
+docker exec vault python -m app.core.host_operator invite --email ada@example.com --ttl-hours 72
+docker exec vault python -m app.core.host_operator revoke-invite --token <the token invite printed>
+docker exec vault python -m app.core.host_operator suspend --username ada --confirm-username ada
+docker exec vault python -m app.core.host_operator reactivate --username ada --confirm-username ada
+docker exec vault python -m app.core.host_operator delete-person --with-data --username ada --confirm-username ada
+```
+
+- `status` says which address serves what, the version, and counts from the database: how many people
+  (active, suspended, invited and not yet signed up), the storage used and its limit, and the vaults. When
+  the database does not answer within a few seconds it still says the rest.
+- `invite` makes a link for one email address, which works once, for the hours you give (1 to 720), whether
+  or not administrators may send invitations. The account it makes takes that address and no other. It
+  prints the link's secret part and the path to open (`/?invite=...`) once, and nowhere else; give it to
+  the person yourself, as no email is sent. The account's username is the one `--username` names, or one
+  drawn at random (`user-` and eight hexadecimal digits), printed with it. It is refused when the
+  deployment is full: `PLAN_MAX_USERS` counts the active accounts and the invitations not yet used.
+- `revoke-invite` cancels an invitation that was not used yet.
+- `suspend` turns an account off exactly as an administrator does: every session ends at once, nothing signs
+  in as it, its links stop working, and the person is told. `reactivate` turns it back on, when there is a
+  place for it: it is refused, as `invite` is, when the active accounts and the invitations not yet used
+  fill `PLAN_MAX_USERS`.
+- `delete-person --with-data` deletes the account and everything it alone owns: its vaults and their files
+  (zero-knowledge ones too, and vaults it shares with others: they are its own), its notes, links and
+  shares; it leaves the vaults of others it was a member of, and the files it put there. It prints how many
+  vaults and files went, their size, and how many of the vaults' directories could not be removed from the
+  disk (`dirs_left`; nothing removes them later). It is refused while a legal hold or an open compliance case
+  covers the person or one of their vaults, and for the last administrator.
+
+The account is named twice for each change, as above.
+
 ### The audit log from the host
 
 ```bash

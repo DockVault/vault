@@ -27,7 +27,7 @@ from typing import Optional
 from sqlalchemy import text
 
 # Advisory locks, (class, key). The classes other modules use: 0x6170, 0x6372, 0x6978, 0x6f62, 0x7265, 0x5349,
-# 0x5350, 0x5354.
+# 0x5350, 0x5354, 0x6976 (the places an invitation from the host counts, app/core/host_accounts.py).
 LOCK_CLASS = 0x6273
 BOOT = (LOCK_CLASS, 1)               # the start's database work
 SESSION_CLEANUP = (LOCK_CLASS, 2)    # the session cleanup loop (app/api/api_server.py)

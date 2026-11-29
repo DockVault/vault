@@ -521,6 +521,65 @@ def _blacklist_user_vault_keys(db: Session, user_id, revoked_by) -> int:
     return blacklisted
 
 
+def set_account_active(db: Session, user: User, active: bool, *, actor, request: Request = None) -> None:
+    """Turn ``user``'s account off (``active`` False) or on, and commit: everything deactivating or reactivating an
+    account does, for whoever asks. An administrator's toggle below calls it, and so does the server's operator on
+    the host (app/core/host_accounts.py), with ``actor`` standing for them (an ``id`` of None and the username
+    ``operator@host``), so the two can never do different things. Asking for what the account already is changes
+    nothing. Raises HTTPException 400 for the last administrator who can act (turning off) and for the plan's
+    account limit (turning on), with nothing changed. What losing its standing did is told after the commit, here
+    (_announce_lost_standing); the caller records the change and tells the person
+    (_notify_account_status_changes)."""
+    turning_off = bool(user.is_active) and not active
+    turning_on = not user.is_active and bool(active)
+    # Offboarding: deactivating a user switches off their zero-knowledge vault keys, locking the
+    # vaults they belong to before the check below locks the administrator rows (see
+    # _blacklist_user_vault_keys). Nothing is committed unless the check passes.
+    if turning_off:
+        _blacklist_user_vault_keys(db, user.id, actor.id)
+
+    # The account's turn at its sessions, once, before anything below locks a row that names the account (the
+    # order of the locks, app/services/sign_in.py). Where the account loses its standing its auditor right and
+    # its open requests are locked, and its sessions are ended after that: taken only there, the turn was asked
+    # for by a request that already held those rows, while PATCH /users/{id}, which takes the turn first, waited
+    # for them, and the database ended one of the two.
+    # After the vault rows above, which are always locked first.
+    from app.api.api_server import _sessions_turn
+    _sessions_turn(db, user.id)
+
+    # Never deactivate the last administrator who can act (see app/core/last_admin.py).
+    if turning_off and holds_admin_role(user) and removes_last_admin(db, user):
+        raise HTTPException(status_code=400, detail=LAST_ADMIN_DETAIL)
+
+    # Reactivating a user consumes a seat, so enforce the plan's user cap on the
+    # inactive->active transition here too (mirrors the PATCH /users/{id} path). create_user
+    # and that PATCH are otherwise the only checkpoints, which an admin at the cap could
+    # sidestep by deactivating a user, creating a replacement (allowed — a seat freed up),
+    # then reactivating the original via this toggle to land above the cap.
+    if turning_on:
+        from app.api.api_server import _enforce_user_cap
+        _enforce_user_cap(db)
+
+    # An account deactivated here loses its standing (_account_lost_standing), before it is set.
+    from app.api.api_server import _account_lost_standing
+    lost = _account_lost_standing(db, user, actor=actor, because="deactivated") if turning_off else []
+    user.is_active = bool(active)
+    if turning_off:
+        # Offboarding also revokes the user's sessions, durably, as PATCH /users/{id} does (their
+        # zero-knowledge vault keys were switched off above). The per-request check refuses them
+        # only while the account is off: a token that is not revoked works again the moment the
+        # account is reactivated.
+        from app.api.api_server import _revoke_sessions
+        from app.services import sign_in
+        _revoke_sessions(db, user_id=user.id, actor_username=actor.username)
+        sign_in.spend_sign_ins_under_way(db, user.id)            # and what was on its way to a session
+    if turning_off or turning_on:
+        user.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    from app.api.api_server import _announce_lost_standing
+    _announce_lost_standing(db, lost, request)
+
+
 @router.put("/users/{user_id}", response_model=UserDetailResponse)
 @require_endpoint_permission("USER_MANAGE")
 @require_step_up("admin.user.manage")
@@ -720,51 +779,8 @@ async def toggle_user_active(
     if user.id == current_user.id:
         raise HTTPException(status_code=400, detail="Cannot deactivate your own account")
 
-    # Offboarding: deactivating a user switches off their zero-knowledge vault keys, locking the
-    # vaults they belong to before the check below locks the administrator rows (see
-    # _blacklist_user_vault_keys). Nothing is committed unless the check passes.
-    if user.is_active:
-        _blacklist_user_vault_keys(db, user.id, current_user.id)
+    set_account_active(db, user, not user.is_active, actor=current_user, request=request)
 
-    # The account's turn at its sessions, once, before anything below locks a row that names the account (the
-    # order of the locks, app/services/sign_in.py). Where the account loses its standing its auditor right and
-    # its open requests are locked, and its sessions are ended after that: taken only there, the turn was asked
-    # for by a request that already held those rows, while PATCH /users/{id}, which takes the turn first, waited
-    # for them, and the database ended one of the two.
-    # After the vault rows above, which are always locked first.
-    from app.api.api_server import _sessions_turn
-    _sessions_turn(db, user.id)
-
-    # Never deactivate the last administrator who can act (see app/core/last_admin.py).
-    if user.is_active and holds_admin_role(user) and removes_last_admin(db, user):
-        raise HTTPException(status_code=400, detail=LAST_ADMIN_DETAIL)
-
-    # Reactivating a user consumes a seat, so enforce the plan's user cap on the
-    # inactive->active transition here too (mirrors the PATCH /users/{id} path). create_user
-    # and that PATCH are otherwise the only checkpoints, which an admin at the cap could
-    # sidestep by deactivating a user, creating a replacement (allowed — a seat freed up),
-    # then reactivating the original via this toggle to land above the cap.
-    if not user.is_active:
-        from app.api.api_server import _enforce_user_cap
-        _enforce_user_cap(db)
-
-    # An account deactivated here loses its standing (_account_lost_standing), before it is set.
-    from app.api.api_server import _account_lost_standing, _announce_lost_standing
-    lost = (_account_lost_standing(db, user, actor=current_user, because="deactivated")
-            if user.is_active else [])
-    user.is_active = not user.is_active
-    if not user.is_active:
-        # Offboarding also revokes the user's sessions, durably, as PATCH /users/{id} does (their
-        # zero-knowledge vault keys were switched off above). The per-request check refuses them
-        # only while the account is off: a token that is not revoked works again the moment the
-        # account is reactivated.
-        from app.api.api_server import _revoke_sessions
-        from app.services import sign_in
-        _revoke_sessions(db, user_id=user.id, actor_username=current_user.username)
-        sign_in.spend_sign_ins_under_way(db, user.id)            # and what was on its way to a session
-    user.updated_at = datetime.now(timezone.utc)
-    db.commit()
-    
     # Log the action
     audit_logger = AuditLogger(db)
     audit_logger.log_custom_action(
@@ -776,8 +792,7 @@ async def toggle_user_active(
     from app.api.api_server import _notify_account_status_changes
     _notify_account_status_changes(db, user, by_name=current_user.username,
                                    active=(not user.is_active, user.is_active))
-    _announce_lost_standing(db, lost, request)
-    
+
     return {
         "message": f"User {'activated' if user.is_active else 'deactivated'} successfully",
         "user_id": str(user.id),
