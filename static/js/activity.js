@@ -2603,8 +2603,16 @@
         const tr = el('div', 'act-now-row is-static act-now-transfers');
         tr.title = 'Uploads and downloads in progress through the web on this server, of the most allowed at once. SFTP transfers are not counted yet.';
         const limit = n && n.transfer_limit;
-        tr.append(el('span', 'act-now-label', 'Web transfers'),
-            el('span', 'act-now-value', unavailable ? '—' : `${nf(n.transfers_in_flight)}${limit ? ' / ' + nf(limit) : ''}`));
+        const count = el('span', 'act-now-value', unavailable ? '—' : `${nf(n.transfers_in_flight)}${limit ? ' / ' + nf(limit) : ''}`);
+        // The server's other processes could not be counted (their counts are read from the cache): these are the
+        // answering process's alone, and the row says so, with the words for screen readers.
+        if (!unavailable && n.transfers_partial) {
+            tr.classList.add('is-partial');
+            tr.title = "Only this process's uploads and downloads through the web: the server's other processes could not be counted just now. SFTP transfers are not counted yet.";
+            count.prepend(icon('alert-triangle', 'act-warn-icon'), ' ');
+            count.append(el('span', 'sr-only', ' (this process only)'));
+        }
+        tr.append(el('span', 'act-now-label', 'Web transfers'), count);
         plot.appendChild(tr);
         if (n && !unavailable && n.transfers_waiting > 0) {
             const w = el('div', 'act-now-row is-static act-now-wait');

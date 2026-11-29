@@ -69,10 +69,11 @@ def pg_url():
         else:
             pytest.skip("throwaway postgres never accepted a connection: %r" % last)
         m.Base.metadata.create_all(engine)
-        from app.core import kept_tables
+        from app.core import data_requirements, kept_tables, one_at_a_time
         with sessionmaker(bind=engine)() as db:
             kept_tables.install(db)
             db.commit()
+        one_at_a_time.mark_ready(data_requirements.running_version(), engine=engine)    # the vault's start is done
         engine.dispose()
         yield url
     finally:

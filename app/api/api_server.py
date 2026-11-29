@@ -9988,10 +9988,6 @@ def _send_force_closes(items) -> None:
 _after_commit_work.handler(_FORCE_CLOSE_WORK, _send_force_closes)
 
 
-# The advisory lock class of an account's turn at its sessions ("ST"); the turn at signing in has its own.
-_SESSIONS_TURN_CLASS = 0x5354
-
-
 def _sessions_turn(db, user_id) -> None:
     """Take the account's turn at its sessions, in the caller's transaction, and keep it until that transaction
     ends (commit or rollback).
@@ -30848,12 +30844,12 @@ async def lifespan(app: FastAPI):
     from app.core.data_requirements import check_at_startup as _check_data_requirements
     _check_data_requirements("web")
     # The start's database work runs one process at a time across the deployment, and a process that waited while
-    # another did it for this version skips it (app/core/one_at_a_time.py). The checks every process makes for
-    # itself run either way.
+    # another did it for this version skips it (app/core/one_at_a_time.py); one that could not read the mark before
+    # it waited does it. The checks every process makes for itself run either way.
     from app.core import one_at_a_time
     from app.core.data_requirements import running_version
     _version = running_version()
-    _mark_before = one_at_a_time.current_mark()
+    _mark_before = one_at_a_time.read_mark()
     with one_at_a_time.turn(one_at_a_time.BOOT, wait=True):
         _boot_done = one_at_a_time.done_since(_mark_before, _version)
         if _boot_done:

@@ -254,6 +254,8 @@ def test_the_now_panel_fits_four_digit_counts_without_widening_the_band(page: Pa
     expect(temp.locator(".act-now-value")).to_contain_text("234")
     assert page.evaluate(_NOW_CUT) == []
     transfers = page.locator("#act-p-now .act-now-transfers")
+    expect(transfers).not_to_have_class(re.compile(r"\bis-partial\b"))   # counted whole: no mark
+    expect(transfers.locator(".act-warn-icon")).to_have_count(0)
     label_box = transfers.locator(".act-now-label").bounding_box()
     value_box = transfers.locator(".act-now-value").bounding_box()
     assert value_box["y"] >= label_box["y"] + label_box["height"] - 1, "the transfer count sits under its label"
@@ -272,6 +274,28 @@ def test_the_now_panel_fits_four_digit_counts_without_widening_the_band(page: Pa
     }""")
     assert one_row == {"overflow": 0, "rows": 1}, one_row
 
+
+def test_the_now_panel_marks_transfers_counted_in_this_process_alone(page: Page, activity_admin):
+    """The other processes' counts could not be read: Web transfers carries a warning mark, says so in its title and
+    to screen readers, and its count still sits under its label. (Counted whole it carries none: the test above.)"""
+    def partial(route):
+        response = route.fetch()
+        body = response.json()
+        body.update(transfers_partial=True, transfer_processes=1)
+        route.fulfill(response=response, json=body)
+
+    page.route(re.compile(r".*/activity/now(\?.*)?$"), partial)
+    login(page, activity_admin)
+    open_activity(page)
+    transfers = page.locator("#act-p-now .act-now-transfers")
+    expect(transfers).to_have_class(re.compile(r"\bis-partial\b"))
+    expect(transfers.locator(".act-now-value .act-warn-icon")).to_have_count(1)
+    expect(transfers.locator(".act-now-value .sr-only")).to_contain_text("this process only")
+    assert "this process" in (transfers.get_attribute("title") or "")
+    label_box = transfers.locator(".act-now-label").bounding_box()
+    value_box = transfers.locator(".act-now-value").bounding_box()
+    assert value_box["y"] >= label_box["y"] + label_box["height"] - 1, "the transfer count sits under its label"
+    assert page.evaluate(_NOW_CUT) == []
 
 
 def _cut(page: Page, selectors):

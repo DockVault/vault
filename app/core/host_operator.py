@@ -97,7 +97,9 @@ Safety:
 
 Answers are one JSON object on standard output; the exit status is 0 when it succeeded, 2 when it was
 refused (the answer's ``error`` says why; ``busy`` is true when another change held what it needed for
-longer than it waits, which the web app answers busy too, and the operator tries again in a moment), and
+longer than it waits, which the web app answers busy too, and the operator tries again in a moment;
+``starting`` is true when an action that changes something was asked before the vault's start was done for
+this version, and nothing was changed: the operator runs it again once the vault answers), and
 1 when something unexpected stopped it (the answer says it stopped; what happened is on standard error). The
 answer is written before the tool waits for the emails a change sends, and that wait ends a second before the alarm
 the caller set (signal.alarm), so the alarm never takes the answer with it; nothing is written on standard output
@@ -127,6 +129,17 @@ ADMIN_SURFACE_ACTIONS = ("start", "stop", "status")
 # The actions answered before the web app is loaded (app/core/admin_on_demand.py): they must answer within a short
 # alarm, and loading the web app alone takes seconds.
 BEFORE_THE_APP = ("admin-surface", "status")
+# The actions that change something wait for the vault's start, as the administration on demand does: until the
+# schema is marked ready for this version (app/core/one_at_a_time.py), the first start of a new release may not have
+# added what they write yet, and each is refused (STILL_STARTING, exit 2) before it reads or writes anything. The
+# actions that only read answer whenever they can (downgrade-blockers brings the compliance records' marker in line
+# first, and answers when it cannot).
+WRITING_ACTIONS = ("reset-password", "reset-second-factor", "approve", "unlock", "release-key-hold",
+                   "clear-passkey-requirement", "restore-passkey-requirement", "clear-admin-access",
+                   "invite", "revoke-invite", "suspend", "reactivate", "delete-person")
+READING_ACTIONS = ("lookup", "list", "user-managers", "regranted-defaults", "zk-status", "downgrade-blockers",
+                   "passkey-addresses", "admin-access")
+STILL_STARTING = "The vault is still starting, so nothing was changed: run it again once the vault answers."
 
 # What clear-admin-access must be given with --confirm: the action's own name, typed again.
 CLEAR_ADMIN_ACCESS = "clear-admin-access"
@@ -791,6 +804,14 @@ def before_the_app(args, *, run_dir=None, clock=None, sleep=None, counts=None):
         return {"ok": False, "error": "The account tool stopped before it could answer."}, 1
 
 
+def schema_ready(db) -> bool:
+    """Whether the vault's start is done for this image's version: the schema is marked ready for it
+    (app/core/one_at_a_time.py). False until then, and while the mark cannot be read."""
+    from app.core import one_at_a_time
+    from app.core.data_requirements import running_version
+    return one_at_a_time.ready_for(running_version(), engine=db.get_bind())
+
+
 def _run(args, api) -> int:
     # The rows this tool writes are the deployment's own: they follow the recording levels in force.
     from app.core import audit_privacy
@@ -800,6 +821,9 @@ def _run(args, api) -> int:
     from app.services.audit_logger import AuditLogger
 
     with get_db_context() as db:
+        if args.action in WRITING_ACTIONS and not schema_ready(db):
+            return _answer({"ok": False, "starting": True, "error": STILL_STARTING}, 2)
+
         if args.action == "list":
             rows = cc.open_requests(db)
             from app.core.models import User

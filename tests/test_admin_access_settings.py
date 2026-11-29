@@ -1048,15 +1048,16 @@ def test_the_email_is_a_system_email_that_says_how_to_undo_it_from_the_host():
 
 @pytest.fixture
 def host_db(monkeypatch):
-    from app.core import audit_privacy, database
-    from app.core.models import AuditLog, ManagedSetting, ManagedSettingChange, User
+    from app.core import audit_privacy, data_requirements, database, one_at_a_time
+    from app.core.models import AuditLog, ManagedSetting, ManagedSettingChange, SystemSetting, User
     told = []
     monkeypatch.setattr(sc, "announce", lambda event, details, by=None: told.append((event, dict(details), by)))
     monkeypatch.setattr(audit_privacy, "require", lambda: None)
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         engine = sa.create_engine(f"sqlite:///{Path(tmp) / 'host.db'}")
-        for model in (User, ManagedSetting, ManagedSettingChange, AuditLog):
+        for model in (User, ManagedSetting, ManagedSettingChange, AuditLog, SystemSetting):
             model.__table__.create(engine)
+        one_at_a_time.mark_ready(data_requirements.running_version(), engine=engine)    # the vault's start is done
         factory = sessionmaker(bind=engine, autocommit=False, autoflush=False)
         monkeypatch.setattr(database, "SessionLocal", factory)
 

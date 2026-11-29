@@ -480,7 +480,9 @@ error.
 The same tool lets a managing operator run a deployment that has no administrator: invite people, suspend
 and reactivate them, and delete them with their data. Each prints one JSON object as its last line, exits
 with 0 when it was done, 2 when it was refused (the answer says why) and 1 when something stopped it, and
-each change is recorded in Activity as `operator@host`:
+each change is recorded in Activity as `operator@host`; a change asked while the vault is still starting
+(the first start of a new release, before its database is ready) is refused with `"starting": true` and
+changes nothing, so run it again once the vault answers:
 
 ```bash
 docker exec vault python -m app.core.host_operator status

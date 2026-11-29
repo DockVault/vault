@@ -354,9 +354,9 @@ def test_a_finished_token_carries_the_claims_it_always_did_plus_the_proofs(quiet
     user = _user()
     signed, claims = _complete(user, ["pwd"], quiet_records, session_token="sess-1")
     assert signed.user is user and signed.is_temporary is False
+    # Minted on a combined surface, with no audience (app/core/surfaces.py), as every release before audiences.
     assert set(claims) == {"sub", "username", "session_token", "is_temporary", "amr", "auth_time", "sign_in_id",
-                           "exp", "iat", "aud"}
-    assert claims["aud"] == "all"      # minted on a combined surface (app/core/surfaces.py)
+                           "exp", "iat"}
     assert claims["sub"] == str(user.id) and claims["username"] == "alice"
     assert claims["session_token"] == "sess-1" and claims["is_temporary"] is False
     assert claims["amr"] == ["pwd"]

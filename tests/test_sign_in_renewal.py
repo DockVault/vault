@@ -216,9 +216,10 @@ def test_the_turn_is_an_advisory_lock_on_the_account_where_the_database_has_them
     pg = Postgres()
     api._sessions_turn(pg, "3f0e9c3a-5d0e-4b53-9d6e-0f6f4c0d7a11")
     assert pg.ran == [("SELECT pg_advisory_xact_lock(:cls, hashtext(:account))",
-                       {"cls": api._SESSIONS_TURN_CLASS, "account": "3f0e9c3a-5d0e-4b53-9d6e-0f6f4c0d7a11"})]
+                       {"cls": sign_in_lockout._SESSIONS_TURN_LOCK_CLASS,
+                        "account": "3f0e9c3a-5d0e-4b53-9d6e-0f6f4c0d7a11"})]
     # Held to the end of the transaction (the xact form), and in a class of its own: never the sign-in turn's queue.
-    assert api._SESSIONS_TURN_CLASS == 0x5354 != sign_in_lockout._TURN_LOCK_CLASS
+    assert sign_in_lockout._SESSIONS_TURN_LOCK_CLASS == 0x5354 != sign_in_lockout._TURN_LOCK_CLASS
     # Elsewhere nothing is taken: the tests' database, and a stand-in store with no engine.
     ran = []
     real_execute = db.execute

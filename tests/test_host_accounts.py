@@ -26,7 +26,7 @@ set_bare_api_env()
 from app.api import api_server as api  # noqa: E402
 from app.api import user_management_api as um  # noqa: E402
 from app.core import audit_privacy, database, host_accounts, host_operator, invitations, surfaces  # noqa: E402
-from app.core import settings_registry  # noqa: E402
+from app.core import data_requirements, one_at_a_time, settings_registry  # noqa: E402
 from app.core import models as m  # noqa: E402
 from app.core.config import settings  # noqa: E402
 from app.core.session_hash_utils import hash_session_token  # noqa: E402
@@ -65,6 +65,7 @@ def world(tmp_path, monkeypatch):
     def _foreign_keys(connection, _record):
         connection.execute("PRAGMA foreign_keys=ON")
     md.create_all(engine)
+    one_at_a_time.mark_ready(data_requirements.running_version(), engine=engine)    # the vault's start is done
     factory = sessionmaker(bind=engine, autocommit=False, autoflush=False)
 
     @contextlib.contextmanager
@@ -907,6 +908,43 @@ def test_every_new_action_is_an_action_of_the_tool_and_in_its_usage():
     for action in ("invite", "revoke-invite", "suspend", "reactivate", "delete-person", "status"):
         assert action in host_operator.ACTIONS
         assert f"python -m app.core.host_operator {action}" in host_operator.__doc__
+
+
+# --------------------------------------------------------------------------- an upgrade's first start
+
+def test_every_action_either_writes_and_waits_for_the_start_or_only_reads_or_answers_before_the_app():
+    kinds = (host_operator.WRITING_ACTIONS, host_operator.READING_ACTIONS, host_operator.BEFORE_THE_APP)
+    assert sorted(a for kind in kinds for a in kind) == sorted(host_operator.ACTIONS), "each action in one kind"
+
+
+@pytest.mark.parametrize("mark", [None, "0.0.1"], ids=["no mark yet", "the last version's mark"])
+def test_an_action_that_writes_waits_for_the_start_and_one_that_reads_answers(world, capsys, mark):
+    """The first start of a new release adds what the actions write (a column of the invitations, of the sessions).
+    Until the vault's start has marked the schema ready for this version, every action that changes something is
+    refused, exit status 2, and nothing is written; the actions that only read answer. Once it is, they work."""
+    ada = _person(world, "ada")
+    _person(world, "root", role=m.RoleEnum.ADMIN)
+    with world.engine.begin() as c:
+        c.execute(sa.text("DELETE FROM system_settings WHERE key = :k"), {"k": one_at_a_time.MARK_KEY})
+    if mark is not None:
+        one_at_a_time.mark_ready(mark, engine=world.engine)
+    refused = {"ok": False, "starting": True, "error": host_operator.STILL_STARTING}
+    asked = {"invite": ["--email", "ada2@example.com", "--ttl-hours", "24"], "revoke-invite": ["--token", "t"],
+             "delete-person": ["--with-data", *_named("ada")], "clear-admin-access": ["--confirm", "clear-admin-access"],
+             "approve": ["--request-id", str(uuid.uuid4()), "--confirm-username", "ada"]}
+    for action in host_operator.WRITING_ACTIONS:
+        answer, code, _err = _host(capsys, action, *asked.get(action, _named("ada")))
+        assert (answer, code) == (refused, 2), action
+    assert _rows(world, "account_invitations") == [] and _rows(world, "audit_logs") == []
+    assert _rows(world, "users", id=ada)[0]["is_active"] is True
+    answer, code, _err = _host(capsys, "lookup", "--username", "ada")
+    assert code == 0 and answer["account"]["username"] == "ada"
+    answer, code, _err = _host(capsys, "list")
+    assert code == 0 and answer == {"ok": True, "requests": []}
+    one_at_a_time.mark_ready(data_requirements.running_version(), engine=world.engine)
+    answer, code, _err = _host(capsys, "suspend", *_named("ada"))
+    assert code == 0 and answer["changed"] is True
+    assert _rows(world, "users", id=ada)[0]["is_active"] is False
 
 
 # --------------------------------------------------------------------------- the answer and the caller's alarm

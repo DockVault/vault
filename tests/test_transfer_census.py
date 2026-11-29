@@ -81,3 +81,25 @@ def test_the_activity_page_reads_the_whole_deployment(monkeypatch):
     own = api_server._process_transfers()
     shown = api_server._activity_transfers()
     assert shown["in_progress"] == own["in_progress"] + 5 and shown["processes"] == 2
+
+
+def test_the_now_panel_says_when_its_transfers_are_this_processs_alone(monkeypatch):
+    """Redis out of reach: the other processes' counts cannot be read, and the Now panel's answer (/activity/now; the
+    summary's "now" is the same now_panel) says its transfers are this process's alone. With Redis, the whole
+    deployment's, and how many processes were counted."""
+    from types import SimpleNamespace
+    from _kept_db import kept_database
+    from app.api import api_server
+    from app.core import database
+    with kept_database() as (factory, _engine):
+        monkeypatch.setattr(database, "redis_client", BrokenRedis())
+        with factory() as db:
+            answer = api_server.activity_now(current_user=SimpleNamespace(), db=db)
+        assert (answer["transfers_partial"], answer["transfer_processes"]) == (True, 1)
+        redis = FakeRedis()
+        redis.setex(transfer_census.PREFIX + "other", 20, json.dumps({"in_progress": 5, "in_flight": 0, "waiting": 0,
+                                                                      "limit": 4}))
+        monkeypatch.setattr(database, "redis_client", redis)
+        with factory() as db:
+            answer = api_server.activity_now(current_user=SimpleNamespace(), db=db)
+        assert (answer["transfers_partial"], answer["transfer_processes"]) == (False, 2)

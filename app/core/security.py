@@ -1431,12 +1431,16 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -
     
     to_encode.update({"exp": expire, "iat": datetime.now(timezone.utc)})
     # The surface this token is minted on is its audience, whatever the caller passed: verify_access_token takes
-    # it only on a surface of the same kind (app/core/surfaces.py).
+    # it only on a surface of the same kind (app/core/surfaces.py). A combined surface's token carries none.
     from app.core import surfaces
-    audience = surfaces.token_audience(surfaces.current_surface())
-    if audience is None:
+    surface = surfaces.current_surface()
+    if not surfaces.mints_tokens(surface):
         raise RuntimeError("no token is minted on a surface app/core/surfaces.py does not know")
-    to_encode["aud"] = audience
+    audience = surfaces.token_audience(surface)
+    if audience is None:
+        to_encode.pop("aud", None)
+    else:
+        to_encode["aud"] = audience
     # On the administration on demand, the token belongs to the run that minted it and ends no later than the run
     # (app/core/admin_run.py); anywhere else nothing changes.
     from app.core import admin_run

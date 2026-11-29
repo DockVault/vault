@@ -293,10 +293,20 @@ def test_a_name_that_is_no_account_keeps_a_lock_with_no_end_like_an_ordinary_acc
 
 # --------------------------------------------------------------------------- the host unlock
 
+def _started(Session):
+    """The vault's start done for this version, which the host's changes wait for (app/core/host_operator.py)."""
+    from app.core import data_requirements, one_at_a_time
+    from app.core.models import SystemSetting
+    engine = Session.kw["bind"]
+    SystemSetting.__table__.create(engine)
+    one_at_a_time.mark_ready(data_requirements.running_version(), engine=engine)
+
+
 def test_the_host_tool_unlocks_an_account_and_records_it_as_the_host_operators(Session, limits, clock,
                                                                                 monkeypatch):
     from app.core import credential_changes as cc
     from app.core import database, host_operator
+    _started(Session)
     uid = _add(Session, RoleEnum.ADMIN, username="root2")
     for i in range(BACKSTOP):          # an address lock at ATTACKER, then the account-wide one
         _fail(Session, uid, ATTACKER if i < THRESHOLD else f"203.0.113.{i + 1}")
@@ -336,6 +346,7 @@ def test_the_host_tool_unlocks_an_account_and_records_it_as_the_host_operators(S
 
 def test_the_host_unlock_needs_the_username_typed_again(Session, limits, clock, monkeypatch):
     from app.core import database, host_operator
+    _started(Session)
     uid = _add(Session, username="alice", is_locked=True)
 
     @contextmanager
@@ -350,7 +361,8 @@ def test_the_host_unlock_needs_the_username_typed_again(Session, limits, clock, 
     args = host_operator.build_parser().parse_args(["unlock", "--username", "alice", "--confirm-username", "alicE"])
     with pytest.raises(host_operator._Answer) as done:
         host_operator._run(args, SimpleNamespace())
-    assert done.value.code == 2 and not done.value.obj["ok"]
+    assert done.value.code == 2 and done.value.obj == {
+        "ok": False, "error": "The username typed again does not match. Nothing was changed."}
     s = Session()
     assert s.get(User, uid).is_locked is True
     s.close()

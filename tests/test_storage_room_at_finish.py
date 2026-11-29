@@ -328,11 +328,14 @@ def test_a_limit_set_after_the_caller_decided_does_not_put_the_turn_after_the_ro
 
 
 def test_the_advisory_lock_class_is_its_own():
-    """No other advisory lock in the app uses this class, so the turn is the storage check's alone."""
+    """No other advisory lock in the app uses this class, so the turn is the storage check's alone. Read in the code
+    (its constants), not in comments: the list of every class (app/core/one_at_a_time.py) names it too."""
     import app.services.vault_service as vs
     hits = []
     for path in (ROOT / "app").rglob("*.py"):
-        if hex(vs.STORAGE_TURN[0]) in path.read_text(encoding="utf-8").lower():
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        if any(isinstance(n, ast.Constant) and type(n.value) is int and n.value == vs.STORAGE_TURN[0]
+               for n in ast.walk(tree)):
             hits.append(path.relative_to(ROOT).as_posix())
     assert hits == ["app/services/vault_service.py"], hits
 

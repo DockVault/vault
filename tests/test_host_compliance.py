@@ -153,6 +153,49 @@ def test_each_case_step_is_registered_by_its_module_or_still_to_come(monkeypatch
         hc.register_case_step("promote", lambda *a, **k: None)
 
 
+def test_a_change_waits_for_the_vaults_start_and_a_reading_answers(db, proposal, monkeypatch):
+    """Until the vault's start has marked the schema ready for this version (app/core/one_at_a_time.py), each action
+    that changes something is refused, exit status 2, and changes nothing; list and show answer. Once it is, the
+    change is made."""
+    from contextlib import contextmanager
+    from app.core import audit_privacy, data_requirements, database, one_at_a_time
+    from app.core.models import SystemSetting
+
+    @contextmanager
+    def context():
+        yield db
+    monkeypatch.setattr(database, "get_db_context", context)
+    monkeypatch.setattr(audit_privacy, "require", lambda: None)
+    assert set(hc.WRITING_ACTIONS) == set(hc.ACTIONS) - {"list", "show", "downgrade-blockers"}
+
+    def act(*argv):
+        try:
+            hc._run(hc.build_parser().parse_args(list(argv)))
+        except host_operator._Answer as done:
+            return done.obj, done.code
+        raise AssertionError("no answer")
+
+    engine = db.get_bind()
+    SystemSetting.__table__.create(engine)
+    one_at_a_time.mark_ready("0.0.1", engine=engine)           # the version before's, and none of this one's
+    refused = ({"ok": False, "starting": True, "error": host_operator.STILL_STARTING}, 2)
+    for argv in (["revoke-auditor", "--username", "uma", "--confirm-username", "uma"],
+                 ["grant-approve", "--grant", str(proposal.grant.id), "--confirm-username", "uma"],
+                 ["approve", "--case", str(uuid.uuid4()), "--confirm-case", "x"],
+                 ["reject", "--case", str(uuid.uuid4()), "--confirm-case", "x", "--reason", "r"],
+                 ["confirm-hold", "--case", str(uuid.uuid4()), "--confirm-case", "x"]):
+        assert act(*argv) == refused, argv
+    db.expire_all()
+    assert db.get(AuditorGrant, proposal.grant.id).status == "proposed"
+    answer, code = act("list")
+    assert code == 0 and [g["id"] for g in answer["grants"]] == [str(proposal.grant.id)]
+    one_at_a_time.mark_ready(data_requirements.running_version(), engine=engine)
+    answer, code = act("revoke-auditor", "--username", "uma", "--confirm-username", "uma")
+    assert code == 0 and answer["ok"] is True
+    db.expire_all()
+    assert db.get(AuditorGrant, proposal.grant.id).status != "proposed"
+
+
 # --------------------------------------------------------------------------- an auditor right
 
 def test_the_host_approves_a_right_only_when_no_independent_administrator_exists(db, proposal, quiet):

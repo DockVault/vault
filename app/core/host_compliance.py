@@ -23,8 +23,9 @@ allowed.
 Safety: a change names its subject twice (the account's username, or the case's reference, the first eight
 characters of its id as ``list`` and ``show`` print it: a case has no number until it is approved), and nothing
 happens unless the two match. Answers are one JSON object on standard output; the exit status is 0 when it
-succeeded, 2 when it was refused (the answer's ``error`` says why), and 1 when something unexpected stopped it
-(the answer says it stopped; what happened is on standard error).
+succeeded, 2 when it was refused (the answer's ``error`` says why; ``starting`` is true when a change was asked
+before the vault's start was done for this version, as the account tool answers it, app/core/host_operator.py),
+and 1 when something unexpected stopped it (the answer says it stopped; what happened is on standard error).
 
 The case steps (approving and turning down a case, confirming a hold) are run by the code that runs them for an
 administrator: the module that owns each registers it in CASE_STEPS with register_case_step, and an action whose
@@ -37,10 +38,14 @@ import json
 import sys
 import uuid
 
-from app.core.host_operator import _Answer, _answer, _refuse, _wait_for_background_work, confirmation_problem
+from app.core.host_operator import (STILL_STARTING, _Answer, _answer, _refuse, _wait_for_background_work,
+                                    confirmation_problem, schema_ready)
 
 ACTIONS = ("list", "show", "approve", "reject", "confirm-hold", "grant-approve", "revoke-auditor",
            "downgrade-blockers")
+# The actions that change something: each waits for the vault's start, as the account tool's do (WRITING_ACTIONS,
+# app/core/host_operator.py). The others only read.
+WRITING_ACTIONS = ("approve", "reject", "confirm-hold", "grant-approve", "revoke-auditor")
 # The case steps the host can take, run by the module that owns each: action -> fn(db, case, *, reason=None),
 # which approves (or turns down, or confirms the hold of) ``case`` as the server's operator, in ``db``'s
 # transaction, and returns what the answer says.
@@ -213,6 +218,8 @@ def _run(args) -> None:
     audit_privacy.require()
     from app.core.database import get_db_context
     with get_db_context() as db:
+        if args.action in WRITING_ACTIONS and not schema_ready(db):
+            _answer({"ok": False, "starting": True, "error": STILL_STARTING}, 2)
         _act(db, args)
     _refuse("Nothing to do.")
 

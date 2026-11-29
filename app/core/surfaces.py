@@ -649,25 +649,37 @@ def _drop_from(router, prefix: str, surface: str) -> int:
     return removed
 
 
-# The audience a token carries: the surface that minted it. A combined surface's is "all".
-ALL = "all"
-_AUDIENCE = {USER: USER, ADMIN: ADMIN, COMBINED: ALL}
+# The audience a token carries: the surface that minted it, "user" or "admin". A combined surface mints a token
+# with no audience, as every release before audiences did: an upgrade signs nobody out, and so does going back to
+# such a release, whose sign-in and sign-out both refuse a token that carries an audience (they decode with none
+# expected). 0.38.0 may mint "all" on a combined surface, once it no longer takes a token with no audience; a
+# combined surface here already takes "all" too, so going back from such a release signs nobody out either.
+_AUDIENCE = {USER: USER, ADMIN: ADMIN, COMBINED: None}
+COMBINED_LATER_AUDIENCE = "all"
+
+
+def mints_tokens(surface: str) -> bool:
+    """Whether tokens are minted and taken on ``surface``: a surface this module knows."""
+    return surface in _AUDIENCE
 
 
 def token_audience(surface: str):
-    """The audience of a token minted on ``surface``, or None for a surface this module does not know."""
+    """The audience of a token minted on ``surface``: "user" or "admin" on those surfaces, None on a combined one
+    (no audience, above) and on a surface this module does not know, where no token is minted (mints_tokens)."""
     return _AUDIENCE.get(surface)
 
 
 def accepts_audience(surface: str, audience) -> bool:
     """Whether ``surface`` takes a token whose audience is ``audience``: only a token minted on a surface of its
     kind, so a token from the user surface is refused on the admin surface and the other way round, and changing
-    which surfaces a deployment serves ends every session. A combined surface also takes a token with no audience,
-    as every release before audiences minted, so sessions survive the upgrade; a later release refuses those."""
-    expected = token_audience(surface)
-    if expected is None:
+    which surfaces a deployment serves ends every session. A combined surface takes a token with no audience, what
+    it mints and what every release before audiences minted, and one with the audience a later release mints there
+    ("all"); the user and the admin surface refuse both."""
+    if not mints_tokens(surface):
         return False
-    return audience == expected or (surface == COMBINED and audience is None)
+    if surface == COMBINED and audience == COMBINED_LATER_AUDIENCE:
+        return True
+    return audience == token_audience(surface)
 
 
 def allows_admin_power(surface: str) -> bool:
