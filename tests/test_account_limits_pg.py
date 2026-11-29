@@ -8,6 +8,9 @@
     takes the person's turn at what they allocate, asks the budget under it and writes the grant before it lets the
     turn go (a create in its insert's transaction), so the second asks after the first's grant. Run as two processes
     through the real routes, the first held in the turn, its budget asked, until the second is seen waiting;
+  * a zero-knowledge vault's create already past its first check when the person's zero-knowledge is turned off makes
+    nothing: set-entitlements takes the person's turn before it writes, and the create reads the extra again under it.
+    Run as two processes, the operator held in the turn until the create is seen waiting;
   * what the stored-bytes check costs with 1,000 people, each owning vaults some of which others gave storage to: the
     two indexed sums over the owner's vaults (owned_room), and the whole of what a finish adds (the owner's limits read
     and their turn taken, then the sums), each timed per person and reported.
@@ -361,6 +364,99 @@ def test_two_vaults_grown_at_once_allocate_no_more_than_the_storage_limit(pg_url
     assert _allocated(pg_url, spender) == each + 1024 ** 2 <= 2 * GIB, answers
     assert answers[1]["ok"] is False and answers[1]["status"] == 400, answers[1]
     assert waited, "the second waited for the first's turn"
+
+
+# The two sides of turning a person's zero-knowledge off while they make a zero-knowledge vault, through the real code:
+# "operator" is the host's set-entitlements --zero-knowledge off, held (given a file) once it has taken the person's
+# turn, before it writes, until that file exists; "create" is a zero-knowledge vault's create already past its first
+# check, the vault service's insert with POST /vaults' hooks, the row it holds read before the change.
+_ZK_RACE = textwrap.dedent('''
+    import json, os, sys, time
+    sys.path[:0] = [{root!r}, {tests!r}]
+    from _bare_api_env import set_bare_api_env
+    os.environ["DATABASE_URL"] = {url!r}
+    os.environ["FILE_STORAGE_PATH"] = {storage!r}
+    set_bare_api_env()
+    from app.core.config import initialize_runtime
+    initialize_runtime(interactive=False)
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app.api import api_server as api
+    from app.core import host_accounts
+    from app.core.authorization import PermissionService
+    from app.core.models import User
+    from app.services.vault_service import VaultService
+    side, who, go = sys.argv[1], sys.argv[2], sys.argv[3]
+    engine = create_engine({url!r})
+    db = sessionmaker(bind=engine)()
+    person = db.query(User).filter(User.username == who).one()
+    if side == "operator":
+        real = host_accounts._write_own
+
+        def held(db_, user, wanted):
+            open(go + ".held", "w").close()
+            deadline = time.monotonic() + 90
+            while not os.path.exists(go) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            return real(db_, user, wanted)
+        host_accounts._write_own = held
+        answer = host_accounts.set_entitlements(db, person, zero_knowledge="off")
+        print(json.dumps({{"ok": True, "changed": answer["changed"]}}))
+    else:
+        try:
+            VaultService(db, PermissionService(db)).create_vault(
+                name="Sealed", owner=person, vault_type="zero_knowledge", size_limit=1024,
+                **api._create_in_turn(db, person, 1024, "zero_knowledge"))
+            print(json.dumps({{"ok": True}}))
+        except api.HTTPException as refused:
+            print(json.dumps({{"ok": False, "status": refused.status_code, "detail": refused.detail}}))
+''')
+
+
+def _zk_race(url, storage, *args):
+    code = _ZK_RACE.format(root=str(ROOT), tests=str(ROOT / "tests"), url=url, storage=str(storage))
+    return subprocess.Popen([sys.executable, "-c", code, *map(str, args)], cwd=str(ROOT), stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True, env={**os.environ, "PYTHONUTF8": "1"})
+
+
+@pytest.mark.docker
+def test_a_zero_knowledge_create_under_way_makes_nothing_once_the_extra_is_turned_off(pg_url, tmp_path):
+    """set-entitlements takes the person's turn before it writes and holds it until it commits; a zero-knowledge
+    create already past its first check reads the extra again under the same turn. Run as two processes, the operator
+    held in the turn until the create is seen waiting for it: the create then reads the answer the operator was given,
+    and makes nothing. Without the turn the create went on while the operator waited, and made the vault."""
+    engine = create_engine(pg_url)
+    name = "zk-" + uuid.uuid4().hex[:8]
+    with engine.begin() as c:
+        person = _person(c, name)
+    storage = tmp_path / "storage"
+    storage.mkdir()
+    go = tmp_path / "go"
+    operator = _zk_race(pg_url, storage, "operator", name, go)
+    _until(lambda: Path(str(go) + ".held").exists() or operator.poll() is not None, "the operator to be held")
+    create = _zk_race(pg_url, storage, "create", name, "-")
+    waited = []
+
+    def seen():
+        if _waits_for_the_turn(pg_url):
+            waited.append(True)
+            return True
+        return create.poll() is not None
+    _until(seen, "the create to wait for the turn or finish")
+    go.write_text("go", encoding="utf-8")
+    answers = []
+    for p in (operator, create):
+        out, err = p.communicate(timeout=180)
+        assert p.returncode == 0, err[-3000:]
+        answers.append(json.loads(out.strip().splitlines()[-1]))
+    assert answers[0] == {"ok": True, "changed": ["zero_knowledge"]}
+    assert answers[1] == {"ok": False, "status": 400, "detail": account_limits.ZERO_KNOWLEDGE_NOT_INCLUDED}, answers
+    assert waited, "the create waited for the operator's turn"
+    with engine.begin() as c:
+        assert c.execute(text("SELECT count(*) FROM vaults WHERE owner_id = :o"), {"o": person}).scalar() == 0
+        assert c.execute(text("SELECT zero_knowledge_entitled FROM users WHERE id = :o"), {"o": person}).scalar() \
+            is False
+    engine.dispose()
 
 
 @pytest.mark.docker

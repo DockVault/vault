@@ -272,12 +272,14 @@ def test_an_invitation_takes_the_username_named(world, capsys):
     (["invite", "--email", "not-an-address", "--ttl-hours", "1"], "The invitation's email does not read"),
     (["invite", "--email", "ada@example.com", "--ttl-hours", "1", "--username", "erased-00000000"],
      "The invitation's username does not read"),
-    # The limits are what an invitation grants in this release; a name it does not grant yet is refused in words
-    # (tests/test_account_limits.py covers the limits themselves).
+    # The limits and the extras are what an invitation grants in this release, by the names the answer gives; any
+    # other name is refused in words (tests/test_account_limits.py and tests/test_account_entitlements.py cover what is
+    # granted).
     (["invite", "--email", "ada@example.com", "--ttl-hours", "1", "--entitlements", "zero_knowledge"],
-     "--entitlements does not grant 'zero_knowledge': this release grants storage-gb, vaults and file-size-mb"),
-    (["invite", "--email", "ada@example.com", "--ttl-hours", "1", "--entitlements", "public-links=on"],
-     "--entitlements does not grant 'public-links'"),
+     "--entitlements does not grant 'zero_knowledge': this release grants storage-gb, vaults, file-size-mb, "
+     "zero-knowledge and public-links"),
+    (["invite", "--email", "ada@example.com", "--ttl-hours", "1", "--entitlements", "sftp=on"],
+     "--entitlements does not grant 'sftp'"),
     (["invite", "--email", "ada@example.com", "--ttl-hours", "1", "--entitlements"],
      "Name what the invitation grants: --entitlements storage-gb=N"),
     (["suspend", "--email", "ada@example.com", *_named("ada")], "--email goes with invite only"),

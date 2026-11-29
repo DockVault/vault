@@ -492,6 +492,7 @@ docker exec vault python -m app.core.host_operator suspend --username ada --conf
 docker exec vault python -m app.core.host_operator reactivate --username ada --confirm-username ada
 docker exec vault python -m app.core.host_operator delete-person --with-data --username ada --confirm-username ada
 docker exec vault python -m app.core.host_operator set-limits --username ada --confirm-username ada --storage-gb 25 --vaults 10 --file-size-mb 500
+docker exec vault python -m app.core.host_operator set-entitlements --username ada --confirm-username ada --zero-knowledge on --public-links off
 docker exec vault python -m app.core.host_operator limits --username ada
 ```
 
@@ -504,8 +505,9 @@ docker exec vault python -m app.core.host_operator limits --username ada
   the person yourself, as no email is sent. The account's username is the one `--username` names, or one
   drawn at random (`user-` and eight hexadecimal digits), printed with it. It is refused when the
   deployment is full: `PLAN_MAX_USERS` counts the active accounts and the invitations not yet used. With
-  `--entitlements storage-gb=N,vaults=N,file-size-mb=N` (any of them) the account gets those limits of its own
-  instead of the deployment's defaults, as `set-limits` sets them, from the moment it is made.
+  `--entitlements storage-gb=N,vaults=N,file-size-mb=N,zero-knowledge=on|off,public-links=on|off` (any of
+  them) the account gets those limits and extras of its own instead of the deployment's defaults, as
+  `set-limits` and `set-entitlements` set them, from the moment it is made.
 - `revoke-invite` cancels an invitation that was not used yet.
 - `suspend` turns an account off exactly as an administrator does: every session ends at once, nothing signs
   in as it, its links stop working, and the person is told. `reactivate` turns it back on, when there is a
@@ -525,13 +527,32 @@ docker exec vault python -m app.core.host_operator limits --username ada
   a storage limit above `MAX_STORAGE_GB`, is refused. Lowering a limit below what the person uses keeps
   everything they have, readable; only what is new is refused. `limits` prints the limits in force, what
   the person uses (storage allocated, vaults owned, bytes stored), whether the bytes stored are counted
-  (`stored_bytes_counted`) and their own values, and changes nothing. The deployment's defaults are the
-  settings Settings, Storage and General show, and `storage_counts_stored_bytes` (off unless saved on with
-  `PUT /settings`); `SETTINGS_LOCKED_KEYS` naming the group `person_limits` (or one of its keys; `*` does
-  not cover it) keeps them as they are, the values saved or else the shipped ones (50 GB, 50 vaults,
-  `MAX_FILE_SIZE_MB`, off), and the panel cannot change them.
+  (`stored_bytes_counted`), their extras (`entitlements`, in force; `entitled`, whether or not the
+  deployment offers them) and their own values, and changes nothing. The deployment's defaults are the
+  settings Settings, Storage and General show, `storage_counts_stored_bytes` (off unless saved on with
+  `PUT /settings`), and `default_zero_knowledge_entitled` and `default_public_links_entitled` (on unless
+  saved off with `PUT /settings`); `SETTINGS_LOCKED_KEYS` naming the group `person_limits` (or one of its
+  keys; `*` does not cover it) keeps them as they are, the values saved or else the shipped ones (50 GB, 50
+  vaults, `MAX_FILE_SIZE_MB`, off, on and on), and the panel cannot change them.
+- `set-entitlements` gives one person extras of their own: `--zero-knowledge` (whether they may make
+  zero-knowledge vaults) and `--public-links` (whether they may publish note, file and upload links), each
+  `on`, `off` or `default` to follow the deployment's default again; an option left out stays as it is. A
+  person has an extra only where the deployment offers it too (its plan and switches). Turning one off keeps
+  what the person made: their zero-knowledge vaults stay readable and usable, and a deployment that requires
+  zero-knowledge vaults lets them make standard ones; their links stop answering at once, exactly as a link
+  that does not exist, are not reminded before they expire, and show to them as paused; turned on again, the
+  ones not expired work again.
 
 The account is named twice for each change, as above.
+
+The same plan is the person's own to read, in the web app's API: `GET /account/plan` answers the signed-in
+account what `limits` answers, and an administrator (with the permission to view users) reads anyone's at
+`GET /users/{id}/plan`. Administrators set a person's limits and extras through `PATCH /users/{id}`
+(`storage_quota_gb`, `vault_limit`, `file_size_limit_mb`, and `zero_knowledge_entitled` and
+`public_links_entitled`, each true, false or null for the deployment's default); nobody sets their own. The
+link policies a person reads before making a link (`GET /note-link-policy`, `/public-link-policy`,
+`/receiver-policy`) say whether their account includes public links (`entitled`) and why no link type is
+offered (`reason`), and `GET /zk-enabled` says whether it includes zero-knowledge vaults (`entitled`).
 
 ### The audit log from the host
 

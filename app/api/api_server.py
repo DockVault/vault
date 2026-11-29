@@ -1104,6 +1104,10 @@ class UserUpdate(BaseModel):
     # number from 0; file_size_limit_mb "inherit" (or null), or a whole number of MB up to MAX_FILE_SIZE_MB.
     vault_limit: Optional[object] = None
     file_size_limit_mb: Optional[object] = None
+    # The account's own extras (app/core/account_limits.py), ADMIN-ONLY on the same terms: true or false, or null for
+    # the deployment's per-person default; absent to leave it alone.
+    zero_knowledge_entitled: Optional[object] = None
+    public_links_entitled: Optional[object] = None
 
 
 class SelfUpdate(BaseModel):
@@ -1150,6 +1154,10 @@ class UserResponse(BaseModel):
     # deployment's), as PATCH /users/{id} sets them (app/core/account_limits.py).
     vault_limit: Optional[int] = None
     file_size_limit_bytes: Optional[int] = None
+    # The account's own extras (null = the deployment's per-person default), as PATCH /users/{id} sets them. What is in
+    # force comes from /users/{id}/plan.
+    zero_knowledge_entitled: Optional[bool] = None
+    public_links_entitled: Optional[bool] = None
     created_at: datetime
     last_login: Optional[datetime]
     groups: List[GroupBrief] = []
@@ -3806,18 +3814,27 @@ def _enforce_vault_count(db: Session, owner: User) -> None:
                                                  own_value=getattr(owner, "vault_limit", None) is not None))
 
 
-def _create_in_turn(db: Session, owner: User, size: int) -> dict:
+def _create_in_turn(db: Session, owner: User, size: int, vault_type: str = "standard") -> dict:
     """VaultService.create_vault's hooks for a vault of ``size`` bytes that ``owner`` funds: ``recheck``, in the
     insert's transaction just before the vault is added, takes the owner's turn (app/core/account_limits.py,
     take_vault_turn) and asks the vault count (409, as _enforce_vault_count) and the allocation budget (400, as
     _enforce_vault_size) again under it; ``with_vault`` writes the owner's grant in that same transaction, before its
     commit. So two creates at once cannot together pass the count or the budget: the second counts the first's vault
     and its grant. A refusal rolls the transaction back, letting the turn go. Nothing is read until the service calls
-    them."""
+    them.
+
+    For a zero-knowledge vault (``vault_type``) the recheck also reads again, under the turn, whether the owner's
+    account still includes zero-knowledge vaults (400, as _resolve_vault_type_for_create): a change of it takes the
+    same turn before it is written (set-entitlements, PATCH /users/{id}), so a create already past its first check
+    when the extra is turned off makes no vault once the change is answered."""
     def recheck():
         refusal = account_limits.recheck_vault_count(db, owner, _vault_count_limits(db, owner))
         if refusal:
             raise HTTPException(status_code=409, detail=refusal)
+        if vault_type == "zero_knowledge" and not account_limits.recheck_entitled(db, owner,
+                                                                                  account_limits.ZERO_KNOWLEDGE):
+            db.rollback()
+            raise HTTPException(status_code=400, detail=account_limits.ZERO_KNOWLEDGE_NOT_INCLUDED)
         try:
             _enforce_vault_size(db, owner, size)
         except HTTPException:
@@ -4555,6 +4572,10 @@ def _validate_settings_payload(payload: dict, db: Session) -> None:
     # Whether an account's storage quota bounds what the vaults it owns store too: a switch.
     if account_limits.STORED_KEY in payload and not isinstance(payload[account_limits.STORED_KEY], bool):
         raise HTTPException(status_code=400, detail=f"{account_limits.STORED_KEY} must be true or false")
+    # Whether an account with no answer of its own may make zero-knowledge vaults and publish public links: switches.
+    for _key in account_limits.ENTITLEMENT_KEYS:
+        if _key in payload and not isinstance(payload[_key], bool):
+            raise HTTPException(status_code=400, detail=f"{_key} must be true or false")
     # The per-person defaults the deployment locked (SETTINGS_LOCKED_KEYS naming the group person_limits or a key; *
     # does not cover them: app/core/account_limits.py) keep the value in force, the one saved. A whole-page save sends
     # each back as the page shows it (an empty file size as 0, an unset quota as its default): a value that leaves the
@@ -4757,6 +4778,10 @@ async def get_settings(
     data["max_vaults_per_user"] = _max_vaults_per_user(db)
     # Whether the storage quota bounds what an account's vaults store too (off unless saved on).
     data[account_limits.STORED_KEY] = _person_defaults["stored_counted"]
+    # Whether an account with no answer of its own may make zero-knowledge vaults and publish public links (on unless
+    # saved off).
+    for _column, _key in account_limits.ENTITLEMENT_DEFAULTS.items():
+        data[_key] = _person_defaults[_column]
     data["person_limits_locked"] = [k for k in account_limits.GROUP_KEYS if account_limits.key_locked(k)]
     # The EFFECTIVE per-file SFTP upload limit (MB). A BUFFERED SFTP upload cannot exceed the RAM
     # staging tmpfs, so with streaming off the limit is min(the file-size limit,
@@ -8729,14 +8754,21 @@ async def get_zk_enabled(
           option instead of surfacing a create error.
       - file_expiry_enforced: whether this server deletes files when their expiry
           passes (ENFORCE_FILE_EXPIRY), so the UI does not promise a deletion an
-          operator has postponed."""
+          operator has postponed.
+      - entitled: whether the caller's account includes zero-knowledge vaults
+          (app/core/account_limits.py). zero_knowledge_enabled and must_use_zk are
+          this caller's (folded with it); the plan_* fields, max_zk_vaults and
+          zk_vault_count stay the deployment's, as the Settings page and the host's
+          zk-status read them."""
     allowed = _allowed_vault_types()
     zk_allowed = "zero_knowledge" in allowed
+    entitled = _zk_entitled(db, current_user)
     return {
         # Effective creatable state: ZK is offered only when both the plan/toggle enable
-        # it AND the allowlist permits it.
-        "zero_knowledge_enabled": _zk_enabled(db) and zk_allowed,
-        "must_use_zk": zk_allowed and _user_must_use_zk(db, current_user),
+        # it AND the allowlist permits it, and to a caller whose account includes it.
+        "zero_knowledge_enabled": _zk_enabled(db) and zk_allowed and entitled,
+        "must_use_zk": zk_allowed and entitled and _user_must_use_zk(db, current_user),
+        "entitled": entitled,
         "plan_zero_knowledge": bool(settings.plan_zero_knowledge),
         # Whether the PLAN itself mandates zero-knowledge (Enterprise tier) — distinct from
         # the local admin 'force_zero_knowledge' toggle. Lets the Settings page show that the
@@ -14123,6 +14155,23 @@ async def get_user_storage(
     }
 
 
+@app.get("/users/{user_id}/plan")
+@require_endpoint_permission("USER_VIEW")
+async def get_user_plan(
+    user_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """One account's plan, for the administrators: what GET /account/plan answers its owner (app/core/
+    account_limits.py, plan_of). Own-or-admin, checked before the account is looked up, as /users/{id}/storage."""
+    if not acts_as_admin(current_user) and current_user.id != user_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+    return account_limits.plan_of(db, user)
+
+
 @app.patch("/users/{user_id}", response_model=UserResponse)
 @require_endpoint_permission("USER_MANAGE")
 @require_step_up("admin.user.manage")
@@ -14423,6 +14472,21 @@ async def update_user(
                                                           ceiling_mb=settings.max_file_size_mb)
                 changes['file_size_limit_bytes'] = {'old': user.file_size_limit_bytes, 'new': new_size}
                 user.file_size_limit_bytes = new_size
+            # And the account's own extras (true, false, or null for the deployment's per-person default), written in
+            # the person's turn at the vaults they own, held until the commit, as the host's set-entitlements writes
+            # them: a zero-knowledge create already under way reads the answer again under it (_create_in_turn).
+            if {"zero_knowledge_entitled", "public_links_entitled"} & user_update.model_fields_set:
+                account_limits.take_vault_turn(db, user.id)
+            if "zero_knowledge_entitled" in user_update.model_fields_set:
+                new_zk = account_limits.admin_entitlement(user_update.zero_knowledge_entitled,
+                                                          "zero_knowledge_entitled")
+                changes['zero_knowledge_entitled'] = {'old': user.zero_knowledge_entitled, 'new': new_zk}
+                user.zero_knowledge_entitled = new_zk
+            if "public_links_entitled" in user_update.model_fields_set:
+                new_links = account_limits.admin_entitlement(user_update.public_links_entitled,
+                                                             "public_links_entitled")
+                changes['public_links_entitled'] = {'old': user.public_links_entitled, 'new': new_links}
+                user.public_links_entitled = new_links
         except account_limits.Refused as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 
@@ -16027,10 +16091,11 @@ def _ceiling(created_at, minutes=None, hours=None):
     return None
 
 
-def _link_type_for_extension(db, tag, kind: str, owner_id, enabled: bool):
+def _link_type_for_extension(db, tag, kind: str, owner_id, enabled: bool, caller=None):
     """What making a link checked, checked again before its expiry moves, as replacing an upload link's address
     does: the feature is on, the link's type (its tag) exists and is active, and its maker is still an account
-    that may publish links (_link_owner_if_live) and that the type admits. Returns the tag.
+    that may publish links (_link_owner_if_live) and that the type admits. Returns the tag. A maker whose account
+    does not include public links is refused in words for ``caller`` (the maker, or an administrator).
 
     The ceiling then follows the type's maximum as it is now: a link's policy is its tag's current one, so an
     administrator who shortens a type's maximum shortens how far its links can still be moved. A share keeps
@@ -16041,6 +16106,10 @@ def _link_type_for_extension(db, tag, kind: str, owner_id, enabled: bool):
         raise HTTPException(status_code=400, detail=f"This {kind}'s type no longer exists, so its expiry cannot be moved.")
     if not tag.is_active:
         raise HTTPException(status_code=400, detail=f"This {kind}'s type is inactive; it cannot be extended.")
+    owner = db.query(User).filter(User.id == owner_id).first()
+    if owner is not None and not _publishes_links(db, owner):
+        raise HTTPException(status_code=400, detail=account_limits.public_links_refusal(
+            f"this {kind} cannot be extended", own=caller is not None and getattr(caller, "id", None) == owner_id))
     maker = _link_owner_if_live(db, owner_id)
     if maker is None:
         raise HTTPException(status_code=400, detail=(
@@ -16131,7 +16200,8 @@ async def extend_public_link(link_id: uuid.UUID, body: ExtendExpiryBody, request
         raise HTTPException(status_code=400, detail=f"Only an active public link can be extended; this one is {status}.")
     tag = _link_type_for_extension(
         db, db.query(NoteLinkTag).filter(NoteLinkTag.id == link.tag_id).first() if link.tag_id else None,
-        "public link", link.owner_id, note_link_policy.public_file_links_enabled(_global_settings_blob(db)))
+        "public link", link.owner_id, note_link_policy.public_file_links_enabled(_global_settings_blob(db)),
+        caller=current_user)
     ceiling = _ceiling(link.created_at, hours=tag.max_ttl_hours) if tag.max_ttl_hours else None
     details = _extend_expiry(db, request, current_user, item=link, kind="public link", id_key="link_id",
                              owner_id=link.owner_id, body=body, ceiling=ceiling)
@@ -16154,7 +16224,8 @@ async def extend_note_link(link_id: uuid.UUID, body: ExtendExpiryBody, request: 
         raise HTTPException(status_code=400, detail=f"Only an active note link can be extended; this one is {status}.")
     tag = _link_type_for_extension(
         db, db.query(NoteLinkTag).filter(NoteLinkTag.id == link.tag_id).first() if link.tag_id else None,
-        "note link", link.owner_id, note_link_policy.public_note_links_enabled(_global_settings_blob(db)))
+        "note link", link.owner_id, note_link_policy.public_note_links_enabled(_global_settings_blob(db)),
+        caller=current_user)
     ceiling = _ceiling(link.created_at, hours=tag.max_ttl_hours) if tag.max_ttl_hours else None
     details = _extend_expiry(db, request, current_user, item=link, kind="note link", id_key="link_id",
                              owner_id=link.owner_id, body=body, ceiling=ceiling)
@@ -16178,7 +16249,8 @@ async def extend_receiver(receiver_id: uuid.UUID, body: ExtendExpiryBody, reques
         raise HTTPException(status_code=400, detail=f"Only an active or paused upload link can be extended; this one is {status}.")
     tag = _link_type_for_extension(
         db, db.query(ReceiverTag).filter(ReceiverTag.id == r.tag_id).first() if r.tag_id else None,
-        "upload link", r.owner_id, receiver_policy.public_receivers_enabled(_global_settings_blob(db)))
+        "upload link", r.owner_id, receiver_policy.public_receivers_enabled(_global_settings_blob(db)),
+        caller=current_user)
     ceiling = _ceiling(r.created_at, hours=tag.max_ttl_hours) if tag.max_ttl_hours else None
     details = _extend_expiry(db, request, current_user, item=r, kind="upload link", id_key="receiver_id",
                              owner_id=r.owner_id, body=body, ceiling=ceiling)
@@ -16284,6 +16356,7 @@ async def create_note_link(
         raise HTTPException(status_code=403, detail="Notes are not available for temporary sessions")
     if not note_link_policy.public_note_links_enabled(_global_settings_blob(db)):
         raise HTTPException(status_code=403, detail="Public note links are disabled on this deployment.")
+    _refuse_without_public_links(db, current_user)
 
     note = db.query(Note).filter(Note.id == payload.note_id, Note.owner_id == current_user.id).first()
     if not note:
@@ -16378,7 +16451,9 @@ async def list_note_links(
         .order_by(NoteLink.created_at.desc()).all()
     tag_ids = {l.tag_id for l in links if l.tag_id}
     tags = {t.id: t for t in db.query(NoteLinkTag).filter(NoteLinkTag.id.in_(tag_ids)).all()} if tag_ids else {}
-    return {"links": [_notelink_public_dict(l, tags.get(l.tag_id)) for l in links]}
+    # Paused while the account does not include public links: they answer no one until it does again.
+    paused = bool(links) and not _publishes_links(db, current_user)
+    return {"links": [_shown_paused_by_plan(_notelink_public_dict(l, tags.get(l.tag_id)), paused) for l in links]}
 
 
 @app.get("/note-link-policy")
@@ -16393,12 +16468,17 @@ async def get_note_link_policy(
     floor and permit tightening. The create-allowlist internals are NEVER exposed.
 
     FAIL-CLOSED: feature off -> no tags; a temp-credential session can't create links -> no tags; a
-    user not permitted by a tag's create-allowlist never sees that tag."""
+    user not permitted by a tag's create-allowlist never sees that tag; an account that does not include
+    public links -> no tags. ``entitled`` says whether the caller's account includes public links, and
+    ``reason`` why no tag is offered when one of these says so (null otherwise)."""
     blob = _global_settings_blob(db)
     enabled = note_link_policy.public_note_links_enabled(blob)
     cap = note_link_policy.public_note_link_user_cap(blob)
-    if not enabled or _notes_denied_for_temp(current_user):
-        return {"enabled": enabled, "user_cap": cap, "tags": []}
+    entitled = _publishes_links(db, current_user, blob=blob)
+    reason = _link_policy_reason(enabled, entitled, _notes_denied_for_temp(current_user),
+                                 "Public note links are turned off on this deployment.")
+    if reason:
+        return {"enabled": enabled, "user_cap": cap, "tags": [], "entitled": entitled, "reason": reason}
     user_gids = [str(r[0]) for r in db.query(user_groups.c.group_id)
                  .filter(user_groups.c.user_id == current_user.id).all()]
     tags = []
@@ -16419,7 +16499,19 @@ async def get_note_link_policy(
             "password_require_alnum": bool(t.password_require_alnum),
             "max_uses_cap": t.max_uses_cap,
         })
-    return {"enabled": True, "user_cap": cap, "tags": tags}
+    return {"enabled": True, "user_cap": cap, "tags": tags, "entitled": True, "reason": None}
+
+
+def _link_policy_reason(enabled: bool, entitled: bool, temporary: bool, switched_off: str) -> Optional[str]:
+    """Why a link policy answer offers no tag, for the web app to show, or None: the deployment's switch is off
+    (``switched_off``), the caller's account does not include public links, or the caller is a temporary session."""
+    if not enabled:
+        return switched_off
+    if not entitled:
+        return account_limits.PUBLIC_LINKS_REASON
+    if temporary:
+        return "A temporary session cannot make links."
+    return None
 
 
 @app.post("/note-links/{link_id}/revoke")
@@ -17017,10 +17109,40 @@ def _link_owner_if_live(db, owner_id):
 
     Automatic locks live in their own table now (app/core/sign_in_lockout.py) and never set
     is_locked, so only an administrator's lock, or a timed one left from before they moved, is on
-    the account row; the timed one has an end and is ignored here like any automatic lock."""
+    the account row; the timed one has an end and is ignored here like any automatic lock.
+
+    Nor when the owner's account does not include public links (app/core/account_limits.py): the
+    link answers as a missing one, and answers again when the account includes them again."""
     from app.core.link_owner import may_publish
     owner = db.query(User).filter(User.id == owner_id).first()
-    return owner if may_publish(owner) else None
+    return owner if may_publish(owner, db) else None
+
+
+def _publishes_links(db, user, blob: Optional[dict] = None) -> bool:
+    """Whether ``user``'s account includes public links (note, file and upload links): its own answer, else the
+    deployment's per-person default (app/core/account_limits.py). Asked after the deployment's own switch."""
+    return account_limits.entitled(db, user, account_limits.PUBLIC_LINKS, blob=blob)
+
+
+def _refuse_without_public_links(db, user, what: Optional[str] = None) -> None:
+    """Refuse (403) making a public link, or a new address for one (``what`` names it), for a person whose account
+    does not include public links, in words for that person; asked after the deployment's switch, as making one
+    asks it."""
+    if not _publishes_links(db, user):
+        raise HTTPException(status_code=403, detail=(
+            account_limits.public_links_refusal(what, own=True) if what
+            else account_limits.PUBLIC_LINKS_NOT_INCLUDED))
+
+
+def _shown_paused_by_plan(item: dict, paused: bool, live=("active",)) -> dict:
+    """An owner's list entry of a link (``item``, with its ``status``) for an owner whose account does not include
+    public links (``paused``): a link that would answer (its status one of ``live``) is shown paused, with
+    ``paused_by_plan`` saying why; one revoked, expired or used up keeps its status. Every entry carries the field."""
+    by_plan = bool(paused and item.get("status") in live)
+    item["paused_by_plan"] = by_plan
+    if by_plan:
+        item["status"] = "paused"
+    return item
 
 
 def _publiclink_resolve_live(db, link):
@@ -17144,6 +17266,7 @@ async def create_public_link(
         raise HTTPException(status_code=403, detail="A temporary session cannot create public links.")
     if not note_link_policy.public_file_links_enabled(_global_settings_blob(db)):
         raise HTTPException(status_code=403, detail="Public file links are disabled on this deployment.")
+    _refuse_without_public_links(db, current_user)
 
     tt = (payload.target_type or "").lower()
     if tt not in ("file", "folder"):
@@ -17276,7 +17399,9 @@ async def list_public_links(
         .order_by(PublicLink.created_at.desc()).all()
     tag_ids = {l.tag_id for l in links if l.tag_id}
     tags = {t.id: t for t in db.query(NoteLinkTag).filter(NoteLinkTag.id.in_(tag_ids)).all()} if tag_ids else {}
-    return {"links": [_publiclink_public_dict(l, tags.get(l.tag_id)) for l in links]}
+    # Paused while the account does not include public links: they answer no one until it does again.
+    paused = bool(links) and not _publishes_links(db, current_user)
+    return {"links": [_shown_paused_by_plan(_publiclink_public_dict(l, tags.get(l.tag_id)), paused) for l in links]}
 
 
 # ---- Owner-encrypted re-copy of a link's URL token ("Show link again") --------------------------
@@ -17407,12 +17532,17 @@ async def get_public_link_policy(
     enabled, the shared per-user cap + remaining, and ONLY the tags this user may create FILE/FOLDER
     links with (each tag lists which target kinds it permits). FAIL-CLOSED: feature off -> no tags;
     a temp session -> no tags; a tag whose allowlist excludes the user, or that permits neither file nor
-    folder, is dropped."""
+    folder, is dropped; an account that does not include public links -> no tags. ``entitled`` and ``reason`` as
+    GET /note-link-policy answers them."""
     blob = _global_settings_blob(db)
     enabled = note_link_policy.public_file_links_enabled(blob)
     cap = note_link_policy.public_note_link_user_cap(blob)
-    if not enabled or getattr(current_user, "_is_temp_session", False):
-        return {"enabled": enabled, "user_cap": cap, "remaining": 0, "tags": []}
+    entitled = _publishes_links(db, current_user, blob=blob)
+    reason = _link_policy_reason(enabled, entitled, getattr(current_user, "_is_temp_session", False),
+                                 "Public file links are turned off on this deployment.")
+    if reason:
+        return {"enabled": enabled, "user_cap": cap, "remaining": 0, "tags": [], "entitled": entitled,
+                "reason": reason}
     remaining = max(0, cap - _publiclink_active_count(db, current_user.id))
     user_gids = _user_group_ids(db, current_user.id)
     tags = []
@@ -17437,7 +17567,7 @@ async def get_public_link_policy(
             "password_require_alnum": bool(t.password_require_alnum),
             "max_uses_cap": t.max_uses_cap,
         })
-    return {"enabled": True, "user_cap": cap, "remaining": remaining, "tags": tags}
+    return {"enabled": True, "user_cap": cap, "remaining": remaining, "tags": tags, "entitled": True, "reason": None}
 
 
 @app.post("/public-links/{link_id}/revoke")
@@ -18324,6 +18454,7 @@ async def create_receiver(
         raise HTTPException(status_code=403, detail="A temporary session cannot create upload links.")
     if not receiver_policy.public_receivers_enabled(_global_settings_blob(db)):
         raise HTTPException(status_code=403, detail="Upload links are disabled on this deployment.")
+    _refuse_without_public_links(db, current_user)
 
     tag = db.query(ReceiverTag).filter(ReceiverTag.id == payload.tag_id).first()
     if not tag or not tag.is_active:
@@ -18457,8 +18588,14 @@ async def list_receivers(
         db.query(File.vault_id, _func.count(File.id)).filter(File.vault_id.in_(vault_ids), file_expiry.live_clause())
         .group_by(File.vault_id).all()
     ) if vault_ids else {}
+    # Paused while the account does not include public links: they take no upload until it does again. One the owner
+    # paused shows so too, its own pause kept (paused) for when the account does.
+    paused = bool(rows) and not _publishes_links(db, current_user)
     return {"receivers": [
-        _receiver_public_dict(r, tags.get(r.tag_id), stored.get(r.vault_id) or 0, held.get(r.vault_id, 0)) for r in rows
+        _shown_paused_by_plan(
+            _receiver_public_dict(r, tags.get(r.tag_id), stored.get(r.vault_id) or 0, held.get(r.vault_id, 0)),
+            paused, live=("active", "paused"))
+        for r in rows
     ]}
 
 
@@ -18469,12 +18606,18 @@ async def get_receiver_policy(
 ):
     """Effective receiver policy for the CURRENT user — non-admin readable, so the create-receiver UI can
     shape its controls. FAIL-CLOSED: feature off -> no tags; a temp session -> no tags; a tag whose
-    allowlist excludes the user is dropped. v1 hides confidential-floor tags (not creatable yet)."""
+    allowlist excludes the user is dropped. v1 hides confidential-floor tags (not creatable yet). An account
+    that does not include public links -> no tags; ``entitled`` and ``reason`` as GET /note-link-policy answers
+    them."""
     blob = _global_settings_blob(db)
     enabled = receiver_policy.public_receivers_enabled(blob)
     cap = receiver_policy.public_receiver_user_cap(blob)
-    if not enabled or getattr(current_user, "_is_temp_session", False):
-        return {"enabled": enabled, "user_cap": cap, "remaining": 0, "tags": []}
+    entitled = _publishes_links(db, current_user, blob=blob)
+    reason = _link_policy_reason(enabled, entitled, getattr(current_user, "_is_temp_session", False),
+                                 "Upload links are turned off on this deployment.")
+    if reason:
+        return {"enabled": enabled, "user_cap": cap, "remaining": 0, "tags": [], "entitled": entitled,
+                "reason": reason}
     remaining = max(0, cap - _receiver_active_count(db, current_user.id))
     user_gids = _user_group_ids(db, current_user.id)
     tags = []
@@ -18500,7 +18643,7 @@ async def get_receiver_policy(
             "max_total_bytes_cap": t.max_total_bytes_cap,
             "retention_max_days": t.retention_max_days, "retention_default_days": t.retention_default_days,
         })
-    return {"enabled": True, "user_cap": cap, "remaining": remaining, "tags": tags}
+    return {"enabled": True, "user_cap": cap, "remaining": remaining, "tags": tags, "entitled": True, "reason": None}
 
 
 @app.post("/receivers/{receiver_id}/pause")
@@ -18562,6 +18705,8 @@ async def replace_receiver_link(
     # switched upload links off must not keep issuing live URLs for the links that already exist.
     if not receiver_policy.public_receivers_enabled(_global_settings_blob(db)):
         raise HTTPException(status_code=403, detail="Upload links are disabled on this deployment.")
+    # And the account must still include public links (app/core/account_limits.py): a replacement is a new link.
+    _refuse_without_public_links(db, current_user, what="this upload link's address cannot be replaced")
     r = db.query(Receiver).filter(Receiver.id == receiver_id,
                                   Receiver.owner_id == current_user.id).first()
     if not r:
@@ -20917,6 +21062,14 @@ def _user_must_use_zk(db, user) -> bool:
         return bool(plan_force)
 
 
+def _zk_entitled(db, user) -> bool:
+    """Whether ``user``'s account includes zero-knowledge vaults (users.zero_knowledge_entitled, else the deployment's
+    per-person default: app/core/account_limits.py). Asked after the deployment's own answer (_zk_enabled, the
+    allowed types), never folded into it: the host's zk-status and the Settings page read those as the
+    deployment's."""
+    return account_limits.entitled(db, user, account_limits.ZERO_KNOWLEDGE)
+
+
 def _zk_vault_count(db) -> int:
     """Active zero-knowledge vaults in this deployment (one deployment = one customer
     org). Used to enforce the plan's per-deployment ZK-vault cap."""
@@ -21055,6 +21208,11 @@ def _resolve_vault_type_for_create(current_user: User, requested: Optional[str],
     The operator-set, admin-irreversible allowed-vault-types allowlist
     (_allowed_vault_types) is the hard outer gate: a type the deployment's policy
     forbids is never creatable, whatever the local toggles say.
+
+    The creator's account must include zero-knowledge vaults too (_zk_entitled): asked after the
+    deployment's answer and before its cap, so a person whose account does not include them is told
+    so, and nothing of the deployment's count. The force to use zero-knowledge applies only to a
+    person whose account includes them: the others make standard vaults, never left with no type.
     """
     requested = (requested or "standard").strip().lower()
     if requested not in VAULT_TYPES:
@@ -21071,12 +21229,15 @@ def _resolve_vault_type_for_create(current_user: User, requested: Optional[str],
                 status_code=400,
                 detail="Zero-knowledge vaults are not enabled on this deployment.",
             )
+        if not _zk_entitled(db, current_user):
+            raise HTTPException(status_code=400, detail=account_limits.ZERO_KNOWLEDGE_NOT_INCLUDED)
         _enforce_zk_vault_cap(db)
         return "zero_knowledge"
     # requested == 'standard'
     # Only force zero-knowledge when it is actually a permitted type — otherwise a
-    # standard-only allowlist and a force-ZK policy would deadlock every create.
-    if "zero_knowledge" in allowed and _user_must_use_zk(db, current_user):
+    # standard-only allowlist and a force-ZK policy would deadlock every create — and only on a
+    # person whose account includes it, for the same reason.
+    if "zero_knowledge" in allowed and _user_must_use_zk(db, current_user) and _zk_entitled(db, current_user):
         raise HTTPException(
             status_code=400,
             detail="This organization requires zero-knowledge vaults. Choose the Zero-knowledge type.",
@@ -21112,6 +21273,20 @@ async def account_storage(
                          "account" if override is not None else
                          "default" if quota is not None else "unlimited"),
     }
+
+
+@app.get("/account/plan")
+async def account_plan(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """The current account's plan: its limits in force where it signs in (``limits``: ``storage_bytes``, ``vaults``,
+    null for no limit, ``file_size_bytes``), whether an administrator's exemption applies (``exempt``), what it uses
+    (``use``: ``storage_bytes`` allocated, ``vaults`` owned, ``stored_bytes`` stored in them), whether the storage limit
+    counts what is stored (``stored_bytes_counted``), its extras (``entitlements`` in force, ``entitled`` whether or
+    not the deployment offers each: ``zero_knowledge``, ``public_links``) and its own values (``own``: null follows the
+    deployment's default). The answer the host command's ``limits`` gives (app/core/account_limits.py, plan_of)."""
+    return account_limits.plan_of(db, current_user)
 
 
 @app.post("/vaults", response_model=VaultResponse)
@@ -21307,8 +21482,9 @@ async def create_vault(
             name_key_version=_name_key_version,
             # The vault count and the allocation budget asked again in the owner's turn, and the vault's
             # storage-allocation ledger opened in the insert's transaction: the creator funds the whole initial
-            # size out of their own budget, and is therefore the one who can later reclaim it.
-            **_create_in_turn(db, current_user, requested_size),
+            # size out of their own budget, and is therefore the one who can later reclaim it. A zero-knowledge
+            # vault's creator is asked again there whether their account still includes them.
+            **_create_in_turn(db, current_user, requested_size, vault_type),
         )
     except (ValueError, IntegrityError) as exc:
         # Losing the race between the check above and this insert should look to a caller
@@ -30169,6 +30345,10 @@ END $$;""",
             # app/core/account_limits.py). Nullable, so an earlier release writes its rows without naming them.
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS vault_limit INTEGER",
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS file_size_limit_bytes BIGINT",
+            # A person's own extras, zero-knowledge vaults and public links (NULL follows the deployment's
+            # per-person default; app/core/account_limits.py). Nullable, for the same reason.
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS zero_knowledge_entitled BOOLEAN",
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS public_links_entitled BOOLEAN",
             # Email becomes optional. This ALTER is what makes an UPGRADED install match a fresh
             # one: create_all() only ever creates tables, so without this line the model would say
             # nullable while every existing deployment kept NOT NULL -- and creating an email-less

@@ -26,8 +26,27 @@ again):
 Lowering any of them keeps what exists, readable: only what is new is refused, in a sentence that says which limit
 and how much is used.
 
+Two more nullable columns are the extras a person may have or not, each NULL for the deployment's per-person
+default (ENTITLEMENT_KEYS: on unless saved off, so a deployment that sets nothing behaves as before):
+
+- ``zero_knowledge_entitled``: whether the person may make zero-knowledge vaults. Asked wherever one is made (POST
+  /vaults and the key-proof challenge for a create, both through api_server._resolve_vault_type_for_create), of the
+  vault's creator, and asked again under the creator's turn in the insert's transaction (recheck_entitled), which a
+  change of it takes too; the deployment's "must use zero-knowledge" applies only to a person entitled, so a person
+  who is not makes standard vaults. The zero-knowledge vaults they have stay as they are, readable and usable.
+- ``public_links_entitled``: whether the person may publish anonymous links: note links, file and folder links and
+  upload links (an identity-checked share is no public link). Asked of the link's owner (its maker) wherever one is
+  made, its address replaced or its expiry moved, and at every anonymous request through the one hook
+  (app/core/link_owner.py, may_publish): off, the person's links answer as a link that does not exist, are not
+  reminded, and show to the owner as paused (``paused_by_plan``); on again, those not expired answer again.
+
+A person has either extra in force when the deployment offers it (its plan, its switches and its allowed vault
+types, as before) and the person is entitled (entitlements, below): the deployment's switches are asked first where
+each is checked, with their own words, then the person's entitlement (entitled).
+
 The deployment's defaults are the three settings of the general settings store named above, listed in the settings
-registry as the group ``person_limits`` (register_listed, below) with the switch ``storage_counts_stored_bytes``.
+registry as the group ``person_limits`` (register_listed, below) with the switch ``storage_counts_stored_bytes`` and
+the two defaults of the extras.
 SETTINGS_LOCKED_KEYS locks them only when it names the group or one of its keys; ``*`` does not cover them. A locked
 key keeps the value in force (the one saved, else the shipped default: 50 GB, 50 vaults, MAX_FILE_SIZE_MB, the switch
 off) and refuses a change to it (PUT /settings, in_force_unchanged), so a profile saves its values and then locks
@@ -69,7 +88,25 @@ KEYS = (STORAGE_KEY, VAULTS_KEY, FILE_SIZE_KEY)
 # the setting that makes a lowered limit stop new uploads. Off by default, which is how the vault always behaved (the
 # allocation budget only); true only when stored true (a switch). A profile that sells storage pins it on and locks it.
 STORED_KEY = "storage_counts_stored_bytes"
-GROUP_KEYS = KEYS + (STORED_KEY,)
+# Whether a person whose account has no value of its own may make zero-knowledge vaults, and publish public links:
+# on unless saved as false (a deployment that sets nothing behaves as before). Apart from the deployment's own switches
+# (zero_knowledge_enabled, public_*_enabled), which say whether the deployment offers each at all.
+ZK_DEFAULT_KEY = "default_zero_knowledge_entitled"
+LINKS_DEFAULT_KEY = "default_public_links_entitled"
+ENTITLEMENT_KEYS = (ZK_DEFAULT_KEY, LINKS_DEFAULT_KEY)
+GROUP_KEYS = KEYS + (STORED_KEY,) + ENTITLEMENT_KEYS
+
+# The columns of users that hold a person's own entitlement (NULL: the deployment's default), and the default each
+# follows.
+ZERO_KNOWLEDGE = "zero_knowledge_entitled"
+PUBLIC_LINKS = "public_links_entitled"
+ENTITLEMENT_COLUMNS = (ZERO_KNOWLEDGE, PUBLIC_LINKS)
+ENTITLEMENT_DEFAULTS = {ZERO_KNOWLEDGE: ZK_DEFAULT_KEY, PUBLIC_LINKS: LINKS_DEFAULT_KEY}
+# What the host command's set-entitlements calls each, and what the answers call each.
+ENTITLEMENT_OPTIONS = {ZERO_KNOWLEDGE: "--zero-knowledge", PUBLIC_LINKS: "--public-links"}
+ENTITLEMENT_ANSWER_KEYS = {ZERO_KNOWLEDGE: "zero_knowledge", PUBLIC_LINKS: "public_links"}
+# The vault types the deployment's allowed types are read against (api_server.VAULT_TYPES).
+VAULT_TYPES = ("standard", "zero_knowledge")
 
 # The shipped defaults, when nothing was saved.
 DEFAULT_STORAGE_GB = 50
@@ -87,8 +124,9 @@ STORED_LOCK = 0x6f73
 # What the host command's options are called, by column.
 OPTIONS = {"storage_quota_bytes": "--storage-gb", "vault_limit": "--vaults", "file_size_limit_bytes": "--file-size-mb"}
 COLUMNS = tuple(OPTIONS)
-# What ``invite --entitlements`` names each limit, by column (NAME=N, comma-separated).
-ENTITLEMENTS = {"storage-gb": "storage_quota_bytes", "vaults": "vault_limit", "file-size-mb": "file_size_limit_bytes"}
+# What ``invite --entitlements`` names each limit and each extra, by column (NAME=N or NAME=on|off, comma-separated).
+ENTITLEMENTS = {"storage-gb": "storage_quota_bytes", "vaults": "vault_limit", "file-size-mb": "file_size_limit_bytes",
+                "zero-knowledge": ZERO_KNOWLEDGE, "public-links": PUBLIC_LINKS}
 # What the host command's answers call each limit, by column (limits, set-limits, invite).
 ANSWER_KEYS = {"storage_quota_bytes": "storage_bytes", "vault_limit": "vaults",
                "file_size_limit_bytes": "file_size_bytes"}
@@ -202,6 +240,24 @@ def storage_refusal(stored: int, room: int, size: int, *, own: bool) -> str:
             "Everything stored stays as it is.")
 
 
+# The extras: what the person asking is told (a plain string, as the older web app shows a refusal's detail). Never
+# said to an anonymous link's visitor, who is answered as for a link that does not exist.
+ZERO_KNOWLEDGE_NOT_INCLUDED = ("Your account does not include zero-knowledge vaults. Choose the Standard type; the "
+                               "zero-knowledge vaults you have stay as they are.")
+PUBLIC_LINKS_NOT_INCLUDED = "Your account does not include public links (note, file and upload links)."
+# The reason the link policy answers give a person whose account does not include public links.
+PUBLIC_LINKS_REASON = ("Your account does not include public links. The links you made stay paused, and work again "
+                       "if it does.")
+
+
+def public_links_refusal(what: str, *, own: bool) -> str:
+    """The refusal of ``what`` (e.g. "this note link cannot be extended") for a link whose maker's account does not
+    include public links: ``own`` when the person asking is that maker."""
+    if own:
+        return f"Your account does not include public links, so {what}."
+    return f"The account that made this link does not include public links, so {what}."
+
+
 # --------------------------------------------------------------------------- what an operator or administrator types
 
 def _is_default(text) -> bool:
@@ -274,14 +330,34 @@ def host_file_size(text, *, ceiling_mb) -> Optional[int]:
     return n * MIB
 
 
-ENTITLEMENTS_USAGE = "--entitlements storage-gb=N,vaults=N,file-size-mb=N (any of them)"
+def host_entitlement(text, option: str) -> Optional[bool]:
+    """``--zero-knowledge on|off|default`` (or ``--public-links``) -> what the person's column holds: True, False, or
+    None for default (NULL: the deployment's per-person default). Only the word default resets: an empty or blank
+    value is refused (Refused), never read as a reset, and so is any word but on, off and default."""
+    if not isinstance(text, str) or not text.strip():
+        raise Refused(f"{option} needs on, off or default: it was given empty.")
+    word = text.strip().lower()
+    if word == "default":
+        return None
+    if word in ("on", "off"):
+        return word == "on"
+    raise Refused(f"{option} must be on, off or default: {text[:40]!r} is not.")
+
+
+ENTITLEMENTS_USAGE = ("--entitlements storage-gb=N,vaults=N,file-size-mb=N,zero-knowledge=on|off,public-links=on|off "
+                      "(any of them)")
+
+
+def _option_of(column: str) -> str:
+    return OPTIONS.get(column) or ENTITLEMENT_OPTIONS[column]
 
 
 def parse_entitlements(values, *, max_storage_gb, ceiling_mb) -> dict:
-    """``invite --entitlements`` -> the limits the invitation grants, {column: value}: NAME=N items, comma- or
-    space-separated, each name at most once, from storage-gb (GB), vaults and file-size-mb (MB), read as set-limits
-    reads them. A name this release does not grant, a value that is not one, or no item at all is refused (Refused)
-    in a sentence."""
+    """``invite --entitlements`` -> what the invitation grants, {column: value}: NAME=VALUE items, comma- or
+    space-separated, each name at most once: the limits storage-gb (GB), vaults and file-size-mb (MB), read as
+    set-limits reads them, and the extras zero-knowledge and public-links, each on or off, read as set-entitlements
+    reads them. A name this release does not grant, a value that is not one, or no item at all is refused (Refused) in
+    a sentence."""
     items = [part.strip() for value in (values or []) for part in str(value).replace(",", " ").split() if part.strip()]
     if not items:
         raise Refused(f"Name what the invitation grants: {ENTITLEMENTS_USAGE}.")
@@ -290,11 +366,12 @@ def parse_entitlements(values, *, max_storage_gb, ceiling_mb) -> dict:
         name, sep, value = item.partition("=")
         name = name.strip().lower()
         if name not in ENTITLEMENTS:
-            raise Refused(f"--entitlements does not grant {name!r}: this release grants storage-gb, vaults and "
-                          f"file-size-mb, written {ENTITLEMENTS_USAGE}.")
-        if not sep or not value.strip():
-            raise Refused(f"--entitlements {name} needs a value: {name}=N.")
+            raise Refused(f"--entitlements does not grant {name!r}: this release grants storage-gb, vaults, "
+                          f"file-size-mb, zero-knowledge and public-links, written {ENTITLEMENTS_USAGE}.")
         column = ENTITLEMENTS[name]
+        shape = "on|off" if column in ENTITLEMENT_COLUMNS else "N"
+        if not sep or not value.strip():
+            raise Refused(f"--entitlements {name} needs a value: {name}={shape}.")
         if column in granted:
             raise Refused(f"--entitlements names {name} twice.")
         if _is_default(value):
@@ -305,22 +382,36 @@ def parse_entitlements(values, *, max_storage_gb, ceiling_mb) -> dict:
                 granted[column] = host_storage(value, max_storage_gb=max_storage_gb)
             elif column == "vault_limit":
                 granted[column] = host_vaults(value)
-            else:
+            elif column == "file_size_limit_bytes":
                 granted[column] = host_file_size(value, ceiling_mb=ceiling_mb)
+            else:
+                granted[column] = host_entitlement(value, ENTITLEMENT_OPTIONS[column])
         except Refused as refused:
-            raise Refused(str(refused).replace(OPTIONS[column], f"--entitlements {name}"))
+            raise Refused(str(refused).replace(_option_of(column), f"--entitlements {name}"))
     return granted
 
 
 def granted_columns(granted) -> dict:
-    """The limits an invitation granted (``granted``: {column: value}, AccountInvitation.limits) as the columns of the
+    """What an invitation granted (``granted``: {column: value}, AccountInvitation.limits) as the columns of the
     account its acceptance makes, given to that account's constructor (User(..., **granted_columns(inv.limits))): set
-    as the account is made, never written onto an account that exists. Only the three limits, each a whole number;
-    anything else it holds is left out."""
+    as the account is made, never written onto an account that exists. Only the three limits, each a whole number, and
+    the two extras, each true or false; anything else it holds is left out."""
     if not isinstance(granted, dict):
         return {}
-    return {column: granted[column] for column in COLUMNS
-            if isinstance(granted.get(column), int) and not isinstance(granted.get(column), bool)}
+    limits = {column: granted[column] for column in COLUMNS
+              if isinstance(granted.get(column), int) and not isinstance(granted.get(column), bool)}
+    extras = {column: granted[column] for column in ENTITLEMENT_COLUMNS if isinstance(granted.get(column), bool)}
+    return {**limits, **extras}
+
+
+def admin_entitlement(value, name: str) -> Optional[bool]:
+    """An administrator's ``zero_knowledge_entitled`` or ``public_links_entitled`` (PATCH /users/{id}) -> what the
+    column holds: true or false, or null (also "", "inherit" or "default") for the deployment's default (NULL)."""
+    if value is None or _is_default(value):
+        return None
+    if isinstance(value, bool):
+        return value
+    raise Refused(f"{name} must be true, false or null (the deployment's default).")
 
 
 def admin_vaults(value) -> Optional[int]:
@@ -388,15 +479,23 @@ def key_locked(key: str) -> bool:
     return settings_registry.listed_locked(key)
 
 
+def default_entitled(raw) -> bool:
+    """A per-person default of an extra (ENTITLEMENT_KEYS) as stored: on unless saved as false, so a deployment that
+    never saved one behaves as before."""
+    return raw is not False
+
+
 def defaults(blob) -> dict:
     """The deployment's defaults, raw, from the stored settings ``blob``: ``storage`` (GB, as storage_limit reads
-    it), ``vaults`` (as default_vaults reads it), ``file_size_bytes``, and ``stored_counted`` (STORED_KEY: True only
-    when stored as true). Each is the value saved, else the shipped default, locked or not: a lock refuses a change
+    it), ``vaults`` (as default_vaults reads it), ``file_size_bytes``, ``stored_counted`` (STORED_KEY: True only
+    when stored as true), and by column the two extras' (``zero_knowledge_entitled``, ``public_links_entitled``: True
+    unless stored as false). Each is the value saved, else the shipped default, locked or not: a lock refuses a change
     (in_force_unchanged), it never sets a saved value aside."""
     blob = blob if isinstance(blob, dict) else {}
     return {"storage": blob.get(STORAGE_KEY, DEFAULT_STORAGE_GB), "vaults": blob.get(VAULTS_KEY, DEFAULT_VAULTS),
             "file_size_bytes": default_file_size(ceiling_bytes(), blob.get(FILE_SIZE_KEY)),
-            "stored_counted": blob.get(STORED_KEY) is True}
+            "stored_counted": blob.get(STORED_KEY) is True,
+            **{column: default_entitled(blob.get(key)) for column, key in ENTITLEMENT_DEFAULTS.items()}}
 
 
 def in_force(key: str, value):
@@ -411,6 +510,8 @@ def in_force(key: str, value):
         return default_file_size(ceiling_bytes(), value)
     if key == STORED_KEY:
         return value is True
+    if key in ENTITLEMENT_KEYS:
+        return default_entitled(value)
     raise KeyError(key)
 
 
@@ -468,6 +569,49 @@ def effective_limits(db, user, *, exempt: Optional[bool] = None, blob: Optional[
                   d["stored_counted"])
 
 
+# --------------------------------------------------------------------------- a person's extras
+
+def entitled(db, user, column: str, *, blob: Optional[dict] = None) -> bool:
+    """Whether ``user`` is entitled to the extra kept in ``column`` (ZERO_KNOWLEDGE, PUBLIC_LINKS): their own value,
+    else the deployment's per-person default (from ``blob``, else read from ``db`` only then). The one answer every
+    check asks, after the deployment's own switches; it says nothing of whether the deployment offers the extra."""
+    if column not in ENTITLEMENT_COLUMNS:
+        raise KeyError(column)
+    own = getattr(user, column, None)
+    if own is not None:
+        return bool(own)
+    return defaults(blob if blob is not None else stored_settings(db))[column]
+
+
+def zero_knowledge_offered(blob) -> bool:
+    """Whether the deployment lets zero-knowledge vaults be made at all, for everyone (the cap aside): its plan, the
+    administrators' switch and the allowed vault types, from the stored settings ``blob``, as GET /zk-enabled's
+    deployment-wide answer and the host's zk-status read them (app/core/zero_knowledge_rules.py)."""
+    from app.core import zero_knowledge_rules as zk_rules
+    from app.core.config import settings
+    allowed = zk_rules.allowed_types(settings.plan_allowed_vault_types, VAULT_TYPES)
+    return zk_rules.in_effect(blob if isinstance(blob, dict) else {}, allowed)
+
+
+def public_links_offered(blob) -> bool:
+    """Whether the deployment offers any kind of public link: note links, file and folder links, or upload links
+    (each its own switch, app/core/note_link_policy.py and receiver_policy.py)."""
+    from app.core import note_link_policy, receiver_policy
+    blob = blob if isinstance(blob, dict) else {}
+    return (note_link_policy.public_note_links_enabled(blob) or note_link_policy.public_file_links_enabled(blob)
+            or receiver_policy.public_receivers_enabled(blob))
+
+
+def entitlements(db, user, *, blob: Optional[dict] = None) -> dict:
+    """``user``'s extras as the answers give them: ``entitlements`` in force (the deployment offers it and the person
+    is entitled), ``entitled`` (the person's own value, else the deployment's default, whether or not the deployment
+    offers it), each {zero_knowledge, public_links}."""
+    blob = blob if blob is not None else stored_settings(db)
+    mine = {ENTITLEMENT_ANSWER_KEYS[c]: entitled(db, user, c, blob=blob) for c in ENTITLEMENT_COLUMNS}
+    offered = {"zero_knowledge": zero_knowledge_offered(blob), "public_links": public_links_offered(blob)}
+    return {"entitlements": {k: bool(mine[k] and offered[k]) for k in mine}, "entitled": mine}
+
+
 def owned_vaults(db, owner_id) -> int:
     """How many active vaults ``owner_id`` owns."""
     from app.core.models import Vault
@@ -505,27 +649,39 @@ def use(db, user) -> dict:
 
 
 def own_values(user) -> dict:
-    """``user``'s own values as the host command answers them: null for the deployment's default, "unlimited", or
-    the number (bytes, vaults)."""
+    """``user``'s own values as the host command answers them: null for the deployment's default; for a limit
+    "unlimited" or the number (bytes, vaults), for an extra true or false."""
     def said(value):
         if value is None:
             return None
         return "unlimited" if int(value) < 0 else int(value)
+
+    def extra(value):
+        return None if value is None else bool(value)
     return {"storage_bytes": said(getattr(user, "storage_quota_bytes", None)),
             "vaults": said(getattr(user, "vault_limit", None)),
-            "file_size_bytes": said(getattr(user, "file_size_limit_bytes", None))}
+            "file_size_bytes": said(getattr(user, "file_size_limit_bytes", None)),
+            **{ENTITLEMENT_ANSWER_KEYS[c]: extra(getattr(user, c, None)) for c in ENTITLEMENT_COLUMNS}}
 
 
 def answer(db, user) -> dict:
-    """The host command's answer for ``user``'s limits (limits, set-limits): ``limits`` in force where the account
-    signs in, ``use``, ``own`` (the person's own values; null follows the deployment's default), and
-    ``stored_bytes_counted``: whether the storage limit bounds ``use.stored_bytes`` too (STORED_KEY), so whether a
-    limit below it stops new uploads."""
-    limits = effective_limits(db, user, exempt=exempt_where_they_sign_in(user))
+    """The answer for ``user``'s limits and extras, the host command's (limits, set-limits, set-entitlements) and the
+    account's plan (GET /account/plan, GET /users/{id}/plan): ``limits`` in force where the account signs in,
+    ``use``, ``own`` (the person's own values; null follows the deployment's default), ``stored_bytes_counted``:
+    whether the storage limit bounds ``use.stored_bytes`` too (STORED_KEY), so whether a limit below it stops new
+    uploads, and the extras (entitlements): ``entitlements`` in force and ``entitled``. One read of the settings."""
+    blob = stored_settings(db)
+    limits = effective_limits(db, user, exempt=exempt_where_they_sign_in(user), blob=blob)
     return {"limits": {"storage_bytes": limits.storage_bytes, "vaults": limits.vaults,
                        "file_size_bytes": limits.file_size_bytes},
             "exempt": limits.exempt, "use": use(db, user), "own": own_values(user),
-            "stored_bytes_counted": limits.stored_counted}
+            "stored_bytes_counted": limits.stored_counted, **entitlements(db, user, blob=blob)}
+
+
+def plan_of(db, user) -> dict:
+    """The account's plan: who (``account``) and answer's fields. What the host command's limits answers, and the
+    person's GET /account/plan and the administrators' GET /users/{id}/plan, so the three never disagree."""
+    return {"account": user.username, **answer(db, user)}
 
 
 # --------------------------------------------------------------------------- the turns
@@ -572,6 +728,21 @@ def recheck_vault_count(db, owner, limits: Limits) -> Optional[str]:
     return None
 
 
+def recheck_entitled(db, owner, column: str) -> bool:
+    """In a create's transaction, under the owner's turn (taken before, by recheck_vault_count): whether ``owner`` is
+    still entitled to the extra kept in ``column``, read from the database now, not from the row the request loaded
+    (as ``entitled`` reads it). A change of a person's extras takes the same turn before it is written
+    (take_vault_turn: host_accounts.set_entitlements, PATCH /users/{id}), so one answered before this read is seen
+    here, and one after it waits for this create's commit."""
+    from app.core.models import User
+    if column not in ENTITLEMENT_COLUMNS:
+        raise KeyError(column)
+    own = db.query(getattr(User, column)).filter(User.id == owner.id).scalar()
+    if own is not None:
+        return bool(own)
+    return defaults(stored_settings(db))[column]
+
+
 # --------------------------------------------------------------------------- the settings registry
 
 def _register() -> None:
@@ -592,6 +763,16 @@ def _register() -> None:
          "On: an account's storage quota bounds what the vaults it owns store too, whoever adds the files, so a quota "
          "lowered below what it allocated stops new uploads into its vaults; everything stored stays readable. Off "
          "(the default): the quota bounds what it allocates to vaults only."),
+        # The extras each account gets unless it is given its own (users.zero_knowledge_entitled and
+        # public_links_entitled). Saved through PUT /settings as true or false; the pages do not draw them yet.
+        (ZK_DEFAULT_KEY, registry.ADVANCED, "0.37.0", "sftp", "Accounts may make zero-knowledge vaults",
+         "On (the default): an account may make zero-knowledge vaults, where the deployment offers them, unless it "
+         "is given its own answer. Off: only the accounts given it may; the others make standard vaults, and keep "
+         "the zero-knowledge vaults they have."),
+        (LINKS_DEFAULT_KEY, registry.ADVANCED, "0.37.0", "notelinks", "Accounts may publish public links",
+         "On (the default): an account may make note, file and upload links, where the deployment offers them, "
+         "unless it is given its own answer. Off: only the accounts given it may; the links of the others stop "
+         "answering, and answer again when they are given it."),
     )
     for key, level, since, page, label, help_ in entries:
         if key not in registry._LISTED:

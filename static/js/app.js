@@ -24048,7 +24048,17 @@ function _noteCard(n, received) {
 }
 
 // ---- "Shared (by me)" tab: a card per public note link ---------------------------------------
-const _NOTE_LINK_STATUS_LABEL = { active: 'Active', revoked: 'Revoked', expired: 'Expired', exhausted: 'Used up' };
+const _NOTE_LINK_STATUS_LABEL = { active: 'Active', revoked: 'Revoked', expired: 'Expired', exhausted: 'Used up',
+                                  paused: 'Paused' };
+
+// A link of the person's own the server shows paused because their account does not include public links
+// (paused_by_plan): its status says why. It answers nobody, and works again if the account includes them again.
+function _pausedByPlanTip(el, item) {
+    if (el && item && item.paused_by_plan) {
+        el.title = 'Paused: your account does not include public links. It works again if it does.';
+    }
+    return el;
+}
 
 function _fmtLinkExpiry(iso) {
     // parseServerTime reads the API's UTC timestamp correctly (the bare Date constructor would
@@ -24069,8 +24079,8 @@ function _noteLinkCard(l) {
     if (l.tag_icon) lead.appendChild(_svgIcon(l.tag_icon, 'icon-sm'));
     lead.appendChild(_el('span', 'text-secondary text-sm', l.tag_name || 'Link'));
     head.appendChild(lead);
-    head.appendChild(_el('span', 'badge ' + (l.status === 'active' ? 'badge-success' : 'badge-secondary'),
-        _NOTE_LINK_STATUS_LABEL[l.status] || l.status));
+    head.appendChild(_pausedByPlanTip(_el('span', 'badge ' + (l.status === 'active' ? 'badge-success' : 'badge-secondary'),
+        _NOTE_LINK_STATUS_LABEL[l.status] || l.status), l));
     body.appendChild(head);
     body.appendChild(_el('h3', 'text-base font-bold mt-sm note-link-title', l.title || 'Untitled note'));
     const secret = l.secret_kind === 'password' ? 'Password' : (l.secret_kind === 'pin' ? 'PIN' : 'No code');
@@ -24098,6 +24108,12 @@ function _noteLinkCard(l) {
             extend.addEventListener('click', () => openExtendExpiry('note', l.id, l.expires_at, 'this note link', () => loadNotes(), l.extend_ceiling));
             actions.appendChild(extend);
         }
+        const revoke = _el('button', 'btn btn-ghost btn-sm', 'Revoke');
+        revoke.type = 'button';
+        revoke.addEventListener('click', () => revokeNoteLink(l.id));
+        actions.appendChild(revoke);
+    } else if (l.paused_by_plan) {
+        // Paused by the account's plan: still the owner's to revoke for good.
         const revoke = _el('button', 'btn btn-ghost btn-sm', 'Revoke');
         revoke.type = 'button';
         revoke.addEventListener('click', () => revokeNoteLink(l.id));
@@ -24431,12 +24447,20 @@ function openNoteShare(id) {
     if (pubTile) pubTile.disabled = false;          // refined once the policy loads
     if (disabledNote) disabledNote.hidden = true;
     openModal('note-share-modal');
-    // Learn whether public links are enabled + which tags this user may create with.
+    // The markup's own sentence (the deployment's switch off), kept to say again when the server gives no reason.
+    if (disabledNote && disabledNote.dataset.switchedOff === undefined) {
+        disabledNote.dataset.switchedOff = disabledNote.textContent;
+    }
+    // Learn whether public links are enabled + which tags this user may create with. An account that does not include
+    // public links is offered no new one either, and told why; its links stay in its list, paused.
     apiRequest('/note-link-policy', { silent: true }).then(p => {
         state._noteLinkPolicy = p || { enabled: false, tags: [] };
-        const enabled = !!(p && p.enabled);
+        const enabled = !!(p && p.enabled) && !(p && p.entitled === false);
         if (pubTile) pubTile.disabled = !enabled;
-        if (disabledNote) disabledNote.hidden = enabled;
+        if (disabledNote) {
+            disabledNote.hidden = enabled;
+            if (!enabled) disabledNote.textContent = (p && p.reason) || disabledNote.dataset.switchedOff || '';
+        }
     }).catch(() => {
         state._noteLinkPolicy = { enabled: false, tags: [] };
         if (pubTile) pubTile.disabled = true;
@@ -24463,7 +24487,8 @@ async function openNotePublicLink(id) {
     sel.replaceChildren();
     const tags = policy.tags || [];
     if (!tags.length) {
-        const o = _el('option', '', policy.enabled ? 'No link types available to you' : 'Public links are turned off');
+        const o = _el('option', '', policy.reason
+            || (policy.enabled ? 'No link types available to you' : 'Public links are turned off'));
         o.value = '';
         sel.appendChild(o);
         _npEl('note-public-create').disabled = true;
@@ -24670,7 +24695,8 @@ async function openPublicFileLink(vaultId, targetType, targetId, targetName) {
     const tags = _pflTagsForTarget(targetType);
     const enabled = !!(state._pflPolicy && state._pflPolicy.enabled);
     if (!tags.length) {
-        const o = _el('option', '', enabled ? ('No link types allow ' + targetType + ' links') : 'Public file links are turned off');
+        const o = _el('option', '', (state._pflPolicy && state._pflPolicy.reason)
+            || (enabled ? ('No link types allow ' + targetType + ' links') : 'Public file links are turned off'));
         o.value = ''; sel.appendChild(o);
         _pflEl('pfl-create').disabled = true;
     } else {
@@ -24855,7 +24881,7 @@ function renderMyPublicLinks(links) {
         typeTd.appendChild(_el('span', '', l.tag_name || '—'));
         tr.appendChild(typeTd);
         tr.appendChild(_el('td', '', (l.target_type === 'folder' ? 'Folder' : 'File')));
-        tr.appendChild(_el('td', '', _PFL_STATUS_LABEL[l.status] || l.status));
+        tr.appendChild(_pausedByPlanTip(_el('td', '', _PFL_STATUS_LABEL[l.status] || l.status), l));
         tr.appendChild(_el('td', '', l.secret_kind === 'password' ? 'Password' : (l.secret_kind === 'pin' ? 'PIN' : 'None')));
         tr.appendChild(_el('td', '', _pflExpiryText(l)));
         tr.appendChild(_pflUsesCell(l));
@@ -24875,7 +24901,7 @@ function renderMyPublicLinks(links) {
             extend.addEventListener('click', () => openExtendExpiry('public', l.id, l.expires_at, 'this public link', () => loadMyPublicLinks(), l.extend_ceiling));
             actTd.appendChild(extend);
         }
-        if (l.status === 'active') {
+        if (l.status === 'active' || l.paused_by_plan) {
             const rv = _el('button', 'btn btn-ghost btn-sm', 'Revoke'); rv.type = 'button';
             rv.addEventListener('click', () => revokeMyPublicLink(l.id));
             actTd.appendChild(rv);
@@ -25018,7 +25044,9 @@ function _mbFromBytes(b) { return (b != null && b > 0) ? Math.round(b / _MB) : '
 function _mbShown(b) { return String(_mbFromBytes(b) || 0); }
 function _bytesFromMb(mb) { const n = parseInt(mb, 10); return Number.isFinite(n) && n > 0 ? n * _MB : null; }
 
-// Availability: feature on + at least one tag the user can create with. Toggles the nav item.
+// Availability: feature on + at least one tag the user can create with decides the "New upload link" control
+// (state._receiversEnabled). The nav item stays for whoever still has links there: an account that does not include
+// public links (its links show paused, beside the drop vaults holding what others sent it) or one whose links exist.
 // One question at a time per session: callers that ask while it is on its way share its answer (the sign-in and
 // the dashboard drawn beside it both ask). An answer that comes back for another token than the tab holds is
 // dropped (_askReceiverPolicy).
@@ -25046,10 +25074,36 @@ async function _askReceiverPolicy(asker) {
     state._receiverPolicy = policy || { enabled: false, tags: [] };
     const tags = (state._receiverPolicy.tags || []);
     state._receiversEnabled = !!state._receiverPolicy.enabled && tags.length > 0;
+    // The page is still this person's while they have links on it: one who may make none (their account does not
+    // include public links, or upload links were switched off) still reaches the links they have and the files that
+    // came in through them. Only the control that makes a new link follows the types they may use.
+    let shown = state._receiversEnabled || state._receiverPolicy.entitled === false;
+    if (!shown) {
+        try {
+            const mine = await apiRequest('/receivers', { silent: true });
+            shown = !!(mine && Array.isArray(mine.receivers) && mine.receivers.length);
+        } catch (_) { shown = false; }
+        if (authToken !== asker) return authToken ? refreshReceiverAvailability() : false;
+    }
     const nav = document.getElementById('nav-uploadlinks');
-    if (nav) nav.style.display = state._receiversEnabled ? '' : 'none';
+    if (nav) nav.style.display = shown ? '' : 'none';
+    _showReceiverCreateControl();
     navDecided('uploadlinks');
     return state._receiversEnabled;
+}
+
+// The Upload links page's "New upload link": offered only to whoever may make one; otherwise the reason the server
+// gave (an account that does not include public links, upload links switched off), when it gave one.
+function _showReceiverCreateControl() {
+    const policy = state._receiverPolicy || {};
+    const button = document.getElementById('receiver-new-btn');
+    if (button) button.hidden = !state._receiversEnabled;
+    const why = document.getElementById('receiver-new-reason');
+    if (why) {
+        const reason = state._receiversEnabled ? '' : (policy.reason || '');
+        why.textContent = reason;
+        why.hidden = !reason;
+    }
 }
 
 // ---- Owner: my receivers ------------------------------------------------------------------------
@@ -25084,7 +25138,7 @@ function renderReceiverVaults(receivers) {
         const head = document.createElement('div'); head.className = 'rc-vault-head';
         if (r.tag_icon) head.appendChild(_svgIcon(r.tag_icon, 'icon-sm'));
         const nm = document.createElement('div'); nm.className = 'rc-vault-name font-medium'; nm.textContent = r.label || 'Upload link'; head.appendChild(nm);
-        const st = document.createElement('span'); st.className = 'badge badge-' + (r.status === 'active' ? 'success' : 'secondary'); st.textContent = _RC_STATUS_LABEL[r.status] || r.status; head.appendChild(st);
+        const st = document.createElement('span'); st.className = 'badge badge-' + (r.status === 'active' ? 'success' : 'secondary'); st.textContent = _RC_STATUS_LABEL[r.status] || r.status; _pausedByPlanTip(st, r); head.appendChild(st);
         card.appendChild(head);
         // What the vault HOLDS, not what is in flight. This read reserved_bytes, which is refunded
         // the instant an upload finalizes — so it was zero whenever anyone looked, and the ring
@@ -25131,13 +25185,14 @@ function renderReceiverVaults(receivers) {
             again.title = 'Unlock your key and copy this upload link again';
             again.addEventListener('click', () => _showLinkAgain('receiver', r.id, '/u/'));
             actions.appendChild(again);
-        } else {
+        } else if (!r.paused_by_plan) {
+            // Not while the account does not include public links: a new address would be a new link.
             const replace = _el('button', 'btn btn-secondary btn-sm', 'Replace link'); replace.type = 'button';
             replace.title = 'Mint a new URL for this drop vault. The old one stops working.';
             replace.addEventListener('click', () => rcReplaceLink(r));
             actions.appendChild(replace);
         }
-        if ((r.status === 'active' || r.status === 'paused') && r.expires_at && _canExtendExpiry(r)) {
+        if ((r.status === 'active' || r.status === 'paused') && !r.paused_by_plan && r.expires_at && _canExtendExpiry(r)) {
             const extend = _el('button', 'btn btn-secondary btn-sm link-extend', 'Extend'); extend.type = 'button';
             extend.title = 'Move this upload link\u2019s expiry later';
             extend.addEventListener('click', () => openExtendExpiry('receiver', r.id, r.expires_at, 'this upload link', () => loadMyReceivers(), r.extend_ceiling));
@@ -25301,7 +25356,7 @@ function renderMyReceivers(receivers) {
         if (hex) { const dot = _el('span', 'nl-color-dot'); dot.style.background = hex; typeTd.appendChild(dot); }
         typeTd.appendChild(_el('span', '', r.tag_name || '—'));
         tr.appendChild(typeTd);
-        tr.appendChild(_el('td', '', _RC_STATUS_LABEL[r.status] || r.status));
+        tr.appendChild(_pausedByPlanTip(_el('td', '', _RC_STATUS_LABEL[r.status] || r.status), r));
         tr.appendChild(_el('td', '', r.secret_kind === 'password' ? 'Password' : (r.secret_kind === 'pin' ? 'PIN' : 'None')));
         tr.appendChild(_el('td', '', _rcExpiryText(r)));
         tr.appendChild(_el('td', '', (r.max_uploads != null) ? ((r.upload_count || 0) + '/' + r.max_uploads) : String(r.upload_count || 0)));
@@ -25359,7 +25414,8 @@ async function openReceiverCreate() {
     const sel = _rcEl('rc-tag'); sel.replaceChildren();
     const tags = policy.tags || [];
     if (!tags.length) {
-        const o = _el('option', '', policy.enabled ? 'No link types available to you' : 'Upload links are turned off');
+        const o = _el('option', '', policy.reason
+            || (policy.enabled ? 'No link types available to you' : 'Upload links are turned off'));
         o.value = ''; sel.appendChild(o); _rcEl('rc-create').disabled = true;
     } else {
         _rcEl('rc-create').disabled = false;

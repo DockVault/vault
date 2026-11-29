@@ -90,6 +90,7 @@ ROUTES = {
     "GET /logs": MACHINE,
     # What people do with their own data (vaults, files, notes, shares, links, devices, their own credentials), and
     # the public pages of links.
+    "GET /account/plan": USER,
     "GET /account/storage": USER,
     "GET /api": USER,
     "POST /api/logout": USER,
@@ -464,6 +465,7 @@ ROUTES = {
     "POST /users/{user_id}/reset-link": ADMIN,
     "POST /users/{user_id}/second-factor/reset": ADMIN,
     "POST /users/{user_id}/send-reset-link": ADMIN,
+    "GET /users/{user_id}/plan": ADMIN,
     "GET /users/{user_id}/storage": ADMIN,
     "POST /users/{user_id}/terminate-sessions": ADMIN,
     "GET /zk/unsealed": ADMIN,

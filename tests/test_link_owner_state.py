@@ -1,4 +1,5 @@
-"""An owner's anonymous links stop when an administrator locks or deactivates the owner, and only then.
+"""An owner's anonymous links stop when an administrator locks or deactivates the owner, or when the owner's
+account does not include public links, and only then.
 
 Note links, public file links and upload links are used with no login: whoever holds the token uses
 it. Each one is published on its owner's behalf, so it must stop the moment an administrator locks or
@@ -16,7 +17,8 @@ whose lockout duration is 0, which then holds until an administrator clears it a
 
 These tests drive the real resolvers and the real note-link redeem handler against a stand-in
 database, one owner state at a time. test_link_owner_state_live.py does the same against a running
-deployment.
+deployment. An account's own answer on public links (app/core/account_limits.py) is one more state;
+tests/test_account_entitlements.py runs it against a real database, the deployment's default with it.
 """
 import types
 import uuid
@@ -87,6 +89,10 @@ OWNER_STATES = {
     "deactivated": ({"is_active": False}, False),
     "deactivated_and_login_locked": ({"is_active": False, "is_locked": True,
                                       "locked_until": datetime.utcnow() + timedelta(hours=1)}, False),
+    # The account's own answer on public links: off stops them, on (or none: the deployment's default, on here)
+    # leaves them.
+    "public_links_not_included": ({"public_links_entitled": False}, False),
+    "public_links_included": ({"public_links_entitled": True}, True),
 }
 
 

@@ -271,7 +271,8 @@ def test_a_whole_page_save_of_what_get_settings_gave_goes_through_with_each_defa
 
 def test_the_defaults_and_the_switch_are_listed_in_the_registry_as_one_lockable_group():
     listed = {e.key: e for e in registry.all_listed() if e.group == al.GROUP}
-    assert set(listed) == set(al.KEYS) | {"storage_counts_stored_bytes"} == set(al.GROUP_KEYS)
+    assert set(listed) == set(al.KEYS) | {"storage_counts_stored_bytes", "default_zero_knowledge_entitled",
+                                          "default_public_links_entitled"} == set(al.GROUP_KEYS)
     # No .env line sets them, and * does not lock them: a locked one keeps the value it holds.
     assert all(e.env == "" and e.by_star is False and e.shown is None for e in listed.values())
     assert all("not by *" in e.help for e in listed.values())
@@ -412,8 +413,11 @@ def test_entitlements_read_as_set_limits_reads_them():
 
 @pytest.mark.parametrize("values, said", [
     ([], "Name what the invitation grants"),
-    (["zero-knowledge=on"], "does not grant 'zero-knowledge'"),
-    (["public-links"], "does not grant 'public-links'"),
+    (["sftp=on"], "does not grant 'sftp'"),
+    (["public-links"], "--entitlements public-links needs a value: public-links=on|off."),
+    (["zero-knowledge=maybe"], "--entitlements zero-knowledge must be on, off or default: 'maybe' is not."),
+    (["zero-knowledge=default"], "grants nothing: leave zero-knowledge out"),
+    (["public-links=on,public-links=off"], "names public-links twice"),
     (["vaults"], "--entitlements vaults needs a value"),
     (["vaults=2,vaults=3"], "names vaults twice"),
     (["vaults=default"], "grants nothing: leave vaults out"),
@@ -455,8 +459,13 @@ def test_limits_answers_the_limits_use_and_own_values_and_changes_nothing(world,
                                  "file_size_bytes": settings.max_file_size_mb * MIB},
                       "exempt": False,
                       "use": {"storage_bytes": 4 * GIB, "vaults": 2, "stored_bytes": 1000},
-                      "own": {"storage_bytes": None, "vaults": None, "file_size_bytes": None},
-                      "stored_bytes_counted": False}
+                      "own": {"storage_bytes": None, "vaults": None, "file_size_bytes": None,
+                              "zero_knowledge": None, "public_links": None},
+                      "stored_bytes_counted": False,
+                      # Nothing saved: zero-knowledge is offered, public note links are on by default, and the
+                      # person has both by the deployment's default.
+                      "entitlements": {"zero_knowledge": True, "public_links": True},
+                      "entitled": {"zero_knowledge": True, "public_links": True}}
     assert _audit(world, "user_updated") == []
     # With the switch on, the caller is told that the storage limit bounds what is stored too.
     _insert(world, "system_settings", key="global", value={"storage_counts_stored_bytes": True})
@@ -472,7 +481,8 @@ def test_set_limits_sets_each_option_given_and_answers_what_limits_answers(world
     answer, code, _err = _set(capsys, "bob", "--storage-gb", "2", "--vaults", "3", "--file-size-mb", "100")
     assert code == 0, answer
     assert answer["limits"] == {"storage_bytes": 2 * GIB, "vaults": 3, "file_size_bytes": 100 * MIB}
-    assert answer["own"] == {"storage_bytes": 2 * GIB, "vaults": 3, "file_size_bytes": 100 * MIB}
+    assert answer["own"] == {"storage_bytes": 2 * GIB, "vaults": 3, "file_size_bytes": 100 * MIB,
+                             "zero_knowledge": None, "public_links": None}
     assert answer["use"]["vaults"] == 1 and answer["changed"] == ["storage_bytes", "vaults", "file_size_bytes"]
     row = _user_row(world, "bob")
     assert (row["storage_quota_bytes"], row["vault_limit"], row["file_size_limit_bytes"]) == (2 * GIB, 3, 100 * MIB)

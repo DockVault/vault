@@ -70,12 +70,15 @@ def test_the_managed_settings_are_on_their_page_and_the_rate_limits_on_security(
         "admin_access_networks", "admin_access_hosts"}
     # The rate limits are listed on the security page; the per-person defaults (app/core/account_limits.py) where
     # their fields always were, the storage quota and the vault count on Storage, the file size on General, and the
-    # switch that makes the storage quota count what is stored on Storage.
+    # switch that makes the storage quota count what is stored on Storage; the defaults of the two extras beside the
+    # deployment's own switches for them, zero-knowledge on SFTP & Encryption and public links on Public Links.
     assert {(listed.page, listed.group) for listed in reg.all_listed()} == {
-        ("security", "rate_limits"), ("storage", "person_limits"), ("general", "person_limits")}
+        ("security", "rate_limits"), ("storage", "person_limits"), ("general", "person_limits"),
+        ("sftp", "person_limits"), ("notelinks", "person_limits")}
     assert {listed.key: listed.page for listed in reg.all_listed() if listed.group == "person_limits"} == {
         "default_user_quota": "storage", "max_vaults_per_user": "storage", "max_file_size": "general",
-        "storage_counts_stored_bytes": "storage"}
+        "storage_counts_stored_bytes": "storage", "default_zero_knowledge_entitled": "sftp",
+        "default_public_links_entitled": "notelinks"}
 
 
 def test_the_records_page_draws_every_group_of_its_settings():
@@ -386,9 +389,11 @@ def test_every_marked_setting_is_a_registry_entry_on_that_page(markup):
 def test_every_field_and_lock_group_is_on_its_page(markup):
     marked = {key for key, _ in markup.settings}
     # The per-person defaults are listed keys of the general settings store whose fields the pages' markup draws,
-    # under the key the store and the lock name them by. The switch that makes the storage quota count what is stored
-    # has no field yet (saved through PUT /settings; listed by the pages when it is locked).
-    in_markup = {e.key for e in reg.all_listed() if e.group == "person_limits"} - {"storage_counts_stored_bytes"}
+    # under the key the store and the lock name them by. The switch that makes the storage quota count what is stored,
+    # and the defaults of the two extras, have no field yet (saved through PUT /settings; listed by the pages when
+    # locked).
+    in_markup = {e.key for e in reg.all_listed() if e.group == "person_limits"} - {
+        "storage_counts_stored_bytes", "default_zero_knowledge_entitled", "default_public_links_entitled"}
     assert in_markup == {"default_user_quota", "max_vaults_per_user", "max_file_size"}
     static = {f.key for f in reg.all_fields()} | {g.name for g in reg.all_lock_groups()} | in_markup
     assert static - marked == set()

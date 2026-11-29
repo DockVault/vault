@@ -205,9 +205,15 @@ def make_invitation(db, *, email: str, username: str, drawn: bool, ttl_hours: in
     answer = {"token": plaintext, "path": f"/?invite={plaintext}", "expires_at": _iso(expires_at),
               "username": username, "email": email}
     if limits:
-        # Under the names limits and set-limits answer them (the row and its record keep the columns' names).
-        from app.core.account_limits import ANSWER_KEYS
-        answer["limits"] = {ANSWER_KEYS[column]: value for column, value in limits.items()}
+        # Under the names limits, set-limits and set-entitlements answer them (the row and its record keep the
+        # columns' names): the limits as limits, the extras as entitlements.
+        from app.core.account_limits import ANSWER_KEYS, ENTITLEMENT_ANSWER_KEYS
+        granted_limits = {ANSWER_KEYS[c]: v for c, v in limits.items() if c in ANSWER_KEYS}
+        granted_extras = {ENTITLEMENT_ANSWER_KEYS[c]: v for c, v in limits.items() if c in ENTITLEMENT_ANSWER_KEYS}
+        if granted_limits:
+            answer["limits"] = granted_limits
+        if granted_extras:
+            answer["entitlements"] = granted_extras
     return answer
 
 
@@ -215,9 +221,10 @@ def invite(db, api, *, email, ttl_hours, username=None, entitlements=None) -> di
     """``invite``: the checks an administrator's invitation makes, less the invitation switch, then make_invitation.
     The username and the address are read by the administrators' own form (api_server.InviteCreate), and the
     address by the deployment's rules for the email of new accounts (ASCII, the sign-up domain rules).
-    ``entitlements`` (``--entitlements``): the limits the account gets instead of the deployment's defaults,
-    storage-gb=N, vaults=N and file-size-mb=N, read as set-limits reads them (app/core/account_limits.py); a name
-    this release does not grant is refused."""
+    ``entitlements`` (``--entitlements``): the limits and extras the account gets instead of the deployment's
+    defaults, storage-gb=N, vaults=N and file-size-mb=N, read as set-limits reads them, and zero-knowledge=on|off and
+    public-links=on|off, read as set-entitlements reads them (app/core/account_limits.py); a name this release does
+    not grant is refused."""
     from pydantic import ValidationError
     from app.core import account_limits, invitations
     from app.core.account_policy import MAX_INVITE_TTL_HOURS, MIN_INVITE_TTL_HOURS
@@ -336,18 +343,43 @@ def set_active(db, api, user, active: bool) -> bool:
 
 NO_LIMIT_NAMED = ("Name what to set: --storage-gb N|default, --vaults N|default or --file-size-mb N|default."
                   + NOTHING_CHANGED)
+NO_ENTITLEMENT_NAMED = ("Name what to set: --zero-knowledge on|off|default or --public-links on|off|default."
+                        + NOTHING_CHANGED)
 
 def _answer_key(column: str) -> str:
-    """The answer's name for the column a limit is kept in (account_limits.ANSWER_KEYS)."""
-    from app.core.account_limits import ANSWER_KEYS
-    return ANSWER_KEYS[column]
+    """The answer's name for the column a limit or an extra is kept in (account_limits.ANSWER_KEYS,
+    ENTITLEMENT_ANSWER_KEYS)."""
+    from app.core.account_limits import ANSWER_KEYS, ENTITLEMENT_ANSWER_KEYS
+    return ANSWER_KEYS.get(column) or ENTITLEMENT_ANSWER_KEYS[column]
 
 
 def limits_of(db, user) -> dict:
-    """``limits``: the person's limits in force where the account signs in, what they use, and their own values
-    (app/core/account_limits.py answer). Changes nothing."""
+    """``limits``: the person's limits in force where the account signs in, what they use, their extras in force and
+    their own values (app/core/account_limits.py plan_of, the account's plan as the web app answers it too). Changes
+    nothing."""
     from app.core import account_limits
-    return {"account": user.username, **account_limits.answer(db, user)}
+    return account_limits.plan_of(db, user)
+
+
+def _write_own(db, user, wanted: dict) -> list:
+    """Write the person's own values ``wanted`` ({column: value}) that move, with one ``user_updated`` record, its
+    ``changes`` saying what each was and is, as the server's operator's, and commit; none moving writes no record.
+    Returns the answer's names of the values that moved."""
+    from datetime import timezone
+    from app.services.audit_logger import AuditLogger
+    changes = {}
+    for column, value in wanted.items():
+        old = getattr(user, column)
+        if old != value:
+            changes[column] = {"old": old, "new": value}
+            setattr(user, column, value)
+    if changes:
+        user.updated_at = datetime.now(timezone.utc)
+        db.add(AuditLogger(db).build_row(
+            action="user_updated", status="success", user=HOST, resource_type="user", resource_id=str(user.id),
+            details={"updated_username": user.username, "changes": changes, "by": BY}))
+    db.commit()
+    return [_answer_key(column) for column in changes]
 
 
 def set_limits(db, user, *, storage_gb=None, vaults=None, file_size_mb=None) -> dict:
@@ -358,10 +390,8 @@ def set_limits(db, user, *, storage_gb=None, vaults=None, file_size_mb=None) -> 
     ``user_updated`` record, its ``changes`` saying what each was and is, as the server's operator's, in one
     transaction; none moving writes no record. A limit set below what the person uses keeps what they have, readable,
     and refuses only what is new. Returns the account's limits as ``limits`` answers them, with ``changed``."""
-    from datetime import timezone
     from app.core import account_limits
     from app.core.config import settings
-    from app.services.audit_logger import AuditLogger
     if storage_gb is None and vaults is None and file_size_mb is None:
         raise Refused(NO_LIMIT_NAMED)
     wanted = {}
@@ -376,19 +406,33 @@ def set_limits(db, user, *, storage_gb=None, vaults=None, file_size_mb=None) -> 
                                                                             ceiling_mb=settings.max_file_size_mb)
     except account_limits.Refused as refused:
         raise Refused(str(refused) + NOTHING_CHANGED)
-    changes = {}
-    for column, value in wanted.items():
-        old = getattr(user, column)
-        if old != value:
-            changes[column] = {"old": old, "new": value}
-            setattr(user, column, value)
-    if changes:
-        user.updated_at = datetime.now(timezone.utc)
-        db.add(AuditLogger(db).build_row(
-            action="user_updated", status="success", user=HOST, resource_type="user", resource_id=str(user.id),
-            details={"updated_username": user.username, "changes": changes, "by": BY}))
-    db.commit()
-    return {**limits_of(db, user), "changed": [_answer_key(column) for column in changes]}
+    changed = _write_own(db, user, wanted)
+    return {**limits_of(db, user), "changed": changed}
+
+
+def set_entitlements(db, user, *, zero_knowledge=None, public_links=None) -> dict:
+    """``set-entitlements``: the person's own extras, whether they may make zero-knowledge vaults and publish public
+    links (note, file and upload links), each as its option gives it (``on``, ``off``, or ``default``, which sets it
+    back to the deployment's per-person default), each one not given left as it is. Both are read before anything is
+    written: one that does not read (an empty value among them: only default resets) refuses the whole change. Recorded
+    as set-limits records its change. Off keeps what the person made: their zero-knowledge vaults stay usable, and
+    their links stop answering until it is on again. Returns what ``limits`` answers, with ``changed``."""
+    from app.core import account_limits
+    if zero_knowledge is None and public_links is None:
+        raise Refused(NO_ENTITLEMENT_NAMED)
+    wanted = {}
+    try:
+        for column, given in ((account_limits.ZERO_KNOWLEDGE, zero_knowledge),
+                              (account_limits.PUBLIC_LINKS, public_links)):
+            if given is not None:
+                wanted[column] = account_limits.host_entitlement(given, account_limits.ENTITLEMENT_OPTIONS[column])
+    except account_limits.Refused as refused:
+        raise Refused(str(refused) + NOTHING_CHANGED)
+    # The person's turn at the vaults they own, held until the commit: a zero-knowledge create already under way reads
+    # the answer again under it (api_server._create_in_turn), so none is made once this one is answered.
+    account_limits.take_vault_turn(db, user.id)
+    changed = _write_own(db, user, wanted)
+    return {**limits_of(db, user), "changed": changed}
 
 
 # --------------------------------------------------------------------------- delete with data

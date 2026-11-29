@@ -275,7 +275,8 @@ class Settings(BaseSettings):
     # settings registry, their groups, or * for every one that can be locked; comma-separated. The panel
     # shows a locked setting as set by the deployment and cannot change it. See
     # app/core/settings_registry.py. Empty (the default) locks nothing. * does not cover the group person_limits
-    # (each person's default storage, vault count and file size, and whether storage counts what is stored:
+    # (each person's default storage, vault count and file size, whether storage counts what is stored, and
+    # whether a person may make zero-knowledge vaults and publish public links by default:
     # app/core/account_limits.py): it is locked only when the group or one of its keys is named, and a locked key
     # keeps the value in force (the one saved, else the shipped default).
     settings_locked_keys: str = Field(default="")

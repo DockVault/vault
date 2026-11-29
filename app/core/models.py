@@ -280,6 +280,14 @@ class User(Base):
     # lightweight migrations; a release that does not know them ignores them (the deployment's values apply).
     vault_limit = Column(Integer, nullable=True)
     file_size_limit_bytes = Column(BigInteger, nullable=True)
+    # The extras the account may have (app/core/account_limits.py): zero_knowledge_entitled, whether it may make
+    # zero-knowledge vaults (those it has stay usable either way); public_links_entitled, whether it may publish
+    # note, file and upload links (off, its links stop answering until it is on again). NULL follows the deployment's
+    # per-person default (on unless saved off), true or false is the account's own. Added to existing deployments by
+    # the lightweight migrations; a release that does not know them ignores them (everyone has both, where the
+    # deployment offers them).
+    zero_knowledge_entitled = Column(Boolean, nullable=True)
+    public_links_entitled = Column(Boolean, nullable=True)
 
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
@@ -1772,11 +1780,12 @@ class AccountInvitation(Base):
     # administrator's invitation and for one made before this column existed. Added to existing deployments by
     # the lightweight migrations; a release that does not know it holds such an invitation to the switch.
     made_by_host = Column(Boolean, nullable=True)
-    # The limits an invitation from the host grants the account it makes (``invite --entitlements``): the account's
-    # own values of the columns of users they name, {"storage_quota_bytes": N, "vault_limit": N,
-    # "file_size_limit_bytes": N}, written onto the account in the acceptance's transaction (app/core/
-    # account_limits.py). NULL: the account follows the deployment's defaults. Added to existing deployments by the
-    # lightweight migrations; a release that does not know it makes the account with the defaults.
+    # The limits and extras an invitation from the host grants the account it makes (``invite --entitlements``): the
+    # account's own values of the columns of users they name, {"storage_quota_bytes": N, "vault_limit": N,
+    # "file_size_limit_bytes": N, "zero_knowledge_entitled": true|false, "public_links_entitled": true|false},
+    # written onto the account in the acceptance's transaction (app/core/account_limits.py). NULL: the account follows
+    # the deployment's defaults. Added to existing deployments by the lightweight migrations; a release that does not
+    # know it makes the account with the defaults.
     limits = Column(JSON(none_as_null=True), nullable=True)
 
     __table_args__ = (

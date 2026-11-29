@@ -270,7 +270,8 @@ def test_both_creates_pass_the_recheck_into_the_service():
         node = _function(tree, route)
         (call,) = [n for n in ast.walk(node) if isinstance(n, ast.Call) and ast.unparse(n.func).endswith(
             "vault_service.create_vault")]
-        size = "requested_size" if route == "create_vault" else "int(total_bytes)"
+        # A vault's create passes its type too: a zero-knowledge one is asked the creator's extra again in the turn.
+        size = "requested_size, vault_type" if route == "create_vault" else "int(total_bytes)"
         assert f"**_create_in_turn(db, current_user, {size})" in ast.unparse(call), route
         early = _lines(node, "_enforce_vault_count(db, current_user)")
         assert early and early[0] < call.lineno, route
