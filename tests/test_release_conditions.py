@@ -507,9 +507,10 @@ def test_the_free_space_text_says_what_the_floor_and_the_tool_do():
     section = " ".join(readme[start:readme.index("\n### ", start + 1)].split())
     item = section[section.index("**Free space on the storage volume:**"):]
     item = item[:item.index(" - **")]
+    # The README names no release to check out: an install upgrading now moves to a newer one than 0.34.0.
     assert item.count("`python dockvault.py update` checks the volume before the upgrade only when the tool itself is "
                       "0.34.0 or later, so update the checkout first (`git pull`, or `git fetch --tags` and `git "
-                      "checkout v0.34.0`); an older tool does not check.") == 1
+                      "checkout vX.Y.Z` for the release you move to); an older tool does not check.") == 1
     assert item.count("To check by hand, `docker exec vault df -h /app/storage` (`vault-api` in the split layout and "
                       "the local trial) shows the volume's `Size` and `Available`: `Available` must be more than the "
                       "floor its `Size` gives.") == 1

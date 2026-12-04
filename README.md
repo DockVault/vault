@@ -441,9 +441,10 @@ container. To change either, set it in `.env` (for example `DOCKER_LOG_MAX_SIZE=
 **Which deployments have it.** The rotation is in the compose files, not in the image. A deployment set up
 or updated from a 0.34.0 checkout (or later) has it. A deployment that updates only by pulling a newer
 image (`DOCKVAULT_IMAGE`, the Update menu's default) keeps the compose files it was set up with, and with
-them output that is never rotated: update the checkout to the release you run (for example
-`git fetch --tags && git checkout v0.34.0`), or add the `logging:` block of `deploy/docker-compose.secure.yml`
-to each service of your compose file by hand. To see what Docker applied to each container:
+them output that is never rotated: update the checkout to the release you run
+(`git fetch --tags && git checkout vX.Y.Z`, with that release's number), or add the `logging:` block
+of `deploy/docker-compose.secure.yml` to each service of your compose file by hand. To see what Docker
+applied to each container:
 
 ```bash
 docker inspect -f '{{.Name}} {{.HostConfig.LogConfig.Type}} {{.HostConfig.LogConfig.Config}}' \
@@ -531,9 +532,10 @@ able to do.
   20 GB) is refused with a 507. A volume that already has less free refuses them all from the first start: free
   some space, grow the volume, or set `MIN_FREE_SPACE_GB` lower in `.env` first (`0` turns it off).
   `python dockvault.py update` checks the volume before the upgrade only when the tool itself is 0.34.0 or later, so
-  update the checkout first (`git pull`, or `git fetch --tags` and `git checkout v0.34.0`); an older tool does not
-  check. To check by hand, `docker exec vault df -h /app/storage` (`vault-api` in the split layout and the local
-  trial) shows the volume's `Size` and `Available`: `Available` must be more than the floor its `Size` gives.
+  update the checkout first (`git pull`, or `git fetch --tags` and `git checkout vX.Y.Z` for the release you move
+  to); an older tool does not check. To check by hand, `docker exec vault df -h /app/storage` (`vault-api` in the
+  split layout and the local trial) shows the volume's `Size` and `Available`: `Available` must be more than the
+  floor its `Size` gives.
 - **Going back:** while a legal hold stands, or what a hold kept (files, folders, the old names of renamed ones)
   waits for its purge, a release before 0.34.0 refuses to start (from 0.33.1 on) and `dockvault.py update` refuses
   the rollback. Release the holds, wait for the purge (`COMPLIANCE_HOLD_PURGE_DELAY_DAYS`), start 0.34.0 once more,
