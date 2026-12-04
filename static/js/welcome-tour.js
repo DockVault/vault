@@ -4,15 +4,18 @@
  * the account's plan. Each slide shows a piece of the app drawn with the app's own look (HTML and CSS in
  * static/css/welcome-tour.css, decorative and hidden from assistive technology), a title and a sentence or two.
  * A slide says only what this deployment offers this person: a feature that is off here (zero-knowledge vaults,
- * SFTP, public links, upload links, passkeys) is left out of its words, read from the answers the app already uses
- * (/zk-enabled, /health, /public-link-policy, /receiver-policy, /auth/policy, /account/plan).
+ * SFTP, sharing and what a share can be, public links, upload links, passkeys, an authenticator app set up under Your
+ * account) is left out of its words, or its slide left out, read from the answers the app already uses
+ * (/zk-enabled, /health, /share-policy, /public-link-policy, /receiver-policy, /auth/policy, /users/me/second-factor,
+ * /account/plan). An answer that does not come counts as off.
  *
  * When it opens by itself: once the app is shown after a sign-in, when the session is not a temporary credential's,
  * the page is not served by the administration's own process where it runs on demand (GET /auth/session,
- * admin_on_demand), and the account's preferences (GET /users/me/preferences) hold no welcome_tour_seen_at; it waits for a dialog
- * already open to close first. A dialog of the app that opens while the tour is open (a vault's password, the set-up
- * of an encryption key, a step-up, the warning that the session is ending) comes first: the tour steps aside, hidden,
- * and comes back where it was once no dialog is open. Closing it (Skip, its close button, Escape, or the last slide's button) posts
+ * admin_on_demand), and the account's preferences (GET /users/me/preferences) hold no welcome_tour_seen_at; it waits
+ * for a dialog already open to close first. A dialog of the app that opens while the tour is open (a vault's
+ * password, the set-up of an encryption key, a step-up, the warning that the session is ending) comes first: the tour
+ * steps aside, hidden, and comes back where it was once no dialog is open. Closing it (Skip, its close button,
+ * Escape, or the last slide's button) posts
  * POST /users/me/welcome-tour/seen, which keeps the time, so it does not open by itself again. Until the server
  * answers that it kept it, the browser keeps a note of the close (localStorage, welcome-tour-closed: and the
  * account's id), so a request that failed, or a server with no such route (an earlier release behind the desktop
@@ -123,7 +126,8 @@
         return (typeof value === 'number' && isFinite(value) && value >= 0) ? value : null;
     }
 
-    // GET /account/plan, as the last slide says it: what is in use and the limits (null: no limit).
+    // GET /account/plan, as the last slide says it: the vaults owned, the storage set aside for them (what the storage
+    // limit counts) and what they store, and the limits (null: no limit).
     function planOf(answer) {
         if (!answer || typeof answer !== 'object' || !answer.limits || !answer.use) return null;
         const plan = {
@@ -131,27 +135,76 @@
             vaults: count(answer.use.vaults),
             vaultLimit: count(answer.limits.vaults),
             storage: count(answer.use.storage_bytes),
+            stored: count(answer.use.stored_bytes),
             storageLimit: count(answer.limits.storage_bytes),
         };
         return (plan.vaults === null || plan.storage === null) ? null : plan;
     }
 
+    function audiencesOf(tag) {
+        return Array.isArray(tag.allowed_audiences) ? tag.allowed_audiences.filter((a) => typeof a === 'string') : [];
+    }
+
+    // What a share made with `tag` can be: view only, and how ('view': in the browser with no Download button;
+    // 'names': names and sizes only), or null.
+    function viewOnlyOf(tag) {
+        if (tag.allow_view_only !== true && tag.force_view_only !== true) return null;
+        return tag.view_only_preview === true ? 'view' : 'names';
+    }
+
+    // GET /share-policy, as the sharing slide says it: whether shares are on here (`on`: something can be shared with
+    // the person), and what the person can make (`create`, null when no tag lets them): to whom, whether a share can
+    // be view only, and whether they choose when it ends (a tag that lets them set its limits); and the tag the
+    // preview draws, one that names people where there is one.
+    function sharingOf(answer) {
+        const on = !!(answer && answer.sharing_enabled === true);
+        const tags = (on && Array.isArray(answer.tags)) ? answer.tags.filter((t) => t && typeof t === 'object') : [];
+        if (!tags.length) return { on, create: null };
+        const audiences = new Set();
+        tags.forEach((t) => audiencesOf(t).forEach((a) => audiences.add(a)));
+        if (!audiences.size) return { on, create: null };
+        const named = tags.find((t) => audiencesOf(t).indexOf('users') !== -1)
+            || tags.find((t) => audiencesOf(t).length > 0);
+        const kinds = tags.map(viewOnlyOf).filter(Boolean);
+        return {
+            on,
+            create: {
+                people: audiences.has('users') || audiences.has('departments'),
+                viewOnly: kinds.indexOf('view') !== -1 ? 'view' : (kinds.length ? 'names' : null),
+                ends: tags.some((t) => t.allow_custom === true),
+                tag: {
+                    name: (typeof named.name === 'string' && named.name.trim()) ? named.name.trim() : 'Normal',
+                    audience: audiencesOf(named).indexOf('users') !== -1 ? 'users' : audiencesOf(named)[0],
+                    viewOnly: viewOnlyOf(named),
+                    ends: named.allow_custom === true,
+                },
+            },
+        };
+    }
+
     async function readFeatures() {
         const ask = (path) => within(request(path), ANSWER_WITHIN_MS);
         const answers = await Promise.all([ask('/zk-enabled'), ask('/health'), ask('/public-link-policy'),
-            ask('/receiver-policy'), ask('/auth/policy'), ask('/account/plan')]);
+            ask('/receiver-policy'), ask('/auth/policy'), ask('/account/plan'), ask('/share-policy'),
+            ask('/users/me/second-factor')]);
         const zk = answers[0], health = answers[1], fileLinks = answers[2], uploadLinks = answers[3];
-        const policy = answers[4], plan = answers[5];
+        const policy = answers[4], plan = answers[5], shares = sharingOf(answers[6]), factor = answers[7];
         const user = me() || {};
         return {
             appName: appName(),
             zeroKnowledge: !!(zk && zk.zero_knowledge_enabled === true),
             sftp: !!(health && typeof health.sftp === 'string' && health.sftp !== 'disabled') && user.sftp_enabled !== false,
+            sharing: shares.on,
+            share: shares.create,
             fileLinks: !!(fileLinks && fileLinks.enabled === true && Array.isArray(fileLinks.tags)
                 && fileLinks.tags.some((t) => t && Array.isArray(t.targets) && t.targets.length > 0)),
             uploadLinks: !!(uploadLinks && uploadLinks.enabled === true && Array.isArray(uploadLinks.tags)
                 && uploadLinks.tags.length > 0),
             passkeys: !!(policy && policy.methods && policy.methods.passkeys === true),
+            // An authenticator app is set up under Your account with the account's password; an account with none it
+            // can type sets one up at a sign-in that asks for it (POST /users/me/second-factor/totp/enroll).
+            authenticator: !!(factor && typeof factor === 'object'
+                && (factor.enrolled === true || factor.password_to_type !== false)),
             activity: user.role === 'admin' || activityShown(),
             plan: planOf(plan),
         };
@@ -184,33 +237,72 @@
         const storage = plan.storageLimit !== null;
         if (plan.exempt || (!vaults && !storage)) return 'No storage or vault limit applies to your account.';
         const v = plan.vaults + ' of ' + plan.vaultLimit + (plan.vaultLimit === 1 ? ' vault' : ' vaults');
-        const s = bytes(plan.storage) + ' of ' + bytes(plan.storageLimit) + ' storage';
+        // The storage limit counts the space set aside for the vaults (each vault's size), not what they hold: said
+        // as that, with what they hold beside it, so a new account's empty vaults are not read as storage used.
+        const s = bytes(plan.storage) + ' of ' + bytes(plan.storageLimit) + ' set aside for your vaults'
+            + (plan.stored !== null && plan.stored !== undefined ? ' (' + bytes(plan.stored) + ' stored in them)' : '');
         if (vaults && storage) return 'Your plan: ' + v + ', and ' + s + '.';
         if (vaults) return 'Your plan: ' + v + ', with no storage limit.';
         return 'Your plan: ' + s + ', with no limit on vaults.';
     }
 
-    // The slides for what this deployment offers (`f`, from readFeatures; anything missing counts as off).
+    // "a, b or c"
+    function either(parts) {
+        return parts.length < 2 ? (parts[0] || '') : parts.slice(0, -1).join(', ') + ' or ' + parts[parts.length - 1];
+    }
+
+    // The sharing slide's words, for what this person can make (`share`, from sharingOf) and the links they can.
+    function shareText(f) {
+        const share = f.share;
+        let text = 'Share a file, a folder or a whole vault with '
+            + (share.people ? 'the people you choose.' : 'anyone internal who has its link.');
+        if (share.viewOnly === 'view') text += ' A share can be view only: they see the files with no Download button.';
+        else if (share.viewOnly === 'names') text += ' A share can be view only: they see the files\' names and sizes.';
+        if (f.fileLinks && f.uploadLinks) text += ' Links can end on a date you set, and an upload link collects files from others.';
+        else if (f.fileLinks) text += ' A link for someone without an account ends on the date you set.';
+        else if (f.uploadLinks) text += ' An upload link collects files from others into a vault of yours.';
+        else if (share.ends) text += ' A share can end on the day you choose.';
+        return text;
+    }
+
+    function signInText(f) {
+        if (f.passkeys && f.authenticator) {
+            return 'Under Your account, add a passkey to sign in with, or an authenticator app as a second proof that '
+                + 'it is you. You get a notice when one is added to your account or removed from it.';
+        }
+        if (f.passkeys) {
+            return 'Under Your account, add a passkey to sign in with. You get a notice when one is added to your '
+                + 'account or removed from it.';
+        }
+        return 'Under Your account, add an authenticator app as a second proof that it is you. You get a notice '
+            + 'when one is set up for your account or removed from it.';
+    }
+
+    function bellText(f) {
+        const what = [];
+        if (f.sharing) what.push('something is shared with you');
+        if (f.uploadLinks) what.push('files arrive on an upload link of yours');
+        what.push('your account changes');
+        return 'The bell tells you when ' + either(what) + '.';
+    }
+
+    // The slides for what this deployment offers (`f`, from readFeatures; anything missing counts as off). A slide
+    // about something this person cannot do here (make a share; add a passkey or an authenticator app) is left out.
     function slides(features) {
         const f = features || {};
         const name = f.appName || 'DockVault';
-        let links;
-        if (f.fileLinks && f.uploadLinks) links = ' Links can end on a date you set, and an upload link collects files from others.';
-        else if (f.fileLinks) links = ' A link for someone without an account ends on the date you set.';
-        else if (f.uploadLinks) links = ' An upload link collects files from others into a vault of yours.';
-        else links = ' A share can end on the day you choose.';
         const plan = planSentence(f.plan);
         return [
             {
                 key: 'vaults', eyebrow: 'Welcome to ' + name, title: 'Your files, in vaults',
                 text: 'Keep your files in vaults, sorted into folders. Find a file by its name, and open photos, '
-                    + 'PDFs and documents in a preview.',
+                    + 'PDFs, videos and text files in a preview.',
                 preview: previewVaults,
             },
             {
                 key: 'upload', title: 'Upload anything, from anywhere',
-                text: 'Drop files onto a vault from any browser. An upload that loses its connection picks up where '
-                    + 'it stopped.' + (f.sftp ? ' For big folders, use SFTP or the desktop app.' : ''),
+                text: 'Drop files onto a vault from any browser. If an upload loses its connection, press Resume and '
+                    + 'it carries on from where it stopped.' + (f.sftp ? ' For big folders, use SFTP.' : ''),
                 preview: previewUpload,
             },
             f.zeroKnowledge ? {
@@ -224,27 +316,20 @@
                     + 'on top of your sign-in.',
                 preview: previewZeroKnowledge,
             },
-            {
-                key: 'share', title: 'Share with the right access',
-                text: 'Share a file, a folder or a whole vault with the people you choose, at the level of access '
-                    + 'you choose.' + links,
+            f.share ? {
+                key: 'share', title: 'Share with the right access', text: shareText(f),
                 preview: previewShare,
-            },
-            {
-                key: 'sign-in', title: 'Sign in safely',
-                text: (f.passkeys ? 'Sign in with a passkey, or add an authenticator app as a second step.'
-                    : 'Add an authenticator app as a second step when you sign in.')
-                    + ' You get a notice whenever how you sign in changes, and it is all under Your account.',
+            } : null,
+            (f.passkeys || f.authenticator) ? {
+                key: 'sign-in', title: 'Keep your account safe', text: signInText(f),
                 preview: previewSignIn,
-            },
+            } : null,
             {
                 key: 'activity', title: f.plan ? 'See what happens, know your plan' : 'See what happens',
-                text: (f.activity ? 'Activity shows who did what, and when.'
-                    : 'The bell tells you when something is shared with you or changes on your account.')
-                    + (plan ? ' ' + plan : ''),
+                text: (f.activity ? 'Activity shows who did what, and when.' : bellText(f)) + (plan ? ' ' + plan : ''),
                 preview: previewActivity, final: 'Open my vaults',
             },
-        ];
+        ].filter(Boolean);
     }
 
     // ---- the previews: a piece of the app, drawn ------------------------------------------------------------------

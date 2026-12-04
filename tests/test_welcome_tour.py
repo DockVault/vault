@@ -264,7 +264,11 @@ const arrange = (prefs, session, extra) => {
         'GET /receiver-policy': { enabled: true, tags: [{ id: 't' }] },
         'GET /auth/policy': { methods: { passkeys: true } },
         'GET /account/plan': { limits: { vaults: 10, storage_bytes: 50 * 1024 ** 3 }, exempt: false,
-                               use: { vaults: 2, storage_bytes: 4 * 1024 ** 3 } },
+                               use: { vaults: 2, storage_bytes: 4 * 1024 ** 3, stored_bytes: 5860 } },
+        'GET /share-policy': { sharing_enabled: true, tags: [{ id: 't', name: 'Normal',
+                               allowed_audiences: ['users', 'anyone_internal'], allow_view_only: true,
+                               force_view_only: false, view_only_preview: true, allow_custom: true }] },
+        'GET /users/me/second-factor': { enrolled: false, status: 'not_setup', password_to_type: true, passkeys: 0 },
         'POST /users/me/welcome-tour/seen': { welcome_tour_seen_at: '2026-12-03T09:00:00Z' },
     }, extra || {});
 };
@@ -410,7 +414,8 @@ out({ atStart, third, last, stillLast, wrapped, wrappedBack, done,
     assert got["third"]["back"] == "Back"
     assert got["last"]["at"] == 5 and got["last"]["next"] == "Open my vaults"
     assert got["last"]["words"]["title"] == "See what happens, know your plan"
-    assert "Your plan: 2 of 10 vaults, and 4 GB of 50 GB storage." in got["last"]["words"]["text"]
+    assert ("Your plan: 2 of 10 vaults, and 4 GB of 50 GB set aside for your vaults (5.7 KB stored in them)."
+            in got["last"]["words"]["text"])
     assert got["stillLast"] == 5 and got["wrapped"] is True and got["wrappedBack"] is True
     assert got["done"] == {"open": False, "saved": 1, "went": ["vaults"]}
     assert got["again"] == {"open": False, "saved": 1}
@@ -542,34 +547,137 @@ out({ open: T.isOpen(), saved: asked.filter((a) => a.startsWith('POST')) });
     assert got == {"open": False, "saved": ["POST /users/me/welcome-tour/seen"]}
 
 
+_SHARE = {"people": True, "viewOnly": "view", "ends": True,
+          "tag": {"name": "Normal", "audience": "users", "viewOnly": "view", "ends": True}}
+
+
 def test_a_feature_this_deployment_does_not_offer_is_left_out_of_the_words():
     got = _node("""
 const words = (f) => T.slides(f).map((s) => s.title + ' | ' + s.text);
-out({ all: words({ zeroKnowledge: true, sftp: true, fileLinks: true, uploadLinks: true, passkeys: true,
-                   activity: true, plan: { exempt: true, vaults: 3, vaultLimit: null, storage: 0, storageLimit: null } }),
-      none: words({}) });
-""")
+const share = %s;
+out({ all: words({ zeroKnowledge: true, sftp: true, sharing: true, share, fileLinks: true, uploadLinks: true,
+                   passkeys: true, authenticator: true, activity: true,
+                   plan: { exempt: true, vaults: 3, vaultLimit: null, storage: 0, stored: 0, storageLimit: null } }),
+      none: words({}),
+      shareOnly: words({ sharing: true, share: Object.assign({}, share, { viewOnly: null, ends: false }) }),
+      ending: words({ sharing: true, share: Object.assign({}, share, { people: false, viewOnly: 'names' }) }),
+      authenticator: words({ authenticator: true }), passkeys: words({ passkeys: true }),
+      bell: words({ sharing: true, uploadLinks: true }) });
+""" % json.dumps(_SHARE))
     every, none = got["all"], got["none"]
-    assert "For big folders, use SFTP or the desktop app." in every[1]
+    assert len(every) == 6
+    assert every[0].endswith("open photos, PDFs, videos and text files in a preview.")
+    assert every[1] == ("Upload anything, from anywhere | Drop files onto a vault from any browser. If an upload loses "
+                        "its connection, press Resume and it carries on from where it stopped. For big folders, use "
+                        "SFTP.")
     assert every[2].startswith("Zero-knowledge vaults | ")
-    assert "Links can end on a date you set, and an upload link collects files from others." in every[3]
-    assert "Sign in with a passkey" in every[4]
+    assert every[3] == ("Share with the right access | Share a file, a folder or a whole vault with the people you "
+                        "choose. A share can be view only: they see the files with no Download button. Links can end "
+                        "on a date you set, and an upload link collects files from others.")
+    assert every[4] == ("Keep your account safe | Under Your account, add a passkey to sign in with, or an "
+                        "authenticator app as a second proof that it is you. You get a notice when one is added to "
+                        "your account or removed from it.")
     assert every[5] == ("See what happens, know your plan | Activity shows who did what, and when. "
                         "No storage or vault limit applies to your account.")
+    # Nothing on: the sharing slide and the one about signing in are left out, and nothing names what is off.
+    assert [w.split(" | ")[0] for w in none] == ["Your files, in vaults", "Upload anything, from anywhere",
+                                                 "Kept encrypted", "See what happens"]
     joined = " ".join(none)
     for absent in ("SFTP", "desktop app", "Zero-knowledge", "zero-knowledge", "passkey", "upload link", "Activity",
-                   "Your plan", "plan"):
+                   "Your plan", "plan", "share", "Share", "authenticator"):
         assert absent not in joined, absent
-    assert none[2].startswith("Kept encrypted | ") and none[5].startswith("See what happens | The bell tells you")
-    assert "A share can end on the day you choose." in none[3]
+    assert none[3] == "See what happens | The bell tells you when your account changes."
+    assert got["shareOnly"][3] == ("Share with the right access | Share a file, a folder or a whole vault with the "
+                                   "people you choose.")
+    assert got["ending"][3] == ("Share with the right access | Share a file, a folder or a whole vault with anyone "
+                                "internal who has its link. A share can be view only: they see the files' names and "
+                                "sizes. A share can end on the day you choose.")
+    assert got["authenticator"][3] == ("Keep your account safe | Under Your account, add an authenticator app as a "
+                                       "second proof that it is you. You get a notice when one is set up for your "
+                                       "account or removed from it.")
+    assert got["passkeys"][3] == ("Keep your account safe | Under Your account, add a passkey to sign in with. You get "
+                                  "a notice when one is added to your account or removed from it.")
+    assert got["bell"][-1] == ("See what happens | The bell tells you when something is shared with you, files arrive "
+                               "on an upload link of yours or your account changes.")
+
+
+def test_what_the_tour_offers_is_read_from_the_deployments_answers():
+    got = _node("""
+const read = async (extra, user) => {
+    arrange({}, null, extra);
+    global.currentUser = Object.assign({ id: 'u-1', username: 'ada', role: 'user', sftp_enabled: true }, user || {});
+    const f = await T.readFeatures();
+    delete f.appName;
+    return f;
+};
+const tag = (t) => Object.assign({ id: 't', name: 'Normal', allowed_audiences: ['users'], allow_view_only: false,
+                                   force_view_only: false, view_only_preview: false, allow_custom: false }, t);
+const cases = {
+    all: await read({}),
+    off: await read({ 'GET /zk-enabled': { zero_knowledge_enabled: false }, 'GET /health': { sftp: 'disabled' },
+                      'GET /public-link-policy': { enabled: false, tags: [{ targets: ['file'] }] },
+                      'GET /receiver-policy': { enabled: false, tags: [{ id: 't' }] },
+                      'GET /auth/policy': { methods: { passkeys: false } },
+                      'GET /share-policy': { sharing_enabled: false, tags: [] },
+                      'GET /users/me/second-factor': { enrolled: false, password_to_type: false } }),
+    noAnswers: await read({ 'GET /zk-enabled': new Error('x'), 'GET /health': new Error('x'),
+                            'GET /public-link-policy': new Error('x'), 'GET /receiver-policy': new Error('x'),
+                            'GET /auth/policy': new Error('x'), 'GET /account/plan': new Error('x'),
+                            'GET /share-policy': new Error('x'), 'GET /users/me/second-factor': new Error('x') }),
+    sftpOffForTheAccount: (await read({}, { sftp_enabled: false })).sftp,
+    linksWithNoTargets: (await read({ 'GET /public-link-policy': { enabled: true, tags: [{ targets: [] }, {}] } })).fileLinks,
+    uploadLinksWithNoTag: (await read({ 'GET /receiver-policy': { enabled: true, tags: [] } })).uploadLinks,
+    sharingOnNoTag: await read({ 'GET /share-policy': { sharing_enabled: true, tags: [] } }),
+    tagWithNoAudience: (await read({ 'GET /share-policy': { sharing_enabled: true, tags: [tag({ allowed_audiences: [] })] } })).share,
+    anyoneInternal: (await read({ 'GET /share-policy': { sharing_enabled: true, tags: [
+        tag({ name: 'Confidential', allowed_audiences: ['anyone_internal'], force_view_only: true })] } })).share,
+    namesFirstTagSecond: (await read({ 'GET /share-policy': { sharing_enabled: true, tags: [
+        tag({ name: 'Internal', allowed_audiences: ['departments'], allow_custom: true }),
+        tag({ name: 'People', allowed_audiences: ['users'], allow_view_only: true, view_only_preview: true })] } })).share,
+    enrolledWithoutPassword: (await read({ 'GET /users/me/second-factor': { enrolled: true, password_to_type: false } })).authenticator,
+    admin: (await read({}, { role: 'admin' })).activity,
+};
+out(cases);
+""")
+    assert got["all"] == {
+        "zeroKnowledge": True, "sftp": True, "sharing": True, "fileLinks": True, "uploadLinks": True, "passkeys": True,
+        "authenticator": True, "activity": False,
+        "share": {"people": True, "viewOnly": "view", "ends": True,
+                  "tag": {"name": "Normal", "audience": "users", "viewOnly": "view", "ends": True}},
+        "plan": {"exempt": False, "vaults": 2, "vaultLimit": 10, "storage": 4 * 1024 ** 3, "stored": 5860,
+                 "storageLimit": 50 * 1024 ** 3}}
+    off = {"zeroKnowledge": False, "sftp": False, "sharing": False, "share": None, "fileLinks": False,
+           "uploadLinks": False, "passkeys": False, "authenticator": False, "activity": False}
+    assert got["off"] == dict(off, plan=got["all"]["plan"])
+    assert got["noAnswers"] == dict(off, plan=None), "an answer that does not come counts as off"
+    assert got["sftpOffForTheAccount"] is False and got["linksWithNoTargets"] is False
+    assert got["uploadLinksWithNoTag"] is False
+    assert got["sharingOnNoTag"]["sharing"] is True and got["sharingOnNoTag"]["share"] is None, \
+        "shared with, but making no share: on no tag's list"
+    assert got["tagWithNoAudience"] is None
+    assert got["anyoneInternal"] == {"people": False, "viewOnly": "names", "ends": False,
+                                     "tag": {"name": "Confidential", "audience": "anyone_internal",
+                                             "viewOnly": "names", "ends": False}}
+    assert got["namesFirstTagSecond"] == {"people": True, "viewOnly": "view", "ends": True,
+                                          "tag": {"name": "People", "audience": "users", "viewOnly": "view",
+                                                  "ends": False}}
+    assert got["enrolledWithoutPassword"] is True and got["admin"] is True
 
 
 def test_the_plan_is_said_as_it_is():
     got = _node("""
 const say = (p) => T.planSentence(p);
-out([say({ exempt: false, vaults: 1, vaultLimit: 1, storage: 512, storageLimit: null }),
-     say({ exempt: false, vaults: 4, vaultLimit: null, storage: 1536 * 1024 ** 2, storageLimit: 20 * 1024 ** 3 }),
+out([say({ exempt: false, vaults: 1, vaultLimit: 1, storage: 512, stored: 0, storageLimit: null }),
+     say({ exempt: false, vaults: 4, vaultLimit: null, storage: 1536 * 1024 ** 2, stored: 0,
+           storageLimit: 20 * 1024 ** 3 }),
+     say({ exempt: false, vaults: 3, vaultLimit: 50, storage: 30 * 1024 ** 3, stored: 5860,
+           storageLimit: 50 * 1024 ** 3 }),
+     say({ exempt: false, vaults: 0, vaultLimit: 5, storage: 0, stored: null, storageLimit: 1024 ** 3 }),
      say(null)]);
 """)
+    # The storage limit counts the space set aside for the vaults (their sizes): said as that, never as used, with
+    # what they store beside it (a new account's three empty 10 GB vaults are not "30 GB used").
     assert got == ["Your plan: 1 of 1 vault, with no storage limit.",
-                   "Your plan: 1.5 GB of 20 GB storage, with no limit on vaults.", ""]
+                   "Your plan: 1.5 GB of 20 GB set aside for your vaults (0 B stored in them), with no limit on vaults.",
+                   "Your plan: 3 of 50 vaults, and 30 GB of 50 GB set aside for your vaults (5.7 KB stored in them).",
+                   "Your plan: 0 of 5 vaults, and 0 B of 1 GB set aside for your vaults.", ""]
