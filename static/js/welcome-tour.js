@@ -12,7 +12,10 @@
  * already open to close first. A dialog of the app that opens while the tour is open (a vault's password, the set-up
  * of an encryption key, a step-up, the warning that the session is ending) comes first: the tour steps aside, hidden,
  * and comes back where it was once no dialog is open. Closing it (Skip, its close button, Escape, or the last slide's button) posts
- * POST /users/me/welcome-tour/seen, which keeps the time, so it does not open by itself again. "Take the tour" in
+ * POST /users/me/welcome-tour/seen, which keeps the time, so it does not open by itself again. Until the server
+ * answers that it kept it, the browser keeps a note of the close (localStorage, welcome-tour-closed: and the
+ * account's id), so a request that failed, or a server with no such route (an earlier release behind the desktop
+ * app), does not bring the tour back: the next sign-in sends it again instead of opening it. "Take the tour" in
  * the account menu opens it again at any time; closing it then keeps nothing. A browser driven by automation
  * (navigator.webdriver) is not shown it unasked: a script that signs in and clicks through the app would find it in
  * the way. The account menu still opens it there.
@@ -34,8 +37,11 @@
 
     let tour = null;           // the open tour
     let watcher = null;        // while it is open: what tells it a dialog of the app opened or closed
-    let turn = 0;            // counts sign-ins and sign-outs: a check begun for one is dropped after it
+    let turn = 0;              // counts sign-ins and sign-outs: a check begun for one is dropped after it
     const closedFor = new Set();   // accounts whose first tour was closed on this page
+    // In the browser's storage, with the account's id: the first tour was closed here, and the server has not yet
+    // said it kept that (markSeen). Taken away once it has.
+    const CLOSED_HERE = 'welcome-tour-closed:';
 
     // ---- small builders -------------------------------------------------------------------------------------------
 
@@ -678,13 +684,30 @@
         }
     }
 
+    function closedHere(userId) {
+        try { return !!(userId && localStorage.getItem(CLOSED_HERE + userId)); } catch (_) { return false; }
+    }
+
+    function noteClosedHere(userId, on) {
+        if (!userId) return;
+        try {
+            if (on) localStorage.setItem(CLOSED_HERE + userId, new Date().toISOString());
+            else localStorage.removeItem(CLOSED_HERE + userId);
+        } catch (_) { /* no storage (a private window, say): this page remembers it (closedFor) */ }
+    }
+
+    // The first tour was closed: the server keeps the time (POST /users/me/welcome-tour/seen). Until it says it did,
+    // the browser keeps a note, so the tour does not open by itself again here, and the next sign-in sends it again
+    // instead (afterSignIn). A server that keeps no such time (an earlier release, behind the desktop app: the route
+    // is not there) never takes it, and the note stays.
     function markSeen(userId) {
         if (userId) closedFor.add(userId);
+        noteClosedHere(userId, true);
         return request('/users/me/welcome-tour/seen', { method: 'POST' }).then((answer) => {
+            if (!answer || typeof answer[SEEN] !== 'string') return null;
+            noteClosedHere(userId, false);
             try {
-                if (answer && answer[SEEN] && typeof state !== 'undefined' && state && state.userPreferences) {
-                    state.userPreferences[SEEN] = answer[SEEN];
-                }
+                if (typeof state !== 'undefined' && state && state.userPreferences) state.userPreferences[SEEN] = answer[SEEN];
             } catch (_) { /* the preferences are read again at the next sign-in */ }
             return answer;
         }, () => null);
@@ -719,9 +742,18 @@
         const session = answers[0];
         const prefs = answers[1];
         showMenuItem(session);
-        if (tour || automated() || !shouldOpen(prefs, session)) return false;
         const user = me();
-        if (user && user.id && closedFor.has(String(user.id))) return false;
+        const id = user && user.id ? String(user.id) : '';
+        if (!shouldOpen(prefs, session)) {
+            if (prefs && typeof prefs === 'object' && prefs[SEEN]) noteClosedHere(id, false);   // the server has it
+            return false;
+        }
+        if (closedHere(id)) {
+            // Closed here before, and the server did not say it kept that: sent again, quietly, and not opened.
+            markSeen(id);
+            return false;
+        }
+        if (tour || automated() || closedFor.has(id)) return false;
         const features = await readFeatures();
         if (asked !== turn || tour) return false;
         if (!(await whenClear(asked)) || tour) return false;

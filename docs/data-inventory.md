@@ -454,6 +454,11 @@ and the density (`dv_tables`, `dv_density`) are removed. A tab that could not ch
 session as it loaded (no answer from the server, a server error, a rate limit) signs out only itself, as
 before, and ends nothing: the session is refused only when the server says so.
 
+**New in 0.37.0:** when a person closes the welcome tour and the server has not answered that it kept the time
+(`welcome_tour_seen_at`), the browser keeps `welcome-tour-closed:` and the account's id, with the time it was
+closed, so the tour does not open by itself again in that browser. The next sign-in sends the time again, and the
+note is removed once the server has it. Signing out leaves it.
+
 A sign-out the server did not answer (the browser offline, the sign-out's rate limit, a server error) is
 sent again while the page stays open: when the browser is back online, after the wait the server asks
 for, or after a wait that grows from 15 seconds to 5 minutes, until the server answers it or the token

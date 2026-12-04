@@ -209,7 +209,7 @@ def test_the_tour_stays_under_the_session_warning_and_over_the_trays():
 
 PRELUDE = r"""
 const dom = require('./tests/js/mini_dom.js');
-const { document } = dom.install();
+const { document, store: dom_store } = dom.install();
 document.removeEventListener = (t, f) => { document.listeners[t] = (document.listeners[t] || []).filter((x) => x !== f); };
 // Observers that a test sets off by hand: changed(target) calls back each one watching `target`.
 const observers = [];
@@ -235,8 +235,14 @@ global.apiRequest = async (path, options) => {
     asked.push(method + ' ' + path);
     const key = method + ' ' + path;
     if (!Object.prototype.hasOwnProperty.call(answers, key)) throw new Error('Not arranged: ' + key);
+    if (answers[key] instanceof Error) throw answers[key];
     return answers[key];
 };
+const refused = (status) => Object.assign(new Error('refused'), { status });
+// The tour's file loaded once more: a new page in the same browser (its storage kept).
+const reload = () => { vm.runInThisContext(fs.readFileSync('static/js/welcome-tour.js', 'utf8'), { filename: 'welcome-tour.js' });
+                       return window.WelcomeTour; };
+const notes = () => Object.keys(dom_store).filter((k) => k.startsWith('welcome-tour-closed:'));
 global.currentUser = { id: 'u-1', username: 'ada', role: 'user', sftp_enabled: true };
 global.state = { userPreferences: {} };
 const went = [];
@@ -292,7 +298,7 @@ const first = { opened, open: T.isOpen(), role: c.getAttribute('role'), modal: c
 document.querySelector('.wt-back').click();         // Skip
 await new Promise((r) => setTimeout(r, 0));
 out({ first, after: { open: T.isOpen(), root: !!root(), saved: asked.filter((a) => a.startsWith('POST')),
-      prefs: state.userPreferences, went } });
+      prefs: state.userPreferences, went, notes: notes() } });
 """)
     first = got["first"]
     assert first["opened"] is True and first["open"] is True
@@ -306,7 +312,7 @@ out({ first, after: { open: T.isOpen(), root: !!root(), saved: asked.filter((a) 
     assert first["words"]["eyebrow"] == "Welcome to Acme Vault"
     assert first["back"] == "Skip"
     assert got["after"] == {"open": False, "root": False, "saved": ["POST /users/me/welcome-tour/seen"],
-                            "prefs": {"welcome_tour_seen_at": "2026-12-03T09:00:00Z"}, "went": []}
+                            "prefs": {"welcome_tour_seen_at": "2026-12-03T09:00:00Z"}, "went": [], "notes": []}
 
 
 def test_it_does_not_open_for_an_account_that_has_seen_it_nor_for_a_temporary_credential():
@@ -427,6 +433,72 @@ out({ waiting, after, aside, leftAlone, back, closedAside, replay, saved: asked.
     assert got["closedAside"] == {"open": False, "focusInModal": True, "watched": 0}
     assert got["replay"] == {"hidden": True, "focusInModal": True, "shown": True, "focused": True}
     assert got["saved"] == [], "stepping aside and a close that is not the person's keep nothing"
+
+
+def test_a_close_the_server_did_not_keep_does_not_bring_the_tour_back():
+    got = _node("""
+const posts = () => asked.filter((a) => a.startsWith('POST')).length;
+// The server fails to keep it (a 503): closed all the same, and the browser notes it.
+arrange({}, null, { 'POST /users/me/welcome-tour/seen': refused(503) });
+await T.afterSignIn();
+root().dispatch('keydown', { key: 'Escape' });
+await sleep(0);
+const failed = { open: T.isOpen(), posts: posts(), notes: notes() };
+// Signed in again on the same page, the server still without it: not opened, sent again.
+const samePage = { opened: await T.afterSignIn(), open: T.isOpen(), posts: posts() };
+// A new page: not opened; sent again, and this time kept, so the note goes.
+arrange({});
+const T2 = reload();
+const nextLoad = { opened: await T2.afterSignIn(), open: T2.isOpen(), posts: posts() };
+await sleep(0);
+nextLoad.notes = notes();
+nextLoad.prefs = state.userPreferences;
+out({ failed, samePage, nextLoad });
+""")
+    assert got["failed"] == {"open": False, "posts": 1, "notes": ["welcome-tour-closed:u-1"]}
+    assert got["samePage"] == {"opened": False, "open": False, "posts": 2}
+    assert got["nextLoad"] == {"opened": False, "open": False, "posts": 3, "notes": [],
+                               "prefs": {"welcome_tour_seen_at": "2026-12-03T09:00:00Z"}}
+
+
+def test_a_server_with_no_such_route_never_has_it_and_the_tour_stays_closed():
+    # The desktop app's web app against an earlier server: the POST is a 404 at every sign-in, and preferences never
+    # hold the time.
+    got = _node("""
+arrange({}, null, { 'POST /users/me/welcome-tour/seen': refused(404) });
+await T.afterSignIn();
+document.querySelector('.wt-back').click();
+await sleep(0);
+const opened = [];
+for (let i = 0; i < 3; i += 1) { const Tn = reload(); opened.push(await Tn.afterSignIn()); await sleep(0); }
+// One that answers, but not with the time (a page of its own at that address): not kept either.
+answers['POST /users/me/welcome-tour/seen'] = null;
+const Tn = reload();
+opened.push(await Tn.afterSignIn());
+await sleep(0);
+out({ opened, open: window.WelcomeTour.isOpen(), notes: notes(), prefs: state.userPreferences });
+""")
+    assert got == {"opened": [False, False, False, False], "open": False, "notes": ["welcome-tour-closed:u-1"],
+                   "prefs": {}}
+
+
+def test_a_note_is_dropped_once_the_server_has_the_time_and_one_page_remembers_without_storage():
+    got = _node("""
+dom_store['welcome-tour-closed:u-1'] = '2026-12-01T10:00:00.000Z';
+dom_store['welcome-tour-closed:u-2'] = '2026-12-01T10:00:00.000Z';
+arrange({ welcome_tour_seen_at: '2026-12-01T10:00:00Z' });
+const seen = await T.afterSignIn();
+const left = notes();
+// A browser that keeps nothing (a private window): the page itself remembers the close, even when it failed.
+localStorage.setItem = () => { throw new Error('no storage'); };
+arrange({}, null, { 'POST /users/me/welcome-tour/seen': refused(503) });
+global.currentUser = { id: 'u-3', username: 'cy', role: 'user', sftp_enabled: true };
+await T.afterSignIn();
+root().dispatch('keydown', { key: 'Escape' });
+await sleep(0);
+out({ seen, left, again: await T.afterSignIn(), open: T.isOpen() });
+""")
+    assert got == {"seen": False, "left": ["welcome-tour-closed:u-2"], "again": False, "open": False}
 
 
 def test_escape_on_the_first_tour_keeps_it_seen():
