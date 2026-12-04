@@ -4650,24 +4650,16 @@
       },
       "vulnerabilities": [
         {
-          "advisory": "mail-server-certificate-from-a-compromised-authority-accepted",
-          "title": "A certificate authority the image trusted let anyone pose as the vault's mail server",
-          "fixed_in": "0.33.6"
+          "advisory": "mail-server-certificate-from-a-compromised-authority-accepted"
         },
         {
-          "advisory": "stored-file-opened-from-a-preview-runs-as-a-page",
-          "title": "A file opened from its preview could run as a page with the vault's origin",
-          "fixed_in": "0.33.7"
+          "advisory": "stored-file-opened-from-a-preview-runs-as-a-page"
         },
         {
-          "advisory": "page-kept-data-after-session-end",
-          "title": "The page kept a person's data after their session ended",
-          "fixed_in": "0.33.8"
+          "advisory": "page-kept-data-after-session-end"
         },
         {
-          "advisory": "live-updates-used-up-the-cache-connections",
-          "title": "Open live-update connections could use up the server's cache connections",
-          "fixed_in": "0.33.9"
+          "advisory": "live-updates-used-up-the-cache-connections"
         }
       ]
     },
