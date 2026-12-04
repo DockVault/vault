@@ -2675,6 +2675,22 @@
         return true;
     }
 
+    // Where a person's sessions were signed in (GET /activity/now, surfaces), in plain words: "on the user surface",
+    // "on the administration", or, on a combined deployment, "on the one address that serves both" (a session there
+    // is no more the administration's than the user surface's); '' when not known.
+    const SURFACE_WORDS = { user: 'the user surface', admin: 'the administration',
+        combined: 'the one address that serves both' };
+
+    function surfaceWords(list) {
+        const words = [];
+        (Array.isArray(list) ? list : []).forEach((s) => {
+            if (Object.prototype.hasOwnProperty.call(SURFACE_WORDS, s) && words.indexOf(SURFACE_WORDS[s]) === -1) {
+                words.push(SURFACE_WORDS[s]);
+            }
+        });
+        return words.length ? 'on ' + words.join(' and ') : '';
+    }
+
     function renderOnlinePop() {
         if (!onlinePop) return;
         const key = focusKeyIn(onlinePop);
@@ -2694,6 +2710,9 @@
             if (last) bits.push(`active ${ago(last)}`);
             if (p.ip_address) bits.push(p.ip_address);
             text.appendChild(el('div', 'act-pop-meta', bits.join(' · ')));
+            // Where the sessions were signed in, on a line of its own that wraps (the line above is cut short).
+            const where = surfaceWords(p.surfaces);
+            if (where) text.appendChild(el('div', 'act-pop-meta act-pop-surface', 'Signed in ' + where));
             const show = button('act-link-btn', 'Show events', { 'data-fkey': 'pop-' + p.username });
             show.addEventListener('click', () => {
                 closeOnline(false);

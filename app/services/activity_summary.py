@@ -434,10 +434,16 @@ def now_panel(db, now: datetime, transfers: dict) -> dict:
     }
 
 
+# The surfaces a session may have been signed in on (app/core/surfaces.py), in the order they are listed.
+SESSION_SURFACES = ("user", "admin", "combined")
+
+
 def who_is_online(db, now: datetime) -> dict:
     """The people and temporary credentials behind the signed-in sessions, most recently active first,
     at most NOW_LIST of each: a person's username, their sessions, when the latest was last used and
-    from which address; a credential's name, its owner and when it was last used."""
+    from which address, and the surfaces their sessions were signed in on (``surfaces``: user, admin, combined; a
+    session from before sessions kept it is left out); a credential's name, its owner and when it was last
+    used."""
     from sqlalchemy import func
     from app.core.models import ActiveSession, TemporaryCredential, User as _User
     live = _live_sessions(db, now)
@@ -449,15 +455,18 @@ def who_is_online(db, now: datetime) -> dict:
     people_total = people_q.count()
     people = people_q.order_by(func.max(ActiveSession.last_activity).desc(), _User.username).limit(NOW_LIST).all()
     latest_ip = {}
+    surfaces_of = {}
     if people:
         names = [p[0] for p in people]
-        for username, ip, _last in (live.filter(ActiveSession.temp_credential_id.is_(None))
-                                    .join(_User, _User.id == ActiveSession.user_id)
-                                    .filter(_User.username.in_(names))
-                                    .with_entities(_User.username, ActiveSession.ip_address,
-                                                   ActiveSession.last_activity)
-                                    .order_by(ActiveSession.last_activity.asc()).all()):
+        for username, ip, surface, _last in (live.filter(ActiveSession.temp_credential_id.is_(None))
+                                             .join(_User, _User.id == ActiveSession.user_id)
+                                             .filter(_User.username.in_(names))
+                                             .with_entities(_User.username, ActiveSession.ip_address,
+                                                            ActiveSession.surface, ActiveSession.last_activity)
+                                             .order_by(ActiveSession.last_activity.asc()).all()):
             latest_ip[username] = ip          # ascending, so the last one written is the latest
+            if surface in SESSION_SURFACES:
+                surfaces_of.setdefault(username, set()).add(surface)
     owner = _User
     temps = (live.filter(ActiveSession.temp_credential_id.isnot(None))
              .join(TemporaryCredential, TemporaryCredential.id == ActiveSession.temp_credential_id)
@@ -470,7 +479,9 @@ def who_is_online(db, now: datetime) -> dict:
         "as_of": _iso(now),
         "online_total": int(people_total),
         "online_people": [{"username": u, "sessions": int(n), "last_active": _iso(last) if last else None,
-                           "ip_address": latest_ip.get(u)} for u, n, last in people],
+                           "ip_address": latest_ip.get(u),
+                           "surfaces": [x for x in SESSION_SURFACES if x in surfaces_of.get(u, ())]}
+                          for u, n, last in people],
         "temp_in_use": [{"name": name, "owner": who, "last_active": _iso(last) if last else None}
                         for name, who, last in temps],
     }
