@@ -123,7 +123,8 @@ html.wt-open, html.wt-open body { overflow: hidden; }
 .wt-p-num { font-size: 11.5px; color: var(--text-tertiary); text-align: right; white-space: nowrap; }
 .wt-p-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); font-weight: 500; }
 .wt-p-sub { font-family: var(--font-mono); font-size: 10.5px; color: var(--text-tertiary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.wt-p-sub.is-warn { color: var(--warning-strong, var(--warning)); }
+.wt-p-sub.is-error { font-family: var(--font-sans); font-size: 11px; color: var(--error-strong, var(--error)); }
+.wt-p-msg { display: block; font-size: 12px; line-height: 1.45; color: var(--text-secondary); }
 .wt-p-upmain { display: flex; flex-direction: column; min-width: 0; flex: 1 1 auto; gap: 1px; }
 .wt-p-ficon {
     display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto;
@@ -134,11 +135,11 @@ html.wt-open, html.wt-open body { overflow: hidden; }
 .wt-p-ficon-image { background: color-mix(in srgb, var(--info) 15%, transparent); color: var(--info); }
 .wt-p-ficon-file-text { background: color-mix(in srgb, var(--error) 13%, transparent); color: var(--error-strong, var(--error)); }
 .wt-p-ficon-file { background: color-mix(in srgb, var(--success) 15%, transparent); color: var(--success-strong, var(--success)); }
-.wt-p-ficon-film, .wt-p-ficon-archive { background: color-mix(in srgb, var(--brand-accent) 15%, transparent); color: var(--brand-accent); }
+.wt-p-ficon-film { background: color-mix(in srgb, var(--brand-accent) 15%, transparent); color: var(--brand-accent); }
 .wt-p-bar { display: block; height: 4px; margin-top: 5px; border-radius: 999px; background: var(--surface-2); overflow: hidden; }
 .wt-p-fill { display: block; height: 100%; border-radius: 999px; background: var(--brand-secondary); }
 .wt-p-fill.is-done { background: var(--success); }
-.wt-p-fill.is-warn { background: var(--warning); }
+.wt-p-fill.is-error { background: var(--error); }
 .wt-p-avatar {
     display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto;
     width: 22px; height: 22px; border-radius: 999px;
@@ -203,6 +204,12 @@ html.wt-open, html.wt-open body { overflow: hidden; }
 .wt-p-trayhead .icon { color: var(--text-tertiary); }
 .wt-p-up { display: flex; align-items: flex-start; gap: 9px; padding: 8px 10px; }
 .wt-p-up + .wt-p-up { border-top: 1px solid var(--wt-line); }
+.wt-p-upbtns { display: inline-flex; gap: 2px; flex: 0 0 auto; }
+.wt-p-upbtn {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 22px; height: 22px; border-radius: var(--radius-sm); color: var(--text-tertiary);
+}
+.wt-frame .wt-p-upbtn .icon { width: 12px; height: 12px; }
 
 /* 3. A vault and its key */
 .wt-p-zk {
@@ -225,13 +232,12 @@ html.wt-open, html.wt-open body { overflow: hidden; }
 .wt-p-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 11px; color: var(--text-tertiary); }
 .wt-p-meta > span { display: inline-flex; align-items: center; gap: 4px; }
 .wt-p-meta .icon { width: 12px; height: 12px; }
+/* The dialog that asks for a vault's password or the encryption passphrase (the app's prompt). */
 .wt-p-prompt {
-    display: flex; flex-direction: column; gap: 7px; padding: 12px;
+    display: flex; flex-direction: column; min-width: 0;
     border: 1px solid var(--wt-line); border-radius: var(--radius-lg); background: var(--surface-0);
-    box-shadow: var(--shadow-lg);
+    box-shadow: var(--shadow-lg); overflow: hidden;
 }
-.wt-p-prompthead { display: flex; align-items: center; gap: 7px; color: var(--text-primary); }
-.wt-p-prompthead .icon { color: var(--brand-secondary); }
 .wt-p-input {
     display: flex; align-items: center; gap: 8px; padding: 6px 9px;
     border: 1px solid var(--brand-secondary); border-radius: var(--radius-md); background: var(--surface-0);
@@ -239,10 +245,8 @@ html.wt-open, html.wt-open body { overflow: hidden; }
     color: var(--text-tertiary);
 }
 .wt-p-dots { flex: 1 1 auto; letter-spacing: 2px; color: var(--text-primary); overflow: hidden; white-space: nowrap; }
-.wt-p-promptfoot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 2px; }
-.wt-p-note { font-size: 11px; color: var(--text-tertiary); }
 
-/* 4 and 5. A dialog of the app */
+/* 4. The share dialog (and the dialog pieces the others use) */
 .wt-p-dialog { max-width: 420px; margin: 0 auto; }
 .wt-p-dhead {
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
@@ -252,7 +256,9 @@ html.wt-open, html.wt-open body { overflow: hidden; }
 .wt-p-dhead > .icon { color: var(--text-tertiary); }
 .wt-p-dbody { display: flex; flex-direction: column; gap: 9px; padding: 11px 12px; }
 .wt-p-dline { margin: 0; max-width: none; font-size: 12px; color: var(--text-secondary); }
-.wt-p-field { display: flex; flex-direction: column; gap: 4px; }
+.wt-p-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.wt-p-pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }
+.wt-p-select > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wt-p-half { max-width: 50%; }
 .wt-p-select {
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
@@ -261,61 +267,81 @@ html.wt-open, html.wt-open body { overflow: hidden; }
 }
 .wt-p-select .icon { color: var(--text-tertiary); }
 .wt-p-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+/* A recipient, as the app's chip: tinted by the accent, with its remove button. */
 .wt-p-chip {
-    display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px 2px 2px;
-    border: 1px solid var(--wt-line); border-radius: 999px; background: var(--surface-2); color: var(--text-primary);
+    display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px 2px 9px;
+    border-radius: 999px; font-size: 11px; font-weight: 600;
+    background: color-mix(in srgb, var(--brand-secondary) 15%, transparent); color: var(--brand-strong);
 }
-.wt-p-chip .wt-p-avatar { width: 20px; height: 20px; font-size: 9px; }
-.wt-p-check { display: flex; align-items: center; gap: 8px; color: var(--text-primary); }
+[data-theme="dark"] .wt-p-chip {
+    background: color-mix(in srgb, var(--brand-secondary) 24%, transparent);
+    color: color-mix(in srgb, var(--brand-secondary) 55%, #ffffff);
+}
+.wt-frame .wt-p-chip .icon { width: 11px; height: 11px; }
+.wt-p-check { display: flex; align-items: flex-start; gap: 8px; color: var(--text-primary); }
 .wt-p-box {
     display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto;
-    width: 16px; height: 16px; border-radius: var(--radius-sm);
+    width: 16px; height: 16px; margin-top: 1px; border-radius: var(--radius-sm);
     background: var(--brand-strong); color: #fff;
 }
 [data-theme="dark"] .wt-p-box { background: var(--brand-secondary); color: #0b1220; }
 .wt-frame .wt-p-box .icon { width: 12px; height: 12px; stroke-width: 2.4; }
 .wt-p-dfoot { display: flex; justify-content: flex-end; gap: 8px; padding: 10px 12px; border-top: 1px solid var(--wt-line); }
 
+/* 5. Your account, and beside it the bell's list */
+.wt-p-signin, .wt-p-bell { padding: 14px; background: var(--surface-1); }
+.wt-p-signin {
+    display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); align-items: start; align-content: start;
+    gap: 12px;
+}
+.wt-p-pane {
+    min-width: 0; overflow: hidden;
+    border: 1px solid var(--wt-line); border-radius: var(--radius-lg); background: var(--surface-0);
+    box-shadow: var(--shadow-md);
+}
 .wt-p-account .wt-p-dbody { gap: 7px; }
-.wt-p-srow {
-    display: flex; align-items: center; gap: 10px; padding: 8px 10px;
-    border: 1px solid var(--wt-line); border-radius: var(--radius-md); background: var(--surface-0);
+.wt-p-btnrow { display: flex; flex-wrap: wrap; gap: 6px; }
+.wt-p-krow { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.wt-p-notifs {
+    min-width: 0; overflow: hidden;
+    border: 1px solid var(--wt-line); border-radius: var(--radius-lg); background: var(--surface-1);
+    box-shadow: var(--shadow-lg);
 }
-.wt-p-srow .wt-p-ficon { color: var(--brand-secondary); background: color-mix(in srgb, var(--brand-secondary) 12%, transparent); }
-.wt-p-srow .badge { flex: 0 0 auto; }
-/* The notice of a change to how the account signs in, as the app shows it: a toast's look, its status rule left. */
-.wt-p-notice {
-    display: flex; align-items: center; gap: 9px; padding: 8px 10px;
-    background: var(--surface-0); border: 1px solid var(--wt-line); border-left: 3px solid var(--success);
-    border-radius: var(--radius-md); box-shadow: var(--shadow-md);
-    font-size: 12px; line-height: 1.4;
+.wt-p-bell .wt-p-notifs { max-width: 380px; margin: 0 auto; }
+.wt-p-nhead {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px;
+    border-bottom: 1px solid var(--wt-line);
+    background: linear-gradient(135deg, var(--surface-2), var(--surface-1));
+    white-space: nowrap;
 }
-.wt-p-notice .wt-p-ficon { color: var(--success-strong, var(--success)); background: color-mix(in srgb, var(--success) 14%, transparent); }
-.wt-p-notice .wt-p-sub { font-family: var(--font-sans); font-size: 11px; }
+.wt-p-markall { font-size: 11.5px; color: var(--brand-accent); }
+.wt-p-nitem { display: flex; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--wt-line); }
+.wt-p-nitem:last-child { border-bottom: 0; }
+.wt-p-nitem.is-unread { background: color-mix(in srgb, var(--brand-accent) 8%, transparent); }
+.wt-frame .wt-p-nitem > .icon { flex: 0 0 auto; width: 12px; height: 12px; margin-top: 2px; color: var(--text-tertiary); }
+.wt-p-nbody { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1 1 auto; }
+.wt-p-ntitle { font-size: 12px; font-weight: 600; color: var(--text-primary); }
+.wt-p-ntext { font-size: 12px; color: var(--text-secondary); }
+.wt-p-ntime { margin-top: 1px; font-size: 10.5px; color: var(--text-tertiary); }
 
-/* 6. Activity and the plan */
+/* 6. Activity */
+.wt-p-live { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: var(--success-strong, var(--success)); }
+.wt-p-livedot { width: 7px; height: 7px; border-radius: 999px; background: var(--success); }
 .wt-p-seg { display: inline-flex; border: 1px solid var(--wt-line); border-radius: var(--radius-md); overflow: hidden; }
 .wt-p-seg > span { padding: 3px 9px; font-size: 11px; font-weight: 600; color: var(--text-tertiary); }
 .wt-p-seg > span + span { border-left: 1px solid var(--wt-line); }
 .wt-p-seg > .is-on { background: var(--surface-2); color: var(--brand-strong); }
 [data-theme="dark"] .wt-p-seg > .is-on { color: var(--brand-secondary); }
-.wt-p-plan {
-    display: grid; grid-template-columns: 1fr 1fr; gap: 10px 16px; padding: 10px 12px;
-    border-bottom: 1px solid var(--wt-line);
-    background: color-mix(in srgb, var(--brand-secondary) 5%, var(--surface-0));
-}
-.wt-p-meter { display: flex; flex-direction: column; min-width: 0; }
-.wt-p-mhead { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; font-size: 11px; color: var(--text-tertiary); white-space: nowrap; }
-.wt-p-mhead .wt-p-mono { font-size: 11px; }
-.wt-p-nolimit { display: block; margin-top: 3px; font-size: 10.5px; color: var(--text-tertiary); }
 .wt-p-events { display: flex; flex-direction: column; }
-.wt-p-event {
-    display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; align-items: center; gap: 9px;
+.wt-p-arow {
+    display: grid; grid-template-columns: 62px minmax(0, 1fr) minmax(0, .8fr) 40px; align-items: center; gap: 10px;
     padding: 7px 12px; border-bottom: 1px solid var(--wt-line);
 }
-.wt-p-etext { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-secondary); }
-.wt-p-event.is-bad .wt-p-etext b:last-child { color: var(--error-strong, var(--error)); }
-.wt-p-time { font-size: 11px; }
+.wt-p-arow.is-bad { box-shadow: inset 3px 0 0 var(--error); }
+.wt-p-arow .wt-p-atime { text-align: left; }
+.wt-p-alabel { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); font-weight: 500; }
+.wt-p-who { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.wt-p-ach { font-size: 11px; color: var(--text-tertiary); text-align: right; }
 
 /* A narrow card (a phone): the previews keep what matters and drop what does not fit. */
 @container wtstage (max-width: 440px) {
@@ -330,6 +356,11 @@ html.wt-open, html.wt-open body { overflow: hidden; }
     .wt-p-prompt { margin: -14px 0 0 26px; }
     .wt-p-half { max-width: none; }
     .wt-p-dline { display: none; }
+    .wt-p-signin { grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 12px; }
+    .wt-p-signin .wt-p-notifs { position: relative; margin: -46px 0 0 28px; }
+    .wt-p-bell { padding: 12px; }
+    .wt-p-arow { grid-template-columns: 58px minmax(0, 1fr) minmax(0, .8fr); }
+    .wt-p-ach { display: none; }
 }
 
 /* ---- the words, the dots and the buttons ------------------------------------------------------------------ */

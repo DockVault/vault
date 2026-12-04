@@ -681,3 +681,116 @@ out([say({ exempt: false, vaults: 1, vaultLimit: 1, storage: 512, stored: 0, sto
                    "Your plan: 1.5 GB of 20 GB set aside for your vaults (0 B stored in them), with no limit on vaults.",
                    "Your plan: 3 of 50 vaults, and 30 GB of 50 GB set aside for your vaults (5.7 KB stored in them).",
                    "Your plan: 0 of 5 vaults, and 0 B of 1 GB set aside for your vaults.", ""]
+
+
+# --------------------------------------------------------------------------- the previews: the app as it is here
+
+def test_each_preview_draws_only_what_this_deployment_offers():
+    got = _node("""
+const draw = (f, key) => { const s = T.slides(f).find((x) => x.key === key); return s ? s.preview(f).textContent : null; };
+const all = { zeroKnowledge: true, sftp: true, sharing: true, fileLinks: true, uploadLinks: true, passkeys: true,
+              authenticator: true, activity: true, share: %s,
+              plan: { exempt: false, vaults: 2, vaultLimit: 10, storage: 4 * 1024 ** 3, stored: 5860,
+                      storageLimit: 50 * 1024 ** 3 } };
+const share = (tag) => Object.assign({}, all, { share: { people: tag.audience !== 'anyone_internal',
+                                                         viewOnly: tag.viewOnly, ends: tag.ends, tag } });
+out({
+    upload: draw(all, 'upload'),
+    zk: draw(all, 'zero-knowledge'),
+    encrypted: draw({}, 'encrypted'),
+    shareUsers: draw(all, 'share'),
+    shareAnyone: draw(share({ name: 'Confidential', audience: 'anyone_internal', viewOnly: 'names', ends: false }), 'share'),
+    shareDepts: draw(share({ name: 'Internal', audience: 'departments', viewOnly: null, ends: false }), 'share'),
+    signInBoth: draw(all, 'sign-in'),
+    signInApp: draw({ authenticator: true }, 'sign-in'),
+    signInKeys: draw({ passkeys: true }, 'sign-in'),
+    adminAll: draw(all, 'activity'),
+    adminNone: draw({ activity: true }, 'activity'),
+    bellAll: draw(Object.assign({}, all, { activity: false }), 'activity'),
+    bellNone: draw({}, 'activity'),
+    bellApp: draw({ authenticator: true }, 'activity'),
+});
+""" % json.dumps(_SHARE))
+    has = lambda key, *words: [w for w in words if w not in got[key]]    # noqa: E731
+    lacks = lambda key, *words: [w for w in words if w in got[key]]      # noqa: E731
+    # Uploads: the tray's own words; a failed upload says why and offers Resume (it does not resume by itself).
+    assert not has("upload", "Drop files here to upload", 'or click "Upload File" button', "Uploads · 1 active",
+                   "Failed to fetch", "Uploading · 64% · 1.9 GB", "Done · 100% · 1.2 MB")
+    assert not lacks("upload", "Connection lost", "resuming")
+    # The vault cards count files and members (no size), and the prompt is the app's, with its buttons.
+    assert not has("zk", "Zero-knowledge", "•• files", "•• members", "Unlock encryption key",
+                   "Enter your encryption passphrase to unlock zero-knowledge vaults.", "Cancel", "Confirm")
+    assert not has("encrypted", "Standard", "56 files", "3 members", 'Unlock "Contracts"',
+                   "This vault is password-protected. Enter its password to unlock it.")
+    assert not lacks("encrypted", "Zero-knowledge", "15 minutes", " MB", " GB")
+    assert not lacks("zk", "15 minutes", " MB", " GB")
+    # The share dialog follows its tag.
+    assert not has("shareUsers", "Classification tag", "Normal", "Who can claim this", "Specific users", "Recipients",
+                   "maria", "View only (recipients can view files in the browser, with no Download button)",
+                   "Expires after (days, optional)", "Close", "Create share")
+    assert not lacks("shareUsers", "Selected people")
+    assert not has("shareAnyone", "Confidential", "Anyone internal with the link",
+                   "View only (recipients see names and sizes; they cannot open or download)")
+    assert not lacks("shareAnyone", "Recipient", "maria", "Expires")
+    assert not has("shareDepts", "Internal", "Departments", "Recipient departments", "Finance")
+    assert not lacks("shareDepts", "Recipients", "View only", "Expires")
+    # Your account says of the second factor what the app says, and the notice is the bell's.
+    assert not has("signInBoth", "Two-factor authentication is on (authenticator app and 2 passkeys). 8 recovery codes "
+                   "remaining.", "Regenerate recovery codes", "Passkeys", "synced across devices", "Notifications",
+                   "A passkey was added to your account")
+    assert not lacks("signInBoth", "Changed 3 months ago", "Change password")
+    assert not has("signInApp", "Two-factor authentication is on (authenticator app). 8 recovery codes remaining.",
+                   "An authenticator app was set up for your account")
+    assert not lacks("signInApp", "Passkey", "passkey", "This laptop", "synced across devices")
+    assert not has("signInKeys", "Two-factor authentication is on (passkey).", "A passkey was added to your account")
+    assert not lacks("signInKeys", "Regenerate", "authenticator")
+    # Activity names events as the audit log does, only those that can happen here; the plan is in the words alone.
+    assert not has("adminAll", "Activity", "24 h", "File uploaded", "SFTP", "Share created", "Sign-in failed",
+                   "Signed in", "Passkey added")
+    assert not lacks("adminAll", "Storage", " GB", "Budget 2027.xlsx", "Q4 plans")
+    assert not has("adminNone", "File uploaded", "Web", "Sign-in failed")
+    assert not lacks("adminNone", "Share created", "Passkey added", "SFTP")
+    assert not has("bellAll", "Mark all read", "nikos shared a folder with you", "Open 'Shared with me' to view it.",
+                   "Files received on Contracts intake", "A passkey was added to your account")
+    assert not lacks("bellAll", "Storage", " GB", "added you to")
+    assert not lacks("bellNone", "shared", "Files received", "passkey", "authenticator")
+    assert not has("bellNone", "Your account was unlocked", "An administrator unlocked your account.")
+    assert not has("bellApp", "An authenticator app was set up for your account")
+
+
+def _source(path: str) -> str:
+    return (ROOT / path).read_text(encoding="utf-8")
+
+
+# Each line a preview quotes, and the file of the app that says it: a change there shows up here.
+_QUOTED = {
+    "static/index.html": ("Drop files here to upload", 'or click "Upload File" button', "Upload File",
+                          "Find in this folder", "Classification tag", "Who can claim this", "Recipient departments",
+                          "Expires after (days, optional)", "Create share", "Mark all read", "24 h", "7 d", "30 d",
+                          "Two-factor authentication", "Passkeys", "Your account"),
+    "static/js/app.js": ("Uploads · ${active} active", "${this._statusLabel(it.status)} · ${pct}% · ${size}",
+                         "uploading: 'Uploading'", "done: 'Done'", "add('resume', 'play', 'Resume')",
+                         "Unlock encryption key", "Enter your encryption passphrase to unlock zero-knowledge vaults.",
+                         "This vault is password-protected. Enter its password to unlock it.", "`Unlock \"${vault.name}\"`",
+                         "'Anyone internal with the link'", "'Specific users'", "'Departments'",
+                         "View only (recipients can view files in the browser, with no Download button)",
+                         "View only (recipients see names and sizes; they cannot open or download)",
+                         "'Two-factor authentication is on (' + kinds + '). '", "' recovery code'",
+                         "'authenticator app and ' + passkeys", "'Two-factor authentication is on (passkey).'",
+                         "'Regenerate recovery codes'", "'Turn off'", "'synced across devices'", "'on one device'",
+                         "'never used'", "iconSvg('folder', 'icon-sm')", "iconSvg('users', 'icon-sm')"),
+    "app/api/api_server.py": ('"A passkey was added to your account"', 'f"You added {named} to your account."',
+                              '"An authenticator app was set up for your account"',
+                              '"You set up an authenticator app for your account."',
+                              'title="Your account was unlocked"', '"An administrator unlocked your account."',
+                              'f"{current_user.username} shared a {tt} with you"',
+                              "\"Open 'Shared with me' to view it.\"", 'f"Files received on {label}"',
+                              'f"A file arrived on {label}. Open its vault to see everything received."'),
+    "app/core/audit_catalog.py": ('"File uploaded"', '"Share created"', '"Sign-in failed"', '"Signed in"',
+                                  '"Passkey added"'),
+}
+
+
+def test_what_the_previews_quote_is_what_the_app_says():
+    missing = [(path, line) for path, lines in _QUOTED.items() for line in lines if line not in _source(path)]
+    assert not missing, missing

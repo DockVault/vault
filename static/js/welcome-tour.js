@@ -358,12 +358,12 @@
             add(el('span', 'wt-p-crumbs'), el('b', null, 'Projects'), el('span', 'wt-p-sep', '/'), el('span', null, 'Q4 plans')),
             el('span', 'wt-p-grow'),
             pill('wt-p-find', 'search', 'Find in this folder'),
-            pill('btn btn-primary btn-sm wt-p-cta', 'upload', 'Upload'));
+            pill('btn btn-primary btn-sm wt-p-cta', 'upload', 'Upload File'));
         const table = el('div', 'wt-p-table');
         add(table,
             add(el('div', 'wt-p-row wt-p-th'), el('span', null, 'Name'), el('span', 'wt-p-num', 'Size'),
                 el('span', 'wt-p-num wt-p-when', 'Modified')),
-            fileRow('folder', 'Drafts', '12 items', 'Today'),
+            fileRow('folder', 'Drafts', '—', 'Today'),
             fileRow('image', 'Site photo.jpg', '3.4 MB', 'Today', el('span', 'wt-p-thumb')),
             fileRow('file-text', 'Kick-off notes.pdf', '1.2 MB', 'Yesterday'),
             fileRow('file', 'Budget 2027.xlsx', '248 KB', 'Mon'),
@@ -371,52 +371,60 @@
         return add(win, head, table);
     }
 
-    function uploadRow(iconName, name, sub, percent, state) {
+    // A row of the upload tray as the app draws it: the name, the line under it (for a failed upload, why, in the
+    // error's colour) and the bar, then the row's buttons.
+    function uploadRow(name, sub, percent, state, buttons) {
         const fill = el('span', 'wt-p-fill' + (state ? ' is-' + state : ''));
         fill.style.width = percent + '%';
+        const controls = el('span', 'wt-p-upbtns');
+        (buttons || []).forEach((b) => controls.appendChild(add(el('span', 'wt-p-upbtn'), icon(b))));
         return add(el('div', 'wt-p-up'),
-            add(el('span', 'wt-p-ficon wt-p-ficon-' + iconName), icon(iconName)),
             add(el('span', 'wt-p-upmain'), el('span', 'wt-p-label', name),
-                el('span', 'wt-p-sub' + (state === 'warn' ? ' is-warn' : ''), sub),
-                add(el('span', 'wt-p-bar'), fill)));
+                el('span', 'wt-p-sub' + (state === 'error' ? ' is-error' : ''), sub),
+                add(el('span', 'wt-p-bar'), fill)),
+            controls);
     }
 
     function previewUpload() {
         const win = frame('wt-p-upload');
         const drop = add(el('div', 'wt-p-drop'),
             add(el('span', 'wt-p-dropicon'), icon('upload')),
-            el('b', null, 'Drop files to upload'),
-            el('span', null, 'to Projects / Q4 plans'));
+            el('b', null, 'Drop files here to upload'),
+            el('span', null, 'or click "Upload File" button'));
+        // The header counts what is still going (a failed upload is not); a failed one says why, and its Resume
+        // carries on from where it stopped.
         const tray = add(el('div', 'wt-p-tray'),
-            add(el('div', 'wt-p-trayhead'), el('span', null, 'Uploads · 2 active'), icon('x')),
-            uploadRow('film', 'Site survey.mp4', '64% · 1.2 GB of 1.9 GB', 64),
-            uploadRow('archive', 'Drawings.zip', 'Connection lost · resuming at 41%', 41, 'warn'),
-            uploadRow('file-text', 'Kick-off notes.pdf', 'Done · 1.2 MB', 100, 'done'));
+            add(el('div', 'wt-p-trayhead'), el('span', null, 'Uploads · 1 active'), icon('x')),
+            uploadRow('Drawings.zip', 'Failed to fetch', 41, 'error', ['play', 'x']),
+            uploadRow('Site survey.mp4', 'Uploading · 64% · 1.9 GB', 64, null, ['pause', 'x']),
+            uploadRow('Kick-off notes.pdf', 'Done · 100% · 1.2 MB', 100, 'done', []));
         return add(win, drop, tray);
     }
 
+    // The vaults page and the dialog that opens a vault: a zero-knowledge vault, still locked, and the passphrase
+    // that unlocks the key in this browser; where there are none here, a vault with a password of its own.
     function previewZeroKnowledge(f) {
         const zk = !!(f && f.zeroKnowledge);
         const win = frame('wt-p-zk');
-        const vaultCard = (cls, iconName, name, badge, desc, files, size) => add(el('div', 'wt-p-vcard' + cls),
-            add(el('div', 'wt-p-vtop'), add(el('span', 'wt-p-tile'), icon(iconName)),
+        const standard = () => pill('vault-badge vault-badge-std', 'vault', 'Standard');
+        const vaultCard = (cls, locked, name, badge, desc, files, members) => add(el('div', 'wt-p-vcard' + cls),
+            add(el('div', 'wt-p-vtop'), add(el('span', 'wt-p-tile'), icon(locked ? 'lock' : 'vault')),
                 add(el('span', 'wt-p-vname'), el('b', null, name), badge)),
             el('span', 'wt-p-vdesc', desc),
-            add(el('span', 'wt-p-meta'), pill(null, 'file', files), pill(null, 'hard-drive', size)));
+            add(el('span', 'wt-p-meta'), pill(null, 'folder', files), pill(null, 'users', members)));
         const cards = add(el('div', 'wt-p-vcol'),
-            vaultCard('', 'lock', 'Contracts', zk ? pill('vault-badge vault-badge-zk', 'shield', 'Zero-knowledge')
-                : pill('vault-badge vault-badge-std', 'vault', 'Standard'), 'Signed agreements and offers', '56 files', '412 MB'),
-            vaultCard(' is-second', 'vault', 'Projects', pill('vault-badge vault-badge-std', 'vault', 'Standard'),
-                'Plans, drafts and photos', '248 files', '3.1 GB'));
-        const field = add(el('span', 'wt-p-input'), icon('key'), el('span', 'wt-p-dots', '••••••••••••'), icon('eye'));
+            zk ? vaultCard('', true, 'Contracts', pill('vault-badge vault-badge-zk', 'shield', 'Zero-knowledge'),
+                '••••••', '•• files', '•• members')
+                : vaultCard('', false, 'Contracts', standard(), 'Signed agreements and offers', '56 files', '3 members'),
+            vaultCard(' is-second', false, 'Projects', standard(), 'Plans, drafts and photos', '248 files', '6 members'));
         const prompt = add(el('div', 'wt-p-prompt'),
-            add(el('div', 'wt-p-prompthead'), icon(zk ? 'key' : 'lock'),
-                el('b', null, zk ? 'Unlock with your encryption key' : 'This vault has a password')),
-            el('span', 'wt-p-fieldlabel', zk ? 'Passphrase' : 'Vault password'),
-            field,
-            add(el('div', 'wt-p-promptfoot'),
-                el('span', 'wt-p-note', zk ? 'Decrypted in this browser only' : 'Asked again after 15 minutes'),
-                pill('btn btn-primary btn-sm', 'unlock', 'Unlock')));
+            add(el('div', 'wt-p-dhead'), el('b', null, zk ? 'Unlock encryption key' : 'Unlock "Contracts"'), icon('x')),
+            add(el('div', 'wt-p-dbody'),
+                el('span', 'wt-p-msg', zk ? 'Enter your encryption passphrase to unlock zero-knowledge vaults.'
+                    : 'This vault is password-protected. Enter its password to unlock it.'),
+                add(el('span', 'wt-p-input'), el('span', 'wt-p-dots', '••••••••••••'))),
+            add(el('div', 'wt-p-dfoot'), el('span', 'btn btn-secondary btn-sm', 'Cancel'),
+                el('span', 'btn btn-primary btn-sm', 'Confirm')));
         return add(win, cards, prompt);
     }
 
@@ -424,118 +432,115 @@
         return el('span', 'wt-p-avatar wt-p-tone-' + tone, initials);
     }
 
-    function previewShare() {
+    const AUDIENCE = { users: 'Specific users', departments: 'Departments', anyone_internal: 'Anyone internal with the link' };
+
+    function chip(text) {
+        return add(el('span', 'wt-p-chip'), el('span', null, text), icon('x'));
+    }
+
+    // The share dialog as it is with the tag the slide's words were read from (readFeatures, share.tag): who can
+    // claim, the recipients only where people are named, view only and the expiry only where the tag offers them.
+    function previewShare(f) {
+        const tag = (f && f.share && f.share.tag) || { name: 'Normal', audience: 'users', viewOnly: null, ends: false };
         const win = frame('wt-p-dialog');
-        const head = add(el('div', 'wt-p-dhead'), add(el('b', null), icon('link'), el('span', null, 'Share')), icon('x'));
+        const select = (label, value) => add(el('div', 'wt-p-field'), el('span', 'wt-p-fieldlabel', label),
+            add(el('span', 'wt-p-select'), el('span', null, value), icon('chevron-down')));
+        const people = (label, a, b) => add(el('div', 'wt-p-field'), el('span', 'wt-p-fieldlabel', label),
+            add(el('span', 'wt-p-chips'), chip(a), chip(b)));
+        const head = add(el('div', 'wt-p-dhead'), el('b', null, 'Share'), icon('x'));
         const body = add(el('div', 'wt-p-dbody'),
             add(el('p', 'wt-p-dline'), el('span', null, 'Sharing: '), el('b', null, 'Q4 plans')),
-            add(el('div', 'wt-p-field'), el('span', 'wt-p-fieldlabel', 'Who can claim this'),
-                add(el('span', 'wt-p-select'), el('span', null, 'Selected people'), icon('chevron-down'))),
-            add(el('div', 'wt-p-field'), el('span', 'wt-p-fieldlabel', 'Recipients'),
-                add(el('span', 'wt-p-chips'),
-                    add(el('span', 'wt-p-chip'), avatar('MP', 1), el('span', null, 'maria')),
-                    add(el('span', 'wt-p-chip'), avatar('NG', 2), el('span', null, 'nikos')),
-                    add(el('span', 'wt-p-chip'), avatar('SD', 3), el('span', null, 'sofia')))),
-            add(el('div', 'wt-p-check'), add(el('span', 'wt-p-box'), icon('check')),
-                el('span', null, 'View only, with no Download button')),
-            add(el('div', 'wt-p-field wt-p-half'), el('span', 'wt-p-fieldlabel', 'Expires after (days)'),
-                add(el('span', 'wt-p-select'), el('span', 'wt-p-mono', '30'), icon('calendar'))));
+            // Side by side here, so what the tag offers below them is in view.
+            add(el('div', 'wt-p-pair'), select('Classification tag', tag.name),
+                select('Who can claim this', AUDIENCE[tag.audience] || tag.audience)),
+            tag.audience === 'users' ? people('Recipients', 'maria', 'nikos') : null,
+            tag.audience === 'departments' ? people('Recipient departments', 'Finance', 'Legal') : null,
+            tag.viewOnly ? add(el('div', 'wt-p-check'), add(el('span', 'wt-p-box'), icon('check')),
+                el('span', null, tag.viewOnly === 'view'
+                    ? 'View only (recipients can view files in the browser, with no Download button)'
+                    : 'View only (recipients see names and sizes; they cannot open or download)')) : null,
+            tag.ends ? add(el('div', 'wt-p-field wt-p-half'), el('span', 'wt-p-fieldlabel', 'Expires after (days, optional)'),
+                add(el('span', 'wt-p-select'), el('span', 'wt-p-mono', '30'))) : null);
         const foot = add(el('div', 'wt-p-dfoot'), el('span', 'btn btn-secondary btn-sm', 'Close'),
             el('span', 'btn btn-primary btn-sm', 'Create share'));
         return add(win, head, body, foot);
     }
 
-    function securityRow(iconName, title, sub, badge) {
-        return add(el('div', 'wt-p-srow'),
-            add(el('span', 'wt-p-ficon'), icon(iconName)),
-            add(el('span', 'wt-p-upmain'), el('span', 'wt-p-label', title), el('span', 'wt-p-sub', sub)),
-            badge ? el('span', 'badge badge-success', badge) : null);
+    // The bell's list, as the app shows it: its header, then each notice's title, its text and when.
+    function notices(items) {
+        const list = add(el('div', 'wt-p-notifs'),
+            add(el('div', 'wt-p-nhead'), el('b', null, 'Notifications'), el('span', 'wt-p-markall', 'Mark all read')));
+        items.forEach((n, i) => list.appendChild(add(el('div', 'wt-p-nitem' + (i === 0 ? ' is-unread' : '')),
+            add(el('span', 'wt-p-nbody'), el('span', 'wt-p-ntitle', n[0]), el('span', 'wt-p-ntext', n[1]),
+                el('span', 'wt-p-ntime', n[2])),
+            icon('x'))));
+        return list;
     }
 
-    function previewSignIn(f) {
-        const passkeys = !!(f && f.passkeys);
-        const win = frame('wt-p-dialog wt-p-account');
-        const head = add(el('div', 'wt-p-dhead'), add(el('b', null), icon('settings'), el('span', null, 'Your account')),
-            icon('x'));
-        // The notice the account gets when how it signs in changes, as the app shows it.
-        const notice = add(el('div', 'wt-p-notice'), add(el('span', 'wt-p-ficon'), icon('bell')),
-            add(el('span', 'wt-p-upmain'),
-                el('span', 'wt-p-label', passkeys ? 'A passkey was added to your account' : 'Two-factor authentication is on'),
-                el('span', 'wt-p-sub', 'Just now, from Your account')));
-        const body = add(el('div', 'wt-p-dbody'),
-            notice,
-            el('span', 'wt-p-section', 'Two-factor authentication'),
-            securityRow('shield', 'Authenticator app', '8 recovery codes remaining', 'On'),
-            passkeys ? el('span', 'wt-p-section', 'Passkeys') : null,
-            passkeys ? securityRow('key', 'This laptop', 'Added today · used to sign in', 'Active') : null,
-            passkeys ? securityRow('key', 'Phone', 'Added 2 days ago', null) : null,
-            passkeys ? null : el('span', 'wt-p-section', 'Change password'),
-            passkeys ? null : securityRow('lock', 'Password', 'Changed 3 months ago', null));
-        return add(win, head, body);
+    // The notice of a change to the account's sign-in that this deployment can make.
+    function accountNotice(f, when) {
+        if (f.passkeys) return ['A passkey was added to your account', 'You added the passkey "This laptop" to your account.', when];
+        if (f.authenticator) return ['An authenticator app was set up for your account', 'You set up an authenticator app for your account.', when];
+        return ['Your account was unlocked', 'An administrator unlocked your account.', when];
     }
 
-    function eventRow(tone, initials, who, what, target, when, bad) {
-        return add(el('div', 'wt-p-event' + (bad ? ' is-bad' : '')),
-            avatar(initials, tone),
-            add(el('span', 'wt-p-etext'), el('b', null, who), el('span', null, ' ' + what + ' '),
-                target ? el('b', null, target) : null),
-            el('span', 'wt-p-num wt-p-time', when));
+    // Your account, with what it says of the second factor and the passkeys, and beside it the bell's notice.
+    function previewSignIn(features) {
+        const f = features || {};
+        const win = frame('wt-p-signin');
+        const status = f.authenticator
+            ? 'Two-factor authentication is on (authenticator app' + (f.passkeys ? ' and 2 passkeys' : '')
+                + '). 8 recovery codes remaining.'
+            : 'Two-factor authentication is on (passkey).';
+        const key = (label, sub) => add(el('div', 'wt-p-krow'), el('span', 'wt-p-label', label), el('span', 'wt-p-sub', sub));
+        const account = add(el('div', 'wt-p-pane wt-p-account'),
+            add(el('div', 'wt-p-dhead'), add(el('b', null), icon('settings'), el('span', null, 'Your account')), icon('x')),
+            add(el('div', 'wt-p-dbody'),
+                el('span', 'wt-p-section', 'Two-factor authentication'),
+                el('span', 'wt-p-msg', status),
+                f.authenticator ? add(el('div', 'wt-p-btnrow'), el('span', 'btn btn-secondary btn-sm', 'Regenerate recovery codes'),
+                    el('span', 'btn btn-secondary btn-sm', 'Turn off')) : null,
+                f.passkeys ? el('span', 'wt-p-section', 'Passkeys') : null,
+                f.passkeys ? key('This laptop', 'Added 1 Dec 2026 · last used 4 Dec 2026 · on one device') : null,
+                f.passkeys ? key('Phone', 'Added 28 Nov 2026 · never used · synced across devices') : null));
+        return add(win, account, notices([accountNotice(f, '4 Dec 2026, 09:41')]));
     }
 
-    // One limit of the plan: what is used of it, with a bar when there is a limit to fill.
-    function meter(label, used, limit, ratio) {
-        const box = add(el('div', 'wt-p-meter'),
-            add(el('div', 'wt-p-mhead'), el('span', null, label),
-                add(el('span', 'wt-p-mono'), el('b', null, used), el('span', null, limit ? ' / ' + limit : ' used'))));
-        if (limit) {
-            const fill = el('span', 'wt-p-fill');
-            fill.style.width = Math.max(3, Math.min(100, Math.round(ratio * 100))) + '%';
-            box.appendChild(add(el('span', 'wt-p-bar'), fill));
-        } else {
-            box.appendChild(el('span', 'wt-p-nolimit', 'No limit'));
+    function activityRow(time, label, who, tone, channel, bad) {
+        return add(el('div', 'wt-p-arow' + (bad ? ' is-bad' : '')),
+            el('span', 'wt-p-num wt-p-atime', time),
+            el('span', 'wt-p-alabel', label),
+            add(el('span', 'wt-p-who'), avatar(who.slice(0, 2).toUpperCase(), tone), el('span', 'wt-p-label', who)),
+            el('span', 'wt-p-ach', channel));
+    }
+
+    // An administrator's Activity page (its events by the names the audit log gives them), or anyone else's bell,
+    // with only the notices this deployment can send them.
+    function previewActivity(features) {
+        const f = features || {};
+        if (!f.activity) {
+            const items = [];
+            if (f.sharing) items.push(['nikos shared a folder with you', 'Open \'Shared with me\' to view it.', '4 Dec 2026, 09:41']);
+            if (f.uploadLinks) {
+                items.push(['Files received on Contracts intake',
+                    'A file arrived on Contracts intake. Open its vault to see everything received.', '4 Dec 2026, 08:15']);
+            }
+            items.push(accountNotice(f, '3 Dec 2026, 17:02'));
+            return add(frame('wt-p-bell'), notices(items));
         }
-        return box;
-    }
-
-    function previewActivity(f) {
-        const activity = !!(f && f.activity);
-        const plan = f && f.plan;
         const win = frame('wt-p-activity');
         const head = add(el('div', 'wt-p-head'),
-            add(el('span', 'wt-p-tile'), icon(activity ? 'activity' : 'bell')),
-            el('b', 'wt-p-htitle', activity ? 'Activity' : 'Notifications'),
+            el('b', 'wt-p-htitle', 'Activity'),
+            add(el('span', 'wt-p-live'), el('span', 'wt-p-livedot'), el('span', null, 'Live')),
             el('span', 'wt-p-grow'),
-            activity ? add(el('span', 'wt-p-seg'), el('span', 'is-on', 'Events'), el('span', null, 'Sign-ins'),
-                el('span', null, 'Blocks')) : el('span', 'wt-p-sub', 'Mark all read'));
-        if (plan) {
-            const unlimited = plan.exempt;
-            const vaultLimit = unlimited ? null : plan.vaultLimit;
-            const storageLimit = unlimited ? null : plan.storageLimit;
-            add(win, head, add(el('div', 'wt-p-plan'),
-                meter('Storage', bytes(plan.storage), storageLimit !== null ? bytes(storageLimit) : '',
-                    storageLimit ? plan.storage / storageLimit : 0),
-                meter('Vaults', String(plan.vaults), vaultLimit !== null ? String(vaultLimit) : '',
-                    vaultLimit ? plan.vaults / vaultLimit : 0)));
-        } else {
-            win.appendChild(head);
-        }
-        const list = el('div', 'wt-p-events');
-        if (activity) {
-            add(list,
-                eventRow(1, 'MP', 'maria', 'uploaded', 'Budget 2027.xlsx', '2 min'),
-                eventRow(2, 'NG', 'nikos', 'opened', 'Q4 plans', '18 min'),
-                eventRow(3, 'YO', 'You', 'shared', 'Contracts', '1 h'),
-                eventRow(4, 'SD', 'sofia', 'was refused a', 'sign-in', '3 h', true),
-                eventRow(1, 'MP', 'maria', 'signed in with a', 'passkey', '5 h'));
-        } else {
-            add(list,
-                eventRow(2, 'NG', 'nikos', 'shared', 'Q4 plans', '5 min'),
-                eventRow(1, 'MP', 'maria', 'added you to', 'Contracts', '1 h'),
-                eventRow(3, 'UL', 'Upload link', 'received', '3 files', '2 h'),
-                eventRow(4, 'YO', 'You', 'added a', 'passkey', '1 d'));
-        }
-        win.appendChild(list);
-        return win;
+            add(el('span', 'wt-p-seg'), el('span', 'is-on', '24 h'), el('span', null, '7 d'), el('span', null, '30 d')));
+        const list = add(el('div', 'wt-p-events'),
+            activityRow('09:41:12', 'File uploaded', 'maria', 1, f.sftp ? 'SFTP' : 'Web'),
+            f.sharing ? activityRow('09:38:05', 'Share created', 'nikos', 2, 'Web') : null,
+            activityRow('09:22:47', 'Sign-in failed', 'sofia', 3, 'Web', true),
+            activityRow('09:20:31', 'Signed in', 'maria', 1, 'Web'),
+            f.passkeys ? activityRow('08:57:10', 'Passkey added', 'maria', 1, 'Web') : null);
+        return add(win, head, list);
     }
 
     // ---- the dialog -----------------------------------------------------------------------------------------------
