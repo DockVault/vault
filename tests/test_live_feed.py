@@ -23,6 +23,7 @@ from datetime import timedelta
 
 import pytest
 
+from _async_run import run_coroutine
 from _bare_api_env import set_bare_api_env
 
 set_bare_api_env()
@@ -166,7 +167,7 @@ class World:
                 return await scenario()
             finally:
                 await live_feed.stop()
-        return asyncio.run(main())
+        return run_coroutine(main())
 
     @staticmethod
     def hub():
@@ -685,7 +686,7 @@ def test_the_session_check_runs_in_a_thread_of_its_own_never_on_the_loop(monkeyp
         finally:
             await live_feed.stop()
 
-    worst = asyncio.run(main())
+    worst = run_coroutine(main())
     assert worst < 0.2, f"the loop was held {worst * 1000:.0f} ms"
     assert len(threads["sessions"]) >= 3 and len(threads["rights"]) >= 3, threads
     assert all(name.startswith("live-socket-check") for name in threads["sessions"] + threads["rights"]), threads
@@ -945,7 +946,7 @@ def test_each_server_process_has_a_subscription_of_its_own():
             finally:
                 await live_feed.stop()
         try:
-            results[n] = asyncio.run(main())
+            results[n] = run_coroutine(main())
         except BaseException as e:  # noqa: BLE001 -- reported below
             errors.append(f"{n}: {type(e).__name__}: {e}")
             both.abort()
@@ -990,7 +991,7 @@ def test_a_subscription_made_again_at_once_waits_for_the_last_one_to_close():
         finally:
             await live_feed.stop()
 
-    asyncio.run(main())
+    run_coroutine(main())
 
 
 def test_a_subscription_waits_for_every_earlier_one_still_closing_and_keeps_its_state():
@@ -1032,7 +1033,7 @@ def test_a_subscription_waits_for_every_earlier_one_still_closing_and_keeps_its_
         finally:
             await live_feed.stop()
 
-    asyncio.run(main())
+    run_coroutine(main())
 
 
 def test_a_socket_that_ends_before_it_sends_is_sent_nothing_that_was_waiting():
@@ -1056,7 +1057,7 @@ def test_a_socket_that_ends_before_it_sends_is_sent_nothing_that_was_waiting():
         finally:
             await live_feed.stop()
 
-    asyncio.run(main())
+    run_coroutine(main())
 
 
 # --------------------------------------------------------------------------- the denylist, all at once
