@@ -5284,6 +5284,8 @@ async function openCreateShareModal(targetType, targetId, targetName) {
     try { policy = await apiRequest('/share-policy', { silent: true }); }
     catch (e) { policy = { sharing_enabled: false, tags: [] }; }
     await loadSftpPolicyGroups().catch(() => {});  // for the department picker (idempotent)
+    // Whether only contacts may be shared with here, known before the audiences are offered.
+    if (typeof AccountPages !== 'undefined') await AccountPages.discoveryPolicy();
     // The tags are this dialog's only if it was not opened again meanwhile; then they are kept and shown in one
     // step, with nothing awaited between.
     if (seq !== _shareCreate.seq) return;
@@ -5294,7 +5296,18 @@ async function openCreateShareModal(targetType, targetId, targetName) {
 function populateShareTags() {
     const tagSel = document.getElementById('share-tag-select');
     const submitBtn = document.getElementById('share-create-submit');
-    const tags = (_shareCreate.policy && _shareCreate.policy.tags) || [];
+    // Where shares name people one by one only, a tag that names no people is no tag this person can use here.
+    const oneByOne = sharingWithContactsOnly();
+    const offered = (_shareCreate.policy && _shareCreate.policy.tags) || [];
+    const tags = oneByOne ? offered.filter(t => (t.allowed_audiences || []).indexOf('users') !== -1) : offered;
+    if (oneByOne && offered.length && !tags.length && _shareCreate.policy.sharing_enabled) {
+        tagSel.disabled = false;
+        tagSel.replaceChildren(_el('option', null, 'No tags available'));
+        _shareSetError(SHARE_ONE_BY_ONE);
+        if (submitBtn) submitBtn.disabled = true;
+        _shareToggleRecipientGroups(null);
+        return;
+    }
     tagSel.disabled = false;
     if (!_shareCreate.policy || !_shareCreate.policy.sharing_enabled || tags.length === 0) {
         tagSel.replaceChildren(_el('option', null, 'No tags available'));
@@ -5321,8 +5334,15 @@ function onShareTagChange() {
     const t = currentShareTag();
     const audSel = document.getElementById('share-audience-select');
     if (!t) { audSel.replaceChildren(); _shareToggleRecipientGroups(null); return; }
-    const auds = t.allowed_audiences || [];
-    audSel.replaceChildren(...auds.map(a => { const o = _el('option', null, _SHARE_AUD_LABEL[a] || a); o.value = a; return o; }));
+    // Where people share only with their contacts, a share names people one by one: the tag's other audiences (a
+    // department, anyone with the link) are not offered, as the server refuses them.
+    const contactsOnly = sharingWithContactsOnly();
+    const auds = (t.allowed_audiences || []).filter(a => !contactsOnly || a === 'users');
+    audSel.replaceChildren(...Array.from(auds, a => {
+        const o = _el('option', null, contactsOnly && a === 'users' ? 'Your contacts' : (_SHARE_AUD_LABEL[a] || a));
+        o.value = a;
+        return o;
+    }));
     const voGroup = document.getElementById('share-viewonly-group');
     const voInput = document.getElementById('share-view-only');
     _shareViewOnlyLabel(t);
@@ -5381,6 +5401,22 @@ function renderShareUserChips() {
     }));
 }
 
+// The people a picker may offer from a search's answer: where people share only with their contacts, the contacts
+// among them (static/js/account-pages.js, pickable); else all of them.
+async function pickablePeople(users) {
+    return typeof AccountPages !== 'undefined' ? AccountPages.pickable(users) : (Array.isArray(users) ? users : []);
+}
+
+// Whether a share or a vault's access names people one by one only here (no department, no anyone with the link),
+// as far as the page knows now: the server refuses the others (static/js/account-pages.js, oneByOne).
+function sharingWithContactsOnly() {
+    return typeof AccountPages !== 'undefined' && AccountPages.oneByOne();
+}
+
+// What the share dialog says when no tag lets this person name people one by one (the server's own words).
+const SHARE_ONE_BY_ONE = 'Here people are shared with one by one, through their contacts: choose the people to share '
+    + 'with, not a department or anyone who has the link.';
+
 let _shareUserSearchTimer = null, _shareUserSearchSeq = 0;
 async function shareUserSearch(q) {
     q = (q || '').trim();
@@ -5388,7 +5424,8 @@ async function shareUserSearch(q) {
     if (!q) { results.replaceChildren(); return; }
     const seq = ++_shareUserSearchSeq;
     try {
-        const users = await apiRequest('/users/search?q=' + encodeURIComponent(q), { silent: true });
+        const found = await apiRequest('/users/search?q=' + encodeURIComponent(q), { silent: true });
+        const users = await pickablePeople(found);
         if (seq !== _shareUserSearchSeq) return;  // a newer keystroke superseded this result
         results.replaceChildren(...(users || []).slice(0, 8).map(u => {
             const row = _el('button', 'pick-row', u.username); row.type = 'button';
@@ -22769,7 +22806,10 @@ async function loadVaultGroupAccess() {
         ]);
         const accessList = Array.isArray(access) ? access : [];
         const accessIds = new Set(accessList.map(a => a.group_id));
-        const addable = (Array.isArray(groups) ? groups : []).filter(g => !accessIds.has(g.id));
+        // Where people share only with their contacts no department is given access (the server refuses it).
+        if (typeof AccountPages !== 'undefined') await AccountPages.discoveryPolicy();
+        const oneByOne = sharingWithContactsOnly();
+        const addable = oneByOne ? [] : (Array.isArray(groups) ? groups : []).filter(g => !accessIds.has(g.id));
         // Department access rendered as the SAME .data-table as the per-user permissions table:
         // member count, an inline editable access level (the grant endpoint upserts), granted date,
         // and revoke. Member counts come from /groups (admin only) and degrade to a dash otherwise.
@@ -22812,8 +22852,17 @@ async function loadVaultGroupAccess() {
                 ? 'No departments exist yet. Create departments in the admin Groups area, then grant them access here.'
                 : 'No departments have access yet — only the owner and individually-added users can open this vault. Use “Add a department” above to grant a whole department access.'}</div>`;
         }
+        if (oneByOne && !accessList.length) body = '';      // no word of adding one: the note below says why
         el.replaceChildren();
         el.insertAdjacentHTML('beforeend', addRow + body);
+        if (oneByOne) {
+            // Said in the server's own words (app/core/contacts.py, CONTACTS_ONLY_DEPARTMENT).
+            const note = document.createElement('p');
+            note.className = 'text-tertiary text-sm p-sm vga-one-by-one';
+            note.textContent = 'Here people are given access one by one, through their contacts, so a department '
+                + 'cannot be given access.';
+            el.insertBefore(note, el.firstChild);
+        }
         const addBtn = document.getElementById('vga-add-btn');
         if (addBtn) addBtn.onclick = () => {
             const gid = document.getElementById('vga-group-select').value;
@@ -22823,6 +22872,8 @@ async function loadVaultGroupAccess() {
         // Inline access change — grant endpoint upserts, so re-POSTing updates in place (matches users).
         el.querySelectorAll('select.vga-level-select').forEach(sel => {
             sel.addEventListener('change', () => addVaultGroupAccess(sel.dataset.groupId, sel.value));
+            // A department's access is not changed where people are given access one by one: it may only go.
+            if (oneByOne) sel.disabled = true;
         });
         el.querySelectorAll('.vga-remove').forEach(b => { b.onclick = () => removeVaultGroupAccess(b.dataset.groupId); });
         el.querySelectorAll('.vga-members').forEach(b => { b.onclick = () => openGroupMembersModal(b.dataset.groupId, b.dataset.groupName); });
@@ -22932,7 +22983,7 @@ async function runVaultGrantSearch() {
         const gsel = document.getElementById('vault-grant-group-filter');
         const gid = gsel && gsel.value && gsel.value !== 'all' ? gsel.value : '';
         const url = `/users/search?q=${encodeURIComponent(q)}${gid ? `&group_id=${encodeURIComponent(gid)}` : ''}`;
-        const users = await apiRequest(url, { silent: true });
+        const users = await pickablePeople(await apiRequest(url, { silent: true }));
         if (seq !== vaultGrantSearchSeq) return;  // a newer search (or modal reopen) superseded this one
         vaultGrantState.results = (Array.isArray(users) ? users : []).filter(u => !vaultGrantState.excluded.has(u.id));
         renderVaultGrantList();
@@ -24604,7 +24655,8 @@ function onNoteRecipientSearch() {
     if (q.length < 2) { results.replaceChildren(); return; }
     _noteSearchTimer = setTimeout(async () => {
         try {
-            const users = await apiRequest('/users/search?q=' + encodeURIComponent(q), { silent: true });
+            const users = await pickablePeople(await apiRequest('/users/search?q=' + encodeURIComponent(q),
+                { silent: true }));
             results.replaceChildren();
             (users || []).slice(0, 8).forEach(u => {
                 const row = _el('button', 'btn btn-ghost btn-sm', u.username || u.email || u.id);

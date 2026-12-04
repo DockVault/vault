@@ -61,11 +61,15 @@ const menu = document.createElement('div'); menu.className = 'profile-menu activ
 const item = document.createElement('button'); item.id = 'my-plan-btn'; item.hidden = true; menu.appendChild(item);
 const findItem = document.createElement('button'); findItem.id = 'find-me-btn'; findItem.hidden = true;
 menu.appendChild(findItem);
+const contactsItem = document.createElement('button'); contactsItem.id = 'contacts-btn'; contactsItem.hidden = true;
+menu.appendChild(contactsItem);
 const asked = [];
+let policyAsks = 0;      // GET /discovery-policy, read at each sign-in for the pickers: counted apart
 let answers = {};
 global.apiRequest = async (path, options) => {
     const key = ((options || {}).method || 'GET') + ' ' + path;
-    asked.push(key);
+    if (key === 'GET /discovery-policy') policyAsks += 1;
+    else asked.push(key);
     if (!Object.prototype.hasOwnProperty.call(answers, key)) throw new Error('Not arranged: ' + key);
     if (answers[key] instanceof Error) throw answers[key];
     return answers[key];
@@ -196,7 +200,7 @@ answers = { 'GET /account/plan': new Error('down') };
 await P.openMyPlan();
 const failed = shown().text;
 let release;
-global.apiRequest = () => new Promise((r) => { release = r; });
+global.apiRequest = (path) => new Promise((r) => { if (path === '/account/plan') release = r; });
 const opening = P.openMyPlan();
 P.sessionKnown(null);
 P.sessionKnown({ is_temp_session: false });
@@ -433,3 +437,300 @@ out({ statusBefore, afterSignOut, switchOn: document.querySelector('#privacy-fin
     assert got["statusBefore"] == "Saving…"
     assert got["afterSignOut"] == "", "an answer after sign-out draws nothing"
     assert got["switchOn"] is True, "the later opening's answer stands"
+
+
+# --------------------------------------------------------------------------- Contacts
+
+CONTACTS = r"""
+const tick = () => new Promise((r) => setTimeout(r, 0));
+const settle = async () => { for (let i = 0; i < 6; i += 1) await tick(); };
+const lists = () => {
+    const b = document.getElementById('contacts-modal-body');
+    const section = (key) => {
+        const s = b.querySelector('section[data-list="' + key + '"]');
+        return s ? { title: s.querySelector('h4').textContent,
+                     rows: Array.from(s.querySelectorAll('.contact-row'), (r) => [r.querySelector('.contact-name')
+                         .textContent, Array.from(r.querySelectorAll('button'), (x) => x.getAttribute('aria-label'))]),
+                     empty: s.querySelector('p') ? s.querySelector('p').textContent : null } : null;
+    };
+    return { incoming: section('incoming'), outgoing: section('outgoing'), contacts: section('contacts'),
+             status: b.querySelector('.privacy-status').textContent,
+             failed: b.querySelector('.privacy-status').classList.contains('is-error'),
+             label: b.querySelector('label[for="contact-username"]').textContent,
+             input: b.querySelector('#contact-username') };
+};
+const filled = {
+    'GET /contacts': { contacts: [{ id: 'c1', username: 'cy', since: '2026-11-30T10:00:00' }] },
+    'GET /contacts/requests': {
+        incoming: [{ id: 'r1', from: { id: 'u2', username: 'bo' }, created_at: '2026-12-01T09:00:00' }],
+        outgoing: [{ id: 'r2', to: { id: 'u3', username: 'di' }, created_at: '2026-12-02T09:00:00',
+                     state: 'pending' }] },
+};
+"""
+
+
+def _contacts(body: str):
+    return _node(CONTACTS + body)
+
+
+def test_contacts_lists_requests_both_ways_and_contacts_with_named_actions():
+    got = _contacts("""
+P.sessionKnown({ is_temp_session: false });
+answers = Object.assign({ 'GET /discovery-policy': { share_with_contacts_only: true } }, filled);
+contactsItem.click();
+await settle();
+out(Object.assign(lists(), { input: null, title: document.getElementById('contacts-modal-title').textContent,
+                             role: document.getElementById('contacts-modal').getAttribute('role') }));
+""")
+    assert got["title"] == "Contacts" and got["role"] == "dialog"
+    assert got["label"] == "Their exact username"
+    assert got["incoming"] == {"title": "Asking to add you (1)", "empty": None,
+                               "rows": [["bo", ["Accept bo as a contact", "Decline the request from bo"]]]}
+    assert got["outgoing"] == {"title": "Waiting for an answer (1)", "empty": None,
+                               "rows": [["di", ["Withdraw your request to di"]]]}
+    assert got["contacts"] == {"title": "Your contacts (1)", "empty": None,
+                               "rows": [["cy", ["Remove cy from your contacts"]]]}
+
+
+def test_a_request_is_answered_in_the_same_words_whoever_it_was_for_and_nothing_is_looked_up():
+    got = _contacts("""
+P.sessionKnown({ is_temp_session: false });
+answers = Object.assign({ 'GET /discovery-policy': {}, 'POST /contacts/requests': { status: 'sent' } }, filled);
+await P.openContacts();
+await settle();
+const sent = [];
+const real = global.apiRequest;
+global.apiRequest = async (path, options) => {
+    if ((options || {}).method === 'POST') sent.push(JSON.parse(options.body));
+    return real(path, options);
+};
+const said = [];
+for (const name of ['nosuchperson', 'hidden-one', 'Bo ']) {
+    lists().input.value = name;
+    document.querySelector('.contact-ask .btn-primary').click();
+    await settle();
+    said.push([lists().status, lists().failed, lists().input.value]);
+}
+lists().input.value = '   ';
+document.querySelector('.contact-ask .btn-primary').click();
+await settle();
+out({ said, sent, blank: lists().status, looked: asked.filter((a) => a.indexOf('lookup') !== -1) });
+""")
+    words = ("Sent. If someone here has exactly that username and lets you find them, they see your request, "
+             "unless too many are waiting for them already. If they had asked you first, you are contacts now.",
+             False, "")
+    assert got["said"] == [list(words)] * 3, "no such person, someone hidden and someone found are said alike"
+    assert got["sent"] == [{"username": "nosuchperson"}, {"username": "hidden-one"}, {"username": "Bo "}], \
+        "the username goes as typed: the server compares it exactly"
+    assert got["blank"] == "Type the username of the person you want to add."
+    assert got["looked"] == []
+
+
+def test_accept_decline_withdraw_and_remove_go_to_their_routes_and_draw_again():
+    got = _contacts("""
+P.sessionKnown({ is_temp_session: false });
+answers = Object.assign({ 'GET /discovery-policy': {},
+    'POST /contacts/requests/r1/accept': { status: 'accepted' },
+    'POST /contacts/requests/r1/decline': { status: 'declined' },
+    'DELETE /contacts/requests/r2': { status: 'withdrawn' },
+    'DELETE /contacts/c1': { status: 'removed' } }, filled);
+global.showConfirm = async () => true;
+await P.openContacts();
+await settle();
+const said = [];
+const press = async (label) => {
+    Array.from(document.querySelectorAll('#contacts-modal button')).find((b) => b.getAttribute('aria-label') === label)
+        .click();
+    await settle();
+    said.push(lists().status);
+};
+await press('Accept bo as a contact');
+await press('Decline the request from bo');
+await press('Withdraw your request to di');
+await press('Remove cy from your contacts');
+answers['DELETE /contacts/c1'] = Object.assign(new Error('No such contact.'), { status: 404 });
+await press('Remove cy from your contacts');
+out({ said, failed: lists().failed,
+      writes: asked.filter((a) => !a.startsWith('GET')), reads: asked.filter((a) => a === 'GET /contacts').length });
+""")
+    assert got["writes"] == ["POST /contacts/requests/r1/accept", "POST /contacts/requests/r1/decline",
+                             "DELETE /contacts/requests/r2", "DELETE /contacts/c1", "DELETE /contacts/c1"]
+    assert got["said"] == ["bo is now your contact.", "Declined. bo is not told.", "Request withdrawn.",
+                           "cy is no longer your contact.", "No such contact."]
+    assert got["failed"] is True
+    assert got["reads"] == 6, "drawn again after each answer"
+
+
+def test_a_notice_about_a_request_opens_contacts_and_a_temporary_credential_gets_none():
+    got = _contacts("""
+global._NOTIF_TARGET_OPEN = {};
+vm.runInThisContext(fs.readFileSync('static/js/account-pages.js', 'utf8'), { filename: 'account-pages.js' });
+const Q = window.AccountPages;
+Q.sessionKnown({ is_temp_session: true });
+const temporary = contactsItem.hidden;
+await Q.openContacts();
+const tempAsked = asked.filter((a) => a.indexOf('/contacts') !== -1);
+Q.sessionKnown({ is_temp_session: false });
+const ownSession = contactsItem.hidden;
+answers = Object.assign({ 'GET /discovery-policy': {} }, filled);
+_NOTIF_TARGET_OPEN['#contacts']();
+await settle();
+const opened = document.getElementById('contacts-modal').classList.contains('active');
+Q.sessionKnown(null);
+out({ temporary, tempAsked, ownSession, opened, after: contactsItem.hidden,
+      text: document.getElementById('contacts-modal-body').textContent });
+""")
+    assert got == {"temporary": True, "tempAsked": [], "ownSession": False, "opened": True, "after": True, "text": ""}
+
+
+def test_pickers_offer_only_contacts_where_people_share_only_with_them():
+    got = _contacts("""
+const found = [{ id: 'c1', username: 'cy' }, { id: 'x9', username: 'cyrus' }];
+answers = { 'GET /discovery-policy': { share_with_contacts_only: true }, 'GET /contacts': filled['GET /contacts'] };
+P.sessionKnown({ is_temp_session: false });
+const only = await P.pickable(found);
+global.currentUser = { id: 'a', role: 'admin' };
+const admin = await P.pickable(found);
+global.currentUser = { id: 'u', role: 'user' };
+answers['GET /contacts'] = new Error('down');
+P.sessionKnown({ is_temp_session: false });
+const unread = await P.pickable(found);
+answers = { 'GET /discovery-policy': { share_with_contacts_only: false } };
+P.sessionKnown({ is_temp_session: false });
+const open = await P.pickable(found);
+const openFlag = P.contactsOnly();
+out({ only, admin, unread, open, openFlag, policyAsks });
+""")
+    assert got["only"] == [{"id": "c1", "username": "cy"}]
+    assert got["admin"] == [{"id": "c1", "username": "cy"}, {"id": "x9", "username": "cyrus"}], \
+        "an administrator acting as one is not bound by the rule"
+    assert got["unread"] == [], "contacts that could not be read offer nobody"
+    assert got["open"] == [{"id": "c1", "username": "cy"}, {"id": "x9", "username": "cyrus"}]
+    assert got["openFlag"] is False
+    assert got["policyAsks"] == 3, "read again for each sign-in"
+
+
+def test_every_people_picker_and_the_share_audiences_follow_the_contacts_rule():
+    assert APP.count("pickablePeople(") == 4, "one helper, used by the three people searches"
+    assert "const users = await pickablePeople(found);" in APP                                # share dialog
+    assert "const users = await pickablePeople(await apiRequest(url, { silent: true }));" in APP  # vault access
+    assert "const users = await pickablePeople(await apiRequest('/users/search?q=' + encodeURIComponent(q)," in APP
+    tags = APP.index("function onShareTagChange()")
+    body = APP[tags:APP.index("\n}\n", tags)]
+    assert "const auds = (t.allowed_audiences || []).filter(a => !contactsOnly || a === 'users');" in body
+    assert "'Your contacts'" in body
+    opens = APP.index("_shareCreate.policy = policy;")
+    assert "await AccountPages.discoveryPolicy();" in APP[opens - 400:opens]
+    groups = APP.index("async function loadVaultGroupAccess()")
+    body = APP[groups:APP.index("\n}\n", groups)]
+    assert "const addable = oneByOne ? [] :" in body and "cannot be given access." in body
+    assert "if (oneByOne) sel.disabled = true;" in body, "a department's access is not changed there either"
+    assert "if (oneByOne && !accessList.length) body = '';" in body
+    assert "await AccountPages.discoveryPolicy();" in body
+    tags = APP.index("function populateShareTags()")
+    body = APP[tags:APP.index("\n}\n", tags)]
+    assert "offered.filter(t => (t.allowed_audiences || []).indexOf('users') !== -1)" in body
+    assert "_shareSetError(SHARE_ONE_BY_ONE);" in body
+    assert "function sharingWithContactsOnly() {\n    return typeof AccountPages !== 'undefined' && " \
+           "AccountPages.oneByOne();" in APP
+
+
+def test_the_menu_offers_contacts_hidden():
+    item = re.search(r'<button[^>]*id="contacts-btn"[^>]*>', INDEX)
+    assert item and " hidden" in item.group(0)
+    assert INDEX.index('id="contacts-btn"') < INDEX.index('id="dropdown-logout-btn"')
+    assert "/contacts/lookup" not in JS, "the page never looks a person up: a request is sent as typed"
+
+
+
+def test_a_second_press_while_one_is_answered_sends_nothing_and_the_keyboard_lands_on_what_was_said():
+    got = _contacts("""
+P.sessionKnown({ is_temp_session: false });
+answers = Object.assign({ 'GET /discovery-policy': {} }, filled);
+await P.openContacts();
+await settle();
+let release;
+const real = global.apiRequest;
+const writes = [];
+global.apiRequest = (path, options) => {
+    if ((options || {}).method === 'POST') { writes.push(path); return new Promise((r) => { release = r; }); }
+    return real(path, options);
+};
+const accept = () => Array.from(document.querySelectorAll('#contacts-modal button'))
+    .find((b) => b.getAttribute('aria-label') === 'Accept bo as a contact');
+accept().click();
+accept().click();
+release({ status: 'accepted' });
+await settle();
+out({ writes, focused: document.activeElement === document.querySelector('#contacts-modal .privacy-status') });
+""")
+    assert got == {"writes": ["/contacts/requests/r1/accept"], "focused": True}
+
+
+def test_remove_waits_for_the_persons_word_and_enter_sends_a_request():
+    got = _contacts("""
+P.sessionKnown({ is_temp_session: false });
+answers = Object.assign({ 'GET /discovery-policy': {}, 'POST /contacts/requests': { status: 'sent' },
+                          'DELETE /contacts/c1': { status: 'removed' } }, filled);
+global.showConfirm = async () => false;
+await P.openContacts();
+await settle();
+Array.from(document.querySelectorAll('#contacts-modal button'))
+    .find((b) => b.getAttribute('aria-label') === 'Remove cy from your contacts').click();
+await settle();
+const input = document.querySelector('#contact-username');
+input.value = 'di';
+input.dispatch('keydown', { key: 'Enter' });
+await settle();
+out(asked.filter((a) => !a.startsWith('GET')));
+""")
+    assert got == ["POST /contacts/requests"], "a remove the person did not confirm sends nothing"
+
+
+def test_the_policy_is_asked_again_after_no_answer_and_the_contacts_after_a_change():
+    got = _contacts("""
+answers = { 'GET /discovery-policy': new Error('down') };
+P.sessionKnown({ is_temp_session: false });
+await tick();
+answers = { 'GET /discovery-policy': { share_with_contacts_only: true, one_by_one: true },
+            'GET /contacts': filled['GET /contacts'], 'GET /contacts/requests': filled['GET /contacts/requests'],
+            'POST /contacts/requests/r1/accept': { status: 'accepted' } };
+const found = [{ id: 'c1', username: 'cy' }, { id: 'u2', username: 'bo' }];
+const before = await P.pickable(found);
+const oneByOne = P.oneByOne();
+await P.openContacts();
+await settle();
+answers['GET /contacts'] = { contacts: [{ id: 'c1', username: 'cy' }, { id: 'u2', username: 'bo' }] };
+Array.from(document.querySelectorAll('#contacts-modal button'))
+    .find((b) => b.getAttribute('aria-label') === 'Accept bo as a contact').click();
+await settle();
+const after = await P.pickable(found);
+global.currentUser = { id: 'a', role: 'admin' };
+const admin = [P.oneByOne(), P.contactsOnly()];
+global.currentUser = { id: 'u', role: 'user' };
+answers['GET /discovery-policy'] = { share_with_contacts_only: false, one_by_one: true };
+P.sessionKnown({ is_temp_session: false });
+await P.discoveryPolicy();
+out({ policyAsks, before, oneByOne, after, admin, reachDefault: [P.oneByOne(), P.contactsOnly()] });
+""")
+    assert got["policyAsks"] == 3, "an answer that did not come is asked again"
+    assert got["before"] == [{"id": "c1", "username": "cy"}]
+    assert got["oneByOne"] is True
+    assert got["after"] == [{"id": "c1", "username": "cy"}, {"id": "u2", "username": "bo"}], \
+        "a contact just accepted is offered at once"
+    assert got["admin"] == [False, False], "an administrator acting as one is narrowed by neither"
+    assert got["reachDefault"] == [True, False], \
+        "a deployment default of contacts refuses departments, while people who allow anyone may still be picked"
+
+
+def test_a_policy_answered_with_nothing_is_asked_again():
+    got = _contacts("""
+answers = { 'GET /discovery-policy': null };
+P.sessionKnown({ is_temp_session: false });
+await tick();
+const unknown = P.oneByOne();
+answers = { 'GET /discovery-policy': { share_with_contacts_only: false, one_by_one: true } };
+await P.discoveryPolicy();
+out({ unknown, known: P.oneByOne(), policyAsks });
+""")
+    assert got == {"unknown": False, "known": True, "policyAsks": 2}

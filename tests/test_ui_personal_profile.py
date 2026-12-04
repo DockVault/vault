@@ -163,3 +163,48 @@ def test_a_person_turns_on_being_found_by_exact_username_and_hides_from_contacts
     page.click("#profile-btn")
     page.click("#find-me-btn")
     expect(page.locator("#privacy-hidden")).to_be_checked()
+
+
+# --------------------------------------------------------------------------- Contacts
+
+def _api_token(name, password):
+    r = requests.post(f"{BASE_URL}/auth/login", json={"username": name, "password": password}, timeout=30,
+                      verify=False)
+    assert r.status_code == 200, r.text[:300]
+    return r.json()["access_token"]
+
+
+def test_a_request_by_exact_username_is_answered_alike_and_accepted_by_its_target(page: Page, browser, person):
+    asker, password = person("a")
+    target, target_password = person("t")
+    token = _api_token(target, target_password)
+    r = requests.put(f"{BASE_URL}/account/privacy", json={"findable_by": "anyone"},
+                     headers={"Authorization": f"Bearer {token}"}, timeout=30, verify=False)
+    assert r.status_code == 200, r.text[:300]
+    sign_in(page, asker, password)
+    page.click("#profile-btn")
+    page.click("#contacts-btn")
+    dialog = page.locator("#contacts-modal")
+    expect(dialog).to_be_visible()
+    status = dialog.locator(".privacy-status")
+    said = []
+    for name in ("nobody-" + uuid.uuid4().hex[:8], target):
+        dialog.get_by_label("Their exact username").fill(name)
+        with page.expect_response(lambda r: r.url.endswith("/contacts/requests") and r.request.method == "POST"):
+            dialog.get_by_role("button", name="Send request").click()
+        expect(status).to_contain_text("Sent.")
+        said.append(status.text_content())
+    assert said[0] == said[1], "no such person and a person found are said alike"
+    expect(dialog.locator('section[data-list="outgoing"]')).to_contain_text(target)
+
+    other = browser.new_context(ignore_https_errors=True, base_url=BASE_URL)
+    try:
+        second = other.new_page()
+        sign_in(second, target, target_password)
+        second.click("#profile-btn")
+        second.click("#contacts-btn")
+        box = second.locator("#contacts-modal")
+        box.get_by_role("button", name=f"Accept {asker} as a contact").click()
+        expect(box.locator('section[data-list="contacts"]')).to_contain_text(asker)
+    finally:
+        other.close()

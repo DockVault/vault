@@ -61,3 +61,30 @@
 .privacy-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-sm); }
 .privacy-status { margin: 0; color: var(--text-secondary); }
 .privacy-status.is-error { color: var(--error); }
+
+/* Contacts. */
+.contact-ask {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-sm);
+    margin: var(--space-md) 0 4px;
+}
+.contact-ask-label { flex-basis: 100%; font-weight: 600; color: var(--text-primary); }
+.contact-ask .form-control { flex: 1 1 200px; min-width: 0; }
+.contacts-section { margin-top: var(--space-md); }
+.contacts-heading { margin: 0 0 var(--space-sm); font-size: var(--text-base); color: var(--text-primary); }
+.contact-list { list-style: none; margin: 0; padding: 0; }
+.contact-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-sm);
+    padding: var(--space-sm) 0;
+    border-bottom: 1px solid var(--line, var(--surface-3));
+}
+.contact-row:last-child { border-bottom: 0; }
+.contact-who { display: flex; flex-direction: column; min-width: 0; }
+.contact-name { font-weight: 600; color: var(--text-primary); overflow-wrap: anywhere; }
+.contact-actions { display: flex; flex-wrap: wrap; gap: 6px; }

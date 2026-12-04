@@ -5,6 +5,9 @@
  *   and the extras, zero-knowledge vaults and public links), their own numbers and nobody else's.
  * - Who can find me: their privacy (GET and PUT /account/privacy): whether people may find them by their exact
  *   username, whether their contacts may, and who may share with them.
+ * - Contacts: their contacts and contact requests (ask by exact username; accept, decline, withdraw, remove), also
+ *   opened by a notice about a request. A request that went nowhere and one delivered are said in the same words.
+ * And what the people pickers of the app may offer (pickable): contacts only where people share only with them.
  *
  * Each page is a dialog (role="dialog", named by its heading; static/js/dialogs.js moves focus into it, keeps Tab
  * inside and closes it on Escape), built with createElement and textContent only. The menu items stay hidden until
@@ -83,18 +86,23 @@
     let own = false;           // the session is the account's own (not a temporary credential's)
     let turn = 0;              // counts sign-ins and sign-outs: an answer for an earlier one draws nothing
 
-    const MENU_ITEMS = ['my-plan-btn', 'find-me-btn'];
+    const MENU_ITEMS = ['my-plan-btn', 'find-me-btn', 'contacts-btn'];
 
     // From app.js once GET /auth/session has answered (null: not answered, or signed out).
     function sessionKnown(session) {
         turn += 1;
         own = !!(session && typeof session === 'object' && !session.is_temp_session && !session.is_scoped_temp);
+        // What a picker may offer is read again for each sign-in, before the first picker opens.
+        discovery = null;
+        discoveryKnown = null;
+        contactsRead = null;
+        if (own) discoveryPolicy();
         MENU_ITEMS.forEach((itemId) => {
             const item = document.getElementById(itemId);
             if (item) item.hidden = !own;
         });
         if (!own) {
-            ['my-plan-modal', 'find-me-modal'].forEach((modalId) => {
+            ['my-plan-modal', 'find-me-modal', 'contacts-modal'].forEach((modalId) => {
                 const modal = document.getElementById(modalId);
                 if (modal) {
                     modal.classList.remove('active');
@@ -441,6 +449,269 @@
         page.body.removeAttribute('aria-busy');
     }
 
+    // ---- Contacts -------------------------------------------------------------------------------------------------
+    // GET /contacts and GET /contacts/requests; POST /contacts/requests {username}, typed exactly; accept, decline,
+    // withdraw, remove. The server answers a request "sent" whatever came of it (nobody has that name, they hide from
+    // the sender, they have too many requests waiting, or it was delivered) and lists as the sender's only a request it
+    // delivered, which it delivers only to someone the sender may find: the page says the same words in every case.
+
+    // Said after a request, whatever came of it: who it was for is not said to the sender either way.
+    const REQUEST_SENT = 'Sent. If someone here has exactly that username and lets you find them, they see your '
+        + 'request, unless too many are waiting for them already. If they had asked you first, you are contacts now.';
+
+    function shortDate(iso) {
+        if (typeof iso !== 'string' || !iso) return '';
+        const d = new Date(/(Z|[+-]\d\d:\d\d)$/.test(iso) ? iso : iso + 'Z');
+        if (isNaN(d.getTime())) return '';
+        try { return d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }); }
+        catch (_) { return d.toISOString().slice(0, 10); }
+    }
+
+    function actionButton(label, cls, name, onClick) {
+        const b = el('button', 'btn btn-sm ' + cls, label);
+        b.type = 'button';
+        b.setAttribute('aria-label', name);
+        b.addEventListener('click', () => { onClick(b); });
+        return b;
+    }
+
+    function personRow(name, detail, buttons) {
+        const item = el('li', 'contact-row');
+        const who = el('div', 'contact-who');
+        who.appendChild(el('span', 'contact-name', name));
+        if (detail) who.appendChild(el('span', 'contact-detail text-secondary text-sm', detail));
+        const acts = el('div', 'contact-actions');
+        buttons.forEach((b) => acts.appendChild(b));
+        add(item, who, acts);
+        return item;
+    }
+
+    function listSection(key, title, emptyText, rows) {
+        const section = el('section', 'contacts-section');
+        section.setAttribute('data-list', key);
+        const heading = el('h4', 'contacts-heading', title + (rows.length ? ' (' + rows.length + ')' : ''));
+        heading.id = 'contacts-' + key + '-title';
+        section.setAttribute('aria-labelledby', heading.id);
+        section.appendChild(heading);
+        if (!rows.length) {
+            section.appendChild(el('p', 'text-secondary text-sm', emptyText));
+            return section;
+        }
+        const list = el('ul', 'contact-list');
+        rows.forEach((r) => list.appendChild(r));
+        section.appendChild(list);
+        return section;
+    }
+
+    // The page as opened: `holder` the lists are drawn into, `status` its line, `drawing` how many times it was drawn
+    // (an answer for an earlier drawing of the same page draws nothing over a later one), `busy` while an answer to
+    // Accept, Decline, Withdraw, Remove or Send is awaited (a second press then does nothing).
+    function drawContactLists(page) {
+        page.drawing += 1;
+        return drawLists(page, page.drawing);
+    }
+
+    async function drawLists(page, drawing) {
+        let lists = null;
+        let requests = null;
+        try {
+            const answers = await Promise.all([request('/contacts'), request('/contacts/requests')]);
+            lists = answers[0];
+            requests = answers[1];
+        } catch (_) { lists = null; }
+        if (page.asked !== turn || drawing !== page.drawing) return;
+        if (!lists || !requests) {
+            page.holder.replaceChildren(el('p', 'text-secondary', 'Your contacts could not be loaded. Try again in a '
+                + 'moment.'));
+            return;
+        }
+        const act = async (path, method, done) => {
+            if (page.busy) return;
+            page.busy = true;
+            try {
+                await request(path, { method });
+                if (page.asked !== turn) return;
+                page.say(done);
+            } catch (e) {
+                if (page.asked !== turn) return;
+                page.say((e && e.message) || 'That did not work. Try again in a moment.', true);
+            } finally {
+                page.busy = false;
+            }
+            contactsRead = null;      // the pickers read the contacts again
+            await drawContactLists(page);
+            page.line.focus();        // the button pressed is drawn again: the keyboard goes to what was said
+        };
+        const incoming = (Array.isArray(requests.incoming) ? requests.incoming : []).filter((r) => r && r.from);
+        const outgoing = (Array.isArray(requests.outgoing) ? requests.outgoing : []).filter((r) => r && r.to);
+        const contacts = Array.isArray(lists.contacts) ? lists.contacts : [];
+        page.holder.replaceChildren(
+            listSection('incoming', 'Asking to add you', 'Nobody is asking to add you.',
+                incoming.reduce((rows, r) => rows.concat([personRow(r.from.username,
+                    'asked ' + shortDate(r.created_at), [
+                    actionButton('Accept', 'btn-primary', 'Accept ' + r.from.username + ' as a contact',
+                        () => act('/contacts/requests/' + encodeURIComponent(r.id) + '/accept', 'POST',
+                            r.from.username + ' is now your contact.')),
+                    actionButton('Decline', 'btn-secondary', 'Decline the request from ' + r.from.username,
+                        () => act('/contacts/requests/' + encodeURIComponent(r.id) + '/decline', 'POST',
+                            'Declined. ' + r.from.username + ' is not told.')),
+                ])]), [])),
+            listSection('outgoing', 'Waiting for an answer', 'You are not waiting for anyone to answer.',
+                outgoing.reduce((rows, r) => rows.concat([personRow(r.to.username, 'asked ' + shortDate(r.created_at), [
+                    actionButton('Withdraw', 'btn-secondary', 'Withdraw your request to ' + r.to.username,
+                        () => act('/contacts/requests/' + encodeURIComponent(r.id), 'DELETE', 'Request withdrawn.')),
+                ])]), [])),
+            listSection('contacts', 'Your contacts', 'You have no contacts yet.',
+                contacts.reduce((rows, c) => rows.concat([personRow(c.username,
+                    c.since ? 'since ' + shortDate(c.since) : '', [
+                        actionButton('Remove', 'btn-secondary', 'Remove ' + c.username + ' from your contacts',
+                            async () => {
+                                if (page.busy) return;
+                                // Nothing is removed without the person saying so.
+                                const sure = typeof showConfirm === 'function'
+                                    && await showConfirm(c.username + ' stops being your contact, and you stop being '
+                                        + 'theirs. What you already share with each other stays.',
+                                        'Remove ' + c.username + '?');
+                                if (!sure || page.asked !== turn) return;
+                                await act('/contacts/' + encodeURIComponent(c.id), 'DELETE',
+                                    c.username + ' is no longer your contact.');
+                            }),
+                    ])]), [])));
+    }
+
+    async function openContacts() {
+        closeMenu();
+        if (!own) return;
+        const box = dialog('contacts-modal', 'Contacts');
+        const intro = el('p', 'text-secondary text-sm', 'People you add as contacts can find you and share with you, '
+            + 'and you with them. To add someone, type their username exactly as they spell it.');
+        const row = el('div', 'contact-ask');
+        const input = el('input', 'form-control');
+        input.id = 'contact-username';
+        input.type = 'text';
+        input.setAttribute('autocomplete', 'off');
+        input.setAttribute('autocapitalize', 'none');
+        input.setAttribute('spellcheck', 'false');
+        input.setAttribute('maxlength', '255');
+        const label = el('label', 'contact-ask-label', 'Their exact username');
+        label.setAttribute('for', input.id);
+        const send = el('button', 'btn btn-primary', 'Send request');
+        send.type = 'button';
+        add(row, label, input, send);
+        const line = el('p', 'privacy-status text-sm');
+        line.setAttribute('role', 'status');
+        line.setAttribute('tabindex', '-1');
+        const holder = el('div', 'contact-lists');
+        holder.appendChild(el('p', 'text-secondary', 'Loading…'));
+        const page = {
+            asked: turn, holder, line, drawing: 0, busy: false,
+            // The line is emptied first, so the same words said again are read out again.
+            say(text, failed) {
+                line.textContent = '';
+                line.textContent = text;
+                line.classList.toggle('is-error', !!failed);
+            },
+        };
+        const ask = async () => {
+            const name = input.value;
+            if (page.busy) return;
+            if (!name.trim()) { page.say('Type the username of the person you want to add.', true); return; }
+            page.busy = true;
+            send.setAttribute('aria-disabled', 'true');
+            page.say('Sending…');
+            try {
+                await request('/contacts/requests', { method: 'POST', body: JSON.stringify({ username: name }) });
+                if (page.asked !== turn) return;
+                input.value = '';
+                page.say(REQUEST_SENT);
+            } catch (e) {
+                if (page.asked !== turn) return;
+                page.say((e && e.message) || 'The request was not sent. Try again in a moment.', true);
+            } finally {
+                page.busy = false;
+                send.removeAttribute('aria-disabled');
+            }
+            contactsRead = null;
+            await drawContactLists(page);
+        };
+        send.addEventListener('click', () => { ask().catch(() => {}); });
+        input.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') { e.preventDefault(); ask().catch(() => {}); }
+        });
+        box.body.replaceChildren(intro, row, line, holder);
+        box.modal.classList.add('active');
+        await drawContactLists(page);
+    }
+
+    // ---- who a picker offers --------------------------------------------------------------------------------------
+    // GET /discovery-policy, read once a sign-in (again after an answer that did not come): where people share only
+    // with their contacts (share_with_contacts_only), a people picker offers contacts only (the contacts read again
+    // after half a minute, and after the Contacts page changed them); where the contacts rule binds this person for
+    // what names nobody one by one (one_by_one), no department or anyone-with-the-link audience is offered, and no
+    // department is given access to a vault: the server refuses each. An administrator acting as one is bound by
+    // neither, and is not narrowed.
+    let discovery = null;
+    let discoveryKnown = null;
+    let contactsRead = null;
+
+    function discoveryPolicy() {
+        if (!discovery) {
+            const asked = turn;
+            const asking = request('/discovery-policy').then((answer) => {
+                const known = answer && typeof answer === 'object' ? answer : null;
+                if (asked === turn) {
+                    discoveryKnown = known;
+                    if (!known && discovery === asking) discovery = null;     // asked again next time
+                }
+                return asked === turn ? known : null;
+            }, () => {
+                if (asked === turn && discovery === asking) discovery = null;
+                return null;
+            });
+            discovery = asking;
+        }
+        return discovery;
+    }
+
+    function actingAdministrator() {
+        try { return typeof currentUser !== 'undefined' && !!currentUser && currentUser.role === 'admin'; }
+        catch (_) { return false; }
+    }
+
+    // Whether a people picker offers contacts only, as far as the page knows now.
+    function contactsOnly() {
+        return !actingAdministrator() && !!(discoveryKnown && discoveryKnown.share_with_contacts_only === true);
+    }
+
+    // Whether shares and a vault's access name people one by one only (no department, no anyone with the link).
+    function oneByOne() {
+        return !actingAdministrator() && !!(discoveryKnown && (discoveryKnown.one_by_one === true
+            || discoveryKnown.share_with_contacts_only === true));
+    }
+
+    function contactIds() {
+        const now = Date.now();
+        if (!contactsRead || now - contactsRead.at > 30000) {
+            contactsRead = { at: now, ids: request('/contacts').then((answer) => {
+                const ids = new Set();
+                (answer && Array.isArray(answer.contacts) ? answer.contacts : []).forEach((c) => ids.add(String(c.id)));
+                return ids;
+            }, () => null) };
+        }
+        return contactsRead.ids;
+    }
+
+    // The people of a search a picker may offer: all of them, or, where only contacts may be shared with, the
+    // contacts among them (none when the contacts could not be read: the server would refuse the others).
+    async function pickable(users) {
+        const list = Array.isArray(users) ? users : [];
+        await discoveryPolicy();
+        if (!contactsOnly()) return list;
+        const ids = await contactIds();
+        if (!ids) return [];
+        return list.filter((u) => u && ids.has(String(u.id)));
+    }
+
     // ---- wiring ---------------------------------------------------------------------------------------------------
 
     function start() {
@@ -448,10 +719,18 @@
         if (plan) plan.addEventListener('click', () => { openMyPlan().catch(() => {}); });
         const findMe = document.getElementById('find-me-btn');
         if (findMe) findMe.addEventListener('click', () => { openPrivacy().catch(() => {}); });
+        const contactsItem = document.getElementById('contacts-btn');
+        if (contactsItem) contactsItem.addEventListener('click', () => { openContacts().catch(() => {}); });
+        // The notices about contact requests open the page (app.js's notice targets: "#contacts").
+        try {
+            if (typeof _NOTIF_TARGET_OPEN === 'object' && _NOTIF_TARGET_OPEN) {
+                _NOTIF_TARGET_OPEN['#contacts'] = () => { openContacts().catch(() => {}); };
+            }
+        } catch (_) { /* the bell then only marks it read */ }
     }
 
     window.AccountPages = { sessionKnown, openMyPlan, planRows, bytes, openPrivacy, privacyView, privacyChanges,
-        findableOf };
+        findableOf, openContacts, pickable, contactsOnly, oneByOne, discoveryPolicy };
 
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
     else start();

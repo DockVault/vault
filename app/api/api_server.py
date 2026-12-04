@@ -21793,9 +21793,13 @@ async def discovery_policy(
     db: Session = Depends(get_db),
 ):
     """How people find each other on this deployment, for what the web app offers: ``directory_discovery``
-    (``prefix``, ``exact_username`` or ``off``), ``share_with_contacts_only``, and the shortest text a prefix search
-    takes."""
-    return contacts.policy_answer(contacts.policy(db))
+    (``prefix``, ``exact_username`` or ``off``), ``share_with_contacts_only``, the shortest text a prefix search
+    takes, and ``one_by_one``: whether the contacts rule binds the caller for what names nobody one by one (a share to
+    a department or to anyone inside by link, a vault's access for a department), which is then refused
+    (contacts.bound_to_contacts: share_with_contacts_only, or default_reachable_by contacts, for anyone not acting with
+    administrator power)."""
+    pol = contacts.policy(db)
+    return {**contacts.policy_answer(pol), "one_by_one": contacts.bound_to_contacts(current_user, pol)}
 
 
 @app.get("/account/privacy")

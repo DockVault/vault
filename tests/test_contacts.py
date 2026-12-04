@@ -288,7 +288,13 @@ def test_each_person_sets_their_own_privacy_within_the_policy(town):
     assert got["findable_by"] == "anyone", "kept for when the policy changes"
     assert got["default"] == {"findable_by": "nobody", "reachable_by": "anyone"}
     assert _call(w, api.discovery_policy, w.bob) == {"directory_discovery": "off", "share_with_contacts_only": True,
-                                                     "min_prefix": 2}
+                                                     "min_prefix": 2, "one_by_one": True}
+    # one_by_one: whether a share to a department or to anyone by link, and a department's access, are refused to the
+    # caller: under contacts-only sharing, and under a deployment default of contacts for who may share.
+    _policy(w, default_reachable_by="contacts")
+    assert _call(w, api.discovery_policy, w.bob)["one_by_one"] is True
+    _policy(w)
+    assert _call(w, api.discovery_policy, w.bob)["one_by_one"] is False, "nothing set: nothing is refused"
     # A value the code cannot read counts as the most closed one.
     pol = C.policy(blob={})
     assert (C.findable_in_force("bogus", pol), C.reachable_in_force("bogus", pol)) == ("nobody", "contacts")
