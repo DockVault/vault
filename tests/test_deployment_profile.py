@@ -51,7 +51,7 @@ OTHER = {"signup_enabled": True, "invite_enabled": True, "sharing_enabled": Fals
          "public_file_links_enabled": False, "public_receivers_enabled": False, "zero_knowledge_enabled": False,
          "default_user_quota": 7, "max_vaults_per_user": 9, "max_file_size": 300, "storage_counts_stored_bytes": False,
          "default_zero_knowledge_entitled": True, "default_public_links_entitled": True,
-         "directory_discovery": "prefix", "share_with_contacts_only": False, "default_findable_by": "nobody",
+         "directory_discovery": "prefix", "share_with_contacts_only": False, "default_findable_by": "contacts",
          "default_reachable_by": "anyone"}
 
 
@@ -134,7 +134,8 @@ def test_personal_without_on_demand_stops_the_start_and_says_why():
     ("directory_discovery", "prefix", "sets DIRECTORY_DISCOVERY to exact_username, and .env sets it to 'prefix'"),
     ("directory_discovery", "off", "sets DIRECTORY_DISCOVERY to exact_username, and .env sets it to 'off'"),
     ("share_with_contacts_only", False, "sets SHARE_WITH_CONTACTS_ONLY to true, and .env sets it to 'false'"),
-    ("default_findable_by", "nobody", "sets DEFAULT_FINDABLE_BY to anyone, and .env sets it to 'nobody'"),
+    ("default_findable_by", "anyone", "sets DEFAULT_FINDABLE_BY to nobody, and .env sets it to 'anyone'"),
+    ("default_findable_by", "contacts", "sets DEFAULT_FINDABLE_BY to nobody, and .env sets it to 'contacts'"),
     ("default_reachable_by", "anyone", "sets DEFAULT_REACHABLE_BY to contacts, and .env sets it to 'anyone'")])
 def test_an_env_line_that_sets_a_pinned_value_to_another_stops_the_start_naming_it(field, value, said):
     message = _refused(deployment_profile="personal", admin_surface="on_demand", **{field: value})
@@ -292,7 +293,7 @@ def test_personal_reads_the_preset_whatever_is_saved_and_leaves_the_saved_row(de
     assert _stored(deployment) == OTHER, "nothing is written"
     assert {k for k in P.PINNED if settings_registry._LISTED.get(k)} == P.PINNED, "every pinned key is listed"
     assert all(settings_registry.listed_locked(k) for k in P.PINNED)
-    assert P.DISCOVERY["default_findable_by"] == P.FINDABLE_DEFAULT == "anyone"
+    assert P.DISCOVERY["default_findable_by"] == P.FINDABLE_DEFAULT == "nobody"
     assert (P.STORED["default_user_quota"], P.STORED["max_vaults_per_user"], P.STORED["max_file_size"]) == (2, 3, 100)
 
 
@@ -364,11 +365,39 @@ def test_discovery_is_by_exact_username_only(deployment, town):
     with _signed_in(w, w.bob):
         assert b'"ada"' in _asgi("GET", "/users/search", b"", b"q=ad")[2], "standard: a prefix finds her"
     deployment.profile(P.PERSONAL)
+    _own(w, w.ada, findable_by="anyone")
     with _signed_in(w, w.bob):
         status, _h, out, _t = _asgi("GET", "/users/search", b"", b"q=ad")
         assert status == 200 and out == b"[]", out
         assert b'"ada"' in _asgi("GET", "/users/search", b"", b"q=ada")[2], "her exact username finds her"
         assert b'"ada"' not in _asgi("GET", "/users/search", b"", b"q=ada%40example.com")[2], "never her address"
+
+
+def test_a_person_who_chose_nothing_is_found_by_nobody_until_they_turn_it_on(deployment, town):
+    """Under personal a person who never chose is findable by nobody, even by their exact username, through the
+    people search and the contacts lookup; once they set findable_by to anyone (PUT /account/privacy) their exact
+    username finds them. Under standard nothing changes: a person who chose nothing is found as before."""
+    import json
+    w = town
+    _vault(w, w.bob, "Bob's")
+    _save(w, directory_discovery="exact_username")
+
+    def found():
+        with _signed_in(w, w.bob):
+            search = _asgi("GET", "/users/search", b"", b"q=ada")
+            lookup = _asgi("GET", "/contacts/lookup", b"", b"username=ada")
+        assert search[0] == 200 and lookup[0] == 200, (search, lookup)
+        return b'"ada"' in search[2], b'"ada"' in lookup[2]
+    assert found() == (True, True), "standard: a person who chose nothing is found by exact username"
+    deployment.profile(P.PERSONAL)
+    with w.factory() as db:
+        assert db.get(m.User, w.ada).findable_by is None, "she never chose"
+        assert C.privacy_answer(db.get(m.User, w.ada), C.policy(db))["in_force"]["findable_by"] == "nobody"
+    assert found() == (False, False), "personal: nobody finds a person who chose nothing"
+    with _signed_in(w, w.ada):
+        status, _h, out, _t = _asgi("PUT", "/account/privacy", json.dumps({"findable_by": "anyone"}).encode())
+    assert status == 200, out
+    assert found() == (True, True), "she turned it on: her exact username finds her"
 
 
 def test_people_reach_only_their_contacts_and_find_by_the_privacy_default(deployment, town):
@@ -387,10 +416,13 @@ def test_people_reach_only_their_contacts_and_find_by_the_privacy_default(deploy
         assert C.may_reach(db, db.get(m.User, w.ada), [w.bob], C.policy(db)) == {str(w.bob)}
         answer = C.privacy_answer(db.get(m.User, w.cy), C.policy(db))
     assert answer["in_force"]["findable_by"] == P.FINDABLE_DEFAULT and answer["in_force"]["reachable_by"] == "contacts"
-    # The default decided for these deployments: findable by anyone who types the exact username, until the person
-    # turns it off. Changing it is the one line FINDABLE_DEFAULT, and this one.
-    assert P.FINDABLE_DEFAULT == "anyone"
+    # The default decided for these deployments: findable by nobody, until the person turns it on. Changing it is
+    # the one line FINDABLE_DEFAULT, and this one.
+    assert P.FINDABLE_DEFAULT == "nobody"
     _vault(w, w.ada, "Ada's")
+    with _signed_in(w, w.ada):
+        assert b'"cy"' not in _asgi("GET", "/users/search", b"", b"q=cy")[2], "nobody finds cy, who chose nothing"
+    _own(w, w.cy, findable_by="anyone")
     with _signed_in(w, w.ada):
         assert b'"cy"' in _asgi("GET", "/users/search", b"", b"q=cy")[2], "a stranger finds cy by exact username"
     _own(w, w.cy, findable_by="nobody")

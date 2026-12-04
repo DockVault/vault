@@ -12,7 +12,7 @@ any endpoint, on either surface:
   provider makes no account at a first sign-in (it lets in only the accounts there are, and invitations);
 - people find each other by exact username only (DIRECTORY_DISCOVERY=exact_username) and share only with their
   accepted contacts (SHARE_WITH_CONTACTS_ONLY, and DEFAULT_REACHABLE_BY=contacts); a person who chose nothing is
-  findable as FINDABLE_DEFAULT says;
+  findable by nobody (FINDABLE_DEFAULT) until they turn it on themselves (PUT /account/privacy);
 - sharing on, the people search's department scope the whole deployment's;
 - public links (note, file and upload links) and zero-knowledge vaults offered, each only to a person given the extra
   (the per-person defaults off: the host command's ``set-entitlements`` gives them);
@@ -54,10 +54,10 @@ STANDARD = "standard"
 PERSONAL = "personal"
 PROFILES = (STANDARD, PERSONAL)
 
-# Who may find a person who chose nothing, under the personal profile: "anyone" is anyone who types their exact
-# username (the people search finds nobody by anything else). The one line to change for "only once they turn it
-# on": "nobody" (each person then turns it on for themselves, PUT /account/privacy).
-FINDABLE_DEFAULT = "anyone"
+# Who may find a person who chose nothing, under the personal profile: nobody. Each person turns it on for
+# themselves (PUT /account/privacy): "anyone" is then anyone who types their exact username (the people search finds
+# nobody by anything else), "contacts" their accepted contacts.
+FINDABLE_DEFAULT = "nobody"
 
 # Each person's default limits under the personal profile.
 STORAGE_GB = 2
