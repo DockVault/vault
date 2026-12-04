@@ -144,6 +144,50 @@ def test_put_keeps_it(db):
     assert kept == {SEEN: when, "theme": "light"}
 
 
+@pytest.mark.parametrize("stored", [None, {"theme": "dark"}])
+def test_the_row_it_merges_into_is_read_locked_for_writing(db, stored):
+    ada = _person(db, "ada")
+    if stored is not None:
+        db.add(UserPreference(user_id=ada.id, preferences=stored))
+        db.commit()
+    reads = []
+
+    @sa.event.listens_for(db, "do_orm_execute")
+    def _read(state):
+        if state.is_select and UserPreference.__mapper__ in state.all_mappers:
+            reads.append(state.statement._for_update_arg)
+    api.mark_welcome_tour_seen(current_user=ada, db=db)
+    # A preference saved meanwhile (PUT /users/me/preferences locks the same row) waits, and is not written over.
+    assert reads, "the row is read"
+    assert all(lock is not None and not lock.read for lock in reads), reads
+
+
+@pytest.mark.parametrize("theirs, kept", [({"theme": "dark", "ui": "v1"}, None),
+                                          ({SEEN: "2026-01-02T03:04:05Z", "theme": "light"}, "2026-01-02T03:04:05Z")])
+def test_a_row_another_request_made_meanwhile_gets_the_time_and_keeps_its_preferences(db, theirs, kept):
+    ada = _person(db, "ada")
+    other = sessionmaker(bind=db.get_bind())()
+    made = []
+
+    # Between this request's read (no row yet) and its write, another request (a second tab, say) makes the row.
+    @sa.event.listens_for(db, "before_flush")
+    def _meanwhile(session, flush_context, instances):
+        if not made:
+            made.append(True)
+            other.add(UserPreference(user_id=ada.id, preferences=dict(theirs)))
+            other.commit()
+    try:
+        answer = api.mark_welcome_tour_seen(current_user=ada, db=db)
+    finally:
+        other.close()
+    assert made
+    db.expire_all()
+    row = db.query(UserPreference).filter(UserPreference.user_id == ada.id).one()
+    when = kept or answer[SEEN]
+    assert answer == {SEEN: when}
+    assert row.preferences == dict(theirs, **{SEEN: when})
+
+
 # --------------------------------------------------------------------------- the page
 
 def test_the_page_loads_the_tour_from_files_and_offers_it_again_in_the_menu():
@@ -622,6 +666,72 @@ out({ waiting, after, aside, leftAlone, back, closedAside, replay, saved: asked.
     assert got["closedAside"] == {"open": False, "focusInModal": True, "watched": 0}
     assert got["replay"] == {"hidden": True, "focusInModal": True, "shown": True, "focused": True}
     assert got["saved"] == [], "stepping aside and a close that is not the person's keep nothing"
+
+
+def test_a_check_that_fails_or_is_overtaken_by_a_sign_out_opens_nothing_and_a_sign_out_closes_it():
+    got = _node("""
+const posts = () => asked.filter((a) => a.startsWith('POST')).length;
+const checks = () => asked.filter((a) => a === 'GET /auth/session').length;
+const signIn = () => { screen.classList.add('active'); changed(screen); };    // the page checks 900 ms later
+const signOut = () => { screen.classList.remove('active'); changed(screen); };
+const listening = () => (document.listeners.focusin || []).length;
+// No answer about the session, or about the preferences: nothing opens; the menu's item shows for a known session only.
+item.hidden = false;
+arrange({}, null, { 'GET /auth/session': new Error('down') });
+const noSession = { opened: await T.afterSignIn(), open: T.isOpen(), menu: item.hidden };
+arrange({}, null, { 'GET /users/me/preferences': new Error('down') });
+const noPrefs = { opened: await T.afterSignIn(), open: T.isOpen(), menu: item.hidden };
+// Signed out before the answers come in: the check is dropped, and so is the page's own, not yet begun.
+arrange({});
+signIn();
+const early = T.afterSignIn();
+signOut();
+const beforeAnswers = { opened: await early, open: T.isOpen(), menu: item.hidden };
+const counted = checks();
+await sleep(1000);
+const pagesOwn = { open: T.isOpen(), checks: checks() - counted };
+// Signed out while what the deployment offers is being read.
+let release;
+arrange({}, null, { 'GET /zk-enabled': new Promise((r) => { release = r; }) });
+signIn();
+const during = T.afterSignIn();
+await sleep(20);
+signOut();
+release({ zero_knowledge_enabled: true });
+const whileReading = { opened: await during, open: T.isOpen() };
+// Signed out while the tour waits for a dialog of the app: when the dialog closes, nothing opens.
+arrange({});
+const modal = document.createElement('div'); modal.className = 'modal active'; document.body.appendChild(modal);
+signIn();
+const waiting = T.afterSignIn();
+await sleep(50);
+signOut();
+modal.classList.remove('active');
+const whileWaiting = { opened: await waiting, open: T.isOpen() };
+// Signed in, the page opens it; signed out, it closes and keeps nothing, and the menu's item goes.
+signIn();
+await sleep(1000);
+const opened = { open: T.isOpen(), listening: listening(), menu: item.hidden };
+const before = posts();
+signOut();
+const closed = { open: T.isOpen(), root: !!root(), posts: posts() - before, menu: item.hidden, listening: listening(),
+                 html: document.documentElement.classList.contains('wt-open') };
+// Opened and closed again: one listener while open, none after.
+T.open({ features: {}, first: false });
+const again = listening();
+T.close();
+out({ noSession, noPrefs, beforeAnswers, pagesOwn, whileReading, whileWaiting, opened, closed,
+      again: [again, listening()] });
+""")
+    assert got["noSession"] == {"opened": False, "open": False, "menu": True}
+    assert got["noPrefs"] == {"opened": False, "open": False, "menu": False}
+    assert got["beforeAnswers"] == {"opened": False, "open": False, "menu": True}, "a dropped answer shows no menu item"
+    assert got["pagesOwn"] == {"open": False, "checks": 0}, "a sign-out cancels the check the sign-in set off"
+    assert got["whileReading"] == {"opened": False, "open": False}
+    assert got["whileWaiting"] == {"opened": False, "open": False}
+    assert got["opened"] == {"open": True, "listening": 1, "menu": False}
+    assert got["closed"] == {"open": False, "root": False, "posts": 0, "menu": True, "listening": 0, "html": False}
+    assert got["again"] == [1, 0]
 
 
 def test_a_close_the_server_did_not_keep_does_not_bring_the_tour_back():
