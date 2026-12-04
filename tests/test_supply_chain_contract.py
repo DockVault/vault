@@ -484,10 +484,14 @@ def test_scanner_exceptions_are_code_backed_narrow_and_documented():
             "`CVE-2026-88823`, `CVE-2026-95691`, `CVE-2026-95692` and `CVE-2026-107496`, all rated Low by "
             "OpenSSL), bound to Alpine's `libssl3` and `libcrypto3` 3.5.9-r0, which the build's `apk upgrade` "
             "replaces with the patched 3.5.9-r1;") in flat
-    assert ("and the five findings of OpenSSL's advisories of 17 and 24 November 2026 (`CVE-2026-107494`, "
-            "`CVE-2026-124709`, `CVE-2026-121482`, `CVE-2026-84786` and `CVE-2026-107493`, all rated Low by "
-            "OpenSSL), bound to Alpine's `libssl3` and `libcrypto3` 3.5.9-r1, which the build's `apk upgrade` "
-            "replaces with OpenSSL 3.5.10 (3.5.10-r0), the release that fixes them.") in flat
+    # Those two advisories hold seven findings for 3.5, and 3.5.10 fixes all of them: the record says which five had
+    # a statement and names the two that never did, so it is not read as the whole of what 3.5.10 fixes.
+    assert ("and five of the seven findings of OpenSSL's advisories of 17 and 24 November 2026 "
+            "(`CVE-2026-107494`, `CVE-2026-124709`, `CVE-2026-121482`, `CVE-2026-84786` and `CVE-2026-107493`, "
+            "all rated Low by OpenSSL), bound to Alpine's `libssl3` and `libcrypto3` 3.5.9-r1, which the build's "
+            "`apk upgrade` replaces with OpenSSL 3.5.10 (3.5.10-r0), the release that fixes all seven. The other "
+            "two, `CVE-2026-35190` and `CVE-2026-84785` (also rated Low by OpenSSL), never had a statement") in flat
+    assert "the five findings of OpenSSL's advisories of 17 and 24 November" not in flat
     assert "Fourteen earlier statements were removed" in flat
     assert "vulnerable_code_not_in_execute_path" in flat
     assert "`pkg:generic/python@3.14.10` subcomponent" in flat

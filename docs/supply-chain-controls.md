@@ -115,11 +115,12 @@ Alpine's `zlib` 1.3.2-r0, which the build's `apk upgrade` replaces with the fixe
 findings of OpenSSL's advisory of 10 November 2026 (`CVE-2026-88822`, `CVE-2026-88823`,
 `CVE-2026-95691`, `CVE-2026-95692` and `CVE-2026-107496`, all rated Low by OpenSSL), bound to
 Alpine's `libssl3` and `libcrypto3` 3.5.9-r0, which the build's `apk upgrade` replaces with the
-patched 3.5.9-r1; and the five findings of OpenSSL's advisories of 17 and 24 November 2026
+patched 3.5.9-r1; and five of the seven findings of OpenSSL's advisories of 17 and 24 November 2026
 (`CVE-2026-107494`, `CVE-2026-124709`, `CVE-2026-121482`, `CVE-2026-84786` and `CVE-2026-107493`,
 all rated Low by OpenSSL), bound to Alpine's `libssl3` and `libcrypto3` 3.5.9-r1, which the build's
-`apk upgrade` replaces with OpenSSL 3.5.10 (3.5.10-r0), the release that fixes them. The first four
-suppressed nothing. The five statements of 10 November were published only with 0.35.1; the images
+`apk upgrade` replaces with OpenSSL 3.5.10 (3.5.10-r0), the release that fixes all seven. The other
+two, `CVE-2026-35190` and `CVE-2026-84785` (also rated Low by OpenSSL), never had a statement: the
+scan did not report either as High, so neither stopped a release. The first four suppressed nothing. The five statements of 10 November were published only with 0.35.1; the images
 of 0.33.9, 0.34.4 and 0.35.0 carry 3.5.9-r0 without them. The five of 17 and 24 November were
 published only with 0.36.0; the images of 0.33.10, 0.34.5 and 0.35.2 carry 3.5.9-r1 without them.
 Before the local scan, the workflow renders the template
