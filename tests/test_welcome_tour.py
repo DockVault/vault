@@ -372,6 +372,7 @@ const opened = await T.afterSignIn();
 const c = card();
 const first = { opened, open: T.isOpen(), role: c.getAttribute('role'), modal: c.getAttribute('aria-modal'),
     labelled: c.getAttribute('aria-labelledby'), titleId: document.querySelector('.wt-copy .wt-title').id,
+    described: c.getAttribute('aria-describedby'), textId: document.querySelector('.wt-copy .wt-text').id,
     stageHidden: document.querySelector('.wt-stage').getAttribute('aria-hidden'),
     dots: document.querySelectorAll('.wt-dot').map((d) => d.getAttribute('aria-label')),
     current: document.querySelectorAll('.wt-dot').map((d) => d.getAttribute('aria-current')),
@@ -386,6 +387,7 @@ out({ first, after: { open: T.isOpen(), root: !!root(), saved: asked.filter((a) 
     assert first["opened"] is True and first["open"] is True
     assert (first["role"], first["modal"]) == ("dialog", "true")
     assert first["labelled"] == first["titleId"] == "welcome-tour-title"
+    assert first["described"] == first["textId"] == "welcome-tour-text", "the slide's words are read with the dialog"
     assert first["stageHidden"] == "true", "the preview is decorative"
     assert len(first["dots"]) == 6 and first["dots"][0] == "Slide 1 of 6: Your files, in vaults"
     assert first["current"] == ["step", None, None, None, None, None]
@@ -638,6 +640,8 @@ def test_on_a_short_screen_the_preview_gives_way_before_the_card_scrolls():
 def test_a_dialog_of_the_app_comes_first_before_and_while_the_tour_is_open():
     got = _node("""
 arrange({});
+// The account menu's button, where a close would send the focus if it did not leave it to the dialog.
+const profile = document.createElement('button'); profile.id = 'profile-btn'; document.body.appendChild(profile);
 const next = () => document.querySelector('.wt-next');
 const modal = document.createElement('div'); modal.className = 'modal active'; document.body.appendChild(modal);
 const inModal = document.createElement('button'); modal.appendChild(inModal); inModal.focus();
