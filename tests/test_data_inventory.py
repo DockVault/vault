@@ -328,9 +328,11 @@ def test_the_opening_names_the_release_the_inventory_ends_with():
     assert described == [releases[-1]], (described, releases[-1])
     marked_range = re.findall(r"\*\*New in\*\* a release\s+\((\d+\.\d+\.\d+) to (\d+\.\d+\.\d+)\)", text)
     assert marked_range == [(releases[0], releases[-1])], marked_range
-    # Each release an entry is marked with has its own list at the end.
-    marked = set(re.findall(r"\b(?:new|changed) in (\d+\.\d+\.\d+)\b", text, re.I))
+    # Each release an entry is marked with has its own list at the end. A mark the text wraps between its words
+    # ("Changed in" at the end of a line, the release at the start of the next) counts as one on a single line.
+    marked = set(re.findall(r"\b(?:new|changed)\s+in\s+(\d+\.\d+\.\d+)\b", text, re.I))
     assert marked and not marked - set(releases), sorted(marked - set(releases))
+    assert "0.36.1" in marked, sorted(marked)
 
 
 def test_each_release_list_is_headed_in_the_same_words():

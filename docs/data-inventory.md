@@ -3,7 +3,7 @@
 What a DockVault deployment stores about people: where, which fields, why, for how long, and how it
 is erased. It is written for the operator of a deployment (in GDPR terms, the controller) filling in
 a record of processing activities (Art. 30) or a privacy notice (Art. 13 and 14). It describes
-version 0.36.0. An entry marked **New in** a release (0.33.0 to 0.36.0) is what that release started
+version 0.36.1. An entry marked **New in** a release (0.33.0 to 0.36.1) is what that release started
 storing, and one marked **Changed in** a release is what it changed; each release's list is repeated at
 the end, under a heading such as "What 0.36.0 added".
 
@@ -751,3 +751,11 @@ The stored SMTP password:
 - Creating, saving, deleting or testing a sending profile, a save that changes the older SMTP settings, and
   their test send ask for the administrator's password every time, and the second factor when they have one,
   as a fixed step-up (`admin.mail_relay.write`); the step-up and the change are recorded as any other.
+
+## What 0.36.1 added
+
+0.36.1 stores nothing new. One thing changed:
+
+- Container output (see [Logs](#logs)): the SFTP server's lines named a session by the first 8 characters of its
+  token itself; they now name it by the start of its stored hash, as the web lines do. A line written before the
+  upgrade names a session differently from one written after.
