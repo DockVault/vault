@@ -220,18 +220,24 @@ def vaults_refusal(cap: int, owned: int, *, own_value: bool) -> str:
     return f"You have reached your limit of {cap} vault(s): you own {owned}. Delete a vault to make another."
 
 
+# What anyone but a vault's owner (a member, an upload link's sender) is told of a file larger than the owner's file
+# size: no number of the owner's, and the same words whether or not the owner has a file size of their own.
+FILE_TOO_LARGE_FOR_VAULT = "This file is larger than this vault takes."
+
+
 def file_size_refusal(size: int, cap: int, *, own: bool) -> str:
-    """The refusal of a file larger than the vault owner's file size: ``own`` when the sender owns the vault."""
+    """The refusal of a file larger than the vault owner's file size: ``own`` when the sender owns the vault (their
+    limit, in their terms); anyone else is told no number (FILE_TOO_LARGE_FOR_VAULT)."""
     if own:
         return f"This file ({size_words(size)}) is larger than your limit of {size_words(cap)} per file."
-    return (f"This file ({size_words(size)}) is larger than the {size_words(cap)} per file the owner of this vault "
-            f"may store.")
+    return FILE_TOO_LARGE_FOR_VAULT
 
 
 def storage_refusal(stored: int, room: int, size: int, *, own: bool) -> str:
     """The refusal of a file the vaults of its vault's owner have no room for under the owner's storage limit
-    (``room``: the limit and what others gave those vaults). The files stored stay; nothing is said of the owner's
-    numbers to anyone but the owner."""
+    (``room``: the limit and what others gave those vaults). The files stored stay. The owner's numbers are said to
+    the owner only: anyone else is told none. They are not hidden from measuring: a sender who tries files of one size
+    after another can learn the room left, up to the largest file the vault takes."""
     if own:
         return (f"Your storage limit leaves room for {size_words(room)} in your vaults, and they store "
                 f"{size_words(stored)} already, so this file ({size_words(size)}) does not fit. Everything stored "

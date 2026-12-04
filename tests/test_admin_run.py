@@ -473,7 +473,8 @@ _FORBIDDEN = {"init_db", "_run_lightweight_migrations", "mark_ready", "one_at_a_
               "cleanup_expired_sessions", "transfer_census.run_forever", "file_expiry.prepare_at_startup",
               "file_expiry.run_forever", "retention.run_forever", "expiry_reminders.run_forever", "owner_notices.start",
               "background_maintenance.start_background", "log_sink.init_sink", "_end_sessions_on_a_new_surface_mode",
-              "_close_an_administration_left_open", "_seed_admin_user", "report_server_named"}
+              "_record_the_deployment_profile", "_close_an_administration_left_open", "_seed_admin_user",
+              "report_server_named"}
 _REQUIRED = {"check_at_startup", "one_at_a_time.wait_until_ready", "settings_registry.start", "audit_privacy.start",
              "admin_run.open_unless_stopped", "admin_run.close_now", "settings_registry.stop", "audit_privacy.stop",
              "admin_run.beat_forever"}

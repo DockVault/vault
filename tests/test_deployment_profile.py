@@ -14,8 +14,10 @@
     default), the privacy default, the Settings pages ("Set by your provider"), the host command's status;
   * the route walk: no route that writes, on either surface, changes a pinned value.
 """
+import ast
 import re
 import uuid
+from pathlib import Path
 from types import SimpleNamespace
 
 import paramiko
@@ -560,6 +562,998 @@ def test_status_reports_the_profile(deployment, capsys, monkeypatch):
     assert code == 0 and answer["profile"] == "personal"
 
 
+# --------------------------------------------------------------------------- accounts and limits: from the host
+
+LIMITS = {"storage_quota_gb": 9, "vault_limit": 4, "file_size_limit_mb": 50, "zero_knowledge_entitled": False,
+          "public_links_entitled": False}
+LIMIT_COLUMNS = ("storage_quota_bytes", "vault_limit", "file_size_limit_bytes", "zero_knowledge_entitled",
+                 "public_links_entitled")
+
+
+def test_the_administration_makes_no_account_and_sets_no_persons_limits_on_a_personal_deployment(deployment, town,
+                                                                                                 monkeypatch):
+    """The host command makes a personal deployment's accounts (invite) and sets a person's limits and extras
+    (set-limits, set-entitlements): POST /users is refused, and so is PATCH /users/{id} naming any of them, before
+    anything is written; an edit that names none of them goes on. Under standard both are as they were."""
+    import json
+    from app.core import endpoint_permissions
+    w = town
+    # Past the permission and the step-up, so that the answer is the profile's own refusal.
+    monkeypatch.setattr(endpoint_permissions, "check_endpoint_permission", lambda *a, **k: None)
+    monkeypatch.setattr(api, "_enforce_step_up", lambda *a, **k: None)
+    monkeypatch.setattr(api, "_fire_action_email", lambda *a, **k: None)
+    root = _person(w, "root", role=m.RoleEnum.ADMIN, email="root@example.com")
+    new = json.dumps({"username": "newcomer", "email": "newcomer@example.com", "password": "Accept-Passw0rd!123x",
+                      "role": "user"}).encode()
+
+    def ada():
+        return _rows(w, "users", id=w.ada)[0]
+    before = {c: ada()[c] for c in LIMIT_COLUMNS}
+    deployment.profile(P.PERSONAL)
+    surfaces.serve_as(surfaces.ADMIN)
+    with _signed_in(w, root):
+        status, _h, out, _t = _asgi("POST", "/users", new)
+        assert status == 403 and json.loads(out)["detail"] == P.ACCOUNTS_FROM_HOST, (status, out)
+        for field, value in [*LIMITS.items(), ("storage_quota_gb", None), ("vault_limit", "inherit")]:
+            status, _h, out, _t = _asgi("PATCH", f"/users/{w.ada}",
+                                        json.dumps({field: value, "email": "changed@example.com"}).encode())
+            assert status == 403 and json.loads(out)["detail"] == P.LIMITS_FROM_HOST, (field, status, out)
+        assert ada()["email"] == "ada@example.com" and {c: ada()[c] for c in LIMIT_COLUMNS} == before, "nothing written"
+        status, _h, out, _t = _asgi("PATCH", f"/users/{w.ada}", b'{"email": "ada2@example.com"}')
+        assert status == 200, out
+    assert ada()["email"] == "ada2@example.com" and {c: ada()[c] for c in LIMIT_COLUMNS} == before
+    assert _rows(w, "users", username="newcomer") == []
+    assert "host_operator invite" in P.ACCOUNTS_FROM_HOST
+    assert "set-limits" in P.LIMITS_FROM_HOST and "set-entitlements" in P.LIMITS_FROM_HOST
+    assert P.PERSON_LIMIT_FIELDS == set(LIMITS) and P.PERSON_LIMIT_FIELDS <= set(api.UserUpdate.model_fields)
+
+    deployment.profile(P.STANDARD)
+    surfaces.serve_as(surfaces.ADMIN)
+    with _signed_in(w, root):
+        status, _h, out, _t = _asgi("PATCH", f"/users/{w.ada}", json.dumps(LIMITS).encode())
+        assert status == 200, out
+        status, _h, out, _t = _asgi("POST", "/users", new)
+        assert status in (200, 201), out
+    assert {c: ada()[c] for c in LIMIT_COLUMNS} == {"storage_quota_bytes": 9 * GIB, "vault_limit": 4,
+                                                     "file_size_limit_bytes": 50 * MIB,
+                                                     "zero_knowledge_entitled": False, "public_links_entitled": False}
+    assert len(_rows(w, "users", username="newcomer")) == 1
+
+
+# --------------------------------------------------------------------------- each start records the profile
+
+@pytest.fixture
+def starts(deployment, monkeypatch):
+    """One start of the vault, with the profile given: its once-only step that records the profile, on the world's
+    database (the world's get_db_context). ``bootstrap`` is what the start's first step said of the first
+    administrator: "seeded" when this start made the database, else "already-bootstrapped"."""
+    monkeypatch.delenv("RUN_SFTP", raising=False)
+
+    def start(profile, bootstrap="already-bootstrapped"):
+        deployment.profile(profile)
+        api._record_the_deployment_profile(bootstrap)
+    deployment.start = start
+    return deployment
+
+
+def _profile_changed(w):
+    return [r["details"] for r in _rows(w, "audit_logs", action="deployment_profile_changed")]
+
+
+def _profile_recorded(w):
+    rows = _rows(w, "system_settings", key=P.RECORD_KEY)
+    return rows[0]["value"] if rows else None
+
+
+def test_a_start_that_leaves_personal_says_so_in_activity_and_warns_what_opens_again(starts, capsys):
+    w = starts
+    _save(w, signup_enabled=True, invite_enabled=False, default_user_quota=7, max_vaults_per_user=9,
+          max_file_size=300, storage_counts_stored_bytes=False, zero_knowledge_enabled=False,
+          default_zero_knowledge_entitled=False, public_note_links_enabled=True, public_file_links_enabled=False,
+          public_receivers_enabled=True, default_public_links_entitled=True, directory_discovery="off",
+          share_with_contacts_only=False, default_findable_by="contacts", default_reachable_by="anyone")
+    markers = _rows(w, "data_requirements")
+    w.start(P.PERSONAL, bootstrap="seeded")
+    assert _profile_recorded(w) == {"profile": "personal"} and _profile_changed(w) == []
+    assert capsys.readouterr().out == "", "a deployment's first record says nothing"
+    w.start(P.STANDARD)
+    assert _profile_recorded(w) == {"profile": "standard"}
+    assert _profile_changed(w) == [{"old": "personal", "new": "standard"}]
+    said = capsys.readouterr().out
+    assert "[OK] DEPLOYMENT_PROFILE is standard from this start (the last start ran personal)" in said
+    # Each value as it is in force now, the stored one: none of them the preset's.
+    assert ("DEPLOYMENT_PROFILE is no longer personal, so what it held is the deployment's own again, as stored or "
+            "from .env. Sign-up on and invitations off. Each person's default limits: 7 GB of storage, 9 vaults, 300 "
+            "MB per file, and the storage limit does not count what their vaults store. Zero-knowledge vaults off, "
+            "and a person is not given them by default. Public note links on, file links off and upload links on, "
+            "and a person is given public links by default. A person's own limits and extras stay as set. Discovery "
+            "off, contacts-only sharing off; a person who chose nothing is findable by contacts and reachable by "
+            "anyone. Temporary credentials are offered again, and SFTP wherever the deployment runs it (RUN_SFTP, or "
+            "the split layout's SFTP container).") in said
+    w.start(P.STANDARD)
+    assert len(_profile_changed(w)) == 1 and capsys.readouterr().out == "", "the next start runs the same: nothing"
+    w.start(P.PERSONAL)
+    assert _profile_changed(w)[-1] == {"old": "standard", "new": "personal"}
+    said = capsys.readouterr().out
+    assert "is personal from this start (the last start ran standard)" in said and "no longer personal" not in said
+    assert _rows(w, "data_requirements") == markers, "the record stops no release from starting"
+
+
+def test_the_warning_names_the_values_a_deployment_never_set_as_they_are_in_force(starts, capsys):
+    """Nothing stored: what the deployment's .env and the shipped defaults give, never the preset's values."""
+    w = starts
+    w.start(P.PERSONAL, bootstrap="seeded")
+    w.start(P.STANDARD)
+    said = capsys.readouterr().out
+    from app.core import account_limits
+    with w.factory() as db:
+        limits = account_limits.defaults(account_limits.stored_settings(db))
+    assert "SFTP wherever the deployment runs it" in said
+    assert f"{limits['file_size_bytes'] // (1024 * 1024)} MB per file" in said
+    assert "Discovery prefix, contacts-only sharing off; a person who chose nothing is findable by anyone and " \
+           "reachable by anyone." in said
+
+
+def test_a_database_an_earlier_release_made_ran_standard(starts, capsys):
+    """A database with no record and an account in it was made by a release before the setting, which ran standard:
+    its first start under personal says so in Activity (and warns of nothing), and under standard writes the record
+    alone."""
+    w = starts
+    _person(w, "someone")
+    w.start(P.PERSONAL)
+    assert _profile_recorded(w) == {"profile": "personal"}
+    assert _profile_changed(w) == [{"old": "standard", "new": "personal"}]
+    said = capsys.readouterr().out
+    assert "[OK] DEPLOYMENT_PROFILE is personal from this start (the last start ran standard)" in said
+    assert "no longer personal" not in said
+
+
+def test_an_earlier_releases_database_that_stays_standard_writes_the_record_alone(starts, capsys):
+    w = starts
+    _person(w, "someone")
+    w.start(P.STANDARD)
+    assert _profile_recorded(w) == {"profile": "standard"} and _profile_changed(w) == []
+    assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize("people, bootstrap", [(0, "already-bootstrapped"), (0, "seeded"), (1, "seeded")])
+def test_a_database_this_start_made_ran_nothing_before(starts, capsys, people, bootstrap):
+    """Made by this start (its first administrator seeded here, or no account in it at all): its first record, under
+    either profile, writes nothing else."""
+    w = starts
+    if people:
+        _person(w, "first", role=m.RoleEnum.ADMIN)
+    w.start(P.PERSONAL, bootstrap=bootstrap)
+    assert _profile_recorded(w) == {"profile": "personal"} and _profile_changed(w) == []
+    assert capsys.readouterr().out == ""
+
+
+def test_the_start_passes_what_its_first_step_said_of_the_first_administrator():
+    import inspect
+    import textwrap
+    tree = ast.parse(textwrap.dedent(inspect.getsource(api.lifespan)))
+    calls = [ast.unparse(n) for n in ast.walk(tree)
+             if isinstance(n, ast.Call) and _call_name(n) == "_record_the_deployment_profile"]
+    assert calls == ["_record_the_deployment_profile(_admin_bootstrap_status)"]
+
+
+def test_a_deployment_standard_from_the_beginning_writes_the_record_and_nothing_else(starts, capsys):
+    w = starts
+    markers = _rows(w, "data_requirements")
+    w.start(P.STANDARD, bootstrap="seeded")
+    for _ in range(2):
+        assert _profile_recorded(w) == {"profile": "standard"}
+        assert _profile_changed(w) == [] and capsys.readouterr().out == ""
+        w.start(P.STANDARD)
+    assert _rows(w, "data_requirements") == markers
+
+
+def test_the_record_and_its_activity_row_are_written_together_or_not_at_all(starts, capsys, monkeypatch):
+    """One transaction: an Activity row that cannot be built leaves the last record as it was, so the next start
+    says it again; and the start goes on."""
+    from app.services.audit_logger import AuditLogger
+    w = starts
+    w.start(P.PERSONAL, bootstrap="seeded")
+    real = AuditLogger.build_row
+
+    def broken(self, **kw):
+        raise RuntimeError("the row cannot be built")
+    monkeypatch.setattr(AuditLogger, "build_row", broken)
+    w.start(P.STANDARD)
+    assert "The deployment profile of this start was not recorded (RuntimeError)" in capsys.readouterr().out
+    assert _profile_recorded(w) == {"profile": "personal"} and _profile_changed(w) == []
+    monkeypatch.setattr(AuditLogger, "build_row", real)
+    w.start(P.STANDARD)
+    assert _profile_changed(w) == [{"old": "personal", "new": "standard"}]
+
+
+def test_a_warning_that_cannot_be_built_is_said_so_and_the_record_is_still_written(starts, capsys, monkeypatch):
+    w = starts
+    w.start(P.PERSONAL, bootstrap="seeded")
+    capsys.readouterr()
+
+    def broken(*args, **kw):
+        raise RuntimeError("the values cannot be read")
+    monkeypatch.setattr(P, "reopened", broken)
+    w.start(P.STANDARD)
+    said = capsys.readouterr().out
+    assert "What a start that leaves DEPLOYMENT_PROFILE=personal opens again could not be read (RuntimeError)" in said
+    assert "[OK] DEPLOYMENT_PROFILE is standard from this start (the last start ran personal)" in said
+    assert "not recorded" not in said
+    assert _profile_recorded(w) == {"profile": "standard"}
+    assert _profile_changed(w) == [{"old": "personal", "new": "standard"}]
+
+
+def test_the_audit_catalogue_labels_the_profiles_row():
+    from app.core.audit_catalog import lookup
+    entry = lookup("deployment_profile_changed")
+    assert entry is not None and entry.category == "administration" and entry.automatic
+
+
+# --------------------------------------------------------------------------- what GET /settings computes
+
+# What GET /settings adds that is a setting (each value in force, read through its reader), and the views of the rate
+# limits the deployment sets (refused by PUT /settings, as they always were). Every other key GET adds is in
+# settings_registry.COMPUTED_KEYS, which a save leaves out: a key added to GET is one or the other.
+SHOWN_SETTINGS = {"zero_knowledge_enabled", "force_zero_knowledge", "directory_search_scope", "default_user_quota",
+                  "max_vaults_per_user", "force_no_remember_vault_password", "zk_idle_lock_minutes", "sharing_enabled",
+                  "public_note_links_enabled", "public_note_link_user_cap", "public_file_links_enabled",
+                  "public_receivers_enabled", "public_receiver_user_cap", "note_max_chars", "show_name_beside_logo"}
+# The same, where the source names them by a constant or a loop's variable: the settings each stands for.
+SHOWN_BY_NAME = {"account_limits.STORED_KEY": {account_limits.STORED_KEY},
+                 "_key": set(account_limits.ENTITLEMENT_DEFAULTS.values()),
+                 "key": set(api._RATE_LIMIT_API_SETTING_KEYS)}
+RATE_LIMIT_VIEWS = {"rate_limit_api_enabled", "rate_limit_api_deployment_defaults", "rate_limit_settings"}
+# The settings GET adds by the dozen, each from its reader.
+SHOWN_BY_READER = {"contacts.values_in_force", "_temp_passcode_policy", "apply_signup_ceiling",
+                   "_sfpol_get.effective_policy"}
+
+
+def _reader_keys() -> dict:
+    """The settings each reader of SHOWN_BY_READER gives, read from nothing saved."""
+    from app.core import account_policy, second_factor_policy, temp_passcode_policy
+    return {"contacts.values_in_force": set(C.values_in_force({})),
+            "_temp_passcode_policy": set(temp_passcode_policy.effective_policy({})),
+            "apply_signup_ceiling": set(account_policy.apply_signup_ceiling(
+                account_policy.effective_account_policy(None), True)),
+            "_sfpol_get.effective_policy": set(second_factor_policy.effective_policy(None))}
+
+
+def _what_get_settings_adds():
+    """By the source of get_settings: the keys it sets (``data[k] = ...``, ``data.update`` with a dict or keywords,
+    ``data |= {...}``), the keys it sets only where absent (``data.setdefault``), and the readers whose dicts it takes
+    whole. A key is its string, else the expression that names it; any other change of ``data`` is kept as written,
+    so that it fails the comparison."""
+    import inspect
+    import textwrap
+    tree = ast.parse(textwrap.dedent(inspect.getsource(api.get_settings)))
+    assigned, if_absent, readers = set(), set(), set()
+
+    def key(node):
+        return node.value if isinstance(node, ast.Constant) else ast.unparse(node)
+
+    def whole(value):
+        if isinstance(value, ast.Dict):
+            assigned.update("**" + ast.unparse(v) if k is None else key(k) for k, v in zip(value.keys, value.values))
+        else:
+            readers.add(ast.unparse(value.func) if isinstance(value, ast.Call) else ast.unparse(value))
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Assign, ast.AugAssign)):
+            for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+                if isinstance(target, ast.Subscript) and ast.unparse(target.value) == "data":
+                    assigned.add(key(target.slice))
+                elif isinstance(node, ast.AugAssign) and ast.unparse(target) == "data":
+                    whole(node.value)
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
+                and ast.unparse(node.func.value) == "data":
+            if node.func.attr == "update":
+                for arg in node.args:
+                    whole(arg)
+                assigned.update(k.arg or "**" + ast.unparse(k.value) for k in node.keywords)
+            elif node.func.attr == "setdefault":
+                if_absent.add(key(node.args[0]))
+            elif node.func.attr not in ("get", "pop"):
+                assigned.add(ast.unparse(node))
+    return assigned, if_absent, readers
+
+
+def test_every_key_get_settings_adds_is_a_setting_or_one_a_save_leaves_out():
+    assigned, if_absent, readers = _what_get_settings_adds()
+    assert settings_registry.COMPUTED_KEYS <= assigned, "GET sets each of them, over any copy the store kept"
+    known = settings_registry.COMPUTED_KEYS | SHOWN_SETTINGS | set(SHOWN_BY_NAME) | RATE_LIMIT_VIEWS
+    assert assigned | if_absent == known, (assigned | if_absent) ^ known
+    assert readers == SHOWN_BY_READER == set(_reader_keys()), readers
+    assert not settings_registry.COMPUTED_KEYS & (SHOWN_SETTINGS | set(SHOWN_BY_NAME) | RATE_LIMIT_VIEWS)
+    # The save leaves out what GET computes: the one list, read there.
+    import inspect
+    assert "_registry.COMPUTED_KEYS" in inspect.getsource(api._validate_settings_payload)
+
+
+@pytest.mark.parametrize("profile", [P.STANDARD, P.PERSONAL])
+def test_every_key_the_settings_page_shows_is_a_setting_a_view_or_one_a_save_leaves_out(deployment, profile):
+    """By what GET /settings answers, however a key is added: each is computed (COMPUTED_KEYS), a view of the rate
+    limits, or a setting a reader names (or the profile's preset puts in place of what is saved); and a save of the
+    whole page, as a settings page sends it, stores none of the computed ones."""
+    root = _person(deployment, "root", role=m.RoleEnum.ADMIN)
+    deployment.profile(profile)
+    surfaces.serve_as(surfaces.ADMIN)
+    page = _get(deployment, root)
+    settings_keys = SHOWN_SETTINGS.union(P.STORED, *SHOWN_BY_NAME.values(), *_reader_keys().values())
+    assert settings_registry.COMPUTED_KEYS <= set(page)
+    assert set(page) - settings_registry.COMPUTED_KEYS - RATE_LIMIT_VIEWS - settings_keys == set()
+    status, out = _put(deployment, root, {k: v for k, v in page.items() if k not in RATE_LIMIT_VIEWS})
+    assert status == 200, out
+    assert set(_stored(deployment)) & settings_registry.COMPUTED_KEYS == set()
+    assert set(_stored(deployment)) <= settings_keys
+
+@pytest.mark.parametrize("profile", [P.STANDARD, P.PERSONAL])
+def test_a_save_takes_what_the_page_computes_and_stores_none_of_it(deployment, profile):
+    root = _person(deployment, "root", role=m.RoleEnum.ADMIN)
+    _save(deployment, app_name="Before")
+    deployment.profile(profile)
+    surfaces.serve_as(surfaces.ADMIN)
+    page = _get(deployment, root)
+    computed = {k: page[k] for k in settings_registry.COMPUTED_KEYS}
+    assert computed["deployment_profile"] == profile
+    status, out = _put(deployment, root, {**computed, "app_name": "After"})
+    assert status == 200, out
+    assert _stored(deployment) == {"app_name": "After"}
+    # Other values than GET's, too: none of them is a setting, whatever it says.
+    other = {k: ("personal" if k == "deployment_profile" else ["x"] if isinstance(v, list) else 1)
+             for k, v in computed.items()}
+    status, out = _put(deployment, root, {**other, "app_name": "Again"})
+    assert status == 200, out
+    assert _stored(deployment) == {"app_name": "Again"}
+    assert _get(deployment, root)["deployment_profile"] == profile
+    # The .env line, in any other spelling, is refused, as a key only .env sets.
+    for key in ("DEPLOYMENT_PROFILE", "Deployment_Profile"):
+        status, out = _put(deployment, root, {key: P.PERSONAL})
+        assert status == 400 and b"deployment environment" in out, (key, out)
+    assert _stored(deployment) == {"app_name": "Again"}
+
+
+# --------------------------------------------------------------------------- every reader goes through the overlay
+
+APP = Path(__file__).resolve().parents[1] / "app"
+# The calls that give the general settings as their readers must read them: under the personal profile, the preset in
+# place of what is saved (deployment_profile.overlay, and what is built on it).
+THROUGH_THE_OVERLAY = {"overlay", "_account_policy", "effective_account_policy"}
+# What keeps the dict it is given: through the overlay when its first argument is.
+THROUGH_WHEN_GIVEN = {"apply_signup_ceiling"}
+# The calls that give the general settings as saved (a read of a key the source does not name counts on them).
+AS_SAVED = {"stored_settings", "_settings_blob", "_global_settings_blob"}
+# Where code reads a pinned key otherwise, and why that is right. Each must still read one: an entry left over fails.
+READS_AS_SAVED = {
+    ("api/api_server.py", "_validate_settings_payload"): "the body of a save, checked before it is stored",
+    ("api/api_server.py", "update_settings"): "the body of a save",
+    ("core/account_policy.py", "validate_account_policy"): "the body of a save",
+    ("core/note_link_policy.py", "validate_settings"): "the body of a save",
+    ("core/receiver_policy.py", "validate_settings"): "the body of a save",
+    ("api/api_server.py", "_seed_default_share_tags"):
+        "whether an administrator saved the switch on (engaged with the feature), not the switch in force",
+    ("api/api_server.py", "_seed_default_note_link_tags"):
+        "whether an administrator saved the switch on (engaged with the feature), not the switch in force",
+    ("api/api_server.py", "_seed_default_receiver_tags"):
+        "whether an administrator saved the switch on (engaged with the feature), not the switch in force",
+    ("api/api_server.py", "_invitation_switch_holds"): "the policy its callers read through the overlay (below)",
+    ("core/contacts.py", "contract_problems"): "the .env values the start checks",
+    ("core/deployment_profile.py", "setting_problems"): "the .env values the start checks",
+    ("core/policy_settings.py", "settle"): "the body of a save",
+    ("core/zero_knowledge_rules.py", "settle_switches"): "the body of a save",
+    ("core/settings_bootstrap.py", "settings_to_add"):
+        "whether a key is saved at all, so a fresh install adds only what is not: no value is read",
+}
+
+
+_SCOPES = ("FunctionDef", "AsyncFunctionDef", "Lambda", "ListComp", "SetComp", "DictComp", "GeneratorExp")
+_COMPREHENSIONS = ("ListComp", "SetComp", "DictComp", "GeneratorExp")
+
+
+def _module_name(rel: str) -> str:
+    """``core/policy_settings.py`` -> ``app.core.policy_settings`` (a package's __init__ is the package)."""
+    parts = rel[:-3].split("/")
+    return ".".join(["app", *(parts[:-1] if parts[-1] == "__init__" else parts)])
+
+
+def _call_name(node):
+    f = node.func
+    return f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else None
+
+
+class _Reads:
+    """Every read of a pinned key in ``sources`` ({path under app/: source}) that does not go through the overlay:
+    ``found`` is {(path, function): [line, ...]}.
+
+    A read: ``x.get(KEY)`` (or pop, setdefault, and ``dict.get(x, KEY)``), ``x[KEY]``, ``KEY in x``,
+    ``getattr(x, KEY)``, an attribute named as a discovery setting (the .env's), and a key of ``x`` (iterated, or its
+    items) compared with KEY. KEY is what the source says it is: a string, a name bound to one here (or each member of
+    what a loop takes it from), a constant of this module or of another (by its module, or imported by name), a
+    collection of them, or a dict's keys or values. A read of a key the source does not name counts only on the
+    settings as saved (AS_SAVED, and a name bound from it).
+
+    It goes through the overlay when ``x`` is a call of THROUGH_THE_OVERLAY (or of THROUGH_WHEN_GIVEN on what is
+    through it), every operand of ``(a or b)`` or ``(a if c else b)`` that is no literal is, or ``x`` is a name whose
+    binding that reaches the read is such a call: the last one before it, not in a branch the read is not in, and no
+    other in a loop around the read (a name bound by a loop, a ``with``, or as a parameter is not through it). What a
+    function does to the dict afterwards (``x.update(...)``, ``x[k] = ...``) is not followed."""
+
+    def __init__(self, sources):
+        self.trees = {rel: ast.parse(src) for rel, src in sources.items()}
+        self.modules = {_module_name(rel): rel for rel in self.trees}
+        self.parents, self.top, self.imports = {}, {}, {}
+        self._bound, self._values = {}, {}
+        for rel, tree in self.trees.items():
+            self.parents[rel] = {c: p for p in ast.walk(tree) for c in ast.iter_child_nodes(p)}
+            top = {}
+            for node in tree.body:
+                pairs = ([(t, node.value) for t in node.targets] if isinstance(node, ast.Assign) else
+                         [(node.target, node.value)] if isinstance(node, ast.AnnAssign) and node.value else [])
+                for target, value in pairs:
+                    if isinstance(target, ast.Name):
+                        top.setdefault(target.id, []).append(value)
+            self.top[rel] = top
+            imports, package = {}, _module_name(rel).split(".")
+            if not rel.endswith("__init__.py"):
+                package = package[:-1]
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for a in node.names:
+                        imports.setdefault(a.asname or a.name, set()).add(("module", a.name if a.asname else ""))
+                elif isinstance(node, ast.ImportFrom):
+                    base = ".".join(package[:len(package) - node.level + 1] + ([node.module] if node.module else [])) \
+                        if node.level else node.module
+                    for a in node.names:
+                        full = f"{base}.{a.name}"
+                        imports.setdefault(a.asname or a.name, set()).add(
+                            ("module", full) if full in self.modules else ("name", base, a.name))
+            self.imports[rel] = imports
+        self.found = self._scan()
+
+    # --------------------------------------------------------------------- what a key may be
+
+    @staticmethod
+    def _all(parts):
+        return None if any(p is None for p in parts) else frozenset().union(*parts)
+
+    def values(self, node, rel, depth=0):
+        """The strings ``node`` may be (of a collection its members, of a dict its keys), or None when the source does
+        not say."""
+        if depth > 25:
+            return None
+        key = (rel, id(node))
+        if key not in self._values:
+            self._values[key] = self._values_of(node, rel, depth)
+        return self._values[key]
+
+    def _values_of(self, node, rel, depth):
+        if isinstance(node, ast.Constant):
+            return frozenset({node.value}) if isinstance(node.value, str) else frozenset()
+        if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+            return self._all([self.values(e, rel, depth + 1) for e in node.elts])
+        if isinstance(node, ast.Dict):
+            return None if None in node.keys else self._all([self.values(k, rel, depth + 1) for k in node.keys])
+        if isinstance(node, ast.Starred):
+            return self.values(node.value, rel, depth + 1)
+        if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Sub, ast.BitAnd)):
+            return self.values(node.left, rel, depth + 1)
+        if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.BitOr, ast.Add)):
+            return self._all([self.values(node.left, rel, depth + 1), self.values(node.right, rel, depth + 1)])
+        if isinstance(node, ast.Call):
+            f = node.func
+            if isinstance(f, ast.Name) and f.id in ("frozenset", "set", "tuple", "list", "sorted") \
+                    and len(node.args) == 1:
+                return self.values(node.args[0], rel, depth + 1)
+            if isinstance(f, ast.Attribute) and f.attr == "keys" and not node.args:
+                return self.values(f.value, rel, depth + 1)
+            if isinstance(f, ast.Attribute) and f.attr == "values" and not node.args:
+                return self.dict_values(f.value, rel, depth + 1)
+            return None
+        if isinstance(node, ast.Name):
+            scope_binding = self._bindings_around(node, rel)
+            if scope_binding is not None:
+                return self._all([self._binding_values(b, rel, depth) for b in scope_binding])
+            return self._global(rel, node.id, depth)
+        if isinstance(node, ast.Attribute):
+            return self._all([self._global(m, node.attr, depth) for m in self._modules_named(node.value, rel)] or
+                             [None])
+        return None
+
+    def dict_values(self, node, rel, depth):
+        """The strings the values of the dict ``node`` names may be, or None."""
+        defs = self._definitions(node, rel, depth)
+        if not defs or any(not isinstance(expr, ast.Dict) for expr, _erel in defs):
+            return None
+        return self._all([self._all([self.values(v, erel, depth + 1) for v in expr.values]) for expr, erel in defs])
+
+    def _definitions(self, node, rel, depth):
+        """The module-level expressions ``node`` (a module's name for one) is bound to: [(expr, path)], or []."""
+        if depth > 25:
+            return []
+        if isinstance(node, ast.Name):
+            if self._bindings_around(node, rel) is not None:
+                return []
+            return self._global_definitions(rel, node.id, depth)
+        if isinstance(node, ast.Attribute):
+            return [d for m in self._modules_named(node.value, rel)
+                    for d in self._global_definitions(m, node.attr, depth)]
+        return []
+
+    def _global_definitions(self, rel, name, depth):
+        if name in self.top[rel]:
+            out = []
+            for expr in self.top[rel][name]:
+                deeper = self._definitions(expr, rel, depth + 1) if isinstance(expr, (ast.Name, ast.Attribute)) \
+                    else []
+                out.extend(deeper or [(expr, rel)])
+            return out
+        return [d for kind in self.imports[rel].get(name, ()) if kind[0] == "name" and kind[1] in self.modules
+                for d in self._global_definitions(self.modules[kind[1]], kind[2], depth + 1)]
+
+    def _global(self, rel, name, depth):
+        """The strings the module-level ``name`` of ``rel`` may be: its own constant, or one it imports by name."""
+        if name in self.top[rel]:
+            return self._all([self.values(v, rel, depth + 1) for v in self.top[rel][name]])
+        kinds = self.imports[rel].get(name)
+        if not kinds or any(k[0] != "name" or k[1] not in self.modules for k in kinds):
+            return None
+        return self._all([self._global(self.modules[k[1]], k[2], depth + 1) for k in kinds])
+
+    def _modules_named(self, node, rel):
+        """The modules of app/ that ``node`` names (an alias imported in this file, or a dotted name)."""
+        dotted = ast.unparse(node)
+        if dotted in self.modules:
+            return [self.modules[dotted]]
+        if isinstance(node, ast.Name):
+            kinds = self.imports[rel].get(node.id, ())
+            return [self.modules[k[1]] for k in kinds if k[0] == "module" and k[1] in self.modules]
+        return []
+
+    # --------------------------------------------------------------------- where a name is bound
+
+    def _scopes(self, node, rel):
+        parents, out = self.parents[rel], []
+        while node in parents:
+            node = parents[node]
+            if type(node).__name__ in _SCOPES:
+                out.append(node)
+        return out
+
+    @staticmethod
+    def _walk_scope(body):
+        stack = list(body)
+        while stack:
+            node = stack.pop()
+            yield node
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                stack.extend(node.decorator_list)
+                continue
+            if type(node).__name__ in ("Lambda", *_COMPREHENSIONS):
+                continue
+            stack.extend(ast.iter_child_nodes(node))
+
+    @staticmethod
+    def _targets(target, value, kind):
+        """(name, kind, value) for each name ``target`` binds: ``assign`` (value: the expression), ``iter`` (value:
+        what is iterated), ``iter-keys`` / ``iter-values`` (value: the dict whose items are iterated), ``other``."""
+        if isinstance(target, ast.Name):
+            if kind == "iter" and isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute) \
+                    and value.func.attr == "items":
+                return [(target.id, "other", None)]
+            return [(target.id, kind, value)]
+        if isinstance(target, (ast.Tuple, ast.List)):
+            elts = target.elts
+            if kind == "assign" and isinstance(value, (ast.Tuple, ast.List)) and len(value.elts) == len(elts) \
+                    and not any(isinstance(e, ast.Starred) for e in elts):
+                return [t for e, v in zip(elts, value.elts) for t in _Reads._targets(e, v, "assign")]
+            if kind == "iter" and len(elts) == 2 and isinstance(value, ast.Call) \
+                    and isinstance(value.func, ast.Attribute) and value.func.attr == "items" \
+                    and all(isinstance(e, ast.Name) for e in elts):
+                return [(elts[0].id, "iter-keys", value.func.value), (elts[1].id, "iter-values", value.func.value)]
+        # Only a name stored to is bound (``x[k] = ...`` and ``x.a = ...`` bind nothing).
+        return [(n.id, "other", None) for n in ast.walk(target)
+                if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)]
+
+    def bindings(self, scope, name):
+        """[(where, kind, value)] for each binding of ``name`` in ``scope``, not in a scope inside it."""
+        cache = (id(scope), name)
+        if cache in self._bound:
+            return self._bound[cache]
+        out = []
+        if type(scope).__name__ in _COMPREHENSIONS:
+            for gen in scope.generators:
+                out += [(gen, k, v) for n, k, v in self._targets(gen.target, gen.iter, "iter") if n == name]
+        else:
+            a = scope.args
+            if any(x is not None and x.arg == name
+                   for x in [*a.posonlyargs, *a.args, *a.kwonlyargs, a.vararg, a.kwarg]):
+                out.append((scope, "arg", None))
+            for node in self._walk_scope(scope.body if isinstance(scope.body, list) else [scope.body]):
+                if isinstance(node, ast.Assign):
+                    out += [(node, k, v) for t in node.targets for n, k, v in self._targets(t, node.value, "assign")
+                            if n == name]
+                elif isinstance(node, (ast.AnnAssign, ast.AugAssign)) and isinstance(node.target, ast.Name) \
+                        and node.target.id == name:
+                    good = isinstance(node, ast.AnnAssign) and node.value is not None
+                    out.append((node, "assign" if good else "other", node.value if good else None))
+                elif isinstance(node, (ast.For, ast.AsyncFor)):
+                    out += [(node, k, v) for n, k, v in self._targets(node.target, node.iter, "iter") if n == name]
+                elif isinstance(node, (ast.With, ast.AsyncWith)):
+                    out += [(node, "other", None) for item in node.items if item.optional_vars is not None
+                            for n in ast.walk(item.optional_vars)
+                            if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store) and n.id == name]
+                elif isinstance(node, ast.NamedExpr) and node.target.id == name:
+                    out.append((node, "assign", node.value))
+                elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                    out += [(node, "other", None) for a in node.names
+                            if (a.asname or a.name.split(".")[0]) == name]
+                elif isinstance(node, ast.ExceptHandler) and node.name == name:
+                    out.append((node, "other", None))
+                elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name == name:
+                    out.append((node, "other", None))
+                elif isinstance(node, (ast.Global, ast.Nonlocal)) and name in node.names:
+                    out.append((node, "other", None))
+        self._bound[cache] = out
+        return out
+
+    def _bindings_around(self, node, rel):
+        """The bindings of the name ``node`` in the innermost scope around it that binds it, or None (a global)."""
+        for scope in self._scopes(node, rel):
+            found = self.bindings(scope, node.id)
+            if found:
+                return found
+        return None
+
+    def _binding_values(self, binding, rel, depth):
+        _where, kind, value = binding
+        if kind == "assign":
+            return self.values(value, rel, depth + 1)
+        if kind in ("iter", "iter-keys"):
+            return self.values(value, rel, depth + 1)
+        if kind == "iter-values":
+            return self.dict_values(value, rel, depth + 1)
+        return None
+
+    @staticmethod
+    def _effect(where):
+        """Where a binding takes effect: after its statement, or at a loop's or a with's target."""
+        if isinstance(where, (ast.For, ast.AsyncFor)):
+            return (where.target.lineno, where.target.col_offset)
+        if isinstance(where, (ast.With, ast.AsyncWith)):
+            return (where.lineno, where.col_offset)
+        if isinstance(where, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):   # a parameter
+            return (0, 0)
+        return (where.end_lineno, where.end_col_offset)
+
+    def _inside(self, node, ancestor, rel):
+        parents = self.parents[rel]
+        while node in parents:
+            node = parents[node]
+            if node is ancestor:
+                return True
+        return False
+
+    def _dominates(self, where, node, rel):
+        """Whether the binding ``where`` is in force at ``node`` whichever way the code ran to it."""
+        if isinstance(where, (ast.For, ast.AsyncFor, ast.With, ast.AsyncWith, ast.FunctionDef, ast.AsyncFunctionDef,
+                              ast.Lambda)):
+            return self._inside(node, where, rel)
+        parents = self.parents[rel]
+        while not isinstance(where, ast.stmt) and where in parents:
+            where = parents[where]
+        holder = parents.get(where)
+        if holder is None:
+            return False
+        for _field, value in ast.iter_fields(holder):
+            if isinstance(value, list) and any(s is where for s in value):
+                after = value[[id(s) for s in value].index(id(where)) + 1:]
+                return any(s is node or self._inside(node, s, rel) for s in after)
+        return False
+
+    def reaching(self, node, rel):
+        """The binding (where, kind, value) of the name ``node`` reads that is in force there, or None when that
+        cannot be told: no binding here, the last one is in a branch, or a loop around the read binds it again."""
+        for scope in self._scopes(node, rel):
+            found = self.bindings(scope, node.id)
+            if not found:
+                continue
+            if type(scope).__name__ in _COMPREHENSIONS:
+                return found[0] if len(found) == 1 else None
+            at = (node.lineno, node.col_offset)
+            before = [b for b in found if self._effect(b[0]) < at]
+            if not before:
+                return None
+            last = max(before, key=lambda b: self._effect(b[0]))
+            if not self._dominates(last[0], node, rel):
+                return None
+            parents, loop = self.parents[rel], node
+            while loop in parents and loop is not scope:
+                loop = parents[loop]
+                if isinstance(loop, (ast.For, ast.AsyncFor, ast.While)) and any(
+                        b is not last and b[0] is not loop and self._inside(b[0], loop, rel) for b in found):
+                    return None
+            return last
+        return None
+
+    # --------------------------------------------------------------------- through the overlay, or as saved
+
+    def through(self, node, rel, depth=0):
+        if depth > 25:
+            return False
+        if isinstance(node, ast.BoolOp):
+            return all(self.through(v, rel, depth + 1) for v in node.values if not isinstance(v, ast.Constant))
+        if isinstance(node, ast.IfExp):
+            return all(self.through(v, rel, depth + 1) for v in (node.body, node.orelse)
+                       if not isinstance(v, ast.Constant))
+        if isinstance(node, ast.Dict):
+            return all(self.through(v, rel, depth + 1) for k, v in zip(node.keys, node.values) if k is None)
+        if isinstance(node, ast.Call):
+            name = _call_name(node)
+            if name in THROUGH_THE_OVERLAY:
+                return True
+            if name in THROUGH_WHEN_GIVEN or (name == "dict" and isinstance(node.func, ast.Name)):
+                return len(node.args) == 1 and not node.keywords and self.through(node.args[0], rel, depth + 1) \
+                    if name == "dict" else bool(node.args) and self.through(node.args[0], rel, depth + 1)
+            return False
+        if isinstance(node, ast.Name):
+            binding = self.reaching(node, rel)
+            return binding is not None and binding[1] == "assign" and self.through(binding[2], rel, depth + 1)
+        return False
+
+    def as_saved(self, node, rel, depth=0):
+        if depth > 25:
+            return False
+        if isinstance(node, ast.Call):
+            name = _call_name(node)
+            if name in AS_SAVED:
+                return True
+            return name in ("dict", *THROUGH_WHEN_GIVEN) and bool(node.args) and self.as_saved(node.args[0], rel,
+                                                                                               depth + 1)
+        if isinstance(node, (ast.BoolOp, ast.IfExp)):
+            parts = node.values if isinstance(node, ast.BoolOp) else (node.body, node.orelse)
+            return any(self.as_saved(v, rel, depth + 1) for v in parts)
+        if isinstance(node, ast.Dict):
+            return any(k is None and self.as_saved(v, rel, depth + 1) for k, v in zip(node.keys, node.values))
+        if isinstance(node, ast.Name):
+            binding = self.reaching(node, rel)
+            return binding is not None and binding[1] == "assign" and self.as_saved(binding[2], rel, depth + 1)
+        return False
+
+    # --------------------------------------------------------------------- the reads
+
+    def _sites(self, node, rel):
+        """(receiver, the strings the key may be, or None) for each read ``node`` makes."""
+        keys = lambda n: self.values(n, rel)  # noqa: E731
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
+                and node.func.attr in ("get", "pop", "setdefault"):
+            if isinstance(node.func.value, ast.Name) and node.func.value.id == "dict" and len(node.args) >= 2:
+                return [(node.args[0], keys(node.args[1]))]
+            return [(node.func.value, keys(node.args[0]))] if node.args else []
+        if isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Load):
+            return [(node.value, keys(node.slice))]
+        if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load) and node.attr in P.DISCOVERY:
+            return [(node.value, frozenset({node.attr}))]
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "getattr" \
+                and len(node.args) >= 2:
+            name = keys(node.args[1])
+            return [(node.args[0], name)] if name is not None else []
+        if isinstance(node, ast.Compare) and len(node.ops) == 1:
+            left, right, op = node.left, node.comparators[0], node.ops[0]
+            out = [(right, keys(left))] if isinstance(op, (ast.In, ast.NotIn)) else []
+            if isinstance(op, (ast.Eq, ast.NotEq, ast.In, ast.NotIn)):
+                for name, other in ((left, right), (right, left)):
+                    binding = self.reaching(name, rel) if isinstance(name, ast.Name) else None
+                    if binding is not None and binding[1] in ("iter", "iter-keys"):
+                        source = binding[2]
+                        if isinstance(source, ast.Call) and isinstance(source.func, ast.Attribute) \
+                                and source.func.attr == "keys":
+                            source = source.func.value
+                        if self.values(source, rel) is None:
+                            out.append((source, keys(other) or frozenset()))
+            return out
+        return []
+
+    def _scan(self):
+        pinned = set(P.STORED) | set(P.DISCOVERY)
+        found = {}
+        for rel, tree in self.trees.items():
+            for node in ast.walk(tree):
+                for receiver, named in self._sites(node, rel):
+                    if named is not None and not named & pinned:
+                        continue
+                    if self.values(receiver, rel) is not None:
+                        continue    # a constant of the source (the preset itself, a list of keys): nothing saved
+                    if named is None and not self.as_saved(receiver, rel):
+                        continue
+                    if self.through(receiver, rel):
+                        continue
+                    function = next((s for s in self._scopes(node, rel)
+                                     if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef))), None)
+                    found.setdefault((rel, function.name if function is not None else "<module>"), []).append(
+                        node.lineno)
+        return found
+
+
+def _app_sources():
+    return {p.relative_to(APP).as_posix(): p.read_text(encoding="utf-8") for p in sorted(APP.rglob("*.py"))}
+
+
+def _pinned_reads(sources=None):
+    """Every read of a pinned key in app/ (or ``sources``) that does not go through the overlay (_Reads)."""
+    return _Reads(_app_sources() if sources is None else sources).found
+
+
+def test_no_code_reads_a_pinned_value_but_through_the_overlay():
+    """A reader that took the saved value of a pinned setting would read, on a personal deployment, what the preset
+    sets aside. Every read goes through deployment_profile.overlay (or what is built on it), or is listed with its
+    reason in READS_AS_SAVED."""
+    found = _pinned_reads()
+    assert set(found) - set(READS_AS_SAVED) == set(), {k: v for k, v in found.items() if k not in READS_AS_SAVED}
+    assert set(READS_AS_SAVED) - set(found) == set(), "listed, and no longer reading a pinned value"
+    # The one listed for the policy it is passed: its callers read it through the overlay.
+    tree = ast.parse((APP / "api" / "api_server.py").read_text(encoding="utf-8"))
+    callers = [f for f in ast.walk(tree) if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef))
+               and any(isinstance(c, ast.Call) and ast.unparse(c.func) == "_invitation_switch_holds"
+                       for c in ast.walk(f)) and f.name != "_invitation_switch_holds"]
+    assert callers
+    for caller in callers:
+        assert "policy = _account_policy(db)" in ast.unparse(caller), caller.name
+        assert "_invitation_switch_holds(policy, " in ast.unparse(caller), caller.name
+
+
+# The ways a reader may take a pinned value as saved, each in a function the check above must find (the first part),
+# and ways it reads one through the overlay, or none, that it must not (the functions named fine_).
+IDIOMS = '''
+import app.core.policy_settings as ps
+from app.core import policy_settings
+from app.core.account_limits import ENTITLEMENT_DEFAULTS, stored_settings
+from app.core.account_policy import apply_signup_ceiling, effective_account_policy
+from app.core.config import settings
+from app.core.deployment_profile import overlay
+from app.core.policy_settings import SHARING_KEY
+
+
+def literal(db):
+    return stored_settings(db).get("sharing_enabled")
+
+
+def key_in_a_name(db):
+    blob = stored_settings(db)
+    k = "sharing_enabled"
+    return blob.get(k)
+
+
+def each_key(db):
+    blob = stored_settings(db)
+    return {k: blob.get(k) for k in policy_settings.KEYS}
+
+
+def imported_constant(db):
+    return stored_settings(db).get(SHARING_KEY)
+
+
+def module_alias(db):
+    return stored_settings(db)[ps.SHARING_KEY]
+
+
+def unbound_get(db):
+    return dict.get(stored_settings(db), "sharing_enabled")
+
+
+def compared_items(db):
+    return [v for k, v in stored_settings(db).items() if k == "sharing_enabled"]
+
+
+def attribute_by_name():
+    n = "directory_discovery"
+    return getattr(settings, n)
+
+
+def and_operand(db):
+    raw = stored_settings(db)
+    return (overlay(raw) and raw).get("sharing_enabled")
+
+
+def loop_target(db):
+    raw = stored_settings(db)
+    blob = overlay(raw)
+    for blob in (raw,):
+        return blob.get("sharing_enabled")
+
+
+def ceiling_over_saved(db):
+    return apply_signup_ceiling(stored_settings(db), False)["invite_enabled"]
+
+
+def ceiling_bound(db):
+    policy = apply_signup_ceiling(stored_settings(db), True)
+    return policy.get("invite_enabled")
+
+
+def a_key_not_named(db, key):
+    return stored_settings(db).get(key)
+
+
+def overlay_in_a_branch(db, personal):
+    blob = stored_settings(db)
+    if personal:
+        blob = overlay(blob)
+    return blob.get("sharing_enabled")
+
+
+def bound_again_in_a_loop(db):
+    blob = overlay(stored_settings(db))
+    out = []
+    for _ in range(2):
+        out.append(blob.get("sharing_enabled"))
+        blob = stored_settings(db)
+    return out
+
+
+def defaults_values(db):
+    blob = stored_settings(db)
+    return [blob.get(k) for k in ENTITLEMENT_DEFAULTS.values()]
+
+
+def unpacked(db):
+    return {**stored_settings(db)}.get("sharing_enabled")
+
+
+def fine_overlay(db):
+    return overlay(stored_settings(db)).get("sharing_enabled")
+
+
+def fine_bound_again(db):
+    blob = stored_settings(db)
+    blob = overlay(blob)
+    return blob["sharing_enabled"]
+
+
+def fine_or_empty(db):
+    return (overlay(stored_settings(db)) or {}).get("sharing_enabled")
+
+
+def fine_ceiling_over_overlay(db):
+    policy = apply_signup_ceiling(effective_account_policy(stored_settings(db)), True)
+    return policy["invite_enabled"]
+
+
+def fine_not_pinned(db):
+    return stored_settings(db).get("app_name")
+
+
+def fine_each_key(db):
+    blob = overlay(stored_settings(db))
+    return {k: blob.get(k) for k in policy_settings.KEYS}
+
+
+def fine_in_its_branch(db, personal):
+    if personal:
+        blob = overlay(stored_settings(db))
+        return blob.get("sharing_enabled")
+    return None
+
+
+def fine_item_written(db):
+    blob = overlay(stored_settings(db))
+    blob["sharing_enabled"] = True
+    return blob.get("sharing_enabled")
+'''
+
+
+def test_the_check_finds_each_way_a_reader_may_take_the_saved_value():
+    """The check above is only as good as what it sees: each idiom of IDIOMS that reads a pinned value as saved is
+    found, and none that reads it through the overlay (or reads no pinned key) is."""
+    sources = {rel: (APP / rel).read_text(encoding="utf-8")
+               for rel in ("core/policy_settings.py", "core/account_limits.py")}
+    sources["services/idioms.py"] = IDIOMS
+    found = {function for (rel, function) in _pinned_reads(sources) if rel == "services/idioms.py"}
+    written = [f.name for f in ast.parse(IDIOMS).body if isinstance(f, ast.FunctionDef)]
+    assert len(written) == 25
+    assert found == {name for name in written if not name.startswith("fine_")}, (
+        "missed", sorted(set(written) - found - {n for n in written if n.startswith("fine_")}),
+        "taken for a saved read", sorted(n for n in found if n.startswith("fine_")))
+
+
 # --------------------------------------------------------------------------- the route walk
 
 WRITES = {"POST", "PUT", "PATCH", "DELETE"}
@@ -599,7 +1593,7 @@ PRE_SIGN_IN = {"get_pre_auth_principal", "get_enrolling_principal", "_login_stag
 UNSERVED = b'{"detail":"Not Found"}'
 
 
-def _send(method, path, body=b""):
+def _send(method, path, body=b"", query=b"", content_type=b"application/json"):
     """One request through the whole app in raw ASGI, as _asgi sends it, but with a client that stays connected
     once its body is sent (a streaming answer listens for the client leaving): (status, body bytes)."""
     import asyncio
@@ -607,9 +1601,9 @@ def _send(method, path, body=b""):
 
     async def drive():
         scope = {"type": "http", "http_version": "1.1", "method": method, "path": path, "raw_path": path.encode(),
-                 "query_string": b"", "root_path": "", "client": ("192.0.2.10", 1234),
+                 "query_string": query, "root_path": "", "client": ("192.0.2.10", 1234),
                  "server": ("testserver", 80), "scheme": "https",
-                 "headers": [(b"host", b"testserver"), (b"content-type", b"application/json"),
+                 "headers": [(b"host", b"testserver"), (b"content-type", content_type),
                              (b"authorization", b"Bearer t"), (b"x-requested-with", b"XMLHttpRequest")]}
         given = []
 
@@ -625,6 +1619,12 @@ def _send(method, path, body=b""):
     run_coroutine(drive(), timeout=30)
     start = next(x for x in sent if x["type"] == "http.response.start")
     return start["status"], b"".join(x.get("body", b"") for x in sent if x["type"] == "http.response.body")
+
+
+def _query(values) -> bytes:
+    """``values`` as a query string or a form body: a switch as true or false."""
+    from urllib.parse import urlencode
+    return urlencode({k: (str(v).lower() if isinstance(v, bool) else v) for k, v in values.items()}).encode()
 
 
 def _calls(dependant):
@@ -697,7 +1697,8 @@ def test_no_route_that_writes_changes_a_pinned_value_on_either_surface(walk, sur
               + [{"key": key, "value": value} for key, value in OTHER.items()]
               + [{**OTHER, "user_id": str(w.root), "vault_id": str(uuid.uuid4()), "name": "walk",
                   "public_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA== walk"}])
-    reached, refused_sign_in, tried = set(), set(), 0
+    ids = {"user_id": str(w.root), "vault_id": str(uuid.uuid4()), "name": "walk"}
+    reached, refused_sign_in, tried, asked_otherwise = set(), set(), 0, set()
     with _signed_in(w, w.root):
         for method, path in routes:
             for concrete in _paths(path, w.root):
@@ -713,6 +1714,24 @@ def test_no_route_that_writes_changes_a_pinned_value_on_either_surface(walk, sur
                     assert stored == before, (method, concrete, body, status, out[:300])
                     if status in (403, 404, 405) and body is OTHER:
                         break       # not there, or not for this person: no body changes that
+                else:
+                    # Every pinned value as a query (with the ids as the body), then as a form with the ids: a route
+                    # that reads either changes nothing. The preset's values, which differ from those stored (so a
+                    # route that wrote them would show), then the stored ones. In a path that names a pinned key,
+                    # its value as "value" too.
+                    named = [k for k in PRESET if f"/{k}/" in concrete + "/"]
+                    for given in (PRESET, OTHER):
+                        values = {**given, **({"value": given[named[0]]} if named else {})}
+                        for query, sent, kind in ((_query(values), json.dumps(ids).encode(), b"application/json"),
+                                                  (b"", _query({**values, **ids}),
+                                                   b"application/x-www-form-urlencoded")):
+                            status, out = _send(method, concrete, sent, query=query, content_type=kind)
+                            tried += 1
+                            asked_otherwise.add((method, path))
+                            if status == 401 and _signs_in(served[(method, path)]):
+                                refused_sign_in.add((method, path, status, out[:200]))
+                            stored = {k: _stored(w).get(k) for k in PRESET}
+                            assert stored == before, (method, concrete, kind, query[:120], status, out[:300])
             assert _in_force(w) == PRESET, (method, path)
     # Every route that signs someone in took the walk's administrator: none stopped at its sign-in check.
     assert refused_sign_in == set(), sorted(refused_sign_in)[:20]
@@ -722,6 +1741,9 @@ def test_no_route_that_writes_changes_a_pinned_value_on_either_surface(walk, sur
         assert {("PUT", "/settings"), ("PUT", "/settings/managed/{key}"), ("PUT", "/account/privacy"),
                 ("POST", "/auth/temp-credentials"), ("POST", "/api/user-management/users/{user_id}/temp-credentials"),
                 ("POST", "/device/sync-credential"), ("POST", "/users/{user_id}/ssh-keys")} <= reached
+        # And sent the values as a query and as a form to every route that did not refuse them outright: the
+        # settings, and a route that takes no body.
+        assert {("PUT", "/settings"), ("POST", "/admin/note-links/revoke-all")} <= asked_otherwise
     # And no route made an SFTP credential.
     assert _rows(w, "temporary_credentials") == [] and _rows(w, "user_ssh_keys") == []
     assert tried > len(routes)

@@ -9263,6 +9263,9 @@ function renderUserQuotaField(user) {
         mode.value = 'custom';
         gb.value = String(_gbFromBytes(override));
     }
+    // As loaded: the save sends the quota only when the administrator changed it.
+    mode.dataset.loaded = mode.value;
+    gb.dataset.loaded = gb.value;
     gb.hidden = mode.value !== 'custom';
     mode.onchange = () => {
         gb.hidden = mode.value !== 'custom';
@@ -26781,27 +26784,30 @@ document.addEventListener('DOMContentLoaded', () => {
             // Storage quota: 'inherit' clears the override (null), 'unlimited' exempts the
             // account, a number sets an exact budget. A blank custom box is treated as
             // 'inherit' rather than 0, which would otherwise strand the account at no storage.
-            const quotaMode = (document.getElementById('edit-user-quota-mode') || {}).value;
+            const quotaSelect = document.getElementById('edit-user-quota-mode') || {};
+            const quotaBox = document.getElementById('edit-user-quota-gb') || {};
+            const quotaMode = quotaSelect.value;
             let storageQuotaGb = null;
             if (quotaMode === 'unlimited') {
                 storageQuotaGb = 'unlimited';
             } else if (quotaMode === 'custom') {
-                const raw = (document.getElementById('edit-user-quota-gb') || {}).value;
+                const raw = quotaBox.value;
                 storageQuotaGb = (raw === '' || raw === undefined || raw === null) ? null : Number(raw);
             }
+            // The quota is sent only when the administrator changed it: left as loaded, it stays as it is (where a
+            // person's limits are set from the host, the server refuses a save that names one).
+            const quotaChanged = quotaMode !== (quotaSelect.dataset || {}).loaded
+                || (quotaMode === 'custom' && quotaBox.value !== (quotaBox.dataset || {}).loaded);
+            // Clearing the box CLEARS the address, so send an explicit null rather
+            // than "". The backend distinguishes an omitted field (leave alone) from
+            // an explicit null (clear); "" is neither, and fails validation.
+            const changes = { email: email.trim() ? email.trim() : null, role, is_active: isActive };
+            if (quotaChanged) changes.storage_quota_gb = storageQuotaGb;
 
             try {
                 const r = await apiRequest(`/users/${userId}`, {
                     method: 'PATCH',
-                    body: JSON.stringify({
-                        // Clearing the box CLEARS the address, so send an explicit null rather
-                        // than "". The backend distinguishes an omitted field (leave alone) from
-                        // an explicit null (clear); "" is neither, and fails validation.
-                        email: email.trim() ? email.trim() : null,
-                        role,
-                        is_active: isActive,
-                        storage_quota_gb: storageQuotaGb
-                    })
+                    body: JSON.stringify(changes)
                 });
 
                 // An address change can be held for a second administrator; the rest was saved.

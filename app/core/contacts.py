@@ -641,10 +641,14 @@ def are_contacts(db, a, b) -> bool:
 
 def waiting_from(db, user_id) -> int:
     """How many of ``user_id``'s requests wait for an answer (pending or declined: the requester sees both as
-    waiting)."""
-    from app.core.models import ContactRequest
-    return db.query(ContactRequest.id).filter(ContactRequest.from_user_id == user_id,
-                                              ContactRequest.state.in_((PENDING, DECLINED))).count()
+    waiting), counting only those the requester sees and can withdraw: to active accounts, as requests_of lists
+    them. A suspended account's request holds no slot, as a deleted one's does not; reactivated, it counts again."""
+    from app.core.models import ContactRequest, User
+    return (db.query(ContactRequest.id)
+            .join(User, User.id == ContactRequest.to_user_id)
+            .filter(ContactRequest.from_user_id == user_id, ContactRequest.state.in_((PENDING, DECLINED)),
+                    User.is_active == True)  # noqa: E712
+            .count())
 
 
 def waiting_for(db, user_id) -> int:

@@ -347,13 +347,15 @@ def test_the_zero_knowledge_vaults_a_person_has_stay_usable_without_the_extra(pe
 
 
 # Where the zero-knowledge extra may be asked or written, by file and function: the create gate and its recheck, the
-# caller's /zk-enabled, and the two that change it. Nothing that reads, writes, rekeys or shares a vault.
+# caller's /zk-enabled, the two that change it, and the warning of a start that leaves the personal profile (which
+# only says the deployment's default in words). Nothing that reads, writes, rekeys or shares a vault.
 _ZK_EXTRA_ASKED = {("app/api/api_server.py", "_zk_entitled"),
                    ("app/api/api_server.py", "_resolve_vault_type_for_create"),
                    ("app/api/api_server.py", "get_zk_enabled"),
                    ("app/api/api_server.py", "_create_in_turn.recheck"),
                    ("app/api/api_server.py", "update_user"),
-                   ("app/core/host_accounts.py", "set_entitlements")}
+                   ("app/core/host_accounts.py", "set_entitlements"),
+                   ("app/core/deployment_profile.py", "reopened")}
 # The limits module's names for it (other modules have a ZERO_KNOWLEDGE of their own: a vault type's word), and the
 # names that are the extra's wherever they appear.
 _ZK_EXTRA_CONSTANTS = {"ZERO_KNOWLEDGE", "ZK_DEFAULT_KEY"}
@@ -388,8 +390,9 @@ def _zk_extra_uses(source, rel):
 
 def test_only_a_create_and_what_changes_or_reports_it_ask_the_zero_knowledge_extra():
     """The guard behind the behaviour above: across the app (the module that defines the extra and the model aside),
-    the zero-knowledge extra is named only by the create gate, its recheck, /zk-enabled and the two that change it, in
-    any spelling: _zk_entitled, account_limits.entitled(..., ZERO_KNOWLEDGE), the column or the default by name."""
+    the zero-knowledge extra is named only by the create gate, its recheck, /zk-enabled, the two that change it and
+    the warning that reports its default, in any spelling: _zk_entitled, account_limits.entitled(...,
+    ZERO_KNOWLEDGE), the column or the default by name."""
     found = set()
     for path in (ROOT / "app").rglob("*.py"):
         rel = path.relative_to(ROOT).as_posix()
@@ -923,6 +926,18 @@ def test_the_accounts_plan_is_what_the_hosts_limits_answers(world, capsys):
     assert code == 0 and plan == {k: v for k, v in answer.items() if k != "ok"}
     assert plan["limits"]["vaults"] == 4 and plan["use"]["vaults"] == 1
     assert plan["entitlements"]["public_links"] is False and plan["own"]["public_links"] is False
+
+
+def test_a_temporary_credential_reads_no_plan_of_its_owner(world):
+    """The plan tells the account's limits and use: a temporary credential's session is refused it, as it is the
+    privacy and contacts routes."""
+    bob = _person(world, "bob")
+    with world.factory() as db:
+        user = db.get(m.User, bob)
+        assert run_coroutine(api.account_plan(current_user=user, db=db))["use"]["vaults"] == 0
+        user._is_temp_session = True
+        assert _refusal(lambda: run_coroutine(api.account_plan(current_user=user, db=db))) == (
+            403, "A temporary credential cannot read its owner's plan.")
 
 
 def test_an_administrator_reads_anyones_plan_and_a_person_reads_only_their_own(world):

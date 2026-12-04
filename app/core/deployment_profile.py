@@ -20,7 +20,11 @@ any endpoint, on either surface:
   MAX_FILE_SIZE_MB), with the storage limit counting what a person's vaults store (``storage_counts_stored_bytes``),
   so a lowered limit stops new uploads; the host command's ``set-limits ... default`` returns a person to them;
 - no SFTP for anyone: the SFTP server does not start and refuses every sign-in, and the app makes neither a temporary
-  credential nor an SSH key.
+  credential nor an SSH key; a temporary credential's web session opened before the switch is refused at its next
+  request, as an ended one;
+- a person's limits and extras, and accounts, come from the host command only: PATCH /users/{id} with a limit or an
+  extra answers 403 (LIMITS_FROM_HOST), and so does POST /users (ACCOUNTS_FROM_HOST), before any account is read or
+  written (the second factor either route asks is taken before that).
 
 It requires ADMIN_SURFACE=on_demand (administration from the host, never at the web address): started otherwise, or
 with an .env line that sets a pinned value to another one (DIRECTORY_DISCOVERY=prefix, SHARE_WITH_CONTACTS_ONLY=false,
@@ -34,6 +38,11 @@ The settings registry counts each pinned key as locked (settings_registry.listed
 SETTINGS_LOCKED_KEYS names: the union, never instead), so PUT /settings takes a pinned key only at its preset value
 (which a whole-page save sends back) and refuses any other, and the Settings pages show them under "Set by your
 provider" (app/core/settings_catalogue.py).
+
+Each start records the profile it runs (record: a row of system_settings, written under the start's turn). The first
+start that runs another profile says so in Activity, once; a database with no record ran ``standard`` (every release
+before this setting), unless the start made it. One that leaves ``personal`` warns at the start what opens again
+(reopened): what the profile held is the deployment's own again, as it was stored.
 """
 from __future__ import annotations
 
@@ -92,6 +101,19 @@ REASON = ("Set by your provider for this deployment (DEPLOYMENT_PROFILE=personal
 
 SFTP_OFF = "SFTP is not offered on this deployment."
 NO_TEMPORARY_CREDENTIALS = "Temporary credentials are not offered on this deployment: it offers no SFTP."
+
+# What the app answers under the personal profile to an administrator who sets a person's limits or extras, or makes
+# an account: both are the host command's (a limit, an extra given or taken, an account: each from the host).
+PERSON_LIMIT_FIELDS = frozenset({"storage_quota_gb", "vault_limit", "file_size_limit_mb", "zero_knowledge_entitled",
+                                 "public_links_entitled"})
+LIMITS_FROM_HOST = ("On this deployment a person's limits and extras are set from the host, not here: python -m "
+                    "app.core.host_operator set-limits (storage, vaults, file size) or set-entitlements "
+                    "(zero-knowledge vaults, public links).")
+ACCOUNTS_FROM_HOST = ("On this deployment accounts are made from the host, not here: an invitation from python -m "
+                      "app.core.host_operator invite.")
+
+# The row of system_settings that holds the profile the last start ran (record).
+RECORD_KEY = "deployment_profile"
 
 
 def _truthy(value) -> bool:
@@ -194,6 +216,90 @@ def setting_problems(candidate) -> list:
             problems.append(f"{ENV}=personal turns {what} off, and .env sets {name}={os.environ.get(name).strip()}: "
                             f"remove the line")
     return problems
+
+
+def recorded(db) -> Optional[str]:
+    """The profile the last start ran, or None when no start recorded one."""
+    from app.core.models import SystemSetting
+    row = db.get(SystemSetting, RECORD_KEY)
+    value = row.value if row is not None else None
+    profile = value.get("profile") if isinstance(value, dict) else None
+    return profile if profile in PROFILES else None
+
+
+def record(db, *, new_database: bool, profile: Optional[str] = None) -> Optional[tuple]:
+    """Record ``profile`` (the profile in force) as the one this start runs. When the last start ran another, say so
+    in Activity (one row: from which to which) and return ``(before, profile)``; else return None, and only the record
+    is written. A database with no record ran ``standard``, as every release before this setting did, unless it is
+    ``new_database`` (this start made it): then its first record writes nothing else. Commits.
+
+    A once-only step of the start: run it holding the start's turn (app/core/one_at_a_time.py), so that processes
+    starting together write one Activity row. The record is what a check of a release going back will read."""
+    from app.core.models import SystemSetting
+
+    profile = profile or current()
+    before = recorded(db)
+    if before is None and not new_database:
+        before = STANDARD
+    row = db.get(SystemSetting, RECORD_KEY)
+    if row is None:
+        db.add(SystemSetting(key=RECORD_KEY, value={"profile": profile}))
+    else:
+        row.value = {"profile": profile}
+    if before is None or before == profile:
+        db.commit()
+        return None
+    # In the same transaction as the record: both are written, or neither.
+    from app.services.audit_logger import AuditLogger
+    db.add(AuditLogger(db).build_row(
+        action="deployment_profile_changed", status="success", user=None, resource_type="deployment",
+        details={"old": before, "new": profile}))
+    db.commit()
+    return before, profile
+
+
+def _on_off(value) -> str:
+    return "on" if value else "off"
+
+
+def _gigabytes(n_bytes) -> str:
+    return "no limit on storage" if n_bytes is None else f"{n_bytes / (1024 ** 3):g} GB of storage"
+
+
+def _given(value) -> str:
+    return "is" if value else "is not"
+
+
+def reopened(db, settings=None) -> str:
+    """What a start that left the personal profile opens again, in words, with the values in force now (the
+    deployment's own: what was stored, else its .env and the shipped defaults): sign-up and invitations; each person's
+    default limits, and whether the storage limit counts what vaults store; each extra as the deployment offers it and
+    as a person is given it by default; discovery, contacts-only sharing, and who finds and reaches a person who chose
+    nothing; temporary credentials and SFTP."""
+    from app.core import account_limits, contacts, policy_settings
+    settings = settings if settings is not None else _settings()
+    blob = account_limits.stored_settings(db)
+
+    def switch(key) -> str:
+        return _on_off(policy_settings.in_force(key, blob))
+    limits = account_limits.defaults(blob)
+    storage = account_limits.in_force(account_limits.STORAGE_KEY, limits["storage"])
+    vaults = account_limits.in_force(account_limits.VAULTS_KEY, limits["vaults"])
+    rule = contacts.policy(blob=blob, settings=settings)
+    return (f"{ENV} is no longer personal, so what it held is the deployment's own again, as stored or from .env. "
+            f"Sign-up {switch(policy_settings.SIGNUP_KEY)} and invitations {switch(policy_settings.INVITE_KEY)}. "
+            f"Each person's default limits: {_gigabytes(storage)}, "
+            f"{vaults if vaults is not None else 'no limit on'} vaults, {limits['file_size_bytes'] // (1024 * 1024)} "
+            f"MB per file, and the storage limit {'counts' if limits['stored_counted'] else 'does not count'} what "
+            f"their vaults store. "
+            f"Zero-knowledge vaults {switch(policy_settings.ZERO_KNOWLEDGE_KEY)}, and a person "
+            f"{_given(limits['zero_knowledge_entitled'])} given them by default. Public note links "
+            f"{switch(policy_settings.NOTE_LINKS_KEY)}, file links {switch(policy_settings.FILE_LINKS_KEY)} and upload "
+            f"links {switch(policy_settings.UPLOAD_LINKS_KEY)}, and a person {_given(limits['public_links_entitled'])} "
+            f"given public links by default. A person's own limits and extras stay as set. Discovery {rule.discovery}, "
+            f"contacts-only sharing {_on_off(rule.contacts_only)}; a person who chose nothing is findable by "
+            f"{rule.findable} and reachable by {rule.reachable}. Temporary credentials are offered again, and SFTP "
+            f"wherever the deployment runs it (RUN_SFTP, or the split layout's SFTP container).")
 
 
 def refuse_component(component: str, settings=None) -> Optional[str]:

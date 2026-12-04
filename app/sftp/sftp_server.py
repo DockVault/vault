@@ -228,20 +228,24 @@ def _staging_floor_guard(staged_at):
 
 
 def _owner_file_size(db, vault, user, blob):
-    """(the largest file ``vault``'s owner's vaults take, in bytes; the refusal's words when that is the owner's own
-    file size, else None): the owner's own value, else the deployment's (MAX_FILE_SIZE_MB lowered by the
-    administrators' value in ``blob``), never above MAX_FILE_SIZE_MB (app/core/account_limits.py)."""
+    """(the largest file ``vault``'s owner's vaults take, in bytes; the refusal's words, or None for the deployment's
+    words): the owner's own value, else the deployment's (MAX_FILE_SIZE_MB lowered by the administrators' value in
+    ``blob``), never above MAX_FILE_SIZE_MB (app/core/account_limits.py). The owner is told their own limit when they
+    have one (else the deployment's words, as always); anyone else no number of the owner's, in the same words
+    whether or not the owner has a file size of their own."""
     from app.core import account_limits
     deployment = account_limits.deployment_file_size(blob=blob)
     owner = db.query(User).filter(User.id == vault.owner_id).first() if getattr(vault, "owner_id", None) else None
-    own_value = getattr(owner, "file_size_limit_bytes", None) if owner is not None else None
-    if own_value is None:
+    if owner is None:
         return deployment, None
-    cap = account_limits.file_size_limit(own_value, account_limits.ceiling_bytes(), deployment)
-    own = getattr(user, "id", None) == owner.id
-    words = ("file exceeds your limit of %s per file" if own
-             else "file exceeds the %s per file the vault's owner may store") % account_limits.size_words(cap)
-    return cap, words
+    own_value = getattr(owner, "file_size_limit_bytes", None)
+    cap = deployment if own_value is None else account_limits.file_size_limit(
+        own_value, account_limits.ceiling_bytes(), deployment)
+    if getattr(user, "id", None) != owner.id:
+        return cap, "file is larger than this vault takes"
+    if own_value is None:
+        return cap, None
+    return cap, "file exceeds your limit of %s per file" % account_limits.size_words(cap)
 
 
 def _owner_limit_refusal(db, vault, user, size, vault_service, *, persisting):

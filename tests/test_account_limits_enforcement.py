@@ -392,7 +392,9 @@ def test_the_owners_file_size_applies_to_a_members_bytes_and_the_members_own_doe
     _own(people.w, people.owen, file_size_limit_bytes=8 * KIB)
     _own(people.w, people.mia, file_size_limit_bytes=90 * MIB)
     refused = _refused(people.w, people.vault, people.mia, 9 * KIB)
-    assert str(refused) == "This file (9.00 KB) is larger than the 8.00 KB per file the owner of this vault may store."
+    # A member is told no number of the owner's.
+    assert (refused.kind, refused.cap, str(refused)) == ("file_size", 8 * KIB, al.FILE_TOO_LARGE_FOR_VAULT)
+    assert al.FILE_TOO_LARGE_FOR_VAULT == "This file is larger than this vault takes."
     _own(people.w, people.owen, file_size_limit_bytes=None)          # the deployment's 100 MB
     _own(people.w, people.mia, file_size_limit_bytes=KIB)            # the member's own is not the vault's
     _store(people.w, people.vault, people.mia, 9 * KIB)
@@ -552,7 +554,7 @@ def test_a_copy_or_a_move_into_the_owners_vault_is_held_to_the_owners_limits(peo
     _own(people.w, people.owen, file_size_limit_bytes=8 * KIB)
     with pytest.raises(vs.StorageLimitExceeded) as refused:
         _copy(people.w, kind, people.mia, big, people.vault)
-    assert refused.value.kind == "file_size" and "per file the owner of this vault may store" in str(refused.value)
+    assert refused.value.kind == "file_size" and str(refused.value) == al.FILE_TOO_LARGE_FOR_VAULT
     assert _rows(people.w, "files", vault_id=people.vault) == [] and len(_rows(people.w, "files", vault_id=mias)) == 1
     _own(people.w, people.owen, file_size_limit_bytes=None, storage_quota_bytes=10 * KIB)
     with pytest.raises(vs.StorageLimitExceeded) as refused:
@@ -622,15 +624,18 @@ def test_the_routes_early_file_size_is_the_owners(people):
         vault = db.get(m.Vault, people.vault)
         owen, mia = db.get(m.User, people.owen), db.get(m.User, people.mia)
         assert api._owner_file_size(db, vault, 5 * MIB) == (5 * MIB, owen), "no value of the owner's: the deployment's"
-        assert api._file_size_detail(6 * MIB, 5 * MIB, owen, mia, "the deployment's words") == "the deployment's words"
+        assert api._file_size_detail(6 * MIB, 5 * MIB, owen, owen, "the deployment's words") == "the deployment's words"
+        # Anyone else is told no number, in the same words whether or not the owner has a file size of their own.
+        assert api._file_size_detail(6 * MIB, 5 * MIB, owen, mia, "the deployment's words") == (
+            al.FILE_TOO_LARGE_FOR_VAULT)
     _own(people.w, people.owen, file_size_limit_bytes=40 * MIB)
     with people.w.factory() as db:
         vault = db.get(m.Vault, people.vault)
         owen, mia = db.get(m.User, people.owen), db.get(m.User, people.mia)
         cap, owner = api._owner_file_size(db, vault, 5 * MIB)
         assert cap == 40 * MIB, "above the deployment's, under the ceiling"
-        assert api._file_size_detail(41 * MIB, cap, owner, mia, "x") == (
-            "This file (41 MB) is larger than the 40 MB per file the owner of this vault may store.")
+        assert api._file_size_detail(41 * MIB, cap, owner, mia, "x") == al.FILE_TOO_LARGE_FOR_VAULT
+        assert api._file_size_detail(41 * MIB, cap, owner, None, "x") == al.FILE_TOO_LARGE_FOR_VAULT
         assert api._file_size_detail(41 * MIB, cap, owner, owen, "x") == (
             "This file (41 MB) is larger than your limit of 40 MB per file.")
     _own(people.w, people.owen, file_size_limit_bytes=900 * MIB)
@@ -768,8 +773,7 @@ def test_the_routes_early_file_size_is_the_owners_raised_or_lowered(people, monk
     _own(people.w, people.owen, file_size_limit_bytes=2 * MIB)
     before = (len(_rows(people.w, "files")), len(_rows(people.w, "chunked_upload_sessions")))
     for who, said in ((people.owen, "This file (3.00 MB) is larger than your limit of 2.00 MB per file."),
-                      (people.mia, "This file (3.00 MB) is larger than the 2.00 MB per file the owner of this vault "
-                                   "may store.")):
+                      (people.mia, al.FILE_TOO_LARGE_FOR_VAULT)):
         with pytest.raises(api.HTTPException) as refused:
             send(who, three)
         assert (refused.value.status_code, refused.value.detail) == (413, said)
@@ -797,8 +801,50 @@ def test_a_refusal_at_the_finish_is_answered_in_the_senders_terms():
     assert api._no_room(storage, "vault words").detail == "Your storage limit leaves room ..."
     assert api._no_room(storage, words, anonymous=True).detail == words
     assert api._no_room(size, "vault words").detail.startswith("This file (9 MB)")
-    assert api._no_room(size, words, anonymous=True).detail == "File exceeds the maximum size of 8 MB."
+    # An upload link's sender: no number of the owner's.
+    assert api._no_room(size, words, anonymous=True).detail == al.FILE_TOO_LARGE_FOR_VAULT
     assert {api._no_room(r, "w").status_code for r in (storage, size)} == {413}
+
+
+def test_an_upload_links_sender_is_told_the_links_own_maximum_and_never_the_owners_file_size(people, monkeypatch):
+    """The start of an upload through a link: over the maximum the link's maker set for its senders, that maximum and
+    nothing else; over the file size of the drop vault's owner (their own, under the link's), no number at all."""
+    from app.core import rate_limiter as R
+    monkeypatch.setattr(api, "_enforce_step_up", lambda *a, **k: None)
+    monkeypatch.setattr(R.rate_limiter, "check_rate_limit", lambda *a, **k: (True, 0, 0))
+    monkeypatch.setattr(api, "get_client_ip", lambda request: "192.0.2.10")
+    _settings(people.w, public_receivers_enabled=True)
+
+    def link(max_file_bytes):
+        """A link with ``max_file_bytes`` for its senders (None: no maximum of its own), under a tag that allows it."""
+        tag = _insert(people.w, "receiver_tags", name=f"Up to {max_file_bytes}", is_active=True,
+                      auto_enroll_new_users=True, allowed_user_ids=[], allowed_department_ids=[], blocked_user_ids=[],
+                      min_token_len=10, require_secret="none", min_pin_len=4, password_min_len=8,
+                      password_require_alnum=False, kind_floor="standard", max_total_bytes_cap=16 * MIB,
+                      max_file_bytes_cap=max_file_bytes)
+        with people.w.factory() as db:
+            return run_coroutine(_raw(api.create_receiver)(
+                payload=api.ReceiverCreate(tag_id=tag, max_total_bytes=16 * MIB, max_file_bytes=max_file_bytes),
+                request=_request(), current_user=db.get(m.User, people.owen), db=db))["token"]
+
+    def opened(token, size):
+        chunks = -(-size // api._MAX_UPLOAD_CHUNK_BYTES)
+        with people.w.factory() as db:
+            try:
+                run_coroutine(api.open_receiver_upload_session(
+                    token, api.ReceiverUploadOpen(filename="a.txt", total_size=size, total_chunks=chunks), None, db))
+                return 200
+            except api.HTTPException as exc:
+                return exc.status_code, exc.detail
+    capped, uncapped = link(2 * MIB), link(None)
+    _own(people.w, people.owen, file_size_limit_bytes=5 * MIB)
+    assert opened(capped, 3 * MIB) == (413, "File exceeds the maximum size of 2 MB.")
+    assert opened(capped, 2 * MIB) == 200
+    _own(people.w, people.owen, file_size_limit_bytes=MIB)
+    assert opened(capped, 3 * MIB) == (413, "File exceeds the maximum size of 2 MB."), "the link's, not the owner's"
+    for token in (capped, uncapped):
+        assert opened(token, MIB + 1) == (413, al.FILE_TOO_LARGE_FOR_VAULT), "under the link's: no number"
+    assert opened(uncapped, MIB) == 200
 
 
 def _calls_in_order(route, *texts, inner=None):
@@ -852,12 +898,14 @@ def test_an_sftp_open_takes_the_owners_file_size_and_says_whose_it_is(people):
     from app.sftp import sftp_server as sftp
     with people.w.factory() as db:
         vault, owen, mia = db.get(m.Vault, people.vault), db.get(m.User, people.owen), db.get(m.User, people.mia)
-        assert sftp._owner_file_size(db, vault, mia, {"max_file_size": 3}) == (3 * MIB, None)
+        assert sftp._owner_file_size(db, vault, owen, {"max_file_size": 3}) == (3 * MIB, None), "the deployment's"
+        # A member is told no number of the owner's, in the same words whether or not the owner has their own.
+        assert sftp._owner_file_size(db, vault, mia, {"max_file_size": 3}) == (
+            3 * MIB, "file is larger than this vault takes")
     _own(people.w, people.owen, file_size_limit_bytes=2 * MIB)
     with people.w.factory() as db:
         vault, owen, mia = db.get(m.Vault, people.vault), db.get(m.User, people.owen), db.get(m.User, people.mia)
-        assert sftp._owner_file_size(db, vault, mia, {}) == (
-            2 * MIB, "file exceeds the 2.00 MB per file the vault's owner may store")
+        assert sftp._owner_file_size(db, vault, mia, {}) == (2 * MIB, "file is larger than this vault takes")
         assert sftp._owner_file_size(db, vault, owen, {})[1] == "file exceeds your limit of 2.00 MB per file"
     tree = ast.parse(SFTP.read_text(encoding="utf-8"))
     opened = _function(tree, "_open_write")
@@ -879,8 +927,7 @@ def test_an_sftp_persist_is_held_to_the_owners_file_size_and_storage(people, per
                 svc.take_storage_turn(owner_of=vault)
             return sftp._owner_limit_refusal(db, vault, user, size, svc, persisting=persisting)
     assert refusal(people.mia, KIB) is None
-    assert refusal(people.mia, 2 * KIB + 1).startswith(
-        "This file (2.00 KB) is larger than the 2.00 KB per file the owner")
+    assert refusal(people.mia, 2 * KIB + 1) == al.FILE_TOO_LARGE_FOR_VAULT
     _own(people.w, people.owen, file_size_limit_bytes=None)
     assert refusal(people.owen, KIB) is None                           # at the limit
     assert refusal(people.owen, KIB + 1).startswith("Your storage limit leaves room for 4.00 KB")

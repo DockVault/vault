@@ -394,6 +394,10 @@ ACTIONS: Tuple[AuditAction, ...] = (
     AuditAction("admin_surface_stopped", "administration", "Administration on demand closed", "notice"),
     AuditAction("admin_surface_ended", "administration", "Administration on demand ended (time up, or it stopped)",
                 "notice", automatic=True),
+    # At the first start that runs another DEPLOYMENT_PROFILE (app/core/deployment_profile.py): the row's details
+    # give the old profile and the new.
+    AuditAction("deployment_profile_changed", "administration", "Deployment profile changed", "warning",
+                automatic=True),
     # A change that deletes records sooner waits (app/core/setting_changes.py): asked for, cancelled by any
     # administrator (or kept at the value in force), and applied by the server once it is due.
     AuditAction("setting_change_applied", "administration", "Waiting setting change applied", "warning",

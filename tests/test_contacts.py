@@ -645,6 +645,25 @@ def test_a_sender_with_too_many_requests_waiting_is_told_and_a_full_target_is_no
     assert (last["details"], last["resource_id"]) == ({"outcome": "sent"}, None)
 
 
+def test_the_senders_cap_counts_the_requests_they_see_listed(town, monkeypatch):
+    """The cap counts what its sender sees in their outgoing requests and can withdraw: those to active accounts. A
+    suspended account's request holds no place while it is suspended and counts again when it is back, so the number
+    the refusal says is the number listed."""
+    w = town
+    monkeypatch.setattr(C, "PENDING_CAP", 2)
+    for name in ("bob", "cy"):
+        _ask(w, w.ada, name)
+    assert _refused(lambda: _ask(w, w.ada, "dee"))[0] == 409
+    _own(w, w.bob, is_active=False)
+    assert [r["to"]["username"] for r in _requests(w, w.ada)["outgoing"]] == ["cy"]
+    assert _ask(w, w.ada, "dee") == {"status": "sent"}
+    assert len(_rows(w, "contact_requests", to_user_id=w.dee)) == 1, "delivered"
+    _own(w, w.bob, is_active=True)
+    listed = _requests(w, w.ada)["outgoing"]
+    assert len(listed) == 3
+    assert _refused(lambda: _ask(w, w.ada, "Ada")) == (409, C.TOO_MANY_WAITING.format(n=len(listed)))
+
+
 def test_the_recorder_keeps_every_detail_of_the_new_rows_and_drops_nothing(town, monkeypatch):
     """The privacy recorder (app/core/audit_privacy.py) applied to each new row: nothing dropped as unclassified (a
     dropped detail is listed in ``recorded``), its policy applied (version -1 is its fallback); and a change of a

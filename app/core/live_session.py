@@ -12,7 +12,8 @@ answer is no, so a change here also changes when live sockets close:
 - the session has not been logged out (the denylist); a regular session's row exists and is not
   revoked; a temporary credential's session row is active and inside the inactivity grace, and the
   credential exists, is active, has not finished (its connection closed) and is inside its
-  deactivate_at and expires_at;
+  deactivate_at and expires_at, on a deployment that offers temporary credentials (not under
+  DEPLOYMENT_PROFILE=personal);
 - the account exists, is active and is not locked by an administrator (an automatic lock after wrong
   passwords never ends a session, so it does not end this either).
 
@@ -97,6 +98,9 @@ def session_is_live(db, claims: dict) -> bool:
         if row is None or row[0]:
             return False
     else:
+        from app.core import deployment_profile
+        if deployment_profile.sftp_closed():   # a personal deployment offers no temporary credential
+            return False
         row = db.query(ActiveSession.last_activity, ActiveSession.temp_credential_id).filter(
             ActiveSession.session_token == hash_session_token(session_token),
             ActiveSession.is_active == True,  # noqa: E712

@@ -1931,6 +1931,14 @@ def _user_for_token(token, db) -> User:
             )
 
     if is_temporary and session_token:
+        # A personal deployment offers no temporary credential (app/core/deployment_profile.py): a session one opened
+        # before the switch is refused as an ended one, on its next request.
+        from app.core import deployment_profile as _profile_now
+        if _profile_now.sftp_closed():
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Session has been terminated. Please login again.",
+            )
         # Validate that the session is still active
         from app.core.models import ActiveSession, TemporaryCredential
         from datetime import timedelta
@@ -4065,12 +4073,17 @@ def _owner_file_size(db: Session, vault, deployment_max: int):
 
 
 def _file_size_detail(size: int, cap: int, owner, current_user, deployment_words: str) -> str:
-    """What a file over the owner's file size is told: the deployment's words when the owner follows the
-    deployment's file size (as it always said), else the owner's limit, in the sender's terms."""
-    if owner is None or getattr(owner, "file_size_limit_bytes", None) is None:
+    """What a file over the owner's file size is told. The owner: the deployment's words when they follow the
+    deployment's file size (as it always said), else their own limit. Anyone else (a member): no number of the
+    owner's, in the same words whether or not the owner has a file size of their own
+    (account_limits.FILE_TOO_LARGE_FOR_VAULT). A vault with no owner to read: the deployment's words."""
+    if owner is None:
         return deployment_words
-    own = current_user is not None and getattr(current_user, "id", None) == owner.id
-    return account_limits.file_size_refusal(size, cap, own=own)
+    if current_user is None or getattr(current_user, "id", None) != owner.id:
+        return account_limits.FILE_TOO_LARGE_FOR_VAULT
+    if getattr(owner, "file_size_limit_bytes", None) is None:
+        return deployment_words
+    return account_limits.file_size_refusal(size, cap, own=True)
 
 
 def _refuse_over_owner_storage(db: Session, vault, add_bytes: int, current_user, *, anonymous_detail=None) -> None:
@@ -4469,10 +4482,15 @@ def _validate_settings_payload(payload: dict, db: Session) -> None:
         return
     if not isinstance(payload, dict):
         raise HTTPException(status_code=400, detail="Settings payload must be an object")
+    # What GET /settings computes beside the settings (what is in force or locked, what is configured:
+    # settings_registry.COMPUTED_KEYS, the list of what GET adds) is no setting: a whole-page save sends it back, and
+    # it is left out here, so the store never holds a copy that would look as if it had changed something.
+    from app.core import settings_registry as _registry
+    for _computed in _registry.COMPUTED_KEYS & set(payload):
+        payload.pop(_computed)
     # The settings registry's keys have their own store and route (app/core/settings_registry.py), and
     # the keys only .env sets have none: a copy saved here would never be read, and would look as if it
     # had changed something. Refused whatever the key's case.
-    from app.core import settings_registry as _registry
     for _key in payload:
         _why = _registry.settings_refusal(_key)
         if _why:
@@ -11380,6 +11398,10 @@ async def websocket_monitor_endpoint(websocket: WebSocket):
                     # shorter than the token's life is refused past deactivate_at even while its
                     # session row is still nominally active. None of this denylists the token, so the
                     # handshake must re-derive it here rather than trust signature+exp alone.
+                    # A personal deployment offers no temporary credential (app/core/deployment_profile.py).
+                    from app.core import deployment_profile as _ws_profile
+                    if _ws_profile.sftp_closed():
+                        raise ValueError("Session terminated")
                     from app.core.models import TemporaryCredential as _WsTC
                     from datetime import timedelta as _wstd
                     _sess = _wsdb.query(_WsAS.last_activity, _WsAS.temp_credential_id).filter(
@@ -11612,6 +11634,13 @@ async def create_user(
     """
     Create a new user (admin only).
     """
+    # Under the personal profile accounts come only from the host command's invitations
+    # (app/core/deployment_profile.py): refused before any account is read or written (the step-up above is taken
+    # first).
+    from app.core import deployment_profile
+    if deployment_profile.is_personal():
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=deployment_profile.ACCOUNTS_FROM_HOST)
+
     auth_service = AuthService(db)
     audit_logger = AuditLogger(db)
     client_ip = get_client_ip(request)
@@ -14429,6 +14458,13 @@ async def update_user(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Access denied"
         )
+
+    # Under the personal profile a person's limits and extras are set from the host only
+    # (app/core/deployment_profile.py): a body that names any of them is refused before the account is read or
+    # anything of it written (the step-up above is taken first); one that names none of them goes on as everywhere.
+    from app.core import deployment_profile
+    if deployment_profile.PERSON_LIMIT_FIELDS & user_update.model_fields_set and deployment_profile.is_personal():
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=deployment_profile.LIMITS_FROM_HOST)
 
     user = db.query(User).filter(User.id == user_id).first()
 
@@ -19446,13 +19482,15 @@ async def open_receiver_upload_session(
     _enforce_file_type(fname, _allowed_exts)
 
     # Per-file cap: the receiver's max_file_bytes (if set) AND the file size of the link's vault's owner (their own,
-    # else the deployment's: app/core/account_limits.py).
+    # else the deployment's: app/core/account_limits.py). The sender is told the link's own maximum, which its maker
+    # set for them, and never the owner's number (account_limits.FILE_TOO_LARGE_FOR_VAULT).
     per_file_cap, _size_owner = _owner_file_size(db, vault, _deploy_max_file)
-    if receiver.max_file_bytes:
-        per_file_cap = min(per_file_cap, int(receiver.max_file_bytes))
-    if size > per_file_cap:
+    if receiver.max_file_bytes and size > int(receiver.max_file_bytes):
         raise HTTPException(status_code=413,
-                            detail=f"File exceeds the maximum size of {per_file_cap // (1024 * 1024)} MB.")
+                            detail=f"File exceeds the maximum size of {int(receiver.max_file_bytes) // (1024 * 1024)} "
+                                   f"MB.")
+    if size > per_file_cap:
+        raise HTTPException(status_code=413, detail=account_limits.FILE_TOO_LARGE_FOR_VAULT)
     # The owner's storage limit on what their vaults store; the sender is told of the link's space, never of the
     # owner's numbers.
     _refuse_over_owner_storage(db, vault, size, None,
@@ -21351,14 +21389,14 @@ def _no_room(refused: StorageLimitExceeded, vault_detail: str, *, anonymous: boo
     `vault_detail` for the vault's size limit (each upload path words its own); a 507 for a storage volume left
     with less than the free space it keeps (refused as the file was written or stored). Over the vault owner's
     storage limit or file size (app/core/account_limits.py) the sentence finalize gave, in the sender's terms; an
-    upload link's sender (``anonymous``) is told nothing of the owner: `vault_detail`, or the file size alone."""
+    upload link's sender (``anonymous``) is told nothing of the owner: `vault_detail`, or that the file is larger
+    than the vault takes (no number: the owner's file size is the owner's)."""
     if refused.kind == 'disk':
         return _disk_full_refusal(str(refused))
     if refused.kind == 'deployment':
         return _deployment_storage_refusal(refused.used, refused.cap)
     if refused.kind == 'file_size':
-        detail = (f"File exceeds the maximum size of {refused.cap // (1024 * 1024)} MB." if anonymous
-                  else str(refused))
+        detail = account_limits.FILE_TOO_LARGE_FOR_VAULT if anonymous else str(refused)
         return HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail=detail)
     if refused.kind == 'account' and not anonymous:
         return HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail=str(refused))
@@ -21516,7 +21554,12 @@ async def account_plan(
     (``use``: ``storage_bytes`` allocated, ``vaults`` owned, ``stored_bytes`` stored in them), whether the storage limit
     counts what is stored (``stored_bytes_counted``), its extras (``entitlements`` in force, ``entitled`` whether or
     not the deployment offers each: ``zero_knowledge``, ``public_links``) and its own values (``own``: null follows the
-    deployment's default). The answer the host command's ``limits`` gives (app/core/account_limits.py, plan_of)."""
+    deployment's default). The answer the host command's ``limits`` gives (app/core/account_limits.py, plan_of).
+    A temporary credential is refused, as on the privacy and contacts routes below. (Other routes still tell it some of
+    its owner's numbers: GET /account/storage and GET /users/me, and a size refusal answers it as the owner.)"""
+    if getattr(current_user, "_is_temp_session", False):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="A temporary credential cannot read its owner's plan.")
     return account_limits.plan_of(db, current_user)
 
 
@@ -31387,6 +31430,37 @@ def _end_sessions_on_a_new_surface_mode():
         print(f"⚠ Sessions of the earlier way of serving not ended ({type(e).__name__})")
 
 
+def _record_the_deployment_profile(bootstrap_status):
+    """Each start records the DEPLOYMENT_PROFILE it runs (app/core/deployment_profile.py): the first start that runs
+    another says so in Activity, and one that leaves personal warns, here, what opens again. A database with no record
+    ran standard, unless this start made it (``bootstrap_status``: it seeded the first administrator, or the database
+    holds no account). Never stops the start: the profile in force is the .env's, never the record's."""
+    from app.core import deployment_profile
+    from app.core.database import get_db_context
+    from app.core.settings_bootstrap import should_seed_settings
+    # The warning is built before the record is written (the record changes none of the values it names), apart from
+    # it: a warning that cannot be built is said so, and the record is still written.
+    warning = None
+    try:
+        with get_db_context() as db:
+            if deployment_profile.recorded(db) == deployment_profile.PERSONAL and not deployment_profile.is_personal():
+                warning = deployment_profile.reopened(db)
+    except Exception as e:  # noqa: BLE001
+        print(f"⚠ What a start that leaves {deployment_profile.ENV}=personal opens again could not be read "
+              f"({type(e).__name__})")
+    try:
+        with get_db_context() as db:
+            new_database = should_seed_settings(bootstrap_status) or db.query(User.id).first() is None
+            changed = deployment_profile.record(db, new_database=new_database)
+    except Exception as e:  # noqa: BLE001
+        print(f"⚠ The deployment profile of this start was not recorded ({type(e).__name__})")
+        return
+    if changed is not None:
+        print(f"[OK] {deployment_profile.ENV} is {changed[1]} from this start (the last start ran {changed[0]})")
+        if warning and changed[0] == deployment_profile.PERSONAL:
+            print(f"⚠ {warning}")
+
+
 def _close_an_administration_left_open():
     """A run of the administration on demand never outlives the launcher's start that ran it: at the start, close a
     run's record another start left open, with its Activity row and the end of its sessions (app/core/admin_run.py).
@@ -31889,6 +31963,9 @@ async def lifespan(app: FastAPI):
             # A start that serves the administration another way than the last one ends every session: no token
             # still in use is taken any more (app/core/surface_mode.py). Their refusal never waits for this.
             _end_sessions_on_a_new_surface_mode()
+            # The deployment profile this start runs is recorded; a start that runs another says so in Activity, and
+            # one that leaves personal warns what opens again (app/core/deployment_profile.py).
+            _record_the_deployment_profile(_admin_bootstrap_status)
             # A run of the administration on demand another start left open is closed (app/core/admin_run.py).
             _close_an_administration_left_open()
             try:

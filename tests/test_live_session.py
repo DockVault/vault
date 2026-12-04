@@ -28,6 +28,7 @@ set_bare_api_env()
 
 import app.api.api_server as S  # noqa: E402
 from app.core import live_session as ls  # noqa: E402
+from app.core.config import settings  # noqa: E402
 from app.core.models import ActiveSession, RoleEnum, TemporaryCredential, User  # noqa: E402
 from app.core.security import create_access_token  # noqa: E402
 from app.core.session_hash_utils import hash_session_token  # noqa: E402
@@ -59,6 +60,7 @@ def db(monkeypatch):
             table.create(engine)
         s = sessionmaker(bind=engine, autocommit=False, autoflush=False)()
         s.denylisted = denylisted
+        s.monkeypatch = monkeypatch   # for a case that sets the deployment's profile
         yield s
         s.close()
         engine.dispose()
@@ -233,6 +235,21 @@ def _(db):
     return _temporary(db, _account(db, is_active=False))[0], False
 
 
+@case("temporary credential, on a deployment now personal")
+def _(db):
+    # A personal deployment offers no temporary credential (app/core/deployment_profile.py): a session one opened
+    # before the switch ends at its next request, as a revoked one does.
+    claims = _temporary(db, _account(db))[0]
+    db.monkeypatch.setattr(settings, "deployment_profile", "personal")
+    return claims, False
+
+
+@case("regular session, on a deployment now personal")
+def _(db):
+    db.monkeypatch.setattr(settings, "deployment_profile", "personal")
+    return _regular(db, _account(db)), True
+
+
 @pytest.mark.parametrize("name", sorted(CASES))
 def test_the_check_agrees_with_get_current_user(db, name):
     claims, expected = CASES[name](db)
@@ -264,6 +281,63 @@ def test_the_live_sockets_check_every_five_seconds_ends_what_get_current_user_re
     monkeypatch.setattr(database, "SessionLocal", lambda: _Borrowed(db))
     ended = S._ws_session_invalid(claims["session_token"], claims["sub"], claims["is_temporary"])
     assert ended is (not expected), name
+
+
+def test_a_temporary_credentials_session_on_a_deployment_now_personal_is_refused_as_an_ended_one(db, monkeypatch):
+    """Opened before the switch to the personal profile, it meets the refusal a revoked session meets: 401, the same
+    words, and no Clear-Site-Data (which would clear every tab of the origin). A regular session stands."""
+    claims = _temporary(db, _account(db))[0]
+    regular = _regular(db, _account(db))
+    monkeypatch.setattr(settings, "deployment_profile", "personal")
+    with pytest.raises(HTTPException) as refused:
+        S._user_for_token(create_access_token(claims), db)
+    assert refused.value.status_code == 401
+    assert refused.value.detail == "Session has been terminated. Please login again."
+    assert "Clear-Site-Data" not in (refused.value.headers or {})
+    assert S._user_for_token(create_access_token(regular), db).username == regular["username"]
+    monkeypatch.setattr(settings, "deployment_profile", "standard")
+    assert S._user_for_token(create_access_token(claims), db) is not None, "standard admits it, as before"
+
+
+class _Socket:
+    """A /ws/monitor socket that sends its sign-in message and records what the server answers."""
+
+    def __init__(self, token):
+        self._first = {"type": "auth", "token": token}
+        self.sent, self.closed = [], []
+
+    async def accept(self):
+        pass
+
+    async def receive_json(self):
+        first, self._first = self._first, None
+        assert first is not None, "the server read past the sign-in message"
+        return first
+
+    async def send_json(self, message):
+        self.sent.append(message)
+
+    async def close(self, code=1000):
+        self.closed.append(code)
+
+
+@pytest.mark.parametrize("profile", ["personal", "standard"])
+def test_the_live_sockets_handshake_refuses_a_temporary_credential_on_a_personal_deployment(db, monkeypatch, profile):
+    """The handshake of /ws/monitor makes get_current_user's checks itself: a temporary credential's session opened
+    before the switch to personal opens no socket. Under standard the same session passes the handshake and asks for
+    its place, refused here so that the socket ends before any feed."""
+    from app.core import database, monitor_feed
+    claims = _temporary(db, _account(db))[0]
+    monkeypatch.setattr(settings, "deployment_profile", profile)
+    monkeypatch.setattr(database, "SessionLocal", lambda: _Borrowed(db))
+    monkeypatch.setattr(monitor_feed.SOCKET_SLOTS, "take", lambda key: False)
+    sock = _Socket(create_access_token(claims))
+    run_coroutine(S.websocket_monitor_endpoint(sock))
+    if profile == "personal":
+        assert (sock.sent, sock.closed[0]) == ([{"type": "error", "message": "Session terminated"}], 1008)
+    else:
+        assert sock.sent == [{"type": "error", "message": monitor_feed.TOO_MANY_SOCKETS}]
+        assert sock.closed[0] == monitor_feed.SOCKET_REFUSED_CLOSE
 
 
 def test_every_case_takes_its_times_when_it_runs(db, monkeypatch):
@@ -305,9 +379,9 @@ def test_the_cases_cover_every_refusal_get_current_user_makes():
     source = inspect.getsource(S._user_for_token)
     raised = source.count("raise HTTPException(")
     # Refusals: invalid token, no sub, no session_token (session_claims), denylisted, regular row
-    # revoked or gone, temp row gone, temp idle, temp cred gone, temp cred off, temp cred finished,
-    # temp cred past a limit, user gone, user inactive, admin lock.
-    assert raised == 14, f"get_current_user now raises {raised} times; add the new case here and in live_session"
+    # revoked or gone, temp on a personal deployment, temp row gone, temp idle, temp cred gone, temp cred off,
+    # temp cred finished, temp cred past a limit, user gone, user inactive, admin lock.
+    assert raised == 15, f"get_current_user now raises {raised} times; add the new case here and in live_session"
 
 
 # --------------------------------------------------------------------------- the token itself

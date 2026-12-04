@@ -110,9 +110,22 @@ SPEC_MODULES: tuple[str, ...] = ("app.core.rate_limit_settings", "app.core.setti
 #   ADMIN_ALLOWED_NETWORKS, ADMIN_ALLOWED_HOSTS: where the administration may be reached from
 #     (app/core/admin_access.py). An administrator narrows them in Settings, Security, through settings of their
 #     own (app/core/admin_access_settings.py), never by writing these names.
+#   DEPLOYMENT_PROFILE: what kind of deployment this is (app/core/deployment_profile.py). GET /settings names it
+#     (COMPUTED_KEYS, spelled ``deployment_profile``); a save that sends that back is taken and stores nothing.
 ENV_ONLY_KEYS: frozenset[str] = frozenset({"ZK_KEY_PROOF_ENFORCE", "ZK_ENVELOPE_HOLD_DAYS", "AUDIT_CHAIN_KEY",
                                            "AUDIT_CHAIN_HEAD_FILE", "ADMIN_ALLOWED_NETWORKS",
-                                           "ADMIN_ALLOWED_HOSTS"})
+                                           "ADMIN_ALLOWED_HOSTS", "DEPLOYMENT_PROFILE"})
+
+# The keys GET /settings computes and adds beside the settings it reads: what is in force or locked, what the
+# deployment allows or has configured. None is a setting. GET adds each of them, and PUT /settings leaves each out,
+# spelled exactly so, unsaved: a whole-page save sends them back, and a copy in the store would look as if it had
+# changed something. (Three more views GET adds, the rate limits the deployment sets, are refused by PUT /settings
+# outright, as they always were.) DEPLOYMENT_PROFILE in any other spelling is refused, as a key only .env sets.
+COMPUTED_KEYS: frozenset[str] = frozenset({
+    "deployment_profile", "access_policy_locked", "zero_knowledge_in_effect", "force_zero_knowledge_in_effect",
+    "zero_knowledge_switches_locked", "deployment_storage_max_gb", "deployment_storage_limit_bytes",
+    "deployment_storage_used_bytes", "person_limits_locked", "discovery_locked", "sftp_effective_max_file_mb",
+    "signup_locked", "smtp_configured", "public_address_configured", "brand_assets_missing"})
 
 # How prominently the Settings pages show a setting: essential ones on the page, advanced ones behind "Show
 # advanced settings (N)". The rule: essential is what most administrators change in their first month.
@@ -405,15 +418,17 @@ def is_new(since: str, current: str, seen: Optional[str] = None) -> bool:
 
 
 def refused_settings_keys() -> frozenset[str]:
-    """The keys PUT /settings refuses, whatever their case: every registered key and ENV_ONLY_KEYS."""
+    """The keys PUT /settings refuses, whatever their case: every registered key and ENV_ONLY_KEYS, but a key GET
+    /settings computes (COMPUTED_KEYS), spelled as GET spells it: that one is left out unsaved, never refused."""
     _load_spec_modules()
-    return frozenset(_SPECS) | frozenset(k.lower() for k in ENV_ONLY_KEYS)
+    return (frozenset(_SPECS) | frozenset(k.lower() for k in ENV_ONLY_KEYS)) - COMPUTED_KEYS
 
 
 def settings_refusal(key) -> Optional[str]:
     """Why PUT /settings refuses ``key``, whatever its case, or None when it takes it. A key only .env sets
-    is managed by the deployment environment; a registered key is a managed setting, saved by its own route."""
-    if not isinstance(key, str):
+    is managed by the deployment environment; a registered key is a managed setting, saved by its own route. A key
+    GET /settings computes, spelled as GET spells it, is not refused: the save leaves it out (COMPUTED_KEYS)."""
+    if not isinstance(key, str) or key in COMPUTED_KEYS:
         return None
     name = key.lower()
     if name in {k.lower() for k in ENV_ONLY_KEYS}:
