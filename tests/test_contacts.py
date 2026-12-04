@@ -664,6 +664,30 @@ def test_the_senders_cap_counts_the_requests_they_see_listed(town, monkeypatch):
     assert _refused(lambda: _ask(w, w.ada, "Ada")) == (409, C.TOO_MANY_WAITING.format(n=len(listed)))
 
 
+def test_the_targets_cap_counts_the_requests_they_see_listed(town, monkeypatch):
+    """The target's cap counts what they see in their incoming requests and can answer: those from active accounts. A
+    suspended sender's request holds no place while the sender is suspended, so another's is delivered, and counts
+    again when the sender is back, so the next is not delivered (and answered as one that was)."""
+    w = town
+    monkeypatch.setattr(C, "INCOMING_CAP", 1)
+
+    def incoming():
+        return sorted(r["from"]["username"] for r in _requests(w, w.dee)["incoming"])
+
+    assert _ask(w, w.bob, "dee") == {"status": "sent"}
+    assert _ask(w, w.cy, "dee") == {"status": "sent"}
+    assert incoming() == ["bob"], "full: cy's request is not delivered"
+    _own(w, w.bob, is_active=False)
+    assert incoming() == []
+    assert _ask(w, w.cy, "dee") == {"status": "sent"}
+    assert incoming() == ["cy"], "bob's request, from a suspended account, holds no place"
+    _own(w, w.bob, is_active=True)
+    assert incoming() == ["bob", "cy"]
+    assert _ask(w, w.ada, "dee") == {"status": "sent"}
+    assert incoming() == ["bob", "cy"], "back, bob's request counts again: ada's is not delivered"
+    assert len(_rows(w, "contact_requests", to_user_id=w.dee)) == 2
+
+
 def test_the_recorder_keeps_every_detail_of_the_new_rows_and_drops_nothing(town, monkeypatch):
     """The privacy recorder (app/core/audit_privacy.py) applied to each new row: nothing dropped as unclassified (a
     dropped detail is listed in ``recorded``), its policy applied (version -1 is its fallback); and a change of a

@@ -8,6 +8,11 @@ as long each time after, never more than about a minute, at a random point of ea
 half a minute starts again from the shortest. Navigation never cuts a wait short; signing out, or a direct connect,
 clears it. The server's side is in tests/test_monitor_feed.py and tests/test_live_feed.py and, live,
 tests/test_api_websocket.py.
+
+A catch-up frame, which the server sends once its subscription stands again after it was down, makes the page fetch
+again what lost frames would have refreshed: once, at a random moment within ten seconds, with the socket left as it
+is; frames that come while it waits add nothing, and signing out cancels it. What it fetches (``appSocketCatchUp``,
+just after the section) is run on its own with stand-ins for what it calls.
 """
 import json
 import shutil
@@ -51,6 +56,8 @@ Math.random = () => (randomIs === null ? realRandom() : randomIs);
 let authToken = 'token';
 let currentUser = null;
 const isScopedTemp = false;
+let catchUps = 0;
+function appSocketCatchUp() { catchUps += 1; }   // just after the section in app.js: what a catch-up fetches
 """
 
 SCENARIOS = r"""
@@ -197,14 +204,84 @@ for (let i = 0; i < 6; i++) {
     closeCurrent({ code: 1006 });        // the new socket never opened
 }
 
+// A catch-up frame: one fetch, at a random moment within ten seconds; frames that come while it waits add nothing;
+// the socket is left as it is.
+closeAppSocket();
+connectAppSocket();
+openCurrent();
+n = sockets.length;
+const catchUpFrame = () => current().onmessage({ data: JSON.stringify({ type: 'catch_up' }) });
+randomIs = 0.25;
+catchUpFrame();
+out.catch_up_waits = live();
+catchUpFrame(); catchUpFrame();
+out.catch_up_waits_after_more = live();
+fire();
+out.catch_ups = catchUps;
+out.catch_up_socket = [sockets.length - n, current().readyState];
+out.catch_up_spread = [];
+for (const r of [0, 1]) {
+    randomIs = r;
+    catchUpFrame();
+    out.catch_up_spread.push(...live());
+    fire();
+}
+out.catch_ups_after_spread = catchUps;
+
+// Signing out cancels a fetch still waiting; one whose moment comes with no token fetches nothing.
+catchUpFrame();
+closeAppSocket();
+out.catch_up_after_sign_out = live();
+connectAppSocket();
+openCurrent();
+catchUpFrame();
+authToken = null;
+fire();
+authToken = 'token';
+out.catch_ups_at_the_end = catchUps;
+
+process.stdout.write(JSON.stringify(out));
+"""
+
+CATCH_UP_HARNESS = r"""
+const calls = [];
+global.CustomEvent = class { constructor(type) { this.type = type; } };
+global.window = { dispatchEvent(e) { calls.push(e.type); return true; } };
+let notesOpen = false;
+global.document = {
+    getElementById(id) {
+        return id === 'notes-section' ? { classList: { contains: (c) => c === 'active' && notesOpen } } : null;
+    },
+};
+function refreshNotifUnread() { calls.push('bell'); }
+function loadNotes() { calls.push('notes'); }
+function refreshUsersAfterApprovalNotice() { calls.push('users'); }
+let currentUser = null;
+let isScopedTemp = false;
+"""
+
+CATCH_UP_SCENARIOS = r"""
+const out = {};
+appSocketCatchUp(); out.signed_out = calls.splice(0);
+currentUser = { id: 'u1' };
+appSocketCatchUp(); out.signed_in = calls.splice(0);
+notesOpen = true;
+appSocketCatchUp(); out.on_notes = calls.splice(0);
+notesOpen = false; isScopedTemp = true;
+appSocketCatchUp(); out.scoped = calls.splice(0);
 process.stdout.write(JSON.stringify(out));
 """
 
 
-def _run(section: str):
+def _catch_up_function() -> str:
+    start = APP.index("function appSocketCatchUp() {")
+    return APP[start:APP.index("\n}\n", start) + 3]
+
+
+def _run(section: str, harness: str = HARNESS, scenarios: str = SCENARIOS):
     node = shutil.which("node")
     assert node, "Node is required: the page's own code must not be skipped"
-    done = subprocess.run([node, "-"], input=HARNESS + section + SCENARIOS, capture_output=True, text=True,
+    done = subprocess.run([node, "-"], input=harness + section + scenarios, capture_output=True, text=True,
                           encoding="utf-8", timeout=120, cwd=str(ROOT))
     assert done.returncode == 0, done.stdout + done.stderr
     return json.loads(done.stdout)
@@ -264,5 +341,49 @@ def test_the_lifted_section_is_the_whole_socket_section():
     section = _section()
     for name in ("function scheduleAppSocketReconnect(", "function connectAppSocket(", "function closeAppSocket(",
                  "function ensureAppSocket(", "function appSocketRetryDelay(",
-                 "const APP_SOCKET_REFUSED_CLOSE = 4429;"):
+                 "const APP_SOCKET_REFUSED_CLOSE = 4429;", "function appSocketCatchUpSoon(",
+                 "function handleSocketFrame("):
         assert section.count(name) == 1, name
+    # What a catch-up fetches stands after it, so the run of the section uses the stand-in.
+    assert "function appSocketCatchUp()" not in section
+
+
+def test_a_catch_up_frame_fetches_again_once_at_a_random_moment_within_ten_seconds():
+    out = _run(_section())
+    assert out["catch_up_waits"] == [2500], out
+    # Frames that come while it waits add nothing: still the one wait.
+    assert out["catch_up_waits_after_more"] == [2500], out
+    assert out["catch_ups"] == 1, out
+    # The socket is left as it is: no new socket, and the one there still open.
+    assert out["catch_up_socket"] == [0, 1], out
+    # The moment falls anywhere from at once to ten seconds, so the tabs of one server do not ask together.
+    assert out["catch_up_spread"] == [0, 10000], out
+    assert out["catch_ups_after_spread"] == 3, out
+
+
+def test_signing_out_cancels_a_catch_up_and_one_with_no_token_fetches_nothing():
+    out = _run(_section())
+    assert out["catch_up_after_sign_out"] == [], out
+    assert out["catch_ups_at_the_end"] == 3, out
+
+
+def test_a_catch_up_fetches_again_what_lost_notification_frames_would_have_refreshed():
+    out = _run(_catch_up_function(), CATCH_UP_HARNESS, CATCH_UP_SCENARIOS)
+    banners = ["dockvault:recording-levels", "dockvault:compliance-access", "dockvault:auditor-right"]
+    # Signed out: nothing.
+    assert out["signed_out"] == [], out
+    # The bell, the Users page (it reads again only when open), the banners, and the Activity page's own read.
+    assert out["signed_in"] == ["bell", "users"] + banners + ["dockvault:catch-up"], out
+    assert out["on_notes"] == ["bell", "notes", "users"] + banners + ["dockvault:catch-up"], out
+    # A temporary credential's session refreshes nothing, as with the notification frames it is never sent.
+    assert out["scoped"] == [], out
+
+
+def test_the_activity_page_reads_on_after_a_catch_up():
+    activity = (ROOT / "static" / "js" / "activity.js").read_text(encoding="utf-8")
+    assert "window.addEventListener('dockvault:catch-up', onCatchUp);" in activity
+    handler = activity[activity.index("    function onCatchUp() {"):]
+    handler = handler[:handler.index("\n    }\n")]
+    assert "if (!S.active || S.blocked || !S.ready) return;" in handler
+    for call in ("nowSoon();", "bandSoon();", "safetyPoll();"):
+        assert call in handler, call

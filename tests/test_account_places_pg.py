@@ -16,8 +16,16 @@ refused. Without the turn both counted the same free place, and the deployment h
   * two zero-knowledge vaults made at once by two people where the plan allows one more: one is made, the
     deployment's zero-knowledge vaults counted again under a turn of their own;
   * a sign-up that finds the turn held longer than a web route waits is answered busy (503, with Retry-After);
+  * the host's reactivation waits for the turn as long as its connection's lock timeout lets it, not a web route's
+    500 ms, and is answered busy past that timeout;
+  * a zero-knowledge vault's create that finds the deployment's turn at them held longer than a web route waits is
+    answered busy (503, with Retry-After), before its connection's lock timeout;
   * what counting the places costs with 500 and with 10,000 accounts and invitations, before and after the indexes
     the start makes for it (reported, with each plan).
+
+Every path runs with the lock-order recorder (tests/_lock_order_recorder.py): no transaction takes a lock of the
+order (app/services/sign_in.py) out of it, and none takes one after the places' turn or the zero-knowledge vaults'
+turn.
 
 tests/test_account_places.py covers the rest offline.
 """
@@ -163,6 +171,8 @@ _PATH = textwrap.dedent('''
     from app.core.rate_limiter import rate_limiter
     from app.services import sign_in
     from app.services.vault_service import VaultService
+    if os.environ.get("LOCK_ORDER_OUT"):
+        import _lock_order_recorder  # noqa: F401 -- listens to every engine of this process
     ask = json.loads(sys.argv[1])
     go, hold = ask.get("go", "-"), ask.get("hold", "-")
     settings.plan_max_users = ask.get("cap", 2)
@@ -208,7 +218,9 @@ _PATH = textwrap.dedent('''
         while hasattr(f, "__wrapped__"):
             f = f.__wrapped__
         return f
-    engine = create_engine(@URL@)
+    # lock_timeout_ms: the connection's own lock timeout, as app/core/database.py sets it (none when not asked).
+    timeout = ask.get("lock_timeout_ms")
+    engine = create_engine(@URL@, connect_args={"options": "-c lock_timeout=%d" % timeout} if timeout else {})
     db = sessionmaker(bind=engine)()
 
     def person(name):
@@ -217,6 +229,13 @@ _PATH = textwrap.dedent('''
                               method="POST", state=SimpleNamespace())
     password = "Accept-Passw0rd!123"
     kind = ask["kind"]
+    started = time.monotonic()
+
+    def say(answer):
+        # timed: how long the path took, in milliseconds, from its start to its answer.
+        if ask.get("timed"):
+            answer = {**answer, "took_ms": round((time.monotonic() - started) * 1000)}
+        print(json.dumps(answer))
     try:
         if kind == "accept":
             answer = asyncio.run(api.accept_invite(token=ask["token"], payload=api.InviteAccept(password=password),
@@ -249,23 +268,43 @@ _PATH = textwrap.dedent('''
             answer = {}
         else:
             raise SystemExit("no such path: " + kind)
-        print(json.dumps({"ok": True, **answer}))
+        say({"ok": True, **answer})
     except api.HTTPException as refused:
-        print(json.dumps({"ok": False, "status": refused.status_code, "detail": refused.detail,
-                          "retry_after": (refused.headers or {}).get("Retry-After")}))
+        say({"ok": False, "status": refused.status_code, "detail": refused.detail,
+             "retry_after": (refused.headers or {}).get("Retry-After")})
     except host_accounts.Refused as refused:
-        print(json.dumps(refused.answer))
+        say(refused.answer)
     except Exception as failed:  # noqa: BLE001 -- the answer says what failed (a deadlock, say)
-        print(json.dumps({"ok": False, "failed": type(failed).__name__, "text": str(failed)[:400]}))
+        say({"ok": False, "failed": type(failed).__name__, "text": str(failed)[:400]})
 ''')
 
 
 def _spawn(url, storage, **ask):
+    """One path in a process of its own, with the lock-order recorder (tests/_lock_order_recorder.py) writing beside
+    ``storage``, in lock-order (_order_kept reads it)."""
     code = (_PATH.replace("@ROOT@", repr(str(ROOT))).replace("@TESTS@", repr(str(ROOT / "tests")))
             .replace("@URL@", repr(url)).replace("@STORAGE@", repr(str(storage))))
+    order = Path(storage).parent / "lock-order"
+    order.mkdir(exist_ok=True)
     return subprocess.Popen([sys.executable, "-c", code, json.dumps(ask)], cwd=str(ROOT), stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, text=True, encoding="utf-8",
-                            env={**os.environ, "PYTHONUTF8": "1", "PYTHONDONTWRITEBYTECODE": "1"})
+                            env={**os.environ, "PYTHONUTF8": "1", "PYTHONDONTWRITEBYTECODE": "1",
+                                 "LOCK_ORDER_OUT": str(order)})
+
+
+def _order_kept(tmp_path) -> set:
+    """What the paths' transactions took of the locks the order names (app/services/sign_in.py), each shape once, as
+    the recorder wrote it; none of them out of order."""
+    shapes, wrong = set(), []
+    for path in sorted((tmp_path / "lock-order").glob("*.jsonl")):
+        for line in path.read_text(encoding="utf-8").splitlines():
+            record = json.loads(line)
+            if record["t"] == "transaction":
+                shapes.add(" > ".join(record["kinds"]))
+            else:
+                wrong.append(record)
+    assert not wrong, wrong
+    return shapes
 
 
 def _answer(p):
@@ -359,6 +398,8 @@ def test_an_acceptance_and_a_create_judged_before_the_invitation_was_made(url, t
     assert answers[0] == {"ok": True, "username": "invited"}
     assert answers[1] == {"ok": False, "status": 400, "detail": FULL, "retry_after": None}
     assert counted == (2, 0) and sum(counted) <= 2
+    shapes = _order_kept(tmp_path)
+    assert shapes and all(shape.endswith("places turn") for shape in shapes), shapes
 
 
 @pytest.mark.docker
@@ -371,6 +412,8 @@ def test_an_invitation_from_the_host_and_a_create_for_the_last_place_make_one(ur
     assert answers[0]["ok"] is True and "token" in answers[0]
     assert answers[1] == {"ok": False, "status": 400, "detail": FULL, "retry_after": None}
     assert counted == (1, 1) and sum(counted) <= 2
+    shapes = _order_kept(tmp_path)
+    assert shapes and all(shape.endswith("places turn") for shape in shapes), shapes
 
 
 @pytest.mark.docker
@@ -384,6 +427,8 @@ def test_two_sign_ups_for_the_last_place_make_one(url, tmp_path):
     assert answers[1] == {"ok": False, "status": 503, "detail": "Sign-ups are not available right now.",
                           "retry_after": None}
     assert counted == (2, 0) and sum(counted) <= 2
+    shapes = _order_kept(tmp_path)
+    assert shapes and all(shape.endswith("places turn") for shape in shapes), shapes
 
 
 @pytest.mark.docker
@@ -405,6 +450,9 @@ def test_a_reactivation_by_patch_and_one_by_the_host_both_finish(url, tmp_path):
         assert c.execute(text("SELECT is_active FROM users WHERE id = :i"), {"i": ids["bob"]}).scalar() is True
     engine.dispose()
     assert counted == (2, 0) and sum(counted) <= 2
+    shapes = _order_kept(tmp_path)
+    assert "sessions turn > account row > places turn" in shapes, shapes
+    assert all(shape.endswith("places turn") for shape in shapes), shapes
 
 
 @pytest.mark.docker
@@ -424,6 +472,7 @@ def test_two_zero_knowledge_vaults_made_at_once_by_two_people_where_one_more_is_
         "Your plan allows up to 1 zero-knowledge vault(s) and you already have 1. Upgrade your plan or delete an "
         "existing one.")}
     assert made == 1
+    assert _order_kept(tmp_path) == {"zero-knowledge vaults turn"}
 
 
 @pytest.mark.docker
@@ -450,6 +499,81 @@ def test_a_sign_up_that_finds_the_turn_held_longer_than_it_waits_is_answered_bus
         assert c.execute(text("SELECT details->>'reason' FROM audit_logs WHERE action = 'account_self_signup_failed'")
                          ).scalars().all() == ["busy"]
     engine.dispose()
+    shapes = _order_kept(tmp_path)
+    assert shapes and all(shape.endswith("places turn") for shape in shapes), shapes
+
+
+@pytest.mark.docker
+def test_the_hosts_reactivation_waits_for_the_places_turn_as_long_as_its_connection_lets_it(url, tmp_path):
+    """The host's command runs off the server's loop: its reactivation waits for the places' turn as long as its
+    connection's lock timeout lets it, not a web route's 500 ms. Held past that timeout (1.5 s here), it is answered
+    busy, after the timeout, and nothing changes; held for less than the timeout (5 s, as the vault's connections
+    have it) and more than 500 ms, it waits, and the account is back."""
+    from app.api.api_server import BUSY_TRY_AGAIN
+    from app.services import sign_in
+    ids = _people(url, ("root", "ADMIN", True, False), ("bob", "USER", False, False))
+    storage = tmp_path / "storage"
+    storage.mkdir()
+    go = tmp_path / "go"
+    first = _spawn(url, storage, kind="signup", name="first", cap=3, hold="count:2", go=str(go))
+    _held(first, go)
+    assert _locks(url, PLACES, True) > 0
+    busy = _answer(_spawn(url, storage, kind="reactivate", name="bob", cap=3, wait_ms=sign_in.WRITE_WAIT_MS,
+                          lock_timeout_ms=1500, timed=True))
+    assert first.poll() is None, "the first was still held when the host answered"
+    took = busy.pop("took_ms")
+    assert busy == {"ok": False, "error": BUSY_TRY_AGAIN, "busy": True}, busy
+    assert took >= 1400, ("busy after its connection's lock timeout, not after a web route's short wait", took)
+    host = _spawn(url, storage, kind="reactivate", name="bob", cap=3, wait_ms=sign_in.WRITE_WAIT_MS,
+                  lock_timeout_ms=5000, timed=True)
+    assert _seen_waiting(url, host, PLACES), "the host waits for the places' turn"
+    time.sleep(1.5)
+    assert host.poll() is None, "still waiting, past a web route's short wait"
+    go.write_text("go", encoding="utf-8")
+    answers = [_answer(first), _answer(host)]
+    assert answers[0] == {"ok": True, "username": "first"}
+    took = answers[1].pop("took_ms")
+    assert answers[1] == {"ok": True, "changed": True}, answers[1]
+    assert took >= 1500, took
+    engine = create_engine(url)
+    with engine.begin() as c:
+        assert c.execute(text("SELECT is_active FROM users WHERE id = :i"), {"i": ids["bob"]}).scalar() is True
+    engine.dispose()
+    assert _places(url) == (3, 0)
+    shapes = _order_kept(tmp_path)
+    assert "sessions turn > account row > places turn" in shapes, shapes
+    assert all(shape.endswith("places turn") for shape in shapes), shapes
+
+
+@pytest.mark.docker
+def test_a_zero_knowledge_create_that_finds_the_turn_held_longer_than_it_waits_is_answered_busy(url, tmp_path):
+    """The create route waits for the deployment's turn at its zero-knowledge vaults as a web route waits (500 ms),
+    not its connection's lock timeout (5 s here, as the vault's connections have it): held longer, the second create
+    is answered busy, with the wait in Retry-After, and makes no vault. The first is held until the second has
+    answered."""
+    from app.services import sign_in
+    ids = _people(url, ("ada", "USER", True, True), ("cy", "USER", True, True))
+    storage = tmp_path / "storage"
+    storage.mkdir()
+    go = tmp_path / "go"
+    first = _spawn(url, storage, kind="zk", name="ada", vault="Ada's", zk_cap=5, cap=-1, hold="zk:1", go=str(go))
+    _held(first, go)
+    assert _locks(url, account_limits.ZERO_KNOWLEDGE_LOCK, True) > 0
+    second = _answer(_spawn(url, storage, kind="zk", name="cy", vault="Cy's", zk_cap=5, cap=-1,
+                            wait_ms=sign_in.WRITE_WAIT_MS, lock_timeout_ms=5000, timed=True))
+    assert first.poll() is None, "the first was still held when the second answered"
+    go.write_text("go", encoding="utf-8")
+    answers = [_answer(first), second]
+    took = answers[1].pop("took_ms")
+    assert answers[0] == {"ok": True}
+    assert answers[1] == {"ok": False, "status": 503, "detail": sign_in.BUSY, "retry_after": "5"}, answers[1]
+    assert took < 2500, ("answered after the short wait, not the connection's lock timeout", took)
+    engine = create_engine(url)
+    with engine.begin() as c:
+        assert c.execute(text("SELECT owner_id FROM vaults WHERE type = 'zero_knowledge' AND is_active")
+                         ).scalars().all() == [ids["ada"]]
+    engine.dispose()
+    assert _order_kept(tmp_path) == {"zero-knowledge vaults turn"}
 
 
 # --------------------------------------------------------------------------- what counting costs

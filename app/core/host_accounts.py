@@ -396,16 +396,18 @@ def set_active(db, api, user, active: bool) -> bool:
     (SFTP keys, temporary credentials, devices) and its links stop answering, as the checks at every request say.
     On, it takes a place as every reactivation does, in that code, after the account's sessions turn: refused
     (``full``) when the active accounts and the invitations not yet used fill PLAN_MAX_USERS, counted under the
-    places' turn, so a reactivation never takes the place an invitation holds. Recorded and told as the server's
-    operator's. Returns whether it changed: an account that already is so is left alone, with no record and no
-    notice."""
+    places' turn, so a reactivation never takes the place an invitation holds. That turn is waited for as long as the
+    connection's lock timeout lets it (app/core/database.py), not a web route's short wait: the command runs off the
+    server's loop. Held longer even so, nothing changes and the answer is busy (exit 2). Recorded and told as the
+    server's operator's. Returns whether it changed: an account that already is so is left alone, with no record and
+    no notice."""
     from fastapi import HTTPException
     from app.api import user_management_api as um
     from app.services.audit_logger import AuditLogger
     if bool(user.is_active) == bool(active):
         return False
     try:
-        um.set_account_active(db, user, bool(active), actor=HOST)
+        um.set_account_active(db, user, bool(active), actor=HOST, short_wait=False)
     except HTTPException as exc:
         db.rollback()
         full = exc.__cause__

@@ -186,13 +186,18 @@ class Socket:
             self.ended.set()
 
     def frames(self, kind=None):
-        """What the server forwarded (the frames that are neither control nor errors)."""
-        out = [f for f in self.sent if isinstance(f, dict) and f.get("type") not in ("connected", "pong", "error")]
+        """What the server forwarded (the frames that are neither control, nor errors, nor a catch-up)."""
+        out = [f for f in self.sent if isinstance(f, dict)
+               and f.get("type") not in ("connected", "pong", "error", "catch_up")]
         if kind == "activity":
             return [f for f in out if f.get("type") == "activity"]
         if kind == "event":
             return [f for f in out if "event" in f]
         return out
+
+    def catch_ups(self) -> int:
+        """How many catch-up frames the server sent (app/core/socket_frames.py CATCH_UP)."""
+        return sum(1 for f in self.sent if isinstance(f, dict) and f.get("type") == "catch_up")
 
     def errors(self):
         return [f.get("message") for f in self.sent if isinstance(f, dict) and f.get("type") == "error"]

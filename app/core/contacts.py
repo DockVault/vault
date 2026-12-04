@@ -652,9 +652,15 @@ def waiting_from(db, user_id) -> int:
 
 
 def waiting_for(db, user_id) -> int:
-    from app.core.models import ContactRequest
-    return db.query(ContactRequest.id).filter(ContactRequest.to_user_id == user_id,
-                                              ContactRequest.state == PENDING).count()
+    """How many requests wait for ``user_id``'s answer (pending), counting only those they see and can answer: from
+    active accounts, as requests_of lists them. A suspended sender's request holds none of the INCOMING_CAP places,
+    as a deleted one's does not; reactivated, it counts again."""
+    from app.core.models import ContactRequest, User
+    return (db.query(ContactRequest.id)
+            .join(User, User.id == ContactRequest.from_user_id)
+            .filter(ContactRequest.to_user_id == user_id, ContactRequest.state == PENDING,
+                    User.is_active == True)  # noqa: E712
+            .count())
 
 
 class Delivery(NamedTuple):

@@ -9,6 +9,10 @@ The socket carries three things, and nothing else:
 - "your temporary credential signed in", to the account that created it, carrying the credential's name
   and address.
 
+Besides these, a socket that stayed open while its process's subscription was down is sent one CATCH_UP frame
+when the subscription stands again (app/core/live_feed.py): it carries nothing, and the page fetches again
+what the frames it may have missed would have made it fetch.
+
 A temporary credential's own socket receives none of them: the nudges and sign-in frames belong to the
 account behind it, and one credential must not learn another's name and address.
 
@@ -24,6 +28,8 @@ from app.core import audit_signal
 EVENTS_CHANNEL = "activity_events"
 SIGNAL_CHANNEL = audit_signal.CHANNEL
 CHANNELS = (EVENTS_CHANNEL, SIGNAL_CHANNEL)
+# The frame of a socket that may have missed frames while the subscription was down: no content at all.
+CATCH_UP = {"type": "catch_up"}
 
 
 class Viewer(NamedTuple):
@@ -72,3 +78,11 @@ def frame_for(viewer: Viewer, channel: str, data) -> Optional[dict]:
     keys = (("type", "notification_type", "target", "owner_user_id") if kind == "notification" else
             ("type", "is_temporary", "temp_username", "ip", "owner_user_id", "timestamp"))
     return {"event": {k: inner[k] for k in keys if k in inner}}
+
+
+def catch_up_for(viewer: Viewer) -> Optional[dict]:
+    """The frame of a socket that stayed open while the subscription was down, or None: a temporary credential's
+    socket, which receives no frame, is given none."""
+    if viewer.is_temporary:
+        return None
+    return dict(CATCH_UP)

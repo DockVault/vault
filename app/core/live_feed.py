@@ -21,7 +21,10 @@ hub; Redis publishes to every subscriber, so no process needs to know another's 
   is bounded either way.
 - When Redis drops, the subscription is closed and made again after RETRY_FIRST_SECONDS, doubling to
   RETRY_MAX_SECONDS, spread at random. The sockets stay open and receive nothing meanwhile: what is published while
-  it is down is lost, as it was for each socket's own subscription. A connection that stays silent
+  it is down is lost, as it was for each socket's own subscription. So once it stands again, each socket that
+  receives frames and was open meanwhile is sent one frame that carries nothing (socket_frames.CATCH_UP), and its
+  page fetches again what the lost frames would have made it fetch; the sockets are not closed, so a whole process's
+  tabs do not open again at once. A socket opened after that is sent none. A connection that stays silent
   PONG_WITHIN_SECONDS after a ping (sent after PING_AFTER_SECONDS of silence) is taken for dropped. A socket that
   receives frames and opens while there is no subscription is refused as a socket whose subscription failed was
   (the endpoint: subscribed()).
@@ -279,6 +282,7 @@ class Hub:
                     self._set_state(SUBSCRIBED, finished=True)
                     if was_down:
                         print("[WS] the live sockets' subscription stands again")
+                        self._catch_up()
                     was_down = False
                     delay = RETRY_FIRST_SECONDS
                     await self._listen(pubsub)
@@ -348,6 +352,14 @@ class Hub:
         floor = tried_at + RETRY_FLOOR_SECONDS - self.loop.time()
         if floor > 0:
             await asyncio.sleep(floor)
+
+    def _catch_up(self) -> None:
+        """The subscription stands again after it was down: to every socket that receives frames, one frame that
+        carries nothing (socket_frames.catch_up_for), after which its page fetches again what it shows."""
+        for member in list(self._receiving):
+            frame = socket_frames.catch_up_for(member.viewer)
+            if frame is not None:
+                member.offer(frame)
 
     def _fan_out(self, channel, raw) -> None:
         """One published message, to every socket that receives frames, each as frame_for gives it to that socket."""

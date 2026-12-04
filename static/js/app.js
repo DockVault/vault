@@ -10071,6 +10071,22 @@ function scheduleAppSocketReconnect(refused) {
     }, wait);
 }
 
+// The server sends a socket one catch-up frame when its process's subscription stands again after it was down
+// (app/core/live_feed.py): what was published meanwhile never reached the page. The page then fetches again
+// what such a frame would have refreshed (appSocketCatchUp), once, at a random moment within
+// APP_SOCKET_CATCH_UP_SPREAD_MS, so the tabs of one server do not all ask at the same moment. Frames that come
+// while it waits add nothing; a sign-out cancels it.
+const APP_SOCKET_CATCH_UP_SPREAD_MS = 10000;
+let appSocketCatchUpTimer = null;
+
+function appSocketCatchUpSoon() {
+    if (appSocketCatchUpTimer !== null) return;
+    appSocketCatchUpTimer = setTimeout(() => {
+        appSocketCatchUpTimer = null;
+        if (authToken) appSocketCatchUp();
+    }, Math.round(APP_SOCKET_CATCH_UP_SPREAD_MS * Math.random()));
+}
+
 function connectAppSocket() {
     // A direct (re)connect supersedes any pending auto-reconnect — don't let them stack.
     clearTimeout(appSocketReconnectTimer);
@@ -10136,6 +10152,11 @@ function handleSocketFrame(data) {
         } catch (_) { /* a listener's fault is not the socket's */ }
         return;
     }
+    // The subscription was down and stands again: fetch again what the lost frames would have refreshed.
+    if (data.type === 'catch_up') {
+        appSocketCatchUpSoon();
+        return;
+    }
     const ev = data.event;
     if (!ev || typeof ev !== 'object') return;   // control frames (connected, pong, error)
 
@@ -10183,6 +10204,8 @@ function closeAppSocket() {
     appSocketRefused = false;
     appSocketRetries = 0;
     appSocketOpenedAt = 0;
+    clearTimeout(appSocketCatchUpTimer);
+    appSocketCatchUpTimer = null;
     if (appSocket) {
         const ws = appSocket;
         appSocket = null;          // first, so its onclose does not schedule a reconnect
@@ -10201,6 +10224,24 @@ function ensureAppSocket() {
     if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
         connectAppSocket();
     }
+}
+
+// What a catch-up frame fetches again (appSocketCatchUpSoon): what a lost notification frame would have
+// refreshed. The bell; the Notes list and the Users page when open; the notice banners, which check again;
+// and the Activity page, which reads what it missed (static/js/activity.js, on "dockvault:catch-up").
+// A temporary credential's session is sent no notification frame and no catch-up, and refreshes nothing here.
+function appSocketCatchUp() {
+    if (!currentUser || isScopedTemp) return;
+    try { refreshNotifUnread(); } catch (_) {}
+    const notes = document.getElementById('notes-section');
+    if (notes && notes.classList.contains('active') && typeof loadNotes === 'function') {
+        try { loadNotes(); } catch (_) {}
+    }
+    try { refreshUsersAfterApprovalNotice(); } catch (_) {}
+    ['dockvault:recording-levels', 'dockvault:compliance-access', 'dockvault:auditor-right',
+        'dockvault:catch-up'].forEach((name) => {
+        try { window.dispatchEvent(new CustomEvent(name)); } catch (_) { /* a listener's fault is not ours */ }
+    });
 }
 
 // ============================================================================

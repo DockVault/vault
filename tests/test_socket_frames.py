@@ -1,7 +1,8 @@
 """What the app-wide web socket passes to which connection (app/core/socket_frames.py).
 
 Only three things travel: the Activity signal, to an administrator's own session; a notification nudge,
-to the person it is for; and "your temporary credential signed in", to the account that made it. A
+to the person it is for; and "your temporary credential signed in", to the account that made it. Besides
+them, a catch-up frame that carries nothing, once the subscription stands again after it was down. A
 temporary credential's socket gets none of them, and nobody gets the deployment-wide feed the Live
 Monitor page used to show."""
 import json
@@ -114,6 +115,18 @@ def test_unknown_fields_on_a_forwarded_frame_are_left_out():
     assert sf.frame_for(USER, sf.EVENTS_CHANNEL, loud) == NUDGE
 
 
+def test_the_catch_up_frame_carries_nothing_and_a_temporary_credentials_socket_gets_none():
+    """After the subscription was down (app/core/live_feed.py): a frame with no content, for each socket that
+    receives frames; a temporary credential's socket receives none, so it is given none."""
+    for viewer in (ADMIN, USER, OTHER_ADMIN):
+        assert sf.catch_up_for(viewer) == {"type": "catch_up"}
+    assert sf.catch_up_for(TEMP) is None
+    given = sf.catch_up_for(USER)
+    given["event"] = NUDGE["event"]
+    assert sf.CATCH_UP == {"type": "catch_up"} and sf.catch_up_for(USER) == {"type": "catch_up"}, \
+        "each socket is given a frame of its own"
+
+
 # --- The socket itself ------------------------------------------------------------------------------
 
 def _endpoint_source():
@@ -145,6 +158,11 @@ def test_the_socket_sends_every_published_message_through_the_rules():
     assert "frame = socket_frames.frame_for(member.viewer, channel, data)" in fan_out
     assert fan_out.index("if frame is not None:") < fan_out.index("member.offer(frame)")
     assert fan_out.count(".offer(") == 1 and "for member in list(self._receiving):" in fan_out
+    # Besides those, only the catch-up after the subscription was down, as the rule gives it to each socket.
+    catch_up = hub[hub.index("    def _catch_up("):hub.index("    def _fan_out(")]
+    assert "frame = socket_frames.catch_up_for(member.viewer)" in catch_up
+    assert catch_up.index("if frame is not None:") < catch_up.index("member.offer(frame)")
+    assert catch_up.count(".offer(") == 1 and hub.count(".offer(") == 2
 
 
 def test_the_socket_listens_to_both_channels():

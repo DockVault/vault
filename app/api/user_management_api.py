@@ -527,15 +527,18 @@ def _blacklist_user_vault_keys(db: Session, user_id, revoked_by) -> int:
     return blacklisted
 
 
-def set_account_active(db: Session, user: User, active: bool, *, actor, request: Request = None) -> None:
+def set_account_active(db: Session, user: User, active: bool, *, actor, request: Request = None,
+                       short_wait: bool = True) -> None:
     """Turn ``user``'s account off (``active`` False) or on, and commit: everything deactivating or reactivating an
     account does, for whoever asks. An administrator's toggle below calls it, and so does the server's operator on
     the host (app/core/host_accounts.py), with ``actor`` standing for them (an ``id`` of None and the username
     ``operator@host``), so the two can never do different things. Asking for what the account already is changes
     nothing. Raises HTTPException 400 for the last administrator who can act (turning off) and for the plan's
     account limit (turning on), and 503 when the places' turn was held longer than it waits (turning on), with
-    nothing changed (what the caller wrote before in the same transaction neither). What losing its standing did is
-    told after the commit, here (_announce_lost_standing); the caller records the change and tells the person
+    nothing changed (what the caller wrote before in the same transaction neither). A web route waits for that turn
+    for a short time (app/services/sign_in.py WRITE_WAIT_MS); the host, off the server's loop, passes ``short_wait``
+    False and waits the connection's own lock timeout. What losing its standing did is told after the commit, here
+    (_announce_lost_standing); the caller records the change and tells the person
     (_notify_account_status_changes)."""
     turning_off = bool(user.is_active) and not active
     turning_on = not user.is_active and bool(active)
@@ -581,7 +584,7 @@ def set_account_active(db: Session, user: User, active: bool, *, actor, request:
         # account's sessions turn above: the one order of the two (app/services/sign_in.py). Full, nothing is
         # changed.
         from app.api.api_server import _enforce_user_cap
-        _enforce_user_cap(db, written=True)
+        _enforce_user_cap(db, written=True, short_wait=short_wait)
     db.commit()
     from app.api.api_server import _announce_lost_standing
     _announce_lost_standing(db, lost, request)

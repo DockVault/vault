@@ -3864,6 +3864,15 @@
         if (st === 'open' && S.active) safetyPoll();
     }
 
+    // The socket's subscription was down and stands again (app.js sends "dockvault:catch-up"): the signals of
+    // that time were lost, so the page reads on from the newest row it holds, and reads the band and "Now" again.
+    function onCatchUp() {
+        if (!S.active || S.blocked || !S.ready) return;
+        nowSoon();
+        bandSoon();
+        safetyPoll();
+    }
+
     // ---- the filter panel --------------------------------------------------------------------------
     // A popover under Filter from a tablet up, where each change applies at once; a full-screen dialog
     // on a phone, where changes are staged until "Show N events".
@@ -5058,6 +5067,7 @@
         $('act-new-pill').addEventListener('click', () => takeHeld());
         window.addEventListener('dockvault:activity', onSignal);
         window.addEventListener('dockvault:socket', onSocket);
+        window.addEventListener('dockvault:catch-up', onCatchUp);
         window.addEventListener('online', () => { renderLive(); if (S.active) safetyPoll(); });
         window.addEventListener('offline', () => renderLive());
         window.addEventListener('scroll', () => {

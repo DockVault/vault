@@ -793,6 +793,44 @@ def test_the_subscription_survives_redis_going_away_and_comes_back(world):
     world.run(scenario)
 
 
+def test_once_redis_is_back_every_socket_open_meanwhile_is_told_to_catch_up_once(world):
+    """What is published while the subscription is down is lost, so once it stands again each socket that receives
+    frames and stayed open is sent one catch-up frame, which carries nothing, and stays open; its page fetches again
+    what it shows. A temporary credential's socket is sent none; a socket opened after the subscription stands again
+    is sent none; the first subscription sends none; a second outage sends one more."""
+    ana, ben, cy = world.sessions.people(3)
+    temporary = world.sessions.temporary(ana)
+
+    async def scenario():
+        sockets = await world.open([ana, ben, temporary])
+        hub = world.hub()
+        world.broker.publish(EVENTS, nudge(ana))
+        assert await until(lambda: owners(sockets[0]) == [ana.user_id])
+        assert [s.catch_ups() for s in sockets] == [0, 0, 0], "the first subscription sends none"
+        world.broker.drop()
+        assert await until(lambda: hub.stats()["subscription"] in (live_feed.DOWN, live_feed.CONNECTING))
+        world.broker.restore()
+        assert await until(lambda: [s.catch_ups() for s in sockets[:2]] == [1, 1], 5)
+        assert [f for f in sockets[1].sent if isinstance(f, dict) and f.get("type") == "catch_up"] == [
+            {"type": "catch_up"}], "it carries nothing"
+        [late] = await world.open([cy])
+        world.broker.publish(EVENTS, nudge(cy))
+        assert await until(lambda: owners(late) == [cy.user_id])
+        await asyncio.sleep(0.2)
+        assert [s.catch_ups() for s in sockets] == [1, 1, 0] and late.catch_ups() == 0
+        assert [s.closed for s in sockets + [late]] == [None] * 4
+        world.broker.drop()
+        assert await until(lambda: hub.stats()["subscription"] in (live_feed.DOWN, live_feed.CONNECTING))
+        world.broker.restore()
+        assert await until(lambda: [s.catch_ups() for s in sockets[:2] + [late]] == [2, 2, 1], 5)
+        await asyncio.sleep(0.2)
+        assert sockets[2].catch_ups() == 0 and [s.catch_ups() for s in sockets[:2] + [late]] == [2, 2, 1]
+        assert [s.closed for s in sockets + [late]] == [None] * 4
+        await leave_all(sockets + [late])
+
+    world.run(scenario)
+
+
 def test_a_socket_opened_while_redis_is_away_is_refused_as_before_and_a_temporary_one_is_not(world):
     owner = world.sessions.person()
     temporary = world.sessions.temporary(owner)
@@ -832,6 +870,8 @@ def test_a_connection_that_answers_no_ping_is_made_again(world, monkeypatch):
         assert len(world.broker.open) == 1
         world.broker.publish(EVENTS, nudge(person))
         assert await until(lambda: owners(s) == [person.user_id])
+        # A connection taken for dropped lost what was published meanwhile, as a drop does: the socket catches up.
+        assert await until(lambda: s.catch_ups() >= 1) and s.closed is None
         await s.leave()
 
     world.run(scenario)

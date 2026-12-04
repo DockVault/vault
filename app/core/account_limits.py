@@ -719,8 +719,9 @@ def take_zero_knowledge_turn(db) -> None:
     """The deployment's turn at its zero-knowledge vaults, held until ``db``'s transaction ends: a zero-knowledge
     vault's create counts them again under it, last before the vault is added (app/api/api_server.py,
     _create_in_turn), so a second one meanwhile, by anyone, counts the first. Taken after the owner's turn at the
-    vaults they own. PostgreSQL only (an advisory lock, its wait bounded by the connection's lock_timeout);
-    elsewhere nothing."""
+    vaults they own. PostgreSQL only (an advisory lock, its wait bounded by the connection's lock_timeout, or by the
+    shorter wait the create route sets: app/api/api_server.py _recheck_zk_vault_cap, where a wait that ran out is
+    answered busy); elsewhere nothing."""
     if _on_postgres(db):
         from sqlalchemy import text
         db.execute(text("SELECT pg_advisory_xact_lock(:c, :k)"),

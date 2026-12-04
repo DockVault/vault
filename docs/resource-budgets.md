@@ -408,8 +408,14 @@ message, so its messages are bounded too (`app/core/websocket_guard.py`):
   queue of 256: a client that falls that far behind is closed with code 1013 and comes back, rather
   than slowing the others or growing without bound. When Redis goes away the sockets stay open and
   receive nothing until the subscription is made again (after half a second, doubling to ten); a
-  socket that would receive frames and opens meanwhile is refused, as before. A temporary
-  credential's socket receives no frame, so it waits for no subscription;
+  socket that would receive frames and opens meanwhile is refused, as before. Once the subscription
+  stands again, each socket that stayed open is sent one catch-up frame, which carries nothing: the
+  page fetches again what lost frames would have refreshed (the bell, an open Notes list or Users
+  page, the notice banners, and the Activity page reads on from its newest row), once, at a random
+  moment within ten seconds, so the tabs of one server do not ask together. The sockets are not
+  closed for it, so they do not all make their handshakes again at once; a socket opened after the
+  subscription stands is sent none. A temporary credential's socket receives no
+  frame, the catch-up included, so it waits for no subscription;
 - every five seconds one check asks after the session of every open socket of the process: one
   statement for all their sessions, temporary credentials and accounts, and one MGET for the
   denylist, in a thread of its own, never the event loop's default pool. A signed-out, revoked or

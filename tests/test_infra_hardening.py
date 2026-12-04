@@ -224,12 +224,12 @@ def test_toggle_active_enforces_seat_cap_on_reactivation():
     route = src[src.index("async def toggle_user_active"):src.index("async def toggle_user_locked")]
     assert "set_account_active(db, user, not user.is_active, actor=current_user, request=request)" in route
     body = src[src.index("def set_account_active("):src.index('@router.put("/users/{user_id}"')]
-    assert "_enforce_user_cap(db, written=True)" in body, \
+    assert "_enforce_user_cap(db, written=True, short_wait=short_wait)" in body, \
         "toggle-active must take a place on reactivation, under the places' turn"
     assert "turning_on = not user.is_active and bool(active)" in body and "if turning_on:" in body, \
         "the seat-cap check must gate on the inactive->active (reactivation) transition"
     assert (body.index("_sessions_turn(db, user.id)") < body.index("user.is_active = bool(active)")
-            < body.index("_enforce_user_cap(db, written=True)") < body.index("db.commit()")), \
+            < body.index("_enforce_user_cap(db, written=True, short_wait=short_wait)") < body.index("db.commit()")), \
         ("the place is taken after is_active is set (the count then holds this user, under the places' turn), "
          "after the account's sessions turn and before the commit")
 

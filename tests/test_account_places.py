@@ -549,7 +549,13 @@ def test_a_path_that_finds_the_turn_held_longer_than_it_waits_is_answered_busy_a
     else:
         answer, code, _err = _host(capsys, "reactivate", "--username", "bob", "--confirm-username", "bob")
         assert (answer, code) == ({"ok": False, "error": api.BUSY_TRY_AGAIN, "busy": True}, 2)
-    assert w.waited == ["with the short wait"], "the places' turn was asked for once, with a web route's short wait"
+    if path == "host":
+        # The host's command runs off the server's loop: it waits as long as its connection lets it, and a wait
+        # that runs out even so is answered busy the same.
+        assert w.waited == ["with the connection's wait"], "the host's reactivation waits its connection's own wait"
+    else:
+        assert w.waited == ["with the short wait"], \
+            "the places' turn was asked for once, with a web route's short wait"
     assert sorted(r["username"] for r in _rows(w, "users")) == ["bob", "root"] and _active(w, w.bob) is False
     assert [r["username"] for r in _rows(w, "account_invitations")] == [w.invited] and _places(w) == (1, 1)
     assert _rows(w, "external_identities") == []
@@ -622,6 +628,49 @@ def test_a_zero_knowledge_create_counts_the_deployments_vaults_again_last(world,
     with w.factory() as db:
         api._create_in_turn(db, db.get(m.User, ada), 1024, "standard")["recheck"]()
     assert order == ["size"]
+
+
+def test_a_zero_knowledge_create_that_finds_the_turn_held_longer_than_it_waits_is_answered_busy(world, monkeypatch):
+    """The create is answered on the server's loop: the deployment's zero-knowledge turn is waited for with a web
+    route's short wait, and a wait that runs out is rolled back and answered busy (503, the words, the wait). Any
+    other failure of the database is not taken for busy."""
+    w = world
+    monkeypatch.setattr(settings, "plan_max_zk_vaults", 5)
+    ada = _person(w, "ada")
+    with w.factory() as db:
+        db.get(m.User, ada).zero_knowledge_entitled = True
+        db.commit()
+    waited, short = [], []
+    real_wait = sign_in.with_a_short_wait
+
+    def a_short_wait(db, take):
+        short.append(True)
+        try:
+            return real_wait(db, take)
+        finally:
+            short.pop()
+
+    failure = [_LockNotAvailable()]
+
+    def ran_out(db):
+        waited.append("with the short wait" if short else "with the connection's wait")
+        raise OperationalError("SELECT pg_advisory_xact_lock(:c, :k)", {}, failure[0])
+    monkeypatch.setattr(sign_in, "with_a_short_wait", a_short_wait)
+    monkeypatch.setattr(account_limits, "take_zero_knowledge_turn", ran_out)
+    with w.factory() as db:
+        rolled_back = []
+        real_rollback = db.rollback
+        db.rollback = lambda: rolled_back.append(True) or real_rollback()
+        owner = db.get(m.User, ada)
+        assert _busy(lambda: api._create_in_turn(db, owner, 1024, "zero_knowledge")["recheck"]()) == (
+            503, sign_in.BUSY)
+        assert rolled_back, "the transaction was rolled back"
+    assert waited == ["with the short wait"], "the zero-knowledge turn was asked for with a web route's short wait"
+    failure[0] = Exception("the connection went away")
+    with w.factory() as db:
+        owner = db.get(m.User, ada)
+        with pytest.raises(OperationalError):
+            api._create_in_turn(db, owner, 1024, "zero_knowledge")["recheck"]()
 
 
 def test_the_zero_knowledge_turn_has_a_class_of_its_own():

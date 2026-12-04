@@ -21406,7 +21406,7 @@ def _no_room(refused: StorageLimitExceeded, vault_detail: str, *, anonymous: boo
     return HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail=vault_detail)
 
 
-def _enforce_user_cap(db, *, own: str = "account", written: bool = False) -> None:
+def _enforce_user_cap(db, *, own: str = "account", written: bool = False, short_wait: bool = True) -> None:
     """Plan cap on the people in this deployment (settings.plan_max_users): -1 (or None) = unlimited; 0 = block
     ALL new users (a 'freeze' an operator can set via the per-account override); N = up to N. A place is an active
     account or an invitation not yet used, and the deployment's own admin counts toward it (so cap=1 = the owner
@@ -21418,14 +21418,17 @@ def _enforce_user_cap(db, *, own: str = "account", written: bool = False) -> Non
     wait and held until the commit, and the places counted under it. Full, the transaction is rolled back and the
     400 below raised; a wait that ran out is rolled back and answered busy (503, app/services/sign_in.py busy).
     Not ``written``: the same judgment with no turn, said before the work (a refusal before a password is hashed),
-    or where nothing is written."""
+    or where nothing is written.
+
+    ``short_wait`` False: the turn waits the connection's own lock timeout (app/core/database.py), for a caller that
+    runs off the server's loop (the host's reactivation); a wait that runs out even so is answered busy the same."""
     from app.core import host_accounts
     from app.services import sign_in
     from sqlalchemy.exc import OperationalError
     cap = settings.plan_max_users
     try:
         host_accounts.check_a_place(db, cap, own=own, written=written,
-                                    wait=sign_in.with_a_short_wait if written else None)
+                                    wait=sign_in.with_a_short_wait if written and short_wait else None)
     except host_accounts.NoPlace as full:
         if written:
             db.rollback()
@@ -21469,11 +21472,23 @@ def _recheck_zk_vault_cap(db) -> None:
     """In a zero-knowledge vault's create, last before the vault is added (_create_in_turn): take the deployment's
     turn at its zero-knowledge vaults (app/core/account_limits.py, take_zero_knowledge_turn), held until the commit,
     and count them again under it (_enforce_zk_vault_cap). A second create meanwhile, by anyone, waits and counts
-    the first's vault. With no cap nothing is counted, so no turn is taken."""
+    the first's vault. With no cap nothing is counted, so no turn is taken.
+
+    The create is answered on the server's loop, so the turn is waited for as a web route waits for a lock
+    (app/services/sign_in.py with_a_short_wait), not the connection's full lock timeout: held longer, the
+    transaction is rolled back and the create answered busy (503 with Retry-After), with nothing written."""
     cap = settings.plan_max_zk_vaults
     if cap is None or cap < 0:
         return
-    account_limits.take_zero_knowledge_turn(db)
+    from app.services import sign_in
+    from sqlalchemy.exc import OperationalError
+    try:
+        sign_in.with_a_short_wait(db, lambda: account_limits.take_zero_knowledge_turn(db))
+    except OperationalError as exc:
+        if getattr(getattr(exc, "orig", None), "pgcode", None) != LOCK_WAIT_RAN_OUT:
+            raise
+        db.rollback()
+        raise sign_in.busy() from exc
     _enforce_zk_vault_cap(db)
 
 

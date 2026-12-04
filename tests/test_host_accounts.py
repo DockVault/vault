@@ -506,7 +506,10 @@ def test_suspend_does_what_an_administrators_deactivation_does(world, capsys):
 def test_the_host_and_the_toggle_share_the_one_deactivation():
     assert "set_account_active(db, user, not user.is_active, actor=current_user, request=request)" in inspect.getsource(
         um.toggle_user_active)
-    assert "um.set_account_active(db, user, bool(active), actor=HOST)" in inspect.getsource(host_accounts.set_active)
+    # The host, off the server's loop, waits for the places' turn as long as its connection lets it; the web route
+    # takes the short wait, the default.
+    assert ("um.set_account_active(db, user, bool(active), actor=HOST, short_wait=False)"
+            in inspect.getsource(host_accounts.set_active))
 
 
 def test_reactivate_turns_it_on_and_a_second_ask_changes_nothing(world, capsys, monkeypatch):
