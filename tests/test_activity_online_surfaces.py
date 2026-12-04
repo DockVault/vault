@@ -3,8 +3,9 @@
 GET /activity/now's who-is-online list (app/services/activity_summary.py, who_is_online) gives each person the
 surfaces of their live sessions (``surfaces``: user, admin, combined, in that order; a session from before sessions
 kept it is left out), and the Activity page (static/js/activity.js, renderOnlinePop) says it in plain words, on a
-line of its own that wraps: "Signed in on the user surface", "on the administration", or on a combined deployment
-"on the one address that serves both". Only an administrator's own session reads GET /activity/now. The server's
+line of its own that wraps, only where the deployment serves the administration apart (surfaces_split): "Signed in
+on the user surface", "on the administration", "on the shared address" for a session from before the split; where
+one address serves everything nothing is said. Only an administrator's own session reads GET /activity/now. The server's
 part runs on a throwaway SQLite database, the page's in Node on tests/js/mini_dom.js.
 """
 import json
@@ -61,7 +62,9 @@ def _session(db, user, surface, minutes_ago=1, ip="192.0.2.1"):
     db.commit()
 
 
-def test_each_person_carries_the_surfaces_of_their_live_sessions(db):
+def test_each_person_carries_the_surfaces_of_their_live_sessions(db, monkeypatch):
+    from app.core import surfaces
+    from app.core.config import settings
     ada, bob, cy, di, eve = (_person(db, n) for n in ("ada", "bob", "cy", "di", "eve"))
     _session(db, ada, "admin", 2)
     _session(db, ada, "user", 3)
@@ -77,6 +80,10 @@ def test_each_person_carries_the_surfaces_of_their_live_sessions(db):
     assert people["bob"]["surfaces"] == ["combined"]
     assert people["cy"]["surfaces"] == [] and people["di"]["surfaces"] == []
     assert people["eve"]["surfaces"] == ["user", "admin", "combined"], "always in one order"
+    monkeypatch.setattr(settings, "admin_surface", surfaces.COMBINED)
+    assert activity_summary.who_is_online(db, NOW)["surfaces_split"] is False, "one address serves everything"
+    monkeypatch.setattr(settings, "admin_surface", surfaces.ON_DEMAND)
+    assert activity_summary.who_is_online(db, NOW)["surfaces_split"] is True
 
 
 PRELUDE = r"""
@@ -116,6 +123,12 @@ def _node(body: str):
 
 def test_the_page_says_where_each_person_is_signed_in_in_plain_words():
     got = _node("""
+const shown = (split) => {
+    S.now.surfaces_split = split;
+    renderOnlinePop();
+    return Array.from(onlinePop.querySelectorAll('.act-pop-row'), (r) => Array.from(r.querySelectorAll('.act-pop-meta'),
+        (m) => [m.className, m.textContent]));
+};
 S.now = { online_total: 5, temp_in_use: [], online_people: [
     { username: 'ada', sessions: 2, last_active: '2026-12-04T11:59:00Z', ip_address: '192.0.2.1',
       surfaces: ['user', 'admin'] },
@@ -123,14 +136,15 @@ S.now = { online_total: 5, temp_in_use: [], online_people: [
     { username: 'cy', sessions: 1, last_active: null, ip_address: null, surfaces: [] },
     { username: 'di', sessions: 1, last_active: null, ip_address: null },
     { username: 'eve', sessions: 1, last_active: null, ip_address: null, surfaces: ['admin', 'nowhere'] } ] };
-renderOnlinePop();
-out(Array.from(onlinePop.querySelectorAll('.act-pop-row'), (r) => Array.from(r.querySelectorAll('.act-pop-meta'),
-    (m) => [m.className, m.textContent])));
+out({ split: shown(true), together: shown(false), older: shown(undefined) });
 """)
     meta, surface = "act-pop-meta", "act-pop-meta act-pop-surface"
-    assert got == [
+    assert got["split"] == [
         [[meta, "2 sessions · active 1 min ago · 192.0.2.1"],
          [surface, "Signed in on the user surface and the administration"]],
-        [[meta, "1 session"], [surface, "Signed in on the one address that serves both"]],
+        [[meta, "1 session"], [surface, "Signed in on the shared address"]],     # left over from before the split
         [[meta, "1 session"]], [[meta, "1 session"]],
         [[meta, "1 session"], [surface, "Signed in on the administration"]]]
+    plain = [[[meta, "2 sessions · active 1 min ago · 192.0.2.1"]]] + [[[meta, "1 session"]]] * 4
+    assert got["together"] == plain, "where one address serves everything, no surface is said"
+    assert got["older"] == plain, "a server that does not say whether it splits them says nothing either"

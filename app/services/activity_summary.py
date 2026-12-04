@@ -443,7 +443,7 @@ def who_is_online(db, now: datetime) -> dict:
     at most NOW_LIST of each: a person's username, their sessions, when the latest was last used and
     from which address, and the surfaces their sessions were signed in on (``surfaces``: user, admin, combined; a
     session from before sessions kept it is left out); a credential's name, its owner and when it was last
-    used."""
+    used, and whether the deployment serves the administration apart (``surfaces_split``)."""
     from sqlalchemy import func
     from app.core.models import ActiveSession, TemporaryCredential, User as _User
     live = _live_sessions(db, now)
@@ -475,8 +475,12 @@ def who_is_online(db, now: datetime) -> dict:
                             func.max(ActiveSession.last_activity))
              .group_by(TemporaryCredential.temp_username, owner.username)
              .order_by(func.max(ActiveSession.last_activity).desc()).limit(NOW_LIST).all())
+    from app.core import surfaces as _surfaces
     return {
         "as_of": _iso(now),
+        # Whether the deployment serves the administration apart (ADMIN_SURFACE not combined): only then does a
+        # session's surface tell anything, and the page says it.
+        "surfaces_split": _surfaces.deployment_mode() != _surfaces.COMBINED,
         "online_total": int(people_total),
         "online_people": [{"username": u, "sessions": int(n), "last_active": _iso(last) if last else None,
                            "ip_address": latest_ip.get(u),
