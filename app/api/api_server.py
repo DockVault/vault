@@ -22159,6 +22159,36 @@ async def withdraw_contact_request(
     return {"status": "withdrawn"}
 
 
+def _size_for_create(db: Session, user: User, size_limit_gb) -> int:
+    """The size a new vault gets, in bytes, checked against the per-vault ceiling and the account's budget
+    (_enforce_vault_size): ``size_limit_gb`` when the caller says, else DEFAULT_VAULT_SIZE_GB. A size out of range
+    is refused first (a sub-nanogigabyte value truncates to 0, which every upload guard reads as UNLIMITED; a huge
+    value overflows the BigInteger column and 500s).
+
+    The default is bounded by what this person may have, not enforced against it. A caller who named no size did not
+    ask for the default; on a deployment whose per-vault ceiling (or the account's remaining budget) is under the
+    default, refusing them for a number they never typed made every size-less create fail — the API, the desktop
+    app, anything not filling in the dialog. Only an EXPLICIT request above the cap is a mistake worth refusing.
+
+    Bounded, but not without a floor. An account with a few megabytes of budget left would otherwise get a vault of
+    a few megabytes, silently, where it used to be told. Under the floor the default stands and the usual "exceeds
+    the maximum available" refusal follows.
+
+    Not bounded for a temporary credential: a vault sized to what is left would tell it its owner's remaining budget.
+    It gets the default, or the neutral refusal when the default does not fit; a size it names still works."""
+    if size_limit_gb:
+        requested = int(size_limit_gb * _GIB)
+    else:
+        cap = None if account_limits.temporary(user) else _max_allowed_vault_size_bytes(db, user)
+        requested = (min(DEFAULT_VAULT_SIZE_BYTES, cap) if cap is not None and cap >= VAULT_SIZE_FLOOR_BYTES
+                     else DEFAULT_VAULT_SIZE_BYTES)
+    if requested <= 0 or requested > _INT64_MAX:
+        raise HTTPException(status_code=400,
+                            detail=f"Vault size must be between 1 byte and {_INT64_MAX / _GIB:.0f} GB")
+    _enforce_vault_size(db, user, requested)
+    return requested
+
+
 @app.post("/vaults", response_model=VaultResponse)
 @require_endpoint_permission("VAULT_CREATE")
 async def create_vault(
@@ -22181,30 +22211,7 @@ async def create_vault(
     # Per-user vault-count cap: a single account cannot create unbounded vaults.
     _enforce_vault_count(db, current_user)
 
-    # Per-vault size: DEFAULT_VAULT_SIZE_GB when the caller does not say. Reject a size out of range (a sub-nanogigabyte value
-    # truncates to 0, which every upload guard reads as UNLIMITED; a huge value overflows the
-    # BigInteger column and 500s) BEFORE the quota check, then enforce the ceiling / account budget.
-    #
-    # The default is bounded by what this person may have, not enforced against it. A caller who
-    # named no size did not ask for the default; on a deployment whose per-vault ceiling (or the account's
-    # remaining budget) is under the default, refusing them for a number they never typed made
-    # every size-less create fail — the API, the desktop app, anything not filling in the dialog.
-    # Only an EXPLICIT request above the cap is a mistake worth refusing.
-    #
-    # Bounded, but not without a floor. An account with a few megabytes of budget left would
-    # otherwise get a vault of a few megabytes, silently, where it used to be told. Under the
-    # floor the default stands and the usual "exceeds the maximum available" refusal follows.
-    if vault_create.size_limit_gb:
-        requested_size = int(vault_create.size_limit_gb * _GIB)
-    else:
-        cap = _max_allowed_vault_size_bytes(db, current_user)
-        requested_size = (min(DEFAULT_VAULT_SIZE_BYTES, cap)
-                          if cap is not None and cap >= VAULT_SIZE_FLOOR_BYTES
-                          else DEFAULT_VAULT_SIZE_BYTES)
-    if requested_size <= 0 or requested_size > _INT64_MAX:
-        raise HTTPException(status_code=400,
-                            detail=f"Vault size must be between 1 byte and {_INT64_MAX / _GIB:.0f} GB")
-    _enforce_vault_size(db, current_user, requested_size)
+    requested_size = _size_for_create(db, current_user, vault_create.size_limit_gb)
 
     # File expiry, given in days here: at most 100 years (create_vault checks it too, but its
     # ValueError would surface below as a server error).

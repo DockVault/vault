@@ -252,6 +252,24 @@ def test_a_create_refused_for_the_allocation_says_no_number_to_a_temporary_crede
     assert said["temporary"] == "A vault that large cannot be made."
 
 
+def test_a_sizeless_create_is_never_sized_to_what_the_owner_has_left_for_a_temporary_credential(db, monkeypatch):
+    """A create that names no size: the owner gets the default bounded by what is left (3 GiB here, under the 10 GiB
+    default); a temporary credential gets the default or the neutral refusal, never a vault of what is left. A size
+    it names, that fits, still works."""
+    ada = _person(db)
+    left = {"bytes": 3 * 1024 ** 3}
+    monkeypatch.setattr(api, "_max_allowed_vault_size_bytes", lambda db, owner, exclude=None: left["bytes"])
+    assert api._size_for_create(db, ada, None) == 3 * 1024 ** 3, "the owner keeps the bound"
+    temp = _temp_of(ada)
+    with pytest.raises(HTTPException) as refused:
+        api._size_for_create(db, temp, None)
+    assert (refused.value.status_code, refused.value.detail) == (400, "A vault that large cannot be made.")
+    assert api._size_for_create(db, temp, 2) == 2 * 1024 ** 3, "a size it names, that fits, is made"
+    left["bytes"] = 50 * 1024 ** 3
+    assert api._size_for_create(db, temp, None) == api.DEFAULT_VAULT_SIZE_BYTES, "the default, when it fits"
+    assert api._size_for_create(db, ada, None) == api.DEFAULT_VAULT_SIZE_BYTES
+
+
 def test_a_zero_knowledge_create_and_a_public_link_say_nothing_of_the_owners_extras(db, monkeypatch):
     ada = _person(db)
     monkeypatch.setattr(api, "_allowed_vault_types", lambda: {"standard", "zero_knowledge"})
