@@ -11,12 +11,15 @@ html.wt-open, html.wt-open body { overflow: hidden; }
 
 #welcome-tour-btn[hidden] { display: none; }
 
+/* Its layer: over the app and its upload and download trays (1200), under the warning that the session is ending
+   (10500) and the toasts (11000). A dialog of the app never sits under it: the tour steps aside, hidden, while one
+   is open (welcome-tour.js, placeTour). */
 .wt-root {
     --wt-line: var(--line, var(--surface-3));
     --wt-head: var(--thead-bg, color-mix(in srgb, var(--surface-1) 70%, var(--surface-0)));
     --wt-radius: var(--radius-xl);
     --wt-pad: 28px;
-    position: fixed; inset: 0; z-index: 1100;
+    position: fixed; inset: 0; z-index: 1250;
     display: flex; align-items: center; justify-content: center;
     padding: 24px;
     background: rgba(9, 12, 18, .56);
@@ -24,6 +27,7 @@ html.wt-open, html.wt-open body { overflow: hidden; }
     backdrop-filter: blur(8px) saturate(.85);
     animation: wt-fade .2s ease-out both;
 }
+.wt-root[hidden] { display: none; }
 [data-theme="light"] .wt-root { background: rgba(15, 23, 42, .40); }
 :root[data-ui="v2"] .wt-root { --wt-radius: 12px; }
 

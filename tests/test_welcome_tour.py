@@ -184,10 +184,25 @@ def test_the_tour_builds_elements_and_writes_no_markup():
         assert "\r" not in text
 
 
-def test_the_tour_stays_under_the_session_warning():
+def _layers_of(selector: str) -> list:
+    """The z-index of every rule of the page's stylesheets whose selector names ``selector``."""
+    found = []
+    for sheet in (ROOT / "static" / "css").glob("*.css"):
+        for head, body in re.findall(r"([^{}]+)\{([^{}]*)\}", sheet.read_text(encoding="utf-8")):
+            if selector in head:
+                found += [int(v) for v in re.findall(r"z-index\s*:\s*(\d+)", body)]
+    return found
+
+
+def test_the_tour_stays_under_the_session_warning_and_over_the_trays():
     css = CSS_PATH.read_text(encoding="utf-8")
     layers = [int(v) for v in re.findall(r"z-index\s*:\s*(\d+)", css)]
     assert layers and max(layers) < 10500
+    tour = _layers_of(".wt-root")
+    trays = _layers_of("#upload-tray") + _layers_of("#download-tray")
+    assert tour and trays and min(tour) > max(trays), "the trays are dimmed with the app, never above the tour"
+    # Stepped aside for a dialog of the app, it is hidden for good: its display does not win over [hidden].
+    assert re.search(r"\.wt-root\[hidden\]\s*\{\s*display:\s*none;", css)
 
 
 # --------------------------------------------------------------------------- the tour itself, in Node
@@ -196,6 +211,16 @@ PRELUDE = r"""
 const dom = require('./tests/js/mini_dom.js');
 const { document } = dom.install();
 document.removeEventListener = (t, f) => { document.listeners[t] = (document.listeners[t] || []).filter((x) => x !== f); };
+// Observers that a test sets off by hand: changed(target) calls back each one watching `target`.
+const observers = [];
+global.MutationObserver = class {
+    constructor(cb) { this.cb = cb; this.on = false; observers.push(this); }
+    observe(target, options) { this.target = target; this.options = options; this.on = true; }
+    disconnect() { this.on = false; }
+};
+const changed = (target) => observers.filter((o) => o.on && o.target === target).forEach((o) => o.cb([], o));
+const watching = (target) => observers.filter((o) => o.on && o.target === target).length;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const fs = require('fs');
 const vm = require('vm');
 const screen = document.createElement('div'); screen.id = 'dashboard-screen'; document.body.appendChild(screen);
@@ -353,6 +378,55 @@ out({ atStart, third, last, stillLast, wrapped, wrappedBack, done,
     assert got["stillLast"] == 5 and got["wrapped"] is True and got["wrappedBack"] is True
     assert got["done"] == {"open": False, "saved": 1, "went": ["vaults"]}
     assert got["again"] == {"open": False, "saved": 1}
+
+
+def test_a_dialog_of_the_app_comes_first_before_and_while_the_tour_is_open():
+    got = _node("""
+arrange({});
+const next = () => document.querySelector('.wt-next');
+const modal = document.createElement('div'); modal.className = 'modal active'; document.body.appendChild(modal);
+const inModal = document.createElement('button'); modal.appendChild(inModal); inModal.focus();
+// A dialog open at the sign-in: the tour waits for it.
+let opened = null;
+const pending = T.afterSignIn().then((v) => { opened = v; });
+await sleep(900);
+const waiting = { opened, open: T.isOpen() };
+const starter = document.createElement('button'); document.body.appendChild(starter);
+modal.classList.remove('active'); starter.focus();      // the dialog gives the focus back as it closes
+await pending;
+const after = { opened, open: T.isOpen(), hidden: root().hidden, focused: document.activeElement === next(),
+                html: document.documentElement.classList.contains('wt-open'), watched: watching(document.body) };
+// One that opens while it is open (a prompt for a vault's password, say): the tour steps aside and keeps its slide.
+root().dispatch('keydown', { key: 'ArrowRight' });
+modal.classList.add('active'); inModal.focus(); changed(document.body);
+const aside = { open: T.isOpen(), hidden: root().hidden, html: document.documentElement.classList.contains('wt-open'),
+                focusInModal: document.activeElement === inModal };
+// Focus moving about the page meanwhile is not pulled back into the hidden tour.
+const elsewhere = document.createElement('button'); document.body.appendChild(elsewhere); elsewhere.focus();
+(document.listeners.focusin || []).forEach((f) => f({ target: elsewhere }));
+const leftAlone = document.activeElement === elsewhere;
+modal.classList.remove('active'); changed(document.body);
+const back = { hidden: root().hidden, html: document.documentElement.classList.contains('wt-open'),
+               focused: document.activeElement === next(), at: T.current() };
+// Closed while aside (a sign-out under the dialog, say): the focus is left to the dialog.
+modal.classList.add('active'); inModal.focus(); changed(document.body);
+T.close();
+const closedAside = { open: T.isOpen(), focusInModal: document.activeElement === inModal, watched: watching(document.body) };
+// Opened from the account menu over a dialog: it waits aside, the focus stays in the dialog.
+T.open({ features: {}, first: false });
+const replay = { hidden: root().hidden, focusInModal: document.activeElement === inModal };
+modal.classList.remove('active'); changed(document.body);
+replay.shown = !root().hidden; replay.focused = document.activeElement === next();
+out({ waiting, after, aside, leftAlone, back, closedAside, replay, saved: asked.filter((a) => a.startsWith('POST')) });
+""")
+    assert got["waiting"] == {"opened": None, "open": False}, "it does not open over a dialog"
+    assert got["after"] == {"opened": True, "open": True, "hidden": False, "focused": True, "html": True, "watched": 1}
+    assert got["aside"] == {"open": True, "hidden": True, "html": False, "focusInModal": True}
+    assert got["leftAlone"] is True
+    assert got["back"] == {"hidden": False, "html": True, "focused": True, "at": 1}
+    assert got["closedAside"] == {"open": False, "focusInModal": True, "watched": 0}
+    assert got["replay"] == {"hidden": True, "focusInModal": True, "shown": True, "focused": True}
+    assert got["saved"] == [], "stepping aside and a close that is not the person's keep nothing"
 
 
 def test_escape_on_the_first_tour_keeps_it_seen():

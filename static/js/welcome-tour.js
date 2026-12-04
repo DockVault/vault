@@ -9,7 +9,9 @@
  *
  * When it opens by itself: once the app is shown after a sign-in, when the session is not a temporary credential's
  * and the account's preferences (GET /users/me/preferences) hold no welcome_tour_seen_at; it waits for a dialog
- * already open to close first. Closing it (Skip, its close button, Escape, or the last slide's button) posts
+ * already open to close first. A dialog of the app that opens while the tour is open (a vault's password, the set-up
+ * of an encryption key, a step-up, the warning that the session is ending) comes first: the tour steps aside, hidden,
+ * and comes back where it was once no dialog is open. Closing it (Skip, its close button, Escape, or the last slide's button) posts
  * POST /users/me/welcome-tour/seen, which keeps the time, so it does not open by itself again. "Take the tour" in
  * the account menu opens it again at any time; closing it then keeps nothing. A browser driven by automation
  * (navigator.webdriver) is not shown it unasked: a script that signs in and clicks through the app would find it in
@@ -31,7 +33,8 @@
     const ANSWER_WITHIN_MS = 4000;        // an answer about a feature that takes longer counts as none
 
     let tour = null;           // the open tour
-    let turn = 0;              // counts sign-ins and sign-outs: a check begun for one is dropped after it
+    let watcher = null;        // while it is open: what tells it a dialog of the app opened or closed
+    let turn = 0;            // counts sign-ins and sign-outs: a check begun for one is dropped after it
     const closedFor = new Set();   // accounts whose first tour was closed on this page
 
     // ---- small builders -------------------------------------------------------------------------------------------
@@ -531,12 +534,42 @@
         }
     }
 
-    // Focus that leaves the tour while it is open comes back, unless another dialog has opened over it (the warning
-    // that the session is ending, say).
+    // Focus that leaves the tour while it is open comes back, unless a dialog of the app has it (the tour steps aside
+    // for one: placeTour).
     function onFocusIn(e) {
-        if (!tour || !e.target || tour.root.contains(e.target)) return;
+        if (!tour || !e.target) return;
+        if (tour.root.contains(e.target)) { tour.lastFocus = e.target; return; }
+        if (tour.aside) return;
         if (e.target.closest && e.target.closest('.modal')) return;
         tour.next.focus();
+    }
+
+    // Whether a dialog of the app is open (static/js/dialogs.js: a .modal with the class 'active', not hidden).
+    function dialogOpen() {
+        return Array.from(document.querySelectorAll('.modal.active')).some((d) => !d.hidden);
+    }
+
+    // A dialog of the app comes first. While one is open the tour is aside: hidden, keeping its slide, the page
+    // scrolling again, the focus left to the dialog. Once none is, it is back, with the focus where it was in it.
+    function placeTour() {
+        const t = tour;
+        if (!t) return;
+        const aside = dialogOpen();
+        if (aside === t.aside) return;
+        t.aside = aside;
+        t.root.hidden = aside;
+        document.documentElement.classList.toggle('wt-open', !aside);
+        if (!aside) {
+            const back = (t.lastFocus && t.card.contains(t.lastFocus) && visible(t.lastFocus)) ? t.lastFocus : t.next;
+            back.focus();
+        }
+    }
+
+    function watchDialogs() {
+        if (typeof MutationObserver !== 'function') return;
+        watcher = new MutationObserver(placeTour);
+        watcher.observe(document.body, { subtree: true, childList: true, attributes: true,
+            attributeFilter: ['class', 'hidden'] });
     }
 
     function open(options) {
@@ -591,7 +624,7 @@
         tour = {
             root, card, stage, copy, dots, back, next, live, features, slides: list, index: 0,
             first: o.first === true, userId: user && user.id ? String(user.id) : '',
-            opener: o.opener || document.activeElement,
+            opener: o.opener || document.activeElement, aside: false, lastFocus: null,
         };
 
         closer.addEventListener('click', () => finish('close'));
@@ -607,9 +640,14 @@
         document.addEventListener('focusin', onFocusIn);
 
         show(0);
-        document.documentElement.classList.add('wt-open');
+        // A dialog of the app open already (opened from the menu over one, say): the tour waits aside, and the
+        // focus stays in the dialog.
+        tour.aside = dialogOpen();
+        root.hidden = tour.aside;
+        if (!tour.aside) document.documentElement.classList.add('wt-open');
         document.body.appendChild(root);
-        next.focus();
+        if (!tour.aside) next.focus();
+        watchDialogs();
         return tour;
     }
 
@@ -618,8 +656,10 @@
         if (!t) return null;
         tour = null;
         document.removeEventListener('focusin', onFocusIn);
+        if (watcher) { watcher.disconnect(); watcher = null; }
         t.root.remove();
         document.documentElement.classList.remove('wt-open');
+        if (t.aside) return t;          // a dialog of the app has the focus
         const back = visible(t.opener) ? t.opener : document.getElementById('profile-btn');
         if (back && visible(back) && typeof back.focus === 'function') {
             try { back.focus(); } catch (_) { /* nothing to return to */ }
@@ -651,10 +691,6 @@
     }
 
     // ---- when it opens --------------------------------------------------------------------------------------------
-
-    function dialogOpen() {
-        return !!document.querySelector('.modal.active');
-    }
 
     // Resolves when no dialog of the app is open (true), or false when the sign-in it waited for is over.
     function whenClear(asked) {
