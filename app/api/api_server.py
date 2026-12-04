@@ -3864,7 +3864,8 @@ def _enforce_vault_count(db: Session, owner: User) -> None:
         raise HTTPException(
             status_code=409,
             detail=account_limits.vaults_refusal(limits.vaults, count,
-                                                 own_value=getattr(owner, "vault_limit", None) is not None))
+                                                 own_value=getattr(owner, "vault_limit", None) is not None,
+                                                 actor=owner))
 
 
 def _create_in_turn(db: Session, owner: User, size: int, vault_type: str = "standard") -> dict:
@@ -3889,7 +3890,9 @@ def _create_in_turn(db: Session, owner: User, size: int, vault_type: str = "stan
         if vault_type == "zero_knowledge" and not account_limits.recheck_entitled(db, owner,
                                                                                   account_limits.ZERO_KNOWLEDGE):
             db.rollback()
-            raise HTTPException(status_code=400, detail=account_limits.ZERO_KNOWLEDGE_NOT_INCLUDED)
+            raise HTTPException(status_code=400, detail=(
+                account_limits.ZERO_KNOWLEDGE_NOT_HERE if account_limits.temporary(owner)
+                else account_limits.ZERO_KNOWLEDGE_NOT_INCLUDED))
         try:
             _enforce_vault_size(db, owner, size)
             if vault_type == "zero_knowledge":
@@ -4054,6 +4057,8 @@ def _enforce_vault_size(db: Session, owner: User, requested_bytes: int, exclude_
     grant (_create_in_turn), so two creates at once cannot together spend past the budget."""
     cap = _max_allowed_vault_size_bytes(db, owner, exclude_vault_id)
     if cap is not None and requested_bytes > cap:
+        if account_limits.temporary(owner):
+            raise HTTPException(status_code=400, detail=account_limits.VAULT_TOO_LARGE_HERE)
         raise HTTPException(
             status_code=400,
             detail=(f"Requested vault size ({requested_bytes / _GIB:.2f} GB) exceeds the maximum size "
@@ -8889,7 +8894,8 @@ async def get_zk_enabled(
           passes (ENFORCE_FILE_EXPIRY), so the UI does not promise a deletion an
           operator has postponed.
       - entitled: whether the caller's account includes zero-knowledge vaults
-          (app/core/account_limits.py). zero_knowledge_enabled and must_use_zk are
+          (app/core/account_limits.py); left out for a temporary credential, which
+          reads only whether it may make one. zero_knowledge_enabled and must_use_zk are
           this caller's (folded with it); the plan_* fields, max_zk_vaults and
           zk_vault_count stay the deployment's, as the Settings page and the host's
           zk-status read them."""
@@ -8901,7 +8907,9 @@ async def get_zk_enabled(
         # it AND the allowlist permits it, and to a caller whose account includes it.
         "zero_knowledge_enabled": _zk_enabled(db) and zk_allowed and entitled,
         "must_use_zk": zk_allowed and entitled and _user_must_use_zk(db, current_user),
-        "entitled": entitled,
+        # The account's own extra: never to a temporary credential, which reads only whether it may make one
+        # (zero_knowledge_enabled), not what its owner's account includes.
+        **({} if account_limits.temporary(current_user) else {"entitled": entitled}),
         "plan_zero_knowledge": bool(settings.plan_zero_knowledge),
         # Whether the PLAN itself mandates zero-knowledge (Enterprise tier) — distinct from
         # the local admin 'force_zero_knowledge' toggle. Lets the Settings page show that the
@@ -16460,6 +16468,8 @@ def _link_type_for_extension(db, tag, kind: str, owner_id, enabled: bool, caller
         raise HTTPException(status_code=400, detail=f"This {kind}'s type is inactive; it cannot be extended.")
     owner = db.query(User).filter(User.id == owner_id).first()
     if owner is not None and not _publishes_links(db, owner):
+        if account_limits.temporary(caller):
+            raise HTTPException(status_code=400, detail=account_limits.PUBLIC_LINKS_NOT_HERE)
         raise HTTPException(status_code=400, detail=account_limits.public_links_refusal(
             f"this {kind} cannot be extended", own=caller is not None and getattr(caller, "id", None) == owner_id))
     maker = _link_owner_if_live(db, owner_id)
@@ -16821,8 +16831,9 @@ async def get_note_link_policy(
 
     FAIL-CLOSED: feature off -> no tags; a temp-credential session can't create links -> no tags; a
     user not permitted by a tag's create-allowlist never sees that tag; an account that does not include
-    public links -> no tags. ``entitled`` says whether the caller's account includes public links, and
-    ``reason`` why no tag is offered when one of these says so (null otherwise)."""
+    public links -> no tags. ``entitled`` says whether the caller's account includes public links (left out for a
+    temporary credential, which is told only whether it may make one), and ``reason`` why no tag is offered when
+    one of these says so (null otherwise)."""
     blob = _global_settings_blob(db)
     enabled = note_link_policy.public_note_links_enabled(blob)
     cap = note_link_policy.public_note_link_user_cap(blob)
@@ -16830,7 +16841,8 @@ async def get_note_link_policy(
     reason = _link_policy_reason(enabled, entitled, _notes_denied_for_temp(current_user),
                                  "Public note links are turned off on this deployment.")
     if reason:
-        return {"enabled": enabled, "user_cap": cap, "tags": [], "entitled": entitled, "reason": reason}
+        return _without_owners_extra({"enabled": enabled, "user_cap": cap, "tags": [], "entitled": entitled,
+                                      "reason": reason}, current_user)
     user_gids = [str(r[0]) for r in db.query(user_groups.c.group_id)
                  .filter(user_groups.c.user_id == current_user.id).all()]
     tags = []
@@ -16851,7 +16863,8 @@ async def get_note_link_policy(
             "password_require_alnum": bool(t.password_require_alnum),
             "max_uses_cap": t.max_uses_cap,
         })
-    return {"enabled": True, "user_cap": cap, "tags": tags, "entitled": True, "reason": None}
+    return _without_owners_extra({"enabled": True, "user_cap": cap, "tags": tags, "entitled": True, "reason": None},
+                                 current_user)
 
 
 def _link_policy_reason(enabled: bool, entitled: bool, temporary: bool, switched_off: str) -> Optional[str]:
@@ -16859,11 +16872,19 @@ def _link_policy_reason(enabled: bool, entitled: bool, temporary: bool, switched
     (``switched_off``), the caller's account does not include public links, or the caller is a temporary session."""
     if not enabled:
         return switched_off
-    if not entitled:
-        return account_limits.PUBLIC_LINKS_REASON
     if temporary:
         return "A temporary session cannot make links."
+    if not entitled:
+        return account_limits.PUBLIC_LINKS_REASON
     return None
+
+
+def _without_owners_extra(answer: dict, current_user) -> dict:
+    """A link policy's answer, without ``entitled`` (what the owner's account includes) for a temporary credential:
+    it is told whether it may make a link (tags, reason), never its owner's extras."""
+    if account_limits.temporary(current_user):
+        answer.pop("entitled", None)
+    return answer
 
 
 @app.post("/note-links/{link_id}/revoke")
@@ -17489,6 +17510,8 @@ def _refuse_without_public_links(db, user, what: Optional[str] = None) -> None:
     does not include public links, in words for that person; asked after the deployment's switch, as making one
     asks it."""
     if not _publishes_links(db, user):
+        if account_limits.temporary(user):
+            raise HTTPException(status_code=403, detail=account_limits.PUBLIC_LINKS_NOT_HERE)
         raise HTTPException(status_code=403, detail=(
             account_limits.public_links_refusal(what, own=True) if what
             else account_limits.PUBLIC_LINKS_NOT_INCLUDED))
@@ -17901,8 +17924,8 @@ async def get_public_link_policy(
     reason = _link_policy_reason(enabled, entitled, getattr(current_user, "_is_temp_session", False),
                                  "Public file links are turned off on this deployment.")
     if reason:
-        return {"enabled": enabled, "user_cap": cap, "remaining": 0, "tags": [], "entitled": entitled,
-                "reason": reason}
+        return _without_owners_extra({"enabled": enabled, "user_cap": cap, "remaining": 0, "tags": [],
+                                      "entitled": entitled, "reason": reason}, current_user)
     remaining = max(0, cap - _publiclink_active_count(db, current_user.id))
     user_gids = _user_group_ids(db, current_user.id)
     tags = []
@@ -17927,7 +17950,8 @@ async def get_public_link_policy(
             "password_require_alnum": bool(t.password_require_alnum),
             "max_uses_cap": t.max_uses_cap,
         })
-    return {"enabled": True, "user_cap": cap, "remaining": remaining, "tags": tags, "entitled": True, "reason": None}
+    return _without_owners_extra({"enabled": True, "user_cap": cap, "remaining": remaining, "tags": tags,
+                                  "entitled": True, "reason": None}, current_user)
 
 
 @app.post("/public-links/{link_id}/revoke")
@@ -18984,8 +19008,8 @@ async def get_receiver_policy(
     reason = _link_policy_reason(enabled, entitled, getattr(current_user, "_is_temp_session", False),
                                  "Upload links are turned off on this deployment.")
     if reason:
-        return {"enabled": enabled, "user_cap": cap, "remaining": 0, "tags": [], "entitled": entitled,
-                "reason": reason}
+        return _without_owners_extra({"enabled": enabled, "user_cap": cap, "remaining": 0, "tags": [],
+                                      "entitled": entitled, "reason": reason}, current_user)
     remaining = max(0, cap - _receiver_active_count(db, current_user.id))
     user_gids = _user_group_ids(db, current_user.id)
     tags = []
@@ -19011,7 +19035,8 @@ async def get_receiver_policy(
             "max_total_bytes_cap": t.max_total_bytes_cap,
             "retention_max_days": t.retention_max_days, "retention_default_days": t.retention_default_days,
         })
-    return {"enabled": True, "user_cap": cap, "remaining": remaining, "tags": tags, "entitled": True, "reason": None}
+    return _without_owners_extra({"enabled": True, "user_cap": cap, "remaining": remaining, "tags": tags,
+                                  "entitled": True, "reason": None}, current_user)
 
 
 @app.post("/receivers/{receiver_id}/pause")
@@ -21710,7 +21735,9 @@ def _resolve_vault_type_for_create(current_user: User, requested: Optional[str],
                 detail="Zero-knowledge vaults are not enabled on this deployment.",
             )
         if not _zk_entitled(db, current_user):
-            raise HTTPException(status_code=400, detail=account_limits.ZERO_KNOWLEDGE_NOT_INCLUDED)
+            raise HTTPException(status_code=400, detail=(
+                account_limits.ZERO_KNOWLEDGE_NOT_HERE if account_limits.temporary(current_user)
+                else account_limits.ZERO_KNOWLEDGE_NOT_INCLUDED))
         _enforce_zk_vault_cap(db)
         return "zero_knowledge"
     # requested == 'standard'
@@ -23285,6 +23312,10 @@ async def update_vault_settings(
         updated_fields = []
         
         if 'size_limit' in settings_update:
+            if account_limits.temporary(current_user):
+                # As PUT /vaults/{id}/storage: an allocation is the owner's, and its refusals tell the owner's numbers.
+                raise HTTPException(status_code=403, detail="A temporary credential cannot change storage "
+                                                            "allocation; use an interactive session.")
             size_limit = settings_update['size_limit']
             # A null would clear the cap to "unlimited", bypassing the per-vault ceiling AND the
             # account budget — reject it (the field is a bounded quota now, not a clearable option).
@@ -23392,7 +23423,11 @@ def _vault_storage_payload(db: Session, vault, current_user: User) -> dict:
     """The vault's storage picture for one viewer: the totals everyone may see, the viewer's own
     allocation and how far they could raise it, and — only for people who administer the vault —
     the itemised contributor list. A plain member has no business knowing whose budget paid for
-    the vault, so they get the totals and their own row and nothing else."""
+    the vault, so they get the totals and their own row and nothing else. A temporary credential gets the vault's
+    own size alone: nothing of its owner's account (quota, allocation, what is left, an exemption)."""
+    if account_limits.temporary(current_user):
+        return {"vault_id": str(vault.id), "size_limit": int(vault.size_limit or 0),
+                "used_bytes": int(vault.total_size_bytes or 0), "can_contribute": False}
     state = _vault_storage_state(db, vault)
     mine = state["by_user"].get(current_user.id, 0)
     others = state["total"] - mine

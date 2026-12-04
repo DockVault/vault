@@ -214,8 +214,25 @@ def size_words(n) -> str:
     return storage_quota.format_bytes(n)
 
 
-def vaults_refusal(cap: int, owned: int, *, own_value: bool) -> str:
-    """The refusal of a vault past the vault count. The deployment's default keeps the words it always had."""
+# What a temporary credential is told where its owner would be told their numbers (told_as_owner): no limit, no
+# count, nothing used or left, and no word of what the owner's account includes.
+NO_MORE_VAULTS_HERE = "No more vaults can be made."
+VAULT_TOO_LARGE_HERE = "A vault that large cannot be made."
+ZERO_KNOWLEDGE_NOT_HERE = "Zero-knowledge vaults cannot be made in this session. Choose the Standard type."
+PUBLIC_LINKS_NOT_HERE = "Public links cannot be made or changed in this session."
+
+
+def temporary(actor) -> bool:
+    """Whether ``actor`` is a temporary credential's session (it acts as its owner, and reads none of their
+    numbers)."""
+    return bool(getattr(actor, "_is_temp_session", False))
+
+
+def vaults_refusal(cap: int, owned: int, *, own_value: bool, actor=None) -> str:
+    """The refusal of a vault past the vault count. The deployment's default keeps the words it always had. A
+    temporary credential (``actor``) is told no number (NO_MORE_VAULTS_HERE)."""
+    if temporary(actor):
+        return NO_MORE_VAULTS_HERE
     if not own_value:
         return (f"You have reached the maximum of {cap} vault(s) per account. "
                 f"Delete a vault or ask an administrator to raise the limit.")
@@ -764,7 +781,8 @@ def recheck_vault_count(db, owner, limits) -> Optional[str]:
     owned = owned_vaults(db, owner.id)
     if owned >= limits.vaults:
         db.rollback()
-        return vaults_refusal(limits.vaults, owned, own_value=getattr(owner, "vault_limit", None) is not None)
+        return vaults_refusal(limits.vaults, owned, own_value=getattr(owner, "vault_limit", None) is not None,
+                              actor=owner)
     return None
 
 

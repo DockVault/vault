@@ -1,7 +1,10 @@
 """A temporary credential acts as its owner but reads none of the owner's numbers.
 
 GET /account/storage refuses it (403), as GET /account/plan does; GET /users/me and the sign-in's answer leave the
-owner's limits and extras out of the account (the fields are absent, not null, which would read as "the deployment's
+owner's limits and extras out of the account; GET /vaults/{id}/storage gives it the vault's own size only; a vault's
+create refused for the vault count, the allocation or the zero-knowledge extra, and a public link refused, are said in
+words with no number and nothing of what the owner's account includes; GET /zk-enabled says whether this session may
+make one, never the owner's entitlement (the fields are absent, not null, which would read as "the deployment's
 default"); and a file over the owner's file size, or more than the owner's storage limit leaves room for, is refused
 to it in the words a member is told, on the web and over SFTP (account_limits.told_as_owner). The owner, signed in as
 themself, is answered in their own terms as before. These run on a throwaway SQLite database.
@@ -187,3 +190,187 @@ renderVaultSizeAvailability('size-note', input, null, 'The most this vault may h
     assert done.returncode == 0, done.stdout + done.stderr
     assert json.loads(done.stdout.strip().splitlines()[-1]) == {
         "note": "The most this vault may hold.", "max": None, "asked": ["/account/storage"]}
+
+
+# --------------------------------------------------------------------------- the rest of the owner's numbers
+
+def _temp_of(user):
+    return SimpleNamespace(id=user.id, role=user.role, _is_temp_session=True, vault_limit=user.vault_limit,
+                           storage_quota_bytes=user.storage_quota_bytes, username=user.username)
+
+
+def _storage_as_it_stands(monkeypatch, ada):
+    """The vault's ledger and the owner's account, as _vault_storage_payload reads them: 3 GiB granted by the owner of
+    a 5 GiB quota."""
+    monkeypatch.setattr(api, "_vault_storage_state", lambda db, vault: {"total": 3 * 1024 ** 3,
+                                                                         "by_user": {ada.id: 3 * 1024 ** 3}})
+    monkeypatch.setattr(api, "_settings_blob", lambda db: {})
+    monkeypatch.setattr(api, "_account_quota_bytes", lambda db, user: 5 * 1024 ** 3)
+    monkeypatch.setattr(api, "_account_allocated_bytes", lambda db, uid, exclude_vault_id=None: 0)
+    monkeypatch.setattr(api, "_can_manage_vault", lambda db, vault, user: False)
+    monkeypatch.setattr(api, "_is_budget_exempt", lambda user: False)
+
+
+def test_a_vaults_storage_gives_a_temporary_credential_the_vaults_own_size_only(db, monkeypatch):
+    ada = _person(db, storage=5 * 1024 ** 3)
+    _storage_as_it_stands(monkeypatch, ada)
+    vault = SimpleNamespace(id=uuid.uuid4(), owner_id=ada.id, size_limit=3 * 1024 ** 3, total_size_bytes=1024)
+    answer = api._vault_storage_payload(db, vault, _temp_of(ada))
+    assert answer == {"vault_id": str(vault.id), "size_limit": 3 * 1024 ** 3, "used_bytes": 1024,
+                      "can_contribute": False}
+
+
+def test_a_create_refused_for_the_count_says_no_number_to_a_temporary_credential(db, monkeypatch):
+    ada = _person(db, vaults=2)
+    monkeypatch.setattr(account_limits, "owned_vaults", lambda db, owner_id: 2)
+    said = {}
+    for who, actor in (("owner", ada), ("temporary", _temp_of(ada))):
+        with pytest.raises(HTTPException) as refused:
+            api._enforce_vault_count(db, actor)
+        said[who] = (refused.value.status_code, refused.value.detail)
+    assert said["owner"] == (409, "You have reached your limit of 2 vault(s): you own 2. Delete a vault to make "
+                                  "another.")
+    assert said["temporary"] == (409, "No more vaults can be made.")
+    refusal = account_limits.vaults_refusal(2, 2, own_value=True, actor=_temp_of(ada))
+    assert refusal == account_limits.NO_MORE_VAULTS_HERE
+    # The create's own recount, under the owner's turn, says it the same way.
+    monkeypatch.setattr(account_limits, "take_vault_turn", lambda db, owner_id: None)
+    limits = account_limits.Limits(storage_bytes=None, vaults=2, file_size_bytes=0, exempt=False)
+    assert account_limits.recheck_vault_count(db, _temp_of(ada), limits) == account_limits.NO_MORE_VAULTS_HERE
+    assert account_limits.recheck_vault_count(db, ada, limits) == said["owner"][1]
+
+
+def test_a_create_refused_for_the_allocation_says_no_number_to_a_temporary_credential(db, monkeypatch):
+    ada = _person(db)
+    monkeypatch.setattr(api, "_max_allowed_vault_size_bytes", lambda db, owner, exclude=None: 1024 ** 3)
+    said = {}
+    for who, actor in (("owner", ada), ("temporary", _temp_of(ada))):
+        with pytest.raises(HTTPException) as refused:
+            api._enforce_vault_size(db, actor, 2 * 1024 ** 3)
+        said[who] = refused.value.detail
+    assert "1.00 GB" in said["owner"]
+    assert said["temporary"] == "A vault that large cannot be made."
+
+
+def test_a_zero_knowledge_create_and_a_public_link_say_nothing_of_the_owners_extras(db, monkeypatch):
+    ada = _person(db)
+    monkeypatch.setattr(api, "_allowed_vault_types", lambda: {"standard", "zero_knowledge"})
+    monkeypatch.setattr(api, "_zk_enabled", lambda db: True)
+    monkeypatch.setattr(api, "_zk_entitled", lambda db, user: False)
+    monkeypatch.setattr(api, "_publishes_links", lambda db, user, blob=None: False)
+    said = {}
+    for who, actor in (("owner", ada), ("temporary", _temp_of(ada))):
+        with pytest.raises(HTTPException) as zk:
+            api._resolve_vault_type_for_create(actor, "zero_knowledge", db)
+        with pytest.raises(HTTPException) as link:
+            api._refuse_without_public_links(db, actor)
+        said[who] = (zk.value.detail, link.value.detail)
+    assert said["owner"] == (account_limits.ZERO_KNOWLEDGE_NOT_INCLUDED, account_limits.PUBLIC_LINKS_NOT_INCLUDED)
+    assert said["temporary"] == ("Zero-knowledge vaults cannot be made in this session. Choose the Standard type.",
+                                 "Public links cannot be made or changed in this session.")
+
+    # The create's own recheck, in its transaction, and moving a link's expiry, say it the same way.
+    monkeypatch.setattr(account_limits, "recheck_vault_count", lambda db, owner, limits: None)
+    monkeypatch.setattr(account_limits, "recheck_entitled", lambda db, owner, extra: False)
+    monkeypatch.setattr(api, "_vault_count_limits", lambda db, owner: None)
+    tag = SimpleNamespace(is_active=True)
+    for who, actor in (("owner", ada), ("temporary", _temp_of(ada))):
+        with pytest.raises(HTTPException) as zk:
+            api._create_in_turn(db, actor, MB, "zero_knowledge")["recheck"]()
+        with pytest.raises(HTTPException) as extend:
+            api._link_type_for_extension(db, tag, "public link", ada.id, True, caller=actor)
+        said[who] = (zk.value.detail, extend.value.detail)
+    assert said["owner"][0] == account_limits.ZERO_KNOWLEDGE_NOT_INCLUDED
+    assert said["owner"][1] != account_limits.PUBLIC_LINKS_NOT_HERE
+    assert said["temporary"] == (account_limits.ZERO_KNOWLEDGE_NOT_HERE, account_limits.PUBLIC_LINKS_NOT_HERE)
+
+
+def test_zk_enabled_tells_a_temporary_credential_whether_it_may_never_the_owners_extra(db, monkeypatch):
+    ada = _person(db)
+    monkeypatch.setattr(api, "_allowed_vault_types", lambda: {"standard", "zero_knowledge"})
+    monkeypatch.setattr(api, "_zk_enabled", lambda db: True)
+    monkeypatch.setattr(api, "_zk_entitled", lambda db, user: False)
+    monkeypatch.setattr(api, "_user_must_use_zk", lambda db, user: False)
+    monkeypatch.setattr(api, "_zk_vault_count", lambda db: 0)
+    monkeypatch.setattr(api, "_zk_idle_lock_minutes", lambda db: 0)
+    monkeypatch.setattr(api, "_resolved_download_sink", lambda request, db, user: {})
+    said = {who: run_coroutine(api.get_zk_enabled(SimpleNamespace(), actor, db))
+            for who, actor in (("owner", ada), ("temporary", _temp_of(ada)))}
+    assert said["owner"]["entitled"] is False and said["owner"]["zero_knowledge_enabled"] is False
+    assert "entitled" not in said["temporary"], "the owner's extra is not the temporary credential's to read"
+    assert said["temporary"]["zero_knowledge_enabled"] is False, "it is told whether this session may make one"
+
+
+class _OneVault:
+    """VaultService for update_vault_settings: hands back the one vault, as the vault's owner would get it."""
+    vault = None
+
+    def __init__(self, db, permission_service):
+        pass
+
+    def get_vault(self, vault_id, user, password, require_password=False):
+        return _OneVault.vault
+
+
+def test_a_temporary_credential_changes_no_vaults_size_through_its_settings(db, monkeypatch):
+    ada = _person(db)
+    asked = []
+
+    def apply_total(db, vault, user, size):
+        asked.append(user)
+        raise HTTPException(status_code=400, detail="Only 2.00 GB of your 5.00 GB storage is left.")
+
+    monkeypatch.setattr(api, "VaultService", _OneVault)
+    monkeypatch.setattr(api, "PermissionService", lambda db: None)
+    monkeypatch.setattr(api, "AuditLogger", lambda db: None)
+    monkeypatch.setattr(api, "_receiver_for_vault", lambda db, vault_id: None)
+    monkeypatch.setattr(api, "_apply_vault_total", apply_total)
+    _OneVault.vault = SimpleNamespace(id=uuid.uuid4(), owner_id=ada.id, total_size_bytes=0, size_limit=MB)
+    # The body itself: the route's permission and capability checks are other tests' business.
+    update = inspect.unwrap(api.update_vault_settings)
+    said = {}
+    for who, actor in (("owner", ada), ("temporary", _temp_of(ada))):
+        with pytest.raises(HTTPException) as refused:
+            run_coroutine(update(_OneVault.vault.id, {"size_limit": 9 * 1024 ** 3}, SimpleNamespace(), actor, db))
+        said[who] = (refused.value.status_code, refused.value.detail)
+    assert said["owner"] == (400, "Only 2.00 GB of your 5.00 GB storage is left."), "the owner is told their terms"
+    assert said["temporary"] == (403, "A temporary credential cannot change storage allocation; use an interactive "
+                                      "session.")
+    assert asked == [ada], "the allocation is never asked on a temporary credential's behalf"
+
+
+def test_the_owner_still_reads_the_vaults_storage_in_full(db, monkeypatch):
+    ada = _person(db, storage=5 * 1024 ** 3)
+    vault = SimpleNamespace(id=uuid.uuid4(), owner_id=ada.id, size_limit=3 * 1024 ** 3, total_size_bytes=1024)
+    _storage_as_it_stands(monkeypatch, ada)
+    answer = api._vault_storage_payload(db, vault, ada)
+    assert answer["my_grant_bytes"] == 3 * 1024 ** 3 and answer["account_quota_bytes"] == 5 * 1024 ** 3
+
+
+def test_a_link_policy_says_a_temporary_session_cannot_make_links_and_nothing_of_the_owners_extra():
+    assert api._link_policy_reason(True, False, True, "off") == "A temporary session cannot make links."
+    assert api._link_policy_reason(True, False, False, "off") == account_limits.PUBLIC_LINKS_REASON
+    temp = SimpleNamespace(id=uuid.uuid4(), _is_temp_session=True)
+    own = SimpleNamespace(id=uuid.uuid4())
+    assert "entitled" not in api._without_owners_extra({"entitled": False, "reason": "x"}, temp)
+    assert api._without_owners_extra({"entitled": False, "reason": "x"}, own) == {"entitled": False, "reason": "x"}
+    for route in (api.get_note_link_policy, api.get_public_link_policy, api.get_receiver_policy):
+        source = inspect.getsource(route)
+        assert source.count("_without_owners_extra(") == 2, route.__name__
+
+
+@pytest.mark.parametrize("route", ["get_note_link_policy", "get_public_link_policy", "get_receiver_policy"])
+def test_each_link_policy_tells_a_temporary_credential_nothing_of_the_owners_extra(db, monkeypatch, route):
+    ada = _person(db)
+    monkeypatch.setattr(api, "_global_settings_blob", lambda db: {})
+    monkeypatch.setattr(api, "_publishes_links", lambda db, user, blob=None: False)
+    monkeypatch.setattr(api.note_link_policy, "public_note_links_enabled", lambda blob: True)
+    monkeypatch.setattr(api.note_link_policy, "public_file_links_enabled", lambda blob: True)
+    monkeypatch.setattr(api.receiver_policy, "public_receivers_enabled", lambda blob: True)
+    asked = inspect.unwrap(getattr(api, route))
+    said = {who: run_coroutine(asked(current_user=actor, db=db))
+            for who, actor in (("owner", ada), ("temporary", _temp_of(ada)))}
+    assert said["owner"]["entitled"] is False and said["owner"]["reason"] == account_limits.PUBLIC_LINKS_REASON
+    assert "entitled" not in said["temporary"], "the owner's extra is not the temporary credential's to read"
+    assert said["temporary"]["reason"] == "A temporary session cannot make links."
+    assert said["temporary"]["tags"] == []
