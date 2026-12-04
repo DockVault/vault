@@ -26,7 +26,9 @@
  *
  * A dialog: role="dialog" and aria-modal, named by its title and described by its text. Focus moves into it and
  * stays there (Tab and Shift+Tab go round), Escape closes it, the arrow keys move between slides, each dot is a
- * button named for its slide, and a live region says "Slide N of M". Built with createElement and textContent only.
+ * button named for its slide, and a live region says "Slide N of M:" with the slide's title and words. Closed, it
+ * gives the focus back to what opened it, or to the account menu's button. Built with createElement and textContent
+ * only.
  * Uses app.js's apiRequest, currentUser, state and navigateToSection when they are there.
  */
 (function () {
@@ -593,6 +595,9 @@
         if (i > 0) t.back.appendChild(icon('chevron-left'));
         t.back.appendChild(el('span', null, i === 0 ? 'Skip' : 'Back'));
         t.back.setAttribute('aria-label', i === 0 ? 'Skip the tour' : 'Back to the slide before');
+        // Back pressed to the first slide turns into Skip under the focus: the focus moves on to Next, so pressing
+        // the key again does not end the tour.
+        if (i === 0 && document.activeElement === t.back) t.next.focus();
 
         // The right button: Next, and the last slide's own action.
         t.next.replaceChildren(el('span', null, i === last ? (slide.final || 'Done') : 'Next'));
@@ -600,7 +605,9 @@
         if (i === last) t.next.removeAttribute('aria-label');
         else t.next.setAttribute('aria-label', 'Next slide');
 
-        t.live.textContent = 'Slide ' + (i + 1) + ' of ' + t.slides.length;
+        // Said when the slide changes: where it is, its title and its words (the dialog's own name and description
+        // are read only when the focus enters it).
+        t.live.textContent = 'Slide ' + (i + 1) + ' of ' + t.slides.length + ': ' + slide.title + '. ' + slide.text;
     }
 
     function move(by) {
@@ -724,7 +731,9 @@
         tour = {
             root, card, stage, copy, dots, back, next, live, features, slides: list, index: 0,
             first: o.first === true, userId: user && user.id ? String(user.id) : '',
-            opener: o.opener || document.activeElement, aside: false, lastFocus: null,
+            // Where the focus goes back to: what opened it (the account menu's button for "Take the tour"), or the
+            // element that had the focus. The first tour opened by itself, after a sign-in, has none.
+            opener: o.opener || (o.first ? null : document.activeElement), aside: false, lastFocus: null,
         };
 
         closer.addEventListener('click', () => finish('close'));
@@ -760,7 +769,10 @@
         t.root.remove();
         document.documentElement.classList.remove('wt-open');
         if (t.aside) return t;          // a dialog of the app has the focus
-        const back = visible(t.opener) ? t.opener : document.getElementById('profile-btn');
+        // The page itself is no place to go back to (focus there is lost to a keyboard): the account menu's button
+        // is, where the tour is offered again.
+        const opener = (t.opener && t.opener !== document.body && t.opener !== document.documentElement) ? t.opener : null;
+        const back = visible(opener) ? opener : document.getElementById('profile-btn');
         if (back && visible(back) && typeof back.focus === 'function') {
             try { back.focus(); } catch (_) { /* nothing to return to */ }
         }

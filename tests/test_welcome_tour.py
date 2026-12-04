@@ -205,6 +205,39 @@ def test_the_tour_stays_under_the_session_warning_and_over_the_trays():
     assert re.search(r"\.wt-root\[hidden\]\s*\{\s*display:\s*none;", css)
 
 
+def _palette(sheet: str, selector: str) -> dict:
+    """The colour tokens of the first rule of ``sheet`` that is exactly ``selector``."""
+    text = (ROOT / "static" / "css" / sheet).read_text(encoding="utf-8")
+    start = re.search(r"(?m)^" + re.escape(selector) + r"\s*\{", text).end()
+    return dict(re.findall(r"(--[a-z0-9-]+):\s*(#[0-9a-fA-F]{6})\b", text[start:text.index("}", start)]))
+
+
+def _contrast(a: str, b: str) -> float:
+    def lum(colour):
+        def channel(c):
+            c = int(colour[c:c + 2], 16) / 255
+            return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+        return 0.2126 * channel(1) + 0.7152 * channel(3) + 0.0722 * channel(5)
+    hi, lo = sorted((lum(a), lum(b)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def test_the_small_words_and_the_dots_stand_out_from_the_card_in_both_skins_and_themes():
+    css = CSS_PATH.read_text(encoding="utf-8")
+    eyebrow = re.search(r"\.wt-eyebrow\s*\{[^}]*?[^-]color:\s*var\((--[a-z0-9-]+)\)", css).group(1)
+    dot = re.search(r"\.wt-dot::before\s*\{[^}]*?background:\s*var\((--[a-z0-9-]+)\)", css).group(1)
+    classic_light = _palette("theme.css", ":root")
+    classic_dark = dict(classic_light, **_palette("theme.css", '[data-theme="dark"]'))
+    console_light = dict(classic_light, **_palette("ui-v2.css", ":root"))
+    console_dark = dict(classic_dark, **_palette("ui-v2.css", '[data-theme="dark"]'))
+    for name, tokens in (("classic light", classic_light), ("classic dark", classic_dark),
+                         ("console light", console_light), ("console dark", console_dark)):
+        card = tokens["--surface-0"]
+        # The eyebrow is small text (WCAG 1.4.3: 4.5 to 1); an inactive dot is a control's only mark (1.4.11: 3 to 1).
+        assert _contrast(tokens[eyebrow], card) >= 4.5, (name, eyebrow)
+        assert _contrast(tokens[dot], card) >= 3, (name, dot)
+
+
 # --------------------------------------------------------------------------- the tour itself, in Node
 
 PRELUDE = r"""
@@ -311,7 +344,9 @@ out({ first, after: { open: T.isOpen(), root: !!root(), saved: asked.filter((a) 
     assert first["stageHidden"] == "true", "the preview is decorative"
     assert len(first["dots"]) == 6 and first["dots"][0] == "Slide 1 of 6: Your files, in vaults"
     assert first["current"] == ["step", None, None, None, None, None]
-    assert first["live"] == "Slide 1 of 6" and first["focused"] is True
+    assert first["live"] == ("Slide 1 of 6: Your files, in vaults. Keep your files in vaults, sorted into folders. "
+                             "Find a file by its name, and open photos, PDFs, videos and text files in a preview.")
+    assert first["focused"] is True
     assert first["menu"] is False, "Take the tour is offered to the account's own session"
     assert first["words"]["eyebrow"] == "Welcome to Acme Vault"
     assert first["back"] == "Skip"
@@ -409,7 +444,9 @@ out({ atStart, third, last, stillLast, wrapped, wrappedBack, done,
     assert got["atStart"] == 0
     assert got["third"]["at"] == 2 and got["third"]["words"]["eyebrow"] == "3 of 6"
     assert got["third"]["words"]["title"] == "Zero-knowledge vaults"
-    assert got["third"]["live"] == "Slide 3 of 6"
+    assert got["third"]["live"] == ("Slide 3 of 6: Zero-knowledge vaults. A zero-knowledge vault is encrypted in "
+                                    "your browser, so the server never sees its files or their names. Only you and "
+                                    "the people you add hold its key.")
     assert got["third"]["current"] == [None, None, "step", None, None, None]
     assert got["third"]["back"] == "Back"
     assert got["last"]["at"] == 5 and got["last"]["next"] == "Open my vaults"
@@ -419,6 +456,51 @@ out({ atStart, third, last, stillLast, wrapped, wrappedBack, done,
     assert got["stillLast"] == 5 and got["wrapped"] is True and got["wrappedBack"] is True
     assert got["done"] == {"open": False, "saved": 1, "went": ["vaults"]}
     assert got["again"] == {"open": False, "saved": 1}
+
+
+def test_the_focus_is_never_left_on_skip_nor_lost_to_the_page():
+    got = _node("""
+const profile = document.createElement('button'); profile.id = 'profile-btn'; document.body.appendChild(profile);
+const key = (k) => root().dispatch('keydown', { key: k });
+arrange({});
+// After a sign-in the focus is wherever the app left it: the first tour did not open from there.
+const elsewhere = document.createElement('button'); screen.appendChild(elsewhere); elsewhere.focus();
+await T.afterSignIn();
+// Back pressed to the first slide becomes Skip: the focus moves on to Next, so a second press does not end the tour.
+document.querySelector('.wt-next').click();
+const backButton = document.querySelector('.wt-back');
+backButton.focus();
+backButton.click();
+const toFirst = { at: T.current(), back: backButton.textContent,
+                  onNext: document.activeElement === document.querySelector('.wt-next') };
+// And from the second slide with the arrow key, the focus on Back the same.
+key('ArrowRight');
+backButton.focus();
+key('ArrowLeft');
+const byKey = document.activeElement === document.querySelector('.wt-next');
+// Back from a later slide keeps the focus on Back.
+key('ArrowRight'); key('ArrowRight');
+backButton.focus();
+backButton.click();
+const stays = document.activeElement === backButton;
+document.querySelector('.wt-close').click();
+await sleep(0);
+const firstTour = document.activeElement === profile;
+// Opened again with the focus on the page: back to the account menu's button too.
+document.body.focus();
+T.open({ features: {}, first: false });
+key('Escape');
+const fromPage = document.activeElement === profile;
+// Opened from a button: back to it.
+const opener = document.createElement('button'); document.body.appendChild(opener); opener.focus();
+T.open({ features: {}, first: false });
+key('Escape');
+out({ toFirst, byKey, stays, firstTour, fromPage, fromButton: document.activeElement === opener });
+""")
+    assert got["toFirst"] == {"at": 0, "back": "Skip", "onNext": True}
+    assert got["byKey"] is True and got["stays"] is True
+    assert got["firstTour"] is True, "the first tour, opened by itself, gives the focus to the account menu's button"
+    assert got["fromPage"] is True and got["fromButton"] is True
 
 
 def test_a_dialog_of_the_app_comes_first_before_and_while_the_tour_is_open():

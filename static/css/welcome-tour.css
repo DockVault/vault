@@ -371,7 +371,7 @@ html.wt-open, html.wt-open body { overflow: hidden; }
 .wt-eyebrow {
     margin: 0 0 8px; max-width: none;
     font-family: var(--font-mono); font-size: 11.5px; font-weight: 600; letter-spacing: .1em; line-height: 1.4;
-    text-transform: uppercase; color: var(--text-tertiary);
+    text-transform: uppercase; color: var(--text-secondary);
 }
 .wt-title {
     margin: 0 0 8px;
@@ -392,10 +392,10 @@ html.wt-open, html.wt-open body { overflow: hidden; }
 }
 .wt-dot::before {
     content: ""; display: block; width: 8px; height: 8px; border-radius: 999px;
-    background: var(--surface-4);
+    background: var(--text-tertiary);
     transition: width .2s ease, background-color .2s ease;
 }
-.wt-dot:hover::before { background: var(--text-tertiary); }
+.wt-dot:hover::before { background: var(--text-secondary); }
 .wt-dot[aria-current="step"] { width: 38px; }
 .wt-dot[aria-current="step"]::before { width: 26px; background: var(--brand-secondary); }
 .wt-dot:focus-visible { outline: none; box-shadow: var(--focus-ring); }
