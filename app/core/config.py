@@ -231,10 +231,11 @@ class Settings(BaseSettings):
     # What kind of deployment this is (app/core/deployment_profile.py). standard (the default) is right for every
     # deployment that is not a managing operator's: nothing changes. personal is for a managing operator's
     # deployments that serve each person their own vaults: it sets their policies (sign-up off and invitations only
-    # from the host command, discovery by exact username and only for a person who turned it on, sharing only
-    # between contacts, public links and zero-knowledge only for a person given them, no SFTP, each person's default
-    # limits) and locks them, so nothing inside the app changes them. personal needs ADMIN_SURFACE=on_demand; a line
-    # here that sets one of its values to another, and any value that is not standard or personal, stop the start.
+    # from the host command, discovery by exact username, a stranger finding only a person who turned it on, sharing
+    # only between contacts, public links and zero-knowledge only for a person given them, no SFTP, each person's
+    # default limits) and locks them, so nothing inside the app changes them. personal needs ADMIN_SURFACE=on_demand;
+    # a line here that sets one of its values to another, and any value that is not standard or personal, stop the
+    # start.
     deployment_profile: str = Field(default="standard")
 
     # Environment Configuration
