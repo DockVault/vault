@@ -10,11 +10,14 @@ clears it. The server's side is in tests/test_monitor_feed.py and tests/test_liv
 tests/test_api_websocket.py.
 
 A catch-up frame, which the server sends once its subscription stands again after it was down, makes the page fetch
-again what lost frames would have refreshed: once, at a random moment within ten seconds, with the socket left as it
-is; frames that come while it waits add nothing, and signing out cancels it. What it fetches (``appSocketCatchUp``,
-just after the section) is run on its own with stand-ins for what it calls, and so is what the Activity page does with
-it (``onCatchUp`` and ``catchUp`` of ``static/js/activity.js``): a page hidden or paused then reads on as soon as it
-is shown or resumed.
+again what lost frames would have refreshed: once, at a random moment within thirty seconds, with the socket left as
+it is; frames that come while it waits add nothing, and signing out cancels it. A socket that opens after an unplanned
+close (any open after a try: a socket closed for falling behind, a server restart, a network drop, a refusal) arms the
+same fetch; the first open of a sign-in does not. The run tells the two kinds of timer apart: the reconnect's
+(live, fire) and the catch-up's (catchUpWaits, fireCatchUp), each at most one pending. What it fetches
+(``appSocketCatchUp``, just after the section) is run on its own with stand-ins for what it calls, and so is what the
+Activity page does with it (``onCatchUp`` and ``catchUp`` of ``static/js/activity.js``): a page hidden or paused then
+reads on as soon as it is shown or resumed.
 """
 import json
 import shutil
@@ -64,7 +67,7 @@ function appSocketCatchUp() { catchUps += 1; }   // just after the section in ap
 """
 
 SCENARIOS = r"""
-const live = () => timers.filter(t => t.live).map(t => t.ms);
+const live = () => Array.from(reconnects(), t => t.ms);
 const current = () => sockets[sockets.length - 1];
 function closeCurrent(event) {          // the server closes the current socket
     const ws = current();
@@ -76,9 +79,19 @@ function openCurrent() {                 // the current socket opens
     ws.readyState = FakeSocket.OPEN;
     ws.onopen();
 }
-function fire() {                        // the one pending timer runs
-    const due = timers.filter(t => t.live);
-    if (due.length !== 1) throw new Error('pending timers: ' + due.length);
+// The pending reconnect timers (live) and catch-up timers (catchUpWaits), told apart by the catch-up's own handle.
+const reconnects = () => timers.filter(t => t.live && t.id !== appSocketCatchUpTimer);
+const catchUpTimers = () => timers.filter(t => t.live && t.id === appSocketCatchUpTimer);
+const catchUpWaits = () => Array.from(catchUpTimers(), t => t.ms);
+function fire() {                        // the one pending reconnect timer runs
+    const due = reconnects();
+    if (due.length !== 1) throw new Error('pending reconnect timers: ' + due.length);
+    due[0].live = false;
+    due[0].fn();
+}
+function fireCatchUp() {                 // the one pending catch-up timer runs
+    const due = catchUpTimers();
+    if (due.length !== 1) throw new Error('pending catch-up timers: ' + due.length);
     due[0].live = false;
     due[0].fn();
 }
@@ -207,41 +220,73 @@ for (let i = 0; i < 6; i++) {
     closeCurrent({ code: 1006 });        // the new socket never opened
 }
 
-// A catch-up frame: one fetch, at a random moment within ten seconds; frames that come while it waits add nothing;
+// A catch-up frame: one fetch, at a random moment within thirty seconds; frames that come while it waits add nothing;
 // the socket is left as it is.
 closeAppSocket();
 connectAppSocket();
 openCurrent();
 n = sockets.length;
 const catchUpFrame = () => current().onmessage({ data: JSON.stringify({ type: 'catch_up' }) });
+out.catch_up_first_open = catchUpWaits();   // the first open of a sign-in: nothing to catch up
 randomIs = 0.25;
 catchUpFrame();
-out.catch_up_waits = live();
+out.catch_up_waits = catchUpWaits();
+randomIs = 0.9;                          // were the wait drawn again, it would move
 catchUpFrame(); catchUpFrame();
-out.catch_up_waits_after_more = live();
-fire();
+out.catch_up_waits_after_more = catchUpWaits();
+fireCatchUp();
 out.catch_ups = catchUps;
 out.catch_up_socket = [sockets.length - n, current().readyState];
 out.catch_up_spread = [];
 for (const r of [0, 1]) {
     randomIs = r;
     catchUpFrame();
-    out.catch_up_spread.push(...live());
-    fire();
+    out.catch_up_spread.push(...catchUpWaits());
+    fireCatchUp();
 }
 out.catch_ups_after_spread = catchUps;
 
 // Signing out cancels a fetch still waiting; one whose moment comes with no token fetches nothing.
 catchUpFrame();
 closeAppSocket();
-out.catch_up_after_sign_out = live();
+out.catch_up_after_sign_out = catchUpWaits();
 connectAppSocket();
 openCurrent();
 catchUpFrame();
 authToken = null;
-fire();
+fireCatchUp();
 authToken = 'token';
 out.catch_ups_at_the_end = catchUps;
+
+// An open after an unplanned close arms the same fetch: a socket closed for falling behind (1013), a server that
+// went away (1006), a refusal (4429). Once, whatever else comes while it waits; a sign-out cancels it.
+out.after_close = {};
+for (const [name, code] of [['1013', 1013], ['1006', 1006], ['4429', 4429]]) {
+    closeAppSocket();
+    connectAppSocket();
+    openCurrent();
+    const before = catchUps;
+    randomIs = 0.5;
+    closeCurrent({ code });
+    fire();
+    openCurrent();
+    const waits = catchUpWaits();
+    randomIs = 0.9;
+    catchUpFrame();                      // a frame while it waits adds nothing, and moves nothing
+    const afterFrame = catchUpWaits();
+    fireCatchUp();
+    out.after_close[name] = { waits, afterFrame, fetched: catchUps - before, reconnects: live() };
+}
+// An open after tries that never opened arms it too (a socket refused while the subscription was down).
+randomIs = 0.5;
+closeAppSocket();
+connectAppSocket();
+closeCurrent({ code: 1006 }); fire();
+closeCurrent({ code: 1006 }); fire();
+openCurrent();
+out.after_failed_tries = catchUpWaits();
+closeAppSocket();
+out.after_failed_tries_sign_out = catchUpWaits();
 
 process.stdout.write(JSON.stringify(out));
 """
@@ -261,6 +306,7 @@ function loadNotes() { calls.push('notes'); }
 function refreshUsersAfterApprovalNotice() { calls.push('users'); }
 let currentUser = null;
 let isScopedTemp = false;
+let sessionAccess = null;
 """
 
 CATCH_UP_SCENARIOS = r"""
@@ -272,6 +318,8 @@ notesOpen = true;
 appSocketCatchUp(); out.on_notes = calls.splice(0);
 notesOpen = false; isScopedTemp = true;
 appSocketCatchUp(); out.scoped = calls.splice(0);
+isScopedTemp = false; sessionAccess = { is_temp_session: true };
+appSocketCatchUp(); out.legacy_temporary = calls.splice(0);
 process.stdout.write(JSON.stringify(out));
 """
 
@@ -351,17 +399,30 @@ def test_the_lifted_section_is_the_whole_socket_section():
     assert "function appSocketCatchUp()" not in section
 
 
-def test_a_catch_up_frame_fetches_again_once_at_a_random_moment_within_ten_seconds():
+def test_a_catch_up_frame_fetches_again_once_at_a_random_moment_within_thirty_seconds():
     out = _run(_section())
-    assert out["catch_up_waits"] == [2500], out
+    assert out["catch_up_first_open"] == [], "the first open of a sign-in has nothing to catch up"
+    assert out["catch_up_waits"] == [7500], out
     # Frames that come while it waits add nothing: still the one wait.
-    assert out["catch_up_waits_after_more"] == [2500], out
+    assert out["catch_up_waits_after_more"] == [7500], out
     assert out["catch_ups"] == 1, out
     # The socket is left as it is: no new socket, and the one there still open.
     assert out["catch_up_socket"] == [0, 1], out
-    # The moment falls anywhere from at once to ten seconds, so the tabs of one server do not ask together.
-    assert out["catch_up_spread"] == [0, 10000], out
+    # The moment falls anywhere from at once to thirty seconds, so the tabs of one server do not ask together.
+    assert out["catch_up_spread"] == [0, 30000], out
     assert out["catch_ups_after_spread"] == 3, out
+
+
+def test_an_open_after_an_unplanned_close_catches_up_once_within_thirty_seconds():
+    out = _run(_section())
+    for name in ("1013", "1006", "4429"):
+        got = out["after_close"][name]
+        assert got["waits"] == [15000], (name, got)
+        assert got["afterFrame"] == [15000], (name, got)
+        assert got["fetched"] == 1, (name, got)
+        assert got["reconnects"] == [], (name, got)
+    assert out["after_failed_tries"] == [15000], out
+    assert out["after_failed_tries_sign_out"] == [], out
 
 
 def test_signing_out_cancels_a_catch_up_and_one_with_no_token_fetches_nothing():
@@ -380,6 +441,7 @@ def test_a_catch_up_fetches_again_what_lost_notification_frames_would_have_refre
     assert out["on_notes"] == ["bell", "notes", "users"] + banners + ["dockvault:catch-up"], out
     # A temporary credential's session refreshes nothing, as with the notification frames it is never sent.
     assert out["scoped"] == [], out
+    assert out["legacy_temporary"] == [], "a temporary credential without a scope is sent nothing to catch up either"
 
 
 def test_the_activity_page_reads_on_after_a_catch_up():

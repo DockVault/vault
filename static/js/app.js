@@ -10263,11 +10263,14 @@ function scheduleAppSocketReconnect(refused) {
 }
 
 // The server sends a socket one catch-up frame when its process's subscription stands again after it was down
-// (app/core/live_feed.py): what was published meanwhile never reached the page. The page then fetches again
-// what such a frame would have refreshed (appSocketCatchUp), once, at a random moment within
-// APP_SOCKET_CATCH_UP_SPREAD_MS, so the tabs of one server do not all ask at the same moment. Frames that come
-// while it waits add nothing; a sign-out cancels it.
-const APP_SOCKET_CATCH_UP_SPREAD_MS = 10000;
+// (app/core/live_feed.py): what was published meanwhile never reached the page. A socket that opens after one
+// that closed unplanned (a socket that fell behind and was closed, a server that restarted, a network that dropped,
+// a socket refused while the subscription was down: any open after a try) missed what was published while it was
+// closed in the same way. Either way the page fetches again what such frames would have refreshed
+// (appSocketCatchUp), once, at a random moment within APP_SOCKET_CATCH_UP_SPREAD_MS, so the tabs of one server do
+// not all ask at the same moment (the bell polls every minute anyway). Frames and opens that come while it waits
+// add nothing; a sign-out cancels it.
+const APP_SOCKET_CATCH_UP_SPREAD_MS = 30000;
 let appSocketCatchUpTimer = null;
 
 function appSocketCatchUpSoon() {
@@ -10304,6 +10307,9 @@ function connectAppSocket() {
             setAppSocketState('open');
             // The token goes in the first message, never the URL (logs, history, Referer).
             if (authToken) ws.send(JSON.stringify({ type: 'auth', token: authToken }));
+            // An open that follows an unplanned close (a try after it): what was published meanwhile is fetched
+            // again. The first open of a sign-in has nothing to catch up.
+            if (appSocketRetries > 0) appSocketCatchUpSoon();
         };
         ws.onmessage = (event) => {
             try {
@@ -10420,9 +10426,11 @@ function ensureAppSocket() {
 // What a catch-up frame fetches again (appSocketCatchUpSoon): what a lost notification frame would have
 // refreshed. The bell; the Notes list and the Users page when open; the notice banners, which check again;
 // and the Activity page, which reads what it missed (static/js/activity.js, on "dockvault:catch-up").
-// A temporary credential's session is sent no notification frame and no catch-up, and refreshes nothing here.
+// A temporary credential's session, scoped or not, is sent no notification frame and no catch-up, and refreshes
+// nothing here, after a catch-up frame or a socket that opened again alike.
 function appSocketCatchUp() {
     if (!currentUser || isScopedTemp) return;
+    if (typeof sessionAccess !== 'undefined' && sessionAccess && sessionAccess.is_temp_session) return;
     try { refreshNotifUnread(); } catch (_) {}
     const notes = document.getElementById('notes-section');
     if (notes && notes.classList.contains('active') && typeof loadNotes === 'function') {
