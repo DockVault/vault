@@ -76,7 +76,7 @@
             band: null, bandSeq: 0, bandBusy: false, bandError: null, bandHeld: null, bandFrom: null, bandDirty: false,
             now: null, nowError: false, nowSeq: 0,
             // Live.
-            paused: false, pausedAt: null, kept: new Set(), keptOver: false, keptCount: null,
+            paused: false, pausedAt: null, kept: new Set(), keptOver: false, keptCount: null, readOnDue: false,
             held: [], heldExtra: 0, heldBurst: false, heldIds: new Set(), fetchQueue: new Set(), recent: [], burst: false,
             newestRow: null, newMarks: new Map(), lastRead: null, vaultList: null, tcStates: {},
             socketState: window.dockvaultSocketState || 'connecting', socketDownSince: null,
@@ -3763,7 +3763,8 @@
     }
 
     // What was kept while hidden or paused is fetched like new signals, or past 500 ids page 1 is read
-    // again.
+    // again. A catch-up that came meanwhile (onCatchUp) is read on now, from the newest row held: the signals
+    // it stands for were lost, so none of them was kept.
     function catchUp() {
         const ids = Array.from(S.kept);
         const over = S.keptOver;
@@ -3772,6 +3773,7 @@
         S.keptCount = null;
         if (over) { S.burst = true; scheduleFetch(); }
         else if (ids.length) { ids.forEach((id) => S.fetchQueue.add(id)); scheduleFetch(); }
+        if (S.readOnDue) { S.readOnDue = false; safetyPoll(); }
     }
 
     // ---- pause ----
@@ -3866,11 +3868,14 @@
 
     // The socket's subscription was down and stands again (app.js sends "dockvault:catch-up"): the signals of
     // that time were lost, so the page reads on from the newest row it holds, and reads the band and "Now" again.
+    // A hidden or paused page reads nothing now: it reads on as soon as it is shown or resumed (catchUp), not at
+    // its next poll, up to a minute later.
     function onCatchUp() {
         if (!S.active || S.blocked || !S.ready) return;
         nowSoon();
         bandSoon();
-        safetyPoll();
+        if (S.paused || document.hidden) S.readOnDue = true;
+        else safetyPoll();
     }
 
     // ---- the filter panel --------------------------------------------------------------------------

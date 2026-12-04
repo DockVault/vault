@@ -549,8 +549,9 @@ def test_the_hosts_reactivation_waits_for_the_places_turn_as_long_as_its_connect
 def test_a_zero_knowledge_create_that_finds_the_turn_held_longer_than_it_waits_is_answered_busy(url, tmp_path):
     """The create route waits for the deployment's turn at its zero-knowledge vaults as a web route waits (500 ms),
     not its connection's lock timeout (5 s here, as the vault's connections have it): held longer, the second create
-    is answered busy, with the wait in Retry-After, and makes no vault. The first is held until the second has
-    answered."""
+    is answered busy in the vault's words, with the wait in Retry-After, and makes no vault. The first is held until
+    the second has answered."""
+    from app.api.api_server import BUSY_TRY_AGAIN
     from app.services import sign_in
     ids = _people(url, ("ada", "USER", True, True), ("cy", "USER", True, True))
     storage = tmp_path / "storage"
@@ -566,7 +567,7 @@ def test_a_zero_knowledge_create_that_finds_the_turn_held_longer_than_it_waits_i
     answers = [_answer(first), second]
     took = answers[1].pop("took_ms")
     assert answers[0] == {"ok": True}
-    assert answers[1] == {"ok": False, "status": 503, "detail": sign_in.BUSY, "retry_after": "5"}, answers[1]
+    assert answers[1] == {"ok": False, "status": 503, "detail": BUSY_TRY_AGAIN, "retry_after": "5"}, answers[1]
     assert took < 2500, ("answered after the short wait, not the connection's lock timeout", took)
     engine = create_engine(url)
     with engine.begin() as c:

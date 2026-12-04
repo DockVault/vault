@@ -17,8 +17,9 @@ hub; Redis publishes to every subscriber, so no process needs to know another's 
 - A socket's queue holds QUEUE_FRAMES frames. A socket whose client falls that far behind is closed (CLOSE_BEHIND)
   rather than thinned: each frame is a nudge after which the page fetches what changed, so a page that silently
   missed some would go on showing a stale bell or list with nothing to say so; a closed socket marks the page
-  delayed (the Activity page then polls), the tab connects again and the page catches up. The memory a socket holds
-  is bounded either way.
+  delayed (the Activity page then polls) and the tab connects again. When it is open again the Activity page reads
+  on from its newest row; the bell catches up at its next poll, within a minute, and an open list when it is read
+  again. The memory a socket holds is bounded either way.
 - When Redis drops, the subscription is closed and made again after RETRY_FIRST_SECONDS, doubling to
   RETRY_MAX_SECONDS, spread at random. The sockets stay open and receive nothing meanwhile: what is published while
   it is down is lost, as it was for each socket's own subscription. So once it stands again, each socket that

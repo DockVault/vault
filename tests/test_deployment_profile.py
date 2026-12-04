@@ -599,6 +599,16 @@ def test_the_administration_makes_no_account_and_sets_no_persons_limits_on_a_per
                                         json.dumps({field: value, "email": "changed@example.com"}).encode())
             assert status == 403 and json.loads(out)["detail"] == P.LIMITS_FROM_HOST, (field, status, out)
         assert ada()["email"] == "ada@example.com" and {c: ada()[c] for c in LIMIT_COLUMNS} == before, "nothing written"
+        # With every place of the plan taken, the profile's refusal still comes first: the administrator is told
+        # where accounts and limits come from, not that the plan is full.
+        unlimited = settings.plan_max_users
+        monkeypatch.setattr(settings, "plan_max_users", 1)
+        status, _h, out, _t = _asgi("POST", "/users", new)
+        assert status == 403 and json.loads(out)["detail"] == P.ACCOUNTS_FROM_HOST, (status, out)
+        status, _h, out, _t = _asgi("PATCH", f"/users/{w.sid}", b'{"is_active": true, "vault_limit": 4}')
+        assert status == 403 and json.loads(out)["detail"] == P.LIMITS_FROM_HOST, (status, out)
+        assert _rows(w, "users", id=w.sid)[0]["is_active"] is False
+        monkeypatch.setattr(settings, "plan_max_users", unlimited)
         status, _h, out, _t = _asgi("PATCH", f"/users/{w.ada}", b'{"email": "ada2@example.com"}')
         assert status == 200, out
     assert ada()["email"] == "ada2@example.com" and {c: ada()[c] for c in LIMIT_COLUMNS} == before
@@ -610,6 +620,14 @@ def test_the_administration_makes_no_account_and_sets_no_persons_limits_on_a_per
     deployment.profile(P.STANDARD)
     surfaces.serve_as(surfaces.ADMIN)
     with _signed_in(w, root):
+        # The same full plan under standard: the plan's own refusal, so the one above was the profile's.
+        monkeypatch.setattr(settings, "plan_max_users", 1)
+        status, _h, out, _t = _asgi("POST", "/users", new)
+        assert status == 400 and json.loads(out)["detail"].startswith("Your plan allows up to 1 user"), (status, out)
+        status, _h, out, _t = _asgi("PATCH", f"/users/{w.sid}", b'{"is_active": true}')
+        assert status == 400 and json.loads(out)["detail"].startswith("Your plan allows up to 1 user"), (status, out)
+        assert _rows(w, "users", id=w.sid)[0]["is_active"] is False
+        monkeypatch.setattr(settings, "plan_max_users", unlimited)
         status, _h, out, _t = _asgi("PATCH", f"/users/{w.ada}", json.dumps(LIMITS).encode())
         assert status == 200, out
         status, _h, out, _t = _asgi("POST", "/users", new)

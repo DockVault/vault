@@ -264,6 +264,16 @@ LOCK_WAIT_RAN_OUT = "55P03"          # PostgreSQL's lock_not_available
 BUSY_TRY_AGAIN = "The vault is busy with this right now. Try again in a moment."
 
 
+def _busy_try_again() -> HTTPException:
+    """The busy answer a route raises itself when a turn it waits for was held for longer than it waits (a place's
+    turn, the zero-knowledge vaults' turn): the answer the handler below gives a statement whose wait ran out, 503
+    with the wait, in the vault's words. A sign-up, an invitation's acceptance and a sign-in answer in the sign-in's
+    own words instead (app/services/sign_in.py busy)."""
+    from app.core import sign_in_lockout
+    return HTTPException(status_code=503, detail=BUSY_TRY_AGAIN,
+                         headers={"Retry-After": str(sign_in_lockout.BUSY_RETRY_SECONDS)})
+
+
 def _route_for_a_log(request) -> str:
     """The route a request was for, as a log line may hold it: the route's own pattern ("/reset/{token}"), which
     carries no value of the path. A reset link's token and an invitation's are path values, and each is the whole
@@ -6441,7 +6451,7 @@ async def accept_invite(token: str, payload: InviteAccept, request: Request,
     # place its invitation held: refused only when the active accounts, this one counted, would be more than the
     # plan allows (an invitation made when invitations held no place).
     try:
-        _enforce_user_cap(db, own="acceptance", written=True)
+        _enforce_user_cap(db, own="acceptance", written=True, signing_in=True)
         db.commit()
     except IntegrityError:
         db.rollback()
@@ -8607,7 +8617,7 @@ async def self_signup(payload: SignupRequest, request: Request, db: Session = De
 
     # The place, taken last under the places' turn and held to the commit: a second sign-up meanwhile counts this one.
     try:
-        _enforce_user_cap(db, written=True)
+        _enforce_user_cap(db, written=True, signing_in=True)
         db.commit()
     except IntegrityError:
         db.rollback()
@@ -21406,7 +21416,8 @@ def _no_room(refused: StorageLimitExceeded, vault_detail: str, *, anonymous: boo
     return HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail=vault_detail)
 
 
-def _enforce_user_cap(db, *, own: str = "account", written: bool = False, short_wait: bool = True) -> None:
+def _enforce_user_cap(db, *, own: str = "account", written: bool = False, short_wait: bool = True,
+                      signing_in: bool = False) -> None:
     """Plan cap on the people in this deployment (settings.plan_max_users): -1 (or None) = unlimited; 0 = block
     ALL new users (a 'freeze' an operator can set via the per-account override); N = up to N. A place is an active
     account or an invitation not yet used, and the deployment's own admin counts toward it (so cap=1 = the owner
@@ -21416,7 +21427,9 @@ def _enforce_user_cap(db, *, own: str = "account", written: bool = False, short_
 
     ``written``: called last, once the path's own work is done: the places' turn is taken with a web route's short
     wait and held until the commit, and the places counted under it. Full, the transaction is rolled back and the
-    400 below raised; a wait that ran out is rolled back and answered busy (503, app/services/sign_in.py busy).
+    400 below raised; a wait that ran out is rolled back and answered busy: 503 with the wait, in the vault's words
+    (_busy_try_again), or, ``signing_in`` (a sign-up, an invitation's acceptance, a first sign-in through a
+    provider), in the sign-in's words (app/services/sign_in.py busy).
     Not ``written``: the same judgment with no turn, said before the work (a refusal before a password is hashed),
     or where nothing is written.
 
@@ -21448,7 +21461,7 @@ def _enforce_user_cap(db, *, own: str = "account", written: bool = False, short_
         if not written or getattr(getattr(exc, "orig", None), "pgcode", None) != LOCK_WAIT_RAN_OUT:
             raise
         db.rollback()
-        raise sign_in.busy() from exc
+        raise (sign_in.busy() if signing_in else _busy_try_again()) from exc
 
 
 def _enforce_zk_vault_cap(db) -> None:
@@ -21476,7 +21489,8 @@ def _recheck_zk_vault_cap(db) -> None:
 
     The create is answered on the server's loop, so the turn is waited for as a web route waits for a lock
     (app/services/sign_in.py with_a_short_wait), not the connection's full lock timeout: held longer, the
-    transaction is rolled back and the create answered busy (503 with Retry-After), with nothing written."""
+    transaction is rolled back and the create answered busy (503 with Retry-After, in the vault's words:
+    _busy_try_again), with nothing written."""
     cap = settings.plan_max_zk_vaults
     if cap is None or cap < 0:
         return
@@ -21488,7 +21502,7 @@ def _recheck_zk_vault_cap(db) -> None:
         if getattr(getattr(exc, "orig", None), "pgcode", None) != LOCK_WAIT_RAN_OUT:
             raise
         db.rollback()
-        raise sign_in.busy() from exc
+        raise _busy_try_again() from exc
     _enforce_zk_vault_cap(db)
 
 

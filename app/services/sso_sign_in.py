@@ -1008,7 +1008,8 @@ def take_its_place(db, found: Resolution) -> None:
     if not found.created:
         return
     try:
-        _api()._enforce_user_cap(db, own="acceptance" if found.invitation is not None else "account", written=True)
+        _api()._enforce_user_cap(db, own="acceptance" if found.invitation is not None else "account", written=True,
+                                 signing_in=True)
     except HTTPException as refused:
         raise Refusal(BUSY, PLACES_BUSY) if refused.status_code == 503 else Refusal(ACCOUNT_LIMIT, "user_cap")
 

@@ -516,7 +516,11 @@ def _busy(call):
 def test_a_path_that_finds_the_turn_held_longer_than_it_waits_is_answered_busy_and_writes_nothing(
         held, capsys, monkeypatch, path):
     w = held
-    busy = (503, sign_in.BUSY)
+    # An administrator's change is answered in the vault's words; a sign-up and an acceptance, which a person makes
+    # at the sign-in page, in the sign-in's.
+    busy = (503, api.BUSY_TRY_AGAIN)
+    signing_in_busy = (503, sign_in.BUSY)
+    assert busy != signing_in_busy
     if path == "create":
         assert _busy(lambda: _create(w, "carol")) == busy
     elif path in ("patch", "put", "toggle"):
@@ -532,10 +536,10 @@ def test_a_path_that_finds_the_turn_held_longer_than_it_waits_is_answered_busy_a
     elif path == "invite":
         assert _busy(lambda: _invite(w, "frank")) == busy
     elif path == "signup":
-        assert _busy(lambda: _signup(w, "dora")) == busy
+        assert _busy(lambda: _signup(w, "dora")) == signing_in_busy
         assert _audit_reasons(w, "account_self_signup_failed") == ["busy"]
     elif path == "accept":
-        assert _busy(lambda: _accept(w, w.token)) == busy
+        assert _busy(lambda: _accept(w, w.token)) == signing_in_busy
         assert _audit_reasons(w, "account_invitation_accept_failed") == ["busy"]
     elif path == "first_sign_in":
         provider = _provider(w)
@@ -632,8 +636,8 @@ def test_a_zero_knowledge_create_counts_the_deployments_vaults_again_last(world,
 
 def test_a_zero_knowledge_create_that_finds_the_turn_held_longer_than_it_waits_is_answered_busy(world, monkeypatch):
     """The create is answered on the server's loop: the deployment's zero-knowledge turn is waited for with a web
-    route's short wait, and a wait that runs out is rolled back and answered busy (503, the words, the wait). Any
-    other failure of the database is not taken for busy."""
+    route's short wait, and a wait that runs out is rolled back and answered busy (503, the vault's words and not
+    the sign-in's, the wait). Any other failure of the database is not taken for busy."""
     w = world
     monkeypatch.setattr(settings, "plan_max_zk_vaults", 5)
     ada = _person(w, "ada")
@@ -663,7 +667,7 @@ def test_a_zero_knowledge_create_that_finds_the_turn_held_longer_than_it_waits_i
         db.rollback = lambda: rolled_back.append(True) or real_rollback()
         owner = db.get(m.User, ada)
         assert _busy(lambda: api._create_in_turn(db, owner, 1024, "zero_knowledge")["recheck"]()) == (
-            503, sign_in.BUSY)
+            503, api.BUSY_TRY_AGAIN)
         assert rolled_back, "the transaction was rolled back"
     assert waited == ["with the short wait"], "the zero-knowledge turn was asked for with a web route's short wait"
     failure[0] = Exception("the connection went away")
