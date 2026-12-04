@@ -331,6 +331,36 @@ out({ seen, seenMenu, temporary, tempMenu, scoped, open: T.isOpen(), saved: aske
                    "open": False, "saved": []}
 
 
+def test_the_session_says_whether_the_page_is_the_administration_on_demand(db, monkeypatch):
+    from app.core.config import settings
+
+    ada = _person(db, "ada", RoleEnum.ADMIN)
+    said = lambda: run_coroutine(api.get_session_access(current_user=ada, db=db))["admin_on_demand"]  # noqa: E731
+    monkeypatch.setattr(settings, "admin_surface", "combined")
+    assert said() is False
+    monkeypatch.setattr(surfaces, "_declared", surfaces.ADMIN)
+    assert said() is False, "a combined deployment serves every route on one surface: the app itself"
+    monkeypatch.setattr(settings, "admin_surface", "on_demand")
+    assert said() is True, "the administration's own process, run on demand"
+    monkeypatch.setattr(surfaces, "_declared", None)
+    assert said() is False, "the web address beside it: the user surface"
+
+
+def test_it_does_not_open_by_itself_on_the_administration_on_demand_but_the_menu_still_has_it():
+    got = _node("""
+arrange({}, { is_temp_session: false, is_scoped_temp: false, admin_on_demand: true });
+const opened = await T.afterSignIn();
+const menu = item.hidden;
+item.click();
+await sleep(0);
+const replay = T.isOpen();
+document.querySelector('.wt-close').click();
+await sleep(0);
+out({ opened, menu, replay, saved: asked.filter((a) => a.startsWith('POST')) });
+""")
+    assert got == {"opened": False, "menu": False, "replay": True, "saved": []}
+
+
 def test_a_browser_driven_by_automation_is_not_shown_it_unasked():
     got = _node("""
 Object.defineProperty(globalThis, 'navigator', { value: { webdriver: true }, configurable: true });

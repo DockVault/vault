@@ -7,8 +7,9 @@
  * SFTP, public links, upload links, passkeys) is left out of its words, read from the answers the app already uses
  * (/zk-enabled, /health, /public-link-policy, /receiver-policy, /auth/policy, /account/plan).
  *
- * When it opens by itself: once the app is shown after a sign-in, when the session is not a temporary credential's
- * and the account's preferences (GET /users/me/preferences) hold no welcome_tour_seen_at; it waits for a dialog
+ * When it opens by itself: once the app is shown after a sign-in, when the session is not a temporary credential's,
+ * the page is not served by the administration's own process where it runs on demand (GET /auth/session,
+ * admin_on_demand), and the account's preferences (GET /users/me/preferences) hold no welcome_tour_seen_at; it waits for a dialog
  * already open to close first. A dialog of the app that opens while the tour is open (a vault's password, the set-up
  * of an encryption key, a step-up, the warning that the session is ending) comes first: the tour steps aside, hidden,
  * and comes back where it was once no dialog is open. Closing it (Skip, its close button, Escape, or the last slide's button) posts
@@ -156,10 +157,13 @@
         };
     }
 
-    // Whether the tour opens by itself: never for a temporary credential, and once per account.
+    // Whether the tour opens by itself: never for a temporary credential, never on the administration's own process
+    // where it is served on demand (GET /auth/session, admin_on_demand: a run of the administration, not the place
+    // to meet the app; the account's first sign-in to the app itself shows it), and once per account.
     function shouldOpen(prefs, session) {
         if (!prefs || typeof prefs !== 'object' || !session || typeof session !== 'object') return false;
         if (session.is_temp_session || session.is_scoped_temp) return false;
+        if (session.admin_on_demand === true) return false;
         return !prefs[SEEN];
     }
 

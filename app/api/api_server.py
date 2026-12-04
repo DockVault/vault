@@ -9844,6 +9844,15 @@ def _temp_session_end(db, user) -> Optional[str]:
     return (min(ends).replace(microsecond=0).isoformat() + "Z") if ends else None
 
 
+def _serving_admin_on_demand() -> bool:
+    """Whether this process is the administration's own, where it is served on demand only (app/api/admin_server.py):
+    the web app it serves is there for a time-limited run of the administration, and offers no first-run welcome tour
+    there (static/js/welcome-tour.js)."""
+    from app.core import surfaces as surfaces_here
+    return surfaces_here.deployment_mode() == surfaces_here.ON_DEMAND \
+        and surfaces_here.current_surface() == surfaces_here.ADMIN
+
+
 @app.get("/auth/session")
 async def get_session_access(
     current_user: User = Depends(get_current_user),
@@ -9897,6 +9906,7 @@ async def get_session_access(
         "is_scoped_temp": scoped,
         "role": current_user.role.value if current_user.role is not None else None,
         "accessible_sections": sections,
+        "admin_on_demand": _serving_admin_on_demand(),
     }
     if resp["is_temp_session"]:
         # When the credential itself ends: the page warns before that, and offers no renewal.
