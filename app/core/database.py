@@ -134,7 +134,7 @@ _redis_client = None
 
 
 def _cache_settings() -> dict:
-    """How the server's Redis clients connect (redis_client, monitor_redis_client)."""
+    """How the server's Redis clients connect (redis_client, live_feed_redis)."""
     return dict(
         host=settings.redis_host,
         port=settings.redis_port,
@@ -236,29 +236,25 @@ class _RedisClientProxy:
 
 redis_client = _RedisClientProxy()
 
-_monitor_redis_client = None
-
-# The live sockets' pool: one connection for each open socket in this process (monitor_redis_client). 100 is
-# also redis-py's own default for a pool; it is stated here so that the limit does not change with the library.
-MONITOR_MAX_CONNECTIONS = 100
+# The connections the live sockets' subscription may hold in one process: one, whatever the number of sockets.
+LIVE_FEED_MAX_CONNECTIONS = 1
 
 
-def monitor_redis_client():
-    """A client of its own for the live sockets' subscriptions (app/core/monitor_feed.py): the same settings as
-    redis_client, and a connection pool of its own, so a subscription's connection is never one the rest of the
-    server is handed for its commands."""
-    global _monitor_redis_client
-    if _monitor_redis_client is None:
-        _require_redis_client()
-        with _consumer_lock:
-            if _monitor_redis_client is None:
-                # A client of its own makes a connection pool of its own. Each open live socket that subscribes
-                # holds one of its connections for as long as it stays open, so the pool's size is how many such
-                # sockets the process serves at once: past it, a new socket fails to subscribe, and the server's
-                # Redis commands keep their own pool. (The sockets' polls do share the server's default thread
-                # pool with other work run off the event loop.)
-                _monitor_redis_client = redis.Redis(**_cache_settings(), max_connections=MONITOR_MAX_CONNECTIONS)
-    return _monitor_redis_client
+def live_feed_redis():
+    """A Redis client for the one subscription the live sockets of this process share (app/core/live_feed.py):
+    asyncio, so it is read on the event loop without a thread; the same server, credentials and timeouts as
+    redis_client; and a pool of its own of LIVE_FEED_MAX_CONNECTIONS, so the subscription is never a connection the
+    rest of the server is handed for its commands, and never more than one. A new client for each subscription (the
+    feed closes it when the subscription ends or fails). No retry inside the client: the feed tries again itself,
+    with a pause that grows. No health check inside the client either: the feed asks for a pong itself after a
+    silence, and closes a subscription that gives none (a client's own check sends its ping but reads no answer)."""
+    _require_redis_client()
+    import redis.asyncio as redis_asyncio
+    from redis.asyncio.retry import Retry as AsyncRetry
+    options = _cache_settings()
+    options.update(retry=AsyncRetry(NoBackoff(), 0), health_check_interval=0,
+                   max_connections=LIVE_FEED_MAX_CONNECTIONS)
+    return redis_asyncio.Redis(**options)
 
 
 def SessionLocal():

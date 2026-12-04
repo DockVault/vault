@@ -128,15 +128,26 @@ def _send_events_body():
     return body[:body.index("async def receive_messages():")]
 
 
+def _hub_source():
+    return (Path(__file__).resolve().parent.parent / "app" / "core" / "live_feed.py").read_text(encoding="utf-8")
+
+
 def test_the_socket_sends_every_published_message_through_the_rules():
+    # The socket sends what the process's live sockets give it, and nothing else ...
     body = _send_events_body()
     sends = re.findall(r"websocket\.send_(?:json|text|bytes)\(", body)
     assert len(sends) == 1, sends
-    assert re.search(r"frame = _socket_frames\.frame_for\(viewer, message\.get\('channel'\),", body)
+    assert "frame = await member.next_frame()" in body
     assert "await websocket.send_json(frame)" in body
+    # ... and what they give each socket is the rule's frame for that socket's own viewer, when there is one.
+    hub = _hub_source()
+    fan_out = hub[hub.index("    def _fan_out("):hub.index("    # --- the session check")]
+    assert "frame = socket_frames.frame_for(member.viewer, channel, data)" in fan_out
+    assert fan_out.index("if frame is not None:") < fan_out.index("member.offer(frame)")
+    assert fan_out.count(".offer(") == 1 and "for member in list(self._receiving):" in fan_out
 
 
 def test_the_socket_listens_to_both_channels():
-    # Subscribed through the socket's feed (app/core/monitor_feed.py), on a client of its own.
-    assert "MonitorFeed(monitor_redis_client(), _socket_frames.CHANNELS)" in _endpoint_source()
+    # One subscription for the process's live sockets (app/core/live_feed.py), on a client of its own.
+    assert "await pubsub.subscribe(*socket_frames.CHANNELS)" in _hub_source()
     assert set(sf.CHANNELS) == {"activity_events", "audit_signal"}

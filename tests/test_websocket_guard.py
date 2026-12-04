@@ -201,12 +201,16 @@ def test_the_shipped_default_leaves_room_for_many_tabs_behind_one_address():
     set_bare_api_env()
     from app.core.config import Settings
     fields = Settings.model_fields
-    # A tab reconnects no faster than every 5 s (static/js/app.js scheduleAppSocketReconnect): 12 a minute.
+    # A tab's tries in a row wait at least 1 s, 2 s, 4 s, 8 s, 16 s and then 30 s (static/js/app.js
+    # appSocketRetryDelay; tests/test_app_socket_retry.py): at most six in a minute, fewer than the twelve the limit
+    # was first sized for (one every 5 s), so the default still leaves room for ten tabs behind one address.
     assert fields["rate_limit_ws_connect"].default >= 10 * 12
     assert fields["rate_limit_ws_connect_window"].default == 60
     app_js = (ROOT / "static" / "js" / "app.js").read_text(encoding="utf-8")
     reconnect = app_js.split("function scheduleAppSocketReconnect(refused)", 1)[1].split("\n}", 1)[0]
-    assert "}, appSocketRefused ? 60000 : 5000);" in reconnect
+    assert "const wait = appSocketRefused ? 60000 : appSocketRetryDelay(appSocketRetries, Math.random());" in reconnect
+    assert "}, wait);" in reconnect
+    assert "const APP_SOCKET_RETRY_FIRST_MS = 2000;" in app_js and "const APP_SOCKET_RETRY_MAX_MS = 60000;" in app_js
 
 
 def _js_function(app_js, head):
@@ -215,7 +219,7 @@ def _js_function(app_js, head):
 
 def test_a_socket_refused_for_too_many_connections_waits_a_minute_and_nothing_opens_it_sooner():
     # The server closes a socket past the account's limit with 4429 (app/core/monitor_feed.py). The tab then
-    # schedules its one retry a minute away; any other close keeps its 5 s.
+    # schedules its one retry a minute away; any other close waits as its back-off says.
     set_bare_api_env()
     from app.core.monitor_feed import SOCKET_REFUSED_CLOSE
     app_js = (ROOT / "static" / "js" / "app.js").read_text(encoding="utf-8")
@@ -228,13 +232,13 @@ def test_a_socket_refused_for_too_many_connections_waits_a_minute_and_nothing_op
     assert "appSocketRefused = refused === true;" in reconnect
     timer = reconnect.split("setTimeout(() => {", 1)[1]
     assert timer.index("appSocketRefused = false;") < timer.index("connectAppSocket();")
-    # Navigation (ensureAppSocket) does not open it while the minute runs; signing out, or a direct connect at
-    # sign-in, clears the wait.
+    # Navigation (ensureAppSocket) does not open it while the minute runs, nor while any other wait runs; signing
+    # out, or a direct connect at sign-in, clears the wait.
     ensure = _js_function(app_js, "function ensureAppSocket() {")
-    assert ensure.lstrip().startswith("if (!authToken || appSocketRefused) return;")
+    assert ensure.lstrip().startswith("if (!authToken || appSocketRefused || appSocketReconnectTimer !== null) return;")
     assert "appSocketRefused = false;" in _js_function(app_js, "function closeAppSocket() {")
     assert "appSocketRefused = false;" in connect.split("const protocol", 1)[0]
-    # The only other call (a socket that could not be made) schedules the 5 s retry.
+    # The only other call (a socket that could not be made) schedules the backed-off retry.
     calls = [c.split(")", 1)[0] for c in app_js.split("scheduleAppSocketReconnect(")[1:]]
     assert sorted(calls) == sorted(["refused", "", "!!event && event.code === APP_SOCKET_REFUSED_CLOSE"]), calls
 

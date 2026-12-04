@@ -1,0 +1,1052 @@
+"""The live sockets of one process share one subscription and one session check (app/core/live_feed.py), offline.
+
+Many sockets are opened through the application itself (its middleware, the /ws/monitor handshake and route, over
+ASGI: tests/_live_socket_harness.py) against sessions kept in a throwaway SQLite database, and fed by a stand-in for
+Redis's publish and subscribe that counts the connections made to it. Each guarantee is held by a test that fails
+when the guarantee breaks:
+
+- 150 and 500 sockets subscribe over one connection, and each receives its own frames;
+- no frame crosses from one account to another, either way; the Activity signal reaches only a socket that may
+  open the Activity page, and stops at the next check for one that may no longer;
+- a revoked, signed-out, suspended or locked session, and a switched-off temporary credential, close within five
+  seconds and one check; the check is one statement whatever the number of sockets;
+- a socket whose client reads too slowly is closed and delays no other; the event loop stays responsive with 500
+  sockets, and the loop's default thread pool is not used per socket;
+- the subscription survives Redis going away and comes back; a socket opened while it is away is refused as before.
+"""
+import asyncio
+import json
+import threading
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+
+import pytest
+
+from _bare_api_env import set_bare_api_env
+
+set_bare_api_env()
+
+import app.api.api_server as S  # noqa: E402
+from app.core import admin_access, database, live_feed, socket_frames  # noqa: E402
+from app.core import websocket_guard as wg  # noqa: E402
+from app.services import auth_service  # noqa: E402
+from _live_socket_harness import LoopLag, Sessions, Socket, leave_all, open_all  # noqa: E402
+
+pytestmark = pytest.mark.unit
+
+EVENTS = socket_frames.EVENTS_CHANNEL
+SIGNAL = socket_frames.SIGNAL_CHANNEL
+
+
+# --------------------------------------------------------------------------- a stand-in for Redis
+
+_BROKEN = object()
+
+
+class Broker:
+    """Redis's publish and subscribe, on the test's event loop. ``clients``: the clients the subscription made (one
+    connection each); ``open``: the subscriptions not closed. ``drop`` breaks every connection and refuses new ones
+    until ``restore``; with ``answers_pings`` off, a connection hears nothing and answers no ping. A subscription
+    takes ``close_seconds`` to close."""
+
+    def __init__(self):
+        self.up = True
+        self.answers_pings = True
+        self.close_seconds = 0.0
+        self.clients = 0
+        self.subscriptions = []
+        self.most_open = 0
+
+    @property
+    def open(self):
+        return [p for p in self.subscriptions if not p.closed]
+
+    def client(self):
+        self.clients += 1
+        return _Client(self)
+
+    def publish(self, channel, data) -> int:
+        raw = data if isinstance(data, str) else json.dumps(data)
+        heard = 0
+        for p in self.open:
+            if channel in p.channels and not p.broken:
+                p.inbox.put_nowait({"type": "message", "pattern": None, "channel": channel, "data": raw})
+                heard += 1
+        return heard
+
+    def drop(self):
+        self.up = False
+        for p in self.open:
+            p.broken = True
+            p.inbox.put_nowait(_BROKEN)
+
+    def restore(self):
+        self.up = True
+
+
+class _Client:
+    def __init__(self, broker):
+        self.broker = broker
+
+    def pubsub(self):
+        p = _PubSub(self.broker)
+        self.broker.subscriptions.append(p)
+        self.broker.most_open = max(self.broker.most_open, len(self.broker.open))
+        return p
+
+    async def aclose(self):
+        pass
+
+
+class _PubSub:
+    def __init__(self, broker):
+        self.broker = broker
+        self.inbox = asyncio.Queue()
+        self.channels = set()
+        self.closed = False
+        self.broken = False
+
+    async def subscribe(self, *channels):
+        if not self.broker.up or self.broken:
+            raise ConnectionError("Redis is not reachable")
+        for channel in channels:
+            self.channels.add(channel)
+            self.inbox.put_nowait({"type": "subscribe", "pattern": None, "channel": channel,
+                                   "data": len(self.channels)})
+
+    async def get_message(self, ignore_subscribe_messages=False, timeout=0.0):
+        if self.broken:
+            raise ConnectionError("the connection was lost")
+        if self.inbox.empty():
+            try:
+                item = await asyncio.wait_for(self.inbox.get(), timeout)
+            except asyncio.TimeoutError:
+                return None
+        else:
+            # A message already received is read without waiting, as from a connection's buffer.
+            item = self.inbox.get_nowait()
+        if item is _BROKEN:
+            raise ConnectionError("the connection was lost")
+        return item
+
+    async def ping(self):
+        if self.broken:
+            raise ConnectionError("the connection was lost")
+        if self.broker.answers_pings:
+            self.inbox.put_nowait({"type": "pong", "pattern": None, "channel": None, "data": ""})
+
+    async def aclose(self):
+        if self.broker.close_seconds:
+            await asyncio.sleep(self.broker.close_seconds)
+        self.closed = True
+
+
+# --------------------------------------------------------------------------- the application, offline
+
+class World:
+    def __init__(self, monkeypatch, directory, check_seconds=0.25):
+        self.sessions = Sessions(directory)
+        self.broker = Broker()
+        self.denied = set()
+        monkeypatch.setattr(wg, "connect_allowed", lambda source: True)
+        monkeypatch.setattr(database, "SessionLocal", self.sessions.session)
+        monkeypatch.setattr(database, "live_feed_redis", self.broker.client)
+        monkeypatch.setattr(auth_service, "is_token_denylisted", lambda t: t in self.denied)
+        monkeypatch.setattr(auth_service, "denylisted_tokens", lambda ts: [t in self.denied for t in ts])
+        if check_seconds is not None:
+            monkeypatch.setattr(live_feed, "CHECK_SECONDS", check_seconds)
+        monkeypatch.setattr(live_feed, "RETRY_FIRST_SECONDS", 0.05)
+        monkeypatch.setattr(live_feed, "RETRY_MAX_SECONDS", 0.2)
+        monkeypatch.setattr(live_feed, "RETRY_FLOOR_SECONDS", 0.05)
+
+    def run(self, scenario):
+        async def main():
+            try:
+                return await scenario()
+            finally:
+                await live_feed.stop()
+        return asyncio.run(main())
+
+    @staticmethod
+    def hub():
+        return live_feed._hubs.get(asyncio.get_running_loop())
+
+    async def open(self, people, **kw):
+        """Open a socket for each person, and wait until each has joined the process's live sockets (a socket is told
+        it is connected just before) and, when any of them receives frames, until the subscription stands."""
+        hub = live_feed._hubs.get(asyncio.get_running_loop())
+        before = hub.stats()["open"] if hub is not None else 0
+        sockets = await open_all(S.app, people, **kw)
+        bad = [s.errors() or s.closed for s in sockets if s.closed is not None]
+        assert not bad, bad[:3]
+        receives = any(not p.is_temporary for p in people)
+        assert await until(lambda: self.hub() is not None and self.hub().stats()["open"] == before + len(people)
+                           and (not receives or self.hub().stats()["subscription"] == live_feed.SUBSCRIBED), 30)
+        return sockets
+
+
+@pytest.fixture
+def world(monkeypatch, tmp_path):
+    w = World(monkeypatch, tmp_path)
+    yield w
+    w.sessions.close()
+
+
+def nudge(person, **more):
+    return {"event": {"type": "notification", "owner_user_id": person.user_id, "notification_type": "note",
+                      "target": "#notes", **more}}
+
+
+def signal(count=1):
+    return {"events": [{"id": str(uuid.uuid4()), "category": "sign_in"} for _ in range(count)]}
+
+
+async def until(condition, timeout=10.0, step=0.01):
+    loop = asyncio.get_running_loop()
+    end = loop.time() + timeout
+    while not condition():
+        if loop.time() > end:
+            return False
+        await asyncio.sleep(step)
+    return True
+
+
+def owners(socket):
+    return [f["event"]["owner_user_id"] for f in socket.frames("event")]
+
+
+# --------------------------------------------------------------------------- many sockets, one connection
+
+@pytest.mark.parametrize("count", [150, 500])
+def test_every_socket_subscribes_over_one_connection_and_receives_its_own_frames(world, count):
+    people = world.sessions.people(count)
+
+    async def scenario():
+        sockets = await world.open(people, timeout=120)
+        hub = world.hub()
+        assert hub.stats() == {"open": count, "receiving": count, "subscription": live_feed.SUBSCRIBED}
+        assert live_feed.stats() == hub.stats()
+        assert world.broker.clients == 1 and len(world.broker.open) == 1 and world.broker.most_open == 1
+        # One frame for each account, in an order of its own.
+        for p in reversed(people):
+            assert world.broker.publish(EVENTS, nudge(p)) == 1
+        assert await until(lambda: all(len(s.frames("event")) == 1 for s in sockets), 30), \
+            sum(len(s.frames("event")) == 1 for s in sockets)
+        await asyncio.sleep(0.2)
+        assert all(owners(s) == [s.person.user_id] for s in sockets)
+        assert all(s.closed is None for s in sockets)
+        assert world.broker.clients == 1
+        await leave_all(sockets)
+        assert await until(lambda: world.broker.open == [])
+        assert hub.stats() == {"open": 0, "receiving": 0, "subscription": live_feed.IDLE}
+
+    world.run(scenario)
+
+
+def test_the_subscription_comes_with_the_first_socket_that_receives_frames_and_goes_with_the_last(world):
+    owner, other = world.sessions.people(2)
+    temporary = world.sessions.temporary(owner)
+
+    async def scenario():
+        # A temporary credential's socket receives no frame: it makes no subscription.
+        [t] = await world.open([temporary])
+        await asyncio.sleep(0.2)
+        assert world.broker.clients == 0
+        assert world.hub().stats() == {"open": 1, "receiving": 0, "subscription": live_feed.IDLE}
+        [a] = await world.open([owner])
+        [b] = await world.open([other])
+        assert world.broker.clients == 1
+        await a.leave()
+        assert len(world.broker.open) == 1
+        await b.leave()
+        assert await until(lambda: world.broker.open == [])
+        assert world.hub().stats()["subscription"] == live_feed.IDLE
+        # The next socket makes the subscription again: one at a time, never two.
+        [c] = await world.open([owner])
+        assert world.broker.clients == 2 and len(world.broker.open) == 1 and world.broker.most_open == 1
+        world.broker.publish(EVENTS, nudge(owner))
+        assert await until(lambda: owners(c) == [owner.user_id])
+        assert t.frames() == [] and t.closed is None
+        await leave_all([t, c])
+
+    world.run(scenario)
+
+
+# --------------------------------------------------------------------------- whose frames
+
+def test_no_frame_crosses_from_one_account_to_another_either_way(world):
+    ana, ben = world.sessions.people(2)
+
+    async def scenario():
+        # Three tabs each, opened in turn.
+        sockets = await world.open([ana, ben, ana, ben, ana, ben])
+        mine = {ana.user_id: [s for s in sockets if s.person is ana], ben.user_id: [s for s in sockets if s.person is ben]}
+        for k in range(20):
+            for p in ((ana, ben) if k % 2 else (ben, ana)):
+                world.broker.publish(EVENTS, nudge(p, notification_type=f"n{k}"))
+            login = {"type": "login", "is_temporary": True, "temp_username": f"t{k}", "ip": "198.51.100.8",
+                     "owner_user_id": (ana if k % 3 else ben).user_id}
+            world.broker.publish(EVENTS, {"event": login})
+        expected = {ana.user_id: 20 + sum(1 for k in range(20) if k % 3),
+                    ben.user_id: 20 + sum(1 for k in range(20) if not k % 3)}
+        assert await until(lambda: all(len(s.frames("event")) == expected[s.person.user_id] for s in sockets))
+        await asyncio.sleep(0.2)
+        for user_id, tabs in mine.items():
+            for s in tabs:
+                assert set(owners(s)) == {user_id}, owners(s)
+                assert len(s.frames("event")) == expected[user_id]
+        await leave_all(sockets)
+
+    world.run(scenario)
+
+
+def test_the_activity_signal_reaches_only_a_socket_that_may_open_the_activity_page(world):
+    admin = world.sessions.person("ADMIN")
+    user = world.sessions.person()
+    temporary = world.sessions.temporary(admin)
+
+    async def scenario():
+        sockets = await world.open([admin, user, temporary])
+        a, u, t = sockets
+        world.broker.publish(SIGNAL, signal(2))
+        world.broker.publish(EVENTS, nudge(admin))
+        world.broker.publish(EVENTS, nudge(user))
+        assert await until(lambda: len(a.frames()) == 2 and len(u.frames()) == 1)
+        await asyncio.sleep(0.3)
+        assert [f["type"] for f in a.frames("activity")] == ["activity"] and len(a.frames("activity")[0]["events"]) == 2
+        assert owners(a) == [admin.user_id]
+        assert u.frames("activity") == [] and owners(u) == [user.user_id]
+        # The administrator's own temporary credential receives nothing: not the signal, not the nudges.
+        assert t.frames() == [] and t.closed is None
+        await leave_all(sockets)
+
+    world.run(scenario)
+
+
+@pytest.mark.parametrize("how", ["demoted", "outside"])
+def test_a_socket_that_loses_the_activity_right_stops_receiving_the_signal_at_the_next_check(world, monkeypatch, how):
+    admin, other = world.sessions.people(2, role="ADMIN")
+    outside = {"now": False}
+    monkeypatch.setattr(admin_access, "socket_refused", lambda websocket: outside["now"])
+
+    async def scenario():
+        sockets = await world.open([admin, other])
+        a, o = sockets
+        world.broker.publish(SIGNAL, signal())
+        assert await until(lambda: len(a.frames("activity")) == 1 and len(o.frames("activity")) == 1)
+        if how == "demoted":
+            from app.core.models import RoleEnum, User
+            world.sessions._update(User, User.id == uuid.UUID(admin.user_id), role=RoleEnum.USER)
+        else:
+            # The administration's narrowing now leaves every socket outside; once outside, it stays outside.
+            outside["now"] = True
+        checks = world.hub().checks
+        assert await until(lambda: world.hub().checks >= checks + 2)
+        outside["now"] = False
+        world.broker.publish(SIGNAL, signal())
+        world.broker.publish(EVENTS, nudge(admin))
+        assert await until(lambda: len(owners(a)) == 1)
+        await asyncio.sleep(0.3)
+        assert len(a.frames("activity")) == 1, "the signal still reached a socket that lost the right"
+        assert a.closed is None
+        assert len(o.frames("activity")) == (2 if how == "demoted" else 1)
+        await leave_all(sockets)
+
+    world.run(scenario)
+
+
+# --------------------------------------------------------------------------- the session check
+
+def test_each_ended_session_closes_within_five_seconds_and_one_check(monkeypatch, tmp_path):
+    w = World(monkeypatch, tmp_path, check_seconds=None)
+    assert live_feed.CHECK_SECONDS == 5.0
+    owner, revoked, suspended, locked, signed_out, kept = w.sessions.people(6)
+    switched_off = w.sessions.temporary(owner)
+    kept_temporary = w.sessions.temporary(kept)
+    ending = {"revoked": revoked, "suspended": suspended, "locked": locked, "signed out": signed_out,
+              "switched off": switched_off}
+
+    async def scenario():
+        sockets = await w.open([owner, kept, kept_temporary, *ending.values()])
+        by_person = {id(s.person): s for s in sockets}
+        loop = asyncio.get_running_loop()
+        # After a first check, so the period measured is one between two checks, and some time into it, so the
+        # change does not fall just before a check.
+        hub = w.hub()
+        assert await until(lambda: hub.checks >= 1, 15)
+        await asyncio.sleep(1.3)
+        w.sessions.revoke(revoked)
+        w.sessions.suspend(suspended)
+        w.sessions.lock(locked)
+        w.denied.add(signed_out.session_token)
+        w.sessions.switch_off(switched_off)
+        changed = loop.time()
+        closes = {}
+
+        async def watch(name, s):
+            await s.ended.wait()
+            closes[name] = loop.time() - changed
+        await asyncio.wait_for(asyncio.gather(*(watch(n, by_person[id(p)]) for n, p in ending.items())), 15)
+        bound = live_feed.CHECK_SECONDS + w.hub().last_check_seconds + 0.5
+        assert all(seconds <= bound for seconds in closes.values()), (closes, bound)
+        assert {name: by_person[id(p)].closed for name, p in ending.items()} == dict.fromkeys(ending, 1000)
+        # The sessions that still stand keep their sockets.
+        await asyncio.sleep(live_feed.CHECK_SECONDS + 0.5)
+        assert [s.closed for s in sockets[:3]] == [None, None, None]
+        await leave_all(sockets)
+
+    try:
+        w.run(scenario)
+    finally:
+        w.sessions.close()
+
+
+def _window(world, checks):
+    """The statements sent while ``checks`` session checks ran, counted from just after one check to just after the
+    last."""
+    async def measure():
+        hub = world.hub()
+        first = hub.checks
+        assert await until(lambda: hub.checks > first)
+        start, before = hub.checks, len(world.sessions.statements)
+        assert await until(lambda: hub.checks >= start + checks, 30)
+        return hub.checks - start, len(world.sessions.statements) - before
+    return measure()
+
+
+@pytest.mark.parametrize("count", [1, 150, 500])
+def test_one_statement_checks_every_socket_whatever_their_number(world, count):
+    people = world.sessions.people(count)
+
+    async def scenario():
+        sockets = await world.open(people, timeout=120)
+        checks, statements = await _window(world, 3)
+        assert statements == checks, (checks, statements)
+        assert all(s.closed is None for s in sockets)
+        await leave_all(sockets)
+
+    world.run(scenario)
+
+
+def test_an_activity_viewer_adds_one_statement_for_its_account_not_for_each_socket(world):
+    people = world.sessions.people(100)
+    admins = world.sessions.people(2, role="ADMIN")
+
+    async def scenario():
+        # Each administrator in three tabs.
+        sockets = await world.open(people + admins * 3, timeout=60)
+        checks, statements = await _window(world, 3)
+        assert statements == checks * (1 + len(admins)), (checks, statements)
+        await leave_all(sockets)
+
+    world.run(scenario)
+
+
+def test_a_check_that_cannot_ask_keeps_every_socket_and_the_next_asks_again(world, monkeypatch):
+    people = world.sessions.people(3)
+
+    async def scenario():
+        sockets = await world.open(people)
+        hub = world.hub()
+        real = hub._sessions_ended
+        hub._sessions_ended = lambda claims: (_ for _ in ()).throw(RuntimeError("the database cannot be reached"))
+        checks = hub.checks
+        await asyncio.sleep(live_feed.CHECK_SECONDS * 3)
+        assert hub.checks == checks and all(s.closed is None for s in sockets)
+        hub._sessions_ended = real
+        world.sessions.revoke(people[0])
+        assert await until(lambda: sockets[0].closed == 1000, 5)
+        assert [s.closed for s in sockets[1:]] == [None, None]
+        await leave_all(sockets)
+
+    world.run(scenario)
+
+
+def test_a_socket_that_cannot_be_judged_loses_the_signal_and_the_check_goes_on(world):
+    admin = world.sessions.person("ADMIN")
+    user = world.sessions.person()
+
+    async def scenario():
+        sockets = await world.open([admin, user])
+        hub = world.hub()
+        hub._judge_outside = lambda websocket: 1 / 0
+        checks = hub.checks
+        assert await until(lambda: hub.checks >= checks + 2)
+        world.broker.publish(SIGNAL, signal())
+        world.broker.publish(EVENTS, nudge(admin))
+        assert await until(lambda: len(owners(sockets[0])) == 1)
+        await asyncio.sleep(0.2)
+        assert sockets[0].frames("activity") == []
+        # The check itself goes on: a session ended now still closes its socket.
+        world.sessions.revoke(user)
+        assert await until(lambda: sockets[1].closed == 1000, 5)
+        assert sockets[0].closed is None
+        await sockets[0].leave()
+
+    world.run(scenario)
+
+
+def test_the_socket_closes_at_its_tokens_end(world, monkeypatch):
+    """At the token's end itself, not at the next check: no check runs meanwhile here."""
+    monkeypatch.setattr(live_feed, "CHECK_SECONDS", 30.0)
+    from app.core.security import create_access_token
+    person = world.sessions.person()
+    person.token = create_access_token({"sub": person.user_id, "username": person.username,
+                                        "session_token": person.session_token, "is_temporary": False},
+                                       expires_delta=timedelta(seconds=2))
+    other = world.sessions.person()
+
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        opened = loop.time()
+        sockets = await world.open([person, other])
+        assert await until(lambda: sockets[0].closed is not None, 5)
+        assert sockets[0].closed == 1000 and loop.time() - opened <= 3.5
+        assert world.hub().checks == 0
+        assert sockets[1].closed is None
+        await leave_all(sockets)
+
+    world.run(scenario)
+
+
+def test_a_token_ended_by_the_wall_clock_closes_its_socket_at_the_next_check(world, monkeypatch):
+    """A token ends by the wall clock, and the loop's own clock can fall behind it (a host that slept, a clock
+    stepped forward): each check then closes every socket whose token has ended by the wall clock, whatever the
+    timer set as it opened still says."""
+    import time as wall
+    from app.core.security import create_access_token
+
+    def token(person, lifetime):
+        return create_access_token({"sub": person.user_id, "username": person.username,
+                                    "session_token": person.session_token, "is_temporary": False},
+                                   expires_delta=lifetime)
+    person, other = world.sessions.people(2)
+    person.token = token(person, timedelta(minutes=10))
+    other.token = token(other, timedelta(hours=3))
+
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        sockets = await world.open([person, other])
+        hub = world.hub()
+        real = wall.time
+        # The wall clock moves an hour on; the loop's clock does not.
+        monkeypatch.setattr(wall, "time", lambda: real() + 3600)
+        try:
+            moved = loop.time()
+            assert await until(lambda: sockets[0].closed is not None, 5), "the socket outlived its token"
+            took = loop.time() - moved
+            world.broker.publish(EVENTS, nudge(person))
+            world.broker.publish(EVENTS, nudge(other))
+            assert await until(lambda: owners(sockets[1]) == [other.user_id])
+            await asyncio.sleep(0.2)
+        finally:
+            monkeypatch.setattr(wall, "time", real)
+        assert sockets[0].closed == 1000 and owners(sockets[0]) == []
+        assert took <= live_feed.CHECK_SECONDS + hub.last_check_seconds + 0.5, took
+        # A token the wall clock has not reached keeps its socket.
+        assert sockets[1].closed is None
+        await leave_all(sockets)
+
+    world.run(scenario)
+
+
+def test_an_activity_right_that_cannot_be_asked_ends_that_signal_only_and_every_session_close_still_happens(world):
+    """The Activity right of one account cannot be asked: that account's sockets lose the signal (it fails closed),
+    the other accounts keep theirs, and the sessions found ended at the same check close all the same."""
+    admin, other_admin = world.sessions.people(2, role="ADMIN")
+    user = world.sessions.person()
+
+    async def scenario():
+        a, b, u = await world.open([admin, other_admin, user])
+        hub = world.hub()
+        real = hub._sees_activity
+
+        def rights(user_id, is_temporary, refused):
+            if user_id == admin.user_id:
+                raise RuntimeError("the right cannot be asked")
+            return real(user_id, is_temporary, refused)
+        hub._sees_activity = rights
+        world.sessions.revoke(user)
+        assert await until(lambda: u.closed == 1000, 5), "a session close waited on another account's right"
+        checks = hub.checks
+        assert await until(lambda: hub.checks >= checks + 1)
+        world.broker.publish(SIGNAL, signal())
+        world.broker.publish(EVENTS, nudge(admin))
+        assert await until(lambda: len(owners(a)) == 1 and len(b.frames("activity")) == 1)
+        await asyncio.sleep(0.3)
+        assert a.frames("activity") == [], "the signal reached a socket whose right could not be asked"
+        assert [a.closed, b.closed] == [None, None]
+        await leave_all([a, b])
+
+    world.run(scenario)
+
+
+def test_a_session_close_never_waits_for_the_activity_right(world):
+    """The sessions found ended are closed before the Activity rights are asked, so however long those take, the
+    closes of the same check do not wait for them."""
+    admin = world.sessions.person("ADMIN")
+    user = world.sessions.person()
+
+    async def scenario():
+        a, u = await world.open([admin, user])
+        hub = world.hub()
+        real = hub._sees_activity
+        asked, release = threading.Event(), threading.Event()
+
+        def rights(*key):
+            asked.set()
+            release.wait(10)
+            return real(*key)
+        # Between two checks (the test runs on the loop, so no check starts meanwhile): the session ends and the
+        # Activity right of the next check takes as long as the test likes.
+        checks = hub.checks
+        assert await until(lambda: hub.checks > checks)
+        world.sessions.revoke(user)
+        hub._sees_activity = rights
+        try:
+            assert await until(lambda: u.closed == 1000, 5), "the session's close waited for the Activity right"
+            assert await until(asked.is_set, 5)
+        finally:
+            release.set()
+        assert a.closed is None
+        await a.leave()
+
+    world.run(scenario)
+
+
+def test_each_check_asks_the_denylist_once_for_every_socket_together(world, monkeypatch):
+    people = world.sessions.people(50)
+    many, one = auth_service.denylisted_tokens, auth_service.is_token_denylisted
+    asked = {"together": [], "alone": 0}
+
+    def together(tokens):
+        tokens = list(tokens)
+        asked["together"].append(tokens)
+        return many(tokens)
+
+    def alone(token):
+        asked["alone"] += 1
+        return one(token)
+
+    async def scenario():
+        sockets = await world.open(people)
+        # The handshakes are done: from the end of one check to the end of the third after it, count the questions.
+        monkeypatch.setattr(auth_service, "denylisted_tokens", together)
+        monkeypatch.setattr(auth_service, "is_token_denylisted", alone)
+        hub = world.hub()
+        first = hub.checks
+        assert await until(lambda: hub.checks > first)
+        start = hub.checks
+        asked["together"].clear()
+        asked["alone"] = 0
+        assert await until(lambda: hub.checks >= start + 3, 30)
+        checks = hub.checks - start
+        assert asked["alone"] == 0, asked["alone"]
+        assert len(asked["together"]) == checks, (len(asked["together"]), checks)
+        assert all(sorted(tokens) == sorted(p.session_token for p in people) for tokens in asked["together"])
+        await leave_all(sockets)
+
+    world.run(scenario)
+
+
+def test_the_session_check_runs_in_a_thread_of_its_own_never_on_the_loop(monkeypatch):
+    """However long the sessions and the Activity rights take to ask, the loop is not held: both are asked in the
+    hub's own thread, not on the loop and not in the loop's default pool."""
+    import time as clock
+    monkeypatch.setattr(live_feed, "CHECK_SECONDS", 0.2)
+    threads = {"sessions": [], "rights": []}
+
+    def sessions_ended(claims_list):
+        threads["sessions"].append(threading.current_thread().name)
+        clock.sleep(0.4)
+        return [False] * len(claims_list)
+
+    def sees_activity(*key):
+        threads["rights"].append(threading.current_thread().name)
+        clock.sleep(0.4)
+        return True
+
+    async def main():
+        hub = live_feed.for_this_loop(sessions_ended=sessions_ended, sees_activity=sees_activity,
+                                      judge_outside=lambda ws: False)
+        hub._connect = Broker().client
+        viewer = socket_frames.Viewer(user_id="u1", is_temporary=False, sees_activity=True)
+        try:
+            member = hub.join(_Viewerless(), viewer, session_token="s", user_id="u1", is_temporary=False,
+                              refused_outside=False)
+            assert await hub.subscribed()
+            lag = LoopLag(0.01).start()
+            assert await until(lambda: hub.checks >= 3, 15)
+            await lag.stop()
+            assert member.viewer.sees_activity and member.why is None
+            hub.leave(member)
+            return lag.worst()
+        finally:
+            await live_feed.stop()
+
+    worst = asyncio.run(main())
+    assert worst < 0.2, f"the loop was held {worst * 1000:.0f} ms"
+    assert len(threads["sessions"]) >= 3 and len(threads["rights"]) >= 3, threads
+    assert all(name.startswith("live-socket-check") for name in threads["sessions"] + threads["rights"]), threads
+
+
+# --------------------------------------------------------------------------- a slow socket, the loop, the pool
+
+def test_a_socket_too_far_behind_is_closed_and_delays_no_other(world, monkeypatch):
+    monkeypatch.setattr(live_feed, "QUEUE_FRAMES", 16)
+    slow, *others = world.sessions.people(21)
+
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        sockets = await world.open([slow, *others])
+        stalled, rest = sockets[0], sockets[1:]
+        stalled.reading.clear()          # its client stops reading: every send to it waits
+        for _ in range(8):
+            world.broker.publish(EVENTS, nudge(slow))
+        sent = loop.time()
+        for p in others:
+            world.broker.publish(EVENTS, nudge(p))
+        assert await until(lambda: all(len(s.frames("event")) == 1 for s in rest), 2)
+        assert loop.time() - sent < 1.0
+        assert stalled.closed is None    # behind, not yet too far
+        for _ in range(live_feed.QUEUE_FRAMES + 2):
+            world.broker.publish(EVENTS, nudge(slow))
+        assert await until(lambda: stalled.closed is not None, 5)
+        assert stalled.closed == live_feed.CLOSE_BEHIND == 1013
+        # Everyone else is untouched, and still served.
+        for p in others:
+            world.broker.publish(EVENTS, nudge(p))
+        assert await until(lambda: all(len(s.frames("event")) == 2 for s in rest), 2)
+        assert all(s.closed is None for s in rest)
+        assert world.hub().stats()["open"] == len(rest)
+        await leave_all(rest)
+
+    world.run(scenario)
+
+
+class _CountingPool(ThreadPoolExecutor):
+    def __init__(self):
+        super().__init__(max_workers=8)
+        self.submitted = 0
+
+    def submit(self, fn, /, *args, **kwargs):
+        self.submitted += 1
+        return super().submit(fn, *args, **kwargs)
+
+
+def test_the_loop_stays_responsive_and_its_default_pool_unused_with_500_sockets(world):
+    people = world.sessions.people(500)
+    admin = world.sessions.person("ADMIN")
+
+    async def scenario():
+        pool = _CountingPool()
+        asyncio.get_running_loop().set_default_executor(pool)
+        sockets = await world.open(people + [admin], timeout=120)
+        # At the handshake each socket asks once whether it may see the Activity signal; nothing after.
+        assert pool.submitted == len(sockets)
+        lag = LoopLag(0.01).start()
+        checks = world.hub().checks
+        # A burst: one frame for every account and fifty signals, read by the subscription at once.
+        for p in people:
+            world.broker.publish(EVENTS, nudge(p))
+        for _ in range(50):
+            world.broker.publish(SIGNAL, signal())
+        assert await until(lambda: all(len(s.frames()) >= 1 for s in sockets[:-1]) and
+                           len(sockets[-1].frames("activity")) == 50, 30)
+        assert await until(lambda: world.hub().checks >= checks + 3, 10)
+        await lag.stop()
+        assert pool.submitted == len(sockets), "the default thread pool was used after the handshakes"
+        assert lag.worst() < 0.2, f"the loop was late by {lag.worst() * 1000:.0f} ms"
+        assert all(s.closed is None for s in sockets)
+        await leave_all(sockets)
+        pool.shutdown(wait=False)
+
+    world.run(scenario)
+
+
+# --------------------------------------------------------------------------- Redis going away
+
+def test_the_subscription_survives_redis_going_away_and_comes_back(world):
+    ana, ben = world.sessions.people(2)
+
+    async def scenario():
+        sockets = await world.open([ana, ben])
+        hub = world.hub()
+        world.broker.publish(EVENTS, nudge(ana))
+        assert await until(lambda: len(owners(sockets[0])) == 1)
+        world.broker.drop()
+        assert await until(lambda: hub.stats()["subscription"] in (live_feed.DOWN, live_feed.CONNECTING))
+        assert world.broker.publish(EVENTS, nudge(ana)) == 0       # published while it is away: lost
+        await asyncio.sleep(0.5)
+        # The sockets stay open, and learn nothing meanwhile.
+        assert [s.closed for s in sockets] == [None, None]
+        assert [len(s.frames()) for s in sockets] == [1, 0] and [s.errors() for s in sockets] == [[], []]
+        world.broker.restore()
+        assert await until(lambda: hub.stats()["subscription"] == live_feed.SUBSCRIBED, 5)
+        assert len(world.broker.open) == 1 and world.broker.most_open == 1
+        world.broker.publish(EVENTS, nudge(ben))
+        world.broker.publish(EVENTS, nudge(ana))
+        assert await until(lambda: owners(sockets[0]) == [ana.user_id] * 2 and owners(sockets[1]) == [ben.user_id])
+        await leave_all(sockets)
+
+    world.run(scenario)
+
+
+def test_a_socket_opened_while_redis_is_away_is_refused_as_before_and_a_temporary_one_is_not(world):
+    owner = world.sessions.person()
+    temporary = world.sessions.temporary(owner)
+
+    async def scenario():
+        world.broker.up = False
+        refused = await Socket(S.app, owner).open()
+        assert await until(lambda: refused.closed is not None, 10)
+        # As when each socket subscribed for itself: told it is connected, then that something failed, then closed.
+        assert [f.get("type") for f in refused.sent] == ["connected", "error"]
+        assert refused.errors() == ["Internal error"] and refused.closed == 1000
+        [t] = await world.open([temporary])
+        assert t.closed is None
+        world.broker.restore()
+        [again] = await world.open([owner])
+        world.broker.publish(EVENTS, nudge(owner))
+        assert await until(lambda: owners(again) == [owner.user_id])
+        await leave_all([t, again])
+
+    world.run(scenario)
+
+
+def test_a_connection_that_answers_no_ping_is_made_again(world, monkeypatch):
+    monkeypatch.setattr(live_feed, "PING_AFTER_SECONDS", 0.3)
+    monkeypatch.setattr(live_feed, "PONG_WITHIN_SECONDS", 0.3)
+    monkeypatch.setattr(live_feed, "READ_SECONDS", 0.05)
+    person = world.sessions.person()
+
+    async def scenario():
+        [s] = await world.open([person])
+        await asyncio.sleep(1.0)
+        assert world.broker.clients == 1, "a connection that answers its pings was made again"
+        world.broker.answers_pings = False
+        assert await until(lambda: world.broker.clients >= 2, 5)
+        world.broker.answers_pings = True
+        assert await until(lambda: world.hub().stats()["subscription"] == live_feed.SUBSCRIBED)
+        assert len(world.broker.open) == 1
+        world.broker.publish(EVENTS, nudge(person))
+        assert await until(lambda: owners(s) == [person.user_id])
+        await s.leave()
+
+    world.run(scenario)
+
+
+def test_a_message_that_is_not_json_reaches_no_socket_and_closes_none(world):
+    person = world.sessions.person()
+
+    async def scenario():
+        [s] = await world.open([person])
+        world.broker.publish(EVENTS, "{not json")
+        world.broker.publish(EVENTS, nudge(person))
+        assert await until(lambda: owners(s) == [person.user_id])
+        assert s.closed is None
+        await s.leave()
+
+    world.run(scenario)
+
+
+def test_the_servers_end_closes_every_socket_and_the_subscription(world):
+    people = world.sessions.people(5)
+
+    async def scenario():
+        sockets = await world.open(people)
+        await live_feed.stop()
+        assert await until(lambda: all(s.closed == 1000 for s in sockets), 5)
+        assert world.broker.open == []
+
+    world.run(scenario)
+
+
+# --------------------------------------------------------------------------- one hub per process
+
+class _Viewerless:
+    """A socket as the hub holds it, without the application: enough for the hub's own bookkeeping."""
+    scope = {}
+
+
+def test_each_server_process_has_a_subscription_of_its_own():
+    """Each web process runs its own event loop, and each loop's hub makes its own subscription: Redis gives every
+    subscriber every message, so no process needs another's sockets."""
+    brokers = [Broker(), Broker()]
+    results, errors = [None, None], []
+    # The second process starts once the first holds its hub, and both hold theirs until both are served.
+    made = threading.Event()
+    both = threading.Barrier(2, timeout=15)
+    frame_sent = {"event": {"type": "notification", "owner_user_id": "u1"}}
+
+    def one_process(n):
+        broker = brokers[n]
+
+        async def main():
+            loop = asyncio.get_running_loop()
+            if n == 1:
+                assert await loop.run_in_executor(None, made.wait, 15)
+            hub = live_feed.for_this_loop(sessions_ended=lambda claims: [False] * len(claims),
+                                          sees_activity=lambda *a: False, judge_outside=lambda ws: False)
+            made.set()
+            try:
+                hub._connect = broker.client
+                viewer = socket_frames.Viewer(user_id="u1", is_temporary=False, sees_activity=False)
+                member = hub.join(_Viewerless(), viewer, session_token="s", user_id="u1", is_temporary=False,
+                                  refused_outside=False)
+                assert await asyncio.wait_for(hub.subscribed(), 10)
+                await loop.run_in_executor(None, both.wait)
+                broker.publish(EVENTS, frame_sent)
+                frame = await asyncio.wait_for(member.next_frame(), 5)
+                hub.leave(member)
+                await loop.run_in_executor(None, both.wait)
+                return hub, frame
+            finally:
+                await live_feed.stop()
+        try:
+            results[n] = asyncio.run(main())
+        except BaseException as e:  # noqa: BLE001 -- reported below
+            errors.append(f"{n}: {type(e).__name__}: {e}")
+            both.abort()
+
+    threads = [threading.Thread(target=one_process, args=(n,)) for n in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(60)
+    assert errors == [] and None not in results
+    assert results[0][0] is not results[1][0]
+    assert [b.clients for b in brokers] == [1, 1]
+    assert [frame for _hub, frame in results] == [frame_sent, frame_sent]
+
+
+def test_a_subscription_made_again_at_once_waits_for_the_last_one_to_close():
+    """The last socket that receives frames leaves and the next comes at once, while the old subscription is still
+    closing: the new one is made only once the old one has closed, and the socket waits for the new one."""
+    broker = Broker()
+    broker.close_seconds = 0.3
+    nudge_u1 = {"event": {"type": "notification", "owner_user_id": "u1"}}
+
+    async def main():
+        hub = live_feed.for_this_loop(sessions_ended=lambda claims: [False] * len(claims),
+                                      sees_activity=lambda *a: False, judge_outside=lambda ws: False)
+        hub._connect = broker.client
+        viewer = socket_frames.Viewer(user_id="u1", is_temporary=False, sees_activity=False)
+
+        def join(session_token):
+            return hub.join(_Viewerless(), viewer, session_token=session_token, user_id="u1", is_temporary=False,
+                            refused_outside=False)
+        try:
+            first = join("s1")
+            assert await hub.subscribed()
+            hub.leave(first)
+            second = join("s2")
+            assert await hub.subscribed()
+            assert broker.clients == 2 and broker.most_open == 1 and len(broker.open) == 1
+            broker.publish(EVENTS, nudge_u1)
+            assert await asyncio.wait_for(second.next_frame(), 5) == nudge_u1
+            hub.leave(second)
+        finally:
+            await live_feed.stop()
+
+    asyncio.run(main())
+
+
+def test_a_subscription_waits_for_every_earlier_one_still_closing_and_keeps_its_state():
+    """Sockets come and go while an old subscription is still closing: one reader is cancelled while it waits for
+    that subscription, and the next socket's reader must wait for every earlier one, not only the last. So there is
+    never more than one subscription, and the old one's end does not mark the new one idle (which would refuse every
+    socket after it)."""
+    broker = Broker()
+    broker.close_seconds = 0.3
+    nudge_u1 = {"event": {"type": "notification", "owner_user_id": "u1"}}
+
+    async def main():
+        hub = live_feed.for_this_loop(sessions_ended=lambda claims: [False] * len(claims),
+                                      sees_activity=lambda *a: False, judge_outside=lambda ws: False)
+        hub._connect = broker.client
+        viewer = socket_frames.Viewer(user_id="u1", is_temporary=False, sees_activity=False)
+
+        def join(session_token):
+            return hub.join(_Viewerless(), viewer, session_token=session_token, user_id="u1", is_temporary=False,
+                            refused_outside=False)
+        try:
+            first = join("s1")
+            assert await hub.subscribed()
+            hub.leave(first)              # its subscription closes, slowly
+            second = join("s2")           # its reader waits for that close...
+            hub.leave(second)             # ...and is cancelled while it waits
+            third = join("s3")
+            assert await hub.subscribed()
+            await asyncio.sleep(broker.close_seconds + 0.3)   # every earlier subscription has closed by now
+            assert broker.most_open == 1 and len(broker.open) == 1, (broker.most_open, len(broker.open))
+            assert hub.stats()["subscription"] == live_feed.SUBSCRIBED
+            fourth = join("s4")
+            assert await hub.subscribed(timeout=1), "a socket was refused while the subscription stood"
+            broker.publish(EVENTS, nudge_u1)
+            assert await asyncio.wait_for(third.next_frame(), 5) == nudge_u1
+            assert await asyncio.wait_for(fourth.next_frame(), 5) == nudge_u1
+            hub.leave(third)
+            hub.leave(fourth)
+        finally:
+            await live_feed.stop()
+
+    asyncio.run(main())
+
+
+def test_a_socket_that_ends_before_it_sends_is_sent_nothing_that_was_waiting():
+    """A socket can end (its session, its token) while it still waits for the subscription, before its own task
+    sends anything, with frames already queued: what was queued is not sent after the end."""
+    async def main():
+        hub = live_feed.for_this_loop(sessions_ended=lambda claims: [False] * len(claims),
+                                      sees_activity=lambda *a: False, judge_outside=lambda ws: False)
+        hub._connect = Broker().client
+        viewer = socket_frames.Viewer(user_id="u1", is_temporary=False, sees_activity=False)
+        try:
+            member = hub.join(_Viewerless(), viewer, session_token="s", user_id="u1", is_temporary=False,
+                              refused_outside=False)
+            assert member.sender is None
+            member.offer({"event": {"type": "notification", "owner_user_id": "u1", "n": 1}})
+            member.offer({"event": {"type": "notification", "owner_user_id": "u1", "n": 2}})
+            member.end(live_feed.SESSION_ENDED)
+            assert await asyncio.wait_for(member.next_frame(), 1) is None
+            assert member.close_code == 1000
+            hub.leave(member)
+        finally:
+            await live_feed.stop()
+
+    asyncio.run(main())
+
+
+# --------------------------------------------------------------------------- the denylist, all at once
+
+def test_the_denylist_is_asked_about_every_socket_in_one_call(monkeypatch):
+    from app.core.session_hash_utils import hash_session_token
+    asked = []
+
+    class _Redis:
+        def mget(self, keys):
+            asked.append(list(keys))
+            return ["1" if k.endswith(hash_session_token("out")) else None for k in keys]
+
+    monkeypatch.setattr(auth_service, "redis_client", _Redis())
+    monkeypatch.setattr(auth_service, "_cache_guard_is_open", lambda now: False)
+    real = auth_service.denylisted_tokens
+    assert real(["in", "out", "", None, "in"]) == [False, True, False, False, False]
+    assert len(asked) == 1 and len(asked[0]) == 3
+    assert all(k.startswith("denylist:session:") for k in asked[0])
+    # Redis unreachable, or its guard open: nothing is taken for signed out (as for one session's check).
+    monkeypatch.setattr(auth_service, "redis_client", type("Down", (), {"mget": lambda self, k: 1 / 0})())
+    assert real(["in", "out"]) == [False, False]
+    monkeypatch.setattr(auth_service, "_cache_guard_is_open", lambda now: True)
+    assert real(["in", "out"]) == [False, False]
+
+
+def test_the_monitoring_metrics_report_the_live_sockets():
+    import inspect
+    source = inspect.getsource(S.get_monitoring_metrics)
+    for line in ('"liveSockets": live_sockets["open"]', '"liveSocketsReceiving": live_sockets["receiving"]',
+                 '"liveFeed": live_sockets["subscription"]', "live_sockets = _live_feed.stats()"):
+        assert line in source, line
+    assert live_feed.stats() == {"open": 0, "receiving": 0, "subscription": live_feed.IDLE}

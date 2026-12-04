@@ -477,7 +477,12 @@ def test_the_live_activity_signal_reaches_no_socket_from_outside(monkeypatch):
     import inspect
     endpoint = inspect.getsource(api.websocket_monitor_endpoint)
     assert "_refused_outside = _access.request_refused()" in endpoint
-    assert endpoint.count("_ws_sees_activity, user_id, is_temporary, _refused_outside)") == 2
+    # Asked with the mark at connect, and at each re-check with the mark the socket carries (app/core/live_feed.py).
+    assert endpoint.count("_ws_sees_activity, user_id, is_temporary, _refused_outside)") == 1
+    assert "sees_activity=_ws_sees_activity" in endpoint and "refused_outside=_refused_outside" in endpoint
+    from app.core import live_feed
+    assert inspect.getsource(live_feed._viewer_key).rstrip().endswith(
+        'return member.claims["sub"], member.claims["is_temporary"], member.refused_outside')
 
 
 def test_a_socket_from_outside_carries_the_mark_for_its_whole_life(rule):

@@ -11267,28 +11267,32 @@ async def storage_stats(
 # WebSocket Endpoint for Live Monitoring
 # ==============================================================================
 
-def _ws_session_invalid(session_token: str, user_id: str, is_temporary: bool) -> bool:
-    """Re-check, on a LIVE /ws/monitor socket, whether the session still stands, so the socket can be
-    closed promptly (the handshake only validates at CONNECT). Returns True when the socket should be torn
-    down: for exactly the sessions get_current_user refuses (app/core/live_session.py makes its checks), so
-    a logout, an ended or revoked session, a locked or deactivated account, and a temporary credential that
-    was switched off, finished, went idle past its grace or ran out (its validity window or its hard expiry)
-    each close it. A regular session's row can be inactive while the session is valid (superseded by
-    another sign-in, or idle): as for every other request, only `revoked` ends it, and the token's own end
-    (the handler's exp check) ends the socket. Fails OPEN (returns False) on a transient error so a DB blip
-    can't drop every live socket at once; the next cycle re-checks."""
+def _ws_sessions_ended(claims_list) -> list:
+    """Re-check, for every LIVE /ws/monitor socket of this process at once (app/core/live_feed.py asks every
+    CHECK_SECONDS), whether its session still stands, so the socket can be closed promptly (the handshake only
+    validates at CONNECT). For each socket's claims ({"sub", "session_token", "is_temporary"}), True when the socket
+    should be torn down: for exactly the sessions get_current_user refuses (app/core/live_session.py makes its
+    checks), so a logout, an ended or revoked session, a locked or deactivated account, and a temporary credential
+    that was switched off, finished, went idle past its grace or ran out (its validity window or its hard expiry)
+    each close it. A regular session's row can be inactive while the session is valid (superseded by another
+    sign-in, or idle): as for every other request, only `revoked` ends it, and the token's own end ends the socket.
+    One MGET asks the denylist about every socket and one statement the database (live_session.sessions_live).
+    Fails OPEN (nothing ends) on a transient error so a DB blip can't drop every live socket at once; the next
+    cycle re-checks."""
+    claims_list = list(claims_list)
     try:
         from app.core.database import SessionLocal
-        from app.core.live_session import session_is_live
+        from app.core.live_session import sessions_live
+        from app.services.auth_service import denylisted_tokens
+        denylisted = denylisted_tokens([claims.get("session_token") for claims in claims_list])
         db = SessionLocal()
         try:
-            return not session_is_live(db, {"sub": user_id, "session_token": session_token,
-                                            "is_temporary": bool(is_temporary)})
+            return [not live for live in sessions_live(db, claims_list, denylisted)]
         finally:
             db.close()
-    except Exception as e:
-        print(f"[WS] periodic session re-check error (ignored): {e}")
-        return False
+    except Exception as e:  # noqa: BLE001
+        print(f"[WS] periodic session re-check error (ignored): {type(e).__name__}")
+        return [False] * len(claims_list)
 
 
 def _ws_sees_activity(user_id: str, is_temporary: bool, refused: bool = False) -> bool:
@@ -11333,16 +11337,15 @@ async def websocket_monitor_endpoint(websocket: WebSocket):
     Client must send: {"type": "auth", "token": "JWT_TOKEN_HERE"}
     """
     import asyncio
-    from app.core.database import monitor_redis_client
-    from app.core.monitor_feed import MonitorFeed, SOCKET_REFUSED_CLOSE, SOCKET_SLOTS, TOO_MANY_SOCKETS, slot_key
-    import time as _ws_time
+    from app.core import live_feed as _live_feed
+    from app.core.monitor_feed import SOCKET_REFUSED_CLOSE, SOCKET_SLOTS, TOO_MANY_SOCKETS, slot_key
 
     # Accept the WebSocket connection
     await websocket.accept()
     # What this socket's place is counted against, once it holds one (given back in the finally below), and the
-    # socket's subscription, which a temporary credential's socket never has.
+    # socket as the process's live sockets hold it (left in the finally below).
     slot_of = None
-    feed = None
+    live = member = None
     temporary_credential_id = None
 
     try:
@@ -11510,110 +11513,81 @@ async def websocket_monitor_endpoint(websocket: WebSocket):
         # What this connection receives is decided per frame by app/core/socket_frames.py: the Activity
         # signal only for an administrator's own session, nudges and sign-in frames only for the
         # account they belong to, and nothing of the kind for a temporary credential. Whether the
-        # session may open the Activity page is re-checked with the session itself (below), so a
-        # demoted administrator stops receiving the signal.
+        # session may open the Activity page is re-checked with the session itself (app/core/live_feed.py),
+        # so a demoted administrator stops receiving the signal.
         from app.core import socket_frames as _socket_frames
         from app.core import admin_access as _access
         # Outside the rule: as the gate marked it, or as the rule judges its address and host now. The rule changes
-        # while the socket lives (an administrator's narrowing applies at once), so each re-check below judges it
-        # again; once outside, it stays outside.
+        # while the socket lives (an administrator's narrowing applies at once), so each re-check judges it again
+        # (judge_outside below); once outside, it stays outside.
         _refused_outside = _access.request_refused() or _access.socket_refused(websocket)
         viewer = _socket_frames.Viewer(
             user_id=str(user_id), is_temporary=bool(is_temporary),
             sees_activity=await asyncio.get_event_loop().run_in_executor(
                 None, _ws_sees_activity, user_id, is_temporary, _refused_outside))
 
-        # Subscribe to the Redis channels. Every call on the subscription goes through the feed, one at a time,
-        # and its own client (app/core/monitor_feed.py). A temporary credential's socket receives no frame of
-        # either channel (socket_frames.frame_for), so it subscribes to nothing and holds no connection. It answers
-        # keep-alives and closes when its session ends as get_current_user would end it (revoked or no longer
-        # active, idle past its grace, its credential switched off, finished or run out, its account locked), or
-        # when its token ends.
-        if not is_temporary:
-            feed = MonitorFeed(monitor_redis_client(), _socket_frames.CHANNELS)
-            await asyncio.get_event_loop().run_in_executor(None, feed.subscribe)
-        
+        # The process's live sockets share one Redis subscription, which forwards each socket its own frames, and one
+        # session check every five seconds, which closes each socket whose session get_current_user would refuse
+        # (signed out, revoked, its account locked or deactivated; a temporary credential's session no longer
+        # active, idle past its grace, or its credential switched off, finished or run out); the socket also closes
+        # at its token's end (app/core/live_feed.py). A temporary credential's socket receives no frame of either
+        # channel (socket_frames.frame_for), so it is given none and does not wait for the subscription; it answers
+        # keep-alives and closes as every socket does.
+        live = _live_feed.for_this_loop(sessions_ended=_ws_sessions_ended, sees_activity=_ws_sees_activity,
+                                        judge_outside=_access.socket_refused)
+        member = live.join(websocket, viewer, session_token=session_token, user_id=str(user_id),
+                           is_temporary=bool(is_temporary), refused_outside=_refused_outside, ends_at=token_exp)
+        if member.receives and not await live.subscribed():
+            raise RuntimeError("the live sockets' subscription is not standing")
+
         # Create tasks for sending and receiving
         async def send_events():
-            """Forward Redis pub/sub events to WebSocket client."""
-            # The handshake validates the session once; this socket is now app-wide and long-lived
-            # (its whole session, up to the token's exp), so re-check revocation periodically and tear
-            # it down promptly when the session is logged out / terminated / locked. Without this a
-            # revoked session (an admin's, streaming the whole fleet feed) would keep receiving events
-            # until natural expiry, and the "terminate sessions" control would not cut the live socket.
-            nonlocal viewer, _refused_outside
-            # Re-checked every five seconds by the clock: a loop takes about a tenth of a second when the
-            # executor is free, and much longer when it is busy.
-            checked_at = _ws_time.monotonic()
+            """Forward this socket's frames to the WebSocket client, until the socket is to close."""
             while True:
+                frame = await member.next_frame()
+                if frame is None:
+                    return
                 try:
-                    # The token's own end closes the socket, whatever the session's row says.
-                    if token_exp and _ws_time.time() >= token_exp:
-                        break
-                    if _ws_time.monotonic() - checked_at >= 5:
-                        checked_at = _ws_time.monotonic()
-                        revoked = await asyncio.get_event_loop().run_in_executor(
-                            None, _ws_session_invalid, session_token, user_id, is_temporary)
-                        if revoked:
-                            print("[WS] session revoked/terminated; closing live socket")
-                            break
-                        _refused_outside = _refused_outside or _access.socket_refused(websocket)
-                        if viewer.sees_activity and not await asyncio.get_event_loop().run_in_executor(
-                                None, _ws_sees_activity, user_id, is_temporary, _refused_outside):
-                            viewer = viewer._replace(sees_activity=False)
-                    if feed is None:
-                        # Nothing to forward: wait as long as a poll would, then check again.
-                        await asyncio.sleep(0.11)
-                        continue
-                    # Get message from Redis (non-blocking with timeout)
-                    message = await asyncio.get_event_loop().run_in_executor(None, feed.poll, 0.1)
-
-                    if message and message['type'] == 'message':
-                        # The frame this connection may receive for the message, if any.
-                        frame = _socket_frames.frame_for(viewer, message.get('channel'),
-                                                         json.loads(message['data']))
-                        if frame is not None:
-                            await websocket.send_json(frame)
-
-                    await asyncio.sleep(0.01)  # Small delay to prevent busy loop
-
+                    await websocket.send_json(frame)
                 except Exception as e:
-                    print(f"Error forwarding event: {e}")
-                    break
-        
+                    print(f"Error forwarding event: {type(e).__name__}")
+                    return
+
         async def receive_messages():
             """Receive messages from WebSocket client (for keepalive/commands)."""
             while True:
                 try:
                     data = await websocket.receive_json()
-                    
+
                     # Handle ping/pong for keepalive
                     if data.get("type") == "ping":
                         await websocket.send_json({
                             "type": "pong",
                             "timestamp": datetime.now(timezone.utc).isoformat()
                         })
-                    
+
                 except WebSocketDisconnect:
                     break
                 except Exception as e:
                     print(f"Error receiving message: {e}")
                     break
-        
+
         # Run both tasks concurrently
         send_task = asyncio.create_task(send_events())
+        # The socket's end (its session's, its token's, or its falling too far behind) stops the sending at once.
+        member.sender = send_task
         receive_task = asyncio.create_task(receive_messages())
-        
+
         # Wait for either task to complete (usually due to disconnect)
         done, pending = await asyncio.wait(
             [send_task, receive_task],
             return_when=asyncio.FIRST_COMPLETED
         )
-        
+
         # Cancel remaining tasks
         for task in pending:
             task.cancel()
-        
+
     except WebSocketDisconnect:
         print(f"WebSocket disconnected for user {user_id if 'user_id' in locals() else 'unknown'}")
     except Exception as e:
@@ -11631,16 +11605,15 @@ async def websocket_monitor_endpoint(websocket: WebSocket):
         # The socket's slot first, so nothing below can keep it from being given back.
         if slot_of is not None:
             SOCKET_SLOTS.give_back(slot_of)
-        # Cleanup. The task that polled may be cancelled with a poll still running in its thread; the feed's
-        # close waits for that poll, and no later one touches the subscription.
+        # Then its place among the process's live sockets: its last frames, its session check and, with the last
+        # socket that receives frames, the subscription.
+        close_code = 1000
+        if member is not None:
+            close_code = member.close_code
+            live.leave(member)
+
         try:
-            if feed is not None:
-                await asyncio.get_event_loop().run_in_executor(None, feed.close)
-        except Exception:
-            pass
-        
-        try:
-            await websocket.close()
+            await websocket.close(code=close_code)
         except:
             pass
 
@@ -29621,7 +29594,12 @@ async def get_monitoring_metrics(
         # no trace but a 503 in the access log.
         active_operations = get_active_operations_count()
         transfers = transfer_admission.stats()
-        
+        # The live sockets this process holds open, how many of them receive frames, and what their one shared
+        # subscription is doing (subscribed, connecting, down, or idle with none open): app/core/live_feed.py. This
+        # process's only: with the administration on demand (app/api/admin_server.py), its own process answers.
+        from app.core import live_feed as _live_feed
+        live_sockets = _live_feed.stats()
+
         # Total files
         total_files = db.query(func.count(File.id)).scalar() or 0
         
@@ -29641,6 +29619,9 @@ async def get_monitoring_metrics(
             "transfersAdmitted": transfers["admitted"],
             "transfersRefused": transfers["refused"],
             "transfersRefusedOverShare": transfers["refused_over_share"],
+            "liveSockets": live_sockets["open"],
+            "liveSocketsReceiving": live_sockets["receiving"],
+            "liveFeed": live_sockets["subscription"],
             "totalFiles": total_files
             # Timestamp removed: Including timestamp prevents ETag caching since it changes every request
             # Frontend can add timestamp when displaying if needed
@@ -31882,6 +31863,16 @@ def _say_the_passkeys_made_at_another_address() -> None:
         print(f"⚠ passkeys made at another address were not counted: {e}")
 
 
+async def _stop_live_sockets() -> None:
+    """At the server's end: its live sockets close, and their shared subscription and session check stop
+    (app/core/live_feed.py). Never keeps the server from stopping."""
+    from app.core import live_feed
+    try:
+        await asyncio.wait_for(live_feed.stop(), 5.0)
+    except Exception as e:  # noqa: BLE001
+        print(f"⚠ the live sockets did not stop cleanly ({type(e).__name__})")
+
+
 @asynccontextmanager
 async def _on_demand_administration_lifespan(app: FastAPI):
     """The start and the end of the administration's own process on demand (app/api/admin_server.py).
@@ -31946,6 +31937,7 @@ async def _on_demand_administration_lifespan(app: FastAPI):
                   "The administration's record was already closed")
         except Exception as e:  # noqa: BLE001 -- its tokens end with the run; the backstops close the record
             print(f"⚠ The administration's record was not closed ({type(e).__name__})")
+        await _stop_live_sockets()
         settings_registry.stop()
         audit_privacy.stop()
 
@@ -32162,6 +32154,7 @@ async def lifespan(app: FastAPI):
         await retention_task
     except asyncio.CancelledError:
         pass
+    await _stop_live_sockets()
     settings_registry.stop()
     audit_privacy.stop()
 

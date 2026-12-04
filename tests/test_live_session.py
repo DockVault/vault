@@ -51,6 +51,7 @@ def _now():
 def db(monkeypatch):
     denylisted = set()
     monkeypatch.setattr("app.services.auth_service.is_token_denylisted", lambda t: t in denylisted)
+    monkeypatch.setattr("app.services.auth_service.denylisted_tokens", lambda ts: [t in denylisted for t in ts])
     monkeypatch.setattr("app.core.temp_scope.attach_scope", lambda db, user, cred: None)
     with tempfile.TemporaryDirectory() as tmp:
         # The check runs in a worker thread when the application asks it (see the last test).
@@ -250,6 +251,11 @@ def _(db):
     return _regular(db, _account(db)), True
 
 
+# The cases that switch the deployment's profile: one setting for every socket of the deployment, so they are asked
+# together on their own (test_on_a_deployment_now_personal_the_one_check_ends_every_temporary_session_together).
+SET_THE_PROFILE = {name for name in CASES if name.endswith("on a deployment now personal")}
+
+
 @pytest.mark.parametrize("name", sorted(CASES))
 def test_the_check_agrees_with_get_current_user(db, name):
     claims, expected = CASES[name](db)
@@ -272,15 +278,141 @@ class _Borrowed:
 
 @pytest.mark.parametrize("name", sorted(CASES))
 def test_the_live_sockets_check_every_five_seconds_ends_what_get_current_user_refuses(db, monkeypatch, name):
-    """An open live socket asks every five seconds whether its session still stands (_ws_session_invalid), and closes
-    when it does not: for every session get_current_user refuses, and for none it admits. A temporary credential's
-    session that ran out (its validity window or its hard expiry), finished, went idle past its grace, or whose
-    credential was switched off or deleted, ended its requests but not its open socket."""
+    """The open live sockets ask every five seconds, all together, whether their sessions still stand
+    (_ws_sessions_ended), and each closes when its own does not: for every session get_current_user refuses, and for
+    none it admits. A temporary credential's session that ran out (its validity window or its hard expiry),
+    finished, went idle past its grace, or whose credential was switched off or deleted, ended its requests but not
+    its open socket."""
     from app.core import database
     claims, expected = CASES[name](db)
     monkeypatch.setattr(database, "SessionLocal", lambda: _Borrowed(db))
-    ended = S._ws_session_invalid(claims["session_token"], claims["sub"], claims["is_temporary"])
-    assert ended is (not expected), name
+    assert S._ws_sessions_ended([claims]) == [not expected], name
+
+
+def _statements(db):
+    seen = []
+
+    def count(conn, cursor, statement, parameters, context, executemany):
+        seen.append(statement)
+    sa.event.listen(db.get_bind(), "before_cursor_execute", count)
+    return seen, lambda: sa.event.remove(db.get_bind(), "before_cursor_execute", count)
+
+
+def test_every_case_at_once_has_each_its_own_answer_in_one_statement(db, monkeypatch):
+    """Asked together, in one statement, every case gets the answer it gets alone, and the answer get_current_user
+    gives: one socket's session never decides another's."""
+    from app.core import database
+    built = [(name, *CASES[name](db)) for name in sorted(set(CASES) - SET_THE_PROFILE)]
+    # Every case twice over, interleaved: two tabs of each session.
+    claims_list = [claims for _name, claims, _expected in built] * 2
+    expected = [want for _name, _claims, want in built] * 2
+    monkeypatch.setattr(database, "SessionLocal", lambda: _Borrowed(db))
+    seen, stop = _statements(db)
+    try:
+        ended = S._ws_sessions_ended(claims_list)
+    finally:
+        stop()
+    assert ended == [not want for want in expected], [n for (n, _c, w), e in zip(built * 2, ended) if e is w]
+    assert len(seen) == 1, seen
+
+
+def test_on_a_deployment_now_personal_the_one_check_ends_every_temporary_session_together(db, monkeypatch):
+    """Switched to the personal profile, the check of all the sockets at once ends every temporary credential's
+    socket, each live one included, and every other socket keeps the answer it has alone; switched back, each
+    temporary one stands again as before. The same answers session_is_live gives each alone."""
+    from app.core import database
+    built = [(name, *CASES[name](db)) for name in sorted(set(CASES) - SET_THE_PROFILE)]
+    claims_list = [claims for _name, claims, _expected in built]
+    assert any(want and claims["is_temporary"] for _name, claims, want in built if "is_temporary" in claims)
+    monkeypatch.setattr(database, "SessionLocal", lambda: _Borrowed(db))
+    for profile in ("personal", "standard"):
+        monkeypatch.setattr(settings, "deployment_profile", profile)
+        expected = [want and not (profile == "personal" and claims.get("is_temporary", False))
+                    for _name, claims, want in built]
+        ended = S._ws_sessions_ended(claims_list)
+        assert ended == [not want for want in expected], (profile, [n for (n, _c, w), e in zip(built, ended)
+                                                                      if e is w])
+        assert [ls.session_is_live(db, claims) for claims in claims_list] == expected, profile
+
+
+@pytest.mark.parametrize("sockets", [1, 40, 600])
+def test_one_statement_asks_after_every_socket_whatever_their_number(db, monkeypatch, sockets):
+    from app.core import database
+    user = _account(db)
+    claims_list = [_regular(db, user) for _ in range(sockets)]
+    monkeypatch.setattr(database, "SessionLocal", lambda: _Borrowed(db))
+    seen, stop = _statements(db)
+    try:
+        ended = S._ws_sessions_ended(claims_list)
+    finally:
+        stop()
+    assert ended == [False] * sockets
+    assert len(seen) == 1, len(seen)
+
+
+def test_a_very_large_check_is_split_into_statements_of_a_bounded_size(db, monkeypatch):
+    from app.core import database
+    monkeypatch.setattr(ls, "SESSIONS_PER_STATEMENT", 7)
+    user = _account(db)
+    claims_list = [_regular(db, user) for _ in range(20)]
+    db.query(ActiveSession).filter(ActiveSession.session_token == hash_session_token(
+        claims_list[13]["session_token"])).update({"revoked": True})
+    db.commit()
+    monkeypatch.setattr(database, "SessionLocal", lambda: _Borrowed(db))
+    seen, stop = _statements(db)
+    try:
+        ended = S._ws_sessions_ended(claims_list)
+    finally:
+        stop()
+    assert ended == [i == 13 for i in range(20)]
+    assert len(seen) == 3, len(seen)
+
+
+def test_a_denylisted_or_unreadable_session_is_ended_without_being_asked(db, monkeypatch):
+    from app.core import database
+    signed_in = _regular(db, _account(db))
+    denied = _regular(db, _account(db))
+    db.denylisted.add(denied["session_token"])
+    bad = dict(signed_in, sub="not-an-id")
+    empty = dict(signed_in, session_token="")
+    monkeypatch.setattr(database, "SessionLocal", lambda: _Borrowed(db))
+    assert S._ws_sessions_ended([signed_in, denied, bad, empty]) == [False, True, True, True]
+    assert S._ws_sessions_ended([]) == []
+    # Asked of the database: only the session that may stand.
+    asked = []
+    real = ls.sessions_live
+
+    def spy(db_, claims_list, denylisted):
+        asked.append([c["session_token"] for c, d in zip(claims_list, denylisted) if not d])
+        return real(db_, claims_list, denylisted)
+    monkeypatch.setattr(ls, "sessions_live", spy)
+    S._ws_sessions_ended([signed_in, denied])
+    assert asked == [[signed_in["session_token"]]]
+
+
+def test_a_session_row_of_another_account_than_the_token_names_is_asked_alone(db, monkeypatch):
+    """No sign-in writes such a row; if one were read, the answer is session_is_live's for it, asked on its own."""
+    from app.core import database
+    owner, other = _account(db), _account(db, is_active=False)
+    claims = _regular(db, owner)
+    crossed = dict(claims, sub=str(other.id))
+    alone = [ls.session_is_live(db, claims), ls.session_is_live(db, crossed)]
+    monkeypatch.setattr(database, "SessionLocal", lambda: _Borrowed(db))
+    assert S._ws_sessions_ended([claims, crossed]) == [not live for live in alone] == [False, True]
+
+
+def test_the_batched_check_reads_the_columns_the_single_check_reads():
+    """session_is_live and sessions_live make the same checks, so they read the same columns (a check added to one
+    reads a column the other would not)."""
+    import inspect
+    single, batched = inspect.getsource(ls.session_is_live), inspect.getsource(ls.sessions_live)
+    for column in ("ActiveSession.revoked", "ActiveSession.last_activity", "ActiveSession.is_active",
+                   "TemporaryCredential.is_active", "TemporaryCredential.slot_released_at",
+                   "TemporaryCredential.deactivate_at", "TemporaryCredential.expires_at",
+                   "User.is_active", "User.is_locked", "User.locked_until"):
+        assert column in single and column in batched, column
+    assert 'os.getenv("TEMP_CRED_SESSION_GRACE_MINUTES", "65")' in single
+    assert 'os.getenv("TEMP_CRED_SESSION_GRACE_MINUTES", "65")' in batched
 
 
 def test_a_temporary_credentials_session_on_a_deployment_now_personal_is_refused_as_an_ended_one(db, monkeypatch):

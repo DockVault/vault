@@ -248,8 +248,8 @@ def test_a_rollback_that_fails_does_not_hide_what_the_work_raised():
 
 
 def test_the_work_is_not_queued_behind_the_loops_default_executor():
-    """The /ws/monitor poller parks threads in the event loop's default executor for as long as it polls. Work run
-    here does not wait for them: it has a pool of its own."""
+    """Whatever parks threads in the event loop's default executor (each /ws/monitor socket's poll once did, for as
+    long as it polled), work run here does not wait for them: it has a pool of its own."""
     release = threading.Event()
     timer = threading.Timer(3.0, release.set)
 

@@ -1,11 +1,11 @@
-"""A live socket's subscription is used one call at a time, and from a Redis client of its own, offline.
+"""How many live sockets an account may hold, and how a socket joins the process's shared subscription, offline.
 
-The /ws/monitor endpoint polls its subscription from executor threads and closes it in another. Cancelling the
-polling task leaves a poll running in its thread, so the close must wait for it: two calls on one redis-py
-PubSub at once let the poll open the closed subscription's connection again after it went back to the pool,
-under whoever took it next. app/core/monitor_feed.py holds one lock across every call; a poll after the close
-touches nothing. The subscription is made from database.monitor_redis_client, whose pool is not the one the
-server's commands use.
+The /ws/monitor endpoint checks a socket's session once at its handshake, takes the socket's place (an account holds
+at most SOCKETS_PER_ACCOUNT in a process: app/core/monitor_feed.py), and then joins the process's live sockets
+(app/core/live_feed.py), which forward it its frames from one Redis subscription and check every socket's session
+together every five seconds. The socket itself makes no Redis call and holds no subscription; it gives its place back
+first whichever way it ends, then leaves. What the shared subscription and the check do is tested in
+tests/test_live_feed.py; which sessions the check ends, in tests/test_live_session.py.
 """
 import ast
 import threading
@@ -23,103 +23,32 @@ pytestmark = pytest.mark.unit
 ROOT = Path(__file__).resolve().parents[1]
 
 
-class _Watched:
-    """A PubSub that records each call, and any call made while another is still running."""
-
-    def __init__(self, poll_seconds=0.3):
-        self.calls = []
-        self.overlaps = []
-        self._inside = 0
-        self._guard = threading.Lock()
-        self.poll_seconds = poll_seconds
-        self.polling = threading.Event()
-
-    def _enter(self, name):
-        with self._guard:
-            if self._inside:
-                self.overlaps.append(name)
-            self._inside += 1
-            self.calls.append(name)
-
-    def _leave(self):
-        with self._guard:
-            self._inside -= 1
-
-    def subscribe(self, *channels):
-        self._enter("subscribe")
-        self._leave()
-
-    def get_message(self, ignore_subscribe_messages, timeout):
-        self._enter("get_message")
-        self.polling.set()
-        time.sleep(self.poll_seconds)
-        self._leave()
-        return None
-
-    def unsubscribe(self):
-        self._enter("unsubscribe")
-        self._leave()
-
-    def close(self):
-        self._enter("close")
-        self._leave()
-
-
-class _Client:
-    def __init__(self, pubsub):
-        self._pubsub = pubsub
-
-    def pubsub(self):
-        return self._pubsub
-
-
-def test_the_close_waits_for_a_poll_in_flight_and_no_later_poll_touches_the_subscription():
-    from app.core.monitor_feed import MonitorFeed
-    watched = _Watched()
-    feed = MonitorFeed(_Client(watched), ["a", "b"])
-    feed.subscribe()
-    poller = threading.Thread(target=feed.poll, args=(0.1,))
-    poller.start()
-    assert watched.polling.wait(5)
-    # The socket goes: its teardown closes the feed while the poll is still running in its thread.
-    feed.close()
-    poller.join(5)
-    assert watched.overlaps == [], watched.calls
-    assert watched.calls == ["subscribe", "get_message", "unsubscribe", "close"]
-    # A poll that starts after the close (a cancelled task's thread that only now runs) does nothing.
-    assert feed.poll(0.1) is None
-    feed.close()
-    assert watched.calls == ["subscribe", "get_message", "unsubscribe", "close"]
-
-
-def test_many_polls_and_a_close_from_many_threads_never_overlap():
-    from app.core.monitor_feed import MonitorFeed
-    watched = _Watched(poll_seconds=0.01)
-    feed = MonitorFeed(_Client(watched), ["a"])
-    feed.subscribe()
-    threads = [threading.Thread(target=feed.poll, args=(0.01,)) for _ in range(20)]
-    for t in threads:
-        t.start()
-    feed.close()
-    for t in threads:
-        t.join(5)
-    assert watched.overlaps == [], watched.calls
-    assert watched.calls.count("close") == 1 and watched.calls[-1] == "close"
-
-
-def test_the_subscriptions_client_has_a_pool_of_its_own():
+def test_the_subscriptions_client_is_an_asyncio_client_with_a_pool_of_its_own():
+    import redis.asyncio as redis_asyncio
     from app.core import database
     shared = database._require_redis_client()
-    own = database.monitor_redis_client()
-    assert own is not shared
+    own = database.live_feed_redis()
+    assert isinstance(own, redis_asyncio.Redis)
     assert own.connection_pool is not shared.connection_pool
-    assert own is database.monitor_redis_client()
-    # The same settings as the server's client.
+    # A new client each time: the subscription closes its own when it ends, and a new one is made for the next.
+    again = database.live_feed_redis()
+    assert again is not own and again.connection_pool is not own.connection_pool
+    # The same server, credentials and timeouts as the server's client.
     keys = ("host", "port", "db", "password", "decode_responses", "socket_connect_timeout", "socket_timeout",
-            "socket_keepalive", "health_check_interval")
+            "socket_keepalive")
     mine, theirs = own.connection_pool.connection_kwargs, shared.connection_pool.connection_kwargs
     assert {k: mine.get(k) for k in keys} == {k: theirs.get(k) for k in keys}
-    assert own.connection_pool.connection_class is shared.connection_pool.connection_class
+    # One connection at most; no retry and no health check inside the client: the subscription does both itself.
+    assert database.LIVE_FEED_MAX_CONNECTIONS == 1
+    assert own.connection_pool.max_connections == 1
+    assert mine.get("health_check_interval") == 0
+    assert own.get_retry()._retries == 0
+
+
+def test_the_subscriptions_pool_takes_its_size_from_the_constant(monkeypatch):
+    from app.core import database
+    monkeypatch.setattr(database, "LIVE_FEED_MAX_CONNECTIONS", 7)
+    assert database.live_feed_redis().connection_pool.max_connections == 7
 
 
 def _handler():
@@ -128,31 +57,57 @@ def _handler():
                 if isinstance(n, ast.AsyncFunctionDef) and n.name == "websocket_monitor_endpoint")
 
 
-def test_the_socket_subscribes_through_the_feed_on_its_own_client_and_closes_it():
+def _try_with_finally(handler):
+    return next(n for n in handler.body if isinstance(n, ast.Try) and n.finalbody)
+
+
+def test_the_socket_makes_no_redis_call_and_holds_no_subscription_of_its_own():
     handler = _handler()
     src = ast.unparse(handler)
-    # No subscription of the server's shared client, and no call on a bare PubSub.
-    assert "redis_client.pubsub" not in src and "pubsub." not in src
-    assert "MonitorFeed(monitor_redis_client()" in src
-    # Every use of the subscription goes through the feed: subscribe, poll and close, each off the event loop.
-    for call in ("feed.subscribe", "feed.poll", "feed.close"):
-        assert f"run_in_executor(None, {call}" in src, call
-    final = next(n for n in ast.walk(handler) if isinstance(n, ast.Try) and n.finalbody)
-    # After the socket's slot is given back (its first statement), the feed is closed.
-    assert "feed.close" in ast.unparse(final.finalbody[1])
+    assert "redis" not in src.lower() and "pubsub" not in src and "MonitorFeed" not in src
+    # Off the event loop only once, at the handshake (the Activity right); nothing per frame, nothing per tick.
+    assert src.count("run_in_executor(") == 1
+    assert "run_in_executor(None, _ws_sees_activity, user_id, is_temporary, _refused_outside)" in src
+    # It joins the process's live sockets with its own session, its viewer, its outside-the-rule mark and its
+    # token's end ...
+    assert ("member = live.join(websocket, viewer, session_token=session_token, user_id=str(user_id), "
+            "is_temporary=bool(is_temporary), refused_outside=_refused_outside, ends_at=token_exp)") in src
+    assert ("live = _live_feed.for_this_loop(sessions_ended=_ws_sessions_ended, sees_activity=_ws_sees_activity, "
+            "judge_outside=_access.socket_refused)") in src
+    # ... after its place is taken, and leaves in the finally, after the place is given back.
+    assert src.index("slot_of = slot_key(") < src.index("live.join(")
+    final = _try_with_finally(handler).finalbody
+    assert "live.leave(member)" in ast.unparse(final[1:])
+    assert "live.leave" not in ast.unparse(final[0])
 
 
-def test_a_subscribe_that_runs_after_the_close_touches_nothing():
-    # The executor thread of a subscribe may start only after the socket has gone and the feed was closed.
-    from app.core.monitor_feed import MonitorFeed
-    watched = _Watched()
-    feed = MonitorFeed(_Client(watched), ["a"])
-    feed.close()
-    feed.subscribe()
-    assert watched.calls == ["unsubscribe", "close"], watched.calls
+def test_a_socket_that_receives_frames_opens_only_on_a_standing_subscription():
+    # As when each socket subscribed for itself: a socket that cannot have its frames is refused (the handler's
+    # "Internal error" and close); a temporary credential's socket receives none, so it does not wait for one.
+    handler = _handler()
+    body = _try_with_finally(handler).body
+    waits = [n for n in body if isinstance(n, ast.If) and "live.subscribed()" in ast.unparse(n.test)]
+    assert len(waits) == 1
+    assert ast.unparse(waits[0].test) == "member.receives and (not await live.subscribed())"
+    assert isinstance(waits[0].body[0], ast.Raise) and not waits[0].orelse
+    joins = [k for k, n in enumerate(body) if "live.join(" in ast.unparse(n)]
+    assert joins and joins[0] + 1 == body.index(waits[0])
 
 
-# --- How many live sockets an account may hold, and how often a socket asks whether its session still stands ---
+def test_the_socket_sends_its_own_frames_and_is_stopped_when_it_is_ended():
+    handler = _handler()
+    send_events = next(n for n in ast.walk(handler) if isinstance(n, ast.AsyncFunctionDef) and n.name == "send_events")
+    src = ast.unparse(send_events)
+    assert "frame = await member.next_frame()" in src
+    assert src.index("if frame is None:") < src.index("await websocket.send_json(frame)")
+    body = ast.unparse(_try_with_finally(handler).body)
+    assert body.index("send_task = asyncio.create_task(send_events())") < body.index("member.sender = send_task")
+    # The close says why the socket ended (too far behind its frames, or any other end).
+    assert "close_code = member.close_code" in ast.unparse(_try_with_finally(handler).finalbody)
+    assert "await websocket.close(code=close_code)" in ast.unparse(_try_with_finally(handler).finalbody)
+
+
+# --- How many live sockets an account may hold ---
 
 def test_an_account_holds_at_most_its_number_of_sockets_and_each_ending_gives_one_back():
     from app.core.monitor_feed import SOCKETS_PER_ACCOUNT, SocketSlots
@@ -193,18 +148,14 @@ def test_sockets_taken_and_given_back_from_many_threads_keep_the_count():
     assert slots.held("ana") == 0 and got
 
 
-def _try_with_finally(handler):
-    return next(n for n in handler.body if isinstance(n, ast.Try) and n.finalbody)
-
-
 def test_the_socket_takes_a_slot_after_its_session_is_checked_and_always_gives_it_back():
     handler = _handler()
     src = ast.unparse(handler)
-    # Nothing holds a slot before the socket's session is checked; the slot is taken before the socket
-    # subscribes, and a socket past the number is told why and closed.
+    # Nothing holds a slot before the socket's session is checked; the slot is taken before the socket joins the
+    # process's live sockets, and a socket past the number is told why and closed.
     assert src.index("slot_of = None") < src.index("try:")
     take = src.index("if not SOCKET_SLOTS.take(slot_key(user_id, temporary_credential_id if is_temporary else None)):")
-    assert src.index("verify_access_token(token)") < take < src.index("MonitorFeed(")
+    assert src.index("verify_access_token(token)") < take < src.index("live.join(")
     refusal = src[take:src.index("slot_of = slot_key(user_id, temporary_credential_id if is_temporary else None)")]
     assert "'message': TOO_MANY_SOCKETS" in refusal and "return" in refusal
     # Closed with a code of its own, after the sentence, so the web app can tell it from any other close.
@@ -218,24 +169,6 @@ def test_the_socket_takes_a_slot_after_its_session_is_checked_and_always_gives_i
     from app.core.monitor_feed import TOO_MANY_SOCKETS
     assert TOO_MANY_SOCKETS == "Too many live connections for this account; close another tab."
 
-
-def test_the_socket_asks_whether_its_session_stands_every_five_seconds_by_the_clock():
-    src = ast.unparse(_handler())
-    assert "loops" not in src
-    assert "if _ws_time.monotonic() - checked_at >= 5:" in src
-    send_events = src[src.index("async def send_events"):src.index("async def receive_messages")]
-    assert send_events.index("checked_at = _ws_time.monotonic()") < send_events.index("_ws_session_invalid")
-
-
-def test_the_live_sockets_pool_states_its_size():
-    from app.core import database
-    assert database.MONITOR_MAX_CONNECTIONS == 100
-    own = database.monitor_redis_client()
-    assert own.connection_pool.max_connections == database.MONITOR_MAX_CONNECTIONS
-
-
-
-# --- Where the slot is taken and given back, and the timed check (each a statement of its own) ---
 
 def test_the_socket_takes_its_slot_once_and_gives_it_back_once():
     src = ast.unparse(_handler())
@@ -253,42 +186,6 @@ def test_the_slot_is_taken_after_every_session_check_and_recorded_at_once():
               and any(h.type is not None and ast.unparse(h.type) == "ValueError" for h in n.handlers)]
     assert checks and "Account inactive or locked" in ast.unparse(checks[-1])
     assert ast.unparse(body[i + 1]) == "slot_of = slot_key(user_id, temporary_credential_id if is_temporary else None)"
-
-
-def test_every_socket_asks_after_its_own_session_and_closes_on_the_answer():
-    # The check is asked for this socket's own session, as temporary or not, and a "no longer stands" closes every
-    # socket, a temporary one included. Asked as a regular session, a temporary credential that ran out keeps its
-    # socket; that is what tests/test_live_session.py holds the check itself to.
-    send_events = next(n for n in ast.walk(_handler())
-                       if isinstance(n, ast.AsyncFunctionDef) and n.name == "send_events")
-    calls = [n for n in ast.walk(send_events) if isinstance(n, ast.Call)
-             and any(isinstance(a, ast.Name) and a.id == "_ws_session_invalid" for a in n.args)]
-    assert len(calls) == 1, [ast.unparse(c) for c in calls]
-    assert [ast.unparse(a) for a in calls[0].args] == [
-        "None", "_ws_session_invalid", "session_token", "user_id", "is_temporary"], ast.unparse(calls[0])
-    answers = [n for n in ast.walk(send_events) if isinstance(n, ast.Assign) and calls[0] in ast.walk(n.value)]
-    assert len(answers) == 1 and ast.unparse(answers[0].targets[0]) == "revoked"
-    closes = [n for n in ast.walk(send_events) if isinstance(n, ast.If) and ast.unparse(n.test) == "revoked"]
-    assert len(closes) == 1 and isinstance(closes[0].body[-1], ast.Break), [ast.unparse(n) for n in closes]
-    # The answer is acted on as given: the close is the very next statement, so nothing can rebind it between.
-    block = next(stmts for n in ast.walk(send_events) for field in ("body", "orelse", "finalbody")
-                 for stmts in [getattr(n, field, None)] if isinstance(stmts, list) and answers[0] in stmts)
-    i = block.index(answers[0])
-    assert i + 1 < len(block) and block[i + 1] is closes[0], ast.unparse(block[i + 1]) if i + 1 < len(block) else ""
-
-
-def test_the_timed_check_restarts_its_clock_each_time():
-    send_events = next(n for n in ast.walk(_handler())
-                       if isinstance(n, ast.AsyncFunctionDef) and n.name == "send_events")
-    ifs = [n for n in ast.walk(send_events) if isinstance(n, ast.If) and "checked_at >= 5" in ast.unparse(n.test)]
-    assert len(ifs) == 1 and ast.unparse(ifs[0].body[0]) == "checked_at = _ws_time.monotonic()"
-
-
-def test_the_live_sockets_pool_takes_its_size_from_the_constant(monkeypatch):
-    from app.core import database
-    monkeypatch.setattr(database, "_monitor_redis_client", None)
-    monkeypatch.setattr(database, "MONITOR_MAX_CONNECTIONS", 7)
-    assert database.monitor_redis_client().connection_pool.max_connections == 7
 
 
 # --- A temporary credential's sockets: counted on their own, and given nothing to forward ---
@@ -336,29 +233,6 @@ def test_the_handler_counts_a_temporary_session_by_its_credential():
     assert src.index("temporary_credential_id = _sess[1]") < src.index("SOCKET_SLOTS.take(")
 
 
-def test_a_temporary_session_builds_no_feed_and_polls_nothing():
-    handler = _handler()
-    body = _try_with_finally(handler).body
-    feed_if = [n for n in body if isinstance(n, ast.If) and "MonitorFeed(" in ast.unparse(n)]
-    assert len(feed_if) == 1 and ast.unparse(feed_if[0].test) == "not is_temporary", "the feed is built for every session"
-    assert not feed_if[0].orelse
-    send_events = next(n for n in ast.walk(handler) if isinstance(n, ast.AsyncFunctionDef) and n.name == "send_events")
-    src = ast.unparse(send_events)
-    # With no feed the loop waits and checks again, before it would poll; the token's end and the timed session
-    # check come before that, so a socket with no feed is still closed when its session ends.
-    no_feed = src.index("if feed is None:")
-    assert src.index("if token_exp and _ws_time.time() >= token_exp:") < no_feed
-    assert src.index("if _ws_time.monotonic() - checked_at >= 5:") < no_feed < src.index("feed.poll")
-    branch = next(n for n in ast.walk(send_events) if isinstance(n, ast.If) and ast.unparse(n.test) == "feed is None")
-    first = branch.body[0]
-    assert isinstance(first, ast.Expr) and isinstance(first.value, ast.Await), ast.unparse(first)
-    call = first.value.value
-    assert ast.unparse(call.func) == "asyncio.sleep" and len(call.args) == 1
-    assert isinstance(call.args[0], ast.Constant) and call.args[0].value >= 0.1, ast.unparse(call)
-    assert ast.unparse(branch.body[-1]) == "continue"
-    assert "if feed is not None:" in ast.unparse(_try_with_finally(handler).finalbody)
-
-
 def test_a_refused_socket_is_logged_without_naming_its_session():
     # The refusal's log line is one plain sentence: no account, credential or other value formatted into it.
     handler = _handler()
@@ -371,21 +245,21 @@ def test_a_refused_socket_is_logged_without_naming_its_session():
 
 # --- The session's end ---
 
-def test_the_socket_closes_at_its_tokens_end():
-    handler = _handler()
-    src = ast.unparse(handler)
+def test_the_socket_is_given_its_tokens_end():
+    src = ast.unparse(_handler())
     assert "token_exp = payload.get('exp')" in src
-    send_events = ast.unparse(next(n for n in ast.walk(handler)
-                                   if isinstance(n, ast.AsyncFunctionDef) and n.name == "send_events"))
-    end = send_events.index("if token_exp and _ws_time.time() >= token_exp:")
-    assert send_events[end:].split("\n", 2)[1].strip() == "break"
-    assert end < send_events.index("checked_at >= 5")
+    assert "ends_at=token_exp)" in src
+
+
+def test_the_check_asks_every_five_seconds():
+    from app.core import live_feed
+    assert live_feed.CHECK_SECONDS == 5.0
 
 
 @pytest.mark.parametrize("temporary", [False, True])
 def test_the_re_check_keeps_the_socket_when_the_database_cannot_be_asked(monkeypatch, temporary):
     # Which sessions the re-check ends is held to get_current_user's refusals, case by case, on real tables, in
-    # tests/test_live_session.py. A database it cannot ask keeps the socket open, so a blip does not drop every
+    # tests/test_live_session.py. A database it cannot ask keeps every socket open, so a blip does not drop every
     # live socket at once; the next check asks again.
     import uuid
     from app.api import api_server
@@ -395,4 +269,5 @@ def test_the_re_check_keeps_the_socket_when_the_database_cannot_be_asked(monkeyp
         raise RuntimeError("the database cannot be reached")
 
     monkeypatch.setattr(database, "SessionLocal", _cannot_ask)
-    assert api_server._ws_session_invalid("tok", str(uuid.uuid4()), temporary) is False
+    claims = [{"sub": str(uuid.uuid4()), "session_token": f"tok{i}", "is_temporary": temporary} for i in range(3)]
+    assert api_server._ws_sessions_ended(claims) == [False, False, False]

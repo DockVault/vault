@@ -534,15 +534,22 @@ def test_the_monitor_socket_judges_itself_again_at_each_re_check():
                     if isinstance(n, ast.AsyncFunctionDef) and n.name == "websocket_monitor_endpoint")
     text = ast.unparse(endpoint)
     assert "_refused_outside = _access.request_refused() or _access.socket_refused(websocket)" in text
-    send_events = next(n for n in ast.walk(endpoint) if isinstance(n, ast.AsyncFunctionDef) and n.name == "send_events")
-    assert any(isinstance(n, ast.Nonlocal) and "_refused_outside" in n.names for n in ast.walk(send_events))
-    timed = next(n for n in ast.walk(send_events) if isinstance(n, ast.If)
-                 and ast.unparse(n.test) == "_ws_time.monotonic() - checked_at >= 5")
-    body = [ast.unparse(stmt) for stmt in timed.body]
-    again = body.index("_refused_outside = _refused_outside or _access.socket_refused(websocket)")
-    asked = next(i for i, stmt in enumerate(body)
-                 if "_ws_sees_activity, user_id, is_temporary, _refused_outside" in stmt)
-    assert again < asked
+    # The process's live sockets (app/core/live_feed.py) judge each socket again with the gate's own judgement ...
+    assert "judge_outside=_access.socket_refused" in text and "refused_outside=_refused_outside" in text
+    hub = ast.parse((ROOT / "app" / "core" / "live_feed.py").read_text(encoding="utf-8"))
+    check = next(n for n in ast.walk(hub) if isinstance(n, ast.AsyncFunctionDef) and n.name == "_check_once")
+    body = ast.unparse(check)
+    # ... at every re-check, before the Activity signal is asked for again; once outside, it stays outside.
+    again = body.index("m.refused_outside = m.refused_outside or self._outside(m.websocket)")
+    assert again < body.index("self._rights,")
+    assert "_viewer_key(m) for m in viewers" in body[again:]
+    # A judgement that fails leaves the socket outside: the Activity right fails closed.
+    from app.core import live_feed
+
+    class _Hub(live_feed.Hub):
+        def __init__(self):
+            self._judge_outside = lambda websocket: 1 / 0
+    assert _Hub()._outside(object()) is True
 
 
 # --------------------------------------------------------------------------- what the start says

@@ -154,6 +154,31 @@ def is_token_denylisted(session_token: str) -> bool:
         return False
 
 
+def denylisted_tokens(session_tokens) -> list:
+    """is_token_denylisted for many tokens at once, one answer per token, in one MGET: the live sockets of a process
+    ask it together every five seconds (app/core/live_feed.py). The same answers: a denylist key is only ever written
+    by denylist_token, as a string, so MGET finds a value exactly where EXISTS finds the key. The same guard, read and
+    never written beyond its own memory, and the same failure: OPEN, every answer False."""
+    tokens = list(session_tokens)
+    answers = [False] * len(tokens)
+    asked = [i for i, token in enumerate(tokens) if token]
+    if not asked:
+        return answers
+    if _cache_guard_is_open(time.time()):
+        return answers  # guard open: these checks fail open anyway, so skip the stall
+    from app.core import redis_guard
+    keys = [f"denylist:session:{hash_session_token(tokens[i])}" for i in asked]
+    try:
+        values = redis_guard.timed_redis("denylisted_tokens", lambda: redis_client.mget(keys))
+        _cache_guard_record_success()
+    except Exception:
+        _cache_guard_record_failure(time.time())
+        return answers
+    for i, value in zip(asked, values):
+        answers[i] = value is not None
+    return answers
+
+
 # --- Account lockout (time-boxed auto-unlock) ------------------------------
 # Class id for the per-user temp-credential cap's transaction-scoped advisory lock (paired
 # with hashtext(user_id) as the object id). An advisory lock serialises concurrent mints for

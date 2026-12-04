@@ -10030,6 +10030,21 @@ let appSocketReconnectTimer = null;   // single pending reconnect timer (coalesc
 // (app/core/monitor_feed.py). The tab then tries again after a minute, and nothing opens it sooner.
 const APP_SOCKET_REFUSED_CLOSE = 4429;
 let appSocketRefused = false;
+// Any other close: each try in a row waits about twice as long as the one before, from one to two seconds up to
+// half a minute to a minute, at a random point of its range, so the tabs of a server that restarted do not all come
+// back at the same moment. A socket that stayed open APP_SOCKET_STEADY_MS starts again from the shortest wait.
+const APP_SOCKET_RETRY_FIRST_MS = 2000;
+const APP_SOCKET_RETRY_MAX_MS = 60000;
+const APP_SOCKET_STEADY_MS = 30000;
+let appSocketRetries = 0;     // tries in a row since the socket last stayed open (or since sign-in)
+let appSocketOpenedAt = 0;    // when the current socket opened (0: it has not)
+
+// How long try number ``retries`` (0 for the first) waits, given a random number in [0, 1): half to all of the
+// first wait doubled ``retries`` times, never more than APP_SOCKET_RETRY_MAX_MS.
+function appSocketRetryDelay(retries, random) {
+    const ceiling = Math.min(APP_SOCKET_RETRY_MAX_MS, APP_SOCKET_RETRY_FIRST_MS * Math.pow(2, Math.min(retries, 16)));
+    return Math.round(ceiling * (0.5 + 0.5 * random));
+}
 
 // Tell the page how the socket is doing: the "dockvault:socket" event with detail.state one of
 // connecting, open, closed or error, and the latest in window.dockvaultSocketState for a page opened
@@ -10047,11 +10062,13 @@ function setAppSocketState(state) {
 function scheduleAppSocketReconnect(refused) {
     clearTimeout(appSocketReconnectTimer);
     appSocketRefused = refused === true;
+    const wait = appSocketRefused ? 60000 : appSocketRetryDelay(appSocketRetries, Math.random());
+    appSocketRetries += 1;
     appSocketReconnectTimer = setTimeout(() => {
         appSocketReconnectTimer = null;
         appSocketRefused = false;
         if (authToken) connectAppSocket();
-    }, appSocketRefused ? 60000 : 5000);
+    }, wait);
 }
 
 function connectAppSocket() {
@@ -10076,6 +10093,7 @@ function connectAppSocket() {
             if (appSocket !== ws) return;   // superseded by a newer connect
             clearTimeout(appSocketReconnectTimer);
             appSocketReconnectTimer = null;
+            appSocketOpenedAt = Date.now();
             setAppSocketState('open');
             // The token goes in the first message, never the URL (logs, history, Referer).
             if (authToken) ws.send(JSON.stringify({ type: 'auth', token: authToken }));
@@ -10095,6 +10113,9 @@ function connectAppSocket() {
             // tear down the healthy replacement 5s later).
             if (appSocket !== ws) return;
             setAppSocketState('closed');
+            // A socket that stayed open a while starts the waits again from the shortest.
+            if (appSocketOpenedAt && Date.now() - appSocketOpenedAt >= APP_SOCKET_STEADY_MS) appSocketRetries = 0;
+            appSocketOpenedAt = 0;
             scheduleAppSocketReconnect(!!event && event.code === APP_SOCKET_REFUSED_CLOSE);
         };
     } catch (error) {
@@ -10160,6 +10181,8 @@ function closeAppSocket() {
     clearTimeout(appSocketReconnectTimer);
     appSocketReconnectTimer = null;
     appSocketRefused = false;
+    appSocketRetries = 0;
+    appSocketOpenedAt = 0;
     if (appSocket) {
         const ws = appSocket;
         appSocket = null;          // first, so its onclose does not schedule a reconnect
@@ -10170,8 +10193,10 @@ function closeAppSocket() {
 
 // (Re)open the socket if it isn't open. A cheap no-op when it's connected; covers a socket that
 // dropped while the user was on a page, so live notifications keep working across navigation.
+// A try already waiting is left to its time (refused: a minute away), so moving between pages never
+// cuts the waits short.
 function ensureAppSocket() {
-    if (!authToken || appSocketRefused) return;   // refused: its own retry is a minute away
+    if (!authToken || appSocketRefused || appSocketReconnectTimer !== null) return;
     const ws = appSocket;
     if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
         connectAppSocket();
