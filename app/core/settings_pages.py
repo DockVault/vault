@@ -11,6 +11,10 @@ The level follows the registry's one rule: essential is what most administrators
 month with the vault (naming and branding it, the upload size, storage, the password and second-factor
 rules, sending email, and switching on sharing, links, invitations and password reset); everything else
 is advanced.
+
+The policies SETTINGS_LOCKED_KEYS may lock (invitations, sign-up, sharing, the people search's scope, public links and
+zero-knowledge) are listed by app/core/policy_settings.py instead, and each person's defaults by
+app/core/account_limits.py, on the same pages.
 """
 from __future__ import annotations
 
@@ -69,8 +73,6 @@ FIELDS: dict[str, tuple] = {
     ),
     "sftp": (
         ("sftp_temp_credential_departments", A, "0.6.0"),
-        ("directory_search_scope", A, "0.6.0"),
-        ("zero_knowledge_enabled", E, "0.6.0"),
         ("force_zero_knowledge", A, "0.6.0"),
         ("zk_exempt_departments", A, "0.6.0"),
         ("zk_idle_lock_minutes", A, "0.6.0"),
@@ -86,24 +88,18 @@ FIELDS: dict[str, tuple] = {
         ("force_no_remember_vault_password", A, "0.6.0"),
     ),
     "sharing": (
-        ("sharing_enabled", E, "0.6.0"),
         ("share_tags", A, "0.6.0"),
     ),
     "notelinks": (
         ("note_max_chars", A, "0.16.0"),
-        ("public_note_links_enabled", E, "0.15.0"),
         ("public_note_link_user_cap", A, "0.15.0"),
-        ("public_file_links_enabled", E, "0.23.0"),
         ("link_tags", A, "0.15.0"),
     ),
     "uploadlinks": (
-        ("public_receivers_enabled", E, "0.23.0"),
         ("public_receiver_user_cap", A, "0.23.0"),
         ("receiver_tags", A, "0.23.0"),
     ),
     "accounts": (
-        ("invite_enabled", E, "0.13.0"),
-        ("signup_enabled", A, "0.13.0"),
         ("invite_ttl_hours", A, "0.13.0"),
         ("signup_domain_mode", A, "0.13.0"),
         ("signup_domains", A, "0.13.0"),

@@ -38,8 +38,10 @@ MAX_BYTES = 1 << 50                       # 1 PiB ceiling on any admin/receiver 
 
 def public_receivers_enabled(settings_blob: dict) -> bool:
     # Default OFF: anonymous inbound accepts uploads from anyone with the link, so it stays disabled
-    # until an admin explicitly turns it on. Only an explicit stored True enables it.
-    return (settings_blob or {}).get("public_receivers_enabled", False) is True
+    # until an admin explicitly turns it on. Only an explicit stored True enables it. Under the personal profile, on
+    # (app/core/deployment_profile.py), for the people given public links.
+    from app.core import deployment_profile
+    return (deployment_profile.overlay(settings_blob) or {}).get("public_receivers_enabled", False) is True
 
 
 def public_receiver_user_cap(settings_blob: dict) -> int:

@@ -491,7 +491,8 @@ def defaults(blob) -> dict:
     when stored as true), and by column the two extras' (``zero_knowledge_entitled``, ``public_links_entitled``: True
     unless stored as false). Each is the value saved, else the shipped default, locked or not: a lock refuses a change
     (in_force_unchanged), it never sets a saved value aside."""
-    blob = blob if isinstance(blob, dict) else {}
+    from app.core import deployment_profile
+    blob = deployment_profile.overlay(blob if isinstance(blob, dict) else {})   # the personal profile's, under it
     return {"storage": blob.get(STORAGE_KEY, DEFAULT_STORAGE_GB), "vaults": blob.get(VAULTS_KEY, DEFAULT_VAULTS),
             "file_size_bytes": default_file_size(ceiling_bytes(), blob.get(FILE_SIZE_KEY)),
             "stored_counted": blob.get(STORED_KEY) is True,
@@ -519,7 +520,8 @@ def in_force_unchanged(key: str, value, blob) -> bool:
     """Whether saving ``value`` for the default ``key`` leaves the value in force (from the stored settings ``blob``)
     as it is: what a locked key takes (the Settings pages send each field back as they show it: an empty file size is
     0, an unset quota its default), and refuses otherwise."""
-    blob = blob if isinstance(blob, dict) else {}
+    from app.core import deployment_profile
+    blob = deployment_profile.overlay(blob if isinstance(blob, dict) else {})   # under the personal profile, its value
     return in_force(key, value) == in_force(key, blob.get(key))
 
 

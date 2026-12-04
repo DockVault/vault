@@ -3706,11 +3706,12 @@ _DIRECTORY_SEARCH_SCOPES = ("deployment", "same_department")
 def _directory_search_scope(db: Session) -> str:
     """Org policy governing GET /users/search breadth: 'deployment' (default — any active,
     non-EXTERNAL account is findable by a vault sharer) or 'same_department' (only accounts sharing
-    at least one group/department with the caller). Unset/invalid -> 'deployment' (today's behavior)."""
+    at least one group/department with the caller). Unset/invalid -> 'deployment' (today's behavior); under the
+    personal profile, 'deployment' (app/core/policy_settings.py)."""
     from app.core.models import SystemSetting
+    from app.core import policy_settings
     row = db.query(SystemSetting).filter(SystemSetting.key == _SETTINGS_KEY).first()
-    val = (row.value or {}).get("directory_search_scope") if (row and row.value) else None
-    return val if val in _DIRECTORY_SEARCH_SCOPES else "deployment"
+    return policy_settings.search_scope(row.value if row else None)
 
 
 _GIB = 1024 ** 3
@@ -4410,9 +4411,9 @@ def _signup_allowed() -> bool:
     change it. False means no admin can turn self-signup on here; True (the default) leaves it to
     the admin's own switch, which is off by default. Read through get_branding() so a reload is
     seen (app.config re-exports the INSTANCE under the module's name, so `app.config.branding` is
-    not the module)."""
-    from app.config.branding import get_branding
-    return bool(getattr(get_branding(), "enable_signup", True))
+    not the module). Closed under the personal profile (app/core/policy_settings.py)."""
+    from app.core import policy_settings
+    return policy_settings.signup_allowed()
 
 
 def _account_policy(db: Session) -> dict:
@@ -4476,6 +4477,14 @@ def _validate_settings_payload(payload: dict, db: Session) -> None:
         _why = _registry.settings_refusal(_key)
         if _why:
             raise HTTPException(status_code=400, detail=_why)
+    # The policies the deployment locked (SETTINGS_LOCKED_KEYS naming access_policy or a key, or the personal
+    # profile's: app/core/policy_settings.py) are taken only at the value in force, which a whole-page save sends back,
+    # and then left out, so what is saved stays as it was; any other value is refused.
+    from app.core import policy_settings as _policy_settings
+    try:
+        _policy_settings.settle(payload, lambda: _settings_blob(db))
+    except ValueError as _locked:
+        raise HTTPException(status_code=400, detail=str(_locked))
 
     # The recording levels keep a table of their own and are saved in Settings -> Activity and records, with
     # the password every time (app/api/recording_levels_router.py): the general settings never hold a copy,
@@ -4571,11 +4580,16 @@ def _validate_settings_payload(payload: dict, db: Session) -> None:
         )
     # How people find each other and who may share with whom (app/core/contacts.py): each one of its values, and one
     # the deployment locked only at the value it is held at (its .env value), which a whole-page save sends back.
+    # Under the personal profile one it pins is taken only at its value (or empty) and then left out, so what is
+    # saved stays exactly as it was (app/core/deployment_profile.py).
+    from app.core import deployment_profile as _profile
     for _key in contacts.KEYS:
         if _key in payload:
             _why = contacts.settings_refusal(_key, payload[_key])
             if _why:
                 raise HTTPException(status_code=400, detail=_why)
+            if _profile.pins(_key):
+                payload.pop(_key)
 
     # Storage quotas (GB). default_user_quota = the per-account budget an account spends by
     # ALLOCATING storage to vaults; max_vault_size = the per-vault ceiling. Both are enforced at
@@ -4759,6 +4773,13 @@ async def get_settings(
     data = dict(row.value) if row and row.value else {}
     for k in _SETTINGS_SENSITIVE:
         data.pop(k, None)
+    # Under the personal profile, its values in place of what is saved (app/core/deployment_profile.py): what the
+    # page shows, and sends back, is what is in force.
+    from app.core import deployment_profile, policy_settings
+    data = deployment_profile.overlay(data)
+    data["deployment_profile"] = deployment_profile.current()
+    # Which of the policies of app/core/policy_settings.py are locked (SETTINGS_LOCKED_KEYS, or the profile).
+    data["access_policy_locked"] = policy_settings.locked_keys()
     # The two zero-knowledge switches AS SAVED (a never-saved zero-knowledge switch counts as on, so a save
     # that sends the object back cannot turn the auto-enabled feature off), what is in effect beside them,
     # and why they are locked when they cannot change anything now (app/core/zero_knowledge_rules.py). The
@@ -7095,6 +7116,11 @@ def _make_credential_change(db, kind, target, payload, *, actor_id, actor_name, 
         target.updated_at = datetime.now(timezone.utc)
         return {"old_email": old_email, "new_email": new_email}
     if kind == cc.SSH_KEY:
+        # An approval of a key asked for before the deployment took a profile that offers no SFTP adds nothing
+        # (app/core/deployment_profile.py).
+        from app.core import deployment_profile
+        if deployment_profile.sftp_closed():
+            raise HTTPException(status_code=403, detail=deployment_profile.SFTP_OFF)
         from app.core.models import UserSSHKey
         if db.query(UserSSHKey.id).filter(UserSSHKey.user_id == target.id,
                                           UserSSHKey.fingerprint == payload["fingerprint"]).first():
@@ -8962,6 +8988,12 @@ async def mint_device_sync_credential_endpoint(
     key to PIN are returned together, so the device path needs no separate GET /sftp/host-key call
     (that endpoint is behind get_current_user, which a device principal cannot reach)."""
     from app.sftp.host_key import load_host_key
+    from app.core import deployment_profile
+
+    # A deployment that offers no SFTP answers before it looks for a host key (the mint refuses too).
+    if deployment_profile.sftp_closed():
+        raise HTTPException(status_code=403, detail={"reason": "sftp-not-offered",
+                                                     "message": deployment_profile.SFTP_OFF})
 
     # Read the host key FIRST and FAIL CLOSED if it is unavailable: never issue a credential whose
     # host key the desktop cannot pin — that would force a blind trust-on-first-use. Doing this
@@ -9665,6 +9697,11 @@ async def login(
             from app.core import admin_run as _admin_run
             if _admin_run.signs_in_managers_only():
                 raise InvalidCredentialsError("Invalid username or password")
+            # Nor does a deployment that offers no SFTP, whose temporary credentials sign in nowhere
+            # (app/core/deployment_profile.py).
+            from app.core import deployment_profile as _profile_now
+            if _profile_now.sftp_closed():
+                raise InvalidCredentialsError("Invalid username or password")
             # Authenticate as temporary credential
             user, session_token = await run_offloaded(
                 auth_service.authenticate_temporary_credential,
@@ -9903,6 +9940,10 @@ async def create_temp_credentials(
     override the configured default lifetime. When omitted, the server defaults
     are used.
     """
+    # A personal deployment offers no SFTP, and a temporary credential is one (app/core/deployment_profile.py).
+    from app.core import deployment_profile
+    if deployment_profile.sftp_closed():
+        raise HTTPException(status_code=403, detail=deployment_profile.NO_TEMPORARY_CREDENTIALS)
     auth_service = AuthService(db)
     audit_logger = AuditLogger(db)
     client_ip = get_client_ip(request)
@@ -14175,8 +14216,9 @@ def _charge_lookup(current_user, request) -> None:
 def _discovery(db, me_id):
     """The discovery policy in force and the department scope a stranger must pass (None: none), from one read of the
     settings."""
+    from app.core import policy_settings
     blob = contacts.stored_settings(db)
-    scope = blob.get("directory_search_scope") if isinstance(blob, dict) else None
+    scope = policy_settings.search_scope(blob)
     return contacts.policy(blob=blob), (contacts.same_department(me_id) if scope == "same_department" else None)
 
 
@@ -14753,7 +14795,11 @@ async def add_ssh_key(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Add an SSH public key authorizing this user's SFTP access (admin or self)."""
+    """Add an SSH public key authorizing this user's SFTP access (admin or self). Refused on a personal deployment,
+    which offers no SFTP (app/core/deployment_profile.py)."""
+    from app.core import deployment_profile
+    if deployment_profile.sftp_closed():
+        raise HTTPException(status_code=403, detail=deployment_profile.SFTP_OFF)
     from app.core.endpoint_permissions import check_endpoint_permission
     from app.core.models import UserSSHKey
     target = _ssh_key_target_user(user_id, current_user, db, write=True)

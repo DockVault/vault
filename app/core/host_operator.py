@@ -61,8 +61,8 @@ its end are each recorded in Activity, the first two as ``operator@host``. These
 loaded, and so within a short alarm.
 
 ``status`` is the deployment at a glance, for a managing operator's tooling: which surface the web address serves
-(``surface``: ``user`` on demand, ``combined`` otherwise), the image's ``version``, its ``profile`` (``standard``: this
-release has no other), on demand whether the administration runs or is starting (``admin_surface``: ``running``,
+(``surface``: ``user`` on demand, ``combined`` otherwise), the image's ``version``, its ``profile`` (``standard`` or ``personal``,
+DEPLOYMENT_PROFILE: app/core/deployment_profile.py), on demand whether the administration runs or is starting (``admin_surface``: ``running``,
 ``starting``, ``stopping``, ``until``), and from the database's own totals ``people`` (``total``, ``active``,
 ``suspended``, ``invited_pending``), ``storage`` (``used_bytes``, ``limit_bytes``: null for no limit) and ``vaults``.
 It loads the database layer, never the web app; when the database does not answer within a few seconds, people,
@@ -781,9 +781,10 @@ def before_the_app(args, *, run_dir=None, clock=None, sleep=None, counts=None):
             return {"ok": False, "error": SETTINGS_INVALID}, 2
         on_demand = str(settings.admin_surface or "").strip().lower() == "on_demand"
         if args.action == "status":
-            from app.core import data_requirements, host_accounts
+            from app.core import data_requirements, deployment_profile, host_accounts
             answer = {"ok": True, "surface": "user" if on_demand else "combined",
-                      "version": data_requirements.running_version() or None, "profile": host_accounts.PROFILE}
+                      "version": data_requirements.running_version() or None,
+                      "profile": deployment_profile.current(settings)}
             if on_demand:
                 view = aod.admin_view(_launcher_state(run_dir))
                 answer["admin_surface"] = {"running": view["running"], "starting": view["starting"],

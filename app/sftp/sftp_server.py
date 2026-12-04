@@ -2469,8 +2469,12 @@ class SFTPServer(paramiko.ServerInterface):
     def check_auth_password(self, username: str, password: str) -> int:
         """
         Authenticate user with username and password.
-        Supports both regular users and temporary credentials.
+        Supports both regular users and temporary credentials. Nobody, on a personal deployment, which offers no
+        SFTP (app/core/deployment_profile.py; its server does not start there either).
         """
+        from app.core import deployment_profile
+        if deployment_profile.sftp_closed():
+            return paramiko.AUTH_FAILED
         try:
             with get_db_context() as db:
                 auth_service = AuthService(db)
@@ -2568,9 +2572,10 @@ class SFTPServer(paramiko.ServerInterface):
         remember the principal — the ActiveSession is created post-auth in
         handle_sftp_client, because paramiko also calls this in a no-signature
         'query' phase, and a session must not exist until the signature is verified
-        (a real channel opens). Temp credentials do not use keys.
+        (a real channel opens). Temp credentials do not use keys. Nobody, on a personal deployment.
         """
-        if username.startswith("temp_"):
+        from app.core import deployment_profile
+        if deployment_profile.sftp_closed() or username.startswith("temp_"):
             return paramiko.AUTH_FAILED
         # Per-(IP, username) throttle: bound a flood of key offers / key-and-username
         # enumeration. Each offer counts; a successful auth clears this principal's counter
@@ -2668,8 +2673,11 @@ class SFTPServer(paramiko.ServerInterface):
         """
         Return allowed authentication methods. Both are offered; the per-account
         sftp_enabled / sftp_password_auth flags and key matching are enforced in the
-        check_auth_* methods.
+        check_auth_* methods. None on a personal deployment, which offers no SFTP.
         """
+        from app.core import deployment_profile
+        if deployment_profile.sftp_closed():
+            return 'none'
         return 'password,publickey'
 
 

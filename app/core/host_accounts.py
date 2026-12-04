@@ -591,9 +591,6 @@ def _held_meanwhile(db, owned) -> str:
 
 # --------------------------------------------------------------------------- the counts of status
 
-PROFILE = "standard"          # the deployment's profile: this release has no setting for another one
-
-
 def status_counts(db, now: Optional[datetime] = None) -> dict:
     """What status says of the deployment from the database's own totals, counts only (never a walk over files):
     ``people`` (``total`` accounts, ``active``, ``suspended``, and ``invited_pending``: invitations not yet used),

@@ -77,6 +77,9 @@ def effective_account_policy(stored: dict | None) -> dict:
     fail safe to the defaults, never 500 login. Every other settings reader coerces the same way.
     """
     stored = stored if isinstance(stored, dict) else {}
+    # Under the personal profile, sign-up and the administrators' invitations off (app/core/deployment_profile.py).
+    from app.core import deployment_profile
+    stored = deployment_profile.overlay(stored)
     out = {}
     for key, default in DEFAULTS.items():
         out[key] = stored[key] if key in stored else default

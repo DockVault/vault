@@ -590,7 +590,8 @@ def _create_account(db, row, answer: ProviderAnswer, policy: dict):
     address when the account policy admits it (a required address that is not there is a refusal: the person can
     type nothing here), the username from the provider's claim, else the address's local part, else the subject,
     under the account rules with a numeric suffix on a collision; no departments (the group mapping lands with its
-    item) and no vault access. None when the provider is not restricted: it then behaves as invite-only."""
+    item) and no vault access. None when the provider is not restricted, or on a personal deployment: it then behaves
+    as invite-only."""
     import secrets
     import uuid as _uuid
     from sqlalchemy.exc import IntegrityError
@@ -598,6 +599,11 @@ def _create_account(db, row, answer: ProviderAnswer, policy: dict):
     from app.core.models import RoleEnum, User
     from app.core.security import hash_password
     api = _api()
+    # A personal deployment has no sign-up: a provider lets in the accounts there are, and invitations
+    # (app/core/deployment_profile.py).
+    from app.core import deployment_profile
+    if deployment_profile.is_personal():
+        return None
     account_policy = api._account_policy(db)
     if not sso_policy.is_restricted(policy, account_policy, issuer=getattr(row, "issuer", None)):
         return None

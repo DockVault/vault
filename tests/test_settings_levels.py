@@ -72,10 +72,13 @@ def test_the_managed_settings_are_on_their_page_and_the_rate_limits_on_security(
     # their fields always were, the storage quota and the vault count on Storage, the file size on General, and the
     # switch that makes the storage quota count what is stored on Storage; the defaults of the two extras beside the
     # deployment's own switches for them, zero-knowledge on SFTP & Encryption and public links on Public Links; how
-    # people find each other (app/core/contacts.py) on Sharing, beside the directory search scope.
+    # people find each other (app/core/contacts.py) on Sharing, beside the directory search scope; the policies the
+    # lock may name (app/core/policy_settings.py) where their fields always were.
     assert {(listed.page, listed.group) for listed in reg.all_listed()} == {
         ("security", "rate_limits"), ("storage", "person_limits"), ("general", "person_limits"),
-        ("sftp", "person_limits"), ("notelinks", "person_limits"), ("sharing", "discovery")}
+        ("sftp", "person_limits"), ("notelinks", "person_limits"), ("sharing", "discovery"),
+        ("accounts", "access_policy"), ("sharing", "access_policy"), ("sftp", "access_policy"),
+        ("notelinks", "access_policy"), ("uploadlinks", "access_policy")}
     assert {listed.key: listed.page for listed in reg.all_listed() if listed.group == "person_limits"} == {
         "default_user_quota": "storage", "max_vaults_per_user": "storage", "max_file_size": "general",
         "storage_counts_stored_bytes": "storage", "default_zero_knowledge_entitled": "sftp",
@@ -400,6 +403,12 @@ def test_every_field_and_lock_group_is_on_its_page(markup):
     in_markup = {e.key for e in reg.all_listed() if e.group == "person_limits"} - {
         "storage_counts_stored_bytes", "default_zero_knowledge_entitled", "default_public_links_entitled"}
     assert in_markup == {"default_user_quota", "max_vaults_per_user", "max_file_size"}
+    # The policies the lock may name (app/core/policy_settings.py) are listed keys whose fields the markup draws too.
+    policies = {e.key for e in reg.all_listed() if e.group == "access_policy"}
+    assert policies == {"invite_enabled", "signup_enabled", "sharing_enabled", "directory_search_scope",
+                        "public_note_links_enabled", "public_file_links_enabled", "public_receivers_enabled",
+                        "zero_knowledge_enabled"}
+    in_markup |= policies
     static = {f.key for f in reg.all_fields()} | {g.name for g in reg.all_lock_groups()} | in_markup
     assert static - marked == set()
     # The rows of the managed settings and the rate limits are drawn by the page's scripts, not the markup.

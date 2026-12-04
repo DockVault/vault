@@ -62,8 +62,10 @@ def allowed_types(raw: Optional[str], all_types: Iterable[str]) -> Set[str]:
 
 
 def switch_on(stored: Mapping) -> bool:
-    """The administrators' zero-knowledge switch as saved: never saved counts as on."""
-    value = (stored or {}).get("zero_knowledge_enabled")
+    """The administrators' zero-knowledge switch as saved: never saved counts as on. Under the personal profile, on
+    (app/core/deployment_profile.py), for the people given zero-knowledge."""
+    from app.core import deployment_profile
+    value = (deployment_profile.overlay(stored) or {}).get("zero_knowledge_enabled")
     return True if value is None else bool(value)
 
 

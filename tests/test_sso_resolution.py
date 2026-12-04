@@ -940,6 +940,23 @@ def test_the_username_comes_from_the_claim_the_address_or_the_subject_with_a_suf
     assert len(h.users_named(expected)) == 1
 
 
+@pytest.mark.parametrize("profile", ["standard", "personal"])
+def test_a_personal_deployment_makes_no_account_at_the_first_sign_in(monkeypatch, profile):
+    """DEPLOYMENT_PROFILE=personal has no sign-up: a provider that may make accounts lets in only the accounts there are
+    (app/core/deployment_profile.py)."""
+    from app.core.config import settings
+    monkeypatch.setattr(settings, "deployment_profile", profile)
+    root, p = _user("root", role="admin"), _provider(policy=JIT)
+    h = Resolving(monkeypatch, [root], [p])
+    location, _ = _sign_in(h, p, preferred_username="Alice.Example")
+    if profile == "standard":
+        assert location.startswith("/#sso=") and len(h.users_named("Alice.Example")) == 1, location
+        return
+    assert location == "/#sso-error=no_account", location
+    from app.core.models import User
+    assert h.db.rows_of(User) == [root] and h.identities() == []
+
+
 def test_the_username_is_never_an_address_in_use(monkeypatch):
     root, holder, p = _user("root", role="admin"), _user("holder", email="alice@other.test"), _provider(policy=JIT)
     h = Resolving(monkeypatch, [root, holder], [p])

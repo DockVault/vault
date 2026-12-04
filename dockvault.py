@@ -377,6 +377,10 @@ WEBAUTHN_ENV_KEYS = ("WEBAUTHN_MODE", "WEBAUTHN_REQUIRED_ROLES", "WEBAUTHN_ENROL
 # current .env sets is kept, as written, across a fresh volume set, and an install that never set them is written
 # without them (what the vault always did).
 DISCOVERY_ENV_KEYS = ("DIRECTORY_DISCOVERY", "SHARE_WITH_CONTACTS_ONLY", "DEFAULT_FINDABLE_BY", "DEFAULT_REACHABLE_BY")
+# What kind of deployment this is (see .env.example): standard (the default, right for every deployment that is not a
+# managing operator's) or personal. Setup does not ask for it; the value the current .env sets is kept, as written,
+# across a fresh volume set, and an install that never set it is written without it.
+PROFILE_ENV_KEYS = ("DEPLOYMENT_PROFILE",)
 # A size as Docker reads it (a number, then k/m/g/t/p, optionally "i" and "b"; decimal units).
 _LOG_SIZE = re.compile(r"^(\d+(?:\.\d+)?) ?([kmgtp])?i?b?$", re.IGNORECASE)
 _LOG_SIZE_UNITS = {None: 1, "k": 10 ** 3, "m": 10 ** 6, "g": 10 ** 9, "t": 10 ** 12, "p": 10 ** 15}
@@ -1317,6 +1321,11 @@ def build_env_lines(cfg):
             bare(name, "'%s'" % value if re.search(r"\s", value) else value)
     # How people find each other: each value the .env before this one set, as it was written; none otherwise.
     for name in DISCOVERY_ENV_KEYS:
+        value = str(cfg.get(name.lower()) or "").strip()
+        if value:
+            bare(name, value)
+    # What kind of deployment this is: the value the .env before this one set; none otherwise (standard).
+    for name in PROFILE_ENV_KEYS:
         value = str(cfg.get(name.lower()) or "").strip()
         if value:
             bare(name, value)
@@ -3261,6 +3270,9 @@ def new_set_config(current_env, new_prefix, new_id):
         **{name.lower(): str(current_env[name]).strip() for name in WEBAUTHN_ENV_KEYS if name in current_env},
         # And how people find each other, each value the current .env sets.
         **{name.lower(): str(current_env[name]).strip() for name in DISCOVERY_ENV_KEYS
+           if str(current_env.get(name) or "").strip()},
+        # And what kind of deployment this is, when the current .env says.
+        **{name.lower(): str(current_env[name]).strip() for name in PROFILE_ENV_KEYS
            if str(current_env.get(name) or "").strip()},
         # And the certificate authorities of a single sign-on provider inside the network.
         "sso_ca_bundle": (current_env.get("SSO_CA_BUNDLE") or "").strip() or None,

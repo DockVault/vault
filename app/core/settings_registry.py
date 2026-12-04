@@ -99,7 +99,7 @@ SPEC_MODULES: tuple[str, ...] = ("app.core.rate_limit_settings", "app.core.setti
                                  "app.core.audit_archive", "app.core.person_erase", "app.core.working_records",
                                  "app.core.settings_pages", "app.core.audit_rewrite", "app.core.webauthn_settings",
                                  "app.core.sso_settings", "app.core.admin_access_settings",
-                                 "app.core.account_limits", "app.core.contacts")
+                                 "app.core.account_limits", "app.core.contacts", "app.core.policy_settings")
 
 # Keys that only .env sets and that no registry spec describes. PUT /settings refuses them too (settings_refusal),
 # so a settings save can never look as if it had changed one: nothing reads them from the settings store.
@@ -590,10 +590,15 @@ def _tokens_lock(tokens: frozenset, key: str, group: str, by_star: bool = True) 
 
 def listed_locked(key: str, settings=None) -> bool:
     """Whether the deployment has locked the listed setting ``key`` (by its key, its group or, unless it was listed
-    with ``by_star=False``, ``*``). A key nobody listed is never locked here."""
+    with ``by_star=False``, ``*``), or its profile pins it (DEPLOYMENT_PROFILE=personal: app/core/deployment_profile.py,
+    beside whatever SETTINGS_LOCKED_KEYS names). A key nobody listed is never locked here."""
     _load_spec_modules()
     entry = _LISTED.get(key)
-    return entry is not None and _tokens_lock(locked_tokens(settings), entry.key, entry.group, entry.by_star)
+    if entry is None:
+        return False
+    from app.core import deployment_profile
+    return (_tokens_lock(locked_tokens(settings), entry.key, entry.group, entry.by_star)
+            or deployment_profile.pins(entry.key, settings))
 
 
 def group_locked(name: str, settings=None) -> bool:

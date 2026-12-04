@@ -18,6 +18,7 @@ from typing import Dict, Any
 
 from app.config.branding import branding
 from app.config.effective import get_effective_branding, branding_public_payload, brand_asset_urls
+from app.core import deployment_profile
 from app.core.account_policy import effective_account_policy
 from app.core.database import get_db
 from app.core.models import SystemSetting
@@ -120,7 +121,7 @@ async def get_features():
         "signup": {
             # Whether this deployment ALLOWS self-signup at all (BRAND_ENABLE_SIGNUP). The admin's
             # own switch then decides whether it is actually on; GET /auth/policy reports that.
-            "enabled": branding.enable_signup,
+            "enabled": branding.enable_signup and not deployment_profile.is_personal(),
             "trial_enabled": branding.enable_trial,
             "trial_days": branding.trial_days if branding.enable_trial else 0,
         },
@@ -130,7 +131,7 @@ async def get_features():
         },
         "services": {
             "api_enabled": branding.enable_api,
-            "sftp_enabled": branding.enable_sftp,
+            "sftp_enabled": branding.enable_sftp and not deployment_profile.sftp_closed(),
         },
     }
 

@@ -143,6 +143,25 @@ def test_a_fresh_volume_set_keeps_how_people_find_each_other_as_the_old_env_set_
             "covers it.") in said
 
 
+def test_a_fresh_volume_set_keeps_the_deployment_profile_as_the_old_env_set_it():
+    assert dv.PROFILE_ENV_KEYS == ("DEPLOYMENT_PROFILE",)
+    old = {"DEPLOYMENT_PROFILE": "personal"}
+    written = dv.parse_env("\n".join(_lines(dv.new_set_config(old, "prefix-1", "dep-1"))))
+    assert written.get("DEPLOYMENT_PROFILE") == "personal"
+    # An install that never set it is written as it always was: no line, so standard.
+    plain = _lines(dv.new_set_config({}, "prefix-1", "dep-1"))
+    assert not [line for line in plain if line.startswith("DEPLOYMENT_PROFILE=")], plain
+    # The example file ships it commented at standard, and says who each value is for.
+    text = _example()
+    assert re.findall(r"^#? ?DEPLOYMENT_PROFILE=.*$", text, re.M) == ["# DEPLOYMENT_PROFILE=standard"]
+    start = text.index("# What kind of deployment this is")
+    said = " ".join(" ".join(raw.strip().lstrip("#").strip() for raw in
+                             text[start:text.index("# DEPLOYMENT_PROFILE=")].splitlines()).split())
+    assert "standard (the default) is right for everyone who runs their own vault" in said
+    assert "personal is only for a managing operator's deployments" in said
+    assert "It needs ADMIN_SURFACE=on_demand" in said
+
+
 def test_a_note_after_a_value_is_dropped_as_docker_compose_drops_it():
     """An .env written from the earlier example file can carry a note after a value. parse_env reads it as docker
     compose does: an unquoted value ends before " #"."""

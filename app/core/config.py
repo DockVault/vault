@@ -228,6 +228,14 @@ class Settings(BaseSettings):
     # `python dockvault.py restart`).
     admin_allowed_networks: str = Field(default="")
     admin_allowed_hosts: str = Field(default="")
+    # What kind of deployment this is (app/core/deployment_profile.py). standard (the default) is right for every
+    # deployment that is not a managing operator's: nothing changes. personal is for a managing operator's
+    # deployments that serve each person their own vaults: it sets their policies (sign-up off and invitations only
+    # from the host command, discovery by exact username, sharing only between contacts, public links and
+    # zero-knowledge only for a person given them, no SFTP, each person's default limits) and locks them, so nothing
+    # inside the app changes them. personal needs ADMIN_SURFACE=on_demand; a line here that sets one of its values to
+    # another, and any value that is not standard or personal, stop the start.
+    deployment_profile: str = Field(default="standard")
 
     # Environment Configuration
     environment: str = Field(default="production")  # Options: development, production
@@ -665,6 +673,13 @@ class Settings(BaseSettings):
         _validate_runtime_settings, so its words reach the operator (app/core/surfaces.py, setting_problems)."""
         return str(v or "").strip().lower()
 
+    @validator('deployment_profile')
+    def normalise_deployment_profile(cls, v):
+        """In lower case, without the spaces around it, an empty line standard; which values the start takes is
+        checked with the others in _validate_runtime_settings (app/core/deployment_profile.py, setting_problems)."""
+        from app.core.deployment_profile import normalise
+        return normalise(v)
+
     @validator('admin_surface_url')
     def normalise_admin_surface_url(cls, v):
         """Without the spaces around it; checked at start with the others (setting_problems)."""
@@ -821,6 +836,17 @@ def _validate_runtime_settings(candidate: Settings) -> None:
             "; ".join(wrong) + ". Fix the line in .env, then restart the vault (python dockvault.py restart).",
         )
 
+    # What kind of deployment this is (DEPLOYMENT_PROFILE), in the same words: a value that is not a profile, and
+    # with personal a way of serving the administration other than on demand or an .env line that sets one of its
+    # values to another, stop the start. Not secrets, so each value is named.
+    from app.core.deployment_profile import setting_problems as profile_problems
+    wrong = profile_problems(candidate)
+    if wrong:
+        raise RuntimeBootstrapError(
+            "deployment-profile-invalid",
+            "; ".join(wrong) + ". Fix the line in .env, then restart the vault (python dockvault.py restart).",
+        )
+
     from app.core.audit_fingerprints import key_problem
     weak = key_problem(candidate)
     if weak:
@@ -917,6 +943,12 @@ def bootstrap_entrypoint(component: str, *, dotenv_path=None, master_password=No
             master_password=master_password,
             interactive=interactive,
         )
+        # A process the deployment's profile does not run (the SFTP server on a personal deployment) stops here.
+        from app.core.deployment_profile import refuse_component
+        refused = refuse_component(component, active)
+        if refused:
+            raise RuntimeBootstrapError("deployment-profile-component",
+                                        refused + ". Take it out of the deployment (RUN_SFTP, the split layout).")
         # Import only after credentials/settings are installed; database.py is import-safe
         # and this explicit call constructs the SQLAlchemy/Redis consumers once. Only the web server
         # carries the transfers the ceiling admits, so only its pool is sized from the ceiling.

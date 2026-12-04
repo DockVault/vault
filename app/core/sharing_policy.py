@@ -23,8 +23,10 @@ MIN_LIFETIME_MINUTES = 1
 def sharing_enabled(cfg) -> bool:
     """Master switch. Default ON — a self-hosted collaboration feature, available out of the box.
     Only an explicit stored False disables it; a non-bool stored value falls back to the ON default
-    (the admin UI always stores a real bool, so a non-bool only arises from a hand-edited row)."""
-    return (cfg or {}).get("sharing_enabled", True) is not False
+    (the admin UI always stores a real bool, so a non-bool only arises from a hand-edited row). Under the personal
+    profile, on (app/core/deployment_profile.py)."""
+    from app.core import deployment_profile
+    return (deployment_profile.overlay(cfg) or {}).get("sharing_enabled", True) is not False
 
 
 def normalize_audiences(value) -> list:

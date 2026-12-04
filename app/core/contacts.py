@@ -207,7 +207,12 @@ def _read_env(key: str, settings=None):
 
 def deployment_value(key: str, settings=None):
     """The deployment's value of ``key``: its .env line, else the shipped value. An .env value that is not one is
-    refused at the start (the registry's contract), never read as another."""
+    refused at the start (the registry's contract), never read as another. Under the personal profile, its value
+    (app/core/deployment_profile.py: an .env line that sets another stops the start)."""
+    from app.core import deployment_profile
+    pinned = deployment_profile.discovery_value(key, settings)
+    if pinned is not None:
+        return pinned
     raw = _read_env(key, settings)
     return raw if _valid(key, raw) else SHIPPED[key]
 
