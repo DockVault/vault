@@ -15,8 +15,6 @@ decision.
 """
 from __future__ import annotations
 
-import threading
-import time
 from dataclasses import dataclass
 from typing import Callable, Optional
 
@@ -254,11 +252,6 @@ NOTICE_MAX_LENGTH = 1000
 
 # --------------------------------------------------------------------------- the public notice
 
-_CACHE_SECONDS = 60.0
-_cache_lock = threading.Lock()
-_cache: dict = {"at": None, "value": None}
-
-
 def _stated(db) -> dict:
     from app.core import settings_store
     value = settings_store.global_settings(db)
@@ -322,22 +315,14 @@ def build_notice(db) -> dict:
     }
 
 
-def notice(db, *, now: Optional[float] = None) -> dict:
-    """build_notice, computed at most once a minute per process: the page is public, so a flood of requests
-    reads the database once a minute, not once a request."""
-    now = time.monotonic() if now is None else now
-    with _cache_lock:
-        if _cache["value"] is not None and now - _cache["at"] < _CACHE_SECONDS:
-            return _cache["value"]
-    value = build_notice(db)
-    with _cache_lock:
-        _cache.update(at=now, value=value)
-    return value
-
-
-def forget_notice() -> None:
-    with _cache_lock:
-        _cache.update(at=None, value=None)
+def notice(db) -> dict:
+    """build_notice, for each request, kept nowhere: what people are told never trails what is recorded. The levels
+    come from this process's copy of the policy, the one its recording follows (app/core/audit_privacy.py); the
+    other settings from the settings registry's copy in memory; the legal basis and contact through the settings
+    store (app/core/settings_store.py), whose stamp makes a save in any process seen by the next request. So a
+    request asks the database for the stamp, for the row only after a save, and for the branding row when no
+    contact is stated; the general request limit applies to the route like any other."""
+    return build_notice(db)
 
 
 # --------------------------------------------------------------------------- the banner and the notification
@@ -357,11 +342,13 @@ def banner(user, version: int, *, known: int = 1) -> dict:
             "text": "What this vault records has changed. See what is recorded and how long it is kept."}
 
 
-def announce(version: int, *, session_factory=None, nudge: Optional[Callable[[str], None]] = None) -> int:
-    """Notify every active account of version ``version``, once each (dedup ``privacy:v<n>``). Never raises.
-    ``nudge(user_id)`` tells a signed-in user's page at once. Returns how many were notified."""
-    from sqlalchemy.exc import IntegrityError
-    from app.core.models import Notification, User
+def announce(version: int, *, session_factory=None, nudge: Optional[Callable[[str], None]] = None,
+             nudge_many: Optional[Callable[[list], None]] = None) -> int:
+    """Notify every active account of version ``version``, once each (dedup ``privacy:v<n>``): one notification
+    each, written for all of them together (app/core/notification_rows.py), an account already told of this
+    version skipped. Never raises. ``nudge(user_id)`` tells a signed-in user's page at once; ``nudge_many(ids)``
+    tells all of them in one go. Returns how many were notified."""
+    from app.core import notification_rows
     factory = session_factory or ap._default_session_factory
     notified = []
     try:
@@ -369,18 +356,10 @@ def announce(version: int, *, session_factory=None, nudge: Optional[Callable[[st
     except Exception:  # noqa: BLE001
         return 0
     try:
-        ids = [uid for (uid,) in db.query(User.id).filter(User.is_active.is_(True)).all()]
-        for uid in ids:
-            try:
-                with db.begin_nested():
-                    db.add(Notification(user_id=uid, type=NOTIFICATION_TYPE,
-                                        title="What this vault records has changed",
-                                        body=f"The recording levels are now version {version}. See what is "
-                                             "recorded and how long it is kept.",
-                                        target=NOTIFICATION_TARGET, dedup_key=f"privacy:v{version}:{uid}"))
-                notified.append(uid)
-            except IntegrityError:
-                pass      # already told of this version
+        notified = notification_rows.write(
+            db, None, active_only=True, ntype=NOTIFICATION_TYPE, title="What this vault records has changed",
+            body=f"The recording levels are now version {version}. See what is recorded and how long it is kept.",
+            target=NOTIFICATION_TARGET, dedup_prefix=f"privacy:v{version}")
         db.commit()
     except Exception:  # noqa: BLE001 -- the banner still shows at the next sign-in
         try:
@@ -390,6 +369,11 @@ def announce(version: int, *, session_factory=None, nudge: Optional[Callable[[st
         return 0
     finally:
         db.close()
+    if nudge_many is not None and notified:
+        try:
+            nudge_many([str(uid) for uid in notified])
+        except Exception:  # noqa: BLE001
+            pass
     if nudge is not None:
         for uid in notified:
             try:

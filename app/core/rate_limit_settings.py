@@ -423,6 +423,9 @@ def describe_all(blob: Optional[Mapping]) -> list[dict]:
 # The login / vault / SFTP throttles resolve their limit through effective() rather than reading
 # settings.* directly. A small process-local cache (bounded TTL) reads the override blob so the hot
 # auth paths do not hit PostgreSQL on every attempt; a settings write invalidates it immediately.
+# The one window on purpose (app/core/settings_store.py): a save in another process is in force here
+# within five seconds (the TTL), not at the next attempt. A few seconds of the old limits is harmless,
+# and asking the settings' stamp would add a statement to every throttled attempt.
 
 class _EffectiveCache:
     def __init__(self, loader: Callable[[], Mapping], *, ttl_seconds: float = 5.0,

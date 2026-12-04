@@ -57,6 +57,11 @@ def _handler():
                 if isinstance(n, ast.AsyncFunctionDef) and n.name == "websocket_monitor_endpoint")
 
 
+def _function(name):
+    tree = ast.parse((ROOT / "app" / "api" / "api_server.py").read_text(encoding="utf-8"))
+    return next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == name)
+
+
 def _try_with_finally(handler):
     return next(n for n in handler.body if isinstance(n, ast.Try) and n.finalbody)
 
@@ -65,8 +70,10 @@ def test_the_socket_makes_no_redis_call_and_holds_no_subscription_of_its_own():
     handler = _handler()
     src = ast.unparse(handler)
     assert "redis" not in src.lower() and "pubsub" not in src and "MonitorFeed" not in src
-    # Off the event loop only once, at the handshake (the Activity right); nothing per frame, nothing per tick.
-    assert src.count("run_in_executor(") == 1
+    # Off the event loop twice, both at the handshake (the session's checks, then the Activity right); nothing per
+    # frame, nothing per tick.
+    assert src.count("run_in_executor(") == 2
+    assert "run_in_executor(None, _ws_handshake_check, session_token, is_temporary, user_id)" in src
     assert "run_in_executor(None, _ws_sees_activity, user_id, is_temporary, _refused_outside)" in src
     # It joins the process's live sockets with its own session, its viewer, its outside-the-rule mark and its
     # token's end ...
@@ -184,7 +191,11 @@ def test_the_slot_is_taken_after_every_session_check_and_recorded_at_once():
     i = takes[0]
     checks = [n for n in body[:i] if isinstance(n, ast.Try)
               and any(h.type is not None and ast.unparse(h.type) == "ValueError" for h in n.handlers)]
-    assert checks and "Account inactive or locked" in ast.unparse(checks[-1])
+    assert checks and ("temporary_credential_id = await asyncio.get_running_loop().run_in_executor(None, "
+                       "_ws_handshake_check, session_token, is_temporary, user_id)") in ast.unparse(checks[-1])
+    # The session's checks (in a thread) end with the account's own: active and not locked.
+    check = ast.unparse(_function("_ws_handshake_check"))
+    assert check.index("raise ValueError('Account inactive or locked')") > check.index("is_token_denylisted(")
     assert ast.unparse(body[i + 1]) == "slot_of = slot_key(user_id, temporary_credential_id if is_temporary else None)"
 
 
@@ -227,10 +238,12 @@ def test_an_accounts_temporary_credentials_hold_at_most_their_total_together():
 
 
 def test_the_handler_counts_a_temporary_session_by_its_credential():
+    # Read from the session row the handshake has just checked (in a thread), before the slot is taken.
+    check = ast.unparse(_function("_ws_handshake_check"))
+    assert "temporary_credential_id = _sess[1]" in check and check.rstrip().endswith("return temporary_credential_id")
     src = ast.unparse(_handler())
-    assert "temporary_credential_id = _sess[1]" in src
-    # Read from the session row the handshake has just checked, before the slot is taken.
-    assert src.index("temporary_credential_id = _sess[1]") < src.index("SOCKET_SLOTS.take(")
+    taken = "temporary_credential_id = await asyncio.get_running_loop().run_in_executor(None, _ws_handshake_check"
+    assert src.index(taken) < src.index("SOCKET_SLOTS.take(")
 
 
 def test_a_refused_socket_is_logged_without_naming_its_session():

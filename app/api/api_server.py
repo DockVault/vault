@@ -686,6 +686,9 @@ def _load_stored_api_rate_limit_overrides() -> dict:
 # avoids per-request PostgreSQL reads; Settings writes replace it immediately, while the
 # bounded refresh propagates another worker's update. General API traffic preserves the
 # documented Redis-outage fail-open policy; dedicated login/vault/SFTP throttles are separate.
+# The one window on purpose (app/core/settings_store.py): a save in another process is in force here
+# within five seconds, not at the next request. A few seconds of the old limits is harmless, and asking
+# the settings' stamp would add a statement, and a connection, to every rate-limited request.
 _api_rate_limit_policy_cache = None
 if getattr(settings, 'rate_limit_api_enabled', True):
     from app.core.rate_limiter import (
@@ -2335,6 +2338,31 @@ def _guarded_publish(channel: str, message: str) -> bool:
         return False
     try:
         redis_guard.timed_redis("_guarded_publish", lambda: redis_client.publish(channel, message))
+        _cache_guard_record_success()
+        return True
+    except Exception:
+        _cache_guard_record_failure(_t.time())
+        raise
+
+
+def _guarded_publish_many(channel: str, messages) -> bool:
+    """_guarded_publish for many messages on one channel, sent in one Redis round trip (a pipeline of PUBLISH
+    commands, each delivered as if published alone). Same guard, same answers."""
+    import time as _t
+    from app.core.database import redis_client
+    from app.services.auth_service import (
+        _cache_guard_is_open, _cache_guard_record_failure, _cache_guard_record_success,
+    )
+    if _cache_guard_is_open(_t.time()):
+        return False
+
+    def publish_all():
+        pipe = redis_client.pipeline(transaction=False)
+        for message in messages:
+            pipe.publish(channel, message)
+        return pipe.execute()
+    try:
+        redis_guard.timed_redis("_guarded_publish", publish_all)
         _cache_guard_record_success()
         return True
     except Exception:
@@ -10098,18 +10126,26 @@ async def list_temp_credentials(
         for _d in db.query(Device.id, Device.label).filter(Device.id.in_(_device_ids)).all():
             _device_names[_d.id] = _d.label
 
-    for cred in temp_creds:
-        # Get active sessions for this credential (only those within grace period)
-        from datetime import timedelta
-        grace_minutes = int(os.getenv('TEMP_CRED_SESSION_GRACE_MINUTES', '65'))
-        grace_cutoff = datetime.now(timezone.utc) - timedelta(minutes=grace_minutes)
-        
-        active_sessions = db.query(ActiveSession).filter(
-            ActiveSession.temp_credential_id == cred.id,
-            ActiveSession.is_active == True,
+    # The live sessions of every listed credential (only those within the grace period), and the names of the
+    # accounts the credentials belong to, each in one query rather than one per credential.
+    from datetime import timedelta
+    grace_minutes = int(os.getenv('TEMP_CRED_SESSION_GRACE_MINUTES', '65'))
+    grace_cutoff = datetime.now(timezone.utc) - timedelta(minutes=grace_minutes)
+    _cred_ids = [c.id for c in temp_creds]
+    _sessions_of = {}
+    if _cred_ids:
+        for session in db.query(ActiveSession).filter(
+            ActiveSession.temp_credential_id.in_(_cred_ids),
+            ActiveSession.is_active == True,  # noqa: E712
             ActiveSession.last_activity > grace_cutoff  # Only sessions active within grace period
-        ).all()
-        
+        ).all():
+            _sessions_of.setdefault(session.temp_credential_id, []).append(session)
+    _owner_ids = {c.user_id for c in temp_creds if c.user_id is not None}
+    _owner_names = dict(db.query(User.id, User.username).filter(User.id.in_(_owner_ids)).all()) if _owner_ids else {}
+
+    for cred in temp_creds:
+        active_sessions = _sessions_of.get(cred.id, [])
+
         sessions_data = []
         for session in active_sessions:
             sessions_data.append({
@@ -10120,11 +10156,10 @@ async def list_temp_credentials(
                 'started_at': session.started_at.isoformat() + 'Z',
                 'last_activity': session.last_activity.isoformat() + 'Z'
             })
-        
         item = {
             'id': str(cred.id),
             'temp_username': cred.temp_username,
-            'username': cred.user.username if cred.user else 'Unknown',
+            'username': _owner_names.get(cred.user_id, 'Unknown'),
             'user_id': str(cred.user_id),
             # Append 'Z' to indicate UTC timezone for JavaScript
             'created_at': cred.created_at.isoformat() + 'Z',
@@ -11274,6 +11309,86 @@ def _ws_sees_activity(user_id: str, is_temporary: bool, refused: bool = False) -
         return False
 
 
+def _ws_handshake_check(session_token, is_temporary, user_id):
+    """The /ws/monitor handshake's checks of a token whose signature and end were verified, with
+    get_current_user's answers: the token is not denylisted, its session row stands (for a temporary credential,
+    an active one within its grace, whose credential is still in force), and the account is active and not
+    locked. Raises ValueError with the words the client is told; returns the temporary credential's id (None
+    for an ordinary session). Blocking (Redis and SQL): the handshake runs it in a thread, off the event loop."""
+    temporary_credential_id = None
+    from app.core.database import SessionLocal
+    from app.services.auth_service import is_token_denylisted, admin_locked
+    from app.core.models import ActiveSession as _WsAS, User as _WsUser
+    _wsdb = SessionLocal()
+    try:
+        if is_token_denylisted(session_token):
+            raise ValueError("Session terminated")
+        if not is_temporary:
+            _rev = _wsdb.query(_WsAS.revoked).filter(
+                _WsAS.session_token == hash_session_token(session_token)
+            ).first()
+            # One security answer, matching get_current_user: reject a token whose session row
+            # is ABSENT (fail closed) as well as one marked revoked. Every regular login
+            # inserts a session row, so a missing row means it was deleted or never existed —
+            # the handshake must not stream the fleet feed to it.
+            if _rev is None or _rev[0]:
+                raise ValueError("Session terminated")
+        else:
+            # Temp sessions: full parity with get_current_user, which bounds a temp session
+            # by an ACTIVE session row, the inactivity grace window, AND the credential's own
+            # deactivate_at/expires_at lifetime -- and fails CLOSED if the backing credential
+            # row is gone. Invalidating/deleting the credential flips ActiveSession.is_active
+            # to False (see _revoke_sessions); a credential minted with a validity window
+            # shorter than the token's life is refused past deactivate_at even while its
+            # session row is still nominally active. None of this denylists the token, so the
+            # handshake must re-derive it here rather than trust signature+exp alone.
+            # A personal deployment offers no temporary credential (app/core/deployment_profile.py).
+            from app.core import deployment_profile as _ws_profile
+            if _ws_profile.sftp_closed():
+                raise ValueError("Session terminated")
+            from app.core.models import TemporaryCredential as _WsTC
+            from datetime import timedelta as _wstd
+            _sess = _wsdb.query(_WsAS.last_activity, _WsAS.temp_credential_id).filter(
+                _WsAS.session_token == hash_session_token(session_token),
+                _WsAS.is_active == True,  # noqa: E712
+            ).first()
+            if _sess is None:
+                raise ValueError("Session terminated")
+            _grace = int(os.getenv("TEMP_CRED_SESSION_GRACE_MINUTES", "65"))
+            _cutoff = datetime.now(timezone.utc) - _wstd(minutes=_grace)
+            _la = _sess[0]
+            if _la is not None and _la.tzinfo is None:
+                _la = _la.replace(tzinfo=timezone.utc)
+            if _la is not None and _la < _cutoff:
+                raise ValueError("Session terminated")
+            # Fail closed: an active session whose backing credential row is gone must not
+            # authorize (it would otherwise run unscoped).
+            _tc = _wsdb.query(
+                _WsTC.deactivate_at, _WsTC.expires_at, _WsTC.slot_released_at
+            ).filter(_WsTC.id == _sess[1]).first()
+            if _tc is None:
+                raise ValueError("Session terminated")
+            temporary_credential_id = _sess[1]
+            # A credential whose connection has FINISHED (slot released on close) is
+            # done: the live-monitor socket must not open for it even within validity.
+            if _tc[2] is not None:
+                raise ValueError("Session terminated")
+            _now = datetime.now(timezone.utc)
+            for _lim in (_tc[0], _tc[1]):
+                if _lim is None:
+                    continue
+                if _lim.tzinfo is None:
+                    _lim = _lim.replace(tzinfo=timezone.utc)
+                if _now > _lim:
+                    raise ValueError("Session terminated")
+        _wsuser = _wsdb.query(_WsUser).filter(_WsUser.id == uuid.UUID(user_id)).first()
+        if not _wsuser or not _wsuser.is_active or admin_locked(_wsuser):
+            raise ValueError("Account inactive or locked")
+    finally:
+        _wsdb.close()
+    return temporary_credential_id
+
+
 @app.websocket("/ws/monitor")
 async def websocket_monitor_endpoint(websocket: WebSocket):
     """
@@ -11352,76 +11467,10 @@ async def websocket_monitor_endpoint(websocket: WebSocket):
             token_exp = payload.get("exp")
             if not session_token:
                 raise ValueError("Invalid token payload")
-            from app.core.database import SessionLocal
-            from app.services.auth_service import is_token_denylisted, admin_locked
-            from app.core.models import ActiveSession as _WsAS, User as _WsUser
-            _wsdb = SessionLocal()
-            try:
-                if is_token_denylisted(session_token):
-                    raise ValueError("Session terminated")
-                if not is_temporary:
-                    _rev = _wsdb.query(_WsAS.revoked).filter(
-                        _WsAS.session_token == hash_session_token(session_token)
-                    ).first()
-                    # One security answer, matching get_current_user: reject a token whose session row
-                    # is ABSENT (fail closed) as well as one marked revoked. Every regular login
-                    # inserts a session row, so a missing row means it was deleted or never existed —
-                    # the handshake must not stream the fleet feed to it.
-                    if _rev is None or _rev[0]:
-                        raise ValueError("Session terminated")
-                else:
-                    # Temp sessions: full parity with get_current_user, which bounds a temp session
-                    # by an ACTIVE session row, the inactivity grace window, AND the credential's own
-                    # deactivate_at/expires_at lifetime -- and fails CLOSED if the backing credential
-                    # row is gone. Invalidating/deleting the credential flips ActiveSession.is_active
-                    # to False (see _revoke_sessions); a credential minted with a validity window
-                    # shorter than the token's life is refused past deactivate_at even while its
-                    # session row is still nominally active. None of this denylists the token, so the
-                    # handshake must re-derive it here rather than trust signature+exp alone.
-                    # A personal deployment offers no temporary credential (app/core/deployment_profile.py).
-                    from app.core import deployment_profile as _ws_profile
-                    if _ws_profile.sftp_closed():
-                        raise ValueError("Session terminated")
-                    from app.core.models import TemporaryCredential as _WsTC
-                    from datetime import timedelta as _wstd
-                    _sess = _wsdb.query(_WsAS.last_activity, _WsAS.temp_credential_id).filter(
-                        _WsAS.session_token == hash_session_token(session_token),
-                        _WsAS.is_active == True,  # noqa: E712
-                    ).first()
-                    if _sess is None:
-                        raise ValueError("Session terminated")
-                    _grace = int(os.getenv("TEMP_CRED_SESSION_GRACE_MINUTES", "65"))
-                    _cutoff = datetime.now(timezone.utc) - _wstd(minutes=_grace)
-                    _la = _sess[0]
-                    if _la is not None and _la.tzinfo is None:
-                        _la = _la.replace(tzinfo=timezone.utc)
-                    if _la is not None and _la < _cutoff:
-                        raise ValueError("Session terminated")
-                    # Fail closed: an active session whose backing credential row is gone must not
-                    # authorize (it would otherwise run unscoped).
-                    _tc = _wsdb.query(
-                        _WsTC.deactivate_at, _WsTC.expires_at, _WsTC.slot_released_at
-                    ).filter(_WsTC.id == _sess[1]).first()
-                    if _tc is None:
-                        raise ValueError("Session terminated")
-                    temporary_credential_id = _sess[1]
-                    # A credential whose connection has FINISHED (slot released on close) is
-                    # done: the live-monitor socket must not open for it even within validity.
-                    if _tc[2] is not None:
-                        raise ValueError("Session terminated")
-                    _now = datetime.now(timezone.utc)
-                    for _lim in (_tc[0], _tc[1]):
-                        if _lim is None:
-                            continue
-                        if _lim.tzinfo is None:
-                            _lim = _lim.replace(tzinfo=timezone.utc)
-                        if _now > _lim:
-                            raise ValueError("Session terminated")
-                _wsuser = _wsdb.query(_WsUser).filter(_WsUser.id == uuid.UUID(user_id)).first()
-                if not _wsuser or not _wsuser.is_active or admin_locked(_wsuser):
-                    raise ValueError("Account inactive or locked")
-            finally:
-                _wsdb.close()
+            # The checks read Redis and the database: in a thread, so a slow answer holds this socket and
+            # nothing else on the event loop.
+            temporary_credential_id = await asyncio.get_running_loop().run_in_executor(
+                None, _ws_handshake_check, session_token, is_temporary, user_id)
 
         except ValueError as e:
             # Our own controlled auth-status messages (invalid payload / session terminated /
@@ -11643,6 +11692,24 @@ async def create_user(
         )
 
 
+def _load_groups_of(db: Session, users) -> None:
+    """Fill each of ``users``' groups (the view-only User.groups, ordered by name as it is) from one query for all of
+    them, as if each had been loaded, so reading them asks nothing more. One query however many: the relationship's
+    own batched load (selectinload) sends one per 500 accounts."""
+    from sqlalchemy.orm.attributes import set_committed_value
+    from app.core.models import Group, user_groups
+    if not users or not isinstance(db, Session):
+        return      # a stand-in for a session (some tests): each account's groups are read as before
+    held = {u.id: [] for u in users}
+    for user_id, group in (db.query(user_groups.c.user_id, Group)
+                           .join(Group, Group.id == user_groups.c.group_id)
+                           .filter(user_groups.c.user_id.in_(list(held)))
+                           .order_by(Group.name).all()):
+        held[user_id].append(group)
+    for user in users:
+        set_committed_value(user, "groups", held[user.id])
+
+
 @app.get("/users", response_model=List[UserResponse])
 @require_endpoint_permission("USER_VIEW")
 async def list_users(
@@ -11653,6 +11720,9 @@ async def list_users(
     List all users (admin only).
     """
     users = db.query(User).all()
+    user_ids = [u.id for u in users]
+    # Each account's groups (the list's groups column), in one more query, not one per account.
+    _load_groups_of(db, users)
     # The passkeys each account can use and the ones it cannot, in one query (the list's sign-in methods column).
     passkey_tally = _passkey_tally(db, [u.id for u in users])
     # And every passkey each holds, whatever the switch: what a reset of the second factor retires.
@@ -11664,10 +11734,10 @@ async def list_users(
     mfa_user_ids = {
         r[0]
         for r in db.query(SecondFactorEnrollment.user_id)
-        .filter(SecondFactorEnrollment.status == "active")
+        .filter(SecondFactorEnrollment.status == "active", SecondFactorEnrollment.user_id.in_(user_ids))
         .distinct()
         .all()
-    }
+    } if user_ids else set()
     # The last credential change each account had within the window, in one query, so an administrator
     # sees before acting that a further change would wait for a second administrator.
     from app.core import credential_changes as cc
@@ -11678,6 +11748,8 @@ async def list_users(
         User.id.in_({u.password_set_by for u in users if u.password_set_by is not None})).all())
     from app.services import sso_freshness
     freshness = sso_freshness.standing_of(db)
+    # Whether each lapsed account's password and passkeys are held to a provider, for all of them at once.
+    held = sso_freshness.held_among(db, [u for u in users if (freshness.get(str(u.id)) or {}).get("lapsed")])
     from app.services import sso_sign_in
     confirm_wanted = sso_sign_in.confirmed_address_wanted_among(db, users)
     from app.core import sso_only
@@ -11689,8 +11761,8 @@ async def list_users(
         standing = freshness.get(str(user.id))
         if standing is not None:
             # Whether the account's password and passkeys are held to the provider shown too: asked of a lapsed
-            # account alone (a query for it), and only a hold by that provider counts, since it is lifted there.
-            found = sso_freshness.held_to_a_provider(db, user) if standing.get("lapsed") else None
+            # account alone, and only a hold by that provider counts, since it is lifted there.
+            found = held.get(user.id) if standing.get("lapsed") else None
             standing = {**standing, "held": found is not None and found.provider_name == standing.get("provider")}
         item.sso_freshness = standing
         item.second_factor_enabled = user.id in mfa_user_ids
@@ -19956,11 +20028,53 @@ def _share_effective_status(share: Share) -> str:
     return share.status
 
 
-def _share_dict(db: Session, share: Share, claim_counts: dict = None, tags: dict = None) -> dict:
+def _share_target_names(db: Session, shares) -> dict:
+    """The names a list of shares shows, for all of them at once: {"vault": {id: name}, "folder": {id: name},
+    "file": {id: original name}}, a file only while it is live, in three queries at most (what _share_dict and
+    _shared_with_me_dict read one share at a time)."""
+    vault_ids = {s.vault_id for s in shares if s.vault_id}
+    folder_ids = {s.target_folder_id for s in shares if s.target_type == "folder" and s.target_folder_id}
+    file_ids = {s.target_file_id for s in shares if s.target_type == "file" and s.target_file_id}
+    names = {"vault": {}, "folder": {}, "file": {}}
+    if vault_ids:
+        names["vault"] = dict(db.query(Vault.id, Vault.name).filter(Vault.id.in_(vault_ids)).all())
+    if folder_ids:
+        names["folder"] = dict(db.query(Folder.id, Folder.name).filter(Folder.id.in_(folder_ids)).all())
+    if file_ids:
+        names["file"] = dict(db.query(File.id, File.original_name).filter(
+            File.id.in_(file_ids), file_expiry.live_clause()).all())
+    return names
+
+
+def _share_names_of(db: Session, share: Share, names: Optional[dict]):
+    """(vault name, target name) of ``share``: from ``names`` (_share_target_names) when the list loaded them,
+    else read here."""
+    if names is not None:
+        target = None
+        if share.target_type == "folder" and share.target_folder_id:
+            target = names["folder"].get(share.target_folder_id)
+        elif share.target_type == "file" and share.target_file_id:
+            target = names["file"].get(share.target_file_id)
+        return names["vault"].get(share.vault_id), target
+    vault = db.query(Vault).filter(Vault.id == share.vault_id).first()
+    target_name = None
+    if share.target_type == "folder" and share.target_folder_id:
+        f = db.query(Folder).filter(Folder.id == share.target_folder_id).first()
+        target_name = f.name if f else None
+    elif share.target_type == "file" and share.target_file_id:
+        x = db.query(File).filter(File.id == share.target_file_id,
+                                  file_expiry.live_clause()).first()
+        target_name = x.original_name if x else None
+    return (vault.name if vault else None), target_name
+
+
+def _share_dict(db: Session, share: Share, claim_counts: dict = None, tags: dict = None,
+                names: Optional[dict] = None) -> dict:
     """Creator-facing view of a share ('Shared by me'). NEVER includes the link token (shown once at
     create); only whether a link exists. `claim_counts` is an optional precomputed {share_id: count} map
     so a list view avoids an N+1 COUNT per share; `tags` an optional preloaded {tag_id: ShareTag} map for
-    the same reason (the tag's maximum lifetime gives the share's extend ceiling)."""
+    the same reason (the tag's maximum lifetime gives the share's extend ceiling); `names` the list's
+    names (_share_target_names), for the same reason."""
     if claim_counts is not None:
         claim_count = claim_counts.get(str(share.id), 0)
     else:
@@ -19976,19 +20090,11 @@ def _share_dict(db: Session, share: Share, claim_counts: dict = None, tags: dict
     # later tag rename/deactivation); target_name is the folder/file name (Standard-vault plaintext
     # the creator authored). vault_name for the item label.
     tag_name = (share.tag_policy_snapshot or {}).get("tag_name") if isinstance(share.tag_policy_snapshot, dict) else None
-    vault = db.query(Vault).filter(Vault.id == share.vault_id).first()
-    target_name = None
-    if share.target_type == "folder" and share.target_folder_id:
-        f = db.query(Folder).filter(Folder.id == share.target_folder_id).first()
-        target_name = f.name if f else None
-    elif share.target_type == "file" and share.target_file_id:
-        x = db.query(File).filter(File.id == share.target_file_id,
-                                  file_expiry.live_clause()).first()
-        target_name = x.original_name if x else None
+    vault_name, target_name = _share_names_of(db, share, names)
     return {
         "id": str(share.id),
         "vault_id": str(share.vault_id),
-        "vault_name": vault.name if vault else None,
+        "vault_name": vault_name,
         "tag_id": str(share.tag_id),
         "tag_name": tag_name,
         "target_name": target_name,
@@ -20237,7 +20343,8 @@ async def list_my_shares(
         counts = {str(sid): c for sid, c in rows}
     tag_ids = {s.tag_id for s in shares if s.tag_id}
     tags = {t.id: t for t in db.query(ShareTag).filter(ShareTag.id.in_(tag_ids)).all()} if tag_ids else {}
-    return [_share_dict(db, s, claim_counts=counts, tags=tags) for s in shares]
+    names = _share_target_names(db, shares)
+    return [_share_dict(db, s, claim_counts=counts, tags=tags, names=names) for s in shares]
 
 
 def _load_manageable_share(db: Session, share_id, current_user: User) -> Share:
@@ -20490,13 +20597,13 @@ async def claim_pushed_share(
 
 
 def _shared_with_me_dict(db: Session, claim: ShareClaim, share: Share,
-                         sharer_names: Optional[dict] = None) -> dict:
+                         sharer_names: Optional[dict] = None, names: Optional[dict] = None) -> dict:
     """Recipient-facing card for the 'Shared with me' tab. Describes the shared item (vault name +
     target kind/name) + the effective status so an expired/revoked card can show its reason, and the
     recipient's own download usage. NEVER includes the link token or any creator/allowlist internals.
     Standard vaults only, so the target name is server-visible plaintext the recipient may already
     list. `sharer_names` maps creator ids to usernames, loaded once by the list for all its cards;
-    without it the one sharer is looked up here."""
+    without it the one sharer is looked up here. `names` the list's names (_share_target_names), the same way."""
     if claim.revoked or share.status == "revoked":
         st = "revoked"
     elif _share_effective_status(share) == "expired":
@@ -20508,15 +20615,7 @@ def _shared_with_me_dict(db: Session, claim: ShareClaim, share: Share,
     # card shows just the kind + the reason.
     vault_name = target_name = None
     if st == "active":
-        vault = db.query(Vault).filter(Vault.id == share.vault_id).first()
-        vault_name = vault.name if vault else None
-        if share.target_type == "folder" and share.target_folder_id:
-            f = db.query(Folder).filter(Folder.id == share.target_folder_id).first()
-            target_name = f.name if f else None
-        elif share.target_type == "file" and share.target_file_id:
-            x = db.query(File).filter(File.id == share.target_file_id,
-                                      file_expiry.live_clause()).first()
-            target_name = x.original_name if x else None
+        vault_name, target_name = _share_names_of(db, share, names)
     return {
         "claim_id": str(claim.id),
         "share_id": str(share.id),
@@ -20607,7 +20706,11 @@ async def list_shared_with_me(
     # The sharers' names for every card in one query, not one query per card.
     creator_ids = {share.creator_id for _claim, share in rows if share.creator_id}
     sharer_names = dict(db.query(User.id, User.username).filter(User.id.in_(creator_ids)).all()) if creator_ids else {}
-    out = [_shared_with_me_dict(db, claim, share, sharer_names) for claim, share in rows]
+    # And the names the active cards show, for all of them at once (an inactive card shows none).
+    names = _share_target_names(db, [share for claim, share in rows
+                                     if not claim.revoked and share.status != "revoked"
+                                     and _share_effective_status(share) != "expired"])
+    out = [_shared_with_me_dict(db, claim, share, sharer_names, names) for claim, share in rows]
 
     # Direct push: active named-audience shares addressed to this user that they haven't claimed appear
     # as 'available' cards. Narrowed SERVER-SIDE via JSONB @> containment (GIN-indexed) so we fetch only
@@ -20656,42 +20759,50 @@ def _notify_users(user_ids, ntype: str, title: str, body: str = None,
     same key is also written to the notice ledger (NoticeLedger), in the same savepoint and first, so
     the notice is given once even after the person dismisses it: a dismissal deletes the notification
     row, never the ledger's. Returns the ids of the users a notification was written for (none after a
-    failure), so a caller can send an email only to the people the deduplicated notice reached."""
+    failure), so a caller can send an email only to the people the deduplicated notice reached.
+
+    The rows for all the people are written together (app/core/notification_rows.py): the same rows, keys and
+    skips as one savepoint per person gave, in statements that do not grow with the people."""
     from app.core.database import get_db_context
-    from app.core.models import Notification, NoticeLedger
+    from app.core import notification_rows
     ids = [str(u) for u in dict.fromkeys(user_ids) if u]  # de-dup + drop falsy, preserve order
     if not ids:
         return []
-    notified = []
     try:
         with get_db_context() as db:
-            for uid in ids:
-                dedup = f"{dedup_prefix}:{uid}" if dedup_prefix else None
-                try:
-                    with db.begin_nested():
-                        if once and dedup:
-                            db.add(NoticeLedger(user_id=uid, dedup_key=dedup))
-                        db.add(Notification(user_id=uid, type=ntype, title=title, body=body,
-                                            target=target, dedup_key=dedup))
-                    notified.append(uid)
-                except IntegrityError:
-                    pass  # dedup collision -> this user was already notified for this event
+            notified = [str(uid) for uid in notification_rows.write(
+                db, ids, ntype=ntype, title=title, body=body, target=target, dedup_prefix=dedup_prefix,
+                once=once)]
         # Live nudge over the activity socket so the recipient's bell (and an open target section,
         # e.g. Notes) updates WITHOUT a page refresh. One event per recipient, owner_user_id set to
         # them, so the /ws/monitor per-user filter delivers it only to that recipient. The nudge
         # carries NO title/body — the client re-fetches via its authenticated endpoints — so it is
         # safe even on the admin-visible feed. Best-effort AND droppable: the durable row above is what
-        # matters, so the nudge fires OFF the loop (shed under a saturated queue), never blocking or
-        # failing the caller. _fire_offloop runs it inline when there is no running loop.
-        for uid in notified:
-            _fire_offloop(broadcast_event,
-                          {"event": {"type": "notification", "notification_type": ntype,
-                                     "target": target, "owner_user_id": str(uid)}},
-                          include_metrics=False)
+        # matters, so the nudges go OFF the loop together, in one round trip (_nudge_notified), never
+        # blocking or failing the caller. _fire_offloop runs it inline when there is no running loop.
+        if notified:
+            _fire_offloop(_nudge_notified, notified, ntype, target)
     except Exception as e:
         print(f"⚠ notification write skipped: {type(e).__name__}")
         return []
     return notified
+
+
+def _nudge_notified(user_ids, ntype: str, target: Optional[str]) -> None:
+    """The live nudge of each of ``user_ids`` (the frame broadcast_event sends for a notification, one per person),
+    published together in one Redis round trip (a pipeline) behind the same guard. Best-effort: never raises."""
+    from app.core import socket_frames as _socket_frames
+    try:
+        frames = []
+        for uid in user_ids:
+            event_data = {"event": {"type": "notification", "notification_type": ntype, "target": target,
+                                    "owner_user_id": str(uid)}}
+            if _socket_frames.worth_publishing(event_data):
+                frames.append(json.dumps(event_data))
+        if frames:
+            _guarded_publish_many("activity_events", frames)
+    except Exception as e:
+        print(f"Error broadcasting event: {e}")
 
 
 def _notification_dict(n) -> dict:
@@ -22212,13 +22323,14 @@ async def create_vault(
     return VaultResponse(**vault_dict)
 
 
-def _may_see_vault_members(db, vault, current_user, members_group_ok: bool) -> bool:
+def _may_see_vault_members(db, vault, current_user, members_group_ok: bool, *, manages=None) -> bool:
     """Whether the caller may know who has access to `vault` -- the same rule as the vault's member
     list (GET /vaults/{id}/permissions): the VAULT_PERMISSIONS endpoint group (`members_group_ok`, a
     property of the caller decided once per request by endpoint_permission_denial), the
     vault.see_permissions capability for a scoped temp session, and being its owner, a manager or a
     global admin. Asked without side effects, once per row of the vault list, so a caller who may not
-    is never logged as refused just for loading the list."""
+    is never logged as refused just for loading the list. ``manages``: whether the caller is a Manager of the
+    vault, when the caller already read it (a list reads them all at once), else read here."""
     from app.core.temp_scope import require_cap
     if not members_group_ok:
         return False
@@ -22226,6 +22338,8 @@ def _may_see_vault_members(db, vault, current_user, members_group_ok: bool) -> b
         require_cap(current_user, vault.id, "vault.see_permissions")
     except HTTPException:
         return False
+    if manages is not None:
+        return _is_vault_owner_or_admin(vault, current_user) or manages
     return _can_manage_vault(db, vault, current_user)
 
 
@@ -22291,13 +22405,16 @@ async def list_vaults(
 
     # Which of these are the dedicated drop vault behind an upload link (receiver)? Those "throwaway"
     # vaults are managed from the Upload Links page, so the client can keep them out of the main vault
-    # list. One query, flagged per row below.
+    # list. One query over the listed vaults alone, flagged per row below.
     from app.core.models import Receiver as _Receiver
+    _listed_ids = [v.id for v in vaults]
     _receiver_vault_ids = {
         r[0] for r in db.execute(
-            _select(_Receiver.vault_id).where(_Receiver.vault_id.isnot(None))
+            _select(_Receiver.vault_id).where(_Receiver.vault_id.in_(_listed_ids))
         ).fetchall()
-    }
+    } if _listed_ids else set()
+    # The caller's permissions on every listed vault, in a few queries for the whole list.
+    _perms_by_vault = permission_service.get_vault_permissions_many(current_user, _listed_ids)
 
     from app.core.temp_scope import scope_ids as _scope_ids
     _fnr = _force_no_remember_vault_password(db)
@@ -22310,12 +22427,13 @@ async def list_vaults(
     _access_counts = _vault_access_counts(db, [
         v for v in vaults
         if _scope_ids(current_user, v.id) is None
-        and _may_see_vault_members(db, v, current_user, _members_group_ok)
+        and _may_see_vault_members(db, v, current_user, _members_group_ok,
+                                   manages=bool((_perms_by_vault.get(v.id) or {}).get('manage')))
     ])
 
     result = []
     for vault in vaults:
-        perms = permission_service.get_vault_permissions(current_user, vault.id)
+        perms = _perms_by_vault.get(vault.id)
         # Suppress the whole-vault aggregates for a per-file/folder-scoped credential on this vault
         # (see get_vault) so it can't count/measure files outside its scope.
         _id_scoped = _scope_ids(current_user, vault.id) is not None
@@ -30595,6 +30713,12 @@ AUDIT_PRIVACY_POLICIES_DDL = (
 )
 
 
+def _temp_credential_indexes() -> tuple:
+    """The statements that make the indexes of the temporary credentials' lookups when missing (app/core/models.py)."""
+    from app.core import models
+    return models.TEMP_CREDENTIAL_INDEXES
+
+
 def _places_indexes() -> tuple:
     """The statements that make the indexes of the plan's places when missing (app/core/host_accounts.py)."""
     from app.core import host_accounts
@@ -30840,6 +30964,7 @@ END $$;""",
             # address an invitation waiting holds: create_all builds them on a fresh database, this on an existing
             # one. Idempotent.
             *_places_indexes(),
+            *_temp_credential_indexes(),
             # A held credential change keeps what its approval rule read when it was held
             # (credential_changes.snapshot). For a database whose table an earlier build of this
             # release made; create_all builds it with the column everywhere else. Nullable.

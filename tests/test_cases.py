@@ -845,9 +845,9 @@ def test_the_vault_picker_names_only_what_the_auditor_can_already_read(db, peopl
     from app.core.authorization import PermissionService
     zk = _vault(db, people.olga, kind="zero_knowledge")
     pw = _vault(db, people.olga, password="hash")
-    monkeypatch.setattr(PermissionService, "get_vault_permissions",
-                        lambda self, user, vid, allow_share=False: {"read": True} if vid in (people.v1.id, zk.id, pw.id)
-                        else None)
+    readable = (people.v1.id, zk.id, pw.id)
+    monkeypatch.setattr(PermissionService, "get_vault_permissions_many",
+                        lambda self, user, ids: {vid: {"read": True} if vid in readable else None for vid in ids})
     out = cr.vault_picker(owner="olga", current_user=people.uma, db=db)
     names = {v["id"]: v["name"] for v in out["vaults"]}
     assert names == {str(people.v1.id): "Payroll 2026", str(people.v2.id): None, str(zk.id): None, str(pw.id): None}

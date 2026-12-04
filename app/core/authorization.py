@@ -320,6 +320,51 @@ class PermissionService:
             return self._share_vault_permission(user, vault)
         return None
 
+    def get_vault_permissions_many(self, user: User, vault_ids) -> dict:
+        """{vault id: what get_vault_permissions(user, vault id) answers} for every id in ``vault_ids``, in a number
+        of queries that does not grow with the vaults: the vaults, the caller's member rows, and (when a vault is
+        left to them) the caller's groups and those groups' grants. The same branches in the same order: the
+        owner, a member, none for a zero-knowledge vault, the groups' highest grant. Never a share's grant (the
+        per-vault call's ``allow_share`` is off)."""
+        ids = list(dict.fromkeys(vault_ids))
+        if not ids:
+            return {}
+        vaults = {v.id: v for v in self.db.query(Vault).filter(Vault.id.in_(ids)).all()}
+        memberships = {row.vault_id: row for row in self.db.execute(
+            vault_members.select().where(and_(vault_members.c.vault_id.in_(list(vaults)),
+                                              vault_members.c.user_id == user.id))).fetchall()} if vaults else {}
+        left = [vid for vid, vault in vaults.items() if vault.owner_id != user.id and vid not in memberships]
+        grants: dict = {}
+        if left:
+            group_ids = [r[0] for r in self.db.execute(
+                select(user_groups.c.group_id).where(user_groups.c.user_id == user.id)).fetchall()]
+            if group_ids:
+                for vid, permission in self.db.execute(
+                    select(vault_group_access.c.vault_id, vault_group_access.c.permission).where(and_(
+                        vault_group_access.c.vault_id.in_(left), vault_group_access.c.group_id.in_(group_ids)))
+                ).fetchall():
+                    grants.setdefault(vid, []).append(permission)
+        out = {}
+        for vid in ids:
+            vault = vaults.get(vid)
+            if vault is None:
+                out[vid] = None
+            elif vault.owner_id == user.id:
+                out[vid] = {'read': True, 'write': True, 'delete': True, 'manage': True}
+            elif vid in memberships:
+                membership = memberships[vid]
+                out[vid] = {'read': membership.read_permission, 'write': membership.write_permission,
+                            'delete': membership.delete_permission,
+                            'manage': bool(getattr(membership, 'manage_permission', False))}
+            elif getattr(vault, 'type', 'standard') == 'zero_knowledge':
+                out[vid] = None
+            elif vid in grants:
+                out[vid] = {'read': True, 'write': any(p == 'write' for p in grants[vid]), 'delete': False,
+                            'manage': False}
+            else:
+                out[vid] = None
+        return out
+
     def _share_vault_permission(self, user: User, vault: Vault) -> Optional[dict]:
         """READ-ONLY vault access granted by an active share claim, or None.
 

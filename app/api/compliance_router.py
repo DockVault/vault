@@ -1060,11 +1060,12 @@ def vault_picker(owner: str = Query(..., min_length=1, max_length=255),
                                                   "via": "id" if person_id is not None else "username"}))
         db.commit()
         raise HTTPException(status_code=404, detail="No such account.")
-    permissions = PermissionService(db)
+    owned = db.query(Vault).filter(Vault.owner_id == person.id).order_by(Vault.created_at, Vault.id).all()
+    # The caller's permissions on every one of them, in a few queries for the whole list.
+    perms = PermissionService(db).get_vault_permissions_many(current_user, [v.id for v in owned])
     out = []
-    for v in db.query(Vault).filter(Vault.owner_id == person.id).order_by(Vault.created_at, Vault.id).all():
-        readable = (v.type != "zero_knowledge" and v.password_hash is None
-                    and permissions.get_vault_permissions(current_user, v.id) is not None)
+    for v in owned:
+        readable = (v.type != "zero_knowledge" and v.password_hash is None and perms.get(v.id) is not None)
         out.append({"id": str(v.id), "type": v.type or "standard", "has_password": v.password_hash is not None,
                     "file_count": int(v.file_count or 0), "bytes": int(v.total_size_bytes or 0),
                     "created_at": rights._iso(v.created_at), "name": v.name if readable else None})

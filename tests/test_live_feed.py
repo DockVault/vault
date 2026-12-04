@@ -744,8 +744,9 @@ def test_the_loop_stays_responsive_and_its_default_pool_unused_with_500_sockets(
         pool = _CountingPool()
         asyncio.get_running_loop().set_default_executor(pool)
         sockets = await world.open(people + [admin], timeout=120)
-        # At the handshake each socket asks once whether it may see the Activity signal; nothing after.
-        assert pool.submitted == len(sockets)
+        # At the handshake each socket goes off the loop twice (its session's checks, then whether it may see the
+        # Activity signal); nothing after.
+        assert pool.submitted == 2 * len(sockets)
         lag = LoopLag(0.01).start()
         checks = world.hub().checks
         # A burst: one frame for every account and fifty signals, read by the subscription at once.
@@ -757,7 +758,7 @@ def test_the_loop_stays_responsive_and_its_default_pool_unused_with_500_sockets(
                            len(sockets[-1].frames("activity")) == 50, 30)
         assert await until(lambda: world.hub().checks >= checks + 3, 10)
         await lag.stop()
-        assert pool.submitted == len(sockets), "the default thread pool was used after the handshakes"
+        assert pool.submitted == 2 * len(sockets), "the default thread pool was used after the handshakes"
         assert lag.worst() < 0.2, f"the loop was late by {lag.worst() * 1000:.0f} ms"
         assert all(s.closed is None for s in sockets)
         await leave_all(sockets)

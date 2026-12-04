@@ -48,6 +48,8 @@ _REGISTRY = {
     "api/api_server.py": {
         "_device_reuse_alert": ("D", 2),
         "_guarded_publish": ("E", 1), "_guarded_publish_force": ("E", 1),
+        # The nudges of a notice to many people, one pipeline behind the same guard, off the loop.
+        "_guarded_publish_many": ("E", 1),
         "_notelink_locked": ("B", 1), "_notelink_record_fail": ("B", 2), "_notelink_clear_fails": ("B", 1),
         "_publiclink_locked": ("B", 1), "_publiclink_record_fail": ("B", 2), "_publiclink_clear_fails": ("B", 1),
         "_publiclink_issue_grant": ("B", 1), "_publiclink_consume_grant": ("B", 2),

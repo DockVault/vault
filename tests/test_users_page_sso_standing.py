@@ -187,12 +187,12 @@ def test_the_users_list_asks_whether_an_account_is_held_only_for_a_lapsed_one(mo
     monkeypatch.setattr(sso_freshness, "standing_of", lambda db, now=None: standing)
     asked = []
 
-    def held(db, user, *, now=None):
-        asked.append(user.username)
-        return sso_freshness.Deadline(identity_id="i", user_id=str(user.id), provider_id=str(p.id),
-                                      provider_name="contoso", due=datetime.utcnow(), refused=True) \
-            if user.username == "ann" else None
-    monkeypatch.setattr(sso_freshness, "held_to_a_provider", held)
+    def held(db, users, *, now=None):
+        asked.extend(user.username for user in users)
+        return {user.id: sso_freshness.Deadline(identity_id="i", user_id=str(user.id), provider_id=str(p.id),
+                                                provider_name="contoso", due=datetime.utcnow(), refused=True)
+                if user.username == "ann" else None for user in users}
+    monkeypatch.setattr(sso_freshness, "held_among", held)
     rows = {r.username: r.sso_freshness for r in run_coroutine(h.S.list_users(current_user=root, db=h.db))}
     assert sorted(asked) == ["ann", "ben"]
     assert rows["ann"] == {"due": due, "provider": "contoso", "lapsed": True, "refused": True, "held": True}
@@ -213,8 +213,8 @@ def test_an_account_held_by_another_provider_than_the_one_shown_is_not_said_to_b
     monkeypatch.setattr(ep, "check_endpoint_permission", lambda *a, **k: None)
     monkeypatch.setattr(sso_freshness, "standing_of", lambda db, now=None: {
         str(ann.id): {"due": "2026-06-01T00:00:00Z", "provider": "contoso", "lapsed": True, "refused": True}})
-    monkeypatch.setattr(sso_freshness, "held_to_a_provider", lambda db, user, *, now=None: sso_freshness.Deadline(
+    monkeypatch.setattr(sso_freshness, "held_among", lambda db, users, *, now=None: {user.id: sso_freshness.Deadline(
         identity_id="i", user_id=str(user.id), provider_id="other", provider_name="fabrikam", due=datetime.utcnow(),
-        refused=False))
+        refused=False) for user in users})
     rows = {r.username: r.sso_freshness for r in run_coroutine(h.S.list_users(current_user=root, db=h.db))}
     assert rows["ann"]["held"] is False

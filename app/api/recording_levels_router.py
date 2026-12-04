@@ -212,16 +212,14 @@ def put_recording_levels(body: RecordingLevels, request: Request,
     ap.use(saved)
     # Every user is told, and a signed-in user's page at once (app/core/recording_notice.py).
     from app.core import recording_notice
-    recording_notice.forget_notice()
-    recording_notice.announce(saved.version, nudge=_nudge)
+    recording_notice.announce(saved.version, nudge_many=_nudge_all)
     limit_statements(db)
     return {"status": "saved", **describe(db)}
 
 
-def _nudge(user_id: str) -> None:
-    """Tell a signed-in user's page that a notification arrived (it carries no content)."""
-    from app.api.api_server import _fire_offloop, broadcast_event
+def _nudge_all(user_ids: list) -> None:
+    """Tell the signed-in users' pages that a notification arrived (it carries no content), all of them in one go
+    off the loop (app/api/api_server.py, _nudge_notified)."""
+    from app.api.api_server import _fire_offloop, _nudge_notified
     from app.core.recording_notice import NOTIFICATION_TARGET, NOTIFICATION_TYPE
-    _fire_offloop(broadcast_event, {"event": {"type": "notification", "notification_type": NOTIFICATION_TYPE,
-                                              "target": NOTIFICATION_TARGET, "owner_user_id": user_id}},
-                  include_metrics=False)
+    _fire_offloop(_nudge_notified, user_ids, NOTIFICATION_TYPE, NOTIFICATION_TARGET)

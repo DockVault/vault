@@ -479,6 +479,10 @@ class TemporaryCredential(Base):
     __table_args__ = (
         Index('idx_temp_cred_username', 'temp_username'),
         Index('idx_temp_cred_expires', 'expires_at'),
+        # An account's credentials, and the ones a temporary session made (GET /temp-creds/list), read by index
+        # (TEMP_CREDENTIAL_INDEXES below).
+        Index('idx_temp_cred_user', 'user_id'),
+        Index('idx_temp_cred_made_by', 'created_by_temp_credential_id'),
     )
 
 
@@ -815,7 +819,20 @@ class ActiveSession(Base):
     __table_args__ = (
         Index('idx_session_token', 'session_token'),
         Index('idx_session_user', 'user_id'),
+        # A temporary credential's sessions (GET /temp-creds/list), read by index (TEMP_CREDENTIAL_INDEXES below).
+        Index('idx_session_temp_cred', 'temp_credential_id'),
     )
+
+
+# The indexes of the temporary credentials' lookups, made at the start when missing on a database an earlier
+# release built (app/api/api_server.py _run_lightweight_migrations); create_all makes them from the models above on
+# a new one. An earlier release does not know them: PostgreSQL keeps them up to date, and nothing of that release
+# reads or minds them.
+TEMP_CREDENTIAL_INDEXES = (
+    "CREATE INDEX IF NOT EXISTS idx_temp_cred_user ON temporary_credentials (user_id)",
+    "CREATE INDEX IF NOT EXISTS idx_temp_cred_made_by ON temporary_credentials (created_by_temp_credential_id)",
+    "CREATE INDEX IF NOT EXISTS idx_session_temp_cred ON active_sessions (temp_credential_id)",
+)
 
 
 class Vault(Base):

@@ -351,26 +351,27 @@ async def list_users(
     if internal_only:
         query = query.filter(User.role != RoleEnum.EXTERNAL)
     
-    # Order by creation date (newest first)
-    query = query.order_by(User.created_at.desc())
-    
+    # Order by creation date (newest first), the id breaking a tie, so a page never repeats or skips an account
+    query = query.order_by(User.created_at.desc(), User.id)
+
     # Pagination
     users = query.offset(skip).limit(limit).all()
-    
+
+    # The page's counts, each in one grouped query over the page's accounts
+    page_ids = [user.id for user in users]
+    temp_creds_counts, sessions_counts = {}, {}
+    if page_ids:
+        temp_creds_counts = dict(db.query(TemporaryCredential.user_id, func.count(TemporaryCredential.id)).filter(
+            TemporaryCredential.user_id.in_(page_ids)).group_by(TemporaryCredential.user_id).all())
+        sessions_counts = dict(db.query(ActiveSession.user_id, func.count(ActiveSession.id)).filter(
+            and_(ActiveSession.user_id.in_(page_ids), ActiveSession.is_active == True)  # noqa: E712
+        ).group_by(ActiveSession.user_id).all())
+
     # Build response with counts
     result = []
     for user in users:
-        temp_creds_count = db.query(func.count(TemporaryCredential.id)).filter(
-            TemporaryCredential.user_id == user.id
-        ).scalar()
-        
-        sessions_count = db.query(func.count(ActiveSession.id)).filter(
-            and_(
-                ActiveSession.user_id == user.id,
-                ActiveSession.is_active == True
-            )
-        ).scalar()
-        
+        temp_creds_count = temp_creds_counts.get(user.id, 0)
+        sessions_count = sessions_counts.get(user.id, 0)
         result.append(UserListItem(
             id=user.id,
             username=user.username,

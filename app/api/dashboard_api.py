@@ -215,16 +215,14 @@ async def get_active_connections(
             detail="Only admins can view active connections"
         )
     
-    # Get only ACTIVE sessions (is_active == True)
+    # Get only ACTIVE sessions (is_active == True), each with its account's username in the same query
     # Sessions are marked inactive by the cleanup task if last_activity is too old
-    sessions = db.query(ActiveSession).filter(
-        ActiveSession.is_active == True
+    rows = db.query(ActiveSession, User.username).outerjoin(User, User.id == ActiveSession.user_id).filter(
+        ActiveSession.is_active == True  # noqa: E712
     ).order_by(desc(ActiveSession.last_activity)).limit(10).all()
-    
+
     connections = []
-    for session in sessions:
-        user = db.query(User).filter(User.id == session.user_id).first()
-        
+    for session, username in rows:
         # Calculate session duration, handling both timezone-aware and naive datetimes
         session_duration = 0
         if session.started_at:
@@ -235,7 +233,7 @@ async def get_active_connections(
         
         connections.append({
             "id": str(session.id),
-            "username": user.username if user else "Unknown",
+            "username": username if username is not None else "Unknown",
             "is_temporary": session.temp_credential_id is not None,
             "ip_address": session.ip_address,
             "surface": session.surface,

@@ -2,8 +2,9 @@
 
 The public notice states the levels in force and nothing of earlier versions, how long each store keeps data
 (every table with an address column is listed, or the test says which is not and why), who can see it, and the
-legal basis and contact the operator states. It is computed at most once a minute. A new version notifies every
-active user once and shows a banner until they say they have read it, which records reading it with an audit row.
+legal basis and contact the operator states. It is read for each request, never trailing what is in force. A new
+version notifies every active user once and shows a banner until they say they have read it, which records reading
+it with an audit row.
 The page has nothing inline and is linked from the sign-in, invitation and link pages and the account menu.
 """
 import inspect
@@ -40,9 +41,7 @@ def env(monkeypatch):
     for key in ap.POLICY_KEYS:
         monkeypatch.setattr(settings, ap.env_field(key), "full")
     monkeypatch.setattr(settings, "settings_locked_keys", "")
-    rn.forget_notice()
     yield
-    rn.forget_notice()
 
 
 @pytest.fixture
@@ -93,13 +92,36 @@ def test_the_notice_states_the_operators_legal_basis_and_contact(factory, monkey
     assert out["legal_basis"] == "Our legitimate interest" and out["contact"] == "privacy@example.com"
 
 
-def test_the_notice_is_computed_at_most_once_a_minute(monkeypatch):
-    built = []
-    monkeypatch.setattr(rn, "build_notice", lambda db: built.append(1) or {"n": len(built)})
-    assert rn.notice(None, now=100.0) == {"n": 1}
-    assert rn.notice(None, now=159.9) == {"n": 1}
-    assert rn.notice(None, now=160.0) == {"n": 2}
-    assert len(built) == 2
+def test_the_notice_never_trails_what_is_in_force(factory, monkeypatch):
+    """What people are told is read for each request: a save of the stated contact by another process (another
+    engine on the same database, writing as the settings store writes) and a new version of the levels are in the
+    very next notice, with no window."""
+    from datetime import datetime
+    from app.core import settings_store
+    monkeypatch.setattr(rn, "_contact_fallback", lambda db: None)
+    monkeypatch.setattr(ap._cache, "policy", ap._cache.policy)
+    with factory() as db:
+        settings_store.write(db, "global", {"recording_notice_contact": "first@example.com"})
+        db.commit()
+    ap.use(ap.Policy(6, dict(ap.POLICY_ONE)))
+    with factory() as db:
+        out = rn.notice(db)
+    assert (out["contact"], out["version"]) == ("first@example.com", 6)
+    url = factory.kw["bind"].url
+    other = sa.create_engine(url)
+    try:
+        t = sa.Table("system_settings", sa.MetaData(), autoload_with=other)
+        with other.begin() as c:
+            c.execute(t.update().where(t.c.key == "global").values(
+                value={"recording_notice_contact": "second@example.com"},
+                version=sa.func.coalesce(t.c.version, 0) + 1, updated_at=datetime.utcnow()))
+    finally:
+        other.dispose()
+    with factory() as db:
+        assert rn.notice(db)["contact"] == "second@example.com", "a save in another process was not told"
+    ap.use(ap.Policy(7, dict(ap.POLICY_ONE)))
+    with factory() as db:
+        assert rn.notice(db)["version"] == 7, "a new version of the levels was not told"
 
 
 def test_the_general_request_limit_covers_the_public_notice():
@@ -212,7 +234,7 @@ def test_a_save_and_a_lowered_limit_at_the_start_announce(factory, monkeypatch):
     assert seen == [2]
     from app.api import recording_levels_router
     source = inspect.getsource(recording_levels_router.put_recording_levels)
-    assert source.index("db.commit()") < source.index("recording_notice.announce(saved.version, nudge=_nudge)")
+    assert source.index("db.commit()") < source.index("recording_notice.announce(saved.version, nudge_many=_nudge_all)")
 
 
 def _seen(db, user, version):
