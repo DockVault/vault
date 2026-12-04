@@ -240,7 +240,6 @@ def test_current_python_standard_reader_and_writer_match_pinned_bytes(
 def test_current_python_legacy_fernet_reader_and_writer_match_pinned_bytes(
     monkeypatch,
 ) -> None:
-    import cryptography.fernet as fernet_module
     from app.core import security
 
     value = vector("standard-fernet-chunk-stream.json")
@@ -252,14 +251,30 @@ def test_current_python_legacy_fernet_reader_and_writer_match_pinned_bytes(
         security.decrypt_chunk_stream(io.BytesIO(encoded))
     ) == reference.b64d(value["expected"]["plaintext_b64"])
 
+    # From cryptography 51 Fernet is written in Rust: it draws its IV and reads the clock where
+    # nothing in Python can stand in for them. The writer is given the library's own Fernet encoding
+    # each chunk under the pinned IV and timestamp (_encrypt_from_parts takes both as arguments), so
+    # the tokens and the framing written around them are still compared byte for byte.
     ivs = iter(bytes.fromhex(item) for item in inputs["ivs_hex"])
     timestamps = iter(inputs["timestamps"])
-    monkeypatch.setattr(fernet_module.os, "urandom", lambda size: next(ivs))
-    monkeypatch.setattr(fernet_module.time, "time", lambda: next(timestamps))
+
+    class _PinnedFernet:
+        def encrypt(self, data: bytes) -> bytes:
+            return fernet._encrypt_from_parts(data, next(timestamps), next(ivs))
+
+    monkeypatch.setattr(security, "_fernet", _PinnedFernet)
     written = b"".join(
         security.encrypt_chunk(reference.b64d(chunk)) for chunk in inputs["chunks_b64"]
     )
     assert written == encoded
+    assert next(ivs, None) is None and next(timestamps, None) is None
+
+    # The library's public encrypt, with its own IV and clock, writes a stream the reader takes back.
+    monkeypatch.setattr(security, "_fernet", lambda: fernet)
+    chunks = [reference.b64d(chunk) for chunk in inputs["chunks_b64"]]
+    fresh = b"".join(security.encrypt_chunk(chunk) for chunk in chunks)
+    assert fresh != encoded
+    assert b"".join(security.decrypt_chunk_stream(io.BytesIO(fresh))) == b"".join(chunks)
 
 
 def test_standard_stream_rejects_wrong_context_tamper_and_partial_record() -> None:

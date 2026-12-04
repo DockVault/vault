@@ -31,9 +31,10 @@ redis==8.1.0
 paramiko==5.1.0
 
 # Security / crypto
-# 50.0.0 closes CVE-2026-69247 (Bleichenbacher oracle in PKCS#7 decryption); underpins the Fernet
-# at-rest crypto and TLS on a crypto product, so it should not lag.
-cryptography==50.0.0
+# Its wheels carry their own OpenSSL: 51.0.1's is 4.1.1, which fixes OpenSSL's advisories of November
+# and December 2026 (50.0.0's was 4.0.1). Underpins the Fernet at-rest crypto and TLS on a crypto
+# product, so it should not lag.
+cryptography==51.0.1
 argon2-cffi==25.1.0
 bcrypt==5.0.0
 # JWTs are HS256 (symmetric) only. Migrated off the unmaintained python-jose (CVE-2024-33663/33664 —
