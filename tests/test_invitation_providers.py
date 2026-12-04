@@ -128,7 +128,8 @@ def test_the_start_and_the_page_hold_an_invitation_to_one_rule():
 # --------------------------------------------------------------------------- the page
 
 APP_JS = ROOT / "static" / "js" / "app.js"
-_SHIPPED = ("_el", "_inviteCard", "_signInOriginElsewhere", "_inviteProviders", "_renderInviteForm")
+_SHIPPED = ("_el", "_inviteCard", "_signInOriginElsewhere", "_refusalWords", "_chosenUsername", "_inviteProviders",
+            "_renderInviteForm")
 
 
 def _function(js, name):
@@ -232,3 +233,89 @@ out({ buttons: box.querySelectorAll('button').length, said: box.textContent,
     assert got["said"] == ("This invitation can also be accepted through your organisation's sign-in at "
                            "https://vault.example.org. Open your invitation link there to do that.")
     assert got["href"] is None                            # the invitation's token goes into no link on the page
+
+
+# --------------------------------------------------------------------------- a username the person chooses
+
+def test_an_invitation_that_names_no_username_asks_for_one_and_sends_it_as_typed():
+    got = _node(r"""
+const sent = [];
+global.fetch = async (url, init) => {
+    sent.push([url, JSON.parse(init.body)]);
+    return { ok: true, json: async () => ({}) };
+};
+const accepted = [];
+global._inviteAccepted = (name) => accepted.push(name);
+_renderInviteForm('the-invite-token', Object.assign({}, INFO, { username: 'user-0a1b2c3d', username_choosable: true }));
+const field = byId('invite-accept-username');
+const label = card.querySelector('label[for="invite-accept-username"]');
+const help = byId(field.getAttribute('aria-describedby'));
+const seen = { sub: card.children[1].textContent, label: label && label.textContent, help: help && help.textContent,
+               focused: document.activeElement === field, required: field.required,
+               inputs: card.querySelectorAll('input').length };
+field.value = ' Ada Lovelace ';
+card.querySelectorAll('input')[1].value = 'a long enough password';
+card.querySelector('form').dispatch('submit');
+await tick(); await tick();
+const afterSubmit = { sent: sent.slice(), accepted: accepted.slice() };
+card.querySelectorAll('#invite-sso button')[0].click();
+await tick();
+out({ seen, afterSubmit, started });
+""")
+    seen = got["seen"]
+    assert seen["sub"] == ("Choose your username and set a password to finish, or accept it through your "
+                           "organisation's sign-in below.")
+    assert seen["label"] == "Username" and seen["required"] is True and seen["focused"] is True
+    assert seen["help"] == ("This is how people find you: someone who adds you as a contact types it exactly as you "
+                            "spell it. 3 to 50 characters, no @.")
+    assert seen["inputs"] == 2, "the username and the password"
+    assert got["afterSubmit"]["sent"] == [["https://vault.example.test/invites/the-invite-token/accept",
+                                           {"password": "a long enough password", "username": "Ada Lovelace"}]]
+    assert got["afterSubmit"]["accepted"] == ["Ada Lovelace"]
+    assert got["started"] == [["p-1", {"invitation": "the-invite-token", "username": "Ada Lovelace"}]], \
+        "through a provider too, the spaces around it taken off as sign-up takes them off"
+
+
+def test_an_invitation_that_names_its_username_asks_for_none_and_sends_none():
+    got = _node(r"""
+const sent = [];
+global.fetch = async (url, init) => { sent.push(JSON.parse(init.body)); return { ok: true, json: async () => ({}) }; };
+global._inviteAccepted = () => {};
+_renderInviteForm('the-invite-token', Object.assign({}, INFO, { username_choosable: false }));
+card.querySelectorAll('input')[0].value = 'a long enough password';
+card.querySelector('form').dispatch('submit');
+await tick(); await tick();
+out({ field: !!byId('invite-accept-username'), sent });
+""")
+    assert got == {"field": False, "sent": [{"password": "a long enough password"}]}
+
+
+def test_the_provider_start_carries_a_chosen_username_only_with_an_invitation():
+    sso = (ROOT / "static" / "js" / "sso.js").read_text(encoding="utf-8")
+    assert "if (opts.invitation && opts.username) body.username = opts.username;" in sso
+
+
+def test_a_provider_is_not_started_before_a_username_is_chosen_and_a_refusal_is_said_in_words():
+    got = _node(r"""
+global._inviteAccepted = () => {};
+global.fetch = async () => ({ ok: false, json: async () => ({ detail: [
+    { type: 'value_error', msg: "Value error, username may not contain '@'" }] }) });
+_renderInviteForm('the-invite-token', Object.assign({}, INFO, { username: 'user-0a1b2c3d', username_choosable: true }));
+const field = byId('invite-accept-username');
+field.value = '  ';
+card.querySelectorAll('#invite-sso button')[0].click();
+await tick();
+const early = { started: started.slice(), text: byId('invite-sso').textContent,
+                focused: document.activeElement === field };
+field.value = 'a@b';
+card.querySelectorAll('input')[1].value = 'a long enough password';
+card.querySelector('form').dispatch('submit');
+await tick(); await tick();
+const box = card.querySelector('.alert-error');
+out({ early, refused: box.textContent, role: box.getAttribute('role') });
+""")
+    assert got["early"]["started"] == [], "no start with no username chosen"
+    assert "Choose your username first: at least 3 characters." in got["early"]["text"]
+    assert got["early"]["focused"] is True
+    assert got["refused"] == "username may not contain '@'", "the form's problem said in words, never [object Object]"
+    assert got["role"] == "alert"

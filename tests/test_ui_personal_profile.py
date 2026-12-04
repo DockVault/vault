@@ -238,3 +238,30 @@ def test_on_the_administration_limits_are_left_to_the_host_and_no_account_is_mad
         dialog.locator("button[type=submit]").click()
     assert answered.value.status == 200, "the dialog's other changes save"
     assert "storage_quota_gb" not in (answered.value.request.post_data or "")
+
+
+# --------------------------------------------------------------------------- a username chosen at acceptance
+
+def test_a_person_invited_without_a_username_chooses_theirs_and_signs_in_with_it(page: Page):
+    invitation = host("invite")                     # no --username: the host draws one, and the person chooses
+    chosen = f"chosen{uuid.uuid4().hex[:6]}"
+    try:
+        page.goto(invitation["path"])
+        expect(page.locator("#invite-screen")).to_be_visible(timeout=15000)
+        card = page.locator("#invite-card-body")
+        expect(card).to_contain_text("Choose your username")
+        field = card.get_by_label("Username")
+        expect(field).to_be_focused()
+        expect(field).to_have_attribute("aria-describedby", "invite-accept-username-help")
+        field.fill(chosen)
+        card.locator("input[type=password]").fill(PASSWORD)
+        card.locator("button[type=submit]").click()
+        expect(card).to_contain_text("Account created", timeout=15000)
+        sign_in(page, chosen, PASSWORD)
+        page.click("#profile-btn")
+        expect(page.locator("#profile-username")).to_have_text(chosen)
+    finally:
+        try:
+            host("delete-person", "--username", chosen, "--confirm-username", chosen, "--with-data")
+        except BaseException:  # noqa: BLE001 -- the next run's names are new
+            pass

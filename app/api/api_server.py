@@ -6397,6 +6397,12 @@ async def accept_invite(token: str, payload: InviteAccept, request: Request,
     except IntegrityError:
         db.rollback()
         _audit_accept_failure(db, prefix, client_ip, reason="race_conflict")
+        if account_username != inv.username and \
+                db.query(User.id).filter(User.username == account_username).first() is not None:
+            # A username the person chose, taken meanwhile by an acceptance or a sign-up at the same moment: said in
+            # sign-up's words for the same race (one of the two wins, the other is told nothing more). Another
+            # conflict (an address taken meanwhile) keeps the acceptance's own answer.
+            raise HTTPException(status_code=400, detail=CHOSEN_USERNAME_RACE_WORDS)
         raise HTTPException(status_code=409, detail="This invitation cannot be completed.")
 
     # (g) Atomic single-use claim: the invite must still be pending. rowcount==1, or nothing happened
@@ -6463,6 +6469,10 @@ async def accept_invite(token: str, payload: InviteAccept, request: Request,
 
 # Why a username chosen at an invitation's acceptance is refused (the audit's reason), and what the person is told:
 # the words sign-up uses for a name that is taken.
+# What a chosen username taken at the same moment by another acceptance or a sign-up is told: sign-up's own words for
+# that race (self_signup).
+CHOSEN_USERNAME_RACE_WORDS = "That username or email is already in use."
+
 CHOSEN_USERNAME_WORDS = {
     "username_not_choosable": "This invitation's username is set: it cannot be chosen.",
     "username_taken": "That username is already taken.",

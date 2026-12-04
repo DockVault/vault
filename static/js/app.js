@@ -1612,7 +1612,22 @@ async function initInviteFlow(token) {
 // sign-in page. A start the server refuses is said here in its words, as the sign-in page says it; a refusal the
 // provider's answer brings back is said on the sign-in page, in the same words as for any sign-in. A page opened at
 // another address than the vault's own offers none (the provider would send the browser back there) and says where.
-function _inviteProviders(body, token, info) {
+// What a refusal of the acceptance said, as words: a sentence, or the first of a form's list of problems (a
+// username the rules refuse), else nothing.
+function _refusalWords(data) {
+    if (data && typeof data.detail === 'string') return data.detail;
+    const first = data && Array.isArray(data.detail) ? data.detail[0] : null;
+    if (first && typeof first.msg === 'string') return first.msg.replace(/^Value error, /, '');
+    return '';
+}
+
+// The username the person chose on the acceptance form (usernameInput: the field, when the invitation names none):
+// as sign-up sends it, the spaces around it taken off.
+function _chosenUsername(usernameInput) {
+    return usernameInput ? String(usernameInput.value || '').trim() : '';
+}
+
+function _inviteProviders(body, token, info, usernameInput) {
     const providers = (info && Array.isArray(info.providers))
         ? info.providers.filter((p) => p && typeof p.id === 'string' && p.id) : [];
     if (!providers.length || !window.Sso) return false;
@@ -1638,9 +1653,19 @@ function _inviteProviders(body, token, info) {
         button.dataset.provider = provider.id;
         if (typeof provider.icon === 'string' && /^[a-z]{1,20}$/.test(provider.icon)) button.dataset.icon = provider.icon;
         button.addEventListener('click', async () => {
+            // An invitation that names no username: the person chooses it first, through a provider too.
+            const chosen = _chosenUsername(usernameInput);
+            if (usernameInput && chosen.length < 3) {
+                said.textContent = 'Choose your username first: at least 3 characters.';
+                said.style.display = 'block';
+                usernameInput.focus();
+                return;
+            }
             box.querySelectorAll('button').forEach((b) => { b.disabled = true; });
             said.style.display = 'none';
-            try { await Sso.startSignIn(provider.id, { invitation: token }); }      // leaves the page
+            const options = { invitation: token };
+            if (usernameInput) options.username = chosen;
+            try { await Sso.startSignIn(provider.id, options); }      // leaves the page
             catch (e) {
                 box.querySelectorAll('button').forEach((b) => { b.disabled = false; });
                 said.textContent = (e && e.message) || 'This sign-in could not be started. Try again in a moment.';
@@ -1659,17 +1684,47 @@ function _renderInviteForm(token, info) {
     if (!body) return;
     body.replaceChildren();
     body.appendChild(_el('h2', 'text-xl font-bold mb-sm', 'Accept your invitation'));
+    // An invitation that names no username (the host drew one: username_choosable) lets the person choose theirs.
+    const choosable = info.username_choosable === true;
     const sub = _el('p', 'text-secondary mb-lg');
-    sub.appendChild(document.createTextNode('You are claiming the username '));
-    sub.appendChild(_el('strong', null, info.username || ''));
+    if (choosable) {
+        sub.appendChild(document.createTextNode('Choose your username'));
+    } else {
+        sub.appendChild(document.createTextNode('You are claiming the username '));
+        sub.appendChild(_el('strong', null, info.username || ''));
+    }
     const providersHere = !!window.Sso && Array.isArray(info.providers) && info.providers.length > 0
         && !_signInOriginElsewhere({ methods: { origin: info.origin } });
     sub.appendChild(document.createTextNode(providersHere
-        ? '. Set a password to finish, or accept it through your organisation\'s sign-in below.'
-        : '. Set a password to finish.'));
+        ? (choosable ? ' and set a password' : '. Set a password')
+            + ' to finish, or accept it through your organisation\'s sign-in below.'
+        : (choosable ? ' and set a password to finish.' : '. Set a password to finish.')));
     body.appendChild(sub);
 
     const form = _el('form');
+    let usernameInput = null;
+    if (choosable) {
+        const g = _el('div', 'form-group');
+        usernameInput = _el('input', 'form-control');
+        usernameInput.id = 'invite-accept-username';
+        usernameInput.type = 'text';
+        usernameInput.required = true;
+        usernameInput.minLength = 3;
+        usernameInput.maxLength = 50;
+        usernameInput.setAttribute('autocomplete', 'username');
+        usernameInput.setAttribute('autocapitalize', 'none');
+        usernameInput.setAttribute('spellcheck', 'false');
+        const label = _el('label', null, 'Username');
+        label.setAttribute('for', usernameInput.id);
+        const help = _el('small', 'form-help', 'This is how people find you: someone who adds you as a contact types '
+            + 'it exactly as you spell it. 3 to 50 characters, no @.');
+        help.id = 'invite-accept-username-help';
+        usernameInput.setAttribute('aria-describedby', help.id);
+        g.appendChild(label);
+        g.appendChild(usernameInput);
+        g.appendChild(help);
+        form.appendChild(g);
+    }
     // email only when the org requires one and the invite didn't carry it
     let emailInput = null;
     if (info.email_required) {
@@ -1702,6 +1757,7 @@ function _renderInviteForm(token, info) {
     form.appendChild(pg);
 
     const err = _el('div', 'alert alert-error mt-md');
+    err.setAttribute('role', 'alert');
     err.style.display = 'none';
     form.appendChild(err);
 
@@ -1717,6 +1773,8 @@ function _renderInviteForm(token, info) {
         try {
             const payload = { password: pw.value };
             if (emailInput) payload.email = emailInput.value.trim();
+            // The username chosen, as sign-up sends one (the server then compares it exactly, as sign-in does).
+            if (usernameInput) payload.username = _chosenUsername(usernameInput);
             const res = await fetch(`${API_BASE}/invites/${encodeURIComponent(token)}/accept`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
@@ -1724,13 +1782,15 @@ function _renderInviteForm(token, info) {
             });
             if (!res.ok) {
                 const data = await res.json().catch(() => ({}));
-                err.textContent = data.detail || _INVITE_GENERIC_ERROR;
+                err.textContent = _refusalWords(data) || _INVITE_GENERIC_ERROR;
                 err.style.display = 'block';
                 btn.disabled = false;
                 btn.textContent = 'Create account';
                 return;
             }
-            _inviteAccepted(info.username);
+            const made = await res.json().catch(() => ({}));
+            _inviteAccepted(made && typeof made.username === 'string' ? made.username
+                : (usernameInput ? _chosenUsername(usernameInput) : info.username));
         } catch (_) {
             err.textContent = _INVITE_GENERIC_ERROR;
             err.style.display = 'block';
@@ -1739,8 +1799,8 @@ function _renderInviteForm(token, info) {
         }
     });
     body.appendChild(form);
-    _inviteProviders(body, token, info);
-    if (emailInput) emailInput.focus(); else pw.focus();
+    _inviteProviders(body, token, info, usernameInput);
+    if (usernameInput) usernameInput.focus(); else if (emailInput) emailInput.focus(); else pw.focus();
 }
 
 // Leave the invitation or reset screen for sign-in with a REAL load of the clean page, never an

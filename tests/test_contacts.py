@@ -21,6 +21,7 @@
 tests/test_contacts_pg.py runs two requests at once between the same two people on PostgreSQL.
 """
 import contextlib
+import inspect
 import json
 import time
 import uuid
@@ -1205,6 +1206,40 @@ def test_a_chosen_username_is_refused_when_taken_or_for_an_invitation_that_names
     # The invitation still stands, and its own name is the person's when they choose none.
     assert _accept_as(w, drawn["token"], username="fresh") == {"ok": True, "username": "fresh"}
     assert _accept_as(w, named["token"]) == {"ok": True, "username": "carol"}
+
+
+def test_two_acceptances_racing_for_one_chosen_name_make_one_account(world, capsys, monkeypatch):
+    """The interleaving forced: the second acceptance's check ran before the first committed (the name looked free), so
+    the users table's unique name refuses its account when it is written. It is told sign-up's words for that race,
+    nothing is made, and its invitation still stands."""
+    w = world
+    first, second = _invite(capsys), _invite(capsys, email="second@example.com")
+    _accepting(monkeypatch, invitations_on=False)
+    assert _accept_as(w, first["token"], username="wanted") == {"ok": True, "username": "wanted"}
+    monkeypatch.setattr(api, "_chosen_username_refusal", lambda db, inv, chosen: None)
+    with pytest.raises(api.HTTPException) as refused:
+        _accept_as(w, second["token"], username="wanted")
+    assert (refused.value.status_code, refused.value.detail) == (400, "That username or email is already in use.")
+    assert f'detail="{api.CHOSEN_USERNAME_RACE_WORDS}"' in inspect.getsource(api.self_signup), \
+        "the words sign-up says for the same race"
+    assert len(_rows(w, "users", username="wanted")) == 1
+    assert _rows(w, "users", username=second["username"]) == []
+    (still,) = _rows(w, "account_invitations", username=second["username"])
+    assert still["accepted_at"] is None, "the invitation still stands"
+    assert _accept_as(w, second["token"], username="other") == {"ok": True, "username": "other"}
+
+
+def test_another_conflict_at_the_same_moment_is_not_said_as_a_taken_username(world, capsys, monkeypatch):
+    """The address taken meanwhile, not the name: the acceptance's own answer (409), not the username race's words."""
+    import app.core.email_identity as email_identity
+    w = world
+    drawn = _invite(capsys, email="taken@example.com")
+    _person(w, "bob", email="taken@example.com")      # the address taken after the invitation was made
+    _accepting(monkeypatch, invitations_on=False)
+    monkeypatch.setattr(email_identity, "email_in_use", lambda db, address, **kw: False)   # its check ran first
+    with pytest.raises(api.HTTPException) as refused:
+        _accept_as(w, drawn["token"], username="freename")
+    assert (refused.value.status_code, refused.value.detail) == (409, "This invitation cannot be completed.")
 
 
 def test_a_username_is_chosen_through_a_provider_too(monkeypatch):

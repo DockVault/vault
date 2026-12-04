@@ -144,6 +144,8 @@
             opts.invitation ? { invitation: true } : {}));
         const body = { verifier_hash: hash };
         if (opts.invitation) body.invitation = opts.invitation;
+        // The username chosen for an invitation that names none (the server judges it, as at a password acceptance).
+        if (opts.invitation && opts.username) body.username = opts.username;
         if (opts.returnTo) body.return_to = opts.returnTo;
         const res = await fetch(`${API_BASE}/auth/sso/${encodeURIComponent(providerId)}/start`, {
             method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
