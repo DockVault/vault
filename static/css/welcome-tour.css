@@ -430,9 +430,10 @@ html.wt-open, html.wt-open body { overflow: hidden; }
     .wt-actions .btn { min-height: 46px; min-width: 112px; padding: .6rem 1.1rem; font-size: 15px; }
 }
 
-/* A short screen (a phone on its side): a shorter preview, so the words and buttons stay in view. */
+/* A short screen (a phone on its side): a shorter preview, so the words and buttons stay in view. Where even that
+   is too tall, the preview gives way (down to its top) before the card scrolls, so the close button stays in view. */
 @media (max-height: 620px) {
-    .wt-stage { height: 150px; padding-top: 30px; }
+    .wt-stage { height: 150px; padding-top: 30px; flex-shrink: 1; min-height: 72px; }
 }
 
 @keyframes wt-fade { from { opacity: 0; } }

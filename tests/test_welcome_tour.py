@@ -619,6 +619,22 @@ def test_the_words_share_one_cell_and_the_account_menu_scrolls_in_a_short_window
     assert re.search(r"overflow-y:\s*auto", menu[0])
 
 
+def test_on_a_short_screen_the_preview_gives_way_before_the_card_scrolls():
+    css = re.sub(r"/\*.*?\*/", "", CSS_PATH.read_text(encoding="utf-8"), flags=re.S)
+    short = re.search(r"@media\s*\(max-height:\s*620px\)\s*\{((?:[^{}]*\{[^{}]*\})*)[^{}]*\}", css)
+    assert short, "the short-screen rules"
+    stage = re.search(r"\.wt-stage\s*\{([^}]*)\}", short.group(1))
+    assert stage, "the preview's rule on a short screen"
+    # The card is a column held to the window (max-height): a stage that may shrink keeps the words, the buttons and
+    # the close button in view; the floor keeps the top of the preview.
+    assert re.search(r"flex-shrink:\s*1\b", stage.group(1))
+    floor = re.search(r"min-height:\s*(\d+)px", stage.group(1))
+    assert floor and 48 <= int(floor.group(1)) <= 150
+    card = re.search(r"(?m)^\.wt-card\s*\{([^}]*)\}", css).group(1)
+    assert re.search(r"display:\s*flex", card) and re.search(r"flex-direction:\s*column", card)
+    assert re.search(r"max-height:\s*calc\(100dvh", card)
+
+
 def test_a_dialog_of_the_app_comes_first_before_and_while_the_tour_is_open():
     got = _node("""
 arrange({});
