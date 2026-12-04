@@ -18,6 +18,7 @@ import logging
 from fastapi import FastAPI, Depends, HTTPException, status, Request, File as FastAPIFile, UploadFile, Header, WebSocket, WebSocketDisconnect, Response, Query
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import StreamingResponse, FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.exception_handlers import http_exception_handler as fastapi_http_exception_handler
@@ -4097,7 +4098,7 @@ def _file_size_detail(size: int, cap: int, owner, current_user, deployment_words
     (account_limits.FILE_TOO_LARGE_FOR_VAULT). A vault with no owner to read: the deployment's words."""
     if owner is None:
         return deployment_words
-    if current_user is None or getattr(current_user, "id", None) != owner.id:
+    if not account_limits.told_as_owner(current_user, owner):
         return account_limits.FILE_TOO_LARGE_FOR_VAULT
     if getattr(owner, "file_size_limit_bytes", None) is None:
         return deployment_words
@@ -4133,7 +4134,7 @@ def _refuse_over_owner_storage(db: Session, vault, add_bytes: int, current_user,
             detail = anonymous_detail
         else:
             detail = account_limits.storage_refusal(
-                stored, room, int(add_bytes), own=getattr(current_user, "id", None) == owner.id)
+                stored, room, int(add_bytes), own=account_limits.told_as_owner(current_user, owner))
         raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail=detail)
 
 
@@ -9784,12 +9785,14 @@ async def login(
             return JSONResponse(status_code=200, content=outcome.body)
 
         from app.core.temp_scope import is_scoped as _is_scoped
-        return LoginResponse(
+        answer = LoginResponse(
             access_token=outcome.access_token,
             user=UserResponse.model_validate(user),
             is_temporary=outcome.is_temporary,
             is_scoped_temp=_is_scoped(user),
         )
+        # A temporary credential's sign-in leaves its owner's limits and extras out of the account it answers.
+        return _sign_in_answer(answer, temporary=outcome.is_temporary)
 
     except (InvalidCredentialsError, AccountLockedError, SessionLimitExceededError) as e:
         if pending is not None:
@@ -11816,13 +11819,30 @@ async def list_users(
     return JSONResponse(content=jsonable_encoder(paging.envelope("users", result, total, page)))
 
 
+# The account's own limits and extras, which a temporary credential's answers leave out: it acts as its owner but
+# reads none of their numbers (GET /account/plan and GET /account/storage refuse it).
+OWNER_NUMBERS = frozenset({"storage_quota_bytes", "vault_limit", "file_size_limit_bytes", "zero_knowledge_entitled",
+                           "public_links_entitled"})
+
+
+def _sign_in_answer(answer: LoginResponse, *, temporary: bool):
+    """The answer to a sign-in: as it is, or for a temporary credential without its owner's limits and extras in the
+    account (OWNER_NUMBERS absent, not null)."""
+    if temporary:
+        return JSONResponse(content=jsonable_encoder(answer, exclude={"user": set(OWNER_NUMBERS)}))
+    return answer
+
+
 @app.get("/users/me", response_model=UserResponse)
 async def get_current_user_info(current_user: User = Depends(get_current_user)):
     """
-    Get current user information.
+    Get current user information. A temporary credential's answer leaves out the owner's limits and extras
+    (OWNER_NUMBERS): the fields are absent, not null (null would mean "the deployment's default").
     """
     answer = UserResponse.model_validate(current_user)
     answer.email_confirmed = email_confirmation.confirmed(current_user)
+    if getattr(current_user, "_is_temp_session", False):
+        return JSONResponse(content=jsonable_encoder(answer, exclude=set(OWNER_NUMBERS)))
     return answer
 
 
@@ -21708,7 +21728,12 @@ async def account_storage(
     current allocation doesn't count against it).
 
     quota_source names where the budget came from, so the UI can say "set for your account" rather
-    than implying every account has the same one."""
+    than implying every account has the same one.
+
+    A temporary credential is refused (403), as on GET /account/plan: it never reads its owner's numbers."""
+    if getattr(current_user, "_is_temp_session", False):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="A temporary credential cannot read its owner's storage.")
     ceiling = storage_quota.quota_setting_bytes(_settings_blob(db).get("max_vault_size"))
     is_full_admin = _is_budget_exempt(current_user)
     quota = _account_quota_bytes(db, current_user)
@@ -21736,8 +21761,9 @@ async def account_plan(
     counts what is stored (``stored_bytes_counted``), its extras (``entitlements`` in force, ``entitled`` whether or
     not the deployment offers each: ``zero_knowledge``, ``public_links``) and its own values (``own``: null follows the
     deployment's default). The answer the host command's ``limits`` gives (app/core/account_limits.py, plan_of).
-    A temporary credential is refused, as on the privacy and contacts routes below. (Other routes still tell it some of
-    its owner's numbers: GET /account/storage and GET /users/me, and a size refusal answers it as the owner.)"""
+    A temporary credential is refused, as on the privacy and contacts routes below and GET /account/storage; GET
+    /users/me and the sign-in's answer leave its owner's limits out of the account, and a size refusal tells it what a
+    member is told (account_limits.told_as_owner)."""
     if getattr(current_user, "_is_temp_session", False):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                             detail="A temporary credential cannot read its owner's plan.")

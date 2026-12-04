@@ -1585,6 +1585,8 @@ class VaultService:
             'password_hash': password_hash,
             'expires_at': expires_at,
             'uploaded_by': user.id,
+            # A temporary credential sends as its owner but is told no number of theirs (account_limits.told_as_owner).
+            'uploaded_by_temporary': bool(getattr(user, '_is_temp_session', False)),
             'vault': vault
         }
         
@@ -1945,7 +1947,8 @@ class VaultService:
         vault_obj = file_info.get('vault')
         cap = self.take_storage_turn(owner_of=vault_obj)
         owner, owner_limits = self.owner_limits(vault_obj)
-        own = owner is not None and file_info.get('uploaded_by') == owner.id
+        own = (owner is not None and file_info.get('uploaded_by') == owner.id
+               and not file_info.get('uploaded_by_temporary'))
         if owner_limits is not None and total_size > owner_limits.file_size_bytes:
             self._give_up(file_info, StorageLimitExceeded(
                 account_limits.file_size_refusal(total_size, owner_limits.file_size_bytes, own=own),
@@ -3035,7 +3038,7 @@ class VaultService:
             return
         limits = account_limits.effective_limits(self.db, owner,
                                                  exempt=account_limits.exempt_where_they_sign_in(owner))
-        own = user is not None and getattr(user, 'id', None) == owner.id
+        own = account_limits.told_as_owner(user, owner)
         if largest > limits.file_size_bytes:
             raise StorageLimitExceeded(account_limits.file_size_refusal(largest, limits.file_size_bytes, own=own),
                                        kind='file_size', used=largest, cap=limits.file_size_bytes)

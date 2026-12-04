@@ -227,6 +227,14 @@ def vaults_refusal(cap: int, owned: int, *, own_value: bool) -> str:
 FILE_TOO_LARGE_FOR_VAULT = "This file is larger than this vault takes."
 
 
+def told_as_owner(actor, owner) -> bool:
+    """Whether ``actor`` is told a refusal in the owner's terms (their limits, their numbers): the owner themself,
+    signed in as themself. A temporary credential acts as its owner but reads none of their numbers: it is told what
+    a member is told."""
+    return (actor is not None and owner is not None and getattr(actor, "id", None) == getattr(owner, "id", None)
+            and not getattr(actor, "_is_temp_session", False))
+
+
 def file_size_refusal(size: int, cap: int, *, own: bool) -> str:
     """The refusal of a file larger than the vault owner's file size: ``own`` when the sender owns the vault (their
     limit, in their terms); anyone else is told no number (FILE_TOO_LARGE_FOR_VAULT)."""

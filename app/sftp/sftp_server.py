@@ -241,7 +241,7 @@ def _owner_file_size(db, vault, user, blob):
     own_value = getattr(owner, "file_size_limit_bytes", None)
     cap = deployment if own_value is None else account_limits.file_size_limit(
         own_value, account_limits.ceiling_bytes(), deployment)
-    if getattr(user, "id", None) != owner.id:
+    if not account_limits.told_as_owner(user, owner):
         return cap, "file is larger than this vault takes"
     if own_value is None:
         return cap, None
@@ -263,7 +263,7 @@ def _owner_limit_refusal(db, vault, user, size, vault_service, *, persisting):
                   if owner is not None else None)
     if owner is None or limits is None:
         return None
-    own = getattr(user, "id", None) == owner.id
+    own = account_limits.told_as_owner(user, owner)
     if size > limits.file_size_bytes:
         return account_limits.file_size_refusal(size, limits.file_size_bytes, own=own)
     if limits.stored_limit is not None and size > 0:
