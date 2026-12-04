@@ -301,7 +301,7 @@ def test_the_app_acts_with_the_account_as_the_page_offers_it_everywhere_it_takes
     restore = APP.index("currentUser = actingAccount(user);")
     assert APP.rindex("await askPageSurface();", 0, restore) > restore - 300
     assert "currentUser = data.user" not in APP and "currentUser = user;" not in APP
-    assert APP.count("if (asked === _sessionsEnded) showAdministrationElsewhere(sessionAccess);") == 1
+    assert APP.count("if (asked === _sessionsEnded) {\n        showAdministrationElsewhere(sessionAccess);") == 1
     signed_out = APP.index("showAdministrationElsewhere(null);")
     assert APP.rindex("currentUser = null;", 0, signed_out) > signed_out - 600
     assert APP.count("user.held_role || user.role") >= 2 and "currentUser.held_role || currentUser.role" in APP

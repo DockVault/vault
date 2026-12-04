@@ -31,6 +31,8 @@
     <link rel="stylesheet" href="/static/css/tables.css?v=20261117a">
     <!-- The welcome tour (static/js/welcome-tour.js), over both skins. -->
     <link rel="stylesheet" href="/static/css/welcome-tour.css?v=20261204a">
+    <!-- The person's own pages from the account menu (static/js/account-pages.js). -->
+    <link rel="stylesheet" href="/static/css/account-pages.css?v=20261204a">
     <!-- Phone-width layout shared by both skins; after them so it wins at the same specificity. -->
     <link rel="stylesheet" href="/static/css/mobile.css?v=20261204a">
     <script src="/static/js/ui-boot.js?v=20260703a"></script>
@@ -337,6 +339,12 @@
                         <button class="profile-dropdown-item" id="settings-btn">
                             <svg class="icon"><use href="#i-settings"/></svg>
                             <span>Your account</span>
+                        </button>
+                        <!-- The account's own plan (static/js/account-pages.js); shown once the session is known to be
+                             the account's own, never to a temporary credential. -->
+                        <button class="profile-dropdown-item" id="my-plan-btn" type="button" hidden>
+                            <svg class="icon" aria-hidden="true"><use href="#i-hard-drive"/></svg>
+                            <span>My plan</span>
                         </button>
                         <button class="profile-dropdown-item" id="my-access-btn" type="button">
                             <svg class="icon"><use href="#i-lock"/></svg>
@@ -4505,6 +4513,7 @@
     <script src="/static/js/settings-menu.js?v=20261126c"></script>
     <script src="/static/js/notice-banner.js?v=20261125a"></script>
     <script src="/static/js/welcome-tour.js?v=20261204a"></script>
+    <script src="/static/js/account-pages.js?v=20261204a"></script>
     <script src="/static/js/compliance.js?v=20261113a"></script>
 </body>
 </html>

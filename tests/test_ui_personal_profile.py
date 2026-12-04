@@ -109,3 +109,25 @@ def test_a_person_sees_no_administration_and_no_line(page: Page, person):
     for section in ADMIN_ITEMS:
         expect(_item(page, section)).to_be_hidden()
     expect(page.locator("#administration-elsewhere")).to_have_count(0)
+
+
+# --------------------------------------------------------------------------- My plan
+
+def test_my_plan_shows_the_persons_own_limits_from_the_account_menu(page: Page, person):
+    name, password = person()
+    host("set-limits", "--username", name, "--confirm-username", name, "--vaults", "2")
+    sign_in(page, name, password)
+    page.click("#profile-btn")
+    item = page.locator("#my-plan-btn")
+    expect(item).to_be_visible(timeout=10000)
+    item.click()
+    dialog = page.locator("#my-plan-modal")
+    expect(dialog).to_be_visible()
+    expect(dialog).to_have_attribute("role", "dialog")
+    expect(page.locator("#my-plan-modal-title")).to_have_text("My plan")
+    expect(dialog.locator('.plan-row[data-row="vaults"] .plan-value')).to_have_text("0 of 2")
+    for row in ("storage", "file-size", "zero-knowledge", "public-links"):
+        expect(dialog.locator(f'.plan-row[data-row="{row}"]')).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(dialog).to_be_hidden()
+    expect(page.locator("#profile-btn")).to_be_focused()

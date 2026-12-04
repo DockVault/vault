@@ -1,0 +1,40 @@
+/* The person's own pages from the account menu (static/js/account-pages.js): My plan. Colours come from the
+ * theme's tokens, so both skins and both themes read alike. */
+.account-page .modal-content { max-width: 560px; }
+.account-page-note {
+    margin: var(--space-sm) 0;
+    padding: var(--space-sm);
+    border-radius: var(--radius-md);
+    background: var(--surface-3);
+    color: var(--text-primary);
+}
+
+.plan-list { margin: var(--space-md) 0; }
+.plan-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 4px var(--space-md);
+    padding: var(--space-sm) 0;
+    border-bottom: 1px solid var(--line);
+}
+.plan-row:last-child { border-bottom: 0; }
+.plan-label { font-weight: 600; color: var(--text-primary); }
+.plan-value { margin: 0; text-align: right; color: var(--text-primary); overflow-wrap: anywhere; }
+.plan-meter-row, .plan-detail { grid-column: 1 / -1; margin: 0; }
+.plan-meter {
+    width: 100%;
+    height: 8px;
+    appearance: none;
+    border: 0;
+    border-radius: var(--radius-full, 999px);
+    background: var(--surface-3);
+    overflow: hidden;
+}
+.plan-meter::-webkit-progress-bar { background: var(--surface-3); border-radius: 999px; }
+.plan-meter::-webkit-progress-value { background: var(--brand-secondary); border-radius: 999px; }
+.plan-meter::-moz-progress-bar { background: var(--brand-secondary); border-radius: 999px; }
+
+@media (max-width: 480px) {
+    .plan-row { grid-template-columns: 1fr; }
+    .plan-value { text-align: left; }
+}

@@ -139,6 +139,7 @@
             storage: count(answer.use.storage_bytes),
             stored: count(answer.use.stored_bytes),
             storageLimit: count(answer.limits.storage_bytes),
+            counted: answer.stored_bytes_counted === true,
         };
         return (plan.vaults === null || plan.storage === null) ? null : plan;
     }
@@ -241,8 +242,14 @@
         const v = plan.vaults + ' of ' + plan.vaultLimit + (plan.vaultLimit === 1 ? ' vault' : ' vaults');
         // The storage limit counts the space set aside for the vaults (each vault's size), not what they hold: said
         // as that, with what they hold beside it, so a new account's empty vaults are not read as storage used.
-        const s = bytes(plan.storage) + ' of ' + bytes(plan.storageLimit) + ' set aside for your vaults'
-            + (plan.stored !== null && plan.stored !== undefined ? ' (' + bytes(plan.stored) + ' stored in them)' : '');
+        // Where the deployment counts what they store too (stored_bytes_counted), the larger of the two is what is
+        // used, as My plan says it (static/js/account-pages.js).
+        const stored = plan.stored !== null && plan.stored !== undefined;
+        const s = plan.counted
+            ? bytes(Math.max(plan.storage, stored ? plan.stored : 0)) + ' of ' + bytes(plan.storageLimit)
+                + ' used by your vaults'
+            : bytes(plan.storage) + ' of ' + bytes(plan.storageLimit) + ' set aside for your vaults'
+                + (stored ? ' (' + bytes(plan.stored) + ' stored in them)' : '');
         if (vaults && storage) return 'Your plan: ' + v + ', and ' + s + '.';
         if (vaults) return 'Your plan: ' + v + ', with no storage limit.';
         return 'Your plan: ' + s + ', with no limit on vaults.';

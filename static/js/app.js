@@ -386,10 +386,16 @@ async function loadSessionAccess() {
         hideAdminNavForTempSession();
         updateActionButtonPermissions();
         navDecided('uploadlinks');   // not asked about: the item stays as it is
+        if (window.AccountPages) AccountPages.sessionKnown(null);   // the person's own pages stay hidden
         return;
     }
     applyScopedNavLock();
-    if (asked === _sessionsEnded) showAdministrationElsewhere(sessionAccess);
+    if (asked === _sessionsEnded) {
+        showAdministrationElsewhere(sessionAccess);
+        // The person's own pages in the account menu (static/js/account-pages.js): offered to the account's own
+        // session only.
+        if (window.AccountPages) AccountPages.sessionKnown(sessionAccess);
+    }
     // Now that the credential's caps are known, re-gate the action buttons (the
     // earlier pass in updateUIForPermissions ran before this fetch resolved).
     updateActionButtonPermissions();
@@ -3920,6 +3926,7 @@ function logout(how, reason) {
     sessionAccess = null;
     isScopedTemp = false;
     showAdministrationElsewhere(null);   // the line said to this administrator goes with them
+    if (window.AccountPages) AccountPages.sessionKnown(null);   // and the person's own pages, emptied
     zkResetKeys();  // drop the in-memory ECC private key + per-vault DEKs
     // An unlock of the account key (or its setup, change, recovery export or restore) still running belongs to this
     // person: it stops at its next step without keeping the key, and the next person's first unlock is their own, not

@@ -920,6 +920,8 @@ const cases = {
         tag({ name: 'People', allowed_audiences: ['users'], allow_view_only: true, view_only_preview: true })] } })).share,
     enrolledWithoutPassword: (await read({ 'GET /users/me/second-factor': { enrolled: true, password_to_type: false } })).authenticator,
     admin: (await read({}, { role: 'admin' })).activity,
+    counted: (await read({ 'GET /account/plan': { limits: { vaults: 3, storage_bytes: 2 * 1024 ** 3 }, exempt: false,
+        use: { vaults: 1, storage_bytes: 0, stored_bytes: 1024 }, stored_bytes_counted: true } })).plan.counted,
 };
 out(cases);
 """)
@@ -929,11 +931,12 @@ out(cases);
         "share": {"people": True, "viewOnly": "view", "ends": True,
                   "tag": {"name": "Normal", "audience": "users", "viewOnly": "view", "ends": True}},
         "plan": {"exempt": False, "vaults": 2, "vaultLimit": 10, "storage": 4 * 1024 ** 3, "stored": 5860,
-                 "storageLimit": 50 * 1024 ** 3}}
+                 "storageLimit": 50 * 1024 ** 3, "counted": False}}
     off = {"zeroKnowledge": False, "sftp": False, "sharing": False, "share": None, "fileLinks": False,
            "uploadLinks": False, "passkeys": False, "authenticator": False, "activity": False}
     assert got["off"] == dict(off, plan=got["all"]["plan"])
     assert got["noAnswers"] == dict(off, plan=None), "an answer that does not come counts as off"
+    assert got["counted"] is True, "the plan says when what the vaults store counts toward the limit"
     assert got["sftpOffForTheAccount"] is False and got["linksWithNoTargets"] is False
     assert got["uploadLinksWithNoTag"] is False
     assert got["sharingOnNoTag"]["sharing"] is True and got["sharingOnNoTag"]["share"] is None, \
@@ -957,14 +960,18 @@ out([say({ exempt: false, vaults: 1, vaultLimit: 1, storage: 512, stored: 0, sto
      say({ exempt: false, vaults: 3, vaultLimit: 50, storage: 30 * 1024 ** 3, stored: 5860,
            storageLimit: 50 * 1024 ** 3 }),
      say({ exempt: false, vaults: 0, vaultLimit: 5, storage: 0, stored: null, storageLimit: 1024 ** 3 }),
-     say(null)]);
+     say(null),
+     say({ exempt: false, vaults: 2, vaultLimit: 3, storage: 256 * 1024 ** 2, stored: 1024 ** 3,
+           storageLimit: 2 * 1024 ** 3, counted: true })]);
 """)
     # The storage limit counts the space set aside for the vaults (their sizes): said as that, never as used, with
     # what they store beside it (a new account's three empty 10 GB vaults are not "30 GB used").
     assert got == ["Your plan: 1 of 1 vault, with no storage limit.",
                    "Your plan: 1.5 GB of 20 GB set aside for your vaults (0 B stored in them), with no limit on vaults.",
                    "Your plan: 3 of 50 vaults, and 30 GB of 50 GB set aside for your vaults (5.7 KB stored in them).",
-                   "Your plan: 0 of 5 vaults, and 0 B of 1 GB set aside for your vaults.", ""]
+                   "Your plan: 0 of 5 vaults, and 0 B of 1 GB set aside for your vaults.", "",
+                   # Where what the vaults store counts too, the larger is what is used, as My plan says it.
+                   "Your plan: 2 of 3 vaults, and 1 GB of 2 GB used by your vaults."]
 
 
 # --------------------------------------------------------------------------- the previews: the app as it is here
