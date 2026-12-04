@@ -559,6 +559,23 @@
         return true;
     }
 
+    // The line over a slide's title: the welcome on the first, where the slide has one, then "N of M".
+    function eyebrowOf(slide, i, count) {
+        return i === 0 && slide.eyebrow ? slide.eyebrow : (i + 1) + ' of ' + count;
+    }
+
+    // Every slide's words, laid over each other where nobody sees or hears them (static/css/welcome-tour.css,
+    // .wt-sizer): the words' place takes the height of the longest, so the card keeps its height, and its buttons
+    // their place, from slide to slide, at any width.
+    function sizerOf(list) {
+        const sizer = el('div', 'wt-sizer');
+        sizer.setAttribute('aria-hidden', 'true');
+        list.forEach((slide, i) => sizer.appendChild(add(el('div', 'wt-sizer-slide'),
+            el('div', 'wt-eyebrow', eyebrowOf(slide, i, list.length)), el('div', 'wt-title', slide.title),
+            el('div', 'wt-text', slide.text))));
+        return sizer;
+    }
+
     function show(index) {
         const t = tour;
         if (!t) return;
@@ -570,7 +587,7 @@
 
         // The words: made again, so they come in with the preview.
         const copy = el('div', 'wt-copy' + (forward ? '' : ' is-back'));
-        const eyebrow = el('p', 'wt-eyebrow', i === 0 && slide.eyebrow ? slide.eyebrow : (i + 1) + ' of ' + t.slides.length);
+        const eyebrow = el('p', 'wt-eyebrow', eyebrowOf(slide, i, t.slides.length));
         const title = el('h2', 'wt-title', slide.title);
         title.id = 'welcome-tour-title';
         const text = el('p', 'wt-text', slide.text);
@@ -719,7 +736,7 @@
         const back = button('btn btn-ghost wt-back');
         const next = button('btn btn-primary wt-next');
         add(foot, dotsBox, add(el('div', 'wt-actions'), back, next));
-        add(body, copy, foot);
+        add(body, add(el('div', 'wt-words'), copy, sizerOf(list)), foot);
 
         const live = el('div', 'wt-sr-only');
         live.setAttribute('aria-live', 'polite');

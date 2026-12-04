@@ -368,6 +368,12 @@ html.wt-open, html.wt-open body { overflow: hidden; }
 .wt-body { display: flex; flex-direction: column; padding: 24px var(--wt-pad) 24px; }
 .wt-copy { animation: wt-copy-in .28s ease-out both; }
 .wt-copy.is-back { animation-name: wt-copy-back; }
+/* The words of every slide sit hidden in the same cell as the shown ones, so the cell is as tall as the longest
+   slide and the card keeps one height from the first slide to the last, at any width. */
+.wt-words { display: grid; }
+.wt-words > .wt-copy, .wt-words > .wt-sizer { grid-area: 1 / 1; min-width: 0; }
+.wt-sizer { display: grid; visibility: hidden; pointer-events: none; }
+.wt-sizer > * { grid-area: 1 / 1; }
 .wt-eyebrow {
     margin: 0 0 8px; max-width: none;
     font-family: var(--font-mono); font-size: 11.5px; font-weight: 600; letter-spacing: .1em; line-height: 1.4;
@@ -379,7 +385,7 @@ html.wt-open, html.wt-open body { overflow: hidden; }
     color: var(--text-primary);
 }
 .wt-text {
-    margin: 0; max-width: none; min-height: 4.8em;
+    margin: 0; max-width: none;
     font-size: 15px; line-height: 1.6; color: var(--text-secondary);
 }
 .wt-foot { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 14px 16px; margin-top: 22px; }
@@ -417,7 +423,7 @@ html.wt-open, html.wt-open body { overflow: hidden; }
     .wt-close { top: 4px; right: 4px; width: 44px; height: 44px; }
     .wt-body { padding-top: 20px; padding-bottom: 20px; }
     .wt-title { font-size: 1.375rem; }
-    .wt-text { min-height: 0; font-size: 15.5px; }
+    .wt-text { font-size: 15.5px; }
     .wt-foot { margin-top: 18px; }
     .wt-dots { flex: 1 1 100%; }
     .wt-actions { flex: 1 1 100%; justify-content: flex-end; }
@@ -427,7 +433,6 @@ html.wt-open, html.wt-open body { overflow: hidden; }
 /* A short screen (a phone on its side): a shorter preview, so the words and buttons stay in view. */
 @media (max-height: 620px) {
     .wt-stage { height: 150px; padding-top: 30px; }
-    .wt-text { min-height: 0; }
 }
 
 @keyframes wt-fade { from { opacity: 0; } }

@@ -284,9 +284,10 @@ vm.runInThisContext(fs.readFileSync('static/js/welcome-tour.js', 'utf8'), { file
 const T = window.WelcomeTour;
 const root = () => document.getElementById('welcome-tour');
 const card = () => document.querySelector('.wt-card');
-const texts = () => ({ eyebrow: document.querySelector('.wt-eyebrow').textContent,
-                       title: document.querySelector('.wt-title').textContent,
-                       text: document.querySelector('.wt-text').textContent });
+// The shown slide's words (every slide's words also sit, hidden, in .wt-sizer; this DOM lists in the order made).
+const texts = () => ({ eyebrow: document.querySelector('.wt-copy .wt-eyebrow').textContent,
+                       title: document.querySelector('.wt-copy .wt-title').textContent,
+                       text: document.querySelector('.wt-copy .wt-text').textContent });
 const arrange = (prefs, session, extra) => {
     answers = Object.assign({
         'GET /auth/session': session || { is_temp_session: false, is_scoped_temp: false },
@@ -326,7 +327,7 @@ arrange({ theme: 'dark' });
 const opened = await T.afterSignIn();
 const c = card();
 const first = { opened, open: T.isOpen(), role: c.getAttribute('role'), modal: c.getAttribute('aria-modal'),
-    labelled: c.getAttribute('aria-labelledby'), titleId: document.querySelector('.wt-title').id,
+    labelled: c.getAttribute('aria-labelledby'), titleId: document.querySelector('.wt-copy .wt-title').id,
     stageHidden: document.querySelector('.wt-stage').getAttribute('aria-hidden'),
     dots: document.querySelectorAll('.wt-dot').map((d) => d.getAttribute('aria-label')),
     current: document.querySelectorAll('.wt-dot').map((d) => d.getAttribute('aria-current')),
@@ -501,6 +502,77 @@ out({ toFirst, byKey, stays, firstTour, fromPage, fromButton: document.activeEle
     assert got["byKey"] is True and got["stays"] is True
     assert got["firstTour"] is True, "the first tour, opened by itself, gives the focus to the account menu's button"
     assert got["fromPage"] is True and got["fromButton"] is True
+
+
+def test_every_slides_words_hold_the_place_so_the_card_keeps_one_height():
+    got = _node("""
+arrange({});
+await T.afterSignIn();
+const words = document.querySelector('.wt-words');
+const sizer = document.querySelector('.wt-sizer');
+const shape = () => ({
+    order: words.children.map((c) => c.className.split(' ')[0]),
+    hidden: sizer.getAttribute('aria-hidden'),
+    slides: sizer.children.map((s) => ({ cls: s.className, kinds: s.children.map((c) => c.className),
+        eyebrow: s.children[0].textContent, title: s.children[1].textContent, text: s.children[2].textContent })),
+    ids: sizer.querySelectorAll('[id]').length, controls: sizer.querySelectorAll('button').length,
+    shown: texts(),
+});
+const first = shape();
+document.querySelectorAll('.wt-dot')[3].click();
+const later = shape();
+const said = [];
+for (let i = 0; i < 6; i++) { document.querySelectorAll('.wt-dot')[i].click(); said.push(texts()); }
+out({ first, later, said, sameSizer: document.querySelector('.wt-sizer') === sizer });
+""")
+    first, later, said = got["first"], got["later"], got["said"]
+    assert len(said) == 6 and len({s["title"] for s in said}) == 6
+    for shape in (first, later):
+        assert shape["order"] == ["wt-copy", "wt-sizer"], "the shown words come first, in the same place as the rest"
+        assert shape["hidden"] == "true", "a screen reader hears the shown slide only"
+        assert shape["ids"] == 0 and shape["controls"] == 0, "no second title to label the dialog, nothing to reach"
+        assert [s["cls"] for s in shape["slides"]] == ["wt-sizer-slide"] * 6
+        assert all(s["kinds"] == ["wt-eyebrow", "wt-title", "wt-text"] for s in shape["slides"])
+        assert [{k: s[k] for k in ("eyebrow", "title", "text")} for s in shape["slides"]] == said
+    assert first["shown"] == said[0] and later["shown"] == said[3]
+    assert got["sameSizer"] is True, "made once when the tour opens, not again on each slide"
+
+
+def _top_level_rules(path: Path) -> list:
+    """Each rule of ``path`` outside any @media or other block, as (its selectors, its declarations)."""
+    css = re.sub(r"/\*.*?\*/", "", path.read_text(encoding="utf-8"), flags=re.S)
+    rules, depth, start, opened = [], 0, 0, 0
+    for i, ch in enumerate(css):
+        if ch == "{":
+            if depth == 0:
+                head, opened = css[start:i].strip(), i + 1
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                if not head.startswith("@"):
+                    rules.append((head, css[opened:i]))
+                start = i + 1
+    return rules
+
+
+def test_the_words_share_one_cell_and_the_account_menu_scrolls_in_a_short_window():
+    rules = _top_level_rules(CSS_PATH)
+
+    def body(selector):
+        found = [b for h, b in rules if [s.strip() for s in h.split(",")] == selector.split(", ")]
+        assert len(found) == 1, selector
+        return found[0]
+    assert re.search(r"display:\s*grid", body(".wt-words"))
+    assert re.search(r"grid-area:\s*1\s*/\s*1", body(".wt-words > .wt-copy, .wt-words > .wt-sizer"))
+    sizer = body(".wt-sizer")
+    assert re.search(r"display:\s*grid", sizer) and re.search(r"visibility:\s*hidden", sizer)
+    assert re.search(r"grid-area:\s*1\s*/\s*1", body(".wt-sizer > *"))
+    # The account menu, where the tour is offered again, scrolls when the window is shorter than it: at any width.
+    menu = [b for h, b in _top_level_rules(ROOT / "static" / "css" / "mobile.css") if h == ".profile-dropdown"]
+    assert len(menu) == 1
+    assert re.search(r"max-height:\s*calc\(100dvh - var\(--navbar-height\)", menu[0])
+    assert re.search(r"overflow-y:\s*auto", menu[0])
 
 
 def test_a_dialog_of_the_app_comes_first_before_and_while_the_tour_is_open():
