@@ -120,6 +120,8 @@ MIN_FILE_SIZE_MB = 1
 # they allocate, and at the bytes the vaults they own store. Each keyed by the person's id.
 VAULTS_LOCK = 0x7663
 STORED_LOCK = 0x6f73
+# And the deployment's turn at its zero-knowledge vaults (PLAN_MAX_ZK_VAULTS), one for the whole deployment.
+ZERO_KNOWLEDGE_LOCK = (0x7a6b, 1)
 
 # What the host command's options are called, by column.
 OPTIONS = {"storage_quota_bytes": "--storage-gb", "vault_limit": "--vaults", "file_size_limit_bytes": "--file-size-mb"}
@@ -711,6 +713,18 @@ def take_vault_turn(db, owner_id) -> None:
     if _on_postgres(db):
         from sqlalchemy import text
         db.execute(text("SELECT pg_advisory_xact_lock(:c, hashtext(:k))"), {"c": VAULTS_LOCK, "k": str(owner_id)})
+
+
+def take_zero_knowledge_turn(db) -> None:
+    """The deployment's turn at its zero-knowledge vaults, held until ``db``'s transaction ends: a zero-knowledge
+    vault's create counts them again under it, last before the vault is added (app/api/api_server.py,
+    _create_in_turn), so a second one meanwhile, by anyone, counts the first. Taken after the owner's turn at the
+    vaults they own. PostgreSQL only (an advisory lock, its wait bounded by the connection's lock_timeout);
+    elsewhere nothing."""
+    if _on_postgres(db):
+        from sqlalchemy import text
+        db.execute(text("SELECT pg_advisory_xact_lock(:c, :k)"),
+                   {"c": ZERO_KNOWLEDGE_LOCK[0], "k": ZERO_KNOWLEDGE_LOCK[1]})
 
 
 def take_stored_turn(db, owner_id) -> None:

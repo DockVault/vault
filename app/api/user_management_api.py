@@ -533,8 +533,9 @@ def set_account_active(db: Session, user: User, active: bool, *, actor, request:
     the host (app/core/host_accounts.py), with ``actor`` standing for them (an ``id`` of None and the username
     ``operator@host``), so the two can never do different things. Asking for what the account already is changes
     nothing. Raises HTTPException 400 for the last administrator who can act (turning off) and for the plan's
-    account limit (turning on), with nothing changed. What losing its standing did is told after the commit, here
-    (_announce_lost_standing); the caller records the change and tells the person
+    account limit (turning on), and 503 when the places' turn was held longer than it waits (turning on), with
+    nothing changed (what the caller wrote before in the same transaction neither). What losing its standing did is
+    told after the commit, here (_announce_lost_standing); the caller records the change and tells the person
     (_notify_account_status_changes)."""
     turning_off = bool(user.is_active) and not active
     turning_on = not user.is_active and bool(active)
@@ -557,15 +558,6 @@ def set_account_active(db: Session, user: User, active: bool, *, actor, request:
     if turning_off and holds_admin_role(user) and removes_last_admin(db, user):
         raise HTTPException(status_code=400, detail=LAST_ADMIN_DETAIL)
 
-    # Reactivating a user consumes a seat, so enforce the plan's user cap on the
-    # inactive->active transition here too (mirrors the PATCH /users/{id} path). create_user
-    # and that PATCH are otherwise the only checkpoints, which an admin at the cap could
-    # sidestep by deactivating a user, creating a replacement (allowed — a seat freed up),
-    # then reactivating the original via this toggle to land above the cap.
-    if turning_on:
-        from app.api.api_server import _enforce_user_cap
-        _enforce_user_cap(db)
-
     # An account deactivated here loses its standing (_account_lost_standing), before it is set.
     from app.api.api_server import _account_lost_standing
     lost = _account_lost_standing(db, user, actor=actor, because="deactivated") if turning_off else []
@@ -581,6 +573,15 @@ def set_account_active(db: Session, user: User, active: bool, *, actor, request:
         sign_in.spend_sign_ins_under_way(db, user.id)            # and what was on its way to a session
     if turning_off or turning_on:
         user.updated_at = datetime.now(timezone.utc)
+    if turning_on:
+        # Reactivating a user takes a place, so the plan's user cap holds on the inactive->active transition too
+        # (as for PATCH /users/{id}): otherwise an admin at the cap could sidestep it by deactivating a user,
+        # creating a replacement (allowed — a place freed up), then reactivating the original to land above the
+        # cap. Taken last, with the account set active, under the places' turn held to the commit below, after the
+        # account's sessions turn above: the one order of the two (app/services/sign_in.py). Full, nothing is
+        # changed.
+        from app.api.api_server import _enforce_user_cap
+        _enforce_user_cap(db, written=True)
     db.commit()
     from app.api.api_server import _announce_lost_standing
     _announce_lost_standing(db, lost, request)
@@ -695,19 +696,23 @@ async def update_user(
         from app.api.api_server import _set_role
         permissions_removed = _set_role(db, user, update_data.role, actor=current_user)
     
-    if update_data.is_active is not None:
-        was_active = user.is_active
-        user.is_active = update_data.is_active
+    # Reactivating takes a place: through the one reactivation (set_account_active), last, which takes the place
+    # after the account's sessions turn and commits the rest of this change with it, or, full, none of it.
+    turning_on = update_data.is_active is True and not user.is_active
+    if update_data.is_active is False and user.is_active:
+        user.is_active = False
         # Offboarding also revokes the user's sessions durably (see toggle_user_active); their
         # zero-knowledge vault keys were switched off above.
-        if was_active and not user.is_active:
-            from app.api.api_server import _revoke_sessions
-            from app.services import sign_in
-            _revoke_sessions(db, user_id=user.id, actor_username=current_user.username)
-            sign_in.spend_sign_ins_under_way(db, user.id)        # and what was on its way to a session
+        from app.api.api_server import _revoke_sessions
+        from app.services import sign_in
+        _revoke_sessions(db, user_id=user.id, actor_username=current_user.username)
+        sign_in.spend_sign_ins_under_way(db, user.id)        # and what was on its way to a session
 
     user.updated_at = datetime.now(timezone.utc)
-    db.commit()
+    if turning_on:
+        set_account_active(db, user, True, actor=current_user, request=request)
+    else:
+        db.commit()
     db.refresh(user)
     
     # Log the action

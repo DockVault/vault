@@ -69,6 +69,7 @@ def bootstrap_admin(db) -> str:
         email=settings.admin_email or "admin@local",
         password=settings.admin_password,
         role=RoleEnum.ADMIN,
+        takes_a_place=False,  # the first administrator, made from the configuration: the way in comes first
     )
     _mark("seeded")
     db.commit()

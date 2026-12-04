@@ -3844,7 +3844,9 @@ def _create_in_turn(db: Session, owner: User, size: int, vault_type: str = "stan
     For a zero-knowledge vault (``vault_type``) the recheck also reads again, under the turn, whether the owner's
     account still includes zero-knowledge vaults (400, as _resolve_vault_type_for_create): a change of it takes the
     same turn before it is written (set-entitlements, PATCH /users/{id}), so a create already past its first check
-    when the extra is turned off makes no vault once the change is answered."""
+    when the extra is turned off makes no vault once the change is answered. Last, it counts the deployment's
+    zero-knowledge vaults again against the plan's cap (400, as _enforce_zk_vault_cap) under the deployment's turn at
+    them, held to the commit: two people's creates at once cannot together pass it."""
     def recheck():
         refusal = account_limits.recheck_vault_count(db, owner, _vault_count_limits(db, owner))
         if refusal:
@@ -3855,6 +3857,8 @@ def _create_in_turn(db: Session, owner: User, size: int, vault_type: str = "stan
             raise HTTPException(status_code=400, detail=account_limits.ZERO_KNOWLEDGE_NOT_INCLUDED)
         try:
             _enforce_vault_size(db, owner, size)
+            if vault_type == "zero_knowledge":
+                _recheck_zk_vault_cap(db)
         except HTTPException:
             db.rollback()
             raise
@@ -5901,6 +5905,9 @@ async def create_invite(
         expires_at=expires_at, created_by=current_user.id, inviter_lineage=inviter_lineage)
     db.add(inv)
     try:
+        # An invitation holds a place until it is used, revoked or expires: taken last, under the places' turn, so
+        # an account made meanwhile counts it and it counts that account.
+        _enforce_user_cap(db, own="invitation", written=True)
         db.commit()
     except IntegrityError:
         db.rollback()
@@ -6367,10 +6374,11 @@ async def accept_invite(token: str, payload: InviteAccept, request: Request,
             raise HTTPException(status_code=400, detail=CHOSEN_USERNAME_WORDS[why])
         account_username = payload.username
 
-    # (e) Plan cap — invited accounts count too. Genericize the count-bearing cap message the same way
+    # (e) Plan cap — invited accounts count too, in the place the invitation holds. Judged here, before the password
+    # is hashed, and taken under the places' turn at (i). Genericize the count-bearing cap message the same way
     # self_signup does: this is a public surface and an invitee has no need for the exact cap/count.
     try:
-        _enforce_user_cap(db)
+        _enforce_user_cap(db, own="acceptance")
     except HTTPException:
         _audit_accept_failure(db, prefix, client_ip, reason="user_cap")
         raise HTTPException(status_code=503, detail="This invitation cannot be completed right now.")
@@ -6429,13 +6437,22 @@ async def accept_invite(token: str, payload: InviteAccept, request: Request,
         _record_admin_grant(db, user, by=inviter, by_name=inviter.username if inviter is not None
                             else "an administrator since deleted", inherited=inv.inviter_lineage)
 
-    # (i) One commit for the whole accept.
+    # (i) The place, taken last under the places' turn, then one commit for the whole accept. The account uses the
+    # place its invitation held: refused only when the active accounts, this one counted, would be more than the
+    # plan allows (an invitation made when invitations held no place).
     try:
+        _enforce_user_cap(db, own="acceptance", written=True)
         db.commit()
     except IntegrityError:
         db.rollback()
         _audit_accept_failure(db, prefix, client_ip, reason="commit_conflict")
         raise HTTPException(status_code=409, detail="This invitation cannot be completed.")
+    except HTTPException as refused:
+        if refused.status_code == 503:
+            _audit_accept_failure(db, prefix, client_ip, reason="busy")
+            raise
+        _audit_accept_failure(db, prefix, client_ip, reason="user_cap")
+        raise HTTPException(status_code=503, detail="This invitation cannot be completed right now.")
 
     try:
         AuditLogger(db).log_action(
@@ -8556,7 +8573,8 @@ async def self_signup(payload: SignupRequest, request: Request, db: Session = De
 
     # (e) Plan cap. _enforce_user_cap's message names the exact user count and plan cap — fine for an
     # authenticated admin, but on this PUBLIC surface it would hand anonymous visitors a recon oracle.
-    # Swap it for a generic answer.
+    # Swap it for a generic answer. Judged here, before the password is hashed; taken under the places' turn
+    # before the commit below.
     try:
         _enforce_user_cap(db)
     except HTTPException:
@@ -8587,12 +8605,20 @@ async def self_signup(payload: SignupRequest, request: Request, db: Session = De
 
     grant_default_permissions_for_role(str(user.id), user.role, db, commit=False)
 
+    # The place, taken last under the places' turn and held to the commit: a second sign-up meanwhile counts this one.
     try:
+        _enforce_user_cap(db, written=True)
         db.commit()
     except IntegrityError:
         db.rollback()
         _audit_signup_failure(db, uname, client_ip, reason="commit_conflict")
         raise HTTPException(status_code=409, detail="Account could not be created. Please try again.")
+    except HTTPException as refused:
+        if refused.status_code == 503:
+            _audit_signup_failure(db, uname, client_ip, reason="busy")
+            raise
+        _audit_signup_failure(db, uname, client_ip, reason="user_cap")
+        raise HTTPException(status_code=503, detail="Sign-ups are not available right now.")
 
     try:
         AuditLogger(db).log_action(
@@ -11645,7 +11671,8 @@ async def create_user(
     audit_logger = AuditLogger(db)
     client_ip = get_client_ip(request)
 
-    # Plan cap on the number of user accounts in this deployment.
+    # Plan cap on the people in this deployment: judged here, before the password is hashed; the place is taken
+    # under the places' turn as the account is written (AuthService.create_user).
     _enforce_user_cap(db)
 
     # Admin password policy (min length + complexity) beyond the model's 8-char floor.
@@ -14650,6 +14677,7 @@ async def update_user(
     taken_back = None
     lost = []
     permissions_removed = []
+    back_on = False   # an account brought back, which takes a place
     if is_admin:
         # An account demoted, deactivated or locked here loses its standing (_account_lost_standing)
         # before any of that is set: who was asked to approve its requests is read as it stands.
@@ -14676,13 +14704,11 @@ async def update_user(
             permissions_removed = _set_role(db, user, user_update.role, actor=current_user)
         
         if user_update.is_active is not None:
-            # Reactivating a user consumes a seat, so enforce the plan's user cap on the
-            # inactive->active transition too. create_user is otherwise the only
-            # checkpoint, which an admin could sidestep by deactivating a user, creating
-            # a replacement (allowed — a seat freed up), then reactivating the original
-            # to land above the cap.
-            if user_update.is_active and not user.is_active:
-                _enforce_user_cap(db)
+            # Reactivating a user takes a place, so the plan's user cap holds on the
+            # inactive->active transition too: otherwise an admin could sidestep it by
+            # deactivating a user, creating a replacement (allowed — a place freed up), then
+            # reactivating the original to land above the cap. Taken last, before the commit.
+            back_on = bool(user_update.is_active) and not user.is_active
             changes['is_active'] = {'old': user.is_active, 'new': user_update.is_active}
             user.is_active = user_update.is_active
         
@@ -14755,6 +14781,10 @@ async def update_user(
             raise HTTPException(status_code=400, detail=str(exc))
 
     user.updated_at = datetime.now(timezone.utc)
+    if back_on:
+        # The place an account brought back takes, last, under the places' turn held to the commit: after the
+        # account's sessions turn and its owner's vault turn above (the order of the locks, app/services/sign_in.py).
+        _enforce_user_cap(db, written=True)
     db.commit()
     db.refresh(user)
     if n_bl:
@@ -21403,24 +21433,46 @@ def _no_room(refused: StorageLimitExceeded, vault_detail: str, *, anonymous: boo
     return HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail=vault_detail)
 
 
-def _enforce_user_cap(db) -> None:
-    """Plan cap on the number of user accounts in this deployment (settings.plan_max_users).
-    -1 (or None) = unlimited; 0 = block ALL new users (a 'freeze' an operator can set via
-    the per-account override); N = up to N. Counts active users and rejects creation past
-    the cap (matching the ZK-vault cap convention). The deployment's own admin counts
-    toward it (so cap=1 = the owner only). Permissive default (-1) leaves dev/un-gated
-    deployments unrestricted."""
+def _enforce_user_cap(db, *, own: str = "account", written: bool = False) -> None:
+    """Plan cap on the people in this deployment (settings.plan_max_users): -1 (or None) = unlimited; 0 = block
+    ALL new users (a 'freeze' an operator can set via the per-account override); N = up to N. A place is an active
+    account or an invitation not yet used, and the deployment's own admin counts toward it (so cap=1 = the owner
+    only). Permissive default (-1) leaves dev/un-gated deployments unrestricted. One check for every path that makes
+    an account, brings one back or makes an invitation (app/core/host_accounts.py check_a_place, which says what
+    ``own`` and ``written`` mean).
+
+    ``written``: called last, once the path's own work is done: the places' turn is taken with a web route's short
+    wait and held until the commit, and the places counted under it. Full, the transaction is rolled back and the
+    400 below raised; a wait that ran out is rolled back and answered busy (503, app/services/sign_in.py busy).
+    Not ``written``: the same judgment with no turn, said before the work (a refusal before a password is hashed),
+    or where nothing is written."""
+    from app.core import host_accounts
+    from app.services import sign_in
+    from sqlalchemy.exc import OperationalError
     cap = settings.plan_max_users
-    if cap is None or cap < 0:
-        return  # unlimited (-1); cap==0 falls through and blocks every create (freeze)
-    from app.core.models import User
-    count = db.query(User).filter(User.is_active == True).count()  # noqa: E712
-    if count >= cap:
+    try:
+        host_accounts.check_a_place(db, cap, own=own, written=written,
+                                    wait=sign_in.with_a_short_wait if written else None)
+    except host_accounts.NoPlace as full:
+        if written:
+            db.rollback()
+        if own == host_accounts.INVITATION:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(f"This deployment has no place left for another person: your plan allows up to {full.cap} "
+                        f"user account(s), and {full.accounts} active account(s) and {full.pending} invitation(s) "
+                        f"waiting to be used take them all. Revoke an invitation or deactivate a user."),
+            ) from full
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=(f"Your plan allows up to {cap} user account(s) and you already have "
-                    f"{count}. Upgrade your plan or deactivate a user."),
-        )
+            detail=(f"Your plan allows up to {full.cap} user account(s) and you already have "
+                    f"{full.taken}. Upgrade your plan or deactivate a user."),
+        ) from full
+    except OperationalError as exc:
+        if not written or getattr(getattr(exc, "orig", None), "pgcode", None) != LOCK_WAIT_RAN_OUT:
+            raise
+        db.rollback()
+        raise sign_in.busy() from exc
 
 
 def _enforce_zk_vault_cap(db) -> None:
@@ -21438,6 +21490,18 @@ def _enforce_zk_vault_cap(db) -> None:
             detail=(f"Your plan allows up to {cap} zero-knowledge vault(s) and you already "
                     f"have {count}. Upgrade your plan or delete an existing one."),
         )
+
+
+def _recheck_zk_vault_cap(db) -> None:
+    """In a zero-knowledge vault's create, last before the vault is added (_create_in_turn): take the deployment's
+    turn at its zero-knowledge vaults (app/core/account_limits.py, take_zero_knowledge_turn), held until the commit,
+    and count them again under it (_enforce_zk_vault_cap). A second create meanwhile, by anyone, waits and counts
+    the first's vault. With no cap nothing is counted, so no turn is taken."""
+    cap = settings.plan_max_zk_vaults
+    if cap is None or cap < 0:
+        return
+    account_limits.take_zero_knowledge_turn(db)
+    _enforce_zk_vault_cap(db)
 
 
 def _check_create_vault_type(db: Session, current_user: User, requested: Optional[str]) -> str:
@@ -30589,6 +30653,12 @@ AUDIT_PRIVACY_POLICIES_DDL = (
 )
 
 
+def _places_indexes() -> tuple:
+    """The statements that make the indexes of the plan's places when missing (app/core/host_accounts.py)."""
+    from app.core import host_accounts
+    return host_accounts.PLACES_INDEXES
+
+
 def _run_lightweight_migrations():
     """Idempotent column additions for existing tables. create_all() only creates
     missing TABLES, not missing COLUMNS, so new columns on existing tables must be
@@ -30824,6 +30894,10 @@ END $$;""",
             # An invitation whose username the host drew lets the person choose theirs at acceptance
             # (app/core/host_accounts.py). Nullable.
             "ALTER TABLE account_invitations ADD COLUMN IF NOT EXISTS username_drawn BOOLEAN",
+            # The indexes of the plan's places (the active accounts, the invitations not yet used) and of the
+            # address an invitation waiting holds: create_all builds them on a fresh database, this on an existing
+            # one. Idempotent.
+            *_places_indexes(),
             # A held credential change keeps what its approval rule read when it was held
             # (credential_changes.snapshot). For a database whose table an earlier build of this
             # release made; create_all builds it with the column everywhere else. Nullable.

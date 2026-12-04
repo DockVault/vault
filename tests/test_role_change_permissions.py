@@ -375,7 +375,7 @@ def test_a_route_that_fails_after_the_role_is_set_keeps_the_permissions(db, told
     ada = _user(db, "ada", RoleEnum.ADMIN)
     bob = _user(db, "bob", RoleEnum.ADMIN)
 
-    def cap(db):
+    def cap(db, **kw):
         raise HTTPException(status_code=403, detail="The plan's user limit is reached.")
     monkeypatch.setattr(api, "_enforce_user_cap", cap)
     bob.is_active = False

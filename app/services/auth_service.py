@@ -442,6 +442,7 @@ class AuthService:
         role: RoleEnum = RoleEnum.USER,
         created_by: Optional[uuid.UUID] = None,
         before_commit=None,
+        takes_a_place: bool = True,
     ) -> User:
         """
         Create a new user account.
@@ -449,6 +450,11 @@ class AuthService:
         ``before_commit``, when given, is called with the new account after it is written and before
         the commit, so what the caller records about it (who made it an administrator) lands in the
         same transaction or not at all.
+
+        ``takes_a_place``: the account takes one of the places the plan allows (PLAN_MAX_USERS), last,
+        under the places' turn and held to the commit (app/api/api_server.py _enforce_user_cap); refused,
+        nothing is written. Only the first administrator, made at the start from the configuration, is
+        made without one.
 
         Args:
             username: Unique username
@@ -518,9 +524,14 @@ class AuthService:
             email_confirmation.confirm(user)
         
         self.db.add(user)
+        self.db.flush()
         if before_commit is not None:
-            self.db.flush()
             before_commit(user)
+        if takes_a_place:
+            from app.core.config import settings
+            if settings.plan_max_users is not None and int(settings.plan_max_users) >= 0:
+                from app.api.api_server import _enforce_user_cap
+                _enforce_user_cap(self.db, written=True)
         self.db.commit()
         self.db.refresh(user)
         

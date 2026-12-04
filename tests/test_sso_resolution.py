@@ -183,7 +183,7 @@ def test_a_first_sign_in_reached_by_another_browser_makes_only_the_providers_own
     root = _user("root", role="admin")
     p = _provider(policy={"sso_account_creation": "jit", "sso_allowed_domains": ["example.test"]})
     h = Resolving(monkeypatch, [root], [p])
-    monkeypatch.setattr(h.S, "_enforce_user_cap", lambda db: None)
+    monkeypatch.setattr(h.S, "_enforce_user_cap", lambda db, **kw: None)
     status, out = h.start(p, verifier="mallory-tab")
     state, _ = h.state_of(out["authorization_url"])
     h.claims_override = {"sub": "victim-subject", "email": "victim@example.test", "preferred_username": "victim"}
@@ -224,7 +224,7 @@ def test_a_first_sign_in_makes_no_second_account_for_an_address_that_has_one(mon
     p = _provider(policy={**JIT, "sso_link_by_email": links})
     h = Resolving(monkeypatch, [root] + ([bob] if holder != "nobody" else []), [p],
                   account_policy={"email_requirement": "optional"})
-    monkeypatch.setattr(h.S, "_enforce_user_cap", lambda db: None)
+    monkeypatch.setattr(h.S, "_enforce_user_cap", lambda db, **kw: None)
     if holder == "an account that set up its own factor":
         _factor(h, bob, "authenticator")
     location, _ = _sign_in(h, p, sub="s-bob", email="bob@example.test", preferred_username="bob")
@@ -259,7 +259,7 @@ def test_an_address_the_provider_did_not_verify_says_nothing_about_whose_it_is(m
     root, bob = _user("root", role="admin"), _user("bob")
     p = _provider(policy=JIT)
     h = Resolving(monkeypatch, [root, bob], [p], account_policy={"email_requirement": "optional"})
-    monkeypatch.setattr(h.S, "_enforce_user_cap", lambda db: None)
+    monkeypatch.setattr(h.S, "_enforce_user_cap", lambda db, **kw: None)
     # (The organisation's hosted-domain claim admits the sign-in; the address itself is not verified.)
     location, _ = _sign_in(h, p, sub="s-carol", email="bob@example.test", email_verified=False, hd="example.test",
                            preferred_username="carol")
@@ -278,7 +278,7 @@ def test_a_tenant_the_issuer_names_makes_and_links_no_account_at_a_sign_in(monke
     wanted = {"sso_account_creation": "jit", "sso_link_by_email": True, "sso_allowed_tenants": [T]}
     p = _provider(issuer=f"https://login.microsoftonline.com/{T}/v2.0", policy=dict(wanted))
     h = Resolving(monkeypatch, [bob], [p], account_policy={"email_requirement": "optional"})
-    monkeypatch.setattr(h.S, "_enforce_user_cap", lambda db: None)
+    monkeypatch.setattr(h.S, "_enforce_user_cap", lambda db, **kw: None)
 
     def answer(email, name):
         return sso.ProviderAnswer(claims={"preferred_username": name}, subject="s-" + name, issuer=p.issuer,
@@ -671,7 +671,7 @@ def test_an_account_made_through_a_provider_holds_a_password_that_is_not_its_own
     p = _provider(policy={"sso_account_creation": "jit", "sso_allowed_domains": ["example.test"]})
     q = _provider(name="links", policy={"sso_link_by_email": True, "sso_allowed_domains": ["example.test"]})
     h = Resolving(monkeypatch, [root, bob], [p, q])
-    monkeypatch.setattr(h.S, "_enforce_user_cap", lambda db: None)
+    monkeypatch.setattr(h.S, "_enforce_user_cap", lambda db, **kw: None)
     token, _inv = h.invite(username="invited", created_by=root.id)
     _accept(h, p, token, sub="s-invited", email="invited@example.test")
     assert _sign_in(h, p, sub="s-first", email="first@example.test", preferred_username="first")[0].startswith("/#sso=")
@@ -705,7 +705,7 @@ def test_a_code_store_that_fails_costs_one_more_sign_in_and_never_half_an_accoun
     root = _user("root", role="admin")
     p = _provider(policy={"sso_account_creation": "jit", "sso_allowed_domains": ["example.test"]})
     h = Resolving(monkeypatch, [root], [p])
-    monkeypatch.setattr(h.S, "_enforce_user_cap", lambda db: None)
+    monkeypatch.setattr(h.S, "_enforce_user_cap", lambda db, **kw: None)
     token, inv = h.invite(created_by=root.id)
     from app.core import sign_in_codes
 
@@ -1166,7 +1166,7 @@ def test_a_provider_with_a_hosted_domain_claim_is_judged_on_that_claim_and_not_o
         assert sso.restriction_of(h.db, plain, answer) is None
         return
     h = Resolving(monkeypatch, [bob, root], [p, plain], account_policy=account_policy)
-    monkeypatch.setattr(h.S, "_enforce_user_cap", lambda db: None)
+    monkeypatch.setattr(h.S, "_enforce_user_cap", lambda db, **kw: None)
     before = (bob.password_hash, bob.sso_only)
     location, _state = _sign_in(h, p, **claims)                                  # a consumer account: no such claim
     assert location == "/#sso-error=restriction_claim_missing", location
@@ -1422,7 +1422,7 @@ def test_a_provider_turned_off_while_it_answered_links_nobody_and_changes_no_acc
     makes = _provider(name="makes", label="Makes", policy={
         "sso_account_creation": "jit", "sso_allowed_domains": ["example.test"]})
     h = Resolving(monkeypatch, [bob, root], [links, makes])
-    monkeypatch.setattr(h.S, "_enforce_user_cap", lambda db: None)
+    monkeypatch.setattr(h.S, "_enforce_user_cap", lambda db, **kw: None)
     before = (bob.password_hash, bob.sso_only, bob.sftp_password_auth)
     tries = [(links, {"sub": "bob-subject", "email": "bob@example.test"}),
              (makes, {"sub": "new-subject", "email": "new@example.test", "preferred_username": "newcomer"})]
@@ -1547,7 +1547,7 @@ def test_an_account_made_at_its_first_sign_in_comes_in_on_the_providers_trusted_
     q = _provider(name="makes", policy={"sso_account_creation": "jit", "sso_allowed_domains": ["example.test"],
                                         "sso_trust_idp_mfa": True, "sso_accepted_amr": ["mfa"]})
     h = Resolving(monkeypatch, [root], [q])
-    monkeypatch.setattr(h.S, "_enforce_user_cap", lambda db: None)
+    monkeypatch.setattr(h.S, "_enforce_user_cap", lambda db, **kw: None)
     location, _ = _sign_in(h, q, sub="new-subject", email="new@example.test", preferred_username="newcomer", amr=["pwd", "mfa"])
     assert location.startswith("/#sso="), location
     status, body = h.finish(location)
@@ -1736,7 +1736,7 @@ def test_a_test_sign_in_reports_the_restriction_and_what_the_vault_would_do(monk
             sso._create_account(h.db, made, answer, sso.policy_of(made))
         return real.value.code
 
-    def full(db):
+    def full(db, **kw):
         raise HTTPException(status_code=400, detail="User limit reached")
     with monkeypatch.context() as m:
         m.setattr(h.S, "_account_policy", lambda db: account_policy)
@@ -1756,7 +1756,7 @@ def test_a_test_sign_in_reports_the_restriction_and_what_the_vault_would_do(monk
         answer, said = unverified()
         assert said == "refuse: this vault has reached the number of accounts it may hold"
         assert the_sign_in_refuses(answer) == sso.ACCOUNT_LIMIT
-        m.setattr(h.S, "_enforce_user_cap", lambda db: None)
+        m.setattr(h.S, "_enforce_user_cap", lambda db, **kw: None)
         # The same subject pinned to an account already, under another tenant of the provider.
         m.setattr(sso, "subject_owner", lambda db, row, answer: bob)
         answer, said = unverified()
@@ -1907,7 +1907,7 @@ def test_an_invitation_confirms_the_address_it_carried_and_a_providers_word_conf
     h = Resolving(monkeypatch, [], [p], account_policy={"invite_enabled": True})
     monkeypatch.setattr(h.S, "_invitation_inviter_can_act", lambda db, inv, lock=False: True)
     monkeypatch.setattr(h.S, "_username_kept", lambda name: False)
-    monkeypatch.setattr(h.S, "_enforce_user_cap", lambda db: None)
+    monkeypatch.setattr(h.S, "_enforce_user_cap", lambda db, **kw: None)
     token, inv = h.invite(username="invited", email="invited@example.test")
     _accept(h, p, token, sub="s1", email="invited@example.test")
     token, inv = h.invite(username="typed")

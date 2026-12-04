@@ -333,6 +333,9 @@ class User(Base):
     __table_args__ = (
         Index('idx_user_username', 'username'),
         Index('idx_user_email', 'email'),
+        # The active accounts, which the plan's places count (app/core/host_accounts.py, PLACES_INDEXES).
+        Index('idx_user_active', 'id', postgresql_where=text('is_active = true'),
+              sqlite_where=text('is_active = true')),
     )
 
 
@@ -1805,6 +1808,14 @@ class AccountInvitation(Base):
     __table_args__ = (
         Index('idx_account_invitation_prefix', 'token_prefix'),
         Index('idx_account_invitation_username', 'username'),
+        # The invitations not yet used, which the plan's places count, and the lookup of the address one holds
+        # (app/core/host_accounts.py, PLACES_INDEXES).
+        Index('idx_account_invitation_unused', 'expires_at',
+              postgresql_where=text('accepted_at IS NULL AND revoked_at IS NULL'),
+              sqlite_where=text('accepted_at IS NULL AND revoked_at IS NULL')),
+        Index('idx_account_invitation_unused_email', text('lower(email)'),
+              postgresql_where=text('accepted_at IS NULL AND revoked_at IS NULL'),
+              sqlite_where=text('accepted_at IS NULL AND revoked_at IS NULL')),
     )
 
 

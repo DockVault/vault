@@ -98,7 +98,10 @@ EXPIRED = "This login attempt has expired; start again."
 #   3. the account's turn at its sessions (take_sessions_turn there; api_server._sessions_turn);
 #   4. the account's row (users), read under a lock or written;
 #   5. a row of credential_changes or of auditor_grants, read under a lock or written (an account that loses
-#      its standing has its open requests and its auditor right locked: after its turn, on every route).
+#      its standing has its open requests and its auditor right locked: after its turn, on every route);
+#   6. the deployment's turn at its places (app/core/host_accounts.py take_the_places_turn), taken by whatever
+#      makes an account, brings one back or makes an invitation: the last lock its transaction takes, held to
+#      the commit, with nothing locked after it.
 #
 # Any of them may be skipped, and one already held may be taken again. The turns are an account's own: another
 # account's row may be held when a turn is taken. A lock the application takes on an account's row under a turn

@@ -107,10 +107,10 @@ def _pending(query, now: datetime):
 
 
 def places_taken(db, now: Optional[datetime] = None) -> tuple:
-    """(active accounts, invitations not yet used): what PLAN_MAX_USERS counts against a new invitation and a
-    reactivation from the host. An account counts while it is active, as an administrator's limit counts it
-    (app/api/api_server.py _enforce_user_cap). Both in one statement, so both are read in one snapshot: an
-    acceptance (an invitation used, an account made, in one commit) is counted once, never in neither."""
+    """(active accounts, invitations not yet used): what PLAN_MAX_USERS counts (:func:`check_a_place`). An account
+    counts while it is active; an invitation while it can still be used. Both in one statement, so both are read in
+    one snapshot: an acceptance (an invitation used, an account made, in one commit) is counted once, never in
+    neither. Each count has an index of its own (:data:`PLACES_INDEXES`)."""
     from sqlalchemy import func, select
     from app.core.models import AccountInvitation, User
     now = now or datetime.utcnow()
@@ -122,27 +122,102 @@ def places_taken(db, now: Optional[datetime] = None) -> tuple:
     return int(counted[0] or 0), int(counted[1] or 0)
 
 
-def take_a_place(db, cap, tail: str, now: Optional[datetime] = None) -> None:
-    """Take the places' turn (held until ``db``'s transaction ends) and refuse, with ``db`` rolled back, when no
-    place is left: ``cap`` (PLAN_MAX_USERS; -1 or None for no limit) reached by the active accounts and the
-    invitations not yet used. ``tail`` ends the refusal (what was not done)."""
-    take_the_places_turn(db)
+# What a path asks a place for (check_a_place's ``own``): an account made or brought back (it takes a place); the
+# account an invitation's acceptance makes (it takes the place its own invitation holds); an invitation (it holds a
+# place until it is used, revoked or expires).
+ACCOUNT = "account"
+ACCEPTANCE = "acceptance"
+INVITATION = "invitation"
+
+
+class NoPlace(Exception):
+    """No place is left for what was asked: ``cap`` (PLAN_MAX_USERS), and what takes the places besides it: the
+    active accounts and the invitations not yet used. Its text is :data:`FULL_PLACES`; each path answers it in its
+    own words."""
+
+    def __init__(self, cap: int, accounts: int, pending: int, taken: int):
+        super().__init__(FULL_PLACES.format(cap=cap, accounts=accounts, pending=pending))
+        self.cap, self.accounts, self.pending, self.taken = cap, accounts, pending, taken
+
+
+def check_a_place(db, cap, *, own: str = ACCOUNT, written: bool = True, now: Optional[datetime] = None,
+                  wait=None) -> None:
+    """The one places check of every path that brings an account into being or back, or makes an invitation: raises
+    :class:`NoPlace` when ``cap`` (PLAN_MAX_USERS; -1 or None for no limit) has no place left for it.
+
+    ``written``: the caller has done its own work in ``db``'s transaction (the account made, or set active; the
+    invitation claimed, or made), and it is flushed here. Then the places' turn is taken, held until the transaction
+    ends, and the places are counted under it, the caller's own write among them: two paths at once in two processes
+    count one after the other, the second with the first's write. Called last, so the turn is held for the count and
+    the commit alone; nothing takes another lock after it (app/services/sign_in.py, "The order of the locks"). A
+    refusal leaves the transaction as it stands: the caller rolls it back.
+
+    Not ``written``: a judgment, with nothing taken and nothing written (the single sign-on callback's look at an
+    invitation, an administrator's test sign-in, a refusal said before a password is hashed): the one asked for is
+    counted as if it were made.
+
+    An acceptance (``own`` ACCEPTANCE) uses the place its own invitation holds: refused only when the active accounts,
+    its own counted, would be more than ``cap`` (an invitation made when invitations held no place can still find
+    none). Anything else is refused when the active accounts and the invitations not yet used, its own counted, would
+    be more than ``cap``. The counts the refusal carries are of the others (``taken``: those that count against it).
+
+    ``wait``, when given, takes the turn: ``wait(db, take)`` (a web route's shorter wait, app/services/sign_in.py
+    with_a_short_wait). With no limit nothing is counted, so no turn is taken."""
     if cap is None or int(cap) < 0:
         return
+    if written:
+        db.flush()
+        if wait is None:
+            take_the_places_turn(db)
+        else:
+            wait(db, lambda: take_the_places_turn(db))
     accounts, pending = places_taken(db, now)
-    if accounts + pending >= int(cap):
+    if written:
+        if own == INVITATION:
+            pending = max(pending - 1, 0)
+        else:
+            accounts = max(accounts - 1, 0)
+    taken = accounts if own == ACCEPTANCE else accounts + pending
+    if taken + 1 > int(cap):
+        raise NoPlace(int(cap), accounts, pending, taken)
+
+
+def take_a_place(db, cap, tail: str, now: Optional[datetime] = None) -> None:
+    """An invitation from the host: take the places' turn (held until ``db``'s transaction ends) before anything is
+    read, and refuse, with ``db`` rolled back, when no place is left for one more invitation (:func:`check_a_place`).
+    The address and the username are then read and the invitation written under the turn. ``tail`` ends the refusal
+    (what was not done)."""
+    take_the_places_turn(db)
+    try:
+        check_a_place(db, cap, own=INVITATION, written=False, now=now)
+    except NoPlace as full:
         db.rollback()
-        raise Refused(FULL_PLACES.format(cap=int(cap), accounts=accounts, pending=pending) + tail, full=True)
+        raise Refused(str(full) + tail, full=True)
 
 
 def take_the_places_turn(db) -> None:
-    """The turn at the deployment's places, held until ``db``'s transaction ends: an invitation counts the places and
-    is written under it, so a second one made meanwhile counts it. On PostgreSQL a transaction-scoped advisory lock,
-    whose wait the connection's lock_timeout bounds (a wait that ran out is answered busy); elsewhere nothing."""
+    """The turn at the deployment's places, held until ``db``'s transaction ends: every path that takes a place
+    counts the places under it, so a second one meanwhile counts the first's write. On PostgreSQL a
+    transaction-scoped advisory lock, whose wait the connection's lock_timeout bounds, or the shorter wait a web
+    route sets (app/services/sign_in.py with_a_short_wait; a wait that ran out is answered busy); elsewhere
+    nothing."""
     if not _on_postgres(db):
         return
     from sqlalchemy import text
     db.execute(text("SELECT pg_advisory_xact_lock(:c, :k)"), {"c": PLACES_LOCK[0], "k": PLACES_LOCK[1]})
+
+
+# The indexes of the places' counts (places_taken) and of the lookups of an address an invitation waiting holds,
+# made at the start when missing (app/api/api_server.py _run_lightweight_migrations); each reads the same on SQLite
+# and PostgreSQL. The invitations are never pruned while they are kept, so without the first the count of those not
+# yet used read every invitation ever made.
+PLACES_INDEXES = (
+    "CREATE INDEX IF NOT EXISTS idx_account_invitation_unused ON account_invitations (expires_at) "
+    "WHERE accepted_at IS NULL AND revoked_at IS NULL",
+    "CREATE INDEX IF NOT EXISTS idx_account_invitation_unused_email ON account_invitations (lower(email)) "
+    "WHERE accepted_at IS NULL AND revoked_at IS NULL",
+    "CREATE INDEX IF NOT EXISTS idx_user_active ON users (id) WHERE is_active = true",
+)
 
 
 def draw_username() -> str:
@@ -319,23 +394,25 @@ def set_active(db, api, user, active: bool) -> bool:
     vaults are switched off, every session ends at once and for good (web, SFTP, a sign-in on its way), and it loses
     its standing (an administrator's open requests and invitations, an auditor right); off, nothing signs in as it
     (SFTP keys, temporary credentials, devices) and its links stop answering, as the checks at every request say.
-    On, it takes a place as an invitation does: refused (``full``) when the active accounts and the invitations not yet
-    used fill PLAN_MAX_USERS, counted under the places' turn, so a reactivation never takes the place an invitation
-    holds (the toggle's own limit, which counts the active accounts, applies too). Recorded and told as the server's
+    On, it takes a place as every reactivation does, in that code, after the account's sessions turn: refused
+    (``full``) when the active accounts and the invitations not yet used fill PLAN_MAX_USERS, counted under the
+    places' turn, so a reactivation never takes the place an invitation holds. Recorded and told as the server's
     operator's. Returns whether it changed: an account that already is so is left alone, with no record and no
     notice."""
     from fastapi import HTTPException
     from app.api import user_management_api as um
-    from app.core.config import settings
     from app.services.audit_logger import AuditLogger
     if bool(user.is_active) == bool(active):
         return False
-    if active:
-        take_a_place(db, settings.plan_max_users, NOTHING_CHANGED)
     try:
         um.set_account_active(db, user, bool(active), actor=HOST)
     except HTTPException as exc:
         db.rollback()
+        full = exc.__cause__
+        if isinstance(full, NoPlace):
+            raise Refused(str(full) + NOTHING_CHANGED, full=True)
+        if exc.status_code == 503:
+            raise Refused(api.BUSY_TRY_AGAIN, busy=True)
         raise Refused(_http_refusal(exc, NOTHING_CHANGED))
     AuditLogger(db).log_action(
         action="USER_STATUS_CHANGED", status="success", user=HOST, resource_type="user", resource_id=str(user.id),

@@ -123,7 +123,7 @@ def _accepting(monkeypatch):
     monkeypatch.setattr(api, "_invite_pepper", lambda: PEPPER)
     monkeypatch.setattr(api, "_account_policy", lambda db: {"invite_enabled": True, "email_requirement": "optional"})
     monkeypatch.setattr(rate_limiter.rate_limiter, "check_rate_limit", lambda **kw: (True, 0, 0))
-    monkeypatch.setattr(api, "_enforce_user_cap", lambda db: None)
+    monkeypatch.setattr(api, "_enforce_user_cap", lambda db, **kw: None)
     monkeypatch.setattr(endpoint_permissions, "grant_default_permissions_for_role", lambda *a, **k: [])
     monkeypatch.setattr(api, "_announce_admin_granted", lambda db, user, **k: told.append(user.username))
     monkeypatch.setattr(api, "_fire_action_email", lambda *a, **k: None)

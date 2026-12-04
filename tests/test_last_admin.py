@@ -231,7 +231,7 @@ def test_no_other_route_changes_a_role_activity_lock_or_deletes_a_user():
         "app/api/api_server.py: user.is_active = user_update.is_active",
         "app/api/api_server.py: user.is_locked = user_update.is_locked",
         "app/api/api_server.py: db.delete(user)",
-        "app/api/user_management_api.py: user.is_active = update_data.is_active",
+        "app/api/user_management_api.py: user.is_active = False",    # PUT turning off (on: set_account_active)
         "app/api/user_management_api.py: user.is_active = bool(active)",
         "app/api/user_management_api.py: user.is_locked = new_locked",
         "app/core/host_operator.py: user.is_locked = False",

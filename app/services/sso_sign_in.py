@@ -549,7 +549,8 @@ def resolve_account(db, row, answer: ProviderAnswer) -> Resolution:
     creation at the first sign-in when the provider makes accounts; an active account that is not an
     administrator with this verified email, when the provider links by email and is restricted; otherwise
     ``NO_ACCOUNT``. The restriction was judged by the caller first. What the creation and email steps write stays
-    in the caller's transaction; the caller commits.
+    in the caller's transaction; the caller commits, and takes an account made here its place just before
+    (:func:`take_its_place`).
 
     Everything here is decided by what the provider said, never by whoever started the sign-in: the account that
     is made or linked is the provider identity's own. So it may be written at the callback, whichever browser
@@ -623,7 +624,7 @@ def _create_account(db, row, answer: ProviderAnswer, policy: dict):
     if email is None and account_policy.get("email_requirement") == "required":
         raise Refusal(EMAIL_REQUIRED, "email_required")
     try:
-        api._enforce_user_cap(db)
+        api._enforce_user_cap(db)  # judged before the password is hashed; the caller takes the place (take_its_place)
     except Exception:          # noqa: BLE001 -- the plan's wording is for an administrator, not a person at a provider
         raise Refusal(ACCOUNT_LIMIT, "user_cap")
     username = username_for(db, row, answer)
@@ -646,6 +647,7 @@ def _create_account(db, row, answer: ProviderAnswer, policy: dict):
         raise Refusal(USERNAME_UNAVAILABLE, "race_conflict")
     grant_default_permissions_for_role(str(user.id), user.role, db, commit=False)
     identity = link_identity(db, row, user, answer, linked_by="jit")
+    # The place the account takes is taken by the caller, last, just before its commit (take_its_place).
     return Resolution(user, identity, created=True, linked_now=True, linked_by="jit")
 
 
@@ -906,7 +908,8 @@ def judge_invitation(db, row, answer: ProviderAnswer, invitation_id, *, lock: bo
         if email is None and account_policy.get("email_requirement") == "required":
             raise Refusal(EMAIL_REQUIRED, "email_required")
     try:
-        api._enforce_user_cap(db)
+        # The place the invitation holds (nothing is taken here: the acceptance takes it as it is written).
+        api._enforce_user_cap(db, own="acceptance")
     except Exception:          # noqa: BLE001 -- the plan's wording is for an administrator, not a person at a provider
         raise Refusal(ACCOUNT_LIMIT, "user_cap")
     if email_in_use(db, account_username):
@@ -928,7 +931,8 @@ def accept_invitation(db, row, answer: ProviderAnswer, invitation_id, *, usernam
     """Accept the invitation with this answer of the provider's: the invited account is made now, with the
     invitation's username and role, a real password hash nobody knows (the person signs in through the provider;
     a password is set through a reset), and this identity; the invitation is claimed once. Judged first, again
-    (:func:`judge_invitation`), in the caller's transaction, which the caller commits.
+    (:func:`judge_invitation`), in the caller's transaction, which the caller commits, the account's place taken
+    just before (:func:`take_its_place`).
 
     Called only where the tab that started the sign-in has proved itself, by redeeming the one-time code with
     its verifier (app/api/sso_router.py, finish_invitation). The invitation is the starter's; the browser that
@@ -986,8 +990,27 @@ def accept_invitation(db, row, answer: ProviderAnswer, invitation_id, *, usernam
             db.rollback()
             raise Refusal(INVITATION_UNUSABLE, "promotion_refused")
     identity = link_identity(db, row, user, answer, linked_by="invitation")
+    # The place its invitation held is taken by the caller, last, just before its commit (take_its_place).
     return Resolution(user, identity, created=True, linked_now=True, linked_by="invitation", invitation=inv,
                       inviter_name=inviter_name)
+
+
+def take_its_place(db, found: Resolution) -> None:
+    """The place an account made at this sign-in takes under PLAN_MAX_USERS (app/core/host_accounts.py
+    check_a_place), taken by the caller as the last thing before its commit: after everything else the sign-in
+    writes, the provider's groups applied included, so the places' turn, held to that commit, is the last lock the
+    transaction takes (app/services/sign_in.py, "The order of the locks"). An account an invitation's acceptance
+    made uses the place its invitation held: refused only when the active accounts, this one counted, would be more
+    than the plan allows (an invitation made when invitations held no place). Nothing for an account that was not
+    made here. Raises :class:`Refusal`, with the transaction rolled back: ``BUSY`` (:data:`PLACES_BUSY`) when the
+    turn was held for longer than a sign-in waits, ``ACCOUNT_LIMIT`` when no place is left."""
+    from fastapi import HTTPException
+    if not found.created:
+        return
+    try:
+        _api()._enforce_user_cap(db, own="acceptance" if found.invitation is not None else "account", written=True)
+    except HTTPException as refused:
+        raise Refusal(BUSY, PLACES_BUSY) if refused.status_code == 503 else Refusal(ACCOUNT_LIMIT, "user_cap")
 
 
 def invitation_takes_a_provider(inv) -> bool:
@@ -1126,6 +1149,9 @@ def link_refusal(db, row, user, answer: ProviderAnswer) -> None:
 # The detail of a link refused because the account's turn was held for longer than a link waits. Its reason is
 # BUSY, not the provider's "could not be reached": the provider answered, and it is the account that was busy.
 ACCOUNT_BUSY = "account_busy"
+# The detail of an account not made because the places' turn was held for longer than a sign-in waits (another
+# account or invitation was taking a place).
+PLACES_BUSY = "places_busy"
 
 
 def decide_in_the_accounts_turn(db, user) -> None:

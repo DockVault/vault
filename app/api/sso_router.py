@@ -401,6 +401,7 @@ def finish_invitation(db, handover, *, client_ip) -> None:
     try:
         found = sso.accept_invitation(db, row, answer, invitation_id, username=handover.invitation.get("username"))
         applied = sso_groups.apply(db, row, found.user, answer)
+        sso.take_its_place(db, found)       # last, under the places' turn held to the commit
         db.commit()
     except sso.Refusal as exc:
         raise refused(exc.code, exc.detail)
@@ -599,13 +600,8 @@ async def sign_in_callback(
         # named was bound to whoever at the provider opened that person's start address, with that colleague's
         # departments. A person the vault already knows signs in as themselves, the invitation untouched.
         holds_invitation = bool(invitation_id) and sso.known_identity(db, row, answer) is None
-        try:
-            if holds_invitation:
-                sso.judge_invitation(db, row, answer, invitation_id, username=chosen)
-                found = None
-            else:
-                found = sso.resolve_account(db, row, answer)
-        except sso.Refusal as exc:
+
+        def kept_out(exc):
             db.rollback()          # nothing of a refused resolution may ride on the audit row's commit
             # A refusal that met an account of the vault (a linked identity whose account is turned off, an
             # address that is an account's) is that account's failed sign-in, and is recorded under it, as a
@@ -619,6 +615,14 @@ async def sign_in_callback(
                                           reason=exc.detail or exc.code)
             _tell_of_a_sign_in_kept_out(db, row, exc)
             return _refused_at_the_callback(db, login, row, exc.code)
+        try:
+            if holds_invitation:
+                sso.judge_invitation(db, row, answer, invitation_id, username=chosen)
+                found = None
+            else:
+                found = sso.resolve_account(db, row, answer)
+        except sso.Refusal as exc:
+            return kept_out(exc)
         from app.core import sign_in_codes
         if holds_invitation:
             try:
@@ -635,6 +639,10 @@ async def sign_in_callback(
         # The provider's groups into departments and roles, for this token (a held request for the administrator
         # role, never the role itself).
         applied = sso_groups.apply(db, row, user, answer)
+        try:
+            sso.take_its_place(db, found)   # an account made here: last, under the places' turn held to the commit
+        except sso.Refusal as exc:
+            return kept_out(exc)
         if found.created or found.linked_now or applied.changed:
             # The account, its identity, the claimed invitation and the memberships stand before any code is handed
             # out: a store that fails afterwards costs the person one more sign-in, never an account without its

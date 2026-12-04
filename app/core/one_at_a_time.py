@@ -38,7 +38,7 @@ from sqlalchemy import text
 #   0x6273  app/core/one_at_a_time.py         the start's work and the background loops (below)
 #   0x6372  app/core/compliance_marker.py     the compliance records' marker
 #   0x6374  app/core/contacts.py              a pair's turn at their contact and their contact requests
-#   0x6976  app/core/host_accounts.py         the places an invitation from the host counts
+#   0x6976  app/core/host_accounts.py         the deployment's places (PLAN_MAX_USERS): accounts and invitations
 #   0x6978  app/core/background_maintenance.py  the database maintenance
 #   0x6c68  app/core/legal_holds.py           a hold or a case, and the deletions they hold back
 #   0x6f62  app/core/owner_notices.py         the notice sender's pass
@@ -47,6 +47,7 @@ from sqlalchemy import text
 #   0x7362  app/services/vault_service.py     the deployment's stored total of storage
 #   0x7443  app/services/auth_service.py      an account's cap on temporary credentials
 #   0x7663  app/core/account_limits.py        a person's turn at the vaults they own
+#   0x7a6b  app/core/account_limits.py        the deployment's zero-knowledge vaults (PLAN_MAX_ZK_VAULTS)
 LOCK_CLASS = 0x6273
 BOOT = (LOCK_CLASS, 1)               # the start's database work
 SESSION_CLEANUP = (LOCK_CLASS, 2)    # the session cleanup loop (app/api/api_server.py)

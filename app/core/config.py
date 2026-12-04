@@ -262,7 +262,7 @@ class Settings(BaseSettings):
     plan_zero_knowledge: bool = Field(default=True)         # may zero-knowledge vaults be created at all
     plan_force_zero_knowledge: bool = Field(default=False)  # plan mandates zero-knowledge org-wide (Enterprise)
     plan_max_zk_vaults: int = Field(default=-1)             # cap on ZK vaults (-1 unlimited, 0 none, N capped)
-    plan_max_users: int = Field(default=-1)                 # cap on user accounts (-1 unlimited, 0 = block all, N capped)
+    plan_max_users: int = Field(default=-1)                 # active accounts + unused invitations (-1 unlimited, 0 none)
     # Operator-set allowlist of the vault TYPES this deployment may create (comma-separated,
     # e.g. "standard" to forbid zero-knowledge org-wide, or "zero_knowledge" for ZK-only).
     # Like the other PLAN_* ceilings it is injected by a managing operator and is HARD: the
