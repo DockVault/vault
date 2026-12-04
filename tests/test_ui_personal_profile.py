@@ -208,3 +208,33 @@ def test_a_request_by_exact_username_is_answered_alike_and_accepted_by_its_targe
         expect(box.locator('section[data-list="contacts"]')).to_contain_text(asker)
     finally:
         other.close()
+
+
+# --------------------------------------------------------------------------- limits set by the host
+
+ADMIN_URL = os.environ.get("VAULT_ADMIN_SURFACE_URL")      # the administration's address while it runs on demand
+
+
+def test_on_the_administration_limits_are_left_to_the_host_and_no_account_is_made(page: Page, admin_creds, person):
+    if not ADMIN_URL:
+        pytest.skip("set VAULT_ADMIN_SURFACE_URL to the administration's address, started with admin-surface start")
+    name, _password = person("lim")
+    page.goto(ADMIN_URL)
+    expect(page.locator("#login-screen")).to_be_visible(timeout=15000)
+    page.fill("#username", admin_creds["username"])
+    page.fill("#password", admin_creds["password"])
+    page.click("#login-form button[type=submit]")
+    expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
+    page.click('.sidebar-item[data-section="users"]')
+    expect(page.locator("#users-list")).to_contain_text(name, timeout=15000)
+    expect(page.locator("#create-user-btn")).to_be_hidden()
+    page.locator(f'tr:has-text("{name}") .edit-user-btn').click()
+    dialog = page.locator("#edit-user-modal")
+    expect(dialog).to_be_visible()
+    expect(dialog.locator("#edit-user-storage-quota")).to_be_hidden()
+    expect(dialog.locator("#edit-user-limits-from-host")).to_be_visible()
+    dialog.locator("#edit-user-email").fill(f"{name}@example.org")
+    with page.expect_response(lambda r: "/users/" in r.url and r.request.method == "PATCH") as answered:
+        dialog.locator("button[type=submit]").click()
+    assert answered.value.status == 200, "the dialog's other changes save"
+    assert "storage_quota_gb" not in (answered.value.request.post_data or "")

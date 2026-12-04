@@ -583,9 +583,10 @@ function updateActionButtonPermissions() {
         if (ok) el.disabled = false;
     };
 
-    // Create User — an admin surface a temp credential can never hold.
+    // Create User — an admin surface a temp credential can never hold, and never where accounts come from the
+    // host (accountsMadeHere: hidden until the settings say so).
     setBtn(document.getElementById('create-user-btn'),
-           !scoped && hasPermission('USER_MANAGE'));
+           !scoped && hasPermission('USER_MANAGE') && accountsMadeHere());
 
     // Invite User — same admin surface, additionally gated on the org policy switch. `=== true`
     // fails closed while currentSettings is unpopulated (it rides admin-only GET /settings).
@@ -9379,11 +9380,32 @@ async function togglePermission(userId, group, grant, cb) {
     }
 }
 
+// Where a person's limits and extras, and accounts, come from the host (DEPLOYMENT_PROFILE=personal, which GET
+// /settings reports as deployment_profile): the edit dialog sets none of them, and no account is made here (the
+// server refuses both: LIMITS_FROM_HOST, ACCOUNTS_FROM_HOST).
+function limitsFromHost() {
+    return !!(currentSettings && currentSettings.deployment_profile === 'personal');
+}
+
+// Whether accounts are made in the app here: known once the settings are read (a server that does not report a
+// profile makes them, as every release before the profile did).
+function accountsMadeHere() {
+    const known = !!currentSettings && Object.keys(currentSettings).length > 0;
+    return known && currentSettings.deployment_profile !== 'personal';
+}
+
+// Read the settings when the page has none yet (the edit dialog needs to know where limits are set).
+async function settingsKnown() {
+    if (currentSettings && Object.keys(currentSettings).length) return;
+    try { currentSettings = await apiRequest('/settings', { silent: true }) || {}; } catch (_) { /* as it was */ }
+}
+
 // Show edit user modal
 function showEditUserModal(userId) {
     // Find user data
     apiRequest(`/users/${userId}`)
-        .then(user => {
+        .then(async user => {
+            await settingsKnown();
             // Populate form with user data
             document.getElementById('edit-user-id').value = user.id;
             document.getElementById('edit-user-username').value = user.username;
@@ -9408,6 +9430,18 @@ function renderUserQuotaField(user) {
     const gb = document.getElementById('edit-user-quota-gb');
     const help = document.getElementById('edit-user-quota-help');
     if (!mode || !gb) return;
+    // Where limits are set from the host the control is not offered, and a line says who sets them.
+    const fromHost = limitsFromHost();
+    const group = document.getElementById('edit-user-storage-quota');
+    const note = document.getElementById('edit-user-limits-from-host');
+    if (group) group.hidden = fromHost;
+    if (note) note.hidden = !fromHost;
+    const dialog = document.getElementById('edit-user-modal');
+    if (dialog) {
+        // The line is read with the dialog when it opens, as its description, while it is shown.
+        if (fromHost) dialog.setAttribute('aria-describedby', 'edit-user-limits-from-host');
+        else dialog.removeAttribute('aria-describedby');
+    }
 
     const override = user.storage_quota_bytes;
     if (override === null || override === undefined) {
@@ -9429,7 +9463,7 @@ function renderUserQuotaField(user) {
         if (mode.value === 'custom' && !gb.value) gb.value = '';
     };
 
-    if (help) {
+    if (help && !fromHost) {
         help.textContent = 'Loading storage usage…';
         apiRequest(`/users/${user.id}/storage`, { silent: true })
             .then(s => {
@@ -27042,7 +27076,8 @@ document.addEventListener('DOMContentLoaded', () => {
             // than "". The backend distinguishes an omitted field (leave alone) from
             // an explicit null (clear); "" is neither, and fails validation.
             const changes = { email: email.trim() ? email.trim() : null, role, is_active: isActive };
-            if (quotaChanged) changes.storage_quota_gb = storageQuotaGb;
+            // Where limits are set from the host none is ever sent: the rest of the dialog still saves.
+            if (quotaChanged && !limitsFromHost()) changes.storage_quota_gb = storageQuotaGb;
 
             try {
                 const r = await apiRequest(`/users/${userId}`, {

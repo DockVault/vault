@@ -3827,6 +3827,11 @@
                         </div>
                         <form id="edit-user-form" method="post">
                             <div class="modal-body">
+                                <!-- Where limits come from the host (app.js, limitsFromHost): who sets them, first in
+                                     the dialog and read with it (aria-describedby while shown). -->
+                                <p class="form-help" id="edit-user-limits-from-host" role="note" hidden>This person's
+                                    storage, vaults, largest file and extras are set by the managing operator, not
+                                    here. Your other changes save as usual.</p>
                                 <input type="hidden" id="edit-user-id">
                                 <div class="form-group">
                                     <label for="edit-user-username">Username</label>
@@ -3860,6 +3865,7 @@
                                     <input type="number" id="edit-user-quota-gb" class="form-control mt-sm" min="0" step="1" placeholder="GB" hidden>
                                     <small class="text-secondary" id="edit-user-quota-help">&nbsp;</small>
                                 </div>
+
                             </div>
                             <div class="modal-footer">
                                 <button type="button" class="close-modal-btn btn btn-secondary">Cancel</button>
