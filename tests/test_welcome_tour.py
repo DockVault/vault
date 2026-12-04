@@ -1,0 +1,399 @@
+"""The welcome tour: a few slides over the web app the first time an account signs in (static/js/welcome-tour.js).
+
+The server keeps when the account first closed it with its display preferences (``welcome_tour_seen_at``):
+POST /users/me/welcome-tour/seen keeps the time (the first one), GET /users/me/preferences reads it back, PUT cannot
+set it, every account keeps its own, and a temporary credential is refused. These run on a throwaway SQLite
+database.
+
+The page loads the tour from a file of its own (the CSP runs no inline script) with its own stylesheet, offers it
+again from the account menu, and builds it element by element. Its own functions run in Node on the small document
+of tests/js/mini_dom.js, against a stand-in for the server: it opens for an account that has not seen it, not for
+one that has, never for a temporary credential, and Skip, Escape and the last button keep it seen.
+"""
+import inspect
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import uuid
+from pathlib import Path
+
+import pytest
+import sqlalchemy as sa
+from fastapi import HTTPException
+from sqlalchemy.orm import sessionmaker
+
+from _async_run import run_coroutine
+from _bare_api_env import set_bare_api_env
+
+set_bare_api_env()
+
+from app.api import api_server as api  # noqa: E402
+from app.core import surfaces  # noqa: E402
+from app.core.models import RoleEnum, User, UserPreference  # noqa: E402
+
+pytestmark = pytest.mark.unit
+
+ROOT = Path(__file__).resolve().parent.parent
+INDEX = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+JS_PATH = ROOT / "static" / "js" / "welcome-tour.js"
+CSS_PATH = ROOT / "static" / "css" / "welcome-tour.css"
+SEEN = "welcome_tour_seen_at"
+ROUTE = "/users/me/welcome-tour/seen"
+
+
+# --------------------------------------------------------------------------- the server keeps it
+
+@pytest.fixture
+def db():
+    with tempfile.TemporaryDirectory() as tmp:
+        engine = sa.create_engine(f"sqlite:///{Path(tmp) / 'tour.db'}")
+        for model in (User, UserPreference):
+            model.__table__.create(engine)
+        session = sessionmaker(bind=engine, autocommit=False, autoflush=False)()
+        yield session
+        session.close()
+        engine.dispose()
+
+
+def _person(db, name, role=RoleEnum.USER):
+    user = User(id=uuid.uuid4(), username=name, email=f"{name}@example.com", password_hash="x", role=role,
+                is_active=True)
+    db.add(user)
+    db.commit()
+    return user
+
+
+def _prefs(db, user):
+    return run_coroutine(api.get_my_preferences(current_user=user, db=db))
+
+
+def test_the_route_is_the_accounts_own_and_on_every_surface():
+    found = [r for r in api.app.router.routes if getattr(r, "path", None) == ROUTE]
+    assert len(found) == 1 and found[0].methods == {"POST"}
+    route = found[0]
+    assert not inspect.iscoroutinefunction(route.endpoint)
+    assert api.get_current_user in {d.call for d in route.dependant.dependencies}
+    assert "{" not in ROUTE, "no account is named: the caller's own"
+    assert surfaces.ROUTES["POST " + ROUTE] == surfaces.BOTH
+    assert surfaces.ROUTES["GET /users/me/preferences"] == surfaces.BOTH
+
+
+def test_closing_the_tour_is_kept_with_the_preferences_and_read_back(db):
+    ada = _person(db, "ada")
+    db.add(UserPreference(user_id=ada.id, preferences={"theme": "dark", "ui": "v1"}))
+    db.commit()
+    assert SEEN not in _prefs(db, ada)
+    answer = api.mark_welcome_tour_seen(current_user=ada, db=db)
+    when = answer[SEEN]
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", when), when
+    db.expire_all()
+    assert _prefs(db, ada) == {"theme": "dark", "ui": "v1", SEEN: when}      # the other preferences are kept
+    # Closed again (the tour opened again from the menu, or a second tab): the first time stays.
+    db.query(UserPreference).filter(UserPreference.user_id == ada.id).one().preferences = {
+        "theme": "dark", "ui": "v1", SEEN: "2026-01-02T03:04:05Z"}
+    db.commit()
+    assert api.mark_welcome_tour_seen(current_user=ada, db=db) == {SEEN: "2026-01-02T03:04:05Z"}
+
+
+def test_an_account_without_preferences_gets_a_row(db):
+    bob = _person(db, "bob")
+    assert db.query(UserPreference).count() == 0
+    when = api.mark_welcome_tour_seen(current_user=bob, db=db)[SEEN]
+    db.expire_all()
+    assert db.query(UserPreference).filter(UserPreference.user_id == bob.id).one().preferences == {SEEN: when}
+
+
+def test_each_account_keeps_its_own(db):
+    ada, bob = _person(db, "ada"), _person(db, "bob")
+    api.mark_welcome_tour_seen(current_user=ada, db=db)
+    db.expire_all()
+    assert SEEN in _prefs(db, ada)
+    assert SEEN not in _prefs(db, bob), "one account closing the tour does not close it for another"
+    api.mark_welcome_tour_seen(current_user=bob, db=db)
+    db.expire_all()
+    assert db.query(UserPreference).count() == 2
+    assert {r.user_id for r in db.query(UserPreference).all()} == {ada.id, bob.id}
+
+
+def test_a_temporary_credential_is_refused_and_nothing_is_kept(db):
+    ada = _person(db, "ada")
+    ada._is_temp_session = True
+    with pytest.raises(HTTPException) as refused:
+        api.mark_welcome_tour_seen(current_user=ada, db=db)
+    assert refused.value.status_code == 403
+    assert db.query(UserPreference).count() == 0
+
+
+def test_put_cannot_set_it_and_only_a_time_of_that_shape_is_read():
+    assert SEEN not in api.PreferencesUpdate.model_fields
+    assert api.PreferencesUpdate(**{SEEN: "2026-12-03T09:00:00Z"}).model_dump(exclude_none=True) == {}
+    assert api._sanitize_preferences({SEEN: "2026-12-03T09:00:00Z", "ui": "v2"}) == {SEEN: "2026-12-03T09:00:00Z",
+                                                                                   "ui": "v2"}
+    for bad in ("2026-12-03", "2026-12-03T09:00:00", "2026-12-03T09:00:00Z<b>", "yes", 1, True, None, ["x"]):
+        assert SEEN not in api._sanitize_preferences({SEEN: bad}), bad
+
+
+def test_put_keeps_it(db):
+    ada = _person(db, "ada")
+    when = api.mark_welcome_tour_seen(current_user=ada, db=db)[SEEN]
+    db.expire_all()
+    kept = run_coroutine(api.update_my_preferences(update=api.PreferencesUpdate(theme="light"), current_user=ada, db=db))
+    assert kept == {SEEN: when, "theme": "light"}
+
+
+# --------------------------------------------------------------------------- the page
+
+def test_the_page_loads_the_tour_from_files_and_offers_it_again_in_the_menu():
+    assert INDEX.count('<script src="/static/js/welcome-tour.js?v=') == 1
+    assert INDEX.index('/static/js/app.js?v=') < INDEX.index('/static/js/welcome-tour.js?v=')
+    links = re.findall(r'<link rel="stylesheet" href="/static/css/([a-z0-9-]+)\.css', INDEX)
+    assert links.count("welcome-tour") == 1 and links.index("welcome-tour") < links.index("mobile")
+    menu = INDEX[INDEX.index('<div class="profile-menu">'):INDEX.index("</nav>", INDEX.index('<div class="profile-menu">'))]
+    item = re.search(r'<button class="profile-dropdown-item" id="welcome-tour-btn" type="button" hidden>(.*?)</button>',
+                     menu, re.S)
+    assert item and "<span>Take the tour</span>" in item.group(1), "hidden until the session is the account's own"
+
+
+def test_the_policy_runs_the_tours_file_and_no_inline_script():
+    source = inspect.getsource(api)
+    policy = source[source.index("csp_directives = ["):source.index("]", source.index("csp_directives = ["))]
+    script_src = re.search(r'"(script-src[^"]*)"', policy).group(1)
+    assert script_src.split() == ["script-src", "'self'"], script_src   # the tour's same-origin file only
+    assert "unsafe-inline" not in script_src and "unsafe-eval" not in script_src
+
+
+# What would write markup, run text as code, or set a style attribute: none of it is in the tour.
+_SINKS = ("inner" + "HTML", "outer" + "HTML", "insertAdjacent" + "HTML", "document." + "write", "ev" + "al(",
+          "new " + "Function", "setAttribute('style'", 'setAttribute("style"', ".css" + "Text", "javascript" + ":")
+
+
+def test_the_tour_builds_elements_and_writes_no_markup():
+    js, css = JS_PATH.read_text(encoding="utf-8"), CSS_PATH.read_text(encoding="utf-8")
+    for sink in _SINKS:
+        assert sink not in js, sink
+    assert re.search(r"\son[a-z]+\s*=", js) is None, "no inline handler"
+    assert re.search(r"\.on[a-z]+\s*=", js) is None, "handlers are added with addEventListener"
+    assert "createElement(" in js and "textContent" in js and "addEventListener(" in js
+    # Nothing is fetched from elsewhere: no address, no import, no font or picture.
+    assert "http" not in css and "@import" not in css and "url(" not in css
+    assert re.search(r"https?://", js.replace("http://www.w3.org/2000/svg", "")) is None
+    for text in (js, css):
+        assert "\r" not in text
+
+
+def test_the_tour_stays_under_the_session_warning():
+    css = CSS_PATH.read_text(encoding="utf-8")
+    layers = [int(v) for v in re.findall(r"z-index\s*:\s*(\d+)", css)]
+    assert layers and max(layers) < 10500
+
+
+# --------------------------------------------------------------------------- the tour itself, in Node
+
+PRELUDE = r"""
+const dom = require('./tests/js/mini_dom.js');
+const { document } = dom.install();
+document.removeEventListener = (t, f) => { document.listeners[t] = (document.listeners[t] || []).filter((x) => x !== f); };
+const fs = require('fs');
+const vm = require('vm');
+const screen = document.createElement('div'); screen.id = 'dashboard-screen'; document.body.appendChild(screen);
+const brand = document.createElement('nav'); brand.className = 'navbar'; screen.appendChild(brand);
+const name = document.createElement('span'); name.setAttribute('data-brand-name', ''); name.textContent = 'Acme Vault';
+brand.appendChild(name);
+const item = document.createElement('button'); item.id = 'welcome-tour-btn'; item.hidden = true; screen.appendChild(item);
+const asked = [];
+let answers = {};
+global.apiRequest = async (path, options) => {
+    const method = (options || {}).method || 'GET';
+    asked.push(method + ' ' + path);
+    const key = method + ' ' + path;
+    if (!Object.prototype.hasOwnProperty.call(answers, key)) throw new Error('Not arranged: ' + key);
+    return answers[key];
+};
+global.currentUser = { id: 'u-1', username: 'ada', role: 'user', sftp_enabled: true };
+global.state = { userPreferences: {} };
+const went = [];
+global.navigateToSection = (s) => went.push(s);
+vm.runInThisContext(fs.readFileSync('static/js/welcome-tour.js', 'utf8'), { filename: 'welcome-tour.js' });
+const T = window.WelcomeTour;
+const root = () => document.getElementById('welcome-tour');
+const card = () => document.querySelector('.wt-card');
+const texts = () => ({ eyebrow: document.querySelector('.wt-eyebrow').textContent,
+                       title: document.querySelector('.wt-title').textContent,
+                       text: document.querySelector('.wt-text').textContent });
+const arrange = (prefs, session, extra) => {
+    answers = Object.assign({
+        'GET /auth/session': session || { is_temp_session: false, is_scoped_temp: false },
+        'GET /users/me/preferences': prefs,
+        'GET /zk-enabled': { zero_knowledge_enabled: true },
+        'GET /health': { sftp: 'listening' },
+        'GET /public-link-policy': { enabled: true, tags: [{ targets: ['file'] }] },
+        'GET /receiver-policy': { enabled: true, tags: [{ id: 't' }] },
+        'GET /auth/policy': { methods: { passkeys: true } },
+        'GET /account/plan': { limits: { vaults: 10, storage_bytes: 50 * 1024 ** 3 }, exempt: false,
+                               use: { vaults: 2, storage_bytes: 4 * 1024 ** 3 } },
+        'POST /users/me/welcome-tour/seen': { welcome_tour_seen_at: '2026-12-03T09:00:00Z' },
+    }, extra || {});
+};
+const out = (v) => console.log(JSON.stringify(v));
+"""
+
+
+def _node(body: str) -> dict:
+    node = shutil.which("node")
+    assert node, "Node is required: the tour's own code must not be skipped"
+    done = subprocess.run([node, "-"], input=PRELUDE + "(async () => {\n" + body + "\n})().catch((e) => { "
+                          "console.error(e && e.stack || e); process.exit(1); });",
+                          capture_output=True, text=True, encoding="utf-8", timeout=60, cwd=str(ROOT),
+                          env=dict(os.environ, TZ="UTC"))
+    assert done.returncode == 0, done.stdout + done.stderr
+    return json.loads(done.stdout.strip().splitlines()[-1])
+
+
+def test_it_opens_for_an_account_that_has_not_seen_it_and_skip_keeps_it_seen():
+    got = _node("""
+arrange({ theme: 'dark' });
+const opened = await T.afterSignIn();
+const c = card();
+const first = { opened, open: T.isOpen(), role: c.getAttribute('role'), modal: c.getAttribute('aria-modal'),
+    labelled: c.getAttribute('aria-labelledby'), titleId: document.querySelector('.wt-title').id,
+    stageHidden: document.querySelector('.wt-stage').getAttribute('aria-hidden'),
+    dots: document.querySelectorAll('.wt-dot').map((d) => d.getAttribute('aria-label')),
+    current: document.querySelectorAll('.wt-dot').map((d) => d.getAttribute('aria-current')),
+    live: document.querySelector('.wt-sr-only').textContent, focused: document.activeElement === document.querySelector('.wt-next'),
+    menu: item.hidden, words: texts(), back: document.querySelector('.wt-back').textContent };
+document.querySelector('.wt-back').click();         // Skip
+await new Promise((r) => setTimeout(r, 0));
+out({ first, after: { open: T.isOpen(), root: !!root(), saved: asked.filter((a) => a.startsWith('POST')),
+      prefs: state.userPreferences, went } });
+""")
+    first = got["first"]
+    assert first["opened"] is True and first["open"] is True
+    assert (first["role"], first["modal"]) == ("dialog", "true")
+    assert first["labelled"] == first["titleId"] == "welcome-tour-title"
+    assert first["stageHidden"] == "true", "the preview is decorative"
+    assert len(first["dots"]) == 6 and first["dots"][0] == "Slide 1 of 6: Your files, in vaults"
+    assert first["current"] == ["step", None, None, None, None, None]
+    assert first["live"] == "Slide 1 of 6" and first["focused"] is True
+    assert first["menu"] is False, "Take the tour is offered to the account's own session"
+    assert first["words"]["eyebrow"] == "Welcome to Acme Vault"
+    assert first["back"] == "Skip"
+    assert got["after"] == {"open": False, "root": False, "saved": ["POST /users/me/welcome-tour/seen"],
+                            "prefs": {"welcome_tour_seen_at": "2026-12-03T09:00:00Z"}, "went": []}
+
+
+def test_it_does_not_open_for_an_account_that_has_seen_it_nor_for_a_temporary_credential():
+    got = _node("""
+arrange({ welcome_tour_seen_at: '2026-11-30T08:00:00Z' });
+const seen = await T.afterSignIn();
+const seenMenu = item.hidden;
+arrange({}, { is_temp_session: true, is_scoped_temp: false });
+const temporary = await T.afterSignIn();
+const tempMenu = item.hidden;
+arrange({}, { is_temp_session: true, is_scoped_temp: true });
+const scoped = await T.afterSignIn();
+out({ seen, seenMenu, temporary, tempMenu, scoped, open: T.isOpen(), saved: asked.filter((a) => a.startsWith('POST')) });
+""")
+    assert got == {"seen": False, "seenMenu": False, "temporary": False, "tempMenu": True, "scoped": False,
+                   "open": False, "saved": []}
+
+
+def test_a_browser_driven_by_automation_is_not_shown_it_unasked():
+    got = _node("""
+Object.defineProperty(globalThis, 'navigator', { value: { webdriver: true }, configurable: true });
+arrange({});
+const opened = await T.afterSignIn();
+out({ opened, open: T.isOpen(), menu: item.hidden });
+""")
+    assert got == {"opened": False, "open": False, "menu": False}
+
+
+def test_the_keys_move_between_slides_escape_closes_and_the_last_button_opens_the_vaults():
+    got = _node("""
+arrange({});
+await T.afterSignIn();
+const key = (k, shift) => root().dispatch('keydown', { key: k, shiftKey: !!shift });
+key('ArrowLeft');                                   // nothing before the first
+const atStart = T.current();
+key('ArrowRight'); key('ArrowRight');
+const third = { at: T.current(), words: texts(), live: document.querySelector('.wt-sr-only').textContent,
+                current: document.querySelectorAll('.wt-dot').map((d) => d.getAttribute('aria-current')),
+                back: document.querySelector('.wt-back').textContent };
+document.querySelectorAll('.wt-dot')[5].click();
+const last = { at: T.current(), next: document.querySelector('.wt-next').textContent, words: texts() };
+key('ArrowRight');                                  // nothing after the last
+const stillLast = T.current();
+// Tab goes round: from the last button to the first, and back.
+document.querySelector('.wt-next').focus();
+key('Tab');
+const wrapped = document.activeElement === document.querySelector('.wt-close');
+key('Tab', true);
+const wrappedBack = document.activeElement === document.querySelector('.wt-next');
+document.querySelector('.wt-next').click();
+await new Promise((r) => setTimeout(r, 0));
+const done = { open: T.isOpen(), saved: asked.filter((a) => a.startsWith('POST')).length, went };
+// Opened again from the menu: Escape closes it, and nothing is kept this time.
+T.open({ features: {}, first: false });
+key('Escape');
+await new Promise((r) => setTimeout(r, 0));
+out({ atStart, third, last, stillLast, wrapped, wrappedBack, done,
+      again: { open: T.isOpen(), saved: asked.filter((a) => a.startsWith('POST')).length } });
+""")
+    assert got["atStart"] == 0
+    assert got["third"]["at"] == 2 and got["third"]["words"]["eyebrow"] == "3 of 6"
+    assert got["third"]["words"]["title"] == "Zero-knowledge vaults"
+    assert got["third"]["live"] == "Slide 3 of 6"
+    assert got["third"]["current"] == [None, None, "step", None, None, None]
+    assert got["third"]["back"] == "Back"
+    assert got["last"]["at"] == 5 and got["last"]["next"] == "Open my vaults"
+    assert got["last"]["words"]["title"] == "See what happens, know your plan"
+    assert "Your plan: 2 of 10 vaults, and 4 GB of 50 GB storage." in got["last"]["words"]["text"]
+    assert got["stillLast"] == 5 and got["wrapped"] is True and got["wrappedBack"] is True
+    assert got["done"] == {"open": False, "saved": 1, "went": ["vaults"]}
+    assert got["again"] == {"open": False, "saved": 1}
+
+
+def test_escape_on_the_first_tour_keeps_it_seen():
+    got = _node("""
+arrange({});
+await T.afterSignIn();
+root().dispatch('keydown', { key: 'Escape' });
+await new Promise((r) => setTimeout(r, 0));
+out({ open: T.isOpen(), saved: asked.filter((a) => a.startsWith('POST')) });
+""")
+    assert got == {"open": False, "saved": ["POST /users/me/welcome-tour/seen"]}
+
+
+def test_a_feature_this_deployment_does_not_offer_is_left_out_of_the_words():
+    got = _node("""
+const words = (f) => T.slides(f).map((s) => s.title + ' | ' + s.text);
+out({ all: words({ zeroKnowledge: true, sftp: true, fileLinks: true, uploadLinks: true, passkeys: true,
+                   activity: true, plan: { exempt: true, vaults: 3, vaultLimit: null, storage: 0, storageLimit: null } }),
+      none: words({}) });
+""")
+    every, none = got["all"], got["none"]
+    assert "For big folders, use SFTP or the desktop app." in every[1]
+    assert every[2].startswith("Zero-knowledge vaults | ")
+    assert "Links can end on a date you set, and an upload link collects files from others." in every[3]
+    assert "Sign in with a passkey" in every[4]
+    assert every[5] == ("See what happens, know your plan | Activity shows who did what, and when. "
+                        "No storage or vault limit applies to your account.")
+    joined = " ".join(none)
+    for absent in ("SFTP", "desktop app", "Zero-knowledge", "zero-knowledge", "passkey", "upload link", "Activity",
+                   "Your plan", "plan"):
+        assert absent not in joined, absent
+    assert none[2].startswith("Kept encrypted | ") and none[5].startswith("See what happens | The bell tells you")
+    assert "A share can end on the day you choose." in none[3]
+
+
+def test_the_plan_is_said_as_it_is():
+    got = _node("""
+const say = (p) => T.planSentence(p);
+out([say({ exempt: false, vaults: 1, vaultLimit: 1, storage: 512, storageLimit: null }),
+     say({ exempt: false, vaults: 4, vaultLimit: null, storage: 1536 * 1024 ** 2, storageLimit: 20 * 1024 ** 3 }),
+     say(null)]);
+""")
+    assert got == ["Your plan: 1 of 1 vault, with no storage limit.",
+                   "Your plan: 1.5 GB of 20 GB storage, with no limit on vaults.", ""]

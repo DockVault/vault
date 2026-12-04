@@ -12144,8 +12144,12 @@ _PREF_NOT_FOR_TEMP_SESSIONS = frozenset({"hide_note_text", "activity_page_size",
 
 # Preferences the app writes itself rather than picks from a list, each kept only when its value has the shape
 # given: the release at which an administrator last opened the Settings pages (written only by
-# POST /settings/catalogue/seen, app/api/settings_catalogue_router.py; PUT /users/me/preferences cannot set it).
-_PREF_PATTERNS = {"settings_seen": re.compile(r"\d{1,4}\.\d{1,4}\.\d{1,4}")}
+# POST /settings/catalogue/seen, app/api/settings_catalogue_router.py), and when the account first closed the web
+# app's welcome tour (written only by POST /users/me/welcome-tour/seen, below). PUT /users/me/preferences sets
+# neither.
+WELCOME_TOUR_SEEN = "welcome_tour_seen_at"
+_PREF_PATTERNS = {"settings_seen": re.compile(r"\d{1,4}\.\d{1,4}\.\d{1,4}"),
+                  WELCOME_TOUR_SEEN: re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")}
 
 
 def _tables_preference_ok(value) -> bool:
@@ -14106,6 +14110,47 @@ async def update_my_preferences(
             db.add(UserPreference(user_id=current_user.id, preferences=merged))
         db.commit()
     return merged
+
+
+def _keep_welcome_tour_seen(db: Session, user_id, when: str) -> str:
+    """Keep ``when`` as the time the account first closed the welcome tour, unless one is kept already; answers the
+    time kept. Locks the row it merges into (as PUT /users/me/preferences does), so a preference saved meanwhile is
+    not lost, and leaves the other preferences as they are."""
+    row = db.query(UserPreference).filter(UserPreference.user_id == user_id).with_for_update().first()
+    stored = dict(row.preferences) if row is not None and isinstance(row.preferences, dict) else {}
+    kept = _sanitize_preferences(stored).get(WELCOME_TOUR_SEEN)
+    if kept:
+        return kept
+    stored[WELCOME_TOUR_SEEN] = when
+    if row is None:
+        db.add(UserPreference(user_id=user_id, preferences=stored))
+    else:
+        row.preferences = stored          # a new dict, so the change is tracked
+    return when
+
+
+@app.post("/users/me/welcome-tour/seen")
+def mark_welcome_tour_seen(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """The web app's welcome tour was closed (Skip, its close button, Escape or its last button): the time is kept
+    with the account's display preferences (``welcome_tour_seen_at``, read back by GET /users/me/preferences), so the
+    tour opens by itself once per account, on the first sign-in to the web app. The first time is kept; a later call
+    answers it. The account's own: a temporary credential is refused, as it is never shown the tour. A display
+    preference, like the skin, so not audited."""
+    if getattr(current_user, "_is_temp_session", False):
+        raise HTTPException(status_code=403, detail="A temporary credential has no welcome tour.")
+    when = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    kept = _keep_welcome_tour_seen(db, current_user.id, when)
+    try:
+        db.commit()
+    except IntegrityError:
+        # Another request made the account's row first: keep the time on it.
+        db.rollback()
+        kept = _keep_welcome_tour_seen(db, current_user.id, when)
+        db.commit()
+    return {WELCOME_TOUR_SEEN: kept}
 
 
 @app.get("/users/search")

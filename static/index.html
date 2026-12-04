@@ -29,6 +29,8 @@
     <link rel="stylesheet" href="/static/css/settings-levels.css?v=20261126e">
     <link rel="stylesheet" href="/static/css/people.css?v=20261117a">
     <link rel="stylesheet" href="/static/css/tables.css?v=20261117a">
+    <!-- The welcome tour (static/js/welcome-tour.js), over both skins. -->
+    <link rel="stylesheet" href="/static/css/welcome-tour.css?v=20261203a">
     <!-- Phone-width layout shared by both skins; after them so it wins at the same specificity. -->
     <link rel="stylesheet" href="/static/css/mobile.css?v=20261126b">
     <script src="/static/js/ui-boot.js?v=20260703a"></script>
@@ -344,6 +346,12 @@
                             <svg class="icon"><use href="#i-info"/></svg>
                             <span>Privacy</span>
                         </a>
+                        <!-- Opens the welcome tour again (static/js/welcome-tour.js); shown once the session is known to
+                             be the account's own, never to a temporary credential. -->
+                        <button class="profile-dropdown-item" id="welcome-tour-btn" type="button" hidden>
+                            <svg class="icon"><use href="#i-play"/></svg>
+                            <span>Take the tour</span>
+                        </button>
                         <button class="profile-dropdown-item" id="dropdown-logout-btn">
                             <svg class="icon"><use href="#i-logout"/></svg>
                             <span>Logout</span>
@@ -4496,6 +4504,7 @@
     <script src="/static/js/settings-levels.js?v=20261126a"></script>
     <script src="/static/js/settings-menu.js?v=20261126c"></script>
     <script src="/static/js/notice-banner.js?v=20261125a"></script>
+    <script src="/static/js/welcome-tour.js?v=20261203a"></script>
     <script src="/static/js/compliance.js?v=20261113a"></script>
 </body>
 </html>

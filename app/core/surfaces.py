@@ -77,6 +77,7 @@ ROUTES = {
     "POST /users/me/passkeys/{passkey_id}/confirm": BOTH,
     "GET /users/me/preferences": BOTH,
     "PUT /users/me/preferences": BOTH,
+    "POST /users/me/welcome-tour/seen": BOTH,
     "POST /users/me/request-email-change": BOTH,
     "DELETE /users/me/second-factor": BOTH,
     "GET /users/me/second-factor": BOTH,

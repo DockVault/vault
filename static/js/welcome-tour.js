@@ -1,0 +1,749 @@
+/*
+ * The welcome tour: a few slides over the app the first time an account signs in to the web app, saying what the
+ * vault does for the person: vaults, uploads, zero-knowledge vaults, sharing, signing in safely, and Activity with
+ * the account's plan. Each slide shows a piece of the app drawn with the app's own look (HTML and CSS in
+ * static/css/welcome-tour.css, decorative and hidden from assistive technology), a title and a sentence or two.
+ * A slide says only what this deployment offers this person: a feature that is off here (zero-knowledge vaults,
+ * SFTP, public links, upload links, passkeys) is left out of its words, read from the answers the app already uses
+ * (/zk-enabled, /health, /public-link-policy, /receiver-policy, /auth/policy, /account/plan).
+ *
+ * When it opens by itself: once the app is shown after a sign-in, when the session is not a temporary credential's
+ * and the account's preferences (GET /users/me/preferences) hold no welcome_tour_seen_at; it waits for a dialog
+ * already open to close first. Closing it (Skip, its close button, Escape, or the last slide's button) posts
+ * POST /users/me/welcome-tour/seen, which keeps the time, so it does not open by itself again. "Take the tour" in
+ * the account menu opens it again at any time; closing it then keeps nothing. A browser driven by automation
+ * (navigator.webdriver) is not shown it unasked: a script that signs in and clicks through the app would find it in
+ * the way. The account menu still opens it there.
+ *
+ * A dialog: role="dialog" and aria-modal, named by its title and described by its text. Focus moves into it and
+ * stays there (Tab and Shift+Tab go round), Escape closes it, the arrow keys move between slides, each dot is a
+ * button named for its slide, and a live region says "Slide N of M". Built with createElement and textContent only.
+ * Uses app.js's apiRequest, currentUser, state and navigateToSection when they are there.
+ */
+(function () {
+    'use strict';
+
+    const SVG_NS = 'http://www.w3.org/2000/svg';
+    const SEEN = 'welcome_tour_seen_at';
+    const ROOT_ID = 'welcome-tour';
+    const WAIT_AFTER_SIGN_IN_MS = 900;    // the app's first answers come in before the tour opens
+    const WAIT_FOR_DIALOG_MS = 700;       // how often a dialog already open is looked at again
+    const ANSWER_WITHIN_MS = 4000;        // an answer about a feature that takes longer counts as none
+
+    let tour = null;           // the open tour
+    let turn = 0;              // counts sign-ins and sign-outs: a check begun for one is dropped after it
+    const closedFor = new Set();   // accounts whose first tour was closed on this page
+
+    // ---- small builders -------------------------------------------------------------------------------------------
+
+    function el(tag, cls, text) {
+        const node = document.createElement(tag);
+        if (cls) node.className = cls;
+        if (text != null) node.textContent = text;
+        return node;
+    }
+
+    function add(parent) {
+        for (let i = 1; i < arguments.length; i += 1) {
+            if (arguments[i]) parent.appendChild(arguments[i]);
+        }
+        return parent;
+    }
+
+    // An icon of the page's sprite (index.html, <symbol id="i-...">).
+    function icon(name, cls) {
+        const svg = document.createElementNS(SVG_NS, 'svg');
+        svg.setAttribute('class', 'icon' + (cls ? ' ' + cls : ''));
+        svg.setAttribute('aria-hidden', 'true');
+        svg.setAttribute('focusable', 'false');
+        const use = document.createElementNS(SVG_NS, 'use');
+        use.setAttribute('href', '#i-' + name);
+        svg.appendChild(use);
+        return svg;
+    }
+
+    function button(cls, label) {
+        const b = el('button', cls);
+        b.type = 'button';
+        if (label != null) b.appendChild(el('span', null, label));
+        return b;
+    }
+
+    // ---- what the app knows ---------------------------------------------------------------------------------------
+
+    function request(path, options) {
+        if (typeof apiRequest !== 'function') return Promise.reject(new Error('not signed in'));
+        return apiRequest(path, Object.assign({ silent: true }, options || {}));
+    }
+
+    // An answer that does not come within `ms`, or fails, counts as none.
+    function within(promise, ms) {
+        return new Promise((resolve) => {
+            const timer = setTimeout(() => resolve(null), ms);
+            promise.then((value) => { clearTimeout(timer); resolve(value); },
+                () => { clearTimeout(timer); resolve(null); });
+        });
+    }
+
+    function me() {
+        try { return (typeof currentUser !== 'undefined' && currentUser) ? currentUser : null; } catch (_) { return null; }
+    }
+
+    function automated() {
+        try { return typeof navigator !== 'undefined' && !!navigator && navigator.webdriver === true; } catch (_) { return false; }
+    }
+
+    function appName() {
+        const shown = document.querySelector('.navbar [data-brand-name]');
+        const name = shown && shown.textContent ? shown.textContent.trim() : '';
+        return name || 'DockVault';
+    }
+
+    // Whether the Activity page is in this person's sidebar (an administrator's, or an auditor's).
+    function activityShown() {
+        const item = document.querySelector('.sidebar-item[data-section="activity"]');
+        if (!item || item.hidden) return false;
+        try {
+            if (typeof getComputedStyle === 'function') return getComputedStyle(item).display !== 'none';
+        } catch (_) { /* below */ }
+        return !!(item.style && item.style.display && item.style.display !== 'none');
+    }
+
+    function count(value) {
+        return (typeof value === 'number' && isFinite(value) && value >= 0) ? value : null;
+    }
+
+    // GET /account/plan, as the last slide says it: what is in use and the limits (null: no limit).
+    function planOf(answer) {
+        if (!answer || typeof answer !== 'object' || !answer.limits || !answer.use) return null;
+        const plan = {
+            exempt: answer.exempt === true,
+            vaults: count(answer.use.vaults),
+            vaultLimit: count(answer.limits.vaults),
+            storage: count(answer.use.storage_bytes),
+            storageLimit: count(answer.limits.storage_bytes),
+        };
+        return (plan.vaults === null || plan.storage === null) ? null : plan;
+    }
+
+    async function readFeatures() {
+        const ask = (path) => within(request(path), ANSWER_WITHIN_MS);
+        const answers = await Promise.all([ask('/zk-enabled'), ask('/health'), ask('/public-link-policy'),
+            ask('/receiver-policy'), ask('/auth/policy'), ask('/account/plan')]);
+        const zk = answers[0], health = answers[1], fileLinks = answers[2], uploadLinks = answers[3];
+        const policy = answers[4], plan = answers[5];
+        const user = me() || {};
+        return {
+            appName: appName(),
+            zeroKnowledge: !!(zk && zk.zero_knowledge_enabled === true),
+            sftp: !!(health && typeof health.sftp === 'string' && health.sftp !== 'disabled') && user.sftp_enabled !== false,
+            fileLinks: !!(fileLinks && fileLinks.enabled === true && Array.isArray(fileLinks.tags)
+                && fileLinks.tags.some((t) => t && Array.isArray(t.targets) && t.targets.length > 0)),
+            uploadLinks: !!(uploadLinks && uploadLinks.enabled === true && Array.isArray(uploadLinks.tags)
+                && uploadLinks.tags.length > 0),
+            passkeys: !!(policy && policy.methods && policy.methods.passkeys === true),
+            activity: user.role === 'admin' || activityShown(),
+            plan: planOf(plan),
+        };
+    }
+
+    // Whether the tour opens by itself: never for a temporary credential, and once per account.
+    function shouldOpen(prefs, session) {
+        if (!prefs || typeof prefs !== 'object' || !session || typeof session !== 'object') return false;
+        if (session.is_temp_session || session.is_scoped_temp) return false;
+        return !prefs[SEEN];
+    }
+
+    // ---- the words ------------------------------------------------------------------------------------------------
+
+    function bytes(n) {
+        const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+        let value = n;
+        let i = 0;
+        while (value >= 1024 && i < units.length - 1) { value /= 1024; i += 1; }
+        const shown = (i === 0 || value >= 100) ? Math.round(value) : Math.round(value * 10) / 10;
+        return shown + ' ' + units[i];
+    }
+
+    function planSentence(plan) {
+        if (!plan) return '';
+        const vaults = plan.vaultLimit !== null;
+        const storage = plan.storageLimit !== null;
+        if (plan.exempt || (!vaults && !storage)) return 'No storage or vault limit applies to your account.';
+        const v = plan.vaults + ' of ' + plan.vaultLimit + (plan.vaultLimit === 1 ? ' vault' : ' vaults');
+        const s = bytes(plan.storage) + ' of ' + bytes(plan.storageLimit) + ' storage';
+        if (vaults && storage) return 'Your plan: ' + v + ', and ' + s + '.';
+        if (vaults) return 'Your plan: ' + v + ', with no storage limit.';
+        return 'Your plan: ' + s + ', with no limit on vaults.';
+    }
+
+    // The slides for what this deployment offers (`f`, from readFeatures; anything missing counts as off).
+    function slides(features) {
+        const f = features || {};
+        const name = f.appName || 'DockVault';
+        let links;
+        if (f.fileLinks && f.uploadLinks) links = ' Links can end on a date you set, and an upload link collects files from others.';
+        else if (f.fileLinks) links = ' A link for someone without an account ends on the date you set.';
+        else if (f.uploadLinks) links = ' An upload link collects files from others into a vault of yours.';
+        else links = ' A share can end on the day you choose.';
+        const plan = planSentence(f.plan);
+        return [
+            {
+                key: 'vaults', eyebrow: 'Welcome to ' + name, title: 'Your files, in vaults',
+                text: 'Keep your files in vaults, sorted into folders. Find a file by its name, and open photos, '
+                    + 'PDFs and documents in a preview.',
+                preview: previewVaults,
+            },
+            {
+                key: 'upload', title: 'Upload anything, from anywhere',
+                text: 'Drop files onto a vault from any browser. An upload that loses its connection picks up where '
+                    + 'it stopped.' + (f.sftp ? ' For big folders, use SFTP or the desktop app.' : ''),
+                preview: previewUpload,
+            },
+            f.zeroKnowledge ? {
+                key: 'zero-knowledge', title: 'Zero-knowledge vaults',
+                text: 'A zero-knowledge vault is encrypted in your browser, so the server never sees its files or '
+                    + 'their names. Only you and the people you add hold its key.',
+                preview: previewZeroKnowledge,
+            } : {
+                key: 'encrypted', title: 'Kept encrypted',
+                text: 'Your files are encrypted where they are stored, and a vault can have a password of its own '
+                    + 'on top of your sign-in.',
+                preview: previewZeroKnowledge,
+            },
+            {
+                key: 'share', title: 'Share with the right access',
+                text: 'Share a file, a folder or a whole vault with the people you choose, at the level of access '
+                    + 'you choose.' + links,
+                preview: previewShare,
+            },
+            {
+                key: 'sign-in', title: 'Sign in safely',
+                text: (f.passkeys ? 'Sign in with a passkey, or add an authenticator app as a second step.'
+                    : 'Add an authenticator app as a second step when you sign in.')
+                    + ' You get a notice whenever how you sign in changes, and it is all under Your account.',
+                preview: previewSignIn,
+            },
+            {
+                key: 'activity', title: f.plan ? 'See what happens, know your plan' : 'See what happens',
+                text: (f.activity ? 'Activity shows who did what, and when.'
+                    : 'The bell tells you when something is shared with you or changes on your account.')
+                    + (plan ? ' ' + plan : ''),
+                preview: previewActivity, final: 'Open my vaults',
+            },
+        ];
+    }
+
+    // ---- the previews: a piece of the app, drawn ------------------------------------------------------------------
+
+    function frame(cls) {
+        return el('div', 'wt-frame' + (cls ? ' ' + cls : ''));
+    }
+
+    function pill(cls, iconName, text) {
+        return add(el('span', cls), iconName ? icon(iconName) : null, el('span', null, text));
+    }
+
+    // A row of a folder's table; `thumb` stands in for the icon (a picture's own small preview).
+    function fileRow(iconName, name, size, when, thumb) {
+        const named = add(el('span', 'wt-p-name'),
+            thumb || add(el('span', 'wt-p-ficon wt-p-ficon-' + iconName), icon(iconName)),
+            el('span', 'wt-p-label', name));
+        return add(el('div', 'wt-p-row'), named, el('span', 'wt-p-num', size), el('span', 'wt-p-num wt-p-when', when));
+    }
+
+    function previewVaults() {
+        const win = frame('wt-p-files');
+        const head = el('div', 'wt-p-head');
+        add(head,
+            add(el('span', 'wt-p-tile'), icon('vault')),
+            add(el('span', 'wt-p-crumbs'), el('b', null, 'Projects'), el('span', 'wt-p-sep', '/'), el('span', null, 'Q4 plans')),
+            el('span', 'wt-p-grow'),
+            pill('wt-p-find', 'search', 'Find in this folder'),
+            pill('btn btn-primary btn-sm wt-p-cta', 'upload', 'Upload'));
+        const table = el('div', 'wt-p-table');
+        add(table,
+            add(el('div', 'wt-p-row wt-p-th'), el('span', null, 'Name'), el('span', 'wt-p-num', 'Size'),
+                el('span', 'wt-p-num wt-p-when', 'Modified')),
+            fileRow('folder', 'Drafts', '12 items', 'Today'),
+            fileRow('image', 'Site photo.jpg', '3.4 MB', 'Today', el('span', 'wt-p-thumb')),
+            fileRow('file-text', 'Kick-off notes.pdf', '1.2 MB', 'Yesterday'),
+            fileRow('file', 'Budget 2027.xlsx', '248 KB', 'Mon'),
+            fileRow('film', 'Walkthrough.mp4', '86 MB', '2 Dec'));
+        return add(win, head, table);
+    }
+
+    function uploadRow(iconName, name, sub, percent, state) {
+        const fill = el('span', 'wt-p-fill' + (state ? ' is-' + state : ''));
+        fill.style.width = percent + '%';
+        return add(el('div', 'wt-p-up'),
+            add(el('span', 'wt-p-ficon wt-p-ficon-' + iconName), icon(iconName)),
+            add(el('span', 'wt-p-upmain'), el('span', 'wt-p-label', name),
+                el('span', 'wt-p-sub' + (state === 'warn' ? ' is-warn' : ''), sub),
+                add(el('span', 'wt-p-bar'), fill)));
+    }
+
+    function previewUpload() {
+        const win = frame('wt-p-upload');
+        const drop = add(el('div', 'wt-p-drop'),
+            add(el('span', 'wt-p-dropicon'), icon('upload')),
+            el('b', null, 'Drop files to upload'),
+            el('span', null, 'to Projects / Q4 plans'));
+        const tray = add(el('div', 'wt-p-tray'),
+            add(el('div', 'wt-p-trayhead'), el('span', null, 'Uploads · 2 active'), icon('x')),
+            uploadRow('film', 'Site survey.mp4', '64% · 1.2 GB of 1.9 GB', 64),
+            uploadRow('archive', 'Drawings.zip', 'Connection lost · resuming at 41%', 41, 'warn'),
+            uploadRow('file-text', 'Kick-off notes.pdf', 'Done · 1.2 MB', 100, 'done'));
+        return add(win, drop, tray);
+    }
+
+    function previewZeroKnowledge(f) {
+        const zk = !!(f && f.zeroKnowledge);
+        const win = frame('wt-p-zk');
+        const vaultCard = (cls, iconName, name, badge, desc, files, size) => add(el('div', 'wt-p-vcard' + cls),
+            add(el('div', 'wt-p-vtop'), add(el('span', 'wt-p-tile'), icon(iconName)),
+                add(el('span', 'wt-p-vname'), el('b', null, name), badge)),
+            el('span', 'wt-p-vdesc', desc),
+            add(el('span', 'wt-p-meta'), pill(null, 'file', files), pill(null, 'hard-drive', size)));
+        const cards = add(el('div', 'wt-p-vcol'),
+            vaultCard('', 'lock', 'Contracts', zk ? pill('vault-badge vault-badge-zk', 'shield', 'Zero-knowledge')
+                : pill('vault-badge vault-badge-std', 'vault', 'Standard'), 'Signed agreements and offers', '56 files', '412 MB'),
+            vaultCard(' is-second', 'vault', 'Projects', pill('vault-badge vault-badge-std', 'vault', 'Standard'),
+                'Plans, drafts and photos', '248 files', '3.1 GB'));
+        const field = add(el('span', 'wt-p-input'), icon('key'), el('span', 'wt-p-dots', '••••••••••••'), icon('eye'));
+        const prompt = add(el('div', 'wt-p-prompt'),
+            add(el('div', 'wt-p-prompthead'), icon(zk ? 'key' : 'lock'),
+                el('b', null, zk ? 'Unlock with your encryption key' : 'This vault has a password')),
+            el('span', 'wt-p-fieldlabel', zk ? 'Passphrase' : 'Vault password'),
+            field,
+            add(el('div', 'wt-p-promptfoot'),
+                el('span', 'wt-p-note', zk ? 'Decrypted in this browser only' : 'Asked again after 15 minutes'),
+                pill('btn btn-primary btn-sm', 'unlock', 'Unlock')));
+        return add(win, cards, prompt);
+    }
+
+    function avatar(initials, tone) {
+        return el('span', 'wt-p-avatar wt-p-tone-' + tone, initials);
+    }
+
+    function previewShare() {
+        const win = frame('wt-p-dialog');
+        const head = add(el('div', 'wt-p-dhead'), add(el('b', null), icon('link'), el('span', null, 'Share')), icon('x'));
+        const body = add(el('div', 'wt-p-dbody'),
+            add(el('p', 'wt-p-dline'), el('span', null, 'Sharing: '), el('b', null, 'Q4 plans')),
+            add(el('div', 'wt-p-field'), el('span', 'wt-p-fieldlabel', 'Who can claim this'),
+                add(el('span', 'wt-p-select'), el('span', null, 'Selected people'), icon('chevron-down'))),
+            add(el('div', 'wt-p-field'), el('span', 'wt-p-fieldlabel', 'Recipients'),
+                add(el('span', 'wt-p-chips'),
+                    add(el('span', 'wt-p-chip'), avatar('MP', 1), el('span', null, 'maria')),
+                    add(el('span', 'wt-p-chip'), avatar('NG', 2), el('span', null, 'nikos')),
+                    add(el('span', 'wt-p-chip'), avatar('SD', 3), el('span', null, 'sofia')))),
+            add(el('div', 'wt-p-check'), add(el('span', 'wt-p-box'), icon('check')),
+                el('span', null, 'View only, with no Download button')),
+            add(el('div', 'wt-p-field wt-p-half'), el('span', 'wt-p-fieldlabel', 'Expires after (days)'),
+                add(el('span', 'wt-p-select'), el('span', 'wt-p-mono', '30'), icon('calendar'))));
+        const foot = add(el('div', 'wt-p-dfoot'), el('span', 'btn btn-secondary btn-sm', 'Close'),
+            el('span', 'btn btn-primary btn-sm', 'Create share'));
+        return add(win, head, body, foot);
+    }
+
+    function securityRow(iconName, title, sub, badge) {
+        return add(el('div', 'wt-p-srow'),
+            add(el('span', 'wt-p-ficon'), icon(iconName)),
+            add(el('span', 'wt-p-upmain'), el('span', 'wt-p-label', title), el('span', 'wt-p-sub', sub)),
+            badge ? el('span', 'badge badge-success', badge) : null);
+    }
+
+    function previewSignIn(f) {
+        const passkeys = !!(f && f.passkeys);
+        const win = frame('wt-p-dialog wt-p-account');
+        const head = add(el('div', 'wt-p-dhead'), add(el('b', null), icon('settings'), el('span', null, 'Your account')),
+            icon('x'));
+        // The notice the account gets when how it signs in changes, as the app shows it.
+        const notice = add(el('div', 'wt-p-notice'), add(el('span', 'wt-p-ficon'), icon('bell')),
+            add(el('span', 'wt-p-upmain'),
+                el('span', 'wt-p-label', passkeys ? 'A passkey was added to your account' : 'Two-factor authentication is on'),
+                el('span', 'wt-p-sub', 'Just now, from Your account')));
+        const body = add(el('div', 'wt-p-dbody'),
+            notice,
+            el('span', 'wt-p-section', 'Two-factor authentication'),
+            securityRow('shield', 'Authenticator app', '8 recovery codes remaining', 'On'),
+            passkeys ? el('span', 'wt-p-section', 'Passkeys') : null,
+            passkeys ? securityRow('key', 'This laptop', 'Added today · used to sign in', 'Active') : null,
+            passkeys ? securityRow('key', 'Phone', 'Added 2 days ago', null) : null,
+            passkeys ? null : el('span', 'wt-p-section', 'Change password'),
+            passkeys ? null : securityRow('lock', 'Password', 'Changed 3 months ago', null));
+        return add(win, head, body);
+    }
+
+    function eventRow(tone, initials, who, what, target, when, bad) {
+        return add(el('div', 'wt-p-event' + (bad ? ' is-bad' : '')),
+            avatar(initials, tone),
+            add(el('span', 'wt-p-etext'), el('b', null, who), el('span', null, ' ' + what + ' '),
+                target ? el('b', null, target) : null),
+            el('span', 'wt-p-num wt-p-time', when));
+    }
+
+    // One limit of the plan: what is used of it, with a bar when there is a limit to fill.
+    function meter(label, used, limit, ratio) {
+        const box = add(el('div', 'wt-p-meter'),
+            add(el('div', 'wt-p-mhead'), el('span', null, label),
+                add(el('span', 'wt-p-mono'), el('b', null, used), el('span', null, limit ? ' / ' + limit : ' used'))));
+        if (limit) {
+            const fill = el('span', 'wt-p-fill');
+            fill.style.width = Math.max(3, Math.min(100, Math.round(ratio * 100))) + '%';
+            box.appendChild(add(el('span', 'wt-p-bar'), fill));
+        } else {
+            box.appendChild(el('span', 'wt-p-nolimit', 'No limit'));
+        }
+        return box;
+    }
+
+    function previewActivity(f) {
+        const activity = !!(f && f.activity);
+        const plan = f && f.plan;
+        const win = frame('wt-p-activity');
+        const head = add(el('div', 'wt-p-head'),
+            add(el('span', 'wt-p-tile'), icon(activity ? 'activity' : 'bell')),
+            el('b', 'wt-p-htitle', activity ? 'Activity' : 'Notifications'),
+            el('span', 'wt-p-grow'),
+            activity ? add(el('span', 'wt-p-seg'), el('span', 'is-on', 'Events'), el('span', null, 'Sign-ins'),
+                el('span', null, 'Blocks')) : el('span', 'wt-p-sub', 'Mark all read'));
+        if (plan) {
+            const unlimited = plan.exempt;
+            const vaultLimit = unlimited ? null : plan.vaultLimit;
+            const storageLimit = unlimited ? null : plan.storageLimit;
+            add(win, head, add(el('div', 'wt-p-plan'),
+                meter('Storage', bytes(plan.storage), storageLimit !== null ? bytes(storageLimit) : '',
+                    storageLimit ? plan.storage / storageLimit : 0),
+                meter('Vaults', String(plan.vaults), vaultLimit !== null ? String(vaultLimit) : '',
+                    vaultLimit ? plan.vaults / vaultLimit : 0)));
+        } else {
+            win.appendChild(head);
+        }
+        const list = el('div', 'wt-p-events');
+        if (activity) {
+            add(list,
+                eventRow(1, 'MP', 'maria', 'uploaded', 'Budget 2027.xlsx', '2 min'),
+                eventRow(2, 'NG', 'nikos', 'opened', 'Q4 plans', '18 min'),
+                eventRow(3, 'YO', 'You', 'shared', 'Contracts', '1 h'),
+                eventRow(4, 'SD', 'sofia', 'was refused a', 'sign-in', '3 h', true),
+                eventRow(1, 'MP', 'maria', 'signed in with a', 'passkey', '5 h'));
+        } else {
+            add(list,
+                eventRow(2, 'NG', 'nikos', 'shared', 'Q4 plans', '5 min'),
+                eventRow(1, 'MP', 'maria', 'added you to', 'Contracts', '1 h'),
+                eventRow(3, 'UL', 'Upload link', 'received', '3 files', '2 h'),
+                eventRow(4, 'YO', 'You', 'added a', 'passkey', '1 d'));
+        }
+        win.appendChild(list);
+        return win;
+    }
+
+    // ---- the dialog -----------------------------------------------------------------------------------------------
+
+    function focusables() {
+        if (!tour) return [];
+        return Array.from(tour.card.querySelectorAll('button')).filter((b) => !b.disabled && !b.hidden);
+    }
+
+    function visible(node) {
+        if (!node || typeof node.focus !== 'function') return false;
+        if (node.isConnected === false) return false;
+        if (typeof node.getClientRects === 'function') return node.getClientRects().length > 0;
+        return true;
+    }
+
+    function show(index) {
+        const t = tour;
+        if (!t) return;
+        const last = t.slides.length - 1;
+        const i = Math.max(0, Math.min(last, index));
+        const forward = i >= t.index;
+        t.index = i;
+        const slide = t.slides[i];
+
+        // The words: made again, so they come in with the preview.
+        const copy = el('div', 'wt-copy' + (forward ? '' : ' is-back'));
+        const eyebrow = el('p', 'wt-eyebrow', i === 0 && slide.eyebrow ? slide.eyebrow : (i + 1) + ' of ' + t.slides.length);
+        const title = el('h2', 'wt-title', slide.title);
+        title.id = 'welcome-tour-title';
+        const text = el('p', 'wt-text', slide.text);
+        text.id = 'welcome-tour-text';
+        add(copy, eyebrow, title, text);
+        t.copy.replaceWith(copy);
+        t.copy = copy;
+
+        const preview = slide.preview(t.features);
+        if (!forward) preview.classList.add('is-back');
+        t.stage.replaceChildren(preview);
+        t.stage.setAttribute('data-slide', slide.key);
+
+        t.dots.forEach((dot, n) => {
+            if (n === i) dot.setAttribute('aria-current', 'step');
+            else dot.removeAttribute('aria-current');
+        });
+
+        // The left button: Skip on the first slide, Back after it.
+        t.back.className = i === 0 ? 'btn btn-ghost wt-back' : 'btn btn-secondary wt-back';
+        t.back.replaceChildren();
+        if (i > 0) t.back.appendChild(icon('chevron-left'));
+        t.back.appendChild(el('span', null, i === 0 ? 'Skip' : 'Back'));
+        t.back.setAttribute('aria-label', i === 0 ? 'Skip the tour' : 'Back to the slide before');
+
+        // The right button: Next, and the last slide's own action.
+        t.next.replaceChildren(el('span', null, i === last ? (slide.final || 'Done') : 'Next'));
+        if (i < last) t.next.appendChild(icon('chevron-right'));
+        if (i === last) t.next.removeAttribute('aria-label');
+        else t.next.setAttribute('aria-label', 'Next slide');
+
+        t.live.textContent = 'Slide ' + (i + 1) + ' of ' + t.slides.length;
+    }
+
+    function move(by) {
+        if (!tour) return;
+        const to = tour.index + by;
+        if (to < 0 || to >= tour.slides.length) return;
+        const onDot = tour.dots.indexOf(document.activeElement) !== -1;
+        show(to);
+        if (onDot) tour.dots[tour.index].focus();
+    }
+
+    function onKey(e) {
+        if (!tour) return;
+        if (e.key === 'Escape' || e.key === 'Esc') {
+            e.preventDefault();
+            e.stopPropagation();
+            finish('escape');
+        } else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+            e.preventDefault();
+            e.stopPropagation();
+            move(e.key === 'ArrowRight' ? 1 : -1);
+        } else if (e.key === 'Tab') {
+            const list = focusables();
+            if (!list.length) return;
+            const first = list[0];
+            const lastOne = list[list.length - 1];
+            const active = document.activeElement;
+            const between = !active || active === tour.card || !tour.card.contains(active);
+            if (e.shiftKey && (active === first || between)) { e.preventDefault(); lastOne.focus(); }
+            else if (!e.shiftKey && (active === lastOne || between)) { e.preventDefault(); first.focus(); }
+        }
+    }
+
+    // Focus that leaves the tour while it is open comes back, unless another dialog has opened over it (the warning
+    // that the session is ending, say).
+    function onFocusIn(e) {
+        if (!tour || !e.target || tour.root.contains(e.target)) return;
+        if (e.target.closest && e.target.closest('.modal')) return;
+        tour.next.focus();
+    }
+
+    function open(options) {
+        if (tour) return tour;
+        const o = options || {};
+        const features = o.features || {};
+        const list = slides(features);
+        const user = me();
+
+        const root = el('div', 'wt-root');
+        root.id = ROOT_ID;
+        const card = el('div', 'wt-card');
+        card.setAttribute('role', 'dialog');
+        card.setAttribute('aria-modal', 'true');
+        card.setAttribute('aria-labelledby', 'welcome-tour-title');
+        card.setAttribute('aria-describedby', 'welcome-tour-text');
+        // A press on the card's words takes the focus to the card, so the keys still reach the tour.
+        card.setAttribute('tabindex', '-1');
+
+        const closer = button('wt-close');
+        closer.setAttribute('aria-label', 'Close the tour');
+        closer.appendChild(icon('x'));
+
+        const stage = el('div', 'wt-stage');
+        stage.setAttribute('aria-hidden', 'true');
+
+        const body = el('div', 'wt-body');
+        const copy = el('div', 'wt-copy');
+        const foot = el('div', 'wt-foot');
+        const dotsBox = el('div', 'wt-dots');
+        dotsBox.setAttribute('role', 'group');
+        dotsBox.setAttribute('aria-label', 'Slides');
+        const dots = list.map((slide, n) => {
+            const dot = button('wt-dot');
+            dot.setAttribute('aria-label', 'Slide ' + (n + 1) + ' of ' + list.length + ': ' + slide.title);
+            dot.addEventListener('click', () => show(n));
+            dotsBox.appendChild(dot);
+            return dot;
+        });
+        const back = button('btn btn-ghost wt-back');
+        const next = button('btn btn-primary wt-next');
+        add(foot, dotsBox, add(el('div', 'wt-actions'), back, next));
+        add(body, copy, foot);
+
+        const live = el('div', 'wt-sr-only');
+        live.setAttribute('aria-live', 'polite');
+        live.setAttribute('aria-atomic', 'true');
+
+        add(card, closer, stage, body, live);
+        root.appendChild(card);
+
+        tour = {
+            root, card, stage, copy, dots, back, next, live, features, slides: list, index: 0,
+            first: o.first === true, userId: user && user.id ? String(user.id) : '',
+            opener: o.opener || document.activeElement,
+        };
+
+        closer.addEventListener('click', () => finish('close'));
+        back.addEventListener('click', () => { if (tour && tour.index === 0) finish('skip'); else move(-1); });
+        next.addEventListener('click', () => {
+            if (!tour) return;
+            if (tour.index >= tour.slides.length - 1) finish('done');
+            else move(1);
+        });
+        root.addEventListener('keydown', onKey);
+        // A press on the dimmed app around the card does nothing (and keeps the focus where it is).
+        root.addEventListener('mousedown', (e) => { if (e.target === root) e.preventDefault(); });
+        document.addEventListener('focusin', onFocusIn);
+
+        show(0);
+        document.documentElement.classList.add('wt-open');
+        document.body.appendChild(root);
+        next.focus();
+        return tour;
+    }
+
+    function close() {
+        const t = tour;
+        if (!t) return null;
+        tour = null;
+        document.removeEventListener('focusin', onFocusIn);
+        t.root.remove();
+        document.documentElement.classList.remove('wt-open');
+        const back = visible(t.opener) ? t.opener : document.getElementById('profile-btn');
+        if (back && visible(back) && typeof back.focus === 'function') {
+            try { back.focus(); } catch (_) { /* nothing to return to */ }
+        }
+        return t;
+    }
+
+    // Closed by the person: Skip, the close button, Escape, or the last slide's button ('done'). The first tour
+    // keeps the time it was closed at; a tour opened again from the menu keeps nothing.
+    function finish(how) {
+        const t = close();
+        if (!t) return;
+        if (t.first) markSeen(t.userId);
+        if (how === 'done' && typeof navigateToSection === 'function') {
+            try { navigateToSection('vaults'); } catch (_) { /* the dashboard stays */ }
+        }
+    }
+
+    function markSeen(userId) {
+        if (userId) closedFor.add(userId);
+        return request('/users/me/welcome-tour/seen', { method: 'POST' }).then((answer) => {
+            try {
+                if (answer && answer[SEEN] && typeof state !== 'undefined' && state && state.userPreferences) {
+                    state.userPreferences[SEEN] = answer[SEEN];
+                }
+            } catch (_) { /* the preferences are read again at the next sign-in */ }
+            return answer;
+        }, () => null);
+    }
+
+    // ---- when it opens --------------------------------------------------------------------------------------------
+
+    function dialogOpen() {
+        return !!document.querySelector('.modal.active');
+    }
+
+    // Resolves when no dialog of the app is open (true), or false when the sign-in it waited for is over.
+    function whenClear(asked) {
+        return new Promise((resolve) => {
+            const look = () => {
+                if (asked !== turn) { resolve(false); return; }
+                if (!dialogOpen()) { resolve(true); return; }
+                setTimeout(look, WAIT_FOR_DIALOG_MS);
+            };
+            look();
+        });
+    }
+
+    function showMenuItem(session) {
+        const item = document.getElementById('welcome-tour-btn');
+        if (item) item.hidden = !session || !!(session.is_temp_session || session.is_scoped_temp);
+    }
+
+    // After a sign-in: the menu's "Take the tour" for an account's own session, and the first tour if it is due.
+    // Resolves true when the tour opened.
+    async function afterSignIn() {
+        const asked = turn;
+        const answers = await Promise.all([within(request('/auth/session'), ANSWER_WITHIN_MS),
+            within(request('/users/me/preferences'), ANSWER_WITHIN_MS)]);
+        if (asked !== turn) return false;
+        const session = answers[0];
+        const prefs = answers[1];
+        showMenuItem(session);
+        if (tour || automated() || !shouldOpen(prefs, session)) return false;
+        const user = me();
+        if (user && user.id && closedFor.has(String(user.id))) return false;
+        const features = await readFeatures();
+        if (asked !== turn || tour) return false;
+        if (!(await whenClear(asked)) || tour) return false;
+        open({ features, first: true });
+        return true;
+    }
+
+    function watchSignIn() {
+        const screen = document.getElementById('dashboard-screen');
+        if (!screen) return;
+        let active = screen.classList.contains('active');
+        let timer = null;
+        const signedIn = () => {
+            turn += 1;
+            clearTimeout(timer);
+            timer = setTimeout(() => { afterSignIn().catch(() => {}); }, WAIT_AFTER_SIGN_IN_MS);
+        };
+        if (active) signedIn();
+        new MutationObserver(() => {
+            const now = screen.classList.contains('active');
+            if (now && !active) signedIn();
+            if (!now && active) {
+                // Signed out (or the page is leaving the app): whatever was being checked is dropped, and the tour
+                // closes without keeping anything.
+                turn += 1;
+                clearTimeout(timer);
+                close();
+                showMenuItem(null);
+            }
+            active = now;
+        }).observe(screen, { attributes: true, attributeFilter: ['class'] });
+    }
+
+    function wireMenuItem() {
+        const item = document.getElementById('welcome-tour-btn');
+        if (!item) return;
+        item.addEventListener('click', async () => {
+            const menu = document.querySelector('.profile-menu');
+            if (menu) menu.classList.remove('active');
+            if (tour) return;
+            const asked = turn;
+            const features = await readFeatures();
+            if (asked !== turn || tour) return;
+            open({ features, first: false, opener: document.getElementById('profile-btn') });
+        });
+    }
+
+    window.WelcomeTour = {
+        open, close, afterSignIn, slides, shouldOpen, planSentence, readFeatures,
+        isOpen: () => !!tour,
+        current: () => (tour ? tour.index : -1),
+    };
+
+    function start() {
+        wireMenuItem();
+        watchSignIn();
+    }
+
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
+    else start();
+})();
