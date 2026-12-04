@@ -131,3 +131,35 @@ def test_my_plan_shows_the_persons_own_limits_from_the_account_menu(page: Page, 
     page.keyboard.press("Escape")
     expect(dialog).to_be_hidden()
     expect(page.locator("#profile-btn")).to_be_focused()
+
+
+# --------------------------------------------------------------------------- Who can find me
+
+def test_a_person_turns_on_being_found_by_exact_username_and_hides_from_contacts(page: Page, person):
+    name, password = person()
+    sign_in(page, name, password)
+    page.click("#profile-btn")
+    page.click("#find-me-btn")
+    dialog = page.locator("#find-me-modal")
+    expect(dialog).to_be_visible()
+    switch = dialog.locator("#privacy-findable")
+    expect(switch).to_have_attribute("role", "switch")
+    if switch.is_checked():                     # a deployment whose default lets strangers find people
+        switch.uncheck()
+        dialog.locator(".privacy-actions .btn-primary").click()
+        expect(dialog.locator(".privacy-status")).to_have_text("Saved.")
+    expect(dialog.get_by_label("Let people find me by my exact username")).to_be_visible()
+    expect(dialog).to_contain_text("only your contacts can share with you")
+    switch.check()
+    dialog.locator(".privacy-actions .btn-primary").click()
+    expect(dialog.locator(".privacy-status")).to_have_text("Saved.")
+    hide = dialog.locator("#privacy-hidden")
+    hide.check()
+    expect(switch).to_be_disabled()
+    expect(switch).not_to_be_checked()
+    dialog.locator(".privacy-actions .btn-primary").click()
+    expect(dialog.locator(".privacy-status")).to_have_text("Saved.")
+    page.keyboard.press("Escape")
+    page.click("#profile-btn")
+    page.click("#find-me-btn")
+    expect(page.locator("#privacy-hidden")).to_be_checked()

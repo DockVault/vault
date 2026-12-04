@@ -7,7 +7,8 @@
  * SFTP, sharing and what a share can be, public links, upload links, passkeys, an authenticator app set up under Your
  * account) is left out of its words, or its slide left out, read from the answers the app already uses
  * (/zk-enabled, /health, /share-policy, /public-link-policy, /receiver-policy, /auth/policy, /users/me/second-factor,
- * /account/plan). An answer that does not come counts as off.
+ * /account/plan, /account/privacy). An answer that does not come counts as off. Where people find each other by exact
+ * username only, the sharing slide names the switch under Who can find me that lets them find this person.
  *
  * When it opens by itself: once the app is shown after a sign-in, when the session is not a temporary credential's,
  * the page is not served by the administration's own process where it runs on demand (GET /auth/session,
@@ -155,6 +156,14 @@
         return tag.view_only_preview === true ? 'view' : 'names';
     }
 
+    // GET /account/privacy, as the sharing slide says it: where people find each other by exact username only (the
+    // personal profile's way), who can find this person now (`by`); else null, and nothing is said.
+    function findMeOf(answer) {
+        if (!answer || typeof answer !== 'object' || answer.directory_discovery !== 'exact_username') return null;
+        const by = answer.in_force && answer.in_force.findable_by;
+        return ['anyone', 'contacts', 'nobody'].indexOf(by) !== -1 ? { by } : null;
+    }
+
     // GET /share-policy, as the sharing slide says it: whether shares are on here (`on`: something can be shared with
     // the person), and what the person can make (`create`, null when no tag lets them): to whom, whether a share can
     // be view only, and whether they choose when it ends (a tag that lets them set its limits); and the tag the
@@ -189,9 +198,10 @@
         const ask = (path) => within(request(path), ANSWER_WITHIN_MS);
         const answers = await Promise.all([ask('/zk-enabled'), ask('/health'), ask('/public-link-policy'),
             ask('/receiver-policy'), ask('/auth/policy'), ask('/account/plan'), ask('/share-policy'),
-            ask('/users/me/second-factor')]);
+            ask('/users/me/second-factor'), ask('/account/privacy')]);
         const zk = answers[0], health = answers[1], fileLinks = answers[2], uploadLinks = answers[3];
         const policy = answers[4], plan = answers[5], shares = sharingOf(answers[6]), factor = answers[7];
+        const privacy = answers[8];
         const user = me() || {};
         return {
             appName: appName(),
@@ -210,6 +220,7 @@
                 && (factor.enrolled === true || factor.password_to_type !== false)),
             activity: user.role === 'admin' || activityShown(),
             plan: planOf(plan),
+            findMe: findMeOf(privacy),
         };
     }
 
@@ -271,6 +282,18 @@
         else if (f.fileLinks) text += ' A link for someone without an account ends on the date you set.';
         else if (f.uploadLinks) text += ' An upload link collects files from others into a vault of yours.';
         else if (share.ends) text += ' A share can end on the day you choose.';
+        // Where people are found by exact username only, the switch that lets them find this person.
+        if (f.findMe && f.findMe.by === 'anyone') {
+            text += ' Anyone who knows your exact username can find you; change that under Who can find me in the '
+                + 'account menu.';
+        } else if (f.findMe && f.findMe.by === 'contacts') {
+            text += ' Only your contacts can find you for now: to let anyone who knows your exact username find you, '
+                + 'turn on "Let people find me by my exact username" under Who can find me in the account menu.';
+        } else if (f.findMe) {
+            text += ' Nobody can find you for now, your contacts included: under Who can find me in the account menu, '
+                + 'turn off "Hide me from my contacts too", and turn on "Let people find me by my exact username" to '
+                + 'let anyone who knows it find you.';
+        }
         return text;
     }
 

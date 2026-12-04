@@ -1,8 +1,10 @@
 /*
- * The person's own pages from the account menu: My plan, what their account may hold and what it holds now
- * (GET /account/plan: storage, vaults, the largest file, and the extras, zero-knowledge vaults and public links).
- * It shows the signed-in person's own numbers and nobody else's, and only to the account's own session: a temporary
- * credential is not shown it (the server refuses it the plan as well).
+ * The person's own pages from the account menu, each shown only to the account's own session (a temporary credential
+ * is shown none; the server refuses it each of them as well):
+ * - My plan: what their account may hold and what it holds now (GET /account/plan: storage, vaults, the largest file,
+ *   and the extras, zero-knowledge vaults and public links), their own numbers and nobody else's.
+ * - Who can find me: their privacy (GET and PUT /account/privacy): whether people may find them by their exact
+ *   username, whether their contacts may, and who may share with them.
  *
  * Each page is a dialog (role="dialog", named by its heading; static/js/dialogs.js moves focus into it, keeps Tab
  * inside and closes it on Escape), built with createElement and textContent only. The menu items stay hidden until
@@ -81,7 +83,7 @@
     let own = false;           // the session is the account's own (not a temporary credential's)
     let turn = 0;              // counts sign-ins and sign-outs: an answer for an earlier one draws nothing
 
-    const MENU_ITEMS = ['my-plan-btn'];
+    const MENU_ITEMS = ['my-plan-btn', 'find-me-btn'];
 
     // From app.js once GET /auth/session has answered (null: not answered, or signed out).
     function sessionKnown(session) {
@@ -92,7 +94,7 @@
             if (item) item.hidden = !own;
         });
         if (!own) {
-            ['my-plan-modal'].forEach((modalId) => {
+            ['my-plan-modal', 'find-me-modal'].forEach((modalId) => {
                 const modal = document.getElementById(modalId);
                 if (modal) {
                     modal.classList.remove('active');
@@ -240,14 +242,216 @@
         page.body.removeAttribute('aria-busy');
     }
 
+    // ---- Who can find me ------------------------------------------------------------------------------------------
+    // GET and PUT /account/privacy: the person's own findable_by (anyone, contacts, nobody) and reachable_by (anyone
+    // who may find them, or contacts), each null for the deployment's default. Three plain choices: a switch for
+    // strangers who type the exact username (on: anyone), a separate "hide me from my contacts too" (nobody), and
+    // who may share with them. A choice saved equal to the deployment's default is saved as the default (null), so
+    // the person follows the deployment as they did before; nothing that did not change is sent.
+
+    const FIND = { ANYONE: 'anyone', CONTACTS: 'contacts', NOBODY: 'nobody' };
+
+    // What the person chose, or the deployment's default where they chose nothing.
+    function chosen(privacy, column) {
+        const own = privacy[column];
+        if (typeof own === 'string') return own;
+        return privacy.default && typeof privacy.default[column] === 'string' ? privacy.default[column] : null;
+    }
+
+    // The words of the page for an answer of GET /account/privacy: { switchLabel, findable, hidden, reachable, ... }.
+    function privacyView(privacy) {
+        if (!privacy || typeof privacy !== 'object') return null;
+        const mode = privacy.directory_discovery;
+        const findable = chosen(privacy, 'findable_by');
+        const reachable = chosen(privacy, 'reachable_by');
+        return {
+            mode,
+            off: mode === 'off',
+            exact: mode === 'exact_username',
+            switchLabel: mode === 'prefix' ? 'Let people find me by my username or email address'
+                : 'Let people find me by my exact username',
+            switchOn: findable === FIND.ANYONE,
+            hidden: findable === FIND.NOBODY,
+            reachable: reachable === FIND.CONTACTS ? FIND.CONTACTS : FIND.ANYONE,
+            contactsOnly: privacy.share_with_contacts_only === true,
+            defaults: privacy.default || {},
+        };
+    }
+
+    // findable_by for the choices on the page.
+    function findableOf(switchOn, hidden) {
+        if (hidden) return FIND.NOBODY;
+        return switchOn ? FIND.ANYONE : FIND.CONTACTS;
+    }
+
+    // The body of PUT /account/privacy for what changed (null: nothing): a value equal to the deployment's default
+    // is sent as null, the default.
+    function privacyChanges(privacy, wanted) {
+        const body = {};
+        ['findable_by', 'reachable_by'].forEach((column) => {
+            if (!(column in wanted) || wanted[column] === chosen(privacy, column)) return;
+            const dflt = privacy.default ? privacy.default[column] : undefined;
+            body[column] = wanted[column] === dflt ? null : wanted[column];
+        });
+        return Object.keys(body).length ? body : null;
+    }
+
+    function choice(type, name, id, labelText, helpText) {
+        const row = el('div', 'privacy-choice');
+        const input = el('input');
+        input.type = type;
+        input.id = id;
+        if (name) input.name = name;
+        const label = el('label', 'privacy-choice-label');
+        label.setAttribute('for', id);
+        label.appendChild(el('span', 'privacy-choice-title', labelText));
+        add(row, input, label);
+        if (helpText) {
+            const help = el('p', 'privacy-choice-help text-secondary text-sm', helpText);
+            help.id = id + '-help';
+            input.setAttribute('aria-describedby', help.id);
+            row.appendChild(help);
+        }
+        return { row, input };
+    }
+
+    function drawPrivacy(body, privacy, asked) {
+        const view = privacyView(privacy);
+        if (!view) {
+            body.replaceChildren(el('p', 'text-secondary', 'Your privacy choices could not be loaded. Try again in a '
+                + 'moment.'));
+            return;
+        }
+        const out = [];
+        if (view.off) {
+            out.push(el('p', 'account-page-note', 'Nobody can look people up on this vault, so nobody finds you, '
+                + 'whatever you choose here. Your choices are kept for when that changes.'));
+        }
+        const findSet = el('fieldset', 'privacy-group');
+        findSet.appendChild(el('legend', null, 'Who can find you'));
+        const strangers = view.exact
+            ? 'On: anyone signed in here who types your username exactly can find you and ask to add you as a contact. '
+              + 'Nobody but your contacts finds you by part of your name, and nobody by your email address.'
+            : 'On: anyone signed in here can find you by the start of your username or email address, and ask to add '
+              + 'you as a contact.';
+        const sw = choice('checkbox', null, 'privacy-findable', view.switchLabel,
+            strangers + ' Off: only your contacts can find you. While "Hide me from my contacts too" is on, this '
+            + 'stays off.');
+        sw.input.setAttribute('role', 'switch');
+        sw.input.checked = view.switchOn;
+        const hide = choice('checkbox', null, 'privacy-hidden', 'Hide me from my contacts too',
+            'On: nobody can find you, your contacts included: they no longer see you in a search or when they choose '
+            + 'people to share with. They stay your contacts and may still share with you. Turns the switch above '
+            + 'off.');
+        hide.input.checked = view.hidden;
+        const syncHidden = () => {
+            sw.input.disabled = hide.input.checked;
+            if (hide.input.checked) sw.input.checked = false;
+        };
+        hide.input.addEventListener('change', syncHidden);
+        syncHidden();
+        add(findSet, sw.row, hide.row);
+        out.push(findSet);
+
+        const reachSet = el('fieldset', 'privacy-group');
+        reachSet.appendChild(el('legend', null, 'Who can share with you'));
+        let reachAnyone = null;
+        let reachContacts = null;
+        if (view.contactsOnly) {
+            reachSet.appendChild(el('p', 'text-secondary text-sm',
+                'On this vault only your contacts can share with you or add you to a vault.'));
+        } else {
+            reachAnyone = choice('radio', 'privacy-reachable', 'privacy-reach-anyone', 'Anyone who can find me',
+                'They can share files and vaults with you, add you to a vault and send you notes.');
+            reachContacts = choice('radio', 'privacy-reachable', 'privacy-reach-contacts', 'Only my contacts',
+                'Others who find you can still ask to add you as a contact.');
+            reachAnyone.input.value = FIND.ANYONE;
+            reachContacts.input.value = FIND.CONTACTS;
+            reachAnyone.input.checked = view.reachable === FIND.ANYONE;
+            reachContacts.input.checked = view.reachable === FIND.CONTACTS;
+            add(reachSet, reachAnyone.row, reachContacts.row);
+        }
+        reachSet.appendChild(el('p', 'text-secondary text-sm',
+            'A department an administrator put you in still reaches you: what is shared with it reaches you too.'));
+        out.push(reachSet);
+
+        // The page stays as it is while it saves: Save keeps the focus (it is marked busy, never disabled, so a
+        // keyboard stays where it was); what the server answers is what is kept.
+        let current = privacy;
+        let busy = false;
+        const status = el('p', 'privacy-status text-sm');
+        status.setAttribute('role', 'status');
+        const say = (text, failed) => {
+            status.textContent = text;
+            status.classList.toggle('is-error', !!failed);
+        };
+        const save = el('button', 'btn btn-primary', 'Save');
+        save.type = 'button';
+        save.addEventListener('click', async () => {
+            if (busy) return;
+            const wanted = { findable_by: findableOf(sw.input.checked, hide.input.checked) };
+            if (reachAnyone) wanted.reachable_by = reachAnyone.input.checked ? FIND.ANYONE : FIND.CONTACTS;
+            const changes = privacyChanges(current, wanted);
+            if (!changes) { say('Nothing to save: these are your choices already.'); return; }
+            busy = true;
+            save.setAttribute('aria-disabled', 'true');
+            say('Saving…');
+            try {
+                const answer = await request('/account/privacy', { method: 'PUT', body: JSON.stringify(changes) });
+                if (asked !== turn) return;
+                const kept = privacyView(answer);
+                if (kept) {
+                    current = answer;
+                    hide.input.checked = kept.hidden;
+                    sw.input.checked = kept.switchOn;
+                    syncHidden();
+                    if (reachAnyone) reachAnyone.input.checked = kept.reachable === FIND.ANYONE;
+                    if (reachContacts) reachContacts.input.checked = kept.reachable === FIND.CONTACTS;
+                }
+                say('Saved.');
+            } catch (e) {
+                if (asked !== turn) return;
+                say('Not saved: ' + (e && e.message ? e.message : 'the vault did not answer.'), true);
+            } finally {
+                busy = false;
+                save.removeAttribute('aria-disabled');
+            }
+        });
+        const actions = el('div', 'privacy-actions');
+        add(actions, save, status);
+        out.push(actions);
+        body.replaceChildren.apply(body, out);
+    }
+
+    let privacyOpens = 0;      // a slower answer for an earlier opening of the page draws nothing over a later one
+
+    async function openPrivacy() {
+        closeMenu();
+        if (!own) return;
+        const asked = turn;
+        const opening = ++privacyOpens;
+        const page = dialog('find-me-modal', 'Who can find me');
+        page.body.replaceChildren(el('p', 'text-secondary', 'Loading…'));
+        page.body.setAttribute('aria-busy', 'true');
+        page.modal.classList.add('active');
+        let privacy = null;
+        try { privacy = await request('/account/privacy'); } catch (_) { privacy = null; }
+        if (asked !== turn || opening !== privacyOpens) return;
+        drawPrivacy(page.body, privacy, asked);
+        page.body.removeAttribute('aria-busy');
+    }
+
     // ---- wiring ---------------------------------------------------------------------------------------------------
 
     function start() {
         const plan = document.getElementById('my-plan-btn');
         if (plan) plan.addEventListener('click', () => { openMyPlan().catch(() => {}); });
+        const findMe = document.getElementById('find-me-btn');
+        if (findMe) findMe.addEventListener('click', () => { openPrivacy().catch(() => {}); });
     }
 
-    window.AccountPages = { sessionKnown, openMyPlan, planRows, bytes };
+    window.AccountPages = { sessionKnown, openMyPlan, planRows, bytes, openPrivacy, privacyView, privacyChanges,
+        findableOf };
 
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
     else start();

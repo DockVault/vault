@@ -59,6 +59,8 @@ const fs = require('fs');
 const vm = require('vm');
 const menu = document.createElement('div'); menu.className = 'profile-menu active'; document.body.appendChild(menu);
 const item = document.createElement('button'); item.id = 'my-plan-btn'; item.hidden = true; menu.appendChild(item);
+const findItem = document.createElement('button'); findItem.id = 'find-me-btn'; findItem.hidden = true;
+menu.appendChild(findItem);
 const asked = [];
 let answers = {};
 global.apiRequest = async (path, options) => {
@@ -204,3 +206,230 @@ out({ failed, late: shown().text });
 """)
     assert got["failed"] == "Your plan could not be loaded. Try again in a moment."
     assert got["late"] == "", "an answer for an earlier sign-in draws nothing"
+
+
+# --------------------------------------------------------------------------- Who can find me
+
+PRIVACY = r"""
+const privacy = (over) => Object.assign({
+    findable_by: null, reachable_by: null,
+    default: { findable_by: 'contacts', reachable_by: 'contacts' },
+    in_force: { findable_by: 'contacts', reachable_by: 'contacts' },
+    directory_discovery: 'exact_username', share_with_contacts_only: true,
+    choices: { findable_by: ['anyone', 'contacts', 'nobody'], reachable_by: ['anyone', 'contacts'] },
+}, over || {});
+const page = () => {
+    const b = document.getElementById('find-me-modal-body');
+    const q = (sel) => b.querySelector(sel);
+    const sw = q('#privacy-findable'), hide = q('#privacy-hidden');
+    const label = (id) => { const l = b.querySelector('label[for="' + id + '"]'); return l ? l.textContent : null; };
+    const help = (input) => input && document.getElementById(input.getAttribute('aria-describedby'));
+    return { text: b.textContent, switchRole: sw && sw.getAttribute('role'), switchOn: sw && sw.checked,
+             switchOff: sw && sw.disabled, switchLabel: label('privacy-findable'),
+             switchHelp: help(sw) && help(sw).textContent, hidden: hide && hide.checked,
+             hideLabel: label('privacy-hidden'), hideHelp: help(hide) && help(hide).textContent,
+             radios: Array.from(b.querySelectorAll('input[type="radio"]'), (r) => [r.value, r.checked, label(r.id)]),
+             legends: Array.from(b.querySelectorAll('legend'), (l) => l.textContent),
+             status: q('.privacy-status') && q('.privacy-status').textContent };
+};
+const click = (sel) => { document.querySelector(sel).click(); };
+const tick = () => new Promise((r) => setTimeout(r, 0));
+"""
+
+
+def _privacy(body: str):
+    return _node(PRIVACY + body)
+
+
+def test_the_choices_are_read_as_the_person_sees_them():
+    got = _privacy("""
+out({
+  personal: P.privacyView(privacy()),
+  strangersOn: P.privacyView(privacy({ findable_by: 'anyone' })).switchOn,
+  hidden: P.privacyView(privacy({ findable_by: 'nobody' })),
+  prefix: P.privacyView(privacy({ directory_discovery: 'prefix', share_with_contacts_only: false,
+                                  default: { findable_by: 'anyone', reachable_by: 'anyone' } })),
+  off: P.privacyView(privacy({ directory_discovery: 'off' })).off,
+  findable: [P.findableOf(true, false), P.findableOf(false, false), P.findableOf(true, true),
+             P.findableOf(false, true)],
+  none: P.privacyView(null),
+});
+""")
+    personal = got["personal"]
+    assert personal["switchLabel"] == "Let people find me by my exact username"
+    assert personal["switchOn"] is False and personal["hidden"] is False, \
+        "under the personal default a person is found by their contacts only: the switch is off"
+    assert personal["contactsOnly"] is True and personal["reachable"] == "contacts"
+    assert got["strangersOn"] is True
+    assert got["hidden"]["hidden"] is True and got["hidden"]["switchOn"] is False
+    assert got["prefix"]["switchLabel"] == "Let people find me by my username or email address"
+    assert got["prefix"]["switchOn"] is True and got["prefix"]["reachable"] == "anyone"
+    assert got["off"] is True
+    assert got["findable"] == ["anyone", "contacts", "nobody", "nobody"], "hidden wins over the switch"
+    assert got["none"] is None
+
+
+def test_only_what_changed_is_sent_and_the_deployments_default_is_sent_as_the_default():
+    got = _privacy("""
+const p = privacy();
+out({
+  same: P.privacyChanges(p, { findable_by: 'contacts' }),
+  on: P.privacyChanges(p, { findable_by: 'anyone' }),
+  hide: P.privacyChanges(p, { findable_by: 'nobody', reachable_by: 'contacts' }),
+  backToDefault: P.privacyChanges(privacy({ findable_by: 'anyone' }), { findable_by: 'contacts' }),
+  ownKept: P.privacyChanges(privacy({ findable_by: 'contacts' }), { findable_by: 'contacts' }),
+  reach: P.privacyChanges(privacy({ default: { findable_by: 'anyone', reachable_by: 'anyone' } }),
+                          { reachable_by: 'contacts' }),
+});
+""")
+    assert got["same"] is None, "a person who changes nothing keeps following the deployment's default"
+    assert got["on"] == {"findable_by": "anyone"}
+    assert got["hide"] == {"findable_by": "nobody"}
+    assert got["backToDefault"] == {"findable_by": None}
+    assert got["ownKept"] is None
+    assert got["reach"] == {"reachable_by": "contacts"}
+
+
+def test_the_page_says_plainly_what_each_choice_does_and_saves_what_changed():
+    got = _privacy("""
+P.sessionKnown({ is_temp_session: false });
+answers = { 'GET /account/privacy': privacy() };
+findItem.click();
+await tick(); await tick();
+const first = page();
+document.querySelector('#privacy-findable').checked = true;
+answers['PUT /account/privacy'] = privacy({ findable_by: 'anyone',
+                                            in_force: { findable_by: 'anyone', reachable_by: 'contacts' } });
+let sent = null;
+const real = global.apiRequest;
+global.apiRequest = async (path, options) => {
+    if ((options || {}).method === 'PUT') sent = JSON.parse(options.body);
+    return real(path, options);
+};
+click('.privacy-actions .btn-primary');
+await tick(); await tick();
+const saved = page();
+const hide = document.querySelector('#privacy-hidden');
+hide.checked = true; hide.dispatch('change');
+const hiding = page();
+out({ first, sent, saved, hiding, modalTitle: document.getElementById('find-me-modal-title').textContent });
+""")
+    first = got["first"]
+    assert got["modalTitle"] == "Who can find me"
+    assert first["legends"] == ["Who can find you", "Who can share with you"]
+    assert first["switchRole"] == "switch" and first["switchOn"] is False and first["switchOff"] is False
+    assert first["switchLabel"] == "Let people find me by my exact username"
+    assert first["switchHelp"].startswith("On: anyone signed in here who types your username exactly can find you")
+    assert "Nobody but your contacts finds you by part of your name, and nobody by your email address." \
+        in first["switchHelp"]
+    assert first["switchHelp"].endswith('Off: only your contacts can find you. While "Hide me from my contacts too" '
+                                        'is on, this stays off.')
+    assert first["hideLabel"] == "Hide me from my contacts too" and first["hidden"] is False
+    assert first["hideHelp"].startswith("On: nobody can find you, your contacts included")
+    assert "They stay your contacts and may still share with you." in first["hideHelp"]
+    assert first["radios"] == [], "only contacts may share here: said, not offered as a choice"
+    assert "On this vault only your contacts can share with you" in first["text"]
+    assert got["sent"] == {"findable_by": "anyone"}
+    assert got["saved"]["status"] == "Saved." and got["saved"]["switchOn"] is True
+    assert got["hiding"]["switchOn"] is False and got["hiding"]["switchOff"] is True, \
+        "hiding from contacts too turns the switch off and holds it there"
+
+
+def test_who_may_share_is_a_choice_where_the_deployment_leaves_it_and_nobody_is_found_under_off():
+    got = _privacy("""
+P.sessionKnown({ is_temp_session: false });
+answers = { 'GET /account/privacy': privacy({ share_with_contacts_only: false, directory_discovery: 'off',
+                                              default: { findable_by: 'anyone', reachable_by: 'anyone' } }) };
+await P.openPrivacy();
+out(page());
+""")
+    assert got["radios"] == [["anyone", True, "Anyone who can find me"], ["contacts", False, "Only my contacts"]]
+    assert "Nobody can look people up on this vault, so nobody finds you" in got["text"]
+
+
+def test_a_temporary_credential_is_not_offered_the_page_and_sign_out_empties_it():
+    got = _privacy("""
+P.sessionKnown({ is_temp_session: true });
+const temporary = findItem.hidden;
+await P.openPrivacy();
+const tempAsked = asked.slice();
+P.sessionKnown({ is_temp_session: false });
+const shown = findItem.hidden;
+answers = { 'GET /account/privacy': privacy() };
+await P.openPrivacy();
+P.sessionKnown(null);
+out({ temporary, tempAsked, shown, after: findItem.hidden,
+      open: document.getElementById('find-me-modal').classList.contains('active'),
+      text: document.getElementById('find-me-modal-body').textContent });
+""")
+    assert got == {"temporary": True, "tempAsked": [], "shown": False, "after": True, "open": False, "text": ""}
+
+
+def test_the_menu_offers_who_can_find_me_hidden():
+    item = re.search(r'<button[^>]*id="find-me-btn"[^>]*>', INDEX)
+    assert item and " hidden" in item.group(0) and 'type="button"' in item.group(0)
+    assert INDEX.index('id="find-me-btn"') < INDEX.index('id="dropdown-logout-btn"')
+    assert "/account/privacy" in JS
+
+
+def test_a_second_save_starts_from_what_the_first_kept_and_the_share_choice_is_sent():
+    got = _privacy("""
+P.sessionKnown({ is_temp_session: false });
+const open = privacy({ share_with_contacts_only: false, directory_discovery: 'prefix',
+                       default: { findable_by: 'anyone', reachable_by: 'anyone' },
+                       in_force: { findable_by: 'anyone', reachable_by: 'anyone' } });
+answers = { 'GET /account/privacy': open };
+await P.openPrivacy();
+const help = document.getElementById('privacy-findable-help').textContent;
+const bodies = [];
+const real = global.apiRequest;
+global.apiRequest = async (path, options) => {
+    if ((options || {}).method === 'PUT') bodies.push(JSON.parse(options.body));
+    return real(path, options);
+};
+const kept = { findable_by: 'anyone', reachable_by: 'contacts' };
+answers['PUT /account/privacy'] = Object.assign({}, open, { reachable_by: 'contacts', in_force: kept });
+document.getElementById('privacy-reach-contacts').checked = true;
+document.getElementById('privacy-reach-anyone').checked = false;
+click('.privacy-actions .btn-primary');
+await tick(); await tick();
+const first = page().status;
+click('.privacy-actions .btn-primary');          // nothing changed since: nothing is sent
+await tick(); await tick();
+out({ help, bodies, first, second: page().status });
+""")
+    assert got["help"].startswith("On: anyone signed in here can find you by the start of your username or email "
+                                  "address, and ask to add you as a contact.")
+    assert got["bodies"] == [{"reachable_by": "contacts"}]
+    assert got["first"] == "Saved."
+    assert got["second"] == "Nothing to save: these are your choices already."
+
+
+def test_a_save_answered_after_sign_out_or_a_slower_opening_draws_nothing():
+    got = _privacy("""
+P.sessionKnown({ is_temp_session: false });
+answers = { 'GET /account/privacy': privacy() };
+await P.openPrivacy();
+document.querySelector('#privacy-findable').checked = true;
+let release;
+global.apiRequest = (path, options) => new Promise((r) => { release = r; });
+click('.privacy-actions .btn-primary');
+const statusBefore = page().status;
+P.sessionKnown(null);
+release(privacy({ findable_by: 'anyone' }));
+await tick(); await tick();
+const afterSignOut = document.getElementById('find-me-modal-body').textContent;
+P.sessionKnown({ is_temp_session: false });
+const slow = [];
+global.apiRequest = () => new Promise((r) => { slow.push(r); });
+const first = P.openPrivacy();
+const second = P.openPrivacy();
+slow[1](privacy({ findable_by: 'anyone' }));
+await second;
+slow[0](privacy());
+await first;
+out({ statusBefore, afterSignOut, switchOn: document.querySelector('#privacy-findable').checked });
+""")
+    assert got["statusBefore"] == "Saving…"
+    assert got["afterSignOut"] == "", "an answer after sign-out draws nothing"
+    assert got["switchOn"] is True, "the later opening's answer stands"
