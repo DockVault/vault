@@ -47,6 +47,8 @@ from typing import Optional
 
 from sqlalchemy import text
 
+from app.core import settings_store
+
 KEY = "compliance-records"
 TABLE = "data_requirements"
 # The first release with compliance access: the oldest that can be rolled back to while its records must be kept.
@@ -179,6 +181,7 @@ def ensure(db, *, now: Optional[datetime] = None) -> None:
             connection = db.connection()
             point = connection.begin_nested()
             connection.execute(text("SELECT pg_advisory_xact_lock_shared(:c, :k)"), {"c": LOCK[0], "k": LOCK[1]})
+            settings_store.forget(db)
             connection.execute(text(_INSERT + "NOTHING"), _params(now or _utcnow()))
         else:
             db.execute(text(_INSERT + "NOTHING"), _params(now or _utcnow()))
@@ -214,6 +217,7 @@ def restored(db, newest: Optional[datetime], *, now: Optional[datetime] = None) 
         return True
     connection = db.connection()
     connection.execute(text("SELECT pg_advisory_xact_lock_shared(:c, :k)"), {"c": LOCK[0], "k": LOCK[1]})
+    settings_store.forget(db)
     point = connection.begin_nested()
     try:
         connection.execute(text(_INSERT + "NOTHING"), params)
@@ -234,7 +238,9 @@ def _take_alone(db) -> bool:
     a row of the compliance category holds it shared. Always True outside Postgres."""
     if not _postgres(db):
         return True
-    return bool(db.execute(text("SELECT pg_try_advisory_xact_lock(:c, :k)"), {"c": LOCK[0], "k": LOCK[1]}).scalar())
+    got = bool(db.execute(text("SELECT pg_try_advisory_xact_lock(:c, :k)"), {"c": LOCK[0], "k": LOCK[1]}).scalar())
+    settings_store.forget(db)
+    return got
 
 
 def sync(db, *, now: Optional[datetime] = None) -> Optional[bool]:

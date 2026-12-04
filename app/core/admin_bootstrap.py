@@ -39,7 +39,8 @@ def bootstrap_admin(db) -> str:
 
     def _mark(how):
         if not _marked():
-            db.add(SystemSetting(key=ADMIN_BOOTSTRAP_MARKER, value={"how": how}))
+            from app.core import settings_store
+            settings_store.write(db, ADMIN_BOOTSTRAP_MARKER, {"how": how})
 
     # Already bootstrapped once -> never seed again (this is the injection this closes).
     if _marked():

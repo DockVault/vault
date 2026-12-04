@@ -474,10 +474,10 @@ def ceiling_bytes(settings=None) -> int:
 
 
 def stored_settings(db) -> dict:
-    """The general settings store (``system_settings`` 'global'), read from ``db``; empty when never saved."""
-    from app.core.models import SystemSetting
-    row = db.query(SystemSetting.value).filter(SystemSetting.key == "global").first()
-    return dict(row[0]) if row is not None and isinstance(row[0], dict) else {}
+    """The general settings store (``system_settings`` 'global'), read from ``db``; empty when never saved. Read once
+    per transaction (app/core/settings_store.py)."""
+    from app.core import settings_store
+    return settings_store.global_settings(db)
 
 
 def key_locked(key: str) -> bool:
@@ -713,6 +713,8 @@ def take_vault_turn(db, owner_id) -> None:
     if _on_postgres(db):
         from sqlalchemy import text
         db.execute(text("SELECT pg_advisory_xact_lock(:c, hashtext(:k))"), {"c": VAULTS_LOCK, "k": str(owner_id)})
+        from app.core import settings_store
+        settings_store.forget(db)
 
 
 def take_zero_knowledge_turn(db) -> None:
@@ -726,6 +728,8 @@ def take_zero_knowledge_turn(db) -> None:
         from sqlalchemy import text
         db.execute(text("SELECT pg_advisory_xact_lock(:c, :k)"),
                    {"c": ZERO_KNOWLEDGE_LOCK[0], "k": ZERO_KNOWLEDGE_LOCK[1]})
+        from app.core import settings_store
+        settings_store.forget(db)
 
 
 def take_stored_turn(db, owner_id) -> None:
@@ -735,13 +739,18 @@ def take_stored_turn(db, owner_id) -> None:
     if _on_postgres(db):
         from sqlalchemy import text
         db.execute(text("SELECT pg_advisory_xact_lock(:c, hashtext(:k))"), {"c": STORED_LOCK, "k": str(owner_id)})
+        from app.core import settings_store
+        settings_store.forget(db)
 
 
-def recheck_vault_count(db, owner, limits: Limits) -> Optional[str]:
+def recheck_vault_count(db, owner, limits) -> Optional[str]:
     """In a create's transaction, just before its vault is added: take the owner's turn (always: the allocation
     budget is asked under it next) and count again. The refusal when the owner is at their vault count (``db`` rolled
-    back, the turn let go), else None."""
+    back, the turn let go), else None. ``limits``: the owner's Limits, or a callable that works them out, called
+    once the turn is taken, so a default saved while the create waited for it is the one that holds."""
     take_vault_turn(db, owner.id)
+    if callable(limits):
+        limits = limits()
     if limits.vaults is None:
         return None
     owned = owned_vaults(db, owner.id)
@@ -760,10 +769,11 @@ def recheck_entitled(db, owner, column: str) -> bool:
     from app.core.models import User
     if column not in ENTITLEMENT_COLUMNS:
         raise KeyError(column)
+    from app.core import settings_store
     own = db.query(getattr(User, column)).filter(User.id == owner.id).scalar()
     if own is not None:
         return bool(own)
-    return defaults(stored_settings(db))[column]
+    return defaults(settings_store.fresh_global_settings(db))[column]
 
 
 # --------------------------------------------------------------------------- the settings registry

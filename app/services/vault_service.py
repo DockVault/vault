@@ -176,13 +176,10 @@ def deployment_storage_limit_bytes(db):
     a lower live limit ('deployment_storage_limit_gb' in the global settings blob) from the
     admin panel. A settings read that fails falls back to the env ceiling alone rather than to
     'unlimited' — a database hiccup must not quietly remove the storage limit."""
-    from app.core import storage_quota
-    from app.core.models import SystemSetting
+    from app.core import settings_store, storage_quota
     stored = None
     try:
-        row = db.query(SystemSetting).filter(SystemSetting.key == "global").first()
-        if row and row.value:
-            stored = row.value.get("deployment_storage_limit_gb")
+        stored = settings_store.global_settings(db).get("deployment_storage_limit_gb")
     except Exception:
         stored = None
     return storage_quota.deployment_limit_bytes(settings.max_storage_gb, stored)
@@ -811,10 +808,9 @@ class VaultService:
 
         # Master kill-switch: if the feature is turned OFF, outstanding passcodes stop working (defense
         # in depth — an admin can disable redemption org-wide, e.g. on a suspected passcode leak).
-        from app.core import temp_passcode_policy
-        from app.core.models import SystemSetting, TempCredentialVaultAccess
-        _pol = self.db.query(SystemSetting).filter(SystemSetting.key == "global").first()
-        if not temp_passcode_policy.passcodes_enabled((_pol.value or {}) if (_pol and _pol.value) else {}):
+        from app.core import settings_store, temp_passcode_policy
+        from app.core.models import TempCredentialVaultAccess
+        if not temp_passcode_policy.passcodes_enabled(settings_store.global_settings(self.db)):
             _fail("disabled", "Temporary vault passcodes are disabled")
         grant = self.db.query(TempCredentialVaultAccess).filter(
             TempCredentialVaultAccess.temp_credential_id == user._temp_cred_id,
@@ -1852,6 +1848,10 @@ class VaultService:
                 with self._waiting_longer():
                     self.db.execute(text("SELECT pg_advisory_xact_lock(:c, :k)"),
                                     {"c": STORAGE_TURN[0], "k": STORAGE_TURN[1]})
+                from app.core import settings_store
+                settings_store.forget(self.db)
+                # Asked again under the turn: a limit saved while this finish waited for it is the one that holds.
+                cap = deployment_storage_limit_bytes(self.db)
             self.db.info[STORAGE_TURN_TAKEN] = (self.db.get_transaction(), cap)
         if owner_of is not None:
             self.owner_limits(owner_of)
@@ -1882,6 +1882,9 @@ class VaultService:
             if limits.stored_limit is not None:
                 with self._waiting_longer():
                     account_limits.take_stored_turn(self.db, owner.id)
+                # Asked again under the turn: the deployment's defaults as they are now.
+                limits = account_limits.effective_limits(
+                    self.db, owner, exempt=account_limits.exempt_where_they_sign_in(owner))
         decided = (owner, limits)
         self.db.info[OWNER_TURN_TAKEN] = (txn, owner_id, decided)
         return decided

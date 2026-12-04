@@ -559,6 +559,8 @@ def lock_policies(db) -> None:
     from sqlalchemy import text
     if db.bind is not None and db.bind.dialect.name == "postgresql":
         db.execute(text("SELECT pg_advisory_xact_lock(:cls, :key)"), {"cls": _LOCK_CLASS, "key": _LOCK_KEY})
+        from app.core import settings_store
+        settings_store.forget(db)
 
 
 def write_version(db, levels: Mapping[str, str], *, previous: Optional[Policy], reason: str,

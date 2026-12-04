@@ -237,17 +237,13 @@ def record(db, *, new_database: bool, profile: Optional[str] = None) -> Optional
 
     A once-only step of the start: run it holding the start's turn (app/core/one_at_a_time.py), so that processes
     starting together write one Activity row. The record is what a check of a release going back will read."""
-    from app.core.models import SystemSetting
+    from app.core import settings_store
 
     profile = profile or current()
     before = recorded(db)
     if before is None and not new_database:
         before = STANDARD
-    row = db.get(SystemSetting, RECORD_KEY)
-    if row is None:
-        db.add(SystemSetting(key=RECORD_KEY, value={"profile": profile}))
-    else:
-        row.value = {"profile": profile}
+    settings_store.write(db, RECORD_KEY, {"profile": profile})
     if before is None or before == profile:
         db.commit()
         return None

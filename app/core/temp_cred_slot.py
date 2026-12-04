@@ -104,7 +104,8 @@ def backfill_released_slots(db) -> int:
         {TemporaryCredential.slot_released_at: func.coalesce(TemporaryCredential.used_at, now)},
         synchronize_session=False,
     )
-    db.add(SystemSetting(key=_BACKFILL_MARKER_KEY, value={"rows": updated}))
+    from app.core import settings_store
+    settings_store.write(db, _BACKFILL_MARKER_KEY, {"rows": updated})
     db.commit()
     return updated
 

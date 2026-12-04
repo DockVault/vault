@@ -375,11 +375,9 @@ class PermissionService:
     def _sharing_enabled(self) -> bool:
         """The deployment-wide sharing master switch, read from SystemSetting('global'). Fail-closed:
         an absent/unreadable setting or any error returns False (no share access)."""
-        from app.core import sharing_policy
-        from app.core.models import SystemSetting
+        from app.core import settings_store, sharing_policy
         try:
-            row = self.db.query(SystemSetting).filter(SystemSetting.key == 'global').first()
-            cfg = (row.value or {}) if (row and row.value) else {}
+            cfg = settings_store.global_settings(self.db)
         except Exception:
             cfg = {}
         return sharing_policy.sharing_enabled(cfg)

@@ -706,18 +706,14 @@ def _removed(db) -> dict:
 def record_algorithm_change(db, old_names, new_names, *, now: Optional[datetime] = None) -> None:
     """Remember when an algorithm left the allowed list (and forget it when it returns), in the caller's
     transaction, so a key of that algorithm stays usable for ALG_GRACE_DAYS."""
-    from app.core.models import SystemSetting
+    from app.core import settings_store
     now = now or datetime.utcnow()
     removed = _removed(db)
     for name in set(old_names or ()) - set(new_names or ()):
         removed[name] = now.isoformat()
     for name in set(new_names or ()):
         removed.pop(name, None)
-    row = db.query(SystemSetting).filter(SystemSetting.key == ALG_REMOVED_KEY).first()
-    if row is None:
-        db.add(SystemSetting(key=ALG_REMOVED_KEY, value=json.dumps(removed)))
-    else:
-        row.value = json.dumps(removed)
+    settings_store.write(db, ALG_REMOVED_KEY, json.dumps(removed))
 
 
 def algorithm_usable(db, cose_alg: int, *, now: Optional[datetime] = None) -> Tuple[bool, bool]:

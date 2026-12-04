@@ -630,6 +630,8 @@ def take_pair_turn(db, a, b) -> None:
         first, second = ordered(a, b)
         db.execute(text("SELECT pg_advisory_xact_lock(:c, hashtext(:k))"),
                    {"c": PAIR_LOCK, "k": f"{first}:{second}"})
+        from app.core import settings_store
+        settings_store.forget(db)
 
 
 def are_contacts(db, a, b) -> bool:

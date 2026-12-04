@@ -37,6 +37,7 @@ def relabel_name_index_keys(db) -> int:
 
     # Mark done even when nothing needed relabelling, so the table is never scanned again. Same
     # transaction as the update: they persist together or not at all.
-    db.add(SystemSetting(key=_MARKER_KEY, value={"rows": int(relabelled or 0)}))
+    from app.core import settings_store
+    settings_store.write(db, _MARKER_KEY, {"rows": int(relabelled or 0)})
     db.commit()
     return int(relabelled or 0)

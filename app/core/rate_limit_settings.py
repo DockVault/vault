@@ -454,12 +454,11 @@ class _EffectiveCache:
 
 
 def _load_global_blob() -> Mapping:
+    from app.core import settings_store
     from app.core.database import SessionLocal
-    from app.core.models import SystemSetting
     db = SessionLocal()
     try:
-        row = db.query(SystemSetting).filter(SystemSetting.key == "global").first()
-        return dict(row.value) if row and row.value else {}
+        return settings_store.global_settings(db)
     finally:
         db.close()
 

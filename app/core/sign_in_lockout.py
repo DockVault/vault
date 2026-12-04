@@ -266,6 +266,8 @@ def take_sessions_turn(db, user_id, *, busy: bool = False) -> None:
     try:
         db.execute(text("SELECT pg_advisory_xact_lock(:cls, hashtext(:account))"),
                    {"cls": _SESSIONS_TURN_LOCK_CLASS, "account": str(user_id)})
+        from app.core import settings_store
+        settings_store.forget(db)
     except OperationalError as exc:
         if busy and getattr(getattr(exc, "orig", None), "pgcode", None) == "55P03":   # lock_not_available
             db.rollback()
@@ -277,14 +279,17 @@ def _wait_for_turn(db, lock_class, key, write_nothing) -> None:
     """take_turn's wait, for any turn: a transaction-scoped advisory lock of ``lock_class`` on ``key``
     on PostgreSQL, elsewhere the database's write lock, taken by ``write_nothing``. Raises Busy, with
     the transaction rolled back, when it did not come within TURN_WAIT_SECONDS."""
+    from app.core import settings_store
     if db.get_bind().dialect.name != "postgresql":
         db.execute(text(write_nothing))
+        settings_store.forget(db)
         return
     from sqlalchemy.exc import OperationalError
     was = db.execute(text("SELECT current_setting('lock_timeout')")).scalar()
     db.execute(text("SELECT set_config('lock_timeout', :wait, true)"), {"wait": f"{int(TURN_WAIT_SECONDS)}s"})
     try:
         db.execute(text("SELECT pg_advisory_xact_lock(:cls, hashtext(:key))"), {"cls": lock_class, "key": key})
+        settings_store.forget(db)
     except OperationalError as exc:
         db.rollback()
         if getattr(getattr(exc, "orig", None), "pgcode", None) == "55P03":   # lock_not_available

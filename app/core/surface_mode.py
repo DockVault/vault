@@ -30,16 +30,13 @@ def end_sessions_on_a_new_mode(db, mode: Optional[str] = None) -> Optional[int]:
     is the same (then only a missing record is written). Commits. A new database's first start ends nothing and
     writes no Activity row."""
     from app.core import surfaces
-    from app.core.models import ActiveSession, SystemSetting
+    from app.core import settings_store
+    from app.core.models import ActiveSession
 
     mode = mode or surfaces.deployment_mode()
     recorded = recorded_mode(db)
     before = recorded or _BEFORE_THE_SETTING
-    row = db.get(SystemSetting, MODE_KEY)
-    if row is None:
-        db.add(SystemSetting(key=MODE_KEY, value={"mode": mode}))
-    else:
-        row.value = {"mode": mode}
+    settings_store.write(db, MODE_KEY, {"mode": mode})
     if before == mode:
         db.commit()
         return None

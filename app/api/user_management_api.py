@@ -991,15 +991,11 @@ async def create_temp_credential_for_user(
     # vault — the target can mint a scoped credential for themselves instead. (Scoped/self-service +
     # delegated + all-vaults/unrestricted mints enforce this inside create_temporary_credential, using
     # the same user_reaches_active_zk_vault check.)
-    from app.core import temp_passcode_policy
-    from app.core.models import SystemSetting
+    from app.core import settings_store, temp_passcode_policy
     from app.services.auth_service import user_reaches_active_zk_vault
-    _pol_row = db.query(SystemSetting).filter(SystemSetting.key == "global").first()
     # A malformed settings blob is read as an empty one rather than crashing the mint, matching
     # the other two "global" policy reads on this path. The documented default still applies.
-    _pol_raw = _pol_row.value if _pol_row is not None else {}
-    if not isinstance(_pol_raw, dict):
-        _pol_raw = {}
+    _pol_raw = settings_store.global_settings(db)
     if (not temp_passcode_policy.allow_zk_vaults(_pol_raw)
             and user_reaches_active_zk_vault(db, user_id)):
         raise HTTPException(

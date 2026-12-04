@@ -21,7 +21,6 @@ from app.config.effective import get_effective_branding, branding_public_payload
 from app.core import deployment_profile
 from app.core.account_policy import effective_account_policy
 from app.core.database import get_db
-from app.core.models import SystemSetting
 
 router = APIRouter(tags=["Information"])
 
@@ -148,8 +147,8 @@ async def get_login_policy(db: Session = Depends(get_db)):
 
     **No authentication required** — the label the login form shows is not sensitive.
     """
-    row = db.query(SystemSetting).filter(SystemSetting.key == "global").first()
-    policy = effective_account_policy(row.value if row else None)
+    from app.core import settings_store
+    policy = effective_account_policy(settings_store.global_settings(db))
     return {"login_identifier": policy["login_identifier"]}
 
 

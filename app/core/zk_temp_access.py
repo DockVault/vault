@@ -13,7 +13,6 @@ from sqlalchemy import or_, select
 
 from app.core.admin_power import acts_as_admin
 from app.core.models import (
-    SystemSetting,
     TempCredentialVaultAccess,
     TemporaryCredential,
     Vault,
@@ -41,11 +40,8 @@ def temp_zk_policy_allows(db) -> bool:
     authorization path.  The existing policy intentionally defaults ZK temporary
     access to allowed and only an explicit ``False`` disables it.
     """
-    row = db.query(SystemSetting).filter(SystemSetting.key == "global").first()
-    raw = row.value if row is not None else {}
-    if not isinstance(raw, dict):
-        raw = {}
-    return effective_policy(raw)["temp_cred_allow_zk_vaults"]
+    from app.core import settings_store
+    return effective_policy(settings_store.global_settings(db))["temp_cred_allow_zk_vaults"]
 
 
 def _member_permissions(db, vault, user_id):

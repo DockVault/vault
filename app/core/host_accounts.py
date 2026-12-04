@@ -204,7 +204,9 @@ def take_the_places_turn(db) -> None:
     if not _on_postgres(db):
         return
     from sqlalchemy import text
+    from app.core import settings_store
     db.execute(text("SELECT pg_advisory_xact_lock(:c, :k)"), {"c": PLACES_LOCK[0], "k": PLACES_LOCK[1]})
+    settings_store.forget(db)
 
 
 # The indexes of the places' counts (places_taken) and of the lookups of an address an invitation waiting holds,

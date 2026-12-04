@@ -284,8 +284,9 @@ def _add_row(db, action: str, details: dict, *, by_operator: bool) -> None:
 def _close(db, row, value: dict, reason: str, now: datetime) -> int:
     """Close the record ``value`` with ``reason``, end the admin surface's sessions and add the row. In the caller's
     transaction; returns how many sessions ended."""
+    from app.core import settings_store
     ended = _end_admin_sessions(db)
-    row.value = {**value, "closed_at": _iso(now), "reason": reason}
+    settings_store.write(db, RUN_KEY, {**value, "closed_at": _iso(now), "reason": reason})
     details = {"run_id": value.get("run"), "reason": reason, "terminated_count": ended}
     if reason == STOPPED_REASON:
         _add_row(db, STOPPED, details, by_operator=True)       # the server's operator stopped it
@@ -304,7 +305,7 @@ def open_run(db, run: Run, *, port: int, now: datetime = None) -> int:
     is closed (with its row), every earlier session of the admin surface ends, and the "started" row is written, as
     the server's operator's. Commits; anything that fails leaves nothing written, and the caller must not serve.
     Returns how many sessions ended."""
-    from app.core.models import SystemSetting
+    from app.core import settings_store
     now = now or datetime.now(timezone.utc)
     row, value = _held(db)
     if is_open(value) and value.get("run") != run.id:
@@ -313,10 +314,7 @@ def open_run(db, run: Run, *, port: int, now: datetime = None) -> int:
     from app.core.credential_changes import HOST_OPERATOR
     record = {"run": run.id, "until": _iso(run.until), "port": int(port), "by": HOST_OPERATOR, "boot": run.boot,
               "opened_at": _iso(now), "beat": _iso(now), "closed_at": None, "reason": None}
-    if row is None:
-        db.add(SystemSetting(key=RUN_KEY, value=record))
-    else:
-        row.value = record
+    settings_store.write(db, RUN_KEY, record)
     minutes = max(1, int(round((run.until - now).total_seconds() / 60.0)))
     _add_row(db, STARTED, {"run_id": run.id, "window_minutes": minutes, "ends_at": _iso(run.until), "port": int(port),
                            "terminated_count": ended}, by_operator=True)
@@ -346,7 +344,8 @@ def beat(db, run: Run, *, now: datetime = None) -> bool:
     if not (is_open(value) and value.get("run") == run.id):
         db.rollback()
         return False
-    row.value = {**value, "beat": _iso(now)}
+    from app.core import settings_store
+    settings_store.write(db, RUN_KEY, {**value, "beat": _iso(now)})
     db.commit()
     return True
 

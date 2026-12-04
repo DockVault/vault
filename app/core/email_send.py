@@ -21,7 +21,6 @@ from sqlalchemy.orm import Session
 # The single global settings blob that held the SMTP config before sending profiles existed. System
 # mail falls back to it when no default profile is configured, so an already-running deployment keeps
 # sending during and after the switch to profiles.
-_LEGACY_SETTINGS_KEY = "global"
 
 
 class EmailSendError(Exception):
@@ -84,10 +83,9 @@ def _profile_to_cfg(p) -> dict:
 
 
 def _legacy_cfg(db: Session) -> dict:
-    from app.core.models import SystemSetting
+    from app.core import settings_store
     from app.core.security import decrypt_secret
-    row = db.query(SystemSetting).filter(SystemSetting.key == _LEGACY_SETTINGS_KEY).first()
-    cfg = dict(row.value) if row and row.value else {}
+    cfg = settings_store.global_settings(db)
     return {
         "smtp_server": cfg.get("smtp_server") or "",
         "smtp_port": cfg.get("smtp_port") or 587,

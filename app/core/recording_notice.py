@@ -260,9 +260,8 @@ _cache: dict = {"at": None, "value": None}
 
 
 def _stated(db) -> dict:
-    from app.core.models import SystemSetting
-    row = db.query(SystemSetting.value).filter(SystemSetting.key == "global").first()
-    value = row[0] if row and isinstance(row[0], dict) else {}
+    from app.core import settings_store
+    value = settings_store.global_settings(db)
     out = {}
     for key in NOTICE_KEYS:
         text = value.get(key)

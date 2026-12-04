@@ -351,8 +351,10 @@ def take_turn(db, *, shared: bool) -> None:
     if bind is None or bind.dialect.name != "postgresql":
         return
     params = {"c": HOLD_TURN[0], "k": HOLD_TURN[1]}
+    from app.core import settings_store
     if shared:
         db.execute(sql("SELECT pg_advisory_xact_lock_shared(:c, :k)"), params)
+        settings_store.forget(db)
         return
     from sqlalchemy.exc import DBAPIError
     wait_ms = int(TURN_WAIT_SECONDS * 1000)
@@ -368,10 +370,11 @@ def take_turn(db, *, shared: bool) -> None:
             raise TurnBusy() from None
         raise
     point.commit()
+    settings_store.forget(db)
     db.execute(sql("SELECT set_config('lock_timeout', :lock, true), set_config('statement_timeout', :stmt, true)"),
                {"lock": before[0], "stmt": before[1]})
     # Had: the deletion steps may start again once this transaction ends (want_turn).
-    db.execute(sql("DELETE FROM system_settings WHERE key = :k"), {"k": TURN_WANTED})
+    settings_store.remove(db, TURN_WANTED)
 
 
 # A step that gave up waiting for the turn (TurnBusy) says so (want_turn): until it has had the turn, or for
@@ -384,8 +387,8 @@ TURN_WANTED_MINUTES = 10
 def want_turn() -> None:
     """Say, in a transaction of its own, that a step that makes a hold stand or opens a case gave up waiting for the
     turn (see TURN_WANTED). Nothing outside PostgreSQL. Never raises."""
+    from app.core import settings_store
     from app.core.database import SessionLocal
-    from app.core.models import SystemSetting
     db = None
     try:
         db = SessionLocal()
@@ -393,11 +396,7 @@ def want_turn() -> None:
         if bind is None or bind.dialect.name != "postgresql":
             return
         until = {"until": (utcnow() + timedelta(minutes=TURN_WANTED_MINUTES)).isoformat()}
-        row = db.get(SystemSetting, TURN_WANTED)
-        if row is None:
-            db.add(SystemSetting(key=TURN_WANTED, value=until))
-        else:
-            row.value = until
+        settings_store.write(db, TURN_WANTED, until)
         db.commit()
     except Exception:  # noqa: BLE001 -- the step asked again still waits its turn, only behind more deletion steps
         if db is not None:

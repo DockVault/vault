@@ -127,8 +127,8 @@ def _write_first_retention_request(w, days: int, now: datetime, state: dict) -> 
         change = db.get(Change, uuid.UUID(scheduled["change_id"]))
         audit_row = str(rows[0].id)
     if marker is None:
-        db.add(SystemSetting(key=audit_retention.MARKER, value={"at": fmt.time_text(now), "days": days,
-                                                                "scheduled": True}))
+        from app.core import settings_store
+        settings_store.write(db, audit_retention.MARKER, {"at": fmt.time_text(now), "days": days, "scheduled": True})
     delay = timedelta(days=pol.delay_days(state))
     seal = w.append("request", detail=_setting_request(str(change.id), pol.MAX_DAYS, 0, days, delay, audit_row,
                                                        by="server", user_id=None))

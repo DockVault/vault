@@ -1121,12 +1121,9 @@ class AuthService:
 
         # Org policy: may a zero-knowledge vault be in a temp credential's scope at all? Read once here
         # and reused below (the selected-mode per-vault loop + the passcode block).
+        from app.core import settings_store
         from app.core import temp_passcode_policy as _tpp
-        from app.core.models import SystemSetting as _PolSS
-        _pol_row = self.db.query(_PolSS).filter(_PolSS.key == 'global').first()
-        _pol_raw = _pol_row.value if _pol_row is not None else {}
-        if not isinstance(_pol_raw, dict):
-            _pol_raw = {}
+        _pol_raw = settings_store.global_settings(self.db)
         _tp_policy = _tpp.effective_policy(_pol_raw)
 
         # Per-user cap on ACTIVE temporary credentials: a single account cannot
@@ -1155,6 +1152,7 @@ class AuthService:
                 self.db.execute(
                     _sql_text("SELECT pg_advisory_xact_lock(:cls, hashtext(:uid))"),
                     {"cls": _TEMP_CRED_CAP_ADVISORY_CLASS, "uid": str(user_id)})
+                settings_store.forget(self.db)
                 _active_temp = self.db.query(TemporaryCredential).filter(
                     TemporaryCredential.user_id == user_id,
                     *outstanding_conditions(TemporaryCredential, datetime.utcnow()),
@@ -1937,10 +1935,10 @@ class AuthService:
         (the env value) when absent / non-positive / unreadable. Lets the admin Settings UI tune the
         login limits without a redeploy. FAILS SAFE to `default` so a settings-read hiccup (e.g. a
         pre-migration DB) can never break login."""
-        from app.core.models import SystemSetting
+        from app.core import settings_store
         try:
-            row = self.db.query(SystemSetting).filter(SystemSetting.key == "global").first()
-            n = int((row.value or {}).get(key)) if (row and row.value) else 0
+            blob = settings_store.global_settings(self.db)
+            n = int(blob.get(key)) if blob else 0
             return n if n > 0 else default
         except Exception:  # noqa: BLE001 — fail safe to the env default; login must not break
             return default

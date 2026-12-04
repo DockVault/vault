@@ -986,7 +986,7 @@ THROUGH_THE_OVERLAY = {"overlay", "_account_policy", "effective_account_policy"}
 # What keeps the dict it is given: through the overlay when its first argument is.
 THROUGH_WHEN_GIVEN = {"apply_signup_ceiling"}
 # The calls that give the general settings as saved (a read of a key the source does not name counts on them).
-AS_SAVED = {"stored_settings", "_settings_blob", "_global_settings_blob"}
+AS_SAVED = {"stored_settings", "_settings_blob", "_global_settings_blob", "global_settings", "fresh_global_settings"}
 # Where code reads a pinned key otherwise, and why that is right. Each must still read one: an entry left over fails.
 READS_AS_SAVED = {
     ("api/api_server.py", "_validate_settings_payload"): "the body of a save, checked before it is stored",
@@ -1007,6 +1007,8 @@ READS_AS_SAVED = {
     ("core/zero_knowledge_rules.py", "settle_switches"): "the body of a save",
     ("core/settings_bootstrap.py", "settings_to_add"):
         "whether a key is saved at all, so a fresh install adds only what is not: no value is read",
+    ("api/api_server.py", "_setting_int"): "the key its caller names: the session timeout, no pinned one",
+    ("services/auth_service.py", "_global_setting"): "the key its caller names (nothing calls it now)",
 }
 
 

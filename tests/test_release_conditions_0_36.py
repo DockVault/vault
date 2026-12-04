@@ -318,7 +318,9 @@ def test_the_reset_switch_and_the_restored_sign_in_are_the_codes_own():
     server = (ROOT / "app" / "api" / "api_server.py").read_text(encoding="utf-8")
     assert '_SETTINGS_KEY = "global"' in server
     policy = server[server.index("\ndef _account_policy(db: Session) -> dict:"):]
-    assert "SystemSetting.key == _SETTINGS_KEY" in policy[:policy.index("\ndef ", 1)]
+    assert "settings_store.global_settings(db)" in policy[:policy.index("\ndef ", 1)]
+    from app.core import settings_store
+    assert settings_store.GLOBAL == "global"
     assert account_policy.effective_account_policy(None)["password_reset_enabled"] is False
     assert ("COALESCE((SELECT value->>'password_reset_enabled' FROM system_settings WHERE key = 'global'), 'false')"
             in rc.DETECT["provider-only-accounts"])

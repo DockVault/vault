@@ -55,6 +55,7 @@ from app.core import note_link_policy
 from app.core import receiver_policy
 from app.core import storage_quota
 from app.core import account_limits
+from app.core import settings_store
 from app.core import contacts
 from app.core import file_expiry
 from app.core.admin_power import acts_as_admin, acts_as_interactive_admin, holds_admin_role, is_admin_role
@@ -670,14 +671,13 @@ def _api_rate_limit_deployment_defaults() -> dict:
 
 def _load_stored_api_rate_limit_overrides() -> dict:
     from app.core.database import SessionLocal
-    from app.core.models import SystemSetting
 
     db = SessionLocal()
     try:
-        row = db.query(SystemSetting).filter(SystemSetting.key == "global").first()
+        blob = settings_store.global_settings(db)
         # A limit the deployment locked (SETTINGS_LOCKED_KEYS) keeps its deployment value.
         from app.core.rate_limit_settings import unlocked_overrides
-        return dict(unlocked_overrides(dict(row.value))) if row and row.value else {}
+        return dict(unlocked_overrides(blob)) if blob else {}
     finally:
         db.close()
 
@@ -2573,10 +2573,8 @@ def set_update_settings_endpoint(payload: dict, request: Request,
         raise HTTPException(status_code=400, detail="interval_minutes is required")
     minutes = update_check.clamp_interval_minutes(raw)
     row = db.query(SystemSetting).filter(SystemSetting.key == _UPDATE_SETTINGS_KEY).first()
-    if row is None:
-        db.add(SystemSetting(key=_UPDATE_SETTINGS_KEY, value={"interval_minutes": minutes}))
-    else:
-        row.value = {**(dict(row.value) if row.value else {}), "interval_minutes": minutes}
+    settings_store.write(db, _UPDATE_SETTINGS_KEY,
+                         {**(dict(row.value) if (row and row.value) else {}), "interval_minutes": minutes})
     db.commit()
     try:
         AuditLogger(db).log_action(action="update_settings_updated", status="success", user=current_user,
@@ -3726,10 +3724,8 @@ def _directory_search_scope(db: Session) -> str:
     non-EXTERNAL account is findable by a vault sharer) or 'same_department' (only accounts sharing
     at least one group/department with the caller). Unset/invalid -> 'deployment' (today's behavior); under the
     personal profile, 'deployment' (app/core/policy_settings.py)."""
-    from app.core.models import SystemSetting
     from app.core import policy_settings
-    row = db.query(SystemSetting).filter(SystemSetting.key == _SETTINGS_KEY).first()
-    return policy_settings.search_scope(row.value if row else None)
+    return policy_settings.search_scope(settings_store.global_settings(db))
 
 
 _GIB = 1024 ** 3
@@ -3753,9 +3749,7 @@ VAULT_SIZE_FLOOR_BYTES = 1 * _GIB
 
 def _settings_blob(db: Session) -> dict:
     """The global settings blob as a plain dict (empty when never saved)."""
-    from app.core.models import SystemSetting
-    row = db.query(SystemSetting).filter(SystemSetting.key == _SETTINGS_KEY).first()
-    return dict(row.value) if (row and row.value) else {}
+    return settings_store.global_settings(db)
 
 
 def _is_budget_exempt(user: User) -> bool:
@@ -3858,7 +3852,7 @@ def _create_in_turn(db: Session, owner: User, size: int, vault_type: str = "stan
     zero-knowledge vaults again against the plan's cap (400, as _enforce_zk_vault_cap) under the deployment's turn at
     them, held to the commit: two people's creates at once cannot together pass it."""
     def recheck():
-        refusal = account_limits.recheck_vault_count(db, owner, _vault_count_limits(db, owner))
+        refusal = account_limits.recheck_vault_count(db, owner, lambda: _vault_count_limits(db, owner))
         if refusal:
             raise HTTPException(status_code=409, detail=refusal)
         if vault_type == "zero_knowledge" and not account_limits.recheck_entitled(db, owner,
@@ -4041,35 +4035,15 @@ def _upload_policy(db: Session):
     ONE settings read. allowed=None means no file-type restriction. The max is the env per-file cap,
     lowered (never raised) by the admin 'max file size' setting."""
     from app.core import upload_policy
-    from app.core.models import SystemSetting
-    row = db.query(SystemSetting).filter(SystemSetting.key == _SETTINGS_KEY).first()
-    blob = (row.value or {}) if (row and row.value) else {}
-    _remember_settings_for_limits(db, blob)
+    blob = settings_store.global_settings(db)
     allowed = upload_policy.parse_allowed_exts(blob.get("allowed_file_types"))
     return allowed, account_limits.deployment_file_size(blob=blob)
 
 
-# In a request's session info: the settings store's row as _upload_policy read it, so that the checks of the same
-# request that follow it (the owner's storage limit, the switch that makes it count) read it from there.
-_SETTINGS_FOR_LIMITS = "settings_for_limits"
-
-
-def _remember_settings_for_limits(db: Session, blob: dict) -> None:
-    info = getattr(db, "info", None)
-    if isinstance(info, dict):
-        info[_SETTINGS_FOR_LIMITS] = dict(blob)
-
-
 def _settings_for_limits(db: Session) -> dict:
-    """The settings store's row for the person's-limits checks of this request: as _upload_policy read it earlier in
-    the request when it did (no second read), else read now."""
-    info = getattr(db, "info", None)
-    held = info.get(_SETTINGS_FOR_LIMITS) if isinstance(info, dict) else None
-    if held is not None:
-        return held
-    blob = _settings_blob(db)
-    _remember_settings_for_limits(db, blob)
-    return blob
+    """The settings store's row for the person's-limits checks of this request: read once per transaction
+    (app/core/settings_store.py), so the checks that follow _upload_policy ask nothing more."""
+    return settings_store.global_settings(db)
 
 
 def _owner_file_size(db: Session, vault, deployment_max: int):
@@ -4152,10 +4126,9 @@ def _enforce_file_type(filename: str, allowed_exts) -> None:
 def _setting_int(db: Session, key: str, default: int) -> int:
     """A positive-integer override from SystemSetting('global'), or `default` when absent / ≤0 /
     unparseable. Used to let the admin Settings UI tune the session-timeout without a redeploy."""
-    from app.core.models import SystemSetting
     try:
-        row = db.query(SystemSetting).filter(SystemSetting.key == _SETTINGS_KEY).first()
-        n = int((row.value or {}).get(key)) if (row and row.value) else 0
+        blob = settings_store.global_settings(db)
+        n = int(blob.get(key)) if blob else 0
         return n if n > 0 else default
     except (TypeError, ValueError):
         return default
@@ -4166,9 +4139,7 @@ def _validate_password_policy(db: Session, password: str) -> None:
     The API model already guarantees an 8-char floor; the stored policy can raise the minimum and add
     any complexity requirements the admin enabled. No-op when nothing beyond the floor is configured."""
     from app.core import password_policy
-    from app.core.models import SystemSetting
-    row = db.query(SystemSetting).filter(SystemSetting.key == _SETTINGS_KEY).first()
-    cfg = (row.value or {}) if (row and row.value) else {}
+    cfg = settings_store.global_settings(db)
     errs = password_policy.password_policy_errors(password, cfg)
     if errs:
         raise HTTPException(status_code=400, detail="Password must " + "; ".join(errs) + ".")
@@ -4179,9 +4150,7 @@ def _password_policy_view(db: Session) -> dict:
     acceptance form) so it can show the requirements. Same source + clamps as _validate_password_policy,
     so the displayed rules can never drift from the enforced ones."""
     from app.core import password_policy
-    from app.core.models import SystemSetting
-    row = db.query(SystemSetting).filter(SystemSetting.key == _SETTINGS_KEY).first()
-    cfg = (row.value or {}) if (row and row.value) else {}
+    cfg = settings_store.global_settings(db)
     return password_policy.password_policy_view(cfg)
 
 
@@ -4196,10 +4165,8 @@ def _password_policy_view(db: Session) -> dict:
 def _global_settings_blob(db: Session) -> dict:
     """The raw SystemSetting('global') value dict, or {} on absence/error (so the passcode resolvers
     fail closed)."""
-    from app.core.models import SystemSetting
     try:
-        row = db.query(SystemSetting).filter(SystemSetting.key == _SETTINGS_KEY).first()
-        return (row.value or {}) if (row and row.value) else {}
+        return settings_store.global_settings(db)
     except Exception:
         return {}
 
@@ -4408,28 +4375,22 @@ def _fire_action_email(db: Session, key: str, *, email, username=None, action_co
 
 def _email_change_requires_verification(db: Session) -> bool:
     """Effective org policy: does a self-service email change require an emailed one-time code?"""
-    from app.core.models import SystemSetting
     from app.core.account_policy import effective_account_policy
-    row = db.query(SystemSetting).filter(SystemSetting.key == _SETTINGS_KEY).first()
-    return bool(effective_account_policy(row.value if row else None)["email_change_requires_verification"])
+    return bool(effective_account_policy(settings_store.global_settings(db))["email_change_requires_verification"])
 
 
 def _email_change_otp_ttl_minutes(db: Session) -> int:
     """Configured lifetime (minutes) of the email-change verification code; effective policy default 5."""
-    from app.core.models import SystemSetting
     from app.core.account_policy import effective_account_policy
-    row = db.query(SystemSetting).filter(SystemSetting.key == _SETTINGS_KEY).first()
-    return int(effective_account_policy(row.value if row else None)["email_change_otp_ttl_minutes"])
+    return int(effective_account_policy(settings_store.global_settings(db))["email_change_otp_ttl_minutes"])
 
 
 def _login_identifier(db: Session) -> str:
     """Effective org policy: which identifier the login form accepts — 'username', 'email', or
     'either'. Always resolved through effective_account_policy so a settings hiccup or a hand-edited
     blob fails safe to 'username' and never breaks login or silently switches modes."""
-    from app.core.models import SystemSetting
     from app.core.account_policy import effective_account_policy
-    row = db.query(SystemSetting).filter(SystemSetting.key == _SETTINGS_KEY).first()
-    return effective_account_policy(row.value if row else None)["login_identifier"]
+    return effective_account_policy(settings_store.global_settings(db))["login_identifier"]
 
 
 def _signup_allowed() -> bool:
@@ -4448,10 +4409,8 @@ def _account_policy(db: Session) -> dict:
     effective_account_policy so defaults fill in and the domain list is leniently normalized — never
     read the raw stored blob — and through the deployment's self-signup ceiling, so the login page,
     the signup endpoint and everything else that asks whether signup is on get the same answer."""
-    from app.core.models import SystemSetting
     from app.core.account_policy import effective_account_policy, apply_signup_ceiling
-    row = db.query(SystemSetting).filter(SystemSetting.key == _SETTINGS_KEY).first()
-    return apply_signup_ceiling(effective_account_policy(row.value if row else None), _signup_allowed())
+    return apply_signup_ceiling(effective_account_policy(settings_store.global_settings(db)), _signup_allowed())
 
 
 def _invite_pepper() -> str:
@@ -4800,9 +4759,8 @@ async def get_settings(
     db: Session = Depends(get_db),
 ):
     """Return stored global settings (sensitive fields stripped)."""
-    from app.core.models import SystemSetting
-    row = db.query(SystemSetting).filter(SystemSetting.key == _SETTINGS_KEY).first()
-    data = dict(row.value) if row and row.value else {}
+    stored = settings_store.global_settings(db)
+    data = dict(stored)
     for k in _SETTINGS_SENSITIVE:
         data.pop(k, None)
     # Under the personal profile, its values in place of what is saved (app/core/deployment_profile.py): what the
@@ -4891,13 +4849,13 @@ async def get_settings(
     # Under the deployment's self-signup ceiling, like every other reader; `signup_locked` tells the
     # tab to show the switch as unavailable rather than as an admin choice.
     from app.core.account_policy import effective_account_policy, apply_signup_ceiling
-    data.update(apply_signup_ceiling(effective_account_policy(row.value if row else None),
+    data.update(apply_signup_ceiling(effective_account_policy(stored),
                                      _signup_allowed()))
     data["signup_locked"] = not _signup_allowed()
     # Effective MFA policy (mode / required groups + users / allowed methods / email TTL / sftp policy),
     # defaults filled in, so the Accounts & Access -> Two-factor tab renders the real posture.
     from app.core import second_factor_policy as _sfpol_get
-    data.update(_sfpol_get.effective_policy(row.value if row else None))
+    data.update(_sfpol_get.effective_policy(stored))
     # Stored zero means "use deployment default"; expose those defaults separately so the UI
     # can explain the effective fallback without persisting it on an unrelated save.
     for key in _RATE_LIMIT_API_SETTING_KEYS:
@@ -5199,14 +5157,11 @@ async def update_settings(
     else:
         _enforce_step_up(db, current_user, request, "admin.settings.write")
     _validate_settings_payload(payload, db)
-    from app.core.models import SystemSetting
     # The settings this save merges into, locked until it commits, and the mail relay rule again on them: a
     # password saved while this save's step-up was being answered is never paired with this save's server. A
     # save that would change the SMTP settings, which another save changed after this one was checked and
     # confirmed, is refused: merged into them, a password sent alone would go to a server set meanwhile.
-    row = (db.query(SystemSetting).filter(SystemSetting.key == _SETTINGS_KEY)
-           .populate_existing().with_for_update().first())
-    existing = dict(row.value) if row and row.value else {}
+    existing = settings_store.fresh_global_settings(db, lock=True)
     relay_moved = _mail_relay_moved(existing, payload)
     if relay_moved:
         _refuse_mail_relay_change(db, current_user, request, "settings", relay_moved)
@@ -5228,10 +5183,7 @@ async def update_settings(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     merged = {**existing, **(payload or {})}
-    if row is None:
-        db.add(SystemSetting(key=_SETTINGS_KEY, value=merged))
-    else:
-        row.value = merged  # reassign so SQLAlchemy flags the JSON column dirty
+    settings_store.write(db, _SETTINGS_KEY, merged)
     # Mirror the BRAND fields into the effective-branding override row
     # SystemSetting('brand') (distinct from the 'global' settings row that
     # get_effective_branding merges over the env defaults) so the admin Settings
@@ -5340,10 +5292,7 @@ async def update_get_started(
     for key, stamp in allowed.items():
         if payload.get(key) is True:
             acks[stamp] = now
-    if row is None:
-        db.add(SystemSetting(key=_GET_STARTED_KEY, value=acks))
-    else:
-        row.value = acks
+    settings_store.write(db, _GET_STARTED_KEY, acks)
     db.commit()
     try:
         AuditLogger(db).log_action(action="get_started_updated", status="success", user=current_user,
@@ -5383,8 +5332,7 @@ async def send_test_email(
             headers={"Retry-After": str(retry_after_seconds(reset, 60))},
         )
 
-    row = db.query(SystemSetting).filter(SystemSetting.key == _SETTINGS_KEY).first()
-    cfg = dict(row.value) if row and row.value else {}
+    cfg = settings_store.global_settings(db)
     host = (cfg.get("smtp_server") or "").strip()
     from_email = (cfg.get("from_email") or "").strip()
     if not host or not from_email:
@@ -5490,10 +5438,7 @@ def _record_test_email_sent(db: Session) -> None:
         if acks.get("test_email_sent_at"):
             return
         acks["test_email_sent_at"] = datetime.utcnow().isoformat()
-        if row is None:
-            db.add(SystemSetting(key=_GET_STARTED_KEY, value=acks))
-        else:
-            row.value = acks
+        settings_store.write(db, _GET_STARTED_KEY, acks)
         db.commit()
     except Exception:  # noqa: BLE001 - the message was sent; the checklist reads the log as well
         db.rollback()
@@ -5550,10 +5495,7 @@ def _set_logs_settings(db, updates: dict) -> None:
     row = db.query(SystemSetting).filter(SystemSetting.key == LOGS_SETTINGS_KEY).first()
     existing = dict(row.value) if (row and row.value) else {}
     merged = {**existing, **(updates or {})}
-    if row is None:
-        db.add(SystemSetting(key=LOGS_SETTINGS_KEY, value=merged))
-    else:
-        row.value = merged
+    settings_store.write(db, LOGS_SETTINGS_KEY, merged)
 
 
 def _log_ceiling_on() -> bool:
@@ -8864,10 +8806,9 @@ def _resolved_download_sink(request: Request, db: Session, user: User) -> dict:
     uvicorn saw plain HTTP. Loopback counts too, in every form the browsers accept (see
     :func:`_is_loopback_host`): they treat it as trustworthy.
     """
-    from app.core.models import SystemSetting, UserPreference
+    from app.core.models import UserPreference
 
-    row = db.query(SystemSetting).filter(SystemSetting.key == _SETTINGS_KEY).first()
-    org_policy = (row.value or {}).get("download_sink_policy") if row else None
+    org_policy = settings_store.global_settings(db).get("download_sink_policy")
 
     pref_row = db.query(UserPreference).filter(UserPreference.user_id == user.id).first()
     user_pref = (pref_row.preferences or {}).get("download_sink") if pref_row else None
@@ -21296,9 +21237,7 @@ def _zk_enabled(db) -> bool:
     if zk_rules.plan_forces():
         return True
     try:
-        from app.core.models import SystemSetting
-        row = db.query(SystemSetting).filter(SystemSetting.key == _SETTINGS_KEY).first()
-        val = (row.value or {}) if (row and row.value) else {}
+        val = settings_store.global_settings(db)
         return zk_rules.enabled(val, _allowed_vault_types())
     except Exception:  # noqa: BLE001
         # Plan grants ZK; fail toward the entitlement (the confidentiality-safe direction),
@@ -21320,10 +21259,9 @@ def _user_must_use_zk(db, user) -> bool:
     so the user is never boxed into 'must use ZK but ZK is off'."""
     plan_force = zk_rules.plan_forces()
     try:
-        from app.core.models import SystemSetting, user_groups
+        from app.core.models import user_groups
         from sqlalchemy import select
-        row = db.query(SystemSetting).filter(SystemSetting.key == _SETTINGS_KEY).first()
-        val = (row.value or {}) if (row and row.value) else {}
+        val = settings_store.global_settings(db)
         # The administrators' force holds only where the plan lets zero-knowledge vaults be made at all
         # (a plan that includes them, with a cap that is not 0) and their zero-knowledge switch is on (never
         # saved counts as on). Saved before the plan dropped zero-knowledge, it would otherwise refuse a
@@ -30398,18 +30336,12 @@ def _seed_default_settings(bootstrap_status):
         return
     try:
         from app.core.database import get_db_context
-        from app.core.models import SystemSetting
         with get_db_context() as db:
-            row = db.query(SystemSetting).filter(SystemSetting.key == _SETTINGS_KEY).first()
-            blob = dict(row.value) if (row and row.value) else {}
+            blob = settings_store.fresh_global_settings(db)
             added = settings_bootstrap.settings_to_add(blob)
             if not added:
                 return
-            merged = {**blob, **added}
-            if row:
-                row.value = merged   # reassign so SQLAlchemy flags the JSON column dirty
-            else:
-                db.add(SystemSetting(key=_SETTINGS_KEY, value=merged))
+            settings_store.write(db, _SETTINGS_KEY, {**blob, **added})
             print(f"[OK] Seeded {len(added)} fresh-install settings: {', '.join(sorted(added))}")
     except Exception as e:
         print(f"⚠ Fresh-install settings seeding skipped: {e}")
@@ -31056,6 +30988,10 @@ END $$;""",
             "ALTER TABLE folders ADD COLUMN IF NOT EXISTS name_key_version INTEGER",
             # Per-account storage budget (NULL inherits the deployment default, -1 exempts).
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS storage_quota_bytes BIGINT",
+            # Each row's version, moved on by every write (app/core/settings_store.py). Nullable, so an earlier
+            # release writes its rows without naming it; such a write still changes updated_at, which the stamp a
+            # process compares to its copy of the general settings holds too.
+            "ALTER TABLE system_settings ADD COLUMN IF NOT EXISTS version BIGINT",
             # A person's own vault count and file size (NULL follows the deployment's defaults;
             # app/core/account_limits.py). Nullable, so an earlier release writes its rows without naming them.
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS vault_limit INTEGER",

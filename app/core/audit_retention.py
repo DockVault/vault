@@ -451,8 +451,9 @@ def schedule_env_retention_once(p):
         if older and stored is None and not registry.is_locked(registry.spec_for(MAX_DAYS)):
             registry.store(db, MAX_DAYS, 0, by_name=SERVER, now=p.now)
             scheduled = setting_changes.schedule(db, MAX_DAYS, None, by_name=SERVER, old_value=0, now=p.now)
-        db.add(SystemSetting(key=MARKER, value={"at": p.now.isoformat() + "Z", "days": days,
-                                                "scheduled": scheduled is not None}))
+        from app.core import settings_store
+        settings_store.write(db, MARKER, {"at": p.now.isoformat() + "Z", "days": days,
+                                          "scheduled": scheduled is not None})
     if scheduled is not None:
         registry.refresh(p.session_factory)
         setting_changes.announce(setting_changes.SCHEDULED, scheduled)

@@ -42,7 +42,7 @@ def sqlite(tmp_path):
     engine = create_engine(f"sqlite:///{tmp_path / 'one.db'}")
     with engine.begin() as conn:
         conn.execute(text("CREATE TABLE system_settings (key VARCHAR(100) PRIMARY KEY, value JSON NOT NULL, "
-                          "updated_at TIMESTAMP)"))
+                          "updated_at TIMESTAMP, version BIGINT)"))
     yield engine
     engine.dispose()
 
@@ -365,7 +365,7 @@ def pg_url():
             pytest.skip("throwaway postgres never accepted a connection: %r" % last)
         with engine.begin() as c:
             c.execute(text("CREATE TABLE system_settings (key VARCHAR(100) PRIMARY KEY, value JSON NOT NULL, "
-                           "updated_at TIMESTAMP)"))
+                           "updated_at TIMESTAMP, version BIGINT)"))
             c.execute(text("CREATE TABLE work_log (who TEXT, what TEXT, at TIMESTAMP DEFAULT clock_timestamp())"))
             c.execute(text("CREATE TABLE released (at TIMESTAMP DEFAULT clock_timestamp())"))
         engine.dispose()

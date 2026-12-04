@@ -1395,12 +1395,17 @@ class SystemSetting(Base):
 
     A single row keyed 'global' holds the whole settings dict as JSON. Created
     automatically by init_db()/create_all() — no manual migration needed.
+
+    Every row is written through app/core/settings_store.py, which moves ``version`` on by one with each write;
+    with ``updated_at`` it is the stamp a process compares to its copy of the general settings. Nullable: an
+    earlier release writes its rows without it (its write still changes ``updated_at``).
     """
     __tablename__ = 'system_settings'
 
     key = Column(String(100), primary_key=True)
     value = Column(JSON, nullable=False, default=dict)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    version = Column(BigInteger, nullable=True)
 
 
 class AuditPrivacyPolicy(Base):

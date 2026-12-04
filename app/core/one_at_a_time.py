@@ -179,14 +179,10 @@ def ready_for(version: str, *, engine=None) -> bool:
 def mark_ready(version: str, *, engine=None) -> dict:
     """Record that the start's work is done for ``version``. Call it holding the BOOT turn."""
     from sqlalchemy.orm import Session
-    from app.core.models import SystemSetting
+    from app.core import settings_store
     mark = {"version": version, "seq": _seq(current_mark(engine=engine)) + 1}
     with Session(bind=_engine(engine)) as db:
-        row = db.get(SystemSetting, MARK_KEY)
-        if row is None:
-            db.add(SystemSetting(key=MARK_KEY, value=mark))
-        else:
-            row.value = mark
+        settings_store.write(db, MARK_KEY, mark)
         db.commit()
     return mark
 

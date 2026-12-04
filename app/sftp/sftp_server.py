@@ -340,10 +340,10 @@ def _group_requires_temp_cred_for_sftp(db, user, *, fail_closed: bool = False) -
     the admin Settings store (SystemSetting 'global'). If it cannot be read, _policy_unreadable decides:
     the sign-in is refused, a live session's re-check answers "not required"."""
     try:
-        from app.core.models import SystemSetting, user_groups
+        from app.core import settings_store
+        from app.core.models import user_groups
         from sqlalchemy import select
-        row = db.query(SystemSetting).filter(SystemSetting.key == "global").first()
-        groups = (row.value or {}).get("sftp_require_temp_cred_groups") if (row and row.value) else None
+        groups = settings_store.global_settings(db).get("sftp_require_temp_cred_groups")
         if not groups:
             return False
         required = {str(g) for g in groups}
@@ -371,11 +371,11 @@ def _mfa_sftp_requires_temp_cred(db, user, *, fail_closed: bool = False) -> bool
     this process cannot, and refuses rather than guess). An account whose factor an administrator reset, and
     that has not set the next one up, is held to the rule as the web holds it to setting one up."""
     try:
-        from app.core.models import SystemSetting, SecondFactorEnrollment, WebAuthnCredential, user_groups
+        from app.core.models import SecondFactorEnrollment, WebAuthnCredential, user_groups
         from app.core import second_factor_policy as pol
+        from app.core import settings_store
         from sqlalchemy import select
-        row = db.query(SystemSetting).filter(SystemSetting.key == "global").first()
-        blob = (row.value or {}) if (row and row.value) else {}
+        blob = settings_store.global_settings(db)
         p = pol.effective_policy(blob)
         if p.get("mfa_sftp_policy") != "temp_credential_only":
             return False
@@ -1766,10 +1766,9 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
                 return paramiko.SFTP_PERMISSION_DENIED
             # Admin file-type allowlist + effective max size. SFTP serves only standard vaults, so
             # the plaintext extension is always visible and the allowlist always applies.
+            from app.core import settings_store
             from app.core import upload_policy as _up
-            from app.core.models import SystemSetting as _SS
-            _srow = db.query(_SS).filter(_SS.key == "global").first()
-            _sblob = (_srow.value or {}) if (_srow and _srow.value) else {}
+            _sblob = settings_store.global_settings(db)
             if not _up.file_type_allowed(filename, _up.parse_allowed_exts(_sblob.get("allowed_file_types"))):
                 return paramiko.SFTP_PERMISSION_DENIED
             # The largest file is the vault owner's (their own, else the deployment's; app/core/account_limits.py),
@@ -2176,10 +2175,9 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
             # only standard vaults, so the extension is visible); folders have no file-type. Parity
             # with the web rename + the upload sinks.
             if f is not None:
+                from app.core import settings_store
                 from app.core import upload_policy as _up
-                from app.core.models import SystemSetting as _SS
-                _srow2 = db.query(_SS).filter(_SS.key == "global").first()
-                _sblob2 = (_srow2.value or {}) if (_srow2 and _srow2.value) else {}
+                _sblob2 = settings_store.global_settings(db)
                 if not _up.file_type_allowed(_strip_ctrl(new_seg[-1]), _up.parse_allowed_exts(_sblob2.get("allowed_file_types"))):
                     return paramiko.SFTP_PERMISSION_DENIED
             try:
