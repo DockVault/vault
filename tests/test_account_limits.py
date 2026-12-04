@@ -645,7 +645,7 @@ def test_both_acceptances_make_the_account_with_its_limits_and_write_them_onto_n
     import inspect
     import textwrap
     from app.services import sso_sign_in
-    fn = api.accept_invite if where == "password" else sso_sign_in.accept_invitation
+    fn = api._accept_invite if where == "password" else sso_sign_in.accept_invitation     # accept_invite's body
     tree = ast.parse(textwrap.dedent(inspect.getsource(inspect.unwrap(fn))))
     calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)]
     (made,) = [n for n in calls if isinstance(n.func, ast.Name) and n.func.id == "User"]

@@ -6262,7 +6262,27 @@ async def accept_invite(token: str, payload: InviteAccept, request: Request,
                         db: Session = Depends(get_db)):
     """PUBLIC: redeem an invitation into a new account. Single-use under concurrency, mass-assignment
     proof (identity comes from the invite row, never the body), rate-limited per IP and per token
-    prefix, audited on every outcome. The account is NOT signed in — success lands at the login page."""
+    prefix, audited on every outcome. The account is NOT signed in — success lands at the login page.
+
+    A lock held for longer than the acceptance waits for it, wherever it waited (the inviter's row, a username or an
+    address a sign-up or another acceptance is writing at the same moment, the invitation's row), is answered busy
+    as the places' turn is: 503 with the wait, in the sign-in's words (app/services/sign_in.py busy), the
+    transaction rolled back so nothing is written, the invitation still usable, and the failure recorded."""
+    from sqlalchemy.exc import OperationalError
+    try:
+        return await _accept_invite(token, payload, request, db)
+    except OperationalError as waited:
+        if getattr(getattr(waited, "orig", None), "pgcode", None) != LOCK_WAIT_RAN_OUT:
+            raise
+        from app.core import invitations
+        from app.services import sign_in
+        db.rollback()
+        _audit_accept_failure(db, invitations.token_prefix(token), get_client_ip(request), reason="busy")
+        raise sign_in.busy() from waited
+
+
+async def _accept_invite(token: str, payload, request: Request, db: Session):
+    """accept_invite's work, with the session it was given."""
     import time as _t
     from app.core.models import AccountInvitation, RoleEnum, User
     from app.core import invitations

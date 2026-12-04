@@ -20,6 +20,9 @@ refused. Without the turn both counted the same free place, and the deployment h
     500 ms, and is answered busy past that timeout;
   * a zero-knowledge vault's create that finds the deployment's turn at them held longer than a web route waits is
     answered busy (503, with Retry-After), before its connection's lock timeout;
+  * two acceptances of invitations whose usernames the host drew, both choosing one name: one account is made, the
+    other is told sign-up's words for the race; and the second, waiting for the first's name past its connection's
+    lock timeout, is answered busy (503, with Retry-After), not 500;
   * what counting the places costs with 500 and with 10,000 accounts and invitations, before and after the indexes
     the start makes for it (reported, with each plan).
 
@@ -238,7 +241,9 @@ _PATH = textwrap.dedent('''
         print(json.dumps(answer))
     try:
         if kind == "accept":
-            answer = asyncio.run(api.accept_invite(token=ask["token"], payload=api.InviteAccept(password=password),
+            chosen = {"username": ask["username"]} if ask.get("username") else {}
+            answer = asyncio.run(api.accept_invite(token=ask["token"], payload=api.InviteAccept(password=password,
+                                                                                                **chosen),
                                                    request=request, db=db))
         elif kind == "create":
             made = asyncio.run(endpoint(api.create_user)(
@@ -250,7 +255,7 @@ _PATH = textwrap.dedent('''
                                                  request=request, db=db))
         elif kind == "invite":
             made = host_accounts.make_invitation(db, email=ask["email"], username=ask["email"].split("@")[0],
-                                                 drawn=False, ttl_hours=1, pepper="p" * 48,
+                                                 drawn=bool(ask.get("drawn")), ttl_hours=1, pepper="p" * 48,
                                                  cap=settings.plan_max_users)
             answer = {"token": made["token"]}
         elif kind == "patch":
@@ -575,6 +580,111 @@ def test_a_zero_knowledge_create_that_finds_the_turn_held_longer_than_it_waits_i
                          ).scalars().all() == [ids["ada"]]
     engine.dispose()
     assert _order_kept(tmp_path) == {"zero-knowledge vaults turn"}
+
+
+# --------------------------------------------------------------------------- two acceptances choose one username
+
+def _waiting_for_a_transaction(url) -> int:
+    """How many wait for another transaction to end: an insert that waits on a unique index for the row another
+    transaction wrote and has not committed."""
+    engine = create_engine(url)
+    try:
+        with engine.begin() as c:
+            return c.execute(text("SELECT count(*) FROM pg_locks WHERE locktype = 'transactionid' AND NOT granted")
+                             ).scalar()
+    finally:
+        engine.dispose()
+
+
+def _two_invitations_with_drawn_names(url, storage):
+    """root, and two invitations from the host, each with a username the host drew: their tokens."""
+    _people(url, ("root", "ADMIN", True, False))
+    tokens = []
+    for email in ("one@example.com", "two@example.com"):
+        made = _answer(_spawn(url, storage, kind="invite", email=email, drawn=True, cap=5))
+        assert made["ok"] is True, made
+        tokens.append(made["token"])
+    assert _places(url) == (1, 2)
+    return tokens
+
+
+def _accept_failures(url):
+    engine = create_engine(url)
+    try:
+        with engine.begin() as c:
+            return c.execute(text("SELECT details->>'reason' FROM audit_logs "
+                                  "WHERE action = 'account_invitation_accept_failed'")).scalars().all()
+    finally:
+        engine.dispose()
+
+
+def _usernames(url):
+    engine = create_engine(url)
+    try:
+        with engine.begin() as c:
+            return c.execute(text("SELECT username FROM users ORDER BY username")).scalars().all()
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.docker
+def test_two_acceptances_that_choose_one_username_at_once_make_one_account(url, tmp_path):
+    """Both people choose "dora". The first is held once its account is written, before its commit (under the places'
+    turn); the second writes its own account and waits on the username's unique index for the first's transaction.
+    Then the first commits: it is made, and the second is told sign-up's words for the same race. Nothing of the
+    second is written, and its invitation can still be used."""
+    from app.api.api_server import CHOSEN_USERNAME_RACE_WORDS
+    storage = tmp_path / "storage"
+    storage.mkdir()
+    one, two = _two_invitations_with_drawn_names(url, storage)
+    go = tmp_path / "go"
+    first = _spawn(url, storage, kind="accept", token=one, username="dora", cap=5, hold="count:2", go=str(go))
+    _held(first, go)
+    second = _spawn(url, storage, kind="accept", token=two, username="dora", cap=5)
+    waited = []
+
+    def seen():
+        if _waiting_for_a_transaction(url):
+            waited.append(True)
+            return True
+        return second.poll() is not None
+    _until(seen, "the second to wait for the first's username or finish")
+    go.write_text("go", encoding="utf-8")
+    answers = [_answer(first), _answer(second)]
+    assert waited, ("the second waited for the first's transaction", answers)
+    assert answers[0] == {"ok": True, "username": "dora"}
+    assert answers[1] == {"ok": False, "status": 400, "detail": CHOSEN_USERNAME_RACE_WORDS, "retry_after": None}
+    assert _usernames(url) == ["dora", "root"]
+    assert _accept_failures(url) == ["race_conflict"]
+    assert _places(url) == (2, 1), "the second's invitation is still waiting to be used"
+    shapes = _order_kept(tmp_path)
+    assert shapes and all(shape.endswith("places turn") for shape in shapes), shapes
+
+
+@pytest.mark.docker
+def test_an_acceptance_that_waits_for_a_chosen_username_past_its_lock_timeout_is_answered_busy(url, tmp_path):
+    """As above, but the first is held for longer than the second's connection waits (its lock timeout, 1.5 s here):
+    the second is answered busy as the places' turn answers an acceptance (503, the sign-in's words, the wait), not
+    a 500, and nothing of it is written. The first is held until the second has answered, then made."""
+    from app.services import sign_in
+    storage = tmp_path / "storage"
+    storage.mkdir()
+    one, two = _two_invitations_with_drawn_names(url, storage)
+    go = tmp_path / "go"
+    first = _spawn(url, storage, kind="accept", token=one, username="dora", cap=5, hold="count:2", go=str(go))
+    _held(first, go)
+    second = _answer(_spawn(url, storage, kind="accept", token=two, username="dora", cap=5, lock_timeout_ms=1500,
+                            timed=True))
+    assert first.poll() is None, "the first was still held when the second answered"
+    go.write_text("go", encoding="utf-8")
+    answers = [_answer(first), second]
+    took = answers[1].pop("took_ms")
+    assert answers[0] == {"ok": True, "username": "dora"}
+    assert answers[1] == {"ok": False, "status": 503, "detail": sign_in.BUSY, "retry_after": "5"}, answers[1]
+    assert took >= 1400, ("busy after its connection's lock timeout", took)
+    assert _usernames(url) == ["dora", "root"]
+    assert _accept_failures(url) == ["busy"]
+    assert _places(url) == (2, 1), "the second's invitation is still waiting to be used"
 
 
 # --------------------------------------------------------------------------- what counting costs
