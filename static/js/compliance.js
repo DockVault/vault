@@ -704,7 +704,10 @@
         const user = signedInUser();
         CP.admin = !!(user && user.role === 'admin');
         let me = null;
-        if (user) {
+        // Where the page offers no administration (static/js/app.js, administrationOnThisPage) an auditor's right
+        // has nowhere to act and the route is not served: nothing is asked, and nothing of it is shown.
+        const here = typeof administrationOnThisPage !== 'function' || administrationOnThisPage();
+        if (user && here) {
             try { me = await cmp('/compliance/me'); } catch (_) { me = null; }
         }
         CP.me = me && me.grant ? me.grant : null;

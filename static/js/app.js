@@ -55,6 +55,109 @@ try {
 // API Base URL
 const API_BASE = window.location.origin;
 
+// ---- Which surface serves this page ----------------------------------------------------------------------------
+// GET /info says what serves the page to this browser: 'combined' (everything, the administration included),
+// 'admin' (the administration's own process) or 'user' (people's own work only: the administration runs elsewhere,
+// or is not offered to this network). On 'user' the page shows no entry of the administration, whatever the
+// account's role says: an administrator's account acts as a user here, as the server treats it. Until the answer
+// comes, and when it does not come, the page counts as 'user' (it shows nothing it may not have); a server that
+// answers without saying (a release before the surfaces) serves everything.
+const PAGE_SURFACES = ['combined', 'admin', 'user'];
+let pageSurface = null;          // null: not answered yet
+let pageSurfaceAsked = null;     // the one question, shared by every sign-in on this page
+
+function surfaceFromInfo(info) {
+    if (!info || typeof info !== 'object') return 'user';
+    if (!Object.prototype.hasOwnProperty.call(info, 'surface')) return 'combined';
+    return PAGE_SURFACES.indexOf(info.surface) !== -1 ? info.surface : 'user';
+}
+
+// Ask GET /info for the page (twice if the first try gets no answer, each within ten seconds); resolves with the
+// surface. An answer is kept for the page; no answer counts as the user surface for now, and the next sign-in on
+// the page asks again.
+function askPageSurface() {
+    if (!pageSurfaceAsked) {
+        pageSurfaceAsked = (async () => {
+            for (let tries = 0; tries < 2; tries += 1) {
+                try {
+                    const r = await fetch(`${API_BASE}/info`, { headers: { Accept: 'application/json' },
+                        signal: (typeof AbortSignal !== 'undefined' && AbortSignal.timeout)
+                            ? AbortSignal.timeout(10000) : undefined });
+                    if (r.ok) {
+                        pageSurface = surfaceFromInfo(await r.json());
+                        return pageSurface;
+                    }
+                } catch (_) { /* asked once more below, then counted as the user surface */ }
+            }
+            pageSurface = 'user';
+            pageSurfaceAsked = null;
+            return pageSurface;
+        })();
+    }
+    return pageSurfaceAsked;
+}
+
+function administrationOnThisPage() {
+    return pageSurface === 'combined' || pageSurface === 'admin';
+}
+
+// The account as this page acts with it: an administrator's account where the page offers no administration acts as
+// a user, so every check of the role (in this file and the modules beside it) leaves the administration out. The
+// role it holds stays in held_role, for what the page calls it.
+function actingAccount(user) {
+    if (!user || typeof user !== 'object') return user;
+    const held = user.held_role || user.role;
+    if (held !== 'admin') return user;
+    return Object.assign({}, user, { role: administrationOnThisPage() ? 'admin' : 'user', held_role: held });
+}
+
+// The groups whose pages belong to the administration (Users, its user management): a grant of one is no entry
+// where the page offers no administration.
+const ADMINISTRATION_GROUPS = ['USER_VIEW', 'USER_MANAGE', 'AUDIT_VIEW'];
+
+function groupOfferedHere(groupName) {
+    return administrationOnThisPage() || ADMINISTRATION_GROUPS.indexOf(groupName) === -1;
+}
+
+// An administrator's account where the administration is not served to this page: one line on the dashboard saying
+// so, from GET /auth/session (administration_elsewhere: why; admin_surface_url: the administration's own address,
+// when the server names one). Asked of the server, never read from the role.
+const ADMINISTRATION_ELSEWHERE_WORDS = {
+    own_address: 'You are an administrator. This address serves your own vaults and files; the administration of '
+        + 'this vault runs at an address of its own.',
+    not_from_here: 'You are an administrator, but the administration is not offered to the network or address you '
+        + 'are using now. Your own vaults and files are here as usual.',
+};
+
+function showAdministrationElsewhere(session) {
+    const before = document.getElementById('administration-elsewhere');
+    if (before) before.remove();
+    const why = session && typeof session.administration_elsewhere === 'string' ? session.administration_elsewhere : '';
+    const words = Object.prototype.hasOwnProperty.call(ADMINISTRATION_ELSEWHERE_WORDS, why)
+        ? ADMINISTRATION_ELSEWHERE_WORDS[why] : null;
+    const actions = document.getElementById('dashboard-quick-actions');
+    if (!words || !actions || !actions.parentNode) return;
+    const line = document.createElement('p');
+    line.id = 'administration-elsewhere';
+    line.className = 'alert alert-info mb-lg';
+    line.setAttribute('role', 'note');
+    line.appendChild(document.createTextNode(words));
+    const address = session.admin_surface_url;
+    if (why === 'own_address' && typeof address === 'string' && /^https?:\/\/[^\s]+$/i.test(address)) {
+        const link = document.createElement('a');
+        link.setAttribute('href', address);
+        link.setAttribute('rel', 'noreferrer');
+        link.textContent = 'Open the administration';
+        line.appendChild(document.createTextNode(' '));
+        line.appendChild(link);
+    }
+    actions.parentNode.insertBefore(line, actions);
+}
+// ---- end of the surface ----------------------------------------------------------------------------------------
+
+if (currentUser) currentUser = actingAccount(currentUser);
+askPageSurface();
+
 // Global state for vault management
 const state = {
     currentVault: null,
@@ -159,6 +262,8 @@ state._loadRemembered();
 
 // Permission checking helper
 function hasPermission(groupName) {
+    // Where the page offers no administration, a grant of one of its groups is no entry to it.
+    if (!groupOfferedHere(groupName)) return false;
     // Admin has all permissions
     if (currentUser && currentUser.role === 'admin') {
         return true;
@@ -169,10 +274,7 @@ function hasPermission(groupName) {
 
 // Check multiple permissions (user needs at least one)
 function hasAnyPermission(...groupNames) {
-    if (currentUser && currentUser.role === 'admin') {
-        return true;
-    }
-    return groupNames.some(name => userPermissions.includes(name));
+    return groupNames.some(name => hasPermission(name));
 }
 
 // Load user permissions from API
@@ -266,6 +368,7 @@ function reconcileNavGroupLabels() {
 // regular users / admins / legacy temp creds (they keep normal nav).
 async function loadSessionAccess() {
     if (!authToken) { navDecided('uploadlinks'); return; }
+    const asked = _sessionsEnded;    // a session ended meanwhile: what is said to its account is not drawn
     try {
         const r = await fetch(`${API_BASE}/auth/session`, {
             headers: { 'Authorization': `Bearer ${authToken}` }
@@ -286,6 +389,7 @@ async function loadSessionAccess() {
         return;
     }
     applyScopedNavLock();
+    if (asked === _sessionsEnded) showAdministrationElsewhere(sessionAccess);
     // Now that the credential's caps are known, re-gate the action buttons (the
     // earlier pass in updateUIForPermissions ran before this fetch resolved).
     updateActionButtonPermissions();
@@ -1205,7 +1309,9 @@ function updateProfileUI(user) {
             'user': 'User',
             'guest': 'Guest'
         };
-        roleEl.textContent = roleMap[user.role] || user.role;
+        // The role the account holds, also where the page offers no administration (it acts as a user there).
+        const held = user.held_role || user.role;
+        roleEl.textContent = roleMap[held] || held;
     }
     
     // The administrators' sidebar items: shown for an administrator, hidden for anyone else. Both
@@ -1856,8 +1962,13 @@ document.getElementById('login-form').addEventListener('submit', async (e) => {
         // Store token with storage helper (handles private mode)
         storage.setItem('authToken', authToken);
         
-        // FIXED: Use user data from login response (login endpoint returns user object)
-        currentUser = data.user;
+        // FIXED: Use user data from login response (login endpoint returns user object), as this page acts with it
+        // (the surface that serves the page, asked when it loaded). A session ended meanwhile (a sign-out in
+        // another tab took the token just stored): nothing more of this sign-in is done.
+        const signedInAs = _sessionsEnded;
+        await askPageSurface();
+        if (signedInAs !== _sessionsEnded) return;
+        currentUser = actingAccount(data.user);
 
         // Know up-front whether this is a SCOPED temp credential, so the nav can
         // fail closed (hide admin sections) before/without the /auth/session probe.
@@ -3808,6 +3919,7 @@ function logout(how, reason) {
     // restrict the NEXT user who logs in on this same tab without a refresh.
     sessionAccess = null;
     isScopedTemp = false;
+    showAdministrationElsewhere(null);   // the line said to this administrator goes with them
     zkResetKeys();  // drop the in-memory ECC private key + per-vault DEKs
     // An unlock of the account key (or its setup, change, recovery export or restore) still running belongs to this
     // person: it stops at its next step without keeping the key, and the next person's first unlock is their own, not
@@ -8866,7 +8978,8 @@ function openUserSettingsModal() {
     const set = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
     set('us-username', currentUser.username || '');
     set('us-email-display', currentUser.email || '');
-    set('us-role', currentUser.role === 'admin' ? 'Administrator' : (currentUser.role || 'User'));
+    const heldRole = currentUser.held_role || currentUser.role;
+    set('us-role', heldRole === 'admin' ? 'Administrator' : (heldRole || 'User'));
     set('us-last-login', formatServerTime(currentUser.last_login));
 
     const isTemp = isScopedTemp || !!(sessionAccess && sessionAccess.is_scoped_temp);
@@ -26100,8 +26213,10 @@ async function enterAuthedSession() {
         }
         const user = await resp.json();
         if (asked !== _sessionsEnded) return;
-        currentUser = user;
-        try { storage.setItem('currentUser', JSON.stringify(user)); } catch (_) {}
+        await askPageSurface();          // asked when the page loaded: the account as this page acts with it
+        if (asked !== _sessionsEnded) return;
+        currentUser = actingAccount(user);
+        try { storage.setItem('currentUser', JSON.stringify(currentUser)); } catch (_) {}
     } catch (e) {
         if (asked !== _sessionsEnded) return;
         // Couldn't reach the server to verify — fail safe to login rather than a

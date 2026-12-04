@@ -9894,33 +9894,33 @@ async def get_session_access(
     scope permits, so the sidebar can hide pages the credential cannot use
     (fail-closed) instead of showing empty, 403-ing pages. The check mirrors
     require_endpoint_permission for a temp session EXACTLY: a section is granted
-    only if temp_session_allows_group() AND (the creating user is an admin OR the
-    creating user actually holds that endpoint group) — otherwise the nav would
-    advertise a page whose endpoints still 403. Only dashboard / vaults / temp-creds
-    are ever grantable to a temp credential; monitor / users / groups / settings are
-    admin surfaces (GROUP_PAGE '__deny__').
+    only if temp_session_allows_group() AND the creating user holds that endpoint group
+    as a request judges it (holds_groups: every group where administrator power applies,
+    the user role's defaults for an administrator's account where it does not, else the
+    groups granted) — otherwise the nav would advertise a page whose endpoints still 403.
+    Only dashboard / vaults / temp-creds are ever grantable to a temp credential;
+    monitor / users / groups / settings are admin surfaces (GROUP_PAGE '__deny__').
 
     Non-scoped sessions (regular users, admins, and legacy unscoped temp creds)
     return accessible_sections=null and keep their normal role/permission nav.
+
+    ``administration_elsewhere``: for an administrator's own session where the administration is not served to this
+    request, why (``own_address``: the user surface; ``not_from_here``: outside the access rule), else null; with
+    ``own_address``, ``admin_surface_url`` when ADMIN_SURFACE_URL is set.
     """
     from app.core.temp_scope import is_scoped, temp_session_allows_group
     scoped = is_scoped(current_user)
     sections = None
     if scoped:
-        # The creating user must also hold the group (unless admin) — same clamp
-        # require_endpoint_permission applies at request time.
-        creator_groups = None
-        if not acts_as_admin(current_user):
-            from app.core.models import UserEndpointPermission as UEP
-            creator_groups = {
-                row[0] for row in db.query(UEP.endpoint_group)
-                .filter(UEP.user_id == current_user.id).all()
-            }
+        # The creating user must also hold the group: the clamp require_endpoint_permission applies at request time
+        # (holds_groups), so an administrator's account where the administration is not served holds the user
+        # role's defaults here as it does there, whatever grants it keeps.
+        from app.core.endpoint_permissions import holds_groups
 
         def _grants(group: str) -> bool:
             if not temp_session_allows_group(current_user, group, {}):
                 return False
-            return creator_groups is None or group in creator_groups
+            return holds_groups(db, current_user, group)
 
         sections = [
             section
@@ -9938,6 +9938,14 @@ async def get_session_access(
         "accessible_sections": sections,
         "admin_on_demand": _serving_admin_on_demand(),
     }
+    # An administrator's account where the administration is not served to this request: why (the web app says so
+    # in a line), and on the user surface the administration's own address when ADMIN_SURFACE_URL names one. Only
+    # ever told to such an account: nobody else learns the address.
+    from app.core import admin_power as power_here
+    elsewhere = power_here.administration_elsewhere(current_user)
+    resp["administration_elsewhere"] = elsewhere
+    if elsewhere == power_here.ON_ITS_OWN_ADDRESS and settings.admin_surface_url:
+        resp["admin_surface_url"] = settings.admin_surface_url
     if resp["is_temp_session"]:
         # When the credential itself ends: the page warns before that, and offers no renewal.
         resp["temp_ends_at"] = _temp_session_end(db, current_user)

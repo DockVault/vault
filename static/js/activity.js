@@ -4872,6 +4872,9 @@
         const user = typeof currentUser !== 'undefined' ? currentUser : null;
         if (!user) { block('admin'); return false; }
         if (typeof isScopedTemp !== 'undefined' && isScopedTemp) { block('temp'); return false; }
+        // Where the page offers no administration (static/js/app.js) nobody reads Activity, and nothing is asked.
+        const offered = typeof administrationOnThisPage !== 'function' || administrationOnThisPage();
+        if (!offered) { block('admin'); return false; }
         // An auditor whose right is in force reads the page too (the server decides on each read).
         S.auditor = user.role !== 'admin' && await auditorLive();
         if (user.role !== 'admin' && !S.auditor) { block('admin'); return false; }

@@ -5,6 +5,7 @@ administration route, the answer a deployment without that route gives: 404 like
 405 or redirect the remaining routes make. Inside the rule nothing changes, and with both lists empty nothing changes
 at all. One Activity row per source in a window records an attempt.
 """
+import json
 import uuid
 from pathlib import Path
 
@@ -217,8 +218,14 @@ def test_no_redirect_or_method_answer_names_an_administration_route_from_outside
 
 def test_the_users_own_routes_answer_from_anywhere(rule):
     written = rule(networks="192.0.2.0/24")
-    for method, path in (("GET", "/users/me"), ("GET", "/health"), ("GET", "/info"), ("GET", "/vaults")):
+    for method, path in (("GET", "/users/me"), ("GET", "/health"), ("GET", "/vaults")):
         assert _call(method, path, client=OUTSIDE)[:2] == _call(method, path, client=INSIDE)[:2], path
+    # /info answers both alike but for what serves the page: outside the rule no administration route answers.
+    outside, inside = _call("GET", "/info", client=OUTSIDE), _call("GET", "/info", client=INSIDE)
+    assert outside[0] == inside[0] == 200
+    said_outside, said_inside = json.loads(outside[1]), json.loads(inside[1])
+    assert (said_outside.pop("surface"), said_inside.pop("surface")) == ("user", "combined")
+    assert said_outside == said_inside
     assert written == []
 
 

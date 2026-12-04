@@ -18,7 +18,7 @@ from typing import Dict, Any
 
 from app.config.branding import branding
 from app.config.effective import get_effective_branding, branding_public_payload, brand_asset_urls
-from app.core import deployment_profile
+from app.core import admin_power, deployment_profile
 from app.core.account_policy import effective_account_policy
 from app.core.database import get_db
 
@@ -75,9 +75,14 @@ async def get_app_info_endpoint(db: Session = Depends(get_db)):
 
     Returns:
         Dict containing application information and branding configuration
+
+    ``surface`` says what serves the page to this request: ``combined`` (everything, the administration included),
+    ``admin`` (the administration's own process) or ``user`` (people's own work only: the user surface, or a request
+    the administration's access rule does not take). The web app shows no entry of the administration on ``user``.
     """
     cfg = get_effective_branding(db)
     return {
+        "surface": admin_power.surface_for_the_page(),
         "app": {
             "name": cfg.app_name,
             "full_name": cfg.app_full_name,

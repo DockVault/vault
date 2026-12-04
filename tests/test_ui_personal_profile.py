@@ -1,0 +1,111 @@
+"""The web app on a deployment run with DEPLOYMENT_PROFILE=personal and ADMIN_SURFACE=on_demand, at its web address.
+
+That address serves the user surface: GET /info says ``user``, no administration route answers, and the page shows
+no entry of the administration to anyone, an administrator included (whose account acts as a user there, with a line
+on the dashboard saying the administration runs elsewhere).
+
+These run against such a stack only (they skip elsewhere). People are invited from the host
+(python -m app.core.host_operator invite, run in the web container) and accept in the app, as people do there.
+"""
+import json
+import os
+import subprocess
+import uuid
+
+import pytest
+import requests
+from playwright.sync_api import Page, expect
+
+from conftest import BASE_URL, skip_if_container_absent
+
+pytestmark = pytest.mark.ui
+
+API = os.environ.get("VAULT_API_CONTAINER", "vault-api")
+PASSWORD = "Pers0nal-" + uuid.uuid4().hex[:12]
+ADMIN_ITEMS = ("users", "groups", "activity", "settings")
+
+
+@pytest.fixture(scope="module", autouse=True)
+def personal_stack():
+    """Skip unless the vault under test serves the user surface of a personal deployment."""
+    try:
+        info = requests.get(f"{BASE_URL}/info", timeout=10, verify=False).json()
+        features = requests.get(f"{BASE_URL}/features", timeout=10, verify=False).json()
+    except Exception as exc:  # noqa: BLE001 -- no stack: nothing to run against
+        pytest.skip(f"no vault answers at {BASE_URL}: {type(exc).__name__}")
+    if info.get("surface") != "user" or features.get("signup", {}).get("enabled") is not False:
+        pytest.skip("the vault under test is not the web address of a personal, on-demand deployment")
+
+
+def host(*args):
+    """Run the host command in the web container: its one JSON line."""
+    try:
+        r = subprocess.run(["docker", "exec", "-i", API, "python", "-m", "app.core.host_operator", *args],
+                           capture_output=True, text=True, timeout=120)
+    except FileNotFoundError as exc:
+        pytest.skip(f"docker unavailable: {exc}")
+    skip_if_container_absent(r, API)
+    assert r.returncode == 0, (r.stderr or r.stdout)[-800:]
+    return json.loads(r.stdout.strip().splitlines()[-1])
+
+
+@pytest.fixture
+def person():
+    """A person invited from the host who accepted, signed in nowhere yet: (username, password). Deleted after."""
+    made = []
+
+    def make(prefix="p"):
+        name = f"{prefix}{uuid.uuid4().hex[:8]}"
+        invitation = host("invite", "--username", name)
+        r = requests.post(f"{BASE_URL}/invites/{invitation['token']}/accept", json={"password": PASSWORD},
+                          timeout=30, verify=False)
+        assert r.status_code in (200, 201), r.text[:300]
+        made.append(name)
+        return name, PASSWORD
+    yield make
+    for name in made:
+        try:
+            host("delete-person", "--username", name, "--confirm-username", name, "--with-data")
+        except BaseException:  # noqa: BLE001 -- the next run's names are new
+            pass
+
+
+def sign_in(page: Page, username: str, password: str):
+    page.goto("/")
+    expect(page.locator("#login-screen")).to_be_visible(timeout=15000)
+    page.fill("#username", username)
+    page.fill("#password", password)
+    page.click("#login-form button[type=submit]")
+    expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
+
+
+def _item(page: Page, section: str):
+    return page.locator(f'.sidebar-item[data-section="{section}"]')
+
+
+# --------------------------------------------------------------------------- the surface
+
+def test_an_administrator_sees_no_administration_and_a_line_saying_where_it_runs(page: Page, admin_creds):
+    asked = []
+    page.on("request", lambda req: asked.append(req.url))
+    sign_in(page, admin_creds["username"], admin_creds["password"])
+    for section in ADMIN_ITEMS:
+        expect(_item(page, section)).to_be_attached()
+        expect(_item(page, section)).to_be_hidden()
+    expect(page.locator("#dashboard-users-card")).to_be_hidden()
+    line = page.locator("#administration-elsewhere")
+    expect(line).to_be_visible(timeout=10000)
+    expect(line).to_have_attribute("role", "note")
+    expect(line).to_contain_text("the administration of this vault runs at an address of its own")
+    page.click("#profile-btn")
+    expect(page.locator("#profile-role")).to_have_text("Administrator")
+    assert not [u for u in asked if "/settings" in u or u.rstrip("/").endswith("/users")], \
+        "no administration route is asked"
+
+
+def test_a_person_sees_no_administration_and_no_line(page: Page, person):
+    name, password = person()
+    sign_in(page, name, password)
+    for section in ADMIN_ITEMS:
+        expect(_item(page, section)).to_be_hidden()
+    expect(page.locator("#administration-elsewhere")).to_have_count(0)

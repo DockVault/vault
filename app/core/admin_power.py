@@ -54,6 +54,32 @@ def acts_as_interactive_admin(account) -> bool:
     return acts_as_admin(account) and not getattr(account, "_is_temp_session", False)
 
 
+def surface_for_the_page() -> str:
+    """The surface the request in progress is served as, for the web app (GET /info): the process's own (``admin``
+    or ``combined``) where the administration is served to it, else ``user``: on the user surface, and on any other
+    for a request from outside ADMIN_ALLOWED_NETWORKS / ADMIN_ALLOWED_HOSTS, which no administration route answers.
+    The web app then shows no entry of the administration, whatever the account's role says."""
+    return surfaces.current_surface() if administration_served_here() else surfaces.USER
+
+
+# Why an administrator's account has no administration in the request in progress (administration_elsewhere).
+ON_ITS_OWN_ADDRESS = "own_address"      # this process serves the user surface: the administration runs elsewhere
+NOT_FROM_HERE = "not_from_here"         # the request came from outside the administration's network or host rule
+
+
+def administration_elsewhere(account):
+    """Why the administration is not served to ``account`` in the request in progress although it holds the
+    administrator role, or None: ON_ITS_OWN_ADDRESS on the user surface, NOT_FROM_HERE outside the access rule. None
+    for anyone else, and for a temporary credential (it never administers, wherever it is used)."""
+    if not holds_admin_role(account) or getattr(account, "_is_temp_session", False):
+        return None
+    if not surfaces.allows_admin_power(surfaces.current_surface()):
+        return ON_ITS_OWN_ADDRESS
+    if admin_access.request_refused():
+        return NOT_FROM_HERE
+    return None
+
+
 def effective_role(account):
     """The role ``account`` acts with in this request: its own, except that an administrator's account acts as a
     user where administration is not served."""
