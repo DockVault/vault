@@ -856,7 +856,12 @@ jobs:
           set -euo pipefail
           VAULT_REDIS_OUTAGE_TEST=1 \
           VAULT_REDIS_CONTAINER=vault-redis \
-            python -m pytest tests/test_api_rate_limit_classes.py::test_general_api_classes_fail_open_during_redis_outage tests/test_auth_survives_cache_outage.py tests/test_auth_offload_under_outage.py tests/test_redis_breaker_heal_under_outage.py tests/test_inflight_upload_markers_live.py::test_breaker_open_skips_the_marker_and_still_allows_the_upload --maxfail=1 --junitxml=outage-junit.xml
+            python -m pytest --maxfail=1 --junitxml=outage-junit.xml \
+            tests/test_api_rate_limit_classes.py::test_general_api_classes_fail_open_during_redis_outage \
+            tests/test_auth_survives_cache_outage.py tests/test_auth_offload_under_outage.py \
+            tests/test_redis_breaker_heal_under_outage.py \
+            tests/test_inflight_upload_markers_live.py::test_breaker_open_skips_the_marker_and_still_allows_the_upload \
+            tests/test_live_catch_up_live.py
           # Guard against a silently vacuous step: at least one non-skipped test must have run (an
           # opt-in gate or a missing precondition skipping the lot would otherwise pass green).
           python - <<'PY'
@@ -867,6 +872,11 @@ jobs:
           print(f"outage step: {tests - skipped} ran, {skipped} skipped, {tests} collected")
           if tests - skipped < 1:
               sys.exit("::error::the Redis-outage step ran no non-skipped tests (vacuous)")
+          # The open pages' catch-up (a browser, the web container restarted) must have run, not been skipped.
+          pages = [c for c in root.iter("testcase") if c.get("classname", "").endswith("test_live_catch_up_live")
+                   and c.find("skipped") is None]
+          if len(pages) < 2:
+              sys.exit("::error::the open pages' catch-up after a Redis outage did not run")
           PY
           # The test unpauses the container and waits for the API to report the connection
           # back, which is not the same as docker calling it healthy again: a paused
