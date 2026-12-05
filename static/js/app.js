@@ -9699,18 +9699,15 @@ async function toggleUserStatus(userId, activate) {
 // ============================================================================
 
 // Load Groups & Roles view: department tree + role distribution overview.
-const groupsView = { groups: [], users: [], selectedId: null };
+const groupsView = { groups: [], selectedId: null };
 
 async function loadGroups() {
     // The departments page is the administrators': refused, and recorded, for anyone else.
     if (!currentUser || currentUser.role !== 'admin') return;
     try {
-        const [groups, users] = await Promise.all([
-            apiRequest('/groups', { silent: true }).catch(() => []),
-            apiRequest('/users')
-        ]);
+        // The people are not loaded here: the "Add members" dialog searches for them (renderAddMembersList).
+        const groups = await apiRequest('/groups', { silent: true }).catch(() => []);
         groupsView.groups = Array.isArray(groups) ? groups : [];
-        groupsView.users = users || [];
         renderGroupTree();
         if (groupsView.selectedId && groupsView.groups.some(g => g.id === groupsView.selectedId)) {
             openGroupDetail(groupsView.selectedId);
@@ -9869,10 +9866,16 @@ async function removeGroupMember(groupId, userId) {
 }
 
 // --- Searchable "Add members" modal (scales past a dropdown) ----------------
-const addMembersState = { groupId: null };
+// The people are searched in the administrators' directory as the administrator types (_adminUserRows), never
+// loaded all at once: a page of them for each search, members of the department left out. What is ticked is kept
+// across searches, so a person found by one search stays chosen when the next one does not show them.
+const addMembersState = { groupId: null, chosen: new Set(), asked: 0, timer: null };
+const ADD_MEMBERS_PAGE = 50;
 
 function openAddMembersModal(groupId) {
+    clearTimeout(addMembersState.timer);                  // a search typed into the last opening is not drawn
     addMembersState.groupId = groupId;
+    addMembersState.chosen = new Set();
     const modal = document.getElementById('add-members-modal');
     if (!modal) return;
     const search = document.getElementById('add-members-search');
@@ -9882,32 +9885,73 @@ function openAddMembersModal(groupId) {
     setTimeout(() => search && search.focus(), 60);
 }
 
-function renderAddMembersList(query) {
+function searchAddMembersSoon(query) {
+    clearTimeout(addMembersState.timer);
+    addMembersState.timer = setTimeout(() => renderAddMembersList(query), 250);
+}
+
+async function renderAddMembersList(query) {
     const listEl = document.getElementById('add-members-list');
     if (!listEl) return;
-    const q = (query || '').trim().toLowerCase();
+    const asked = ++addMembersState.asked;
+    const q = (query || '').trim();
+    const note = (text) => {
+        const box = document.createElement('div');
+        box.className = 'text-tertiary text-sm p-sm';
+        box.textContent = text;
+        listEl.replaceChildren(box);
+    };
+    let rows;
+    try {
+        rows = await _adminUserRows(q, ADD_MEMBERS_PAGE, { everyone: true });
+    } catch (e) {
+        if (asked === addMembersState.asked) note('The people could not be searched. Try again.');
+        return;
+    }
+    if (asked !== addMembersState.asked) return;            // a later search has been asked for
     const inGroup = groupsView.currentMemberIds || new Set();
-    const addable = groupsView.users.filter(u =>
-        !inGroup.has(u.id) &&
-        (!q || u.username.toLowerCase().includes(q) || (u.email || '').toLowerCase().includes(q))
-    );
+    const addable = rows.filter(u => !inGroup.has(u.id));
+    const cut = rows.length === ADD_MEMBERS_PAGE;         // more may match than this page holds
     if (!addable.length) {
-        listEl.innerHTML = `<div class="text-tertiary text-sm p-sm">${groupsView.users.length === (inGroup.size) ? 'Everyone is already a member.' : 'No users match your search.'}</div>`;
+        note(cut ? 'No one outside the department among the first ' + ADD_MEMBERS_PAGE + '. Type to find someone.'
+            : (q ? 'No one outside the department matches your search.' : 'No one else to add.'));
         updateAddMembersCount();
         return;
     }
-    listEl.innerHTML = addable.map(u => `
-        <label class="pick-row">
-            <input type="checkbox" value="${u.id}">
-            ${People.placeholder({ id: u.id, username: u.username }, { nameless: true })}
-            <div class="cell-user-text"><span class="cell-user-name">${escapeHtml(u.username)}</span><span class="cell-user-sub">${escapeHtml(u.email || '')}</span></div>
-            <span class="badge badge-${u.role}">${u.role}</span>
-        </label>`).join('');
+    const nodes = Array.from(addable, u => {
+        const row = document.createElement('label');
+        row.className = 'pick-row';
+        const box = document.createElement('input');
+        box.type = 'checkbox';
+        box.value = u.id;
+        box.checked = addMembersState.chosen.has(u.id);
+        const text = document.createElement('div');
+        text.className = 'flex flex-col flex-1 min-w-0';
+        const address = document.createElement('span');
+        address.className = 'text-tertiary text-sm';
+        address.textContent = u.email || '';
+        text.append(People.chip({ id: u.id, username: u.username }), address);
+        const role = document.createElement('span');
+        role.className = 'badge badge-' + (['admin', 'user', 'external'].includes(u.role) ? u.role : 'user');
+        role.textContent = u.role || '';
+        row.append(box, text, role);
+        return row;
+    });
+    if (cut) {
+        nodes.push(Object.assign(document.createElement('div'),
+            { className: 'text-tertiary text-sm p-sm', textContent: 'Showing the first ' + ADD_MEMBERS_PAGE
+                + '. Type to find someone else.' }));
+    }
+    listEl.replaceChildren(...nodes);
     updateAddMembersCount();
 }
 
-function updateAddMembersCount() {
-    const n = document.querySelectorAll('#add-members-list input:checked').length;
+function updateAddMembersCount(e) {
+    const box = e && e.target;
+    if (box && box.type === 'checkbox') {
+        if (box.checked) addMembersState.chosen.add(box.value); else addMembersState.chosen.delete(box.value);
+    }
+    const n = addMembersState.chosen.size;
     const countEl = document.getElementById('add-members-count');
     if (countEl) countEl.textContent = n ? `${n} selected` : '';
     const confirmBtn = document.getElementById('add-members-confirm');
@@ -9915,11 +9959,12 @@ function updateAddMembersCount() {
 }
 
 async function confirmAddMembers() {
-    const ids = Array.from(document.querySelectorAll('#add-members-list input:checked')).map(c => c.value);
+    const ids = Array.from(addMembersState.chosen);
     if (!ids.length || !addMembersState.groupId) return;
     try {
         await apiRequest(`/groups/${addMembersState.groupId}/members`, { method: 'POST', body: JSON.stringify({ user_ids: ids }) });
         showSuccess(`Added ${ids.length} member(s)`);
+        addMembersState.chosen = new Set();
         closeModal();
         await loadGroups();
     } catch (e) { showError('Failed to add members: ' + e.message); }
@@ -12661,25 +12706,51 @@ function renderShareTagDeptPicker() {
     );
 }
 
-// The administrators' own directory, searched (the Users page's list): active accounts whose username or email
-// contains the text, external ones left out by the server before the page is cut, as {id, username}. The
-// administration's pickers use it rather than the people's /users/search, which the deployment's discovery policy can
-// narrow to exact usernames or turn off.
+// The administrators' own directory, searched (the Users page's list): accounts whose username or email contains
+// the text (every account for an empty text), a page of at most ``limit``, as {id, username, email, role}. Active
+// and internal ones only, external ones left out by the server before the page is cut, unless ``everyone`` (a
+// department's members may be any account). The administration's pickers use it rather than the people's
+// /users/search, which the deployment's discovery policy can narrow to exact usernames or turn off.
+async function _adminUserRows(q, limit, options) {
+    const everyone = !!(options && options.everyone);
+    const rows = await apiRequest('/api/user-management/users?' + (everyone ? '' : 'is_active=true&internal_only=true&')
+        + 'limit=' + (limit || 10) + '&search=' + encodeURIComponent(q || ''), { silent: true });
+    return Array.from(Array.isArray(rows) ? rows : [], u => ({ id: String(u.id), username: u.username,
+                                                              email: u.email || '', role: u.role }));
+}
+
 async function _adminUserSearch(q, limit) {
-    const rows = await apiRequest('/api/user-management/users?is_active=true&internal_only=true&limit=' + (limit || 10)
-        + '&search=' + encodeURIComponent(q), { silent: true });
-    return (Array.isArray(rows) ? rows : []).map(u => ({ id: String(u.id), username: u.username }));
+    return Array.from(await _adminUserRows(q, limit), u => ({ id: u.id, username: u.username }));
+}
+
+// The usernames of the accounts ``ids`` names, from the administrators' directory: what a picker that holds people
+// shows without loading every account. {id: username}; an id the directory does not know is left out. Asked
+// NAMES_PER_REQUEST at a time, so the address stays short enough for any proxy in front of the vault (each id is
+// about 41 characters of it).
+const NAMES_PER_REQUEST = 150;
+
+async function _adminUserNames(ids) {
+    const names = {};
+    const wanted = Array.from(new Set(Array.from(ids || [], String)));
+    for (let i = 0; i < wanted.length; i += NAMES_PER_REQUEST) {
+        const part = wanted.slice(i, i + NAMES_PER_REQUEST);
+        const rows = await apiRequest('/api/user-management/users?limit=' + part.length + '&'
+            + Array.from(part, id => 'ids=' + encodeURIComponent(id)).join('&'), { silent: true });
+        (Array.isArray(rows) ? rows : []).forEach(u => {
+            names[String(u.id)] = u.username || u.email || String(u.id).slice(0, 8);
+        });
+    }
+    return names;
 }
 
 // Per-user create-allowlist pickers (allowed_user_ids / blocked_user_ids). Search is server-side
-// (the administrators' directory, _adminUserSearch); the admin /users list is fetched once only to resolve the
-// stored ids of an existing tag into usernames for the chips. All rendering is textContent/DOM.
-async function loadShareTagUsers() {
+// (the administrators' directory, _adminUserSearch); the stored ids of an existing tag are resolved into usernames
+// for the chips by naming them (_adminUserNames), never by loading every account. All rendering is textContent/DOM.
+async function loadShareTagUsers(ids) {
+    const unknown = Array.from(ids || [], String).filter(id => !(id in shareTagUsersById));
+    if (!unknown.length) return;
     try {
-        const users = await apiRequest('/users', { silent: true });
-        (Array.isArray(users) ? users : []).forEach(u => {
-            shareTagUsersById[u.id] = u.username || u.email || String(u.id).slice(0, 8);
-        });
+        Object.assign(shareTagUsersById, await _adminUserNames(unknown));
     } catch (_) { /* names fall back to the id */ }
 }
 
@@ -12866,9 +12937,10 @@ function openShareTagEditor(tag) {
     _collapseTagUser('allow'); _collapseTagUser('block');   // clear stale aria-expanded / aria-activedescendant on reopen
     _renderTagAllowChips();
     _renderTagBlockChips();
-    // resolve the stored ids of an existing tag into usernames (fetch the admin user list once)
+    // resolve the stored ids of an existing tag into usernames (those ids alone, asked of the directory)
     if (shareTagEditorAllowUserIds.length || shareTagEditorBlockUserIds.length) {
-        loadShareTagUsers().then(() => { _renderTagAllowChips(); _renderTagBlockChips(); });
+        loadShareTagUsers(shareTagEditorAllowUserIds.concat(shareTagEditorBlockUserIds))
+            .then(() => { _renderTagAllowChips(); _renderTagBlockChips(); });
     }
     _stSyncViewOnly();
     editor.style.display = '';
@@ -14131,15 +14203,52 @@ async function openSendModal(t) {
     document.getElementById('email-send-modal-title').textContent = 'Send: ' + (t.name || 'template');
     document.getElementById('et-send-results').replaceChildren();
     document.getElementById('et-send-addresses').value = '';
-    const sel = document.getElementById('et-send-users'); sel.replaceChildren();
-    try {
-        const users = await apiRequest('/users', { silent: true });
-        (Array.isArray(users) ? users : []).filter(u => u.email).forEach(u => {
-            const o = document.createElement('option'); o.value = u.id;
-            o.textContent = u.username + ' <' + u.email + '>'; sel.appendChild(o);
-        });
-    } catch (e) {}
+    document.getElementById('et-send-users').replaceChildren();
+    const search = document.getElementById('et-send-users-search');
+    if (search) {
+        search.value = '';
+        search.oninput = () => {
+            clearTimeout(_sendUsersSearch.timer);
+            _sendUsersSearch.timer = setTimeout(() => searchSendUsers(search.value), 250);
+        };
+    }
+    await searchSendUsers('');
     document.getElementById('email-send-modal').classList.add('active');
+}
+
+// The people a template can be sent to: searched in the administrators' directory as the administrator types (a
+// page of at most SEND_USERS_PAGE, those with an address), never every account at once. The ones already chosen
+// stay in the list, chosen, whatever the next search finds.
+const _sendUsersSearch = { asked: 0, timer: null };
+const SEND_USERS_PAGE = 50;
+
+async function searchSendUsers(query) {
+    const sel = document.getElementById('et-send-users');
+    if (!sel) return;
+    const asked = ++_sendUsersSearch.asked;
+    let rows;
+    try {
+        rows = await _adminUserRows((query || '').trim(), SEND_USERS_PAGE, { everyone: true });
+    } catch (_) {
+        return;                                           // the list stays as it was
+    }
+    if (asked !== _sendUsersSearch.asked) return;         // a later search has been asked for
+    const kept = Array.from(sel.options).filter(o => o.selected);
+    const keptIds = new Set(Array.from(kept, o => o.value));
+    const found = Array.from(rows.filter(u => u.email && !keptIds.has(u.id)), u => {
+        const o = document.createElement('option');
+        o.value = u.id;
+        o.textContent = u.username + ' <' + u.email + '>';
+        return o;
+    });
+    sel.replaceChildren(...kept, ...found);
+    const help = document.getElementById('et-send-users-help');
+    if (help) {
+        help.textContent = rows.length === SEND_USERS_PAGE
+            ? 'Showing people with an address among the first ' + SEND_USERS_PAGE + ' found. Type more to narrow. '
+              + 'The ones you choose stay chosen when you search again.'
+            : 'Type to find people with an address. The ones you choose stay chosen when you search again.';
+    }
 }
 
 async function sendTemplateNow() {
@@ -23846,28 +23955,6 @@ async function handleAddPermission(e) {
     }
 }
 
-async function loadUsersForPermission() {
-    try {
-        const users = await apiRequest('/users');
-        const select = document.getElementById('permission-user-select');
-        
-        if (!select) return;
-        
-        // Clear existing options except the first one
-        select.innerHTML = '<option value="">-- Select a user --</option>';
-        
-        users.forEach(user => {
-            // Don't show current user or vault owner
-            if (user.id !== state.currentVault.owner_id && user.id !== currentUser.id) {
-                select.innerHTML += `<option value="${user.id}">${escapeHtml(user.username)} (${escapeHtml(user.email || 'No email')})</option>`;
-            }
-        });
-    } catch (error) {
-        console.error('Failed to load users:', error);
-        showError(serverSaid(error, 'Failed to load users for permissions'));
-    }
-}
-
 // Open a modal by id (several handlers referenced openModal but it was undefined,
 // so vault settings/permission buttons silently threw and did nothing).
 // ---- Note-link tags manager (admin Settings -> Note Links) --------------------------------------
@@ -27382,7 +27469,9 @@ document.addEventListener('DOMContentLoaded', () => {
     });
     // Searchable "Add members" modal
     const addMembersSearch = document.getElementById('add-members-search');
-    if (addMembersSearch) addMembersSearch.addEventListener('input', () => renderAddMembersList(addMembersSearch.value));
+    if (addMembersSearch) {
+        addMembersSearch.addEventListener('input', () => searchAddMembersSoon(addMembersSearch.value));
+    }
     const addMembersListEl = document.getElementById('add-members-list');
     if (addMembersListEl) addMembersListEl.addEventListener('change', updateAddMembersCount);
     const addMembersConfirm = document.getElementById('add-members-confirm');

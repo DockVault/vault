@@ -1053,7 +1053,7 @@ def test_the_administrations_directory_leaves_external_accounts_out_before_its_p
     control = listed(internal_only=False)
     assert len(control) == 10 and all(n.startswith("zze") for n in control), "the control: externals fill the page"
     js = (ROOT / "static" / "js" / "app.js").read_text(encoding="utf-8")
-    helper = js[js.index("async function _adminUserSearch"):]
+    helper = js[js.index("async function _adminUserRows"):]
     assert "internal_only=true" in helper[:600]
 
 
@@ -1118,8 +1118,10 @@ def test_the_pair_takes_its_turn_on_postgres_only():
 
 def test_the_administrations_pickers_use_the_administrators_directory(town):
     js = (ROOT / "static" / "js" / "app.js").read_text(encoding="utf-8")
-    helper = js[js.index("async function _adminUserSearch"):]
-    assert "'/api/user-management/users?is_active=true&internal_only=true&limit='" in helper[:600]
+    helper = js[js.index("async function _adminUserRows"):]
+    assert "'/api/user-management/users?' + (everyone ? '' : 'is_active=true&internal_only=true&')" in helper[:600]
+    search = js[js.index("async function _adminUserSearch"):]
+    assert "Array.from(await _adminUserRows(q, limit), " in search[:200], "the pickers' search: active, internal"
     for start, end in (("function _tagUserSearch(kind)", "function _renderTagUserResults"),
                        ("async function _testUserSearch(q)", "function _testSelectUser")):
         body = js[js.index(start):js.index(end)]

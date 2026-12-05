@@ -2432,7 +2432,16 @@
                                 <div class="modal-body">
                                     <div class="form-group">
                                         <label for="et-send-users">Vault users</label>
-                                        <select id="et-send-users" class="form-control" multiple size="6"></select>
+                                        <input type="search" id="et-send-users-search" autocomplete="off"
+                                               maxlength="128" class="form-control mb-sm"
+                                               placeholder="Search by name or email"
+                                               aria-label="Search vault users" aria-controls="et-send-users"
+                                               aria-describedby="et-send-users-help">
+                                        <select id="et-send-users" class="form-control" multiple size="6"
+                                                aria-describedby="et-send-users-help"></select>
+                                        <small id="et-send-users-help" class="text-tertiary text-sm">Type to find
+                                            people with an address. The ones you choose stay chosen when you search
+                                            again.</small>
                                     </div>
                                     <div class="form-group">
                                         <label for="et-send-addresses">Additional addresses (comma or newline separated)</label>
@@ -4267,7 +4276,8 @@
                     <div class="modal-body">
                         <div class="toolbar-search mb-md">
                             <svg class="icon icon-sm"><use href="#i-search"/></svg>
-                            <input type="text" id="add-members-search" placeholder="Search users…" autocomplete="off">
+                            <input type="text" id="add-members-search" placeholder="Search users…" autocomplete="off"
+                                   maxlength="128">
                         </div>
                         <div id="add-members-list" class="member-pick-list"></div>
                     </div>
