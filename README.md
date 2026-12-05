@@ -695,7 +695,11 @@ older (root-era) image "just works".
 marks the one you're on, and lets you pick a version to **upgrade or downgrade** to. It sets
 `DOCKVAULT_IMAGE` (or, with `--source`, does a `git checkout` + build), recreates, and waits for
 health. Because the database has no down-migrations, it **warns before any version change** and
-recommends a Backup first (Backup & Restore menu). The manual steps below do the same thing by hand:
+recommends a Backup first (Backup & Restore menu). Before it recreates, it adds to the end of `.env`, under a
+dated comment, each setting the checkout's `.env.example` names and `.env` lacks: one `.env.example` leaves empty
+is added empty, which means the same as no line and stops Docker Compose warning that the variable is not set;
+every other one is added commented out, so it changes nothing. It never adds a secret or an id that setup
+generates, and no line already in `.env` changes. The manual steps below make the same version change by hand:
 
 **From a prebuilt image** — every tagged release is published to GHCR as
 `ghcr.io/dockvault/vault:vX.Y.Z`, for `linux/amd64` and `linux/arm64`. The newest release of each

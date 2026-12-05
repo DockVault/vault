@@ -4451,6 +4451,90 @@ def settings_locked_tokens(raw):
     return frozenset(t.strip().lower() for t in text.replace(";", ",").replace(" ", ",").split(",") if t.strip())
 
 
+# The keys setup makes for each deployment (its secrets, and the ids that name its volume set), and DATABASE_URL, which
+# holds the database password: .env.example has only a placeholder for each, so update never copies one into .env.
+GENERATED_ENV_KEYS = frozenset({
+    "ENCRYPTION_KEY", "JWT_SECRET_KEY", "VAULT_DB_PASSWORD", "REDIS_PASSWORD", "ADMIN_PASSWORD", "LOG_TOKEN_PEPPER",
+    "INVITE_TOKEN_PEPPER", "AUDIT_FINGERPRINT_KEY", "AUDIT_CHAIN_KEY", "DEPLOYMENT_ID", "VAULT_VOLUME_PREFIX",
+    "DATABASE_URL"})
+
+# A line of .env.example that sets a key, and one that shows a key commented out: "# KEY=value", with at most one space
+# after the #, so that a sentence quoting a key further into a comment is not taken for one.
+_EXAMPLE_SET_LINE = re.compile(r"^([A-Z][A-Z0-9_]*)=(.*)$")
+_EXAMPLE_SHOWN_LINE = re.compile(r"^#[ \t]?([A-Z][A-Z0-9_]*)=(.*)$")
+# The key a line of .env names: set, exported, or commented out.
+_ENV_LINE_KEY = re.compile(r"^[ \t]*(?:#[ \t]*)?(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)[ \t]*=")
+
+# The comment update writes above the lines it adds to .env (add_missing_example_lines), with the day it added them.
+EXAMPLE_LINES_ADDED = ("# Added by dockvault.py update on %s from .env.example, which says what each does. An empty "
+                       "value means the same as no line; a commented-out line changes nothing.")
+
+
+def never_copied_from_example(key):
+    """Whether update must never take ``key`` from .env.example: a key setup generates (GENERATED_ENV_KEYS), one named
+    as a secret is (..._KEY, ..._PASSWORD, ..._PEPPER, ..._SECRET, ..._TOKEN), or the <NAME>_FILE that gives such a
+    key from a file. Pure."""
+    name = str(key).upper()
+    if name.endswith("_FILE"):
+        name = name[:-len("_FILE")]
+    return name in GENERATED_ENV_KEYS or name.endswith(("_KEY", "_PASSWORD", "_PEPPER", "_SECRET", "_TOKEN"))
+
+
+def missing_example_lines(example_text, env_text):
+    """The lines update adds to .env for the keys .env.example names and .env does not, as (key, line) in the order
+    .env.example names them. Pure.
+
+    A key is in .env when any line there names it, set, exported or commented out, in any case: what the operator
+    wrote is never doubled. A key is taken from the line of .env.example that sets it, else from the first that shows
+    it commented out. A key .env.example sets empty is added empty: to Docker Compose and to the vault that means what
+    no line meant, and Compose stops warning that it is not set. Every other key is added commented out, with the value
+    .env.example gives and without a comment after it, so that it changes nothing: a line that set today's default
+    would keep it after a later release changes the default, and would have the Settings pages and the audit log say
+    that .env sets it. A key never_copied_from_example is never added."""
+    have = set()
+    for raw in without_bom(env_text or "").splitlines():
+        m = _ENV_LINE_KEY.match(raw)
+        if m:
+            have.add(m.group(1).upper())
+    chosen, order = {}, []
+    for raw in without_bom(example_text or "").splitlines():
+        m, shown = _EXAMPLE_SET_LINE.match(raw), False
+        if m is None:
+            m, shown = _EXAMPLE_SHOWN_LINE.match(raw), True
+        if m is None:
+            continue
+        key = m.group(1)
+        if key in have or never_copied_from_example(key):
+            continue
+        if key in chosen:
+            if shown or not chosen[key][0]:
+                continue                        # the first line that sets it, else the first that shows it
+        else:
+            order.append(key)
+        chosen[key] = (shown, re.split(r"[ \t]+#", m.group(2), maxsplit=1)[0].strip())
+    lines = []
+    for key in order:
+        shown, value = chosen[key]
+        lines.append((key, "%s=" % key if not shown and not value else "# %s=%s" % (key, value)))
+    return lines
+
+
+def add_missing_example_lines(env_bytes, example_text, day):
+    """(.env's new bytes, the (key, line) pairs added) for the lines missing_example_lines finds, or (``env_bytes``,
+    []) when there are none. The lines go at the end, under EXAMPLE_LINES_ADDED dated ``day``, after an empty line;
+    every byte already in .env stays as it was (a byte order mark too), and the new lines end as .env's lines do
+    (CRLF when any line there does). .env must be UTF-8 text (decode_env: EnvNotReadable otherwise). Pure."""
+    text = decode_env(env_bytes)
+    added = missing_example_lines(example_text, text)
+    if not added:
+        return env_bytes, []
+    newline = "\r\n" if "\r\n" in text else "\n"
+    body = without_bom(text)
+    gap = "" if not body else (newline if body.endswith("\n") else newline * 2)
+    block = [EXAMPLE_LINES_ADDED % day] + [line for _key, line in added]
+    return env_bytes + (gap + newline.join(block) + newline).encode("utf-8"), added
+
+
 # The SETTINGS_LOCKED_KEYS entries that lock Attestation (app/core/settings_registry.is_locked): everything, the
 # passkey settings' group, or the setting by its key.
 ATTESTATION_LOCK_TOKENS = frozenset({"*", "webauthn", "webauthn_attestation"})
@@ -10377,6 +10461,11 @@ class DockVault:
             self._set_env_key(self._env_path(), "DOCKVAULT_IMAGE", image)
             print(pal.paint("  set DOCKVAULT_IMAGE=%s" % image, "cyan"))
 
+        # The settings .env.example names and .env lacks, before Compose reads .env to start this version: from the
+        # .env.example the checkout holds now (a source leg has just checked out its own), and only after a pull has
+        # succeeded, so that a failed one still leaves .env as it was.
+        self._add_example_keys()
+
         # from-source rebuilds the local Dockerfile; the pull path recreates from the pulled image
         # WITHOUT --build (a rebuild would clobber the just-pulled release image with a local build).
         if not (self._start_secure_stack() if from_source else self._recreate_stack(build=False)):
@@ -10397,6 +10486,49 @@ class DockVault:
             return False
         print(pal.paint("  Stage %d of %d (%s) is up." % (index, total, tag), "green"))
         return True
+
+    def _add_example_keys(self):
+        """Add to the end of .env the settings this checkout's .env.example names and .env lacks
+        (add_missing_example_lines), and say which. Returns the keys added ([] when none: nothing is written, so a
+        second update adds nothing).
+
+        The template is the checkout's, not the one inside the image being pulled: it comes with the compose files
+        Compose reads, so it names every variable they use, which are the ones Compose warns about when .env lacks
+        them; a setting only a newer image reads keeps its default with no line, until the checkout is updated. No
+        .env.example (or .env), or one that cannot be read: nothing is added, and the update goes on."""
+        pal = self.pal
+        path = self._env_path()
+        try:
+            with open(os.path.join(self.root, ".env.example"), "rb") as handle:
+                example = handle.read().decode("utf-8")
+            with open(path, "rb") as handle:
+                before = handle.read()
+            after, added = add_missing_example_lines(before, example, _today())
+        except (OSError, ValueError):           # EnvNotReadable and UnicodeDecodeError are ValueErrors
+            return []
+        if not added:
+            return []
+        try:
+            replace_file_durably(path, after)
+        except OSError as exc:
+            print(pal.paint("  Could not add to .env the settings .env.example names and .env lacks (%s). The update "
+                            "goes on without them." % exc, "yellow"))
+            return []
+        tighten_secret_file(path)
+        import textwrap
+        empty = [key for key, line in added if not line.startswith("#")]
+        shown = [key for key, line in added if line.startswith("#")]
+        print(pal.paint("  Added to the end of .env %d %s that .env.example names and .env did not have (no line "
+                        "already in .env changed):" % (len(added), "setting" if len(added) == 1 else "settings"),
+                        "cyan"))
+        for keys, how in ((empty, "empty, which means the same as no line and stops Docker Compose warning that it "
+                                  "is not set"),
+                          (shown, "commented out, so nothing changes until you remove the #")):
+            if keys:
+                print(textwrap.fill("%s: %s" % (how, ", ".join(keys)), width=110, initial_indent="    ",
+                                    subsequent_indent="      ", break_on_hyphens=False))
+        print("    .env.example says what each one does.")
+        return [key for key, _line in added]
 
     def logs(self, args=None):
         """Guided 'enable authenticated log pull'. The GET /logs endpoint is default-OFF; it needs
