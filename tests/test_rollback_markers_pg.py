@@ -289,6 +289,39 @@ def test_a_change_made_in_a_nested_transaction_is_synced_at_the_outer_commit(mak
     assert rbm.CREDENTIALS in _rows(engine)
 
 
+def test_the_work_a_step_queues_after_its_commit_runs_once_its_rows_can_be_read(make, engine, monkeypatch):
+    """An administrator demoted moves a row, so the markers are brought in line under a savepoint inside the commit,
+    and SQLAlchemy calls the after-commit listeners when a savepoint is released: the work the step queued
+    (app/core/after_commit.py; a demotion's is the close of the person's sessions) still waits for the commit itself,
+    and its handler reads the new role from another connection. Mutation: the dispatcher handing the work over at a
+    release (its handler read the old role): caught."""
+    from sqlalchemy import event
+    from app.core import after_commit
+    uid = _admin(make)
+    seen, released = [], []
+
+    def role():
+        with engine.connect() as c:
+            return c.execute(text("SELECT role FROM users WHERE id = :id"), {"id": uid}).scalar()
+
+    def handle(items):
+        seen.append((list(items), role()))
+    monkeypatch.setitem(after_commit._HANDLERS, "test-step", handle)
+    before = role()
+    db = make()
+    event.listen(db, "after_commit", lambda session: released.append(session.in_nested_transaction()))
+    try:
+        db.get(m.User, uid).role = m.RoleEnum.USER
+        after_commit.later(db, "test-step", "told")
+        db.commit()
+    finally:
+        db.close()
+    assert True in released, "no savepoint was released inside the commit: the markers' path was not taken"
+    after = role()
+    assert after != before
+    assert seen == [(["told"], after)]
+
+
 def test_a_saved_narrowing_of_the_administration_waits_for_the_turn_and_keeps_the_row(make, engine):
     """One transaction holds the row's turn, having found no narrowing (its sync done, its commit not); a save of the
     networks through the registry commits meanwhile: its sync waits for the turn, then reads the save and writes the

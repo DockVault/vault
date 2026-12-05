@@ -62,6 +62,10 @@ def _after_flush(session, _flush_context):
 
 def _after_commit(session):
     from sqlalchemy import inspect
+    if session.in_nested_transaction():
+        # A savepoint released, not a commit (SQLAlchemy calls this listener for both): its rows are not committed
+        # yet, and the transaction can still roll them back. They are sent with the transaction's own commit.
+        return
     rows = session.info.pop(_INFO_KEY, None)
     if not rows:
         return

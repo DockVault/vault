@@ -75,6 +75,28 @@ def test_a_row_inside_a_rolled_back_savepoint_sends_nothing_and_its_neighbour_st
     assert sent == [(str(kept.id), "sign_in")]
 
 
+def test_a_row_flushed_before_a_released_savepoint_sends_only_when_the_transaction_commits(factory, sent):
+    # SQLAlchemy calls the after-commit listener when a savepoint is released too, with the transaction still open.
+    db = factory()
+    row = AuditLogger(db).build_row(action="login_success", status="success")
+    db.add(row)
+    sp = db.begin_nested()
+    sp.commit()
+    assert sent == []
+    db.commit()
+    assert sent == [(str(row.id), "sign_in")]
+
+
+def test_a_transaction_rolled_back_after_a_released_savepoint_sends_nothing(factory, sent):
+    db = factory()
+    db.add(AuditLogger(db).build_row(action="login_failure", status="failure"))
+    sp = db.begin_nested()
+    sp.commit()
+    db.rollback()
+    db.commit()                                         # a later, empty commit
+    assert sent == []
+
+
 def test_a_closed_session_sends_nothing_later(factory, sent):
     db = factory()
     db.add(AuditLogger(db).build_row(action="login_failure", status="failure"))
