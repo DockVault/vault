@@ -3,8 +3,10 @@ the page, and the pages it used to feed are gone.
 
 The socket is opened at sign-in and auto-reconnects on close or error. It has several entry points
 (sign-in, a navigation that finds it closed, the onclose handler, and a WebSocket-constructor throw).
-Without coalescing, each could schedule its own 5 s retry, so repeated failures fan out into a burst of
-connection attempts; at most ONE reconnect timer may ever be pending.
+Without coalescing, each could schedule its own retry, so repeated failures fan out into a burst of
+connection attempts; at most ONE reconnect timer may ever be pending. Its wait is a random back-off
+(appSocketRetryDelay, tests/test_app_socket_retry.py), so the tests know the reconnect timer by what it
+does when it fires (connectAppSocket) and not by its delay.
 
 Until 0.33.0 the socket also fed the Live Monitor page, and the Settings -> Audit Log tab read the log
 for itself; the Activity page replaced both.
@@ -26,25 +28,27 @@ def _login(page: Page, username: str, password: str):
 
 def test_reconnect_timer_does_not_stack(page: Page, admin_creds):
     _login(page, admin_creds["username"], admin_creds["password"])
-    pending = page.evaluate(
+    res = page.evaluate(
         """() => {
             // Force the WebSocket constructor to throw so every connect attempt deterministically
             // takes the catch -> reconnect path (no real socket, no async onclose to race).
             const RealWS = window.WebSocket;
             window.WebSocket = function () { throw new Error('blocked by test'); };
-            // Instrument timers to count *outstanding* 5s reconnect timers.
+            // Instrument timers to count *outstanding* reconnect timers: those whose callback
+            // reconnects (the page's other timers, the catch-up's among them, are not counted).
             const realSet = window.setTimeout, realClear = window.clearTimeout;
             const active = new Set();
             window.setTimeout = function (fn, ms, ...a) {
                 const id = realSet(function () { active.delete(id); return fn.apply(this, a); }, ms, ...a);
-                if (ms === 5000) active.add(id);
+                if (typeof fn === 'function' && String(fn).includes('connectAppSocket()')) active.add(id);
                 return id;
             };
             window.clearTimeout = function (id) { active.delete(id); return realClear(id); };
             try {
                 // Hammer the entry point the way several sources (sign-in + navigation) would.
                 for (let i = 0; i < 6; i++) connectAppSocket();
-                return active.size;   // coalesced: 1. stacking: 6.
+                // coalesced: 1, and it is the one the page holds. stacking: 6.
+                return {pending: active.size, held: active.has(appSocketReconnectTimer)};
             } finally {
                 window.setTimeout = realSet;
                 window.clearTimeout = realClear;
@@ -52,13 +56,14 @@ def test_reconnect_timer_does_not_stack(page: Page, admin_creds):
             }
         }"""
     )
-    assert pending == 1, f"expected a single coalesced reconnect timer, got {pending}"
+    assert res["pending"] == 1, f"expected a single coalesced reconnect timer, got {res}"
+    assert res["held"], f"the pending reconnect timer is not the one the page holds: {res}"
 
 
 def test_stale_socket_close_does_not_rearm_reconnect(page: Page, admin_creds):
     """When a (re)connect supersedes a still-open socket, a LATE close event from the old socket must
-    not re-arm the reconnect timer (which would tear down the healthy replacement 5s later), while the
-    CURRENT socket's close DOES arm exactly one reconnect."""
+    not re-arm the reconnect timer (which would tear down the healthy replacement when it fires), while
+    the CURRENT socket's close DOES arm exactly one reconnect."""
     _login(page, admin_creds["username"], admin_creds["password"])
     res = page.evaluate(
         """() => {
@@ -66,7 +71,7 @@ def test_stale_socket_close_does_not_rearm_reconnect(page: Page, admin_creds):
             const active = new Set();
             window.setTimeout = function (fn, ms, ...a) {
                 const id = realSet(function () { active.delete(id); return fn.apply(this, a); }, ms, ...a);
-                if (ms === 5000) active.add(id);
+                if (typeof fn === 'function' && String(fn).includes('connectAppSocket()')) active.add(id);
                 return id;
             };
             window.clearTimeout = function (id) { active.delete(id); return realClear(id); };
@@ -88,6 +93,7 @@ def test_stale_socket_close_does_not_rearm_reconnect(page: Page, admin_creds):
                 out.pendingAfterStaleClose = active.size;   // guarded: must be 0
                 if (b.onclose) b.onclose();                 // CURRENT close from B
                 out.pendingAfterCurrentClose = active.size; // onclose arms exactly one: must be 1
+                out.heldAfterCurrentClose = active.has(appSocketReconnectTimer);
                 closeAppSocket();                           // sign-out: nothing left pending
                 out.pendingAfterSignOut = active.size;
                 return out;
@@ -100,6 +106,7 @@ def test_stale_socket_close_does_not_rearm_reconnect(page: Page, admin_creds):
     )
     assert res["pendingAfterStaleClose"] == 0, f"a stale socket's close re-armed the reconnect: {res}"
     assert res["pendingAfterCurrentClose"] == 1, f"current close should arm exactly one reconnect: {res}"
+    assert res["heldAfterCurrentClose"], f"the reconnect armed is not the one the page holds: {res}"
     assert res["pendingAfterSignOut"] == 0, f"signing out left a reconnect pending: {res}"
 
 
