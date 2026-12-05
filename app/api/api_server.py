@@ -1003,6 +1003,10 @@ def _validate_new_username(v):
     Rejects control, format and other invisible characters (Unicode category C): an escape byte in a
     username acts on the terminal of whoever prints it (the host tool, a log viewer), and an invisible
     one makes two usernames look the same.
+    Rejects a space at the start or end, and any space character other than the plain one (a no-break space, a
+    thin space, ...): a page shows " bob", "bob " and "bob" alike, so each would read as the others. A plain
+    space inside a name ("Ada Lovelace") stays allowed. Refused, not trimmed: the name a person sees accepted is
+    the one they typed.
     NOT applied to LoginRequest, where an email is a legitimate identifier in email/either mode.
     Rejects a name that starts with "erased-", in any case: a per-person erase writes such placeholders into
     the audit log (app/core/person_erase.py), and an account named like one would read as their owner.
@@ -1020,6 +1024,8 @@ def _validate_new_username(v):
         raise ValueError("username may not contain '@'")
     if v is not None and any(unicodedata.category(ch).startswith('C') for ch in v):
         raise ValueError("username may not contain control or invisible characters")
+    if v is not None and (v != v.strip() or any(ch != ' ' and unicodedata.category(ch).startswith('Z') for ch in v)):
+        raise ValueError("username may not start or end with a space, or contain a space other than a plain one")
     return v
 
 

@@ -1233,6 +1233,23 @@ def test_a_chosen_username_is_refused_when_taken_or_for_an_invitation_that_names
     assert _accept_as(w, named["token"]) == {"ok": True, "username": "carol"}
 
 
+def test_a_chosen_username_that_only_reads_as_another_is_refused_and_makes_nothing(world, capsys, monkeypatch):
+    """A name such as " bob" beside "bob": the contacts page and a contact request's notice show both as "bob".
+    The acceptance refuses such a name rather than trimming it, nothing is made, and the invitation still stands."""
+    from pydantic import ValidationError
+    w = world
+    _person(w, "bob", email="bob@example.com")
+    drawn = _invite(capsys)
+    _accepting(monkeypatch, invitations_on=True)
+    for chosen in (" bob", "bob ", chr(0xa0) + "bob", "bo" + chr(0x2009) + "b"):
+        with pytest.raises(ValidationError):
+            _accept_as(w, drawn["token"], username=chosen)
+    assert {u["username"] for u in _rows(w, "users")} == {"bob"}, "nothing made"
+    (still,) = _rows(w, "account_invitations", username=drawn["username"])
+    assert still["accepted_at"] is None, "the invitation still stands"
+    assert _accept_as(w, drawn["token"], username="bob smith") == {"ok": True, "username": "bob smith"}
+
+
 def test_two_acceptances_racing_for_one_chosen_name_make_one_account(world, capsys, monkeypatch):
     """The interleaving forced: the second acceptance's check ran before the first committed (the name looked free), so
     the users table's unique name refuses its account when it is written. It is told sign-up's words for that race,
