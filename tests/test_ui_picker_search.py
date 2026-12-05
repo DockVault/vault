@@ -7,6 +7,7 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 from playwright.sync_api import Page, expect
 
+from _settings_ui import open_settings, open_settings_page
 from conftest import unique
 
 pytestmark = pytest.mark.ui
@@ -81,6 +82,9 @@ def test_the_template_dialog_searches_for_people_with_an_address(page: Page, adm
     prefix, made = three_people
     seen = _account_lists(page)
     _login(page, admin_creds["username"], admin_creds["password"])
+    # The dialog belongs to Settings, Email (its templates' Send): it opens there, where the page shows it.
+    open_settings(page)
+    open_settings_page(page, "email")
     page.evaluate("() => openSendModal({ id: 'none', name: 'A test' })")
     expect(page.locator("#email-send-modal.active")).to_be_visible(timeout=10000)
     expect(page.locator("#et-send-users-search")).to_have_attribute("aria-describedby", "et-send-users-help")
