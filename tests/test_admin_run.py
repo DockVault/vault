@@ -477,7 +477,8 @@ _FORBIDDEN = {"init_db", "_run_lightweight_migrations", "mark_ready", "one_at_a_
               "report_server_named"}
 _REQUIRED = {"check_at_startup", "one_at_a_time.wait_until_ready", "settings_registry.start", "audit_privacy.start",
              "admin_run.open_unless_stopped", "admin_run.close_now", "settings_registry.stop", "audit_privacy.stop",
-             "admin_run.beat_forever"}
+             "admin_run.beat_forever", "owner_notices.serve_wakes",
+             "owner_notices.stop_serving_wakes"}
 
 
 def _called(function):

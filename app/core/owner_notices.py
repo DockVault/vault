@@ -18,6 +18,12 @@ failure; a row that still fails is marked ``failed`` and raises a security alert
 stands. A crash between the step's commit and the send loses nothing: the row waits for the next pass, in this
 process or another. A message handed to SMTP just before a crash may go twice: at least once, never lost.
 
+The administration on demand runs no loop. A step committed there is sent by one pass of its own, on a thread
+started by the commit's wake (serve_wakes), under the same lock. A pass on a wake, in either process, asks again for
+the turn a few times while the other process holds it; after that the row goes at the next poll. The
+administration's stop waits a few seconds for its pass (stop_serving_wakes); a pass cut there may send a message
+twice, as after a crash.
+
 Only the owners' notices go through the outbox. Administrators and the auditor are told after the commit, in the
 app, best effort, as before.
 
@@ -28,6 +34,7 @@ owner's page, not in the notification row.
 """
 from __future__ import annotations
 
+import contextvars
 import threading
 import time
 import uuid
@@ -628,6 +635,15 @@ def send_due(session_factory: Optional[Callable] = None, *, engine=None, now: Op
              send: Optional[Callable] = None, max_rows: int = PASS_ROWS, budget_seconds: float = PASS_SECONDS) -> list:
     """One pass of the sender: every due row, one transaction each, while the pass has rows and time. Returns the
     statuses it left, or [] when another process holds the sender's turn. Never raises."""
+    left = _send_pass(session_factory, engine=engine, now=now, send=send, max_rows=max_rows,
+                      budget_seconds=budget_seconds)
+    return [] if left is None else left
+
+
+def _send_pass(session_factory: Optional[Callable] = None, *, engine=None, now: Optional[Callable] = None,
+               send: Optional[Callable] = None, max_rows: int = PASS_ROWS,
+               budget_seconds: float = PASS_SECONDS) -> Optional[list]:
+    """send_due's pass, which says None, not [], when the sender's turn is another's."""
     try:
         if session_factory is None:
             from app.core.database import _require_engine, started_session
@@ -641,7 +657,7 @@ def send_due(session_factory: Optional[Callable] = None, *, engine=None, now: Op
     out: List[str] = []
     with _sender_turn(engine) as mine:
         if not mine:
-            return out
+            return None
         while len(out) < max_rows and time.monotonic() < deadline:
             db = session_factory()
             try:
@@ -664,21 +680,110 @@ def send_due(session_factory: Optional[Callable] = None, *, engine=None, now: Op
 _wake = threading.Event()
 _thread: Optional[threading.Thread] = None
 _start_lock = threading.Lock()
+# A process that runs no loop and serves its wakes (serve_wakes): the pass under way, if any.
+_serving_wakes = False
+_drainer: Optional[threading.Thread] = None
+_drain_lock = threading.Lock()   # not _start_lock: start() wakes while it holds that one
+TURN_TRIES = 10                  # how often a pass on a wake asks for the sender's turn,
+TURN_WAIT_SECONDS = 0.5          # this far apart, while another process holds it
+STOP_WAIT_SECONDS = 5.0          # how long a stop waits for a pass a wake started
 
 
 def wake() -> None:
-    """Send what is due now, not at the next poll (after a step's commit)."""
+    """Send what is due now, not at the next poll (after a step's commit): the loop's next pass where the loop runs,
+    or a pass of its own in a process that serves its wakes (serve_wakes)."""
     _wake.set()
+    if _serving_wakes and not (_thread is not None and _thread.is_alive()):
+        _drain_soon()
+
+
+def serve_wakes() -> None:
+    """Send the notices of a step committed in this process, which runs no sender loop (the administration on
+    demand). A wake starts a pass on a thread of its own unless one is under way; wakes during it add one pass more;
+    a pass asks for the sender's turn up to TURN_TRIES times. Without it those notices wait for the web process's
+    next poll. Idempotent."""
+    global _serving_wakes
+    _serving_wakes = True
+
+
+def stop_serving_wakes(timeout: float = STOP_WAIT_SECONDS) -> bool:
+    """At this process's stop: start no more passes, and wait up to ``timeout`` seconds for one under way, so a stop
+    seldom ends a pass between handing a message to SMTP and the row's commit (the row would then go twice).
+    Returns whether no pass is left running."""
+    global _serving_wakes
+    _serving_wakes = False
+    with _drain_lock:
+        drainer = _drainer          # started, or reset, by the time the lock is free
+    if drainer is None:
+        return True
+    drainer.join(timeout)
+    return not drainer.is_alive()
+
+
+def _drain_soon() -> None:
+    global _drainer
+    with _drain_lock:
+        if _drainer is not None:
+            return                 # the pass under way sees the wake and passes once more
+        # In a context of its own: a pass sends other steps' rows too, and its audit rows must not carry the
+        # request that woke it (a thread can start in a copy of its starter's context).
+        _drainer = threading.Thread(target=contextvars.Context().run, args=(_drain,), name="owner-notices-wake",
+                                    daemon=True)
+        try:
+            _drainer.start()
+        except Exception as exc:  # noqa: BLE001 -- the row stays due; the next wake or poll sends it
+            _drainer = None
+            print(f"Warning: the owner notices' sender did not start a pass ({type(exc).__name__})")
+
+
+def _pass_when_free() -> None:
+    """One pass, asking for the sender's turn up to TURN_TRIES times TURN_WAIT_SECONDS apart while it is another's:
+    the process holding it is sending, but may have read its last due row before this step's row was committed."""
+    for attempt in range(TURN_TRIES):
+        if attempt:
+            time.sleep(TURN_WAIT_SECONDS)
+        if _send_pass() is not None:
+            return
+
+
+def _drain() -> None:
+    """Pass while wakes come, then end; a pass that never gets the turn leaves the row to the next poll."""
+    global _drainer
+    ended = False
+    try:
+        while not ended:
+            _wake.clear()
+            try:
+                _pass_when_free()
+            except Exception as exc:  # noqa: BLE001 -- the row stays due; the next poll sends it
+                print(f"Warning: the owner notices' sender failed ({type(exc).__name__})")
+            with _drain_lock:
+                ended = not _wake.is_set()
+                if ended:
+                    _drainer = None
+    finally:
+        if not ended:
+            with _drain_lock:
+                _drainer = None
+
+
+def _loop_turn(poll: float) -> None:
+    """One turn of the loop: a pass at the poll, or at a wake; after a wake it asks again for the turn while another
+    process holds it (the administration on demand sends too), as that process's own pass does."""
+    woken = _wake.wait(poll)
+    _wake.clear()
+    try:
+        if woken:
+            _pass_when_free()
+        else:
+            send_due()
+    except Exception as exc:  # noqa: BLE001 -- the sender never stops
+        print(f"Warning: the owner notices' sender failed ({type(exc).__name__})")
 
 
 def _loop(poll: float) -> None:
     while True:
-        _wake.wait(poll)
-        _wake.clear()
-        try:
-            send_due()
-        except Exception as exc:  # noqa: BLE001 -- the sender never stops
-            print(f"Warning: the owner notices' sender failed ({type(exc).__name__})")
+        _loop_turn(poll)
 
 
 def start(poll: float = POLL_SECONDS) -> bool:

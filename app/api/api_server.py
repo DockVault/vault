@@ -32276,11 +32276,13 @@ async def _on_demand_administration_lifespan(app: FastAPI):
     """The start and the end of the administration's own process on demand (app/api/admin_server.py).
 
     It does none of the start's database work and runs no background loop: the web process does both, and this one
-    starts only once the schema is marked ready for its version (app/core/one_at_a_time.py). It makes the checks
-    every process makes for itself, and keeps the settings and the recording levels fresh as every process does.
-    Then, before its port is bound, it opens its run's record in one transaction with the "started" row and the end of
-    every earlier session of the admin surface; if that fails, it never serves. As it stops it closes the record with
-    its reason, in one transaction with the end of its sessions and the matching row (app/core/admin_run.py)."""
+    starts only once the schema is marked ready for its version (app/core/one_at_a_time.py). The owners' notices of a
+    step taken here are sent after its commit by one pass of their own (app/core/owner_notices.py, serve_wakes), not
+    at the web process's next poll. It makes the checks every process makes for itself, and keeps the settings and the
+    recording levels fresh as every process does. Then, before its port is bound, it opens its run's record in one
+    transaction with the "started" row and the end of every earlier session of the admin surface; if that fails, it
+    never serves. As it stops it closes the record with its reason, in one transaction with the end of its sessions and
+    the matching row (app/core/admin_run.py), then waits a few seconds for a notices' pass under way."""
     from app.core import admin_run, one_at_a_time
     run = admin_run.current()
     if run is None:
@@ -32305,6 +32307,8 @@ async def _on_demand_administration_lifespan(app: FastAPI):
     _install_access_log_redaction()
     from app.core import settings_registry
     settings_registry.start()
+    from app.core import owner_notices
+    owner_notices.serve_wakes()
     from app.core import admin_access_settings
     for _warning in admin_access_settings.start_warnings():
         print(f"⚠ {_warning}")
@@ -32335,6 +32339,9 @@ async def _on_demand_administration_lifespan(app: FastAPI):
                   "The administration's record was already closed")
         except Exception as e:  # noqa: BLE001 -- its tokens end with the run; the backstops close the record
             print(f"⚠ The administration's record was not closed ({type(e).__name__})")
+        # A pass sending owners' notices: a few seconds to finish, so a stop seldom sends a message twice.
+        if not await asyncio.to_thread(owner_notices.stop_serving_wakes):
+            print("⚠ A pass sending owners' notices was still running at the stop; the web process sends what is left")
         await _stop_live_sockets()
         settings_registry.stop()
         audit_privacy.stop()
