@@ -6,7 +6,8 @@ they hold the user role's defaults. That holds only if no check compares a role 
 own, so the app is read here for any comparison with the role (as RoleEnum.ADMIN, its value or the text "admin"),
 any collection or name that holds it, and RoleEnum under another name, anywhere but the helpers. A query that
 compares a model's column with the role (User.role == RoleEnum.ADMIN) asks about accounts and is left alone; a query
-that reads the caller's own row that way cannot be told from one, and is the one form a reviewer must still catch.
+that reads the caller's own row that way cannot be told from one, so this test cannot catch it and a change that
+adds one is read by hand.
 Each surface a request can come in on is set here by hand: every process serves the combined surface, where nothing
 answers differently from before.
 """
