@@ -267,7 +267,10 @@ def test_on_the_administration_limits_are_left_to_the_host_and_no_account_is_mad
     page.click('.sidebar-item[data-section="users"]')
     expect(page.locator("#users-list")).to_contain_text(name, timeout=15000)
     expect(page.locator("#create-user-btn")).to_be_hidden()
-    page.locator(f'tr:has-text("{name}") .edit-user-btn').click()
+    row = page.locator(".exp-row").filter(has_text=name)
+    expect(row).to_have_count(1)
+    row.locator(".exp-toggle").click()                      # the Edit button lives in the row's collapsed detail
+    page.locator(f'.edit-user-btn[data-user-id="{row.get_attribute("data-id")}"]').click()
     dialog = page.locator("#edit-user-modal")
     expect(dialog).to_be_visible()
     expect(dialog.locator("#edit-user-storage-quota")).to_be_hidden()
