@@ -38,7 +38,7 @@ _REDIS_CONTAINER = os.environ.get("VAULT_REDIS_CONTAINER", "vault-redis")
 pytestmark = [
     pytest.mark.websocket,
     pytest.mark.slow,
-    pytest.mark.timeout(480),
+    pytest.mark.timeout(600),
     pytest.mark.skipif(
         os.environ.get("VAULT_LIVE_SOCKETS_TEST") not in ("1", "true", "yes"),
         reason="opt-in: set VAULT_LIVE_SOCKETS_TEST=1 to hold 160 live sockets on the stack for a minute and a half "
@@ -213,7 +213,8 @@ def test_many_sockets_share_one_subscription_and_stay_open(people, admin):
         assert r.status_code in (200, 204), r.text
 
     # The sockets come from one address here, and the server lets one address open RATE_LIMIT_WS_CONNECT of them in
-    # each RATE_LIMIT_WS_CONNECT_WINDOW seconds (app/core/websocket_guard.py): they are opened in batches under it.
+    # each RATE_LIMIT_WS_CONNECT_WINDOW seconds (app/core/websocket_guard.py): they are opened in batches under it,
+    # the first a window after the start, so that sockets an earlier test opened from here no longer count.
     limit = configured_int_setting("RATE_LIMIT_WS_CONNECT", container=_API_CONTAINER)
     window = configured_int_setting("RATE_LIMIT_WS_CONNECT_WINDOW", container=_API_CONTAINER) or 60
     limit = 120 if limit is None else limit
@@ -221,6 +222,7 @@ def test_many_sockets_share_one_subscription_and_stay_open(people, admin):
 
     async def scenario():
         gate = asyncio.Semaphore(20)
+        await asyncio.sleep(window + 1)
         started = time.monotonic()
         handles, opened, readers = [], [], []
         try:
@@ -253,7 +255,7 @@ def test_many_sockets_share_one_subscription_and_stay_open(people, admin):
             await asyncio.gather(*(ws.close() for ws in opened), return_exceptions=True)
             await asyncio.gather(*readers, return_exceptions=True)
 
-    run_coroutine(scenario(), timeout=HOLD_SECONDS + 240)
+    run_coroutine(scenario(), timeout=HOLD_SECONDS + 240 + window)
     threads_after = sum(web_threads().values())
 
     # Every socket was accepted.
