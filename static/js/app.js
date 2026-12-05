@@ -10682,11 +10682,13 @@ function closeAppSocket() {
 // (Re)open the socket if it isn't open. A cheap no-op when it's connected; covers a socket that
 // dropped while the user was on a page, so live notifications keep working across navigation.
 // A try already waiting is left to its time (refused: a minute away), so moving between pages never
-// cuts the waits short.
+// cuts the waits short. A socket still closing is left to its own close event: the server or the network
+// closed it (a connect replaces the socket it closes, and a sign-out forgets it first), and that event
+// reads why and schedules the try, its wait and the catch-up after it, as for any other close.
 function ensureAppSocket() {
     if (!authToken || appSocketRefused || appSocketReconnectTimer !== null) return;
     const ws = appSocket;
-    if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
+    if (!ws || ws.readyState === WebSocket.CLOSED) {
         connectAppSocket();
     }
 }

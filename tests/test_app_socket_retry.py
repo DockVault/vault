@@ -6,7 +6,8 @@ test's own. A socket the server refused for too many connections (close code 442
 nothing opens it sooner. Any other close tries again after a wait that grows: about one to two seconds first, twice
 as long each time after, never more than about a minute, at a random point of each range; a socket that stayed open
 half a minute starts again from the shortest. Navigation never cuts a wait short; signing out, or a direct connect,
-clears it. The server's side is in tests/test_monitor_feed.py and tests/test_live_feed.py and, live,
+clears it. Navigation leaves a socket the server is still closing to its own close event, which then waits as for
+any other close. The server's side is in tests/test_monitor_feed.py and tests/test_live_feed.py and, live,
 tests/test_api_websocket.py.
 
 A catch-up frame, which the server sends once its subscription stands again after it was down, makes the page fetch
@@ -288,6 +289,27 @@ out.after_failed_tries = catchUpWaits();
 closeAppSocket();
 out.after_failed_tries_sign_out = catchUpWaits();
 
+// The server starts to close the first socket of a sign-in, and the page moves on before the close event comes:
+// nothing opens over the socket still closing, and its close event, later, waits and catches up as for any other.
+out.closing = {};
+for (const [name, code] of [['1013', 1013], ['4429', 4429]]) {
+    randomIs = 0.5;
+    closeAppSocket();
+    connectAppSocket();
+    openCurrent();
+    const ws = current();
+    ws.readyState = FakeSocket.CLOSING;
+    n = sockets.length;
+    ensureAppSocket();
+    const opened = sockets.length - n;
+    ws.readyState = FakeSocket.CLOSED;
+    ws.onclose({ code });
+    const waits = live();
+    if (waits.length === 1) { fire(); openCurrent(); }
+    out.closing[name] = { opened, waits, catchUp: catchUpWaits(), sockets: sockets.length - n };
+}
+closeAppSocket();
+
 process.stdout.write(JSON.stringify(out));
 """
 
@@ -423,6 +445,14 @@ def test_an_open_after_an_unplanned_close_catches_up_once_within_thirty_seconds(
         assert got["reconnects"] == [], (name, got)
     assert out["after_failed_tries"] == [15000], out
     assert out["after_failed_tries_sign_out"] == [], out
+
+
+def test_a_socket_still_closing_is_left_to_its_own_close_event():
+    out = _run(_section())
+    # The page moved on while the server's close was on its way: no socket opens over it, and its close event waits
+    # (a refusal: a minute) and arms the catch-up for the open after it, as for a close that came first.
+    assert out["closing"]["1013"] == {"opened": 0, "waits": [1500], "catchUp": [15000], "sockets": 1}, out
+    assert out["closing"]["4429"] == {"opened": 0, "waits": [60000], "catchUp": [15000], "sockets": 1}, out
 
 
 def test_signing_out_cancels_a_catch_up_and_one_with_no_token_fetches_nothing():
