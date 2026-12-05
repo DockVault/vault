@@ -2,8 +2,8 @@
 
 Its record, its Activity rows and the end of its sessions in one transaction (on SQLite); the backstops that close a
 record left open, and the process stopping once a beat finds its record closed; tokens that carry the run's id and end
-no later than it, refused by another run; sign-in there for administrators, holders of a management grant and auditors
-whose right is in force only; the process's start, which does none of the start's work, starts no loop but its
+no later than it, refused by another run; sign-in there for administrators, holders of a management grant, auditors
+whose right is in force and the holder of a suspended right who may confirm it again only; the process's start, which does none of the start's work, starts no loop but its
 heartbeat (by the lifespan's own code), opens nothing when stopped before it served, and never asks for a password;
 /health's word; and the token ``gateway`` of ADMIN_ALLOWED_NETWORKS. A real process serving on a published port is the
 real-Docker lane's.
@@ -799,6 +799,104 @@ def test_an_auditor_whose_right_is_in_force_signs_in_on_the_administration(on_de
     db.commit()
     assert rights.auditor_live(db, uma).live is False
     assert admin_run.may_sign_in(db, uma) is False, "a right past its end is no way in"
+
+
+def test_the_holder_of_a_suspended_right_signs_in_on_the_administration_to_confirm_it_again(on_demand, auditors,
+                                                                                             monkeypatch):
+    """Confirming a suspended right again is served only by the administration, and every stop of a run ends the
+    sessions there: the holder who may confirm it again signs in to do it, also while they still owe a password of
+    their own. A right they can never confirm again themselves (a role that may not hold it), one that has ended or
+    whose time ran out while suspended, one taken back, a right not in force for any other reason, and a temporary
+    credential are no way in."""
+    from app.core import password_origin, sign_in_lockout
+    from app.core.models import RoleEnum
+    from app.services import sign_in
+    monkeypatch.setattr(sign_in_lockout, "lock_in_force", lambda db, user_id, address: None)
+    rights, db = auditors.rights, auditors.db
+
+    def holder(name):
+        account = auditors.user(name)
+        grant = rights.propose(db, account, proposer=auditors.ada, now=rights.utcnow() - timedelta(hours=2))
+        db.commit()
+        rights.approve(db, grant, approver=auditors.bob, now=rights.utcnow() - timedelta(hours=1))
+        db.commit()
+        return account, grant
+
+    def suspended(grant, reason):
+        rights.suspend(db, grant, reason)
+        db.commit()
+        assert grant.status == "suspended"
+
+    (uma, uma_grant), (pat, pat_grant), (eve, eve_grant) = holder("uma"), holder("pat"), holder("eve")
+    (vic, vic_grant), (kim, kim_grant) = holder("vic"), holder("kim")
+    on_demand(surfaces.ADMIN, _run())
+    assert all(admin_run.may_sign_in(db, a) for a in (uma, pat, eve, vic, kim)), "in force: in"
+
+    # Suspended, and the holder may confirm it again: in, with no power of the right.
+    suspended(uma_grant, "deactivated")
+    standing = rights.auditor_live(db, uma)
+    assert (standing.live, standing.reason) == (False, rights.SUSPENDED)
+    assert rights.reconfirm_problem(db, uma_grant, uma) is None
+    assert admin_run.may_sign_in(db, uma) is True, "the holder signs in to confirm it again"
+    sign_in.refuse_unless_the_account_may_sign_in(db, uma, "198.51.100.7")       # the gate every way in asks
+    uma._is_temp_session = True
+    assert admin_run.may_sign_in(db, uma) is False, "a temporary credential of the holder is no way in"
+    del uma._is_temp_session
+    on_demand(surfaces.USER, None)
+    assert admin_run.may_sign_in(db, uma) is True
+    on_demand(surfaces.ADMIN, _run())
+
+    # An administrator set the holder's password: in, to be told to set one of their own first.
+    password_origin.set_by_other(pat, auditors.ada.id)
+    db.commit()
+    suspended(pat_grant, "password_set_by_other")
+    assert rights.reconfirm_problem(db, pat_grant, pat) == rights.PASSWORD_NOT_OWN
+    assert admin_run.may_sign_in(db, pat) is True
+
+    # A role that may not hold the right: an administrator's to decide, so not in.
+    eve.role = RoleEnum.EXTERNAL
+    db.commit()
+    suspended(eve_grant, "role")
+    assert rights.reconfirm_problem(db, eve_grant, eve) == rights.ROLE
+    assert admin_run.may_sign_in(db, eve) is False, "a holder who can never confirm it again has nothing to do here"
+    with pytest.raises(HTTPException) as refused:
+        sign_in.refuse_unless_the_account_may_sign_in(db, eve, "198.51.100.7")
+    assert (refused.value.status_code, refused.value.detail) == (401, admin_run.REFUSED_SIGN_IN)
+
+    # Another authenticator than the one the right is bound to: confirming needs a code from that one, so not in.
+    from app.core.models import SecondFactorEnrollment
+    ned, ned_grant = holder("ned")
+    suspended(ned_grant, "second_factor")
+    bound = db.query(SecondFactorEnrollment).filter_by(user_id=ned.id, status="active", method="totp").one()
+    db.delete(bound)                                      # one enrollment per account: a new one replaces it
+    db.flush()
+    db.add(SecondFactorEnrollment(user_id=ned.id, method="totp", secret_enc="sealed-again", status="active"))
+    db.commit()
+    assert rights.reconfirm_problem(db, ned_grant, ned) == rights.SECOND_FACTOR
+    assert admin_run.may_sign_in(db, ned) is False, "a right bound to another authenticator is no way in"
+
+    # Its time ran out while suspended: not in.
+    uma_grant.expires_at = rights.utcnow() - timedelta(minutes=1)
+    db.commit()
+    assert uma_grant.status == "suspended"
+    assert admin_run.may_sign_in(db, uma) is False, "a suspended right past its end is no way in"
+    with pytest.raises(HTTPException) as refused:
+        sign_in.refuse_unless_the_account_may_sign_in(db, uma, "198.51.100.7")
+    assert (refused.value.status_code, refused.value.detail) == (401, admin_run.REFUSED_SIGN_IN)
+
+    # Taken back while suspended: not in.
+    suspended(vic_grant, "deactivated")
+    assert admin_run.may_sign_in(db, vic) is True
+    rights.revoke(db, vic_grant, actor=auditors.ada)
+    db.commit()
+    assert admin_run.may_sign_in(db, vic) is False, "a right taken back is no way in"
+
+    # Approved, open and not suspended, but not in force (compliance access off): not in. Only a suspension lets a
+    # right not in force through, never any open grant.
+    assert kim_grant.status == "active"
+    monkeypatch.setattr(rights, "access_enabled", lambda: False)
+    assert rights.auditor_live(db, kim).reason == rights.DISABLED
+    assert admin_run.may_sign_in(db, kim) is False, "a right not in force, and not suspended, is no way in"
 
 
 # --- the administration's start runs no loop but its heartbeat ---------------------------------------------------

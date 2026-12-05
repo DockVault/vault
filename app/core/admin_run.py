@@ -8,8 +8,9 @@ app/core/admin_on_demand.py). Here:
   than the run's end, and a session row ends then too; that process takes only its own run's tokens (``bind``,
   ``takes``, ``cap``). The host command, which also serves the admin surface, has no run, so it takes no token.
 - Who signs in there: administrators, holders of a management grant (to view or to manage users) by their standing,
-  and auditors whose right is in force. Anyone else, a temporary credential among them, is refused as a wrong password
-  is (``may_sign_in``).
+  auditors whose right is in force, and the holder of a suspended right before its end who may confirm it again (the
+  administration is the only place that is served), now or once they have set a password of their own. Anyone else,
+  a temporary credential among them, is refused as a wrong password is (``may_sign_in``).
 - A beat that finds the record closed (a backstop closed it while the process served) stops the process at once, and
   it takes no token from then on: a run never serves after its record is closed. A stop said before the record is
   opened opens nothing.
@@ -57,8 +58,9 @@ MANAGEMENT_GROUPS = ("USER_VIEW", "USER_MANAGE")
 
 REFUSED_SIGN_IN = "Invalid username or password"
 # What the audit row of such a refusal says (the answer is REFUSED_SIGN_IN, as for a wrong password).
-NOT_A_MANAGER_REASON = ("Not an administrator, the holder of a management grant nor an auditor whose right is in force: "
-                        "the administration on demand takes no other sign-in")
+NOT_A_MANAGER_REASON = ("Not an administrator, the holder of a management grant, an auditor whose right is in force nor "
+                        "the holder of a suspended right who may confirm it again: the administration on demand takes "
+                        "no other sign-in")
 
 
 @dataclass(frozen=True)
@@ -200,16 +202,23 @@ def cap(expires_at: Optional[datetime]) -> Optional[datetime]:
 
 
 def signs_in_managers_only() -> bool:
-    """Whether sign-in here is for administrators and holders of a management grant alone: the admin surface of an
-    on-demand deployment."""
+    """Whether sign-in here is for the few ``may_sign_in`` admits (administrators, holders of a management grant,
+    auditors) alone: the admin surface of an on-demand deployment."""
     return binds_tokens()
 
 
 def may_sign_in(db, user) -> bool:
     """Whether ``user`` may sign in here: anywhere but the administration on demand, yes; there, an administrator, the
-    holder of a management grant (to view or to manage users) by their standing, or an auditor whose right is in force
+    holder of a management grant (to view or to manage users) by their standing, an auditor whose right is in force
     (app/core/auditor_rights.py: auditor_live, the check every compliance request makes), since the right acts only
-    where the administration is served."""
+    where the administration is served, or the holder of a suspended right who may confirm it again
+    (``_confirms_it_again_here``).
+
+    Such a holder's session reaches what the same account reaches where one address serves everything: each route
+    decides for itself. The Activity log, holds, the vault picker, a new case and a case's files, search and exports
+    ask whether the right is in force, and a suspended right is not; the list of the holder's own cases, a case's
+    record, narrowing or withdrawing one, and closing one no hold stands on answer the case's own auditor whatever
+    the right's standing, here as there."""
     if not signs_in_managers_only():
         return True
     if user is None or getattr(user, "_is_temp_session", False):
@@ -221,7 +230,29 @@ def may_sign_in(db, user) -> bool:
     if any(holds_groups_by_standing(db, user, group) for group in MANAGEMENT_GROUPS):
         return True
     from app.core import auditor_rights
-    return bool(auditor_rights.auditor_live(db, user).live)
+    standing = auditor_rights.auditor_live(db, user)
+    if standing.live:
+        return True
+    return _confirms_it_again_here(db, user, standing)
+
+
+def _confirms_it_again_here(db, user, standing) -> bool:
+    """Whether the holder of a suspended right signs in here to confirm it again: confirming it is served only by the
+    administration (POST /compliance/auditor-grants/{id}/reconfirm, with their password and a code from the
+    authenticator the right is bound to; GET /compliance/me says what stands in the way), and every stop of a run
+    ends the sessions here, so without this a suspended right stays suspended.
+
+    Only a right the holder may confirm again (auditor_rights.reconfirm_problem: suspended, before its end, the
+    account standing as the right requires), now or once they have set a password of their own at the web address
+    after an administrator set one. Not a right they can never confirm again themselves (a role that may not hold
+    it, another authenticator; an inactive or locked account is refused anyway): that is an administrator's to
+    decide, and the holder has nothing to do here. Like the confirmation itself, this does not ask whether
+    compliance access is on."""
+    from app.core import auditor_rights
+    if standing.reason != auditor_rights.SUSPENDED or standing.grant is None:
+        return False
+    problem = auditor_rights.reconfirm_problem(db, standing.grant, user)
+    return problem is None or problem == auditor_rights.PASSWORD_NOT_OWN
 
 
 # --- the record -------------------------------------------------------------------------------------------------

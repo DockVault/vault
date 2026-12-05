@@ -815,7 +815,8 @@ def test_the_readme_section_says_what_an_operator_needs():
                   "ADMIN_ON_DEMAND_MAX_MINUTES", "ADMIN_SURFACE_URL", "deploy/docker-compose.admin-on-demand.yml",
                   "ssh -L 8001:127.0.0.1:8001 you@<ssh-address>", "127.0.0.1 vault.example.com",
                   "https://vault.example.com:8001", "Never accept either warning", "Host check compares a name without "
-                  "its port", "auditors whose right is in force", "A passkey works only at the address it was made "
+                  "its port", "auditors whose right is in force",
+                  "an auditor whose right is suspended, before its end, who may confirm it again", "A passkey works only at the address it was made "
                   "at", "a run never survives a restart", "operator@host", "clear-admin-access",
                   "the split layout cannot",
                   # going back to combined

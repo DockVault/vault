@@ -9783,9 +9783,9 @@ async def login(
         if login_request.username.startswith("temp_"):
             if pending is not None:
                 raise InvalidCredentialsError("Invalid username or password")
-            # The administration on demand takes sign-ins from administrators and holders of a management grant
-            # only (app/core/admin_run.py): a temporary credential is refused like a wrong one, before it is checked,
-            # so a single-use credential is not spent here.
+            # The administration on demand takes sign-ins only from the accounts app/core/admin_run.py may_sign_in
+            # admits, never a temporary credential: one is refused like a wrong one, before it is checked, so a
+            # single-use credential is not spent here.
             from app.core import admin_run as _admin_run
             if _admin_run.signs_in_managers_only():
                 raise InvalidCredentialsError("Invalid username or password")

@@ -1076,8 +1076,10 @@ def refuse_unless_the_account_may_sign_in(db, user, client_ip: Optional[str]) ->
     sign-in lock from this address or account-wide are refused with the lock's own answer, as at the form.
     A proof made moments before a lock does not finish a sign-in after it.
 
-    On the administration on demand only administrators and holders of a management grant sign in: anyone else is
-    refused as a wrong password is (app/core/admin_run.py), whatever proved who they are."""
+    On the administration on demand only those admin_run.may_sign_in admits sign in (administrators, holders of a
+    management grant, auditors whose right is in force, and the holder of a suspended right before its end who may
+    confirm it again): anyone else is refused as a wrong password is (app/core/admin_run.py), whatever proved who they
+    are."""
     from app.api import api_server as api
     from app.core import admin_run, sign_in_lockout
     from app.services.auth_service import AccountLockedError, account_locked
@@ -1491,8 +1493,7 @@ def refuse_renewal_by_the_sign_in_rules(db, user, old: dict) -> None:
     (``sso_freshness.held_to_a_provider``), with a session that came through no provider: refused, with what to
     use instead. Signing in again now would be refused the same way.
 
-    On the administration on demand: an account that is no longer an administrator nor holds a management grant
-    (app/core/admin_run.py)."""
+    On the administration on demand: an account admin_run.may_sign_in no longer admits (app/core/admin_run.py)."""
     from app.api import api_server as api
     from app.core import admin_run
     if not admin_run.may_sign_in(db, user):

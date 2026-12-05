@@ -729,7 +729,7 @@ class AuthService:
         # Credentials are valid — now enforce account state. (The distinct exception type is
         # for audit / internal handling; the endpoint surfaces a generic message.) A right password is
         # never a guess, so nothing was counted for it.
-        # On the administration on demand only administrators and holders of a management grant sign in
+        # On the administration on demand only those admin_run.may_sign_in admits sign in
         # (app/core/admin_run.py): anyone else gets the answer a wrong password gets, before anything of a
         # sign-in is written (its last sign-in, its other sessions ended, a session of its own).
         from app.core import admin_run

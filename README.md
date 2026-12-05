@@ -348,12 +348,12 @@ which a tunnel cannot give a browser: give it a host name. `ADMIN_SURFACE_URL` (
 `https://vault.example.com:8001`) shows administrators a link to the administration in the web app, and
 `admin status` prints it.
 
-**Who signs in there.** Administrators, those who hold a management grant (to view or to manage users), and
-auditors whose right is in force; anyone else is refused as a wrong password is, and so is a temporary
-credential. A passkey works only at the address it was made at, and a sign-in through a provider returns to the
-web address, so sign in there with your password and an authenticator code (or a recovery code). An
-administrator whose only second factor is a passkey cannot sign in there: add an authenticator app at the web
-address first, or keep recovery codes at hand.
+**Who signs in there.** Administrators, those who hold a management grant (to view or to manage users), auditors
+whose right is in force, and an auditor whose right is suspended, before its end, who may confirm it again; anyone
+else is refused as a wrong password is, and so is a temporary credential. A passkey works only at the address it was
+made at, and a sign-in through a provider returns to the web address, so sign in there with your password and an
+authenticator code (or a recovery code). An administrator whose only second factor is a passkey cannot sign in
+there: add an authenticator app at the web address first, or keep recovery codes at hand.
 
 **It ends.** At the end of its time, at `admin stop`, or when the container stops or restarts: a run never
 survives a restart. The sessions made there end with it (each sign-in there expires by the run's end), and a
