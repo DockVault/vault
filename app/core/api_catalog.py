@@ -185,7 +185,7 @@ API_CATALOG = {
                 function_name="list_users",
                 description="List all users in the system",
                 role_requirement=RoleRequirement.ADMIN,
-                ui_widgets=["users-table", "users-list", "permission-user-select"]
+                ui_widgets=["users-table", "users-list"]
             ),
             APIEndpoint(
                 method="GET",

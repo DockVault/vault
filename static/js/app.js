@@ -24062,50 +24062,6 @@ async function handleSetExpiry(e) {
     }
 }
 
-async function handleAddPermission(e) {
-    e.preventDefault();
-    
-    const userId = document.getElementById('permission-user-select').value;
-    const level = document.getElementById('permission-level-select').value;
-    
-    if (!userId) {
-        showError('Please select a user');
-        return;
-    }
-    
-    try {
-        // Zero-knowledge: wrap the DEK to the recipient. A keyless recipient returns {pending:true}
-        // (an invite is recorded) instead of throwing — we STILL create the membership row below
-        // (the server permits a keyless member); the wrapped key follows once they set up their key.
-        let pending = false;
-        if (isZkVault(state.currentVault)) {
-            const r = await zkShareVaultToUser(state.currentVault.id, userId);
-            pending = !!(r && r.pending);
-        }
-
-        await apiRequest(`/vaults/${state.currentVault.id}/permissions`, {
-            method: 'POST',
-            body: JSON.stringify({
-                user_id: userId,
-                level: level
-            })
-        });
-
-        if (pending) {
-            showWarning('User added — pending their encryption key setup. They can open the vault once they create their encryption key.');
-        } else {
-            showSuccess('Permission granted successfully');
-        }
-        closeModal('add-permission-modal');
-        document.getElementById('add-permission-form').reset();
-        await loadVaultPermissions();
-
-    } catch (error) {
-        console.error('Failed to add permission:', error);
-        showError(error.message || 'Failed to add permission');
-    }
-}
-
 // Open a modal by id (several handlers referenced openModal but it was undefined,
 // so vault settings/permission buttons silently threw and did nothing).
 // ---- Note-link tags manager (admin Settings -> Note Links) --------------------------------------
@@ -27471,11 +27427,6 @@ document.addEventListener('DOMContentLoaded', () => {
     const setExpiryForm = document.getElementById('set-expiry-form');
     if (setExpiryForm) {
         setExpiryForm.addEventListener('submit', handleSetExpiry);
-    }
-
-    const addPermissionForm = document.getElementById('add-permission-form');
-    if (addPermissionForm) {
-        addPermissionForm.addEventListener('submit', handleAddPermission);
     }
 
     // ---- Users table: search/filter toolbar + expandable rows ----------------
