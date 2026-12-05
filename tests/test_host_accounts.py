@@ -1013,7 +1013,10 @@ sys.path[:0] = [{root!r}, {tests!r}]
 from _bare_api_env import set_bare_api_env
 set_bare_api_env()
 signal.alarm(4)
-sys.modules["app.api.api_server"] = types.ModuleType("app.api.api_server")
+# The command imports the web app as "import app.api.api_server as api", which reads it as an
+# attribute of the real (empty) package: a stub only in sys.modules is not found that way.
+import app.api
+app.api.api_server = sys.modules["app.api.api_server"] = types.ModuleType("app.api.api_server")
 from app.core import host_operator
 host_operator.load_the_stored_settings = lambda: None
 def act(args, api):
