@@ -169,6 +169,20 @@ def test_a_case_on_legitimate_interests_is_kept_on_postgres(world):
     assert psql(f"SELECT legal_basis FROM compliance_cases WHERE id = '{case['id']}'") == "legitimate_interests"
 
 
+def test_a_request_tells_its_approver_once(world):
+    """A request is first checked in a savepoint that is always rolled back, then made for real. The check's notice
+    goes with that savepoint (app/core/after_commit.py), so the independent administrator is told once that a case
+    waits; before, the check's notice was handed over as well and they were told twice."""
+    bob, _c, _codes = _as(world, "bob")
+
+    def told():
+        return int(psql(f"SELECT count(*) FROM notifications WHERE user_id = '{bob['id']}' "
+                        "AND title = 'A case waits for approval'"))
+    before = told()
+    _ask(world)
+    assert told() - before == 1
+
+
 def test_a_fault_in_the_owners_notice_fails_the_approval_and_nothing_is_given(world):
     case = _ask(world)
     psql(_FAULT)
