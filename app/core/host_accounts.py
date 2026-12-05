@@ -371,6 +371,8 @@ def revoke_invitation(db, api, token, now: Optional[datetime] = None) -> None:
         raise Refused(NO_SUCH_INVITATION)
     claimed = _pending(db.query(AccountInvitation).filter(AccountInvitation.id == found.id), now).update(
         {AccountInvitation.revoked_at: now}, synchronize_session=False)
+    from app.core import rollback_markers
+    rollback_markers.mark(db, rollback_markers.INVITATIONS)  # written without the ORM: brought in line at the commit
     if claimed != 1:
         db.rollback()
         raise Refused(NO_SUCH_INVITATION)

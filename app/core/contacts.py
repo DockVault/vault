@@ -218,16 +218,17 @@ def deployment_value(key: str, settings=None, *, own: bool = False):
     return raw if _valid(key, raw) else SHIPPED[key]
 
 
-def is_locked(key: str, settings=None) -> bool:
-    """Whether SETTINGS_LOCKED_KEYS holds ``key`` at its .env value (its key, the group, or ``*``)."""
+def is_locked(key: str, settings=None, *, own: bool = False) -> bool:
+    """Whether SETTINGS_LOCKED_KEYS holds ``key`` at its .env value (its key, the group, or ``*``), or the personal
+    profile pins it (``own``: the profile set aside)."""
     from app.core import settings_registry
-    return settings_registry.listed_locked(key, settings)
+    return settings_registry.listed_locked(key, settings, profile=not own)
 
 
 def in_force(key: str, blob, settings=None, *, own: bool = False):
     """The value of ``key`` in force: the one saved in the general settings ``blob`` when it is valid and the key is
     not locked, else the deployment's (deployment_value; ``own``: the profile set aside)."""
-    if isinstance(blob, dict) and not is_locked(key, settings):
+    if isinstance(blob, dict) and not is_locked(key, settings, own=own):
         saved = blob.get(key)
         if _valid(key, saved):
             return saved

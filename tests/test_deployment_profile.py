@@ -742,9 +742,10 @@ def test_a_start_that_leaves_personal_says_so_in_activity_and_warns_what_opens_a
     said = capsys.readouterr().out
     assert "is personal from this start (the last start ran standard)" in said and "no longer personal" not in said
     # The record of personal keeps the row that stops an earlier release, which knows no profile
-    # (app/core/rollback_markers.py); nothing else does.
+    # (app/core/rollback_markers.py); the narrower discovery saved above keeps its own (lost on an earlier release
+    # too, under either profile); nothing else does.
     added = [r["key"] for r in _rows(w, "data_requirements") if r not in markers]
-    assert added == ["deployment-profile-personal"], added
+    assert sorted(added) == ["deployment-profile-personal", "discovery-and-reach-narrowed"], added
 
 
 def test_the_warning_names_the_values_a_deployment_never_set_as_they_are_in_force(starts, capsys):

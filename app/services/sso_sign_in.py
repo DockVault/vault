@@ -976,6 +976,8 @@ def accept_invitation(db, row, answer: ProviderAnswer, invitation_id, *, usernam
         AccountInvitation.id == inv.id, AccountInvitation.accepted_at.is_(None),
         AccountInvitation.revoked_at.is_(None), AccountInvitation.expires_at > now,
     ).update({"accepted_at": now, "accepted_user_id": user.id}, synchronize_session=False)
+    from app.core import rollback_markers
+    rollback_markers.mark(db, rollback_markers.INVITATIONS)  # written without the ORM: brought in line at the commit
     if claimed != 1:
         db.rollback()          # a lost race or a revoke in the window: the flushed account goes with it
         raise Refusal(INVITATION_UNUSABLE, "claim_lost")

@@ -6048,6 +6048,8 @@ async def resend_invite(
     claimed = db.query(AccountInvitation).filter(
         AccountInvitation.id == inv.id, AccountInvitation.revoked_at.is_(None),
         AccountInvitation.accepted_at.is_(None)).update({AccountInvitation.revoked_at: now}, synchronize_session=False)
+    from app.core import rollback_markers
+    rollback_markers.mark(db, rollback_markers.INVITATIONS)  # written without the ORM: brought in line at the commit
     if claimed != 1:
         db.rollback()
         raise HTTPException(status_code=409, detail="This invitation was just sent again or changed; reload the list.")
@@ -6440,6 +6442,8 @@ async def _accept_invite(token: str, payload, request: Request, db: Session):
                AccountInvitation.revoked_at.is_(None),
                AccountInvitation.expires_at > now)
         .values(accepted_at=now, accepted_user_id=user.id))
+    from app.core import rollback_markers
+    rollback_markers.mark(db, rollback_markers.INVITATIONS)  # written without the ORM: brought in line at the commit
     if res.rowcount != 1:
         db.rollback()
         _audit_accept_failure(db, prefix, client_ip, reason="claim_lost")
@@ -17133,6 +17137,8 @@ async def admin_revoke_all_note_links(
                    _or(NoteLink.max_uses.is_(None), NoteLink.use_count < NoteLink.max_uses))
             .values(revoked=True))
     res = db.execute(stmt)
+    from app.core import rollback_markers
+    rollback_markers.mark(db, rollback_markers.LINKS)     # written without the ORM: brought in line at the commit
     db.commit()
     n = res.rowcount or 0
     try:
@@ -17499,6 +17505,8 @@ def _publiclink_refund_use(db, link_id, vault_id, file_id, reason: str, client_i
         res = db.execute(_sa_update(PublicLink)
                          .where(PublicLink.id == link_id, PublicLink.use_count > 0)
                          .values(use_count=PublicLink.use_count - 1))
+        from app.core import rollback_markers
+        rollback_markers.mark(db, rollback_markers.LINKS)     # a use given back may make the link live again
         db.commit()
         refunded = (res.rowcount or 0) == 1
     except Exception:
@@ -18188,6 +18196,8 @@ async def admin_revoke_all_public_links(
                    _or(PublicLink.max_uses.is_(None), PublicLink.use_count < PublicLink.max_uses))
             .values(revoked=True))
     res = db.execute(stmt)
+    from app.core import rollback_markers
+    rollback_markers.mark(db, rollback_markers.LINKS)     # written without the ORM: brought in line at the commit
     db.commit()
     n = res.rowcount or 0
     try:

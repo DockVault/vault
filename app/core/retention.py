@@ -632,6 +632,9 @@ def archive_audit_rows(p: Pass) -> JobResult:
 
 
 JOBS: list[Job] = [
+    # First: cheap, and a pass whose time runs out on a long job later never leaves it out.
+    Job("rollback_markers", "The rows that stop an earlier release while this one holds state it would open again",
+        run_rollback_markers),
     Job("audit_seals", "Sealing of audit rows", seal_audit_rows),
     Job("setting_changes", "Waiting settings changes that are due", apply_waiting_changes),
     Job("sessions", "Finished sessions and sign-ins", prune_sessions),
@@ -650,8 +653,6 @@ JOBS: list[Job] = [
         prune_owner_notices, held=True),
     Job("rate_limit_records", "Sign-in throttle records", prune_rate_limit_records),
     Job("invitations", "Invitations that ended 30 days ago", prune_invitations),
-    Job("rollback_markers", "The rows that stop an earlier release while this one holds state it would open again",
-        run_rollback_markers),
     Job("one_time_proofs", "Reset links and one-time codes that ended 30 days ago", prune_one_time_proofs),
     Job("notifications", "Notifications older than their window", prune_notifications),
     Job("retired_passkeys", "Passkeys retired 30 days ago", prune_retired_passkeys),

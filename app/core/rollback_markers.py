@@ -20,6 +20,16 @@ The rows (ROWS), each with the question that says whether its state holds now (h
 - ``discovery-and-reach-narrowed``: the deployment's own discovery policy (in .env, or saved in the settings) is
   narrower than an earlier release's, which lets anyone find anyone by the start of a name and share with anyone. The
   personal profile's own values are its row's, not this one's.
+- ``people-privacy-choices``: a person chose who may find them or reach them (``findable_by``, ``reachable_by``: any
+  value but anyone). An earlier release ignores the choice. No operator's step keeps it: the row ends when they all
+  choose anyone again, or are deleted.
+- ``public-links-withheld-with-live-links``: a person whose public links are off (their own value, else the
+  deployment's per-person default as it is in force, the personal profile's included) owns a note, file or upload
+  link that is neither revoked, nor expired, nor used up. An earlier release knows no such extra and answers those
+  links again. A use spent does not write the row (it may stay until the pruner's pass); a use given back does.
+- ``host-invitations-with-limits``: an invitation not yet accepted, revoked or expired gives the account it makes a
+  limit (storage, vaults, file size) or withholds an extra (``limits``, written by the host's invite). An earlier
+  release makes the account with the deployment's defaults.
 
 How a row keeps in step with its state. sync(db, key) answers the question in the caller's transaction and writes
 the row (recording_marker.write_row, the shared upsert) or removes it. It first takes a lock of its own for the row
@@ -29,14 +39,16 @@ there is one writer at a time anyway.
 
 It runs:
 
-- just before each commit of a session whose transaction changed the state through the ORM (a session listener notes
-  the change at each flush and at the commit: install()), as the last thing the transaction does, after every other
-  lock it takes; a statement that changes the state without the ORM marks its session itself (touch). A row is so
-  written and removed in the transaction of the change: one rolled back leaves no row behind.
+- just before each commit of a session whose transaction changed the state (session listeners note the change: each
+  object flushed, and each INSERT, UPDATE or DELETE the session runs for a model; install()), as the last thing the
+  transaction does, after every other lock it takes; a statement the session does not run for a model marks its
+  session itself (mark). A row is so written and removed in the transaction of the change: one rolled back leaves no
+  row behind. On PostgreSQL each row is brought in line in a savepoint: when it cannot be (its turn not given within
+  the lock timeout), it is written without asking, the safe side, and the change still commits.
 - at each start (check_at_start), after the start recorded the profile and the way it serves the administration, and
   before anything is served: the rows read from .env and from those records.
-- by every pass of the pruner (app/core/retention.py): a state that ends with time (a credential's end) leaves its
-  row until then.
+- by every pass of the pruner (app/core/retention.py): a state that ends with time (a credential's end, a link's or an
+  invitation's expiry) leaves its row until then.
 - before downgrade_blockers answers (in_line): what it names is the state now.
 
 A release older than the reader of that table (before 0.33.1) is not protected by these rows.
@@ -59,9 +71,12 @@ ADMIN_ON_DEMAND = "admin-surface-on-demand"
 PERSONAL_PROFILE = "deployment-profile-personal"
 CREDENTIALS = "credentials-without-administrator-power"
 DISCOVERY = "discovery-and-reach-narrowed"
+PRIVACY = "people-privacy-choices"
+LINKS = "public-links-withheld-with-live-links"
+INVITATIONS = "host-invitations-with-limits"
 
 # Where the session keeps the rows its transaction must bring in line before it commits.
-_TOUCHED = "rollback_markers.touched"
+_MARKED = "rollback_markers.marked"
 
 
 def _utcnow() -> datetime:
@@ -116,6 +131,70 @@ def _discovery(db, now) -> bool:
     return discovery_narrowed(contacts.policy(db, own=True))
 
 
+# A person's own choice of who may find or reach them, other than anyone (NULL follows the deployment's default, which
+# the discovery row or the profile's stands for). A value that cannot be read counts: the app reads it as closed.
+PRIVACY_SQL = ("SELECT 1 FROM users WHERE (findable_by IS NOT NULL AND findable_by <> 'anyone') "
+               "OR (reachable_by IS NOT NULL AND reachable_by <> 'anyone') LIMIT 1")
+
+
+def _privacy(db, now) -> bool:
+    return db.execute(text(PRIVACY_SQL)).first() is not None
+
+
+# The live links of each kind, as the vault counts them (its revoke of every live link) and an earlier release answers
+# them: neither revoked, nor expired, nor used up. A link used up stays so: only the give-back of a use that failed
+# (a Core statement, which marks the row) makes one live again. A paused upload link counts: its owner may resume it.
+LINK_TABLES = ("note_public_links", "public_links", "receivers")
+_USES = {"note_public_links": ("use_count", "max_uses"), "public_links": ("use_count", "max_uses"),
+         "receivers": ("upload_count", "max_uploads")}
+_LIVE = ("SELECT 1 FROM {table} l WHERE l.owner_id = u.id AND l.revoked = false "
+         "AND (l.expires_at IS NULL OR l.expires_at >= :now) AND (l.{most} IS NULL OR l.{used} < l.{most})")
+
+
+def links_sql(tables=LINK_TABLES) -> str:
+    """A person whose public links are off (``:default``: the deployment's per-person default in force) owning a
+    live link in any of ``tables``."""
+    live = " OR ".join(f"EXISTS ({_LIVE.format(table=table, used=_USES[table][0], most=_USES[table][1])})"
+                       for table in tables)
+    return f"SELECT 1 FROM users u WHERE COALESCE(u.public_links_entitled, :default) = false AND ({live}) LIMIT 1"
+
+
+def _links(db, now) -> bool:
+    from sqlalchemy import Boolean, bindparam
+    from app.core import account_limits
+    tables = tuple(table for table in LINK_TABLES if _has_table(db, table))
+    if not tables:
+        return False
+    default = account_limits.defaults(account_limits.stored_settings(db))[account_limits.PUBLIC_LINKS]
+    sql = _with_now(links_sql(tables)).bindparams(bindparam("default", type_=Boolean()))
+    return db.execute(sql, {"now": now, "default": bool(default)}).first() is not None
+
+
+# What an invitation's limits name (app/core/account_limits.py, granted_columns): the limits, and the extras.
+LIMIT_COLUMNS = ("storage_quota_bytes", "vault_limit", "file_size_limit_bytes")
+EXTRA_COLUMNS = ("zero_knowledge_entitled", "public_links_entitled")
+OPEN_INVITATIONS_SQL = ("SELECT limits FROM account_invitations WHERE accepted_at IS NULL AND revoked_at IS NULL "
+                        "AND expires_at >= :now AND limits IS NOT NULL")
+
+
+def limits_held_back(limits) -> bool:
+    """Whether an invitation's ``limits`` set a limit or withhold an extra, which an earlier release would not give."""
+    import json
+    if isinstance(limits, str):
+        try:
+            limits = json.loads(limits)
+        except ValueError:
+            return True             # unreadable: counted, the wider reading
+    if not isinstance(limits, dict):
+        return limits is not None
+    return (any(limits.get(column) is not None for column in LIMIT_COLUMNS)
+            or any(limits.get(column) is False for column in EXTRA_COLUMNS))
+
+
+def _invitations(db, now) -> bool:
+    return any(limits_held_back(row[0]) for row in db.execute(_with_now(OPEN_INVITATIONS_SQL), {"now": now}))
+
+
 # --------------------------------------------------------------------------- the rows
 
 @dataclass(frozen=True)
@@ -136,7 +215,8 @@ ROWS = (
         "{introduced} ignores the setting and serves the administration at the web address.",
         "If DEPLOYMENT_PROFILE=personal is set, set it to standard first (personal does not start otherwise), which "
         "opens again what that profile holds: sign-up and invitations as stored, each person's limits and extras, "
-        "search by the start of a name, temporary credentials and SFTP. Then set ADMIN_SURFACE=combined, or remove "
+        "the deployment's own discovery settings, temporary credentials and SFTP. Then set ADMIN_SURFACE=combined, "
+        "or remove "
         "the line, and start DockVault {version} or later once so it removes this marker: that start serves the "
         "administration at the web address again and signs everyone out.",
         _on_demand, ("system_settings",)),
@@ -159,6 +239,25 @@ ROWS = (
         "Remove those lines from .env and set the four back in the settings (prefix, off, anyone, anyone), "
         + _THEN_START,
         _discovery, ("system_settings",)),
+    Row(PRIVACY,
+        "People chose who may find them or reach them. A release before {introduced} ignores their choice: anyone "
+        "finds them by the start of their name and may share with them.",
+        "nothing the operator does undoes it, since it is their choice. It ends when each of them chooses anyone "
+        "again in their own privacy settings, or their account is deleted; until then only "
+        "ALLOW_START_ON_NEWER_DATA starts this version, which ignores their choice while it runs.",
+        _privacy, ("users",)),
+    Row(LINKS,
+        "People whose public links were taken away still own note, file or upload links that are not revoked, "
+        "expired or used up. A release before {introduced} would answer those links again.",
+        "Revoke those links, or give those people public links again (python -m app.core.host_operator "
+        "set-entitlements --public-links on), " + _THEN_START,
+        _links, ("users",)),
+    Row(INVITATIONS,
+        "Open invitations made from the host give the account a limit or withhold an extra. A release before "
+        "{introduced} would make the account with the deployment's defaults instead.",
+        "Revoke those invitations (python -m app.core.host_operator revoke-invite with the token invite printed), or "
+        "wait until they expire, and invite those people again once the earlier release runs; " + _THEN_START,
+        _invitations, ("account_invitations",)),
 )
 BY_KEY = {row.key: row for row in ROWS}
 KEYS = tuple(row.key for row in ROWS)
@@ -281,12 +380,31 @@ def in_line(db) -> Optional[list]:
 
 # --------------------------------------------------------------------------- the transactions that change the state
 
-def touch(db, *keys: str) -> None:
+def _note(session, keys) -> None:
+    """Keep ``keys`` for the commit of ``session``'s transaction. They are kept with the transaction they belong to, so
+    one that ended without a commit (a rollback, a close) leaves nothing for the next: no listener of a transaction's
+    end is needed (app/core/after_commit.py keeps the only one)."""
+    transaction = session.get_transaction()
+    held = session.info.get(_MARKED)
+    if held is None or held[0] is not transaction:
+        held = session.info[_MARKED] = (transaction, set())
+    held[1].update(keys)
+
+
+def _noted(session) -> set:
+    """The keys kept for the transaction in progress (one that began after the keys were kept takes them too)."""
+    held = session.info.get(_MARKED)
+    if held is None or (held[0] is not None and held[0] is not session.get_transaction()):
+        return set()
+    return held[1]
+
+
+def mark(db, *keys: str) -> None:
     """Have the rows ``keys`` brought in line just before ``db``'s transaction commits: for a statement that changes
-    their state without the ORM, which the session's listener does not see."""
-    info = getattr(db, "info", None)
-    if isinstance(info, dict):
-        info.setdefault(_TOUCHED, set()).update(keys)
+    their state without the ORM (the session's listeners see most such statements too; the mark says so where it is
+    written, and the contract test asks for it)."""
+    if callable(getattr(db, "get_transaction", None)) and isinstance(getattr(db, "info", None), dict):
+        _note(db, keys)
 
 
 # The columns whose change moves a row's state, by table: (the rows a new object moves, the rows a deleted one moves,
@@ -296,12 +414,20 @@ _CHANGES = {
                               {column: (CREDENTIALS,) for column in (
                                   "is_active", "slot_released_at", "deactivate_at", "expires_at",
                                   "minted_with_admin_power", "user_id")}),
-    "users": ((), (CREDENTIALS,), {"role": (CREDENTIALS,)}),
+    "users": ((), (CREDENTIALS, PRIVACY, LINKS),
+              {"role": (CREDENTIALS,), "findable_by": (PRIVACY,), "reachable_by": (PRIVACY,),
+               "public_links_entitled": (LINKS,)}),
+    **{table: ((LINKS,), (LINKS,), {column: (LINKS,) for column in ("revoked", "expires_at", "owner_id",
+                                                                    _USES[table][1])})
+       for table in LINK_TABLES},
+    "account_invitations": ((INVITATIONS,), (INVITATIONS,),
+                            {column: (INVITATIONS,) for column in ("accepted_at", "revoked_at", "expires_at",
+                                                                    "limits")}),
 }
 # The rows of system_settings whose value moves a row's state, by key: the records of the last start, and the general
 # settings (the four discovery settings saved there).
-_SETTINGS = {"admin_surface_mode": (ADMIN_ON_DEMAND,), "deployment_profile": (PERSONAL_PROFILE,),
-             "global": (DISCOVERY,)}
+_SETTINGS = {"admin_surface_mode": (ADMIN_ON_DEMAND,), "deployment_profile": (PERSONAL_PROFILE, DISCOVERY, LINKS),
+             "global": (DISCOVERY, LINKS)}
 
 
 def _moved(obj, which: int) -> tuple:
@@ -309,18 +435,40 @@ def _moved(obj, which: int) -> tuple:
     from sqlalchemy import inspect as sa_inspect
     table = getattr(type(obj), "__tablename__", None)
     if table == "system_settings":
-        keys = _SETTINGS.get(getattr(obj, "key", None), ())
+        identity = sa_inspect(obj).identity
+        keys = _SETTINGS.get(identity[0] if identity else getattr(obj, "key", None), ())
         if which == 2 and keys and not sa_inspect(obj).attrs.value.history.has_changes():
             return ()
         return keys
     rule = _CHANGES.get(table)
     if rule is None:
         return ()
+    if table == "users" and which == 0:
+        # A new account moves a row only when it is made with a choice of its own (none is today).
+        chose = getattr(obj, "findable_by", None) is not None or getattr(obj, "reachable_by", None) is not None
+        return (PRIVACY,) if chose else ()
     if which < 2:
         return rule[which]
     state = sa_inspect(obj)
-    return tuple(key for column, keys in rule[2].items() if state.attrs[column].history.has_changes()
-                 for key in keys)
+    moved = tuple(key for column, keys in rule[2].items() if state.attrs[column].history.has_changes()
+                  for key in keys)
+    if table in _USES and not moved and _gave_back(state.attrs[_USES[table][0]].history):
+        return (LINKS,)
+    return moved
+
+
+def _gave_back(history) -> bool:
+    """Whether a link's count of uses went down: a use given back may make a used-up link live again (a use spent
+    only ends it, and is not watched: nothing is written when a link is used). A count set without its old value
+    loaded may have gone down: counted, the safe side."""
+    if not history.added:
+        return False
+    if not history.deleted:
+        return not history.unchanged
+    try:
+        return history.added[0] < history.deleted[0]
+    except TypeError:       # an expression (count + 1), not a number: a Core statement's, never a give-back here
+        return False
 
 
 def changed_rows(session) -> set:
@@ -335,28 +483,77 @@ def changed_rows(session) -> set:
 def _before_flush(session, flush_context, instances) -> None:
     found = changed_rows(session)
     if found:
-        session.info.setdefault(_TOUCHED, set()).update(found)
+        _note(session, found)
+
+
+def _columns_written(statement):
+    """The names of the columns an UPDATE statement sets, or None when they cannot be told."""
+    values = getattr(statement, "_values", None) or dict(getattr(statement, "_ordered_values", None) or ())
+    if not values:
+        return None
+    return {getattr(column, "key", None) or getattr(column, "name", None) or str(column) for column in values}
+
+
+def _on_execute(state) -> None:
+    """An INSERT, UPDATE or DELETE the session runs for a model (a Core statement, a query's update() or delete()):
+    the rows its table moves, as the flush notes them for objects. A use counted is not watched (see _gave_back)."""
+    if not (state.is_insert or state.is_update or state.is_delete):
+        return
+    table = getattr(getattr(state.statement, "table", None), "name", None)
+    if table == "system_settings":
+        _note(state.session, {key for keys in _SETTINGS.values() for key in keys})
+        return
+    rule = _CHANGES.get(table)
+    if rule is None:
+        return
+    if state.is_insert:
+        moved = rule[0] or ((PRIVACY,) if table == "users" else ())
+    elif state.is_delete:
+        moved = rule[1]
+    else:
+        written = _columns_written(state.statement)
+        moved = tuple(key for column, keys in rule[2].items() if written is None or column in written
+                      for key in keys)
+    if moved:
+        _note(state.session, moved)
 
 
 def _before_commit(session) -> None:
     if session.in_nested_transaction():
         return
     found = changed_rows(session)
-    touched = session.info.get(_TOUCHED)
-    if not found and not touched:
+    if not found and not _noted(session):
         return
     session.flush()     # the transaction's last changes, so the questions read them
-    keys = set(session.info.pop(_TOUCHED, None) or ()) | found
+    keys = set(_noted(session)) | found
+    session.info.pop(_MARKED, None)
     now = _utcnow()
     for key in KEYS:            # in their order: the rows' locks are always taken the same way
-        if key in keys:
+        if key not in keys:
+            continue
+        if not _postgres(session):
             sync(session, key, now=now)
+            continue
+        # In a savepoint: a row that cannot be brought in line (its turn not given within the connection's lock
+        # timeout, a database still without a column the question reads) never stops the change. The row is written
+        # without asking instead, the safe side: an earlier release is refused until the next start, pass or
+        # downgrade-blockers asks again. Only when even that write fails does the commit fail.
+        point = session.begin_nested()
+        try:
+            sync(session, key, now=now)
+            point.commit()
+        except Exception as exc:  # noqa: BLE001 -- answered by the write below
+            point.rollback()
+            _write_without_asking(session, key, now, exc)
 
 
-def _after_transaction_end(session, transaction) -> None:
-    # The outermost transaction ended: what it touched was synced by its commit, or rolled back with it.
-    if transaction.parent is None:
-        session.info.pop(_TOUCHED, None)
+def _write_without_asking(session, key: str, now, exc) -> None:
+    from app.core import recording_marker
+    print(f"Warning: the rollback marker {key} was not brought in line ({type(exc).__name__}); it is written until "
+          "the next check")
+    recording_marker._ensure_table(session)
+    reason, undo = texts(key)
+    recording_marker.write_row(session, key, required_version(), reason, undo, now)
 
 
 # Set on the Session class once install() has added the listeners to it.
@@ -372,6 +569,6 @@ def install() -> None:
     if getattr(Session, _INSTALLED, False):
         return
     event.listen(Session, "before_flush", _before_flush)
+    event.listen(Session, "do_orm_execute", _on_execute)
     event.listen(Session, "before_commit", _before_commit)
-    event.listen(Session, "after_transaction_end", _after_transaction_end)
     setattr(Session, _INSTALLED, True)

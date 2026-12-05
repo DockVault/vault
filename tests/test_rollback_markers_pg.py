@@ -173,3 +173,114 @@ def test_the_settings_are_read_again_after_the_turn(make, engine):
     reader.commit()
     reader.close()
     assert rbm.DISCOVERY in _rows(engine)
+
+
+def test_one_person_choosing_privacy_while_another_gives_it_up_keeps_the_row(make, engine, monkeypatch):
+    """Ben's choice keeps the row; Ann chooses hers (the row refreshed, not yet committed) while Ben gives his up. Ben's
+    transaction, the later, must see Ann's choice: without the turn it found none, waited only for the row itself, and
+    removed it once Ann committed. Mutation: _take_turn doing nothing: caught."""
+    setup = make()
+    ann = m.User(id=uuid.uuid4(), username="ann", password_hash="x", role=m.RoleEnum.USER, is_active=True)
+    ben = m.User(id=uuid.uuid4(), username="ben", password_hash="x", role=m.RoleEnum.USER, is_active=True,
+                 findable_by="contacts")
+    setup.add_all([ann, ben])
+    setup.commit()
+    ids = (ann.id, ben.id)
+    setup.close()
+    assert rbm.PRIVACY in _rows(engine)
+
+    asked, go, out = threading.Event(), threading.Event(), {}
+    real = rbm.sync
+
+    def held(db, key, **kw):
+        there = real(db, key, **kw)
+        if threading.current_thread().name == "ann" and key == rbm.PRIVACY:
+            out["ann_saw"] = there
+            asked.set()
+            go.wait(20)
+        return there
+    monkeypatch.setattr(rbm, "sync", held)
+
+    def choose(which, value):
+        db = make()
+        try:
+            db.get(m.User, ids[which]).findable_by = value
+            db.commit()
+        finally:
+            db.close()
+
+    first = threading.Thread(target=choose, args=(0, "nobody"), name="ann")
+    first.start()
+    assert asked.wait(20), "Ann's change never reached its row"
+    second = threading.Thread(target=choose, args=(1, None), name="ben")
+    second.start()
+    deadline = time.monotonic() + 10
+    while not _waiting_for_the_turn(engine) and second.is_alive() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    out["ben_waited"] = second.is_alive() and _waiting_for_the_turn(engine)
+    go.set()
+    first.join(30)
+    second.join(30)
+    assert out == {"ann_saw": True, "ben_waited": True}
+    assert rbm.PRIVACY in _rows(engine)
+
+
+def _mint(db, uid, **kw):
+    now = datetime.utcnow()
+    cred = m.TemporaryCredential(user_id=uid, temp_username="t-" + uuid.uuid4().hex[:10], credential_hash="x",
+                                 is_active=True, deactivate_at=now + timedelta(minutes=30),
+                                 expires_at=now + timedelta(minutes=30), **kw)
+    db.add(cred)
+    return cred
+
+
+def _admin(make):
+    db = make()
+    admin = m.User(id=uuid.uuid4(), username="adele", password_hash="x", role=m.RoleEnum.ADMIN, is_active=True)
+    db.add(admin)
+    db.commit()
+    uid = admin.id
+    db.close()
+    return uid
+
+
+def test_a_row_whose_turn_never_comes_is_written_and_the_commit_goes_through(make, engine):
+    """Another connection holds the row's turn; the commit's own question times out. The change still commits, and
+    the row is written without asking (an extra row only asks for one more start of the newer release; a missing one
+    lets 0.36 start on data it cannot honour). Mutation: dropping the savepoint fallback fails the commit: caught."""
+    uid = _admin(make)
+    with engine.connect() as holder:        # its transaction begins with the lock and holds it to the rollback
+        holder.execute(text("SELECT pg_advisory_xact_lock(:c, :k)"),
+                       {"c": rbm.LOCK_CLASS, "k": rbm.KEYS.index(rbm.CREDENTIALS) + 1})
+        db = make()
+        try:
+            db.execute(text("SET LOCAL lock_timeout = '300ms'"))
+            _mint(db, uid, minted_with_admin_power=True)
+            db.commit()
+        finally:
+            db.close()
+        holder.rollback()
+    with engine.connect() as c:
+        assert c.execute(text("SELECT count(*) FROM temporary_credentials")).scalar() == 1
+    # the credential has administrator power: the state would not hold the row, but its question never ran
+    assert rbm.CREDENTIALS in _rows(engine)
+    # the next pass brings it in line
+    db = make()
+    assert rbm.sync(db, rbm.CREDENTIALS) is False
+    db.commit()
+    db.close()
+    assert rbm.CREDENTIALS not in _rows(engine)
+
+
+def test_a_change_made_in_a_nested_transaction_is_synced_at_the_outer_commit(make, engine):
+    """Mutation: syncing at the nested commit only (or not seeing what it flushed) leaves no row: caught."""
+    uid = _admin(make)
+    db = make()
+    try:
+        with db.begin_nested():
+            _mint(db, uid, minted_with_admin_power=False)
+        assert rbm.CREDENTIALS not in _rows(engine)
+        db.commit()
+    finally:
+        db.close()
+    assert rbm.CREDENTIALS in _rows(engine)

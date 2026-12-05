@@ -603,17 +603,18 @@ def _tokens_lock(tokens: frozenset, key: str, group: str, by_star: bool = True) 
     return (by_star and "*" in tokens) or key in tokens or bool(group and group.lower() in tokens)
 
 
-def listed_locked(key: str, settings=None) -> bool:
+def listed_locked(key: str, settings=None, *, profile: bool = True) -> bool:
     """Whether the deployment has locked the listed setting ``key`` (by its key, its group or, unless it was listed
     with ``by_star=False``, ``*``), or its profile pins it (DEPLOYMENT_PROFILE=personal: app/core/deployment_profile.py,
-    beside whatever SETTINGS_LOCKED_KEYS names). A key nobody listed is never locked here."""
+    beside whatever SETTINGS_LOCKED_KEYS names; ``profile=False`` sets the profile aside). A key nobody listed is never
+    locked here."""
     _load_spec_modules()
     entry = _LISTED.get(key)
     if entry is None:
         return False
     from app.core import deployment_profile
     return (_tokens_lock(locked_tokens(settings), entry.key, entry.group, entry.by_star)
-            or deployment_profile.pins(entry.key, settings))
+            or (profile and deployment_profile.pins(entry.key, settings)))
 
 
 def group_locked(name: str, settings=None) -> bool:
