@@ -4161,6 +4161,39 @@ function logout(how, reason) {
 // that comes back after it is the last person's, and none of it is written into the page.
 function _dashboardSessionGone(who) { return !who || authToken !== who; }
 
+// The dashboard's counts of accounts and active temporary credentials. An administrator's are counted by the
+// database (GET /dashboard/summary): every account, and every active temporary credential, without loading either
+// list. Anyone else, and an administrator the summary refuses, sees the temporary credentials of their own list
+// (the summary is the administrators'), and no count of accounts. False when the session a draw began for has
+// ended meanwhile.
+async function loadDashboardCounts(who) {
+    const show = (id, n) => {
+        const el = document.getElementById(id);
+        if (el && Number.isFinite(n)) el.textContent = n;
+    };
+    if (currentUser && currentUser.role === 'admin') {
+        try {
+            const summary = await apiRequest('/dashboard/summary', { silent: true });
+            if (_dashboardSessionGone(who)) return false;
+            show('dashboard-temp-creds-count', summary && summary.temporary_credentials_active);
+            show('dashboard-users-count', summary && summary.users);   // every account, as the label says
+            return true;
+        } catch (error) {
+            // Refused (an administrator's temporary credential: the summary is an interactive session's): the
+            // credentials it can list are counted as anyone's are, below; the accounts stay uncounted.
+            console.log('Dashboard summary not accessible:', error);
+        }
+    }
+    try {
+        const tempCreds = await apiRequest('/temp-creds/list', { silent: true });
+        if (_dashboardSessionGone(who)) return false;
+        show('dashboard-temp-creds-count', (Array.isArray(tempCreds) ? tempCreds : []).filter(c => c.is_active).length);
+    } catch (error) {
+        console.log('Temp creds endpoint not accessible:', error);
+    }
+    return true;
+}
+
 async function loadDashboardStats() {
     const who = authToken;
     try {
@@ -4184,31 +4217,7 @@ async function loadDashboardStats() {
             storageEl.textContent = formatBytes(totalStorage);
         }
         
-        // Load temp credentials count
-        try {
-            const tempCreds = await apiRequest('/temp-creds/list', { silent: true });
-            if (_dashboardSessionGone(who)) return;
-            const tempCredsCountEl = document.getElementById('dashboard-temp-creds-count');
-            if (tempCredsCountEl) {
-                const activeCount = tempCreds.filter(c => c.is_active).length;
-                tempCredsCountEl.textContent = activeCount;
-            }
-        } catch (error) {
-            console.log('Temp creds endpoint not accessible:', error);
-        }
-        
-        // Load users count — the /users list is admin-only (require_interactive_admin), so a
-        // non-admin dashboard shouldn't fire it and eat a 403 (and the browser's console error).
-        if (currentUser && currentUser.role === 'admin') {
-            try {
-                const users = await apiRequest('/users', { silent: true });
-                if (_dashboardSessionGone(who)) return;
-                const usersCountEl = document.getElementById('dashboard-users-count');
-                if (usersCountEl) usersCountEl.textContent = users.length;   // every account, as the label says
-            } catch (error) {
-                console.log('Users endpoint not accessible:', error);
-            }
-        }
+        if (!(await loadDashboardCounts(who))) return;
 
         // Recent events are admin-only — skip (and show a proper message) for non-admins instead
         // of a 403 that renders the misleading "Event logging not configured".
