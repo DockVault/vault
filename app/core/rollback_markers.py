@@ -30,6 +30,11 @@ The rows (ROWS), each with the question that says whether its state holds now (h
 - ``host-invitations-with-limits``: an invitation not yet accepted, revoked or expired gives the account it makes a
   limit (storage, vaults, file size) or withholds an extra (``limits``, written by the host's invite). An earlier
   release makes the account with the deployment's defaults.
+- ``admin-access-narrowed``: the administration answers only from the networks or host names the deployment lists
+  (ADMIN_ALLOWED_NETWORKS or ADMIN_ALLOWED_HOSTS in .env, or a list saved in Settings, Security that is not empty,
+  app/core/admin_access_settings.py). An earlier release knows none of them and answers the administration from
+  every network that reaches the web address. A saved list the lock sets aside counts too, the safe side. The
+  administration on demand needs ADMIN_ALLOWED_NETWORKS, so it holds this row as well as admin-surface-on-demand.
 
 How a row keeps in step with its state. sync(db, key) answers the question in the caller's transaction and writes
 the row (recording_marker.write_row, the shared upsert) or removes it. It first takes a lock of its own for the row
@@ -74,6 +79,7 @@ DISCOVERY = "discovery-and-reach-narrowed"
 PRIVACY = "people-privacy-choices"
 LINKS = "public-links-withheld-with-live-links"
 INVITATIONS = "host-invitations-with-limits"
+ADMIN_ACCESS = "admin-access-narrowed"
 
 # Where the session keeps the rows its transaction must bring in line before it commits.
 _MARKED = "rollback_markers.marked"
@@ -195,6 +201,27 @@ def _invitations(db, now) -> bool:
     return any(limits_held_back(row[0]) for row in db.execute(_with_now(OPEN_INVITATIONS_SQL), {"now": now}))
 
 
+# The two settings of the registry that narrow where the administration answers from (app/core/admin_access_settings.py,
+# KEYS), and the two .env lines they narrow (app/core/config.py).
+ADMIN_ACCESS_KEYS = ("admin_access_networks", "admin_access_hosts")
+ADMIN_ACCESS_ENV = ("admin_allowed_networks", "admin_allowed_hosts")
+
+
+def _admin_access(db, now) -> bool:
+    """.env lists a network or a host name, or a saved list is not empty (an empty one, or a value that is not a list,
+    narrows nothing). .env is read as this process started: each start syncs the row (check_at_start)."""
+    from app.core import config
+    if any(entry.strip() for name in ADMIN_ACCESS_ENV
+           for entry in str(getattr(config.settings, name, "") or "").split(",")):
+        return True
+    if not _has_table(db, "managed_settings"):
+        return False
+    from sqlalchemy import select
+    from app.core.models import ManagedSetting
+    values = db.execute(select(ManagedSetting.value).where(ManagedSetting.key.in_(ADMIN_ACCESS_KEYS))).scalars()
+    return any(isinstance(value, list) and len(value) > 0 for value in values)
+
+
 # --------------------------------------------------------------------------- the rows
 
 @dataclass(frozen=True)
@@ -258,6 +285,19 @@ ROWS = (
         "Revoke those invitations (python -m app.core.host_operator revoke-invite with the token invite printed), or "
         "wait until they expire, and invite those people again once the earlier release runs; " + _THEN_START,
         _invitations, ("account_invitations",)),
+    Row(ADMIN_ACCESS,
+        "The administration answers only from the networks or host names this deployment lists "
+        "(ADMIN_ALLOWED_NETWORKS or ADMIN_ALLOWED_HOSTS in .env, or the lists saved in Settings, Security). A release "
+        "before {introduced} knows none of them: it answers the administration from every network that reaches the "
+        "web address.",
+        "Remove ADMIN_ALLOWED_NETWORKS and ADMIN_ALLOWED_HOSTS from .env and clear the two lists in Settings, "
+        "Security (or from the host: python -m app.core.host_operator clear-admin-access --confirm "
+        "clear-admin-access), " + _THEN_START + " The administration on demand (ADMIN_SURFACE=on_demand) needs "
+        "ADMIN_ALLOWED_NETWORKS (often gateway alone), so it holds this marker as well as "
+        "admin-surface-on-demand, the safe side: set ADMIN_SURFACE=combined in the same change. Or accept that "
+        "the earlier release answers the administration from every network: ALLOW_START_ON_NEWER_DATA=true "
+        "starts it.",
+        _admin_access),
 )
 BY_KEY = {row.key: row for row in ROWS}
 KEYS = tuple(row.key for row in ROWS)
@@ -428,15 +468,18 @@ _CHANGES = {
 # settings (the four discovery settings saved there).
 _SETTINGS = {"admin_surface_mode": (ADMIN_ON_DEMAND,), "deployment_profile": (PERSONAL_PROFILE, DISCOVERY, LINKS),
              "global": (DISCOVERY, LINKS)}
+# The tables of settings kept one row per key, and the rows of data_requirements each key's value moves: the settings
+# above, and the registry's two lists that narrow where the administration answers from.
+_KEYED = {"system_settings": _SETTINGS, "managed_settings": {key: (ADMIN_ACCESS,) for key in ADMIN_ACCESS_KEYS}}
 
 
 def _moved(obj, which: int) -> tuple:
     """The rows a new (0), deleted (1) or changed (2) ``obj`` moves."""
     from sqlalchemy import inspect as sa_inspect
     table = getattr(type(obj), "__tablename__", None)
-    if table == "system_settings":
+    if table in _KEYED:
         identity = sa_inspect(obj).identity
-        keys = _SETTINGS.get(identity[0] if identity else getattr(obj, "key", None), ())
+        keys = _KEYED[table].get(identity[0] if identity else getattr(obj, "key", None), ())
         if which == 2 and keys and not sa_inspect(obj).attrs.value.history.has_changes():
             return ()
         return keys
@@ -500,8 +543,8 @@ def _on_execute(state) -> None:
     if not (state.is_insert or state.is_update or state.is_delete):
         return
     table = getattr(getattr(state.statement, "table", None), "name", None)
-    if table == "system_settings":
-        _note(state.session, {key for keys in _SETTINGS.values() for key in keys})
+    if table in _KEYED:
+        _note(state.session, {key for keys in _KEYED[table].values() for key in keys})
         return
     rule = _CHANGES.get(table)
     if rule is None:

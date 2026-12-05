@@ -272,6 +272,93 @@ def test_the_personal_profiles_own_values_are_its_row_not_discoverys(make, monke
     assert rbm.DISCOVERY in _rows(make), "a narrowing saved under the profile is the deployment's own, lost on 0.36"
 
 
+# --------------------------------------------------------------------------- where the administration answers from
+
+@pytest.mark.parametrize("setting,value", [("admin_allowed_networks", "10.0.0.0/8"),
+                                           ("admin_allowed_networks", "gateway"),
+                                           ("admin_allowed_hosts", "admin.example.org")])
+def test_the_administrations_networks_in_env_keep_the_row_from_each_start(make, monkeypatch, setting, value):
+    """Read from .env as the process started, at each start (sync_all, as check_at_start runs it). gateway, the
+    administration on demand's usual list, counts: that start holds the on-demand row too. Mutation: the .env lists
+    not read: caught."""
+    from app.core.config import settings
+    db = make()
+    monkeypatch.setattr(settings, "admin_allowed_networks", " , ")
+    rbm.sync_all(db)
+    db.commit()
+    assert rbm.ADMIN_ACCESS not in _rows(make), "a list of nothing but commas names nothing"
+    monkeypatch.setattr(settings, setting, value)
+    rbm.sync_all(db)
+    db.commit()
+    assert rbm.ADMIN_ACCESS in _rows(make)
+    monkeypatch.setattr(settings, setting, "")
+    rbm.sync_all(db)
+    db.commit()
+    assert rbm.ADMIN_ACCESS not in _rows(make)
+
+
+@pytest.mark.parametrize("key,value", [("admin_access_networks", ["10.0.0.0/8"]),
+                                       ("admin_access_hosts", ["admin.example.org"])])
+def test_a_saved_narrowing_keeps_the_row_from_its_commit_and_the_hosts_clear_ends_it(make, key, value):
+    """Saved through the registry (an ORM write the listener sees) and cleared from the host (setting_changes,
+    the clear-admin-access path). Mutation: managed_settings not watched (taken out of _KEYED): caught."""
+    from app.core import admin_access_settings  # noqa: F401 -- registers the two settings
+    from app.core import setting_changes
+    from app.core import settings_registry as registry
+    db = make()
+    registry.store(db, key, value, by_name="ada")
+    db.commit()
+    assert rbm.ADMIN_ACCESS in _rows(make)
+    assert setting_changes.clear_by_host(db, key, by_name="operator@host") is not None
+    db.commit()
+    assert rbm.ADMIN_ACCESS not in _rows(make)
+
+
+@pytest.mark.parametrize("value", [[], None, "10.0.0.0/8", {"networks": ["10.0.0.0/8"]}])
+def test_an_empty_list_or_a_value_that_is_not_a_list_narrows_nothing(make, value):
+    """As the registry reads them (canonical: an empty list is no narrowing; a stored value that is not a list is
+    ignored). Mutation: any list counting, the empty one too (the length term removed): caught."""
+    db = make()
+    db.add(m.ManagedSetting(key="admin_access_networks", value=["192.0.2.0/24"], version=1))
+    db.commit()
+    assert rbm.ADMIN_ACCESS in _rows(make)
+    db.get(m.ManagedSetting, "admin_access_networks").value = value
+    db.commit()
+    assert rbm.ADMIN_ACCESS not in _rows(make)
+
+
+def test_the_saved_narrowing_is_watched_by_its_value_and_its_two_keys_only(make):
+    """A change of who saved it (an erasure renames them) moves nothing; another setting of the registry moves nothing;
+    a statement the session runs for the table notes the row. Mutation: the statement branch for managed_settings
+    removed: caught."""
+    from sqlalchemy import update
+    db = make()
+    db.add(m.ManagedSetting(key="admin_access_hosts", value=["admin.example.org"], version=1))
+    assert rbm.changed_rows(db) == {rbm.ADMIN_ACCESS}
+    db.commit()
+    db.get(m.ManagedSetting, "admin_access_hosts").updated_by_name = "a person erased"
+    assert rbm.changed_rows(db) == set()
+    db.rollback()
+    db.add(m.ManagedSetting(key="some_other_setting", value=["x"], version=2))
+    assert rbm.changed_rows(db) == set()
+    db.rollback()
+    db.execute(update(m.ManagedSetting).where(m.ManagedSetting.key == "admin_access_hosts").values(value=None))
+    assert rbm._noted(db) == {rbm.ADMIN_ACCESS}
+    db.commit()
+    assert rbm.ADMIN_ACCESS not in _rows(make)
+
+
+def test_the_row_says_what_opens_again_and_how_to_undo_it():
+    """The undo names the host's clear as it is spelled, the on-demand row it is held with, and the escape."""
+    from app.core import admin_access_settings
+    reason, undo = rbm.texts(rbm.ADMIN_ACCESS)
+    assert "every network that reaches the web address" in reason
+    assert admin_access_settings.HOST_CLEAR in undo
+    assert rbm.ADMIN_ON_DEMAND in undo and "ADMIN_SURFACE=combined" in undo
+    assert "ALLOW_START_ON_NEWER_DATA=true" in undo
+    assert rbm.ADMIN_ACCESS_KEYS == admin_access_settings.KEYS
+
+
 # --------------------------------------------------------------------------- people's own privacy
 
 @pytest.mark.parametrize("column,value", [("findable_by", "contacts"), ("findable_by", "nobody"),
@@ -503,6 +590,7 @@ def _all_rows_written(make, monkeypatch):
     _invitation(db, {"vault_limit": 2})
     db.commit()
     monkeypatch.setattr(settings, "share_with_contacts_only", True)
+    monkeypatch.setattr(settings, "admin_allowed_networks", "gateway")
     rbm.sync_all(db)
     db.commit()
     return db
@@ -613,9 +701,10 @@ def test_the_models_install_the_listeners():
 
 # The columns of each table whose change moves a row, by the names the app gives the models.
 _STATE_COLUMNS = {table: set(rule[2]) for table, rule in rbm._CHANGES.items()}
+_STATE_COLUMNS["managed_settings"] = {"value"}
 _MODELS = {"TemporaryCredential": "temporary_credentials", "cred_model": "temporary_credentials", "User": "users",
            "NoteLink": "note_public_links", "PublicLink": "public_links", "Receiver": "receivers",
-           "AccountInvitation": "account_invitations"}
+           "AccountInvitation": "account_invitations", "ManagedSetting": "managed_settings"}
 _SQL = re.compile(r"\b(?:UPDATE\s+(?P<table>\w+)\b[^;]*?\bSET\b(?P<set>.*)|DELETE\s+FROM\s+(?P<gone>\w+)\b"
                   r"|INSERT\s+INTO\s+(?P<new>\w+)\b)", re.I | re.S)
 
@@ -812,3 +901,16 @@ def test_a_new_account_moves_the_privacy_row_only_with_a_choice_of_its_own(make)
     assert rbm.changed_rows(db) == {rbm.PRIVACY}
     db.commit()
     assert rbm.PRIVACY in _rows(make)
+
+
+def test_the_order_of_the_locks_names_the_rows_turns_last():
+    """app/services/sign_in.py documents the order the lock-order recorder checks: the rows' turns are its last item,
+    after the places turn, taken at the commit. Mutation: the item removed, or put before the places turn: caught."""
+    from app.services import sign_in
+    source = Path(sign_in.__file__).read_text(encoding="utf-8")
+    table = source[source.index("# The order of the locks."):source.index("# Any of them may be skipped")]
+    places = table.index("6. the deployment's turn at its places")
+    rows = table.index("7. the turns of the rows that stop an earlier release (app/core/rollback_markers.py, "
+                       "LOCK_CLASS)")
+    assert places < rows and "8." not in table
+    assert "taken at\n#      the commit by the rows' listener, after every other lock" in table[rows:]

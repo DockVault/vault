@@ -100,10 +100,15 @@ EXPIRED = "This login attempt has expired; start again."
 #   5. a row of credential_changes or of auditor_grants, read under a lock or written (an account that loses
 #      its standing has its open requests and its auditor right locked: after its turn, on every route);
 #   6. the deployment's turn at its places (app/core/host_accounts.py take_the_places_turn), taken by whatever
-#      makes an account, brings one back or makes an invitation: the last lock its transaction takes, held to
-#      the commit, with nothing locked after it. The deployment's turn at its zero-knowledge vaults
-#      (app/core/account_limits.py take_zero_knowledge_turn), last in a zero-knowledge vault's create, stands
-#      with it: nothing is locked after it either.
+#      makes an account, brings one back or makes an invitation: the last lock its transaction takes before its
+#      commit, held to the commit, with nothing locked after it but the turns of item 7. The deployment's turn
+#      at its zero-knowledge vaults (app/core/account_limits.py take_zero_knowledge_turn), last in a
+#      zero-knowledge vault's create, stands with it: nothing is locked after it either but those turns;
+#   7. the turns of the rows that stop an earlier release (app/core/rollback_markers.py, LOCK_CLASS), taken at
+#      the commit by the rows' listener, after every other lock the transaction takes, in the order of their
+#      keys (KEYS). While one is held its transaction waits on no lock of the items above: only on the turn of
+#      a row later in that order, or on a row of the rows' own table (data_requirements), so they cannot close
+#      a ring.
 #
 # Any of them may be skipped, and one already held may be taken again. The turns are an account's own: another
 # account's row may be held when a turn is taken. A lock the application takes on an account's row under a turn

@@ -386,7 +386,8 @@ def test_the_text_on_older_images_names_every_record_kept_in_data_requirements()
             rbm.DISCOVERY: "who may find, reach or share with whom narrowed",
             rbm.PRIVACY: "people's own choice of who may find or reach them",
             rbm.LINKS: "live links of people whose public links were taken away",
-            rbm.INVITATIONS: "open invitations from the host that set a limit or withhold an extra"}
+            rbm.INVITATIONS: "open invitations from the host that set a limit or withhold an extra",
+            rbm.ADMIN_ACCESS: "where the administration answers from narrowed"}
     assert sorted(rows) == sorted(rbm.KEYS)
     text = rc037.SUMMARY["older-releases-refuse-0-37-data"]
     for key, words in rows.items():

@@ -7,10 +7,11 @@ the code it describes, and check the release commit's matrix against this file (
 Every condition is about going back, so each is checked on the upgraded database, with 0.37.0's tables (ON_UPGRADED).
 What would open again on 0.36.1 while it holds is kept as a row of data_requirements (app/core/rollback_markers.py):
 0.36.1 refuses to start on it and dockvault.py update refuses the rollback; the condition that lists those rows says
-so (blocks_rollback, as 0.34.0's did for its records). The others are notes: what 0.36.1 does differently, each
-shown before a rollback with what its check finds. Some of them reopen what the operator closed: an extra withheld,
-the force asked of everyone, and the networks the administration answers from. These are notes and not rows,
-because none of them exposes a person's data to another person on its own. The edge stays reversible.
+so (blocks_rollback, as 0.34.0's did for its records); the networks the administration answers from are one of
+those rows. The others are notes: what 0.36.1 does differently, each shown before a rollback with what its check
+finds. Some of them reopen what the operator closed: an extra withheld, and the force asked of everyone. These are
+notes and not rows, because each limits what a person may make next and none of them exposes a person's data to
+another person on its own. The edge stays reversible.
 """
 import copy
 import datetime
@@ -26,7 +27,7 @@ EDGE = {"from": SOURCE_FLOOR, "to": INTO, "kind": "direct", "reversible": True, 
 # The rows a 0.37.0 database may hold that 0.36.1 refuses to start on (app/core/rollback_markers.py, KEYS).
 ROW_KEYS = ("admin-surface-on-demand", "deployment-profile-personal", "credentials-without-administrator-power",
             "discovery-and-reach-narrowed", "people-privacy-choices", "public-links-withheld-with-live-links",
-            "host-invitations-with-limits")
+            "host-invitations-with-limits", "admin-access-narrowed")
 
 
 
@@ -47,11 +48,6 @@ DETECT = {
     "older-releases-refuse-0-37-data": (
         "SELECT key, requires_at_least, reason, since FROM data_requirements WHERE key IN ("
         + ", ".join(f"'{key}'" for key in ROW_KEYS) + ") ORDER BY key"),
-    # The narrowing of where the administration can be reached from, saved in Settings (.env's lists dockvault.py
-    # reads). A value that is not a list is no narrowing.
-    "administration-reachable-from-anywhere": (
-        "SELECT key FROM managed_settings WHERE key IN ('admin_access_networks', 'admin_access_hosts') AND CASE WHEN "
-        "json_typeof(value) = 'array' THEN json_array_length(value) ELSE 0 END > 0 ORDER BY key"),
     # People without the zero-knowledge extra.
     "zero-knowledge-extra-not-known": f"SELECT count(*) FROM users u WHERE {_ZK_OFF}",
     # People without the public-links extra.
@@ -124,15 +120,12 @@ SUMMARY = {
         "(0.36.1 gives them that power); who may find, reach or share with whom narrowed (0.36.1 lets anyone find "
         "anyone by the start of a name and share with anyone); people's "
         "own choice of who may find or reach them; live links of people whose public links were taken away (0.36.1 "
-        "answers them again); and open invitations from the host that set a limit or withhold an extra (0.36.1 makes "
-        "the account with the defaults). 0.36.1 refuses to start while one is recorded and says how to undo it with "
-        "0.37.0; python dockvault.py update refuses to go back unless --force-downgrade is given. People's own "
-        "choice has no undo the operator can make: only ALLOW_START_ON_NEWER_DATA=true starts 0.36.1, which then "
-        "ignores it. The check lists the records."),
-    "administration-reachable-from-anywhere": (
-        "Going back: 0.36.1 knows neither ADMIN_ALLOWED_NETWORKS and ADMIN_ALLOWED_HOSTS in .env nor the networks and "
-        "host names saved in Settings that narrow them, so it answers the administration at the web address from any "
-        "network and for any host name. The check lists the saved lists; dockvault.py reads .env for the two lines."),
+        "answers them again); open invitations from the host that set a limit or withhold an extra (0.36.1 makes "
+        "the account with the defaults); and where the administration answers from narrowed, in .env or in Settings "
+        "(0.36.1 answers it from every network that reaches the web address). 0.36.1 refuses to start while one is "
+        "recorded and says how to undo it with 0.37.0; python dockvault.py update refuses to go back unless "
+        "--force-downgrade is given. People's own choice has no undo the operator can make: only "
+        "ALLOW_START_ON_NEWER_DATA=true starts 0.36.1, which then ignores it. The check lists the records."),
     "zero-knowledge-extra-not-known": (
         "Going back: 0.36.1 knows no zero-knowledge extra, so people not given it (by the host's set-entitlements or "
         "an administrator's edit of the account, or by default: saved off in the settings, or off under the personal "
@@ -178,7 +171,6 @@ SUMMARY = {
 # Every condition of 0.37.0, in the order the release commit writes them on the edge.
 CONDITIONS = (
     "older-releases-refuse-0-37-data",
-    "administration-reachable-from-anywhere",
     "zero-knowledge-extra-not-known",
     "public-links-extra-not-known",
     "per-person-limits-not-applied",
@@ -200,7 +192,6 @@ CATALOG = {}
 # The tables each query reads, and the columns of each it names.
 READS = {
     "older-releases-refuse-0-37-data": {"data_requirements": {"key", "requires_at_least", "reason", "since"}},
-    "administration-reachable-from-anywhere": {"managed_settings": {"key", "value"}},
     "zero-knowledge-extra-not-known": {"users": {"zero_knowledge_entitled"}, "system_settings": {"key", "value"}},
     "public-links-extra-not-known": {"users": {"public_links_entitled"}, "system_settings": {"key", "value"}},
     "per-person-limits-not-applied": {"users": {"vault_limit", "file_size_limit_bytes"},

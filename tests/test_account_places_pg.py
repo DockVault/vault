@@ -312,6 +312,32 @@ def _order_kept(tmp_path) -> set:
     return shapes
 
 
+# The last locks a transaction takes (tests/_lock_order_recorder.py, PLACES_TURN and ROW_TURN; app/services/sign_in.py,
+# the order of the locks): the places turn, then only the turns the rows' listener takes at the commit.
+PLACES_LAST, ROW_TURN = "places turn", "a stopping row's turn"
+
+
+def _ends_at_the_places_turn(shape: str) -> bool:
+    """Whether a recorded shape ends with the places turn, a run of stopping rows' turns after it allowed (they are
+    taken at the commit, after every other lock), and nothing else."""
+    kinds = shape.split(" > ")
+    while kinds and kinds[-1] == ROW_TURN:
+        kinds.pop()
+    return bool(kinds) and kinds[-1] == PLACES_LAST
+
+
+def test_a_shape_may_end_with_stopping_rows_turns_after_the_places_turn_and_nothing_else():
+    """Mutations: any kind let through after the places turn, or the places turn no longer asked for: caught."""
+    recorder = (Path(__file__).resolve().parent / "_lock_order_recorder.py").read_text(encoding="utf-8")
+    assert f'ROW_TURN = "{ROW_TURN}"' in recorder and f'"{PLACES_LAST}"' in recorder
+    assert _ends_at_the_places_turn("account row > places turn")
+    assert _ends_at_the_places_turn("places turn > a stopping row's turn > a stopping row's turn")
+    assert not _ends_at_the_places_turn("places turn > a stopping row's turn > account row")
+    assert not _ends_at_the_places_turn("places turn > account row")
+    assert not _ends_at_the_places_turn("account row > a stopping row's turn")
+    assert not _ends_at_the_places_turn("a stopping row's turn")
+
+
 def _answer(p):
     out, err = p.communicate(timeout=240)
     assert p.returncode == 0, err[-3000:]
@@ -404,7 +430,7 @@ def test_an_acceptance_and_a_create_judged_before_the_invitation_was_made(url, t
     assert answers[1] == {"ok": False, "status": 400, "detail": FULL, "retry_after": None}
     assert counted == (2, 0) and sum(counted) <= 2
     shapes = _order_kept(tmp_path)
-    assert shapes and all(shape.endswith("places turn") for shape in shapes), shapes
+    assert shapes and all(_ends_at_the_places_turn(shape) for shape in shapes), shapes
 
 
 @pytest.mark.docker
@@ -418,7 +444,7 @@ def test_an_invitation_from_the_host_and_a_create_for_the_last_place_make_one(ur
     assert answers[1] == {"ok": False, "status": 400, "detail": FULL, "retry_after": None}
     assert counted == (1, 1) and sum(counted) <= 2
     shapes = _order_kept(tmp_path)
-    assert shapes and all(shape.endswith("places turn") for shape in shapes), shapes
+    assert shapes and all(_ends_at_the_places_turn(shape) for shape in shapes), shapes
 
 
 @pytest.mark.docker
@@ -433,7 +459,7 @@ def test_two_sign_ups_for_the_last_place_make_one(url, tmp_path):
                           "retry_after": None}
     assert counted == (2, 0) and sum(counted) <= 2
     shapes = _order_kept(tmp_path)
-    assert shapes and all(shape.endswith("places turn") for shape in shapes), shapes
+    assert shapes and all(_ends_at_the_places_turn(shape) for shape in shapes), shapes
 
 
 @pytest.mark.docker
@@ -457,7 +483,7 @@ def test_a_reactivation_by_patch_and_one_by_the_host_both_finish(url, tmp_path):
     assert counted == (2, 0) and sum(counted) <= 2
     shapes = _order_kept(tmp_path)
     assert "sessions turn > account row > places turn" in shapes, shapes
-    assert all(shape.endswith("places turn") for shape in shapes), shapes
+    assert all(_ends_at_the_places_turn(shape) for shape in shapes), shapes
 
 
 @pytest.mark.docker
@@ -505,7 +531,7 @@ def test_a_sign_up_that_finds_the_turn_held_longer_than_it_waits_is_answered_bus
                          ).scalars().all() == ["busy"]
     engine.dispose()
     shapes = _order_kept(tmp_path)
-    assert shapes and all(shape.endswith("places turn") for shape in shapes), shapes
+    assert shapes and all(_ends_at_the_places_turn(shape) for shape in shapes), shapes
 
 
 @pytest.mark.docker
@@ -547,7 +573,7 @@ def test_the_hosts_reactivation_waits_for_the_places_turn_as_long_as_its_connect
     assert _places(url) == (3, 0)
     shapes = _order_kept(tmp_path)
     assert "sessions turn > account row > places turn" in shapes, shapes
-    assert all(shape.endswith("places turn") for shape in shapes), shapes
+    assert all(_ends_at_the_places_turn(shape) for shape in shapes), shapes
 
 
 @pytest.mark.docker
@@ -658,7 +684,7 @@ def test_two_acceptances_that_choose_one_username_at_once_make_one_account(url, 
     assert _accept_failures(url) == ["race_conflict"]
     assert _places(url) == (2, 1), "the second's invitation is still waiting to be used"
     shapes = _order_kept(tmp_path)
-    assert shapes and all(shape.endswith("places turn") for shape in shapes), shapes
+    assert shapes and all(_ends_at_the_places_turn(shape) for shape in shapes), shapes
 
 
 @pytest.mark.docker

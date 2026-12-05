@@ -98,8 +98,7 @@ def test_each_detect_query_finds_what_was_seeded_and_only_that(engine, monkeypat
     make = sessionmaker(bind=engine, autoflush=False)
     before = _run(engine)
     assert set(before) == set(rc.DETECT)
-    for cid in ("older-releases-refuse-0-37-data", "administration-reachable-from-anywhere",
-                "per-person-limits-not-applied",
+    for cid in ("older-releases-refuse-0-37-data", "per-person-limits-not-applied",
                 "file-and-upload-links-on-a-personal-deployment", "host-invitations-held-to-the-invitation-switch",
                 "computed-settings-saved-earlier"):
         assert before[cid] == [], cid
@@ -125,13 +124,13 @@ def test_each_detect_query_finds_what_was_seeded_and_only_that(engine, monkeypat
                                         "deployment_profile": "personal", "smtp_configured": True,
                                         "public_file_links_enabled": True})
     db.commit()
-    # The administration's networks saved; its host names saved empty (no narrowing); another setting.
+    # The administration's networks saved; its host names saved empty (no narrowing); another setting. Its row is
+    # written at the commit (the listener), so the query lists it.
     for version, (key, value) in enumerate((("admin_access_networks", ["10.0.0.0/8"]), ("admin_access_hosts", []),
                                             ("some_other_setting", ["x"])), start=1):
         db.add(m.ManagedSetting(key=key, value=value, version=version))
     db.commit()
     after = _run(engine)
-    assert after["administration-reachable-from-anywhere"] == [{"key": "admin_access_networks"}]
     assert after["zero-knowledge-extra-not-known"] == [{"count": "1"}]
     assert after["public-links-extra-not-known"] == [{"count": "1"}]
     assert after["zero-knowledge-force-applies-to-everyone"] == [{"count": "1"}]
@@ -143,8 +142,9 @@ def test_each_detect_query_finds_what_was_seeded_and_only_that(engine, monkeypat
     # smtp_configured is computed by 0.36.1 itself (shown as it is, not as saved): only deployment_profile is listed.
     assert after["computed-settings-saved-earlier"] == [{"k": "deployment_profile"}]
     assert after["file-and-upload-links-on-a-personal-deployment"] == []
-    # The open invitation with a limit keeps its row: the vault's own code wrote it.
-    assert [r["key"] for r in after["older-releases-refuse-0-37-data"]] == ["host-invitations-with-limits"]
+    # The open invitation with a limit and the saved networks keep their rows: the vault's own code wrote them.
+    assert [r["key"] for r in after["older-releases-refuse-0-37-data"]] == ["admin-access-narrowed",
+                                                                            "host-invitations-with-limits"]
 
     # The last start ran personal: the default extra is off, stored bytes count, the stored file-link switch is on and
     # the upload-link one never saved.
@@ -177,6 +177,5 @@ def test_each_detect_query_finds_what_was_seeded_and_only_that(engine, monkeypat
     assert standard["public-links-extra-not-known"] == [{"count": "5"}]
     assert standard["per-person-limits-not-applied"] == [
         {"own_limits": "1", "stored_bytes_counted": "true", "profile": "standard"}]
-    assert standard["administration-reachable-from-anywhere"] == [{"key": "admin_access_hosts"},
-                                                                  {"key": "admin_access_networks"}]
+    assert "admin-access-narrowed" in [r["key"] for r in standard["older-releases-refuse-0-37-data"]]
     db.close()

@@ -4519,9 +4519,8 @@ LOCKED_SETTINGS_IGNORED_BEFORE_0_37 = (
     "public_note_links_enabled", "public_file_links_enabled", "public_receivers_enabled", "zero_knowledge_enabled",
     "person_limits", "default_user_quota", "max_vaults_per_user", "max_file_size", "storage_counts_stored_bytes",
     "default_zero_knowledge_entitled", "default_public_links_entitled")
-# The conditions on where the administration answers from, and on the force of zero-knowledge vaults, which .env sets
-# too (ADMIN_ALLOWED_NETWORKS and ADMIN_ALLOWED_HOSTS; PLAN_FORCE_ZERO_KNOWLEDGE and PLAN_ALLOWED_VAULT_TYPES).
-ADMIN_ACCESS_CONDITION = "administration-reachable-from-anywhere"
+# The condition on the force of zero-knowledge vaults, which .env sets too (PLAN_FORCE_ZERO_KNOWLEDGE and
+# PLAN_ALLOWED_VAULT_TYPES).
 ZK_FORCE_CONDITION = "zero-knowledge-force-applies-to-everyone"
 
 
@@ -4534,18 +4533,6 @@ def locked_settings_env_note(env):
         return None
     return ("SETTINGS_LOCKED_KEYS in .env names %s: 0.36.x ignores them (it warns), so administrators can change those "
             "settings there; back on 0.37.0 the value saved meanwhile is kept, locked." % ", ".join(named))
-
-
-def admin_access_env_note(env):
-    """What ADMIN_ALLOWED_NETWORKS and ADMIN_ALLOWED_HOSTS in ``env`` (the parsed .env) add to the condition
-    administration-reachable-from-anywhere, as a sentence, or None when neither names anything. Pure."""
-    env = env or {}
-    named = [name for name in ("ADMIN_ALLOWED_NETWORKS", "ADMIN_ALLOWED_HOSTS")
-             if any(part.strip() for part in str(env.get(name) or "").strip().strip("'\"").split(","))]
-    if not named:
-        return None
-    return ("%s in .env: 0.36.x does not know %s, so it answers the administration at the web address from any "
-            "network and for any host name." % (" and ".join(named), "it" if len(named) == 1 else "them"))
 
 
 def _env_true(value):
@@ -4578,8 +4565,6 @@ def condition_env_note(condition, env):
         return passkey_requirement_env_note(env)
     if cid == LOCKED_SETTINGS_CONDITION:
         return locked_settings_env_note(env)
-    if cid == ADMIN_ACCESS_CONDITION:
-        return admin_access_env_note(env)
     if cid == ZK_FORCE_CONDITION:
         return zero_knowledge_force_env_note(env)
     return None

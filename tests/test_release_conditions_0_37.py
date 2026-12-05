@@ -166,16 +166,16 @@ def test_dockvault_reads_env_for_the_locked_settings_condition():
                                  {"SETTINGS_LOCKED_KEYS": "access_policy"}) is None
 
 
-def test_dockvault_reads_env_for_the_administrations_networks():
-    """Mutation: the branch removed from condition_env_note: caught."""
+def test_dockvault_reads_env_for_no_row():
+    """The rows are answered in the running vault, with the .env it started with (downgrade_blockers syncs them
+    first), as for discovery: dockvault.py adds no sentence of .env to the condition that lists them, nor names the
+    administration's networks, now one of them. Mutation: the earlier branch for those networks put back: caught."""
     dv = _dockvault()
-    condition = rc.condition("administration-reachable-from-anywhere")
-    said = dv.condition_env_note(condition, {"ADMIN_ALLOWED_NETWORKS": "10.0.0.0/8", "ADMIN_ALLOWED_HOSTS": ""})
-    assert said is not None and said.startswith("ADMIN_ALLOWED_NETWORKS in .env") and "any network" in said
-    both = dv.condition_env_note(condition, {"ADMIN_ALLOWED_NETWORKS": "10.0.0.0/8", "ADMIN_ALLOWED_HOSTS": "a.b"})
-    assert "ADMIN_ALLOWED_NETWORKS and ADMIN_ALLOWED_HOSTS" in both
-    assert dv.condition_env_note(condition, {"ADMIN_ALLOWED_NETWORKS": " , ", "ADMIN_ALLOWED_HOSTS": "''"}) is None
-    assert dv.condition_env_note(condition, {}) is None
+    env = {"ADMIN_ALLOWED_NETWORKS": "10.0.0.0/8", "ADMIN_ALLOWED_HOSTS": "a.example", "DIRECTORY_DISCOVERY": "off"}
+    for cid in rc.CONDITIONS:
+        assert dv.condition_env_note(rc.condition(cid), env) is None, cid
+    assert dv.condition_env_note({"id": "administration-reachable-from-anywhere"}, env) is None
+    assert not hasattr(dv, "admin_access_env_note")
 
 
 @pytest.mark.parametrize("env,cause", [
@@ -219,13 +219,14 @@ def test_the_public_links_extra_the_query_reads_is_the_one_in_force():
     assert "entitled" not in _at_0_36_1("app/core/note_link_policy.py"), "0.36.1 knows no public-links extra"
 
 
-def test_the_administrations_networks_are_the_settings_0_37_0_adds():
-    """The two saved lists are the settings registry's; 0.36.1 has neither them nor the .env lines."""
-    from app.core import admin_access_settings
-    sql = rc.DETECT["administration-reachable-from-anywhere"]
-    assert f"'{admin_access_settings.NETWORKS}', '{admin_access_settings.HOSTS}'" in sql
+def test_the_administrations_networks_are_settings_0_36_1_does_not_know():
+    """The row stands for the two .env lines and the registry's two lists: 0.36.1 has none of them."""
+    from app.core import admin_access_settings, rollback_markers
+    assert rollback_markers.ADMIN_ACCESS_KEYS == admin_access_settings.KEYS
     old_config = _at_0_36_1("app/core/config.py")
-    assert "admin_allowed_networks" not in old_config and "admin_allowed_hosts" not in old_config
+    for name in rollback_markers.ADMIN_ACCESS_ENV:
+        assert f"{name}: str" in (ROOT / "app" / "core" / "config.py").read_text(encoding="utf-8"), name
+        assert name not in old_config, name
     assert "admin_access_networks" not in _at_0_36_1("app/api/api_server.py")
 
 

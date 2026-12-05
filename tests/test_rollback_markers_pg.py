@@ -6,7 +6,9 @@ throwaway container (docker; app/core/rollback_markers.py).
     so each must ask only once the other has committed. The row's turn (an advisory lock held to the commit) makes
     the later one wait and then see both: the row is there. Without the turn neither writes it;
   * a transaction that read the settings before it waited for the turn reads them again after it: a narrower
-    discovery saved meanwhile keeps the discovery row.
+    discovery saved meanwhile keeps the discovery row;
+  * a save of where the administration answers from waits for the row's turn another transaction holds, then reads
+    the save and writes the row; the host's clear removes it.
 
 tests/test_rollback_markers.py covers the rest offline.
 """
@@ -84,6 +86,7 @@ def make(engine, monkeypatch):
         c.execute(text("DELETE FROM temporary_credentials"))
         c.execute(text("DELETE FROM users"))
         c.execute(text("DELETE FROM system_settings"))
+        c.execute(text("DELETE FROM managed_settings"))
     return sessionmaker(bind=engine, autoflush=False)
 
 
@@ -284,3 +287,45 @@ def test_a_change_made_in_a_nested_transaction_is_synced_at_the_outer_commit(mak
     finally:
         db.close()
     assert rbm.CREDENTIALS in _rows(engine)
+
+
+def test_a_saved_narrowing_of_the_administration_waits_for_the_turn_and_keeps_the_row(make, engine):
+    """One transaction holds the row's turn, having found no narrowing (its sync done, its commit not); a save of the
+    networks through the registry commits meanwhile: its sync waits for the turn, then reads the save and writes the
+    row. The host's clear (clear-admin-access) then removes it. Mutation: the turn not taken (_take_turn returning at
+    once): the save does not wait for it: caught."""
+    from app.core import admin_access_settings  # noqa: F401 -- registers the two settings
+    from app.core import setting_changes
+    from app.core import settings_registry as registry
+    holder = make()
+    assert rbm.sync(holder, rbm.ADMIN_ACCESS) is False
+    done = {}
+
+    def save():
+        db = make()
+        try:
+            registry.store(db, "admin_access_networks", ["10.0.0.0/8"], by_name="ada")
+            db.commit()
+            done["ok"] = True
+        except Exception as exc:  # noqa: BLE001 -- said by the assertion below
+            done["error"] = repr(exc)
+        finally:
+            db.close()
+    saver = threading.Thread(target=save)
+    saver.start()
+    deadline = time.time() + 20
+    while not _waiting_for_the_turn(engine) and saver.is_alive() and time.time() < deadline:
+        time.sleep(0.05)
+    waited = _waiting_for_the_turn(engine)
+    holder.commit()
+    holder.close()
+    saver.join(30)
+    assert waited and done.get("ok"), (waited, done)
+    assert rbm.ADMIN_ACCESS in _rows(engine)
+    db = make()
+    try:
+        assert setting_changes.clear_by_host(db, "admin_access_networks", by_name="operator@host") is not None
+        db.commit()
+    finally:
+        db.close()
+    assert rbm.ADMIN_ACCESS not in _rows(engine)
