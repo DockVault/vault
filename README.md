@@ -1124,8 +1124,8 @@ The [hardening guide](docs/guides/hardening.md#sign-in-passkeys-and-single-sign-
   script. SFTP uses SSH host keys, and agrees its session keys with the hybrid post-quantum exchange
   `mlkem768x25519-sha256` (ML-KEM-768 with X25519) whenever the client lists it first (the client's order
   decides, and OpenSSH 9.9 and later list it first). That is `SFTP_KEX_POLICY=default`;
-  `SFTP_KEX_POLICY=pq-required` refuses clients that do not offer it (see `.env.example`). The vault's own HTTPS uses a post-quantum key
-  exchange with current browsers (below).
+  `SFTP_KEX_POLICY=pq-required` refuses clients that do not offer it (see `.env.example`). The vault's own
+  HTTPS uses a post-quantum key exchange with current browsers (below).
 - **Container hardening:** runs as a non-root user on a read-only root filesystem with no
   new privileges; login throttling and account lockout are built in.
 - **Administration:** `ADMIN_SURFACE=on_demand` keeps it off the web address; it opens from the server for a set
