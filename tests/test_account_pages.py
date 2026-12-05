@@ -707,6 +707,43 @@ out({ writes, focused: document.activeElement === document.querySelector('#conta
     assert got == {"writes": ["/contacts/requests/r1/accept"], "focused": True}
 
 
+def test_a_second_press_while_the_lists_are_read_again_sends_nothing():
+    got = _contacts("""
+P.sessionKnown({ is_temp_session: false });
+answers = Object.assign({ 'GET /discovery-policy': {}, 'POST /contacts/requests/r1/accept': { status: 'accepted' } },
+                        filled);
+await P.openContacts();
+await settle();
+let release;
+const held = new Promise((r) => { release = r; });
+const real = global.apiRequest;
+global.apiRequest = async (path, options) => {
+    if (!(options || {}).method) await held;     // the lists are read again on a slow network
+    return real(path, options);
+};
+const accept = () => Array.from(document.querySelectorAll('#contacts-modal button'))
+    .find((b) => b.getAttribute('aria-label') === 'Accept bo as a contact');
+const pressed = accept();
+pressed.click();
+await settle();
+const between = { status: lists().status, stillThere: accept() === pressed };
+// The request is answered now: the server knows it no more.
+answers['POST /contacts/requests/r1/accept'] = Object.assign(new Error('No such contact request.'), { status: 404 });
+answers['GET /contacts'] = { contacts: filled['GET /contacts'].contacts.concat([{ id: 'u2', username: 'bo' }]) };
+answers['GET /contacts/requests'] = { incoming: [], outgoing: filled['GET /contacts/requests'].outgoing };
+pressed.click();
+await settle();
+release();
+await settle();
+out({ between, writes: asked.filter((a) => !a.startsWith('GET')), status: lists().status, failed: lists().failed,
+      left: accept() === undefined });
+""")
+    assert got["between"] == {"status": "bo is now your contact.", "stillThere": True}, "the lists were still read"
+    assert got["writes"] == ["POST /contacts/requests/r1/accept"], "the second press sent nothing"
+    assert got["status"] == "bo is now your contact." and got["failed"] is False
+    assert got["left"] is True, "drawn again once read"
+
+
 def test_remove_waits_for_the_persons_word_and_enter_sends_a_request():
     got = _contacts("""
 P.sessionKnown({ is_temp_session: false });

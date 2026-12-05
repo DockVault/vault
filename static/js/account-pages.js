@@ -505,7 +505,8 @@
 
     // The page as opened: `holder` the lists are drawn into, `status` its line, `drawing` how many times it was drawn
     // (an answer for an earlier drawing of the same page draws nothing over a later one), `busy` while an answer to
-    // Accept, Decline, Withdraw, Remove or Send is awaited (a second press then does nothing).
+    // Send is awaited, and after Accept, Decline, Withdraw or Remove until the lists are drawn again (a second press
+    // then does nothing).
     function drawContactLists(page) {
         page.drawing += 1;
         return drawLists(page, page.drawing);
@@ -525,21 +526,25 @@
                 + 'moment.'));
             return;
         }
+        // Busy until the lists are drawn again, not only until the answer: the button pressed stays in the page while
+        // they are read, and a second press would send the same request again.
         const act = async (path, method, done) => {
             if (page.busy) return;
             page.busy = true;
             try {
-                await request(path, { method });
-                if (page.asked !== turn) return;
-                page.say(done);
-            } catch (e) {
-                if (page.asked !== turn) return;
-                page.say((e && e.message) || 'That did not work. Try again in a moment.', true);
+                try {
+                    await request(path, { method });
+                    if (page.asked !== turn) return;
+                    page.say(done);
+                } catch (e) {
+                    if (page.asked !== turn) return;
+                    page.say((e && e.message) || 'That did not work. Try again in a moment.', true);
+                }
+                contactsRead = null;      // the pickers read the contacts again
+                await drawContactLists(page);
             } finally {
                 page.busy = false;
             }
-            contactsRead = null;      // the pickers read the contacts again
-            await drawContactLists(page);
             page.line.focus();        // the button pressed is drawn again: the keyboard goes to what was said
         };
         const incoming = (Array.isArray(requests.incoming) ? requests.incoming : []).filter((r) => r && r.from);
