@@ -11449,14 +11449,18 @@ def _ws_handshake_check(session_token, is_temporary, user_id):
             # Fail closed: an active session whose backing credential row is gone must not
             # authorize (it would otherwise run unscoped).
             _tc = _wsdb.query(
-                _WsTC.deactivate_at, _WsTC.expires_at, _WsTC.slot_released_at
+                _WsTC.deactivate_at, _WsTC.expires_at, _WsTC.slot_released_at, _WsTC.is_active
             ).filter(_WsTC.id == _sess[1]).first()
             if _tc is None:
                 raise ValueError("Session terminated")
             temporary_credential_id = _sess[1]
             # A credential whose connection has FINISHED (slot released on close) is
             # done: the live-monitor socket must not open for it even within validity.
-            if _tc[2] is not None:
+            # Nor for one switched off: a switch-off that commits while its sign-in is
+            # still under way can leave that session's row active (live_session's
+            # checks refuse it too: the same answer, held case by case in
+            # tests/test_live_session.py).
+            if _tc[2] is not None or not _tc[3]:
                 raise ValueError("Session terminated")
             _now = datetime.now(timezone.utc)
             for _lim in (_tc[0], _tc[1]):

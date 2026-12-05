@@ -289,6 +289,23 @@ def test_the_live_sockets_check_every_five_seconds_ends_what_get_current_user_re
     assert S._ws_sessions_ended([claims]) == [not expected], name
 
 
+@pytest.mark.parametrize("name", sorted(CASES))
+def test_the_live_sockets_handshake_admits_what_get_current_user_admits(db, monkeypatch, name):
+    """The handshake of /ws/monitor makes get_current_user's checks itself (_ws_handshake_check, in a thread) before
+    a socket takes its place: it admits a session in every case get_current_user admits, and in no other. A temporary
+    credential switched off while its session row still stood passed it, was told it was connected and held a place
+    until the five-second check closed it."""
+    from app.core import database
+    claims, expected = CASES[name](db)
+    monkeypatch.setattr(database, "SessionLocal", lambda: _Borrowed(db))
+    try:
+        S._ws_handshake_check(claims["session_token"], claims["is_temporary"], claims["sub"])
+        admitted = True
+    except ValueError:
+        admitted = False
+    assert admitted is expected, name
+
+
 def _statements(db):
     seen = []
 
