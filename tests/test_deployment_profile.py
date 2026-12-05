@@ -507,7 +507,9 @@ def test_sftp_is_refused_at_the_server(deployment, monkeypatch):
 
 def test_no_route_mints_a_temporary_credential_and_none_signs_in(deployment, town, monkeypatch):
     """The administrator's mint for an account, the desktop's sync credential and the service under both refuse on a
-    personal deployment and write nothing; a temporary credential signs in nowhere, one made before included."""
+    personal deployment and write nothing, and the desktop's sync pre-flight says so in the sync credential's own
+    words; a temporary credential signs in nowhere, one made before included."""
+    import json
     from fastapi import Depends, HTTPException
     from app.api import user_management_api as uma
     from app.services import auth_service as A
@@ -537,6 +539,13 @@ def test_no_route_mints_a_temporary_credential_and_none_signs_in(deployment, tow
             assert status == 403 and P.NO_TEMPORARY_CREDENTIALS.encode() in out, (status, out)
             status, _h, out, _t = _asgi("POST", "/device/sync-credential", ('{"vault_id": "%s"}' % uuid.uuid4()).encode())
             assert status == 403 and b"sftp-not-offered" in out, (status, out)
+            refusal = json.loads(out)["detail"]
+            # Asked first, the pre-flight gives the same answer: not "not ready" (this deployment has no host key), which
+            # would keep the desktop waiting for a sync that never comes.
+            assert not api._sftp_host_key_available()
+            status, _h, out, _t = _asgi("GET", "/device/sync-preflight")
+            assert status == 200, (status, out)
+            assert json.loads(out) == {"status": refusal["reason"], "message": refusal["message"]}, out
     finally:
         api.app.dependency_overrides.pop(uma.get_current_user, None)
         api.app.dependency_overrides.pop(api.get_current_device_principal, None)

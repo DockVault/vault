@@ -9148,6 +9148,8 @@ async def device_sync_preflight_endpoint(
     """A Device-Bearer "can I sync right now?" pre-flight: a typed answer about the CALLING device
     ONLY, so the desktop can decide -- before it attempts a mint -- whether to proceed, wait, back
     off, or ask for a grant, turning today's untyped mint-time 500 into a named 'server-not-ready'.
+    A deployment that offers no SFTP answers 'sftp-not-offered' with the mint's own message, ahead of
+    everything else (AuthService.device_sync_preflight holds the order).
 
     Non-enumerating BY CONSTRUCTION: it depends on get_current_device_principal, so an absent,
     malformed, unknown, foreign, or retired-past-grace secret meets the SAME 401 as every other

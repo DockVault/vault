@@ -12,7 +12,9 @@ Reachability of each state:
 * rate-limited  -- a device whose SFTP-auth bucket is over its limit (needs the rate limit set BELOW
                    the cred cap, so the bucket trips before unspent creds fill the cap -- otherwise
                    the honest answer is legitimately cap-reached; the test skips off that stack);
-* server-not-ready -- opt-in: Redis paused so the breaker is open at answer time.
+* server-not-ready -- opt-in: Redis paused so the breaker is open at answer time;
+* sftp-not-offered -- a deployment that offers no SFTP (the personal profile), in the mint's own
+                   reason and message. No state above it can be reached there, so those tests skip.
 """
 import os
 import subprocess
@@ -52,8 +54,35 @@ def _granted_device(admin, vault):
     return dev
 
 
+def _skip_without_sftp(secret):
+    """Skip on a deployment that offers no SFTP, where no other state can be reached. The pre-flight's
+    word for that is checked against the mint's own by
+    test_a_deployment_without_sftp_answers_as_the_mint_does."""
+    r = preflight(secret)
+    if r.status_code == 200 and r.json().get("status") == "sftp-not-offered":
+        pytest.skip("this deployment offers no SFTP, which the pre-flight answers ahead of every other state")
+
+
+def test_a_deployment_without_sftp_answers_as_the_mint_does(admin, temp_vault):
+    # Where SFTP is not offered the mint refuses with 403 sftp-not-offered; asked first, the pre-flight
+    # gives that reason and message, not server-not-ready (such a deployment may have no host key),
+    # which would keep the desktop waiting for a sync that never comes. Where SFTP is offered, a
+    # granted ready device is told ok and the mint goes ahead.
+    dev = _granted_device(admin, temp_vault)
+    pf = preflight(dev["secret"])
+    assert pf.status_code == 200, pf.text
+    mint = mint_sync_cred(dev["secret"], temp_vault["id"])
+    detail = mint.json().get("detail") if mint.status_code == 403 else None
+    if isinstance(detail, dict) and detail.get("reason") == "sftp-not-offered":
+        assert pf.json() == {"status": "sftp-not-offered", "message": detail["message"]}
+    else:
+        assert mint.status_code in (200, 201), mint.text
+        assert pf.json()["status"] == "ok"
+
+
 def test_a_granted_ready_device_gets_ok(admin, temp_vault):
     dev = _granted_device(admin, temp_vault)
+    _skip_without_sftp(dev["secret"])
     r = preflight(dev["secret"])
     assert r.status_code == 200, r.text
     assert r.json()["status"] == "ok"
@@ -63,6 +92,7 @@ def test_an_ungranted_device_is_told_grant_needed(admin, temp_vault):
     # A live device with NO active grant: nothing to sync. This reveals only the device's own grant
     # count (already visible via /device/grants) -- it names no vault and never says a vault exists.
     dev = register_device(admin)
+    _skip_without_sftp(dev["secret"])
     r = preflight(dev["secret"])
     assert r.status_code == 200, r.text
     assert r.json()["status"] == "grant-needed"
@@ -85,6 +115,7 @@ def test_no_secret_and_a_foreign_secret_meet_the_same_401_as_the_mint(admin, tem
 def test_cap_reached_when_the_device_fills_its_outstanding_cred_cap(admin, temp_vault):
     cap = configured_int_setting("MAX_DEVICE_SYNC_CREDS_PER_DEVICE") or 10
     dev = _granted_device(admin, temp_vault)
+    _skip_without_sftp(dev["secret"])
     for _ in range(cap):
         assert mint_sync_cred(dev["secret"], temp_vault["id"]).status_code in (200, 201)
     r = preflight(dev["secret"])
@@ -99,6 +130,7 @@ def test_the_answer_differs_only_by_the_callers_own_state(admin, temp_vault):
     cap = configured_int_setting("MAX_DEVICE_SYNC_CREDS_PER_DEVICE") or 10
     dev_full = _granted_device(admin, temp_vault)
     dev_fresh = _granted_device(admin, temp_vault)
+    _skip_without_sftp(dev_full["secret"])
     for _ in range(cap):
         mint_sync_cred(dev_full["secret"], temp_vault["id"])
     assert preflight(dev_full["secret"]).json()["status"] == "cap-reached"
@@ -123,6 +155,7 @@ def test_a_throttled_device_is_rate_limited_while_a_peer_device_stays_ok(admin, 
 
     dev_a = _granted_device(admin, temp_vault)
     dev_b = _granted_device(admin, temp_vault)  # same account, same vault, same source IP as A
+    _skip_without_sftp(dev_a["secret"])
 
     # Charge device A's SFTP-auth bucket over its limit with wrong-password attempts (each fails auth
     # but charges the DEVICE bucket before the verify), cycling two of A's own creds -- kept below the
@@ -153,6 +186,7 @@ def test_server_not_ready_while_redis_is_paused(admin, temp_vault):
     # The baseline it replaces: today a mint during a Redis outage surfaces an untyped 500 while
     # /health already reports 'degraded'. Here the pre-flight names it.
     dev = _granted_device(admin, temp_vault)
+    _skip_without_sftp(dev["secret"])
     subprocess.run(["docker", "pause", REDIS_CONTAINER], check=True, timeout=20)
     try:
         # The general-API middleware's own rate-limit eval fails against paused Redis and trips the

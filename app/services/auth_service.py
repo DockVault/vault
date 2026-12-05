@@ -2020,6 +2020,7 @@ class AuthService:
     # existence (the auth resolver already collapses unknown/foreign/retired-past-grace secrets to
     # one 401 before any of this runs). Precedence is documented on device_sync_preflight.
     PREFLIGHT_OK = "ok"
+    PREFLIGHT_SFTP_NOT_OFFERED = "sftp-not-offered"
     PREFLIGHT_SERVER_NOT_READY = "server-not-ready"
     PREFLIGHT_GRANT_NEEDED = "grant-needed"
     PREFLIGHT_CAP_REACHED = "cap-reached"
@@ -2055,23 +2056,32 @@ class AuthService:
         stays a pure DB+peek reader. Precedence, most-blocking first, so the desktop is told the ONE
         thing to act on:
 
-          1. server-not-ready -- the deployment is degraded (breaker open / host key missing / DB
+          1. sftp-not-offered -- the deployment offers no SFTP at all (app/core/deployment_profile.py),
+             in the mint's own words: the reason and message its 403 carries. It will never sync, so
+             it comes ahead of server-not-ready: such a deployment may have no host key, which would
+             otherwise read as a transient fault and keep the desktop waiting for a sync that never
+             comes. The same for every caller, so it says nothing about this device.
+          2. server-not-ready -- the deployment is degraded (breaker open / host key missing / DB
              down). Transient infra beats any authz answer: never send a device chasing a grant it
              already holds, or hammering, while the server cannot serve. Replaces today's untyped 500.
-          2. grant-needed     -- this device has ZERO active grants, so there is nothing to sync. It
+          3. grant-needed     -- this device has ZERO active grants, so there is nothing to sync. It
              reveals only the device's own grant COUNT (already visible to it via /device/grants):
              it names no vault and never says whether any vault exists, so it leaks no more than the
              mint's own 'no-grant', which is identical for a missing and for an ungranted vault.
-          3. cap-reached      -- the device is at its per-device outstanding-credential cap; another
+          4. cap-reached      -- the device is at its per-device outstanding-credential cap; another
              mint would 409. A HARDER stop than a rate limit (slots free only as creds are spent or
              expire), and the honest answer when throttled SFTP auth has let unspent creds pile up
              against the cap -- so it is reported AHEAD of rate-limited, the signal the desktop backs
              off minting on.
-          4. rate-limited     -- the device's SFTP-auth bucket is over its limit; carries the DEVICE
+          5. rate-limited     -- the device's SFTP-auth bucket is over its limit; carries the DEVICE
              bucket's own retry-after (never the IP bucket's).
-          5. ok               -- has a grant, under the cap, under the rate limit, server ready.
+          6. ok               -- has a grant, under the cap, under the rate limit, server ready.
         """
+        from app.core import deployment_profile
         from app.core.models import DeviceGrant
+
+        if deployment_profile.sftp_closed():
+            return {"status": self.PREFLIGHT_SFTP_NOT_OFFERED, "message": deployment_profile.SFTP_OFF}
 
         if not server_ready:
             return {"status": self.PREFLIGHT_SERVER_NOT_READY}
