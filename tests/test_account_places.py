@@ -628,6 +628,57 @@ def test_another_database_error_at_the_acceptance_is_not_answered_busy(world, ca
     assert _audit_reasons(w, "account_invitation_accept_failed") == []
 
 
+def _held_at(w, where, error):
+    """Every statement that starts with ``where`` refused once with the database's ``error``, as the listener on the
+    engine raises it; the statements so refused."""
+    refused = []
+
+    def held(_conn, _cursor, statement, _parameters, _context, _many):
+        if statement.startswith(where) and not refused:
+            refused.append(statement.split("(")[0].strip())
+            raise OperationalError(statement, {}, error)
+    sa.event.listen(w.engine, "before_cursor_execute", held)
+    return refused, lambda: sa.event.remove(w.engine, "before_cursor_execute", held)
+
+
+def test_a_sign_up_that_waits_too_long_for_its_username_is_answered_busy_and_writes_nothing(world, monkeypatch):
+    """The username, being written by another sign-up or an acceptance at the same moment (the account's insert waits
+    on the name's unique index), held for longer than the sign-up's connection waits: answered busy as the places'
+    turn answers a sign-up (503, the sign-in's words, the wait), never by the server's general answer; nothing is
+    written and the failure is recorded. Tried again once the lock is free, the sign-up makes the account."""
+    w = world
+    monkeypatch.setattr(settings, "plan_max_users", 3)
+    w.root = _person(w, "root", role=m.RoleEnum.ADMIN)
+    _quiet(monkeypatch)
+    refused, done = _held_at(w, "INSERT INTO users", _LockNotAvailable())
+    try:
+        answer = _busy(lambda: _signup(w, "dora"))
+    finally:
+        done()
+    assert refused, "the wait ran out where it was made to"
+    assert answer == (503, sign_in.BUSY)
+    assert [(r["details"].get("username"), r["details"].get("reason"))
+            for r in _rows(w, "audit_logs", action="account_self_signup_failed")] == [("dora", "busy")]
+    assert sorted(r["username"] for r in _rows(w, "users")) == ["root"], "no account was made"
+    assert _signup(w, "dora") == {"ok": True, "username": "dora"}
+
+
+def test_another_database_error_at_a_sign_up_is_not_answered_busy(world, monkeypatch):
+    w = world
+    _quiet(monkeypatch)
+
+    class _Other(Exception):
+        pgcode = "57014"
+
+    refused, done = _held_at(w, "INSERT INTO users", _Other())
+    try:
+        with pytest.raises(OperationalError):
+            _signup(w, "dora")
+    finally:
+        done()
+    assert refused and _audit_reasons(w, "account_self_signup_failed") == []
+
+
 # --------------------------------------------------------------------------- the rule itself
 
 def test_with_no_limit_nothing_is_counted_and_no_turn_is_taken(world):
@@ -811,7 +862,7 @@ NOT_AN_ACCOUNT = {("app/api/api_server.py", "grant_device_vault_endpoint", "gran
 # one fails here until it is added, once its function takes a place.
 EXPECTED = {
     ("app/api/api_server.py", "_accept_invite", "User("),                 # accept_invite's body
-    ("app/api/api_server.py", "self_signup", "User("),
+    ("app/api/api_server.py", "_self_signup", "User("),                   # self_signup's body
     ("app/api/api_server.py", "update_user", "user.is_active"),
     ("app/services/auth_service.py", "create_user", "User("),
     ("app/services/sso_sign_in.py", "_create_account", "User("),

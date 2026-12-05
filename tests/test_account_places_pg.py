@@ -22,7 +22,7 @@ refused. Without the turn both counted the same free place, and the deployment h
     answered busy (503, with Retry-After), before its connection's lock timeout;
   * two acceptances of invitations whose usernames the host drew, both choosing one name: one account is made, the
     other is told sign-up's words for the race; and the second, waiting for the first's name past its connection's
-    lock timeout, is answered busy (503, with Retry-After), not 500;
+    lock timeout, is answered busy (503, with Retry-After), not 500; so is a sign-up that waits for that name;
   * what counting the places costs with 500 and with 10,000 accounts and invitations, before and after the indexes
     the start makes for it (reported, with each plan).
 
@@ -685,6 +685,35 @@ def test_an_acceptance_that_waits_for_a_chosen_username_past_its_lock_timeout_is
     assert _usernames(url) == ["dora", "root"]
     assert _accept_failures(url) == ["busy"]
     assert _places(url) == (2, 1), "the second's invitation is still waiting to be used"
+
+
+@pytest.mark.docker
+def test_a_sign_up_that_waits_for_an_acceptances_username_past_its_lock_timeout_is_answered_busy(url, tmp_path):
+    """An acceptance that chose "dora" is held once its account is written, before its commit; a sign-up for "dora"
+    waits on the username's unique index for longer than its connection waits (1.5 s here): answered busy as the
+    places' turn answers a sign-up (503, the sign-in's words, the wait), never by the server's general answer,
+    nothing of it written, the failure recorded. The acceptance is then made."""
+    from app.services import sign_in
+    storage = tmp_path / "storage"
+    storage.mkdir()
+    one, _two = _two_invitations_with_drawn_names(url, storage)
+    go = tmp_path / "go"
+    first = _spawn(url, storage, kind="accept", token=one, username="dora", cap=5, hold="count:2", go=str(go))
+    _held(first, go)
+    second = _answer(_spawn(url, storage, kind="signup", name="dora", cap=5, lock_timeout_ms=1500, timed=True))
+    assert first.poll() is None, "the acceptance was still held when the sign-up answered"
+    go.write_text("go", encoding="utf-8")
+    answers = [_answer(first), second]
+    took = answers[1].pop("took_ms")
+    assert answers[0] == {"ok": True, "username": "dora"}
+    assert answers[1] == {"ok": False, "status": 503, "detail": sign_in.BUSY, "retry_after": "5"}, answers[1]
+    assert took >= 1400, ("busy after its connection's lock timeout", took)
+    assert _usernames(url) == ["dora", "root"]
+    engine = create_engine(url)
+    with engine.begin() as c:
+        assert c.execute(text("SELECT details->>'reason' FROM audit_logs WHERE action = 'account_self_signup_failed'")
+                         ).scalars().all() == ["busy"]
+    engine.dispose()
 
 
 # --------------------------------------------------------------------------- what counting costs

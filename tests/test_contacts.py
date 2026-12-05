@@ -1220,7 +1220,7 @@ def test_two_acceptances_racing_for_one_chosen_name_make_one_account(world, caps
     with pytest.raises(api.HTTPException) as refused:
         _accept_as(w, second["token"], username="wanted")
     assert (refused.value.status_code, refused.value.detail) == (400, "That username or email is already in use.")
-    assert f'detail="{api.CHOSEN_USERNAME_RACE_WORDS}"' in inspect.getsource(api.self_signup), \
+    assert f'detail="{api.CHOSEN_USERNAME_RACE_WORDS}"' in inspect.getsource(api._self_signup), \
         "the words sign-up says for the same race"
     assert len(_rows(w, "users", username="wanted")) == 1
     assert _rows(w, "users", username=second["username"]) == []

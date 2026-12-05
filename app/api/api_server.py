@@ -8520,7 +8520,26 @@ async def self_signup(payload: SignupRequest, request: Request, db: Session = De
     rate-limited per IP AND per attempted username (both fail-closed), email domain-gated + ASCII-only,
     audited on every processed outcome (throttle 429/503 rejections are deliberately not audited, to
     avoid audit-row amplification during an attack). The account is NOT signed in — success returns to
-    the login page (mirrors invitation accept)."""
+    the login page (mirrors invitation accept).
+
+    A lock held for longer than the sign-up waits for it, wherever it waited (the username or the address another
+    sign-up or an acceptance is writing at the same moment: the account's insert waits on its unique index), is
+    answered busy as the places' turn is: 503 with the wait, in the sign-in's words (app/services/sign_in.py busy),
+    the transaction rolled back so nothing is written, and the failure recorded."""
+    from sqlalchemy.exc import OperationalError
+    try:
+        return await _self_signup(payload, request, db)
+    except OperationalError as waited:
+        if getattr(getattr(waited, "orig", None), "pgcode", None) != LOCK_WAIT_RAN_OUT:
+            raise
+        from app.services import sign_in
+        db.rollback()
+        _audit_signup_failure(db, payload.username, get_client_ip(request), reason="busy")
+        raise sign_in.busy() from waited
+
+
+async def _self_signup(payload: SignupRequest, request: Request, db: Session):
+    """self_signup's work, with the session it was given."""
     import time as _t
     from app.core.models import RoleEnum, User
     from app.core.email_identity import normalize_email, email_in_use

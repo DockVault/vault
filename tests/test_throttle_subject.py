@@ -197,7 +197,7 @@ KEYED_ON_THE_SUBJECT = {
     ("app/api/api_server.py", "forgot_password", "check_rate_limit"),
     ("app/api/api_server.py", "get_reset", "check_rate_limit"),
     ("app/api/api_server.py", "do_reset", "check_rate_limit"),
-    ("app/api/api_server.py", "self_signup", "check_rate_limit"),
+    ("app/api/api_server.py", "_self_signup", "check_rate_limit"),                  # self_signup's body
     ("app/api/api_server.py", "second_factor_login_verify", "check_rate_limit"),
     ("app/api/api_server.py", "second_factor_step_up", "check_rate_limit"),
     ("app/api/api_server.py", "redeem_note_link", "check_rate_limit"),
@@ -493,6 +493,7 @@ def _routes():
 # A budget that sits in a helper is tested through every route that calls the helper.
 HELPERS = {"_serve_public_link_download": {"download_public_link"},
            "_accept_invite": {"accept_invite"},
+           "_self_signup": {"self_signup"},
            "_passkey_limit_challenge": {"passkey_sign_in_options"},
            "_passkey_challenge_for": {"passkey_step_up_options", "passkey_second_factor_options"},
            # GET /users/search outside prefix charges the same budgets (search_users is kept per account below).
