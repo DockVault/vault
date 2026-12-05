@@ -563,6 +563,29 @@ def test_a_statement_the_session_runs_for_a_model_is_seen_without_a_mark(make):
     assert rbm.INVITATIONS not in _rows(make)
 
 
+@pytest.mark.parametrize("how", ["statement", "mark"])
+def test_a_row_noted_before_the_transaction_began_is_kept_with_what_it_notes_later(make, how):
+    """The first statement after a commit is noted before it begins the transaction (the session's listener runs
+    first), and a mark may come before any statement: the transaction that begins takes those rows, and a row it notes
+    later is kept beside them, not in their place. Mutation: starting the transaction's rows afresh when it notes its
+    own: caught (the first row is never brought in line)."""
+    from sqlalchemy import update
+    db = make()
+    _person(db, "ann")
+    _person(db, "ben")
+    db.commit()
+    assert db.get_transaction() is None
+    if how == "statement":
+        db.execute(update(m.User).values(findable_by="nobody"))
+    else:
+        rbm.mark(db, rbm.PRIVACY)
+        db.execute(text("UPDATE users SET findable_by = 'nobody'"))
+    db.execute(update(m.User).values(role=m.RoleEnum.ADMIN))
+    assert rbm._noted(db) == {rbm.PRIVACY, rbm.CREDENTIALS}
+    db.commit()
+    assert rbm.PRIVACY in _rows(make)
+
+
 def test_an_invitations_expiry_ends_the_row_at_the_pruners_pass(make, monkeypatch):
     """Mutation: dropping the expiry term from OPEN_INVITATIONS_SQL: caught."""
     from app.core import retention

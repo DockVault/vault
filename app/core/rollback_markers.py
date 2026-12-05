@@ -423,11 +423,16 @@ def in_line(db) -> Optional[list]:
 def _note(session, keys) -> None:
     """Keep ``keys`` for the commit of ``session``'s transaction. They are kept with the transaction they belong to, so
     one that ended without a commit (a rollback, a close) leaves nothing for the next: no listener of a transaction's
-    end is needed (app/core/after_commit.py keeps the only one)."""
+    end is needed (app/core/after_commit.py keeps the only one). Keys kept while the session had no transaction yet (a
+    statement's listener runs before the statement begins one; a mark may come before any statement) are taken by the
+    transaction that begins next, with the keys it keeps itself."""
     transaction = session.get_transaction()
     held = session.info.get(_MARKED)
-    if held is None or held[0] is not transaction:
-        held = session.info[_MARKED] = (transaction, set())
+    if held is None or (held[0] is not None and held[0] is not transaction):
+        held = (transaction, set())
+    elif held[0] is None:
+        held = (transaction, held[1])
+    session.info[_MARKED] = held
     held[1].update(keys)
 
 
