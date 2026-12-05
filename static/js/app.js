@@ -26738,18 +26738,50 @@ function applyNotesHidePref(prefs) {
 // account. No-op when logged out — the pre-login theme is a local-only default.
 // Exposed on window so theme.js's pickers can call it without importing app.js. A save still on its way is
 // kept in _preferenceSaves until it is answered: a sign-out ends the session only after it (_endServerSession).
-function saveUserPreference(patch) {
-    if (!authToken) return Promise.resolve();
-    const saving = fetch(`${API_BASE}/users/me/preferences`, {
+//
+// One PUT is on its way at a time, in the order the changes were made: the server keeps whichever PUT reaches it
+// last, so two sent together could land the other way round and leave the earlier value (two quick clicks on a
+// table header, each sending the whole sort). A change made while a PUT is on its way waits, merged key by key with
+// what already waits for the same session (the later value wins), and goes as one PUT once the one on its way is
+// answered or has failed. Its promise, and its place in _preferenceSaves, last until its own PUT is answered.
+const _preferencesWaiting = [];   // { token, patch, saved, answered }, oldest first
+let _preferencePutsOut = 0;
+
+function _putPreferences(save) {
+    _preferencePutsOut += 1;
+    fetch(`${API_BASE}/users/me/preferences`, {
         method: 'PUT',
         keepalive: true,
-        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${authToken}` },
-        body: JSON.stringify(patch)
-    }).catch(() => {});   // best-effort; localStorage already holds the local copy
-    _preferenceSaves.add(saving);
-    saving.then(() => _preferenceSaves.delete(saving));
-    return saving;
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${save.token}` },
+        body: JSON.stringify(save.patch)
+    }).catch(() => {})   // best-effort; localStorage already holds the local copy
+        .then((answer) => {
+            _preferencePutsOut -= 1;
+            save.answered(answer);
+            if (!_preferencePutsOut && _preferencesWaiting.length) _putPreferences(_preferencesWaiting.shift());
+        });
 }
+
+function saveUserPreference(patch) {
+    if (!authToken) return Promise.resolve();
+    const last = _preferencesWaiting[_preferencesWaiting.length - 1];
+    if (last && last.token === authToken) {
+        Object.assign(last.patch, patch);
+        return last.saved;
+    }
+    const save = { token: authToken, patch: Object.assign({}, patch) };
+    save.saved = new Promise((resolve) => { save.answered = resolve; });
+    _preferenceSaves.add(save.saved);
+    save.saved.then(() => _preferenceSaves.delete(save.saved));
+    if (_preferencePutsOut) _preferencesWaiting.push(save);
+    else _putPreferences(save);
+    return save.saved;
+}
+
+// A page that closes does not wait: what still waits is sent at once, keepalive, so it is not lost with the page.
+window.addEventListener('pagehide', () => {
+    while (_preferencesWaiting.length) _putPreferences(_preferencesWaiting.shift());
+});
 window.saveUserPreference = saveUserPreference;
 
 // ============================================================================

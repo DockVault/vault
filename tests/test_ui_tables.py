@@ -6,6 +6,7 @@ and until when; the administrators' link tables gain Created and Last used; the 
 sorts and searches. A sort is kept for the account across a reload; the density switch beside the interface
 switch sets data-density on the page and is kept too.
 """
+import json
 import re
 
 import pytest
@@ -76,13 +77,22 @@ def test_users_table_has_the_new_columns_sorts_and_remembers_the_sort(page: Page
     assert page.evaluate(
         "id => document.querySelector(`.exp-row[data-id='${id}']`).nextElementSibling.matches(`.exp-detail[data-id='${id}']`)", z["id"])
     # The sort is remembered for the account, on the server: with the browser's own copy gone, a reload
-    # comes back sorted the same way.
+    # comes back sorted the same way. The account must hold the second click's sort, not only some sort of Users:
+    # the first click's save may still be on its way when the second is made.
     import time as _time
+
+    def saved_users_dir():
+        text = admin.get("/users/me/preferences").json().get("tables") or "{}"
+        try:
+            return (json.loads(text).get("users") or {}).get("dir")
+        except ValueError:
+            return None
+
     for _ in range(40):   # the save goes out a moment after the click
-        if "users" in (admin.get("/users/me/preferences").json().get("tables") or ""):
+        if saved_users_dir() == "desc":
             break
         _time.sleep(0.25)
-    assert "users" in (admin.get("/users/me/preferences").json().get("tables") or ""), "the sort was not saved to the account"
+    assert saved_users_dir() == "desc", "the second click's sort was not saved to the account"
     page.evaluate("() => { localStorage.removeItem('dv_tables'); }")
     page.reload()
     expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
