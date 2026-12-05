@@ -340,3 +340,24 @@ console.log(JSON.stringify({ sorted, redrawn: col(t, 0), empty: !!t.parentNode.q
     assert out["sorted"]["sorts"] == ["none", "descending"]
     assert out["sorted"]["chips"] == 3 and out["sorted"]["times"] == 2 and out["sorted"]["left"] == 0
     assert out["redrawn"] == ["amy"] and out["empty"] is False
+
+
+def test_a_table_the_server_sorts_reads_and_keeps_its_sort_with_the_others():
+    """The Users page sorts through the server: it reads the sort remembered for it (kept) and remembers a new one
+    (keep) for the account, as a table this library sorts would; a column id or direction it cannot read is not
+    kept, and a sign-out forgets it."""
+    out = _node("""
+Tables.applyPreferences({ tables: JSON.stringify({ users: { col: 'role', dir: 'desc' } }) });
+const first = Tables.kept('users');
+Tables.keep('users', 'last-signin', 'asc');
+Tables.keep('users', 'Not An Id', 'asc');
+Tables.keep('users', 'created', 'sideways');
+const second = Tables.kept('users');
+Tables.reset();
+console.log(JSON.stringify({ first, second, none: Tables.kept('users'), other: Tables.kept('files'), saved }));
+""")
+    assert out["first"] == {"col": "role", "dir": "desc"}
+    assert out["second"] == {"col": "last-signin", "dir": "asc"}
+    assert out["none"] is None and out["other"] is None
+    assert out["saved"] == [{"tables": json.dumps({"users": {"col": "last-signin", "dir": "asc"}},
+                                                  separators=(",", ":"))}]

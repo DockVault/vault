@@ -108,7 +108,8 @@ def _js_const(name: str) -> str:
 PAGE = r"""
 class El {
     constructor(tag) { this.tagName = tag.toUpperCase(); this.children = []; this.attrs = {}; this.listeners = {};
-                       this.className = ''; this._text = ''; this.value = ''; }
+                       this.className = ''; this._text = ''; this.value = ''; this.classList = new Set(); }
+    getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
     append(...n) { this.children.push(...n); }
     appendChild(n) { this.children.push(n); return n; }
     replaceChildren(...n) { this._html = ''; this.children = n; }
@@ -149,6 +150,7 @@ const populateUsersGroupFilter = noop, fillCredentialChangeNotes = noop, updateA
       loadInvites = noop, loadCredentialRequests = noop, loadSsoAdminRequests = noop, attachUserListeners = noop,
       iconSvg = () => '', escapeHtml = (s) => String(s), renderUserRow = (u) => '<tr>' + u.username + '</tr>';
 let currentSettings = null;
+global.window = {};
 const out = (v) => console.log(JSON.stringify(v));
 """
 
@@ -156,9 +158,10 @@ const out = (v) => console.log(JSON.stringify(v));
 def _node(body: str):
     node = shutil.which("node")
     assert node, "Node is required: the page's own code must not be skipped"
-    code = PAGE + _js_const("usersView") + _js_const("USERS_PAGE") + "".join(
-        _js(n) for n in ("usersPageQuery", "usersFiltersChanged", "usersGoToPage", "loadUsers", "renderUsersTable",
-                         "usersPageCount", "usersPager")) + "\n(async () => {\n" + body + \
+    code = PAGE + _js_const("usersView") + _js_const("USERS_PAGE") + _js_const("USERS_SORT_COLUMNS") + "".join(
+        _js(n) for n in ("usersSort", "usersSortBy", "usersSortHeaders", "usersPageQuery", "usersFiltersChanged",
+                         "usersGoToPage", "loadUsers", "renderUsersTable", "usersPageCount", "usersPager")) + \
+        "\n(async () => {\n" + body + \
         "\n})().catch(e => { console.error(e); process.exit(1); });\n"
     done = subprocess.run([node, "-"], input=code, capture_output=True, text=True, encoding="utf-8", timeout=60,
                           env=dict(os.environ, TZ="UTC"))

@@ -2047,7 +2047,7 @@ details summary:hover {
    ============================================================================ */
 .data-table thead th.sortable { cursor: pointer; user-select: none; white-space: nowrap; }
 .data-table thead th.sortable:hover { color: var(--text-primary); }
-.data-table thead th.sortable:focus-visible { outline: 2px solid var(--surface-4); outline-offset: -2px; }
+.data-table thead th.sortable:focus-visible { outline: 2px solid var(--brand-secondary); outline-offset: -2px; }
 .sort-ind { font-size: .8em; color: var(--text-secondary); }
 
 .file-info-dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0 0 var(--space-md) 0; }

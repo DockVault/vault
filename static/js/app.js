@@ -7358,10 +7358,58 @@ async function terminateTempCredSessions(username) {
 // ============================================================================
 
 const usersView = { users: [], groups: [], expanded: new Set(), total: 0, skip: 0, asked: 0, filtered: false,
-                    timer: null, focus: null };
+                    timer: null, focus: null, sort: null, focusSort: null };
 // The Users page shows a page of the accounts at a time, read from the server with the page's filters (GET /users
 // with limit, skip, search, role, status and group_id): never every account at once.
 const USERS_PAGE = 50;
+// The Users table's columns the server sorts by (GET /users sort), by the column's id: the others are worked out
+// from other records and keep no order of their own. Without a chosen column the server's order holds, newest first.
+const USERS_SORT_COLUMNS = { user: 'username', role: 'role', 'last-signin': 'last_sign_in', created: 'created' };
+
+// The column the Users table is sorted by, as {col, dir}, or null for the server's order. Remembered for the account
+// with the other tables' sorts (static/js/tables.js) when that is loaded, else for this page only; a remembered
+// column the server does not sort by counts as none.
+function usersSort() {
+    const kept = (window.Tables && typeof Tables.kept === 'function') ? Tables.kept('users') : usersView.sort;
+    return kept && Object.prototype.hasOwnProperty.call(USERS_SORT_COLUMNS, kept.col)
+        && (kept.dir === 'asc' || kept.dir === 'desc') ? { col: kept.col, dir: kept.dir } : null;
+}
+
+// A sortable header was chosen: its column ascending, or the other way when it is the column already sorted by (the
+// server's order is Created, newest first). Back to the first page, read again; the header keeps the focus.
+function usersSortBy(col) {
+    if (!Object.prototype.hasOwnProperty.call(USERS_SORT_COLUMNS, col)) return;
+    const now = usersSort() || { col: 'created', dir: 'desc' };
+    const dir = now.col === col && now.dir === 'asc' ? 'desc' : 'asc';
+    if (window.Tables && typeof Tables.keep === 'function') Tables.keep('users', col, dir);
+    else usersView.sort = { col, dir };
+    usersView.skip = 0;
+    usersView.focusSort = col;          // the header asked last: it, and not a pager button, has the focus back
+    usersView.focus = null;
+    clearTimeout(usersView.timer);
+    loadUsers();
+}
+
+// The table's sortable headers: a click, Enter or Space sorts by the column through the server; aria-sort says which
+// column and which way, the server's own order (newest first) included. Built on the drawn table each time.
+function usersSortHeaders(table) {
+    if (!table) return;
+    const now = usersSort() || { col: 'created', dir: 'desc' };
+    table.querySelectorAll('thead th[data-col]').forEach(th => {
+        const col = th.getAttribute('data-col');
+        if (!Object.prototype.hasOwnProperty.call(USERS_SORT_COLUMNS, col)) return;
+        th.classList.add('sortable');
+        th.setAttribute('data-sort-col', col);
+        th.setAttribute('tabindex', '0');
+        th.setAttribute('aria-sort', now.col === col ? (now.dir === 'desc' ? 'descending' : 'ascending') : 'none');
+        th.title = 'Sort by ' + th.textContent.trim();
+        th.addEventListener('click', () => usersSortBy(col));
+        th.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); usersSortBy(col); }
+        });
+        if (usersView.focusSort === col) th.focus();
+    });
+}
 
 // GET /users for the page the Users page shows: the filters as they stand, at usersView.skip. Whether any filter is
 // set rides along, so the page can tell "no users yet" from "none match".
@@ -7376,6 +7424,11 @@ function usersPageQuery() {
     if (role && role !== 'all') params.set('role', role);
     if (status && status !== 'all') params.set('status', status);
     if (group && group !== 'all') params.set('group_id', group);
+    const sort = usersSort();
+    if (sort) {
+        params.set('sort', USERS_SORT_COLUMNS[sort.col]);
+        params.set('dir', sort.dir);
+    }
     return { path: '/users?' + params.toString(), filtered: !!(search || (role && role !== 'all')
         || (status && status !== 'all') || (group && group !== 'all')) };
 }
@@ -7383,6 +7436,8 @@ function usersPageQuery() {
 // A filter changed: back to the first page, read again (the search box after a short pause in typing).
 function usersFiltersChanged(typing) {
     usersView.skip = 0;
+    usersView.focusSort = null;         // the person is in the filters now: no header takes the focus from them
+    usersView.focus = null;
     clearTimeout(usersView.timer);
     if (typing) usersView.timer = setTimeout(() => loadUsers(), 300);
     else loadUsers();
@@ -7392,6 +7447,7 @@ function usersFiltersChanged(typing) {
 function usersGoToPage(skip, from) {
     usersView.skip = Math.max(0, skip);
     usersView.focus = from || null;
+    usersView.focusSort = null;
     loadUsers();
 }
 
@@ -7438,6 +7494,8 @@ async function loadUsers() {
         loadSsoAdminRequests();
     } catch (error) {
         if (asked !== usersView.asked) return;
+        usersView.focusSort = null;         // nothing was drawn: a later page takes no focus for this one
+        usersView.focus = null;
         console.error('Failed to load users:', error);
         container.innerHTML = `<div class="alert alert-error">Failed to load users: ${escapeHtml(error.message)}</div>`;
     }
@@ -8237,6 +8295,7 @@ function renderUsersTable() {
         }
         card.appendChild(body);
         container.replaceChildren(card);
+        usersView.focusSort = null;
         return;
     }
 
@@ -8261,11 +8320,12 @@ function renderUsersTable() {
         </div>`;
     attachUserListeners();
     const usersTable = container.querySelector('table');
+    if (usersTable && window.People && typeof People.hydrate === 'function') People.hydrate(usersTable);
+    // The server sorts, one page or many, so the next page follows the column the table is sorted by.
+    usersSortHeaders(usersTable);
+    usersView.focusSort = null;
     const pager = usersPager();
     if (pager) {
-        // More than one page: the server's order holds (newest first), since sorting by a column would sort this
-        // page alone and the next page would not follow it. The people and times are drawn all the same.
-        if (usersTable && window.People && typeof People.hydrate === 'function') People.hydrate(usersTable);
         container.appendChild(pager);
         // The button that opened this page keeps the focus (it was redrawn); at an end, the one still in use.
         if (usersView.focus) {
@@ -8274,9 +8334,6 @@ function renderUsersTable() {
                 || buttons.find(b => !b.disabled);
             if (wanted) wanted.focus();
         }
-    } else if (usersTable && window.Tables) {
-        // Sortable headers, remembered for this account; the toggle column has no title and is skipped.
-        Tables.enhance(usersTable, { key: 'users' });
     }
     usersView.focus = null;
 }

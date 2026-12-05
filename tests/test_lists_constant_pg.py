@@ -256,3 +256,39 @@ def test_walking_each_page_at_500_people_meets_every_row_once(deployment, measur
             skip += 37
         assert len(seen) == len(set(seen)) == len(ids) and set(seen) == set(ids), (
             name, len(seen), len(set(seen)), len(ids))
+
+
+def test_walking_the_users_pages_sorted_by_a_column_at_500_people_meets_every_account_once(deployment, measured):
+    """GET /users sorted by a column (sort, dir): the 500 tie on their role and their last sign-in (none), so only
+    the id at the end of the order, in the column's direction, keeps the pages from repeating and losing accounts;
+    desc is then asc turned round, ties included. Sorted by name, the walk is in the names' order. The role is
+    sorted by its name, as on SQLite: an external account between the administrator and the people (PostgreSQL's
+    enum, uncast, orders admin, user, external, as declared)."""
+    import json
+    d = deployment
+    with d.background.begin() as c:
+        external = d._user(c, "external-one", role=m.RoleEnum.EXTERNAL)
+    status, _h, body, _t, _s = lw.answer(d, d.admin, "GET", "/users")
+    assert status == 200
+    everyone = sorted(row["username"] for row in json.loads(body))
+    walks = {}
+    for sort in ("role", "created", "last_sign_in", "username"):
+        for way in ("asc", "desc"):
+            seen, skip = [], 0
+            while skip < len(everyone):
+                status, _h, body, _t, _s = lw.answer(d, d.admin, "GET", "/users",
+                                                     f"skip={skip}&limit=37&sort={sort}&dir={way}".encode())
+                assert status == 200, (sort, way, status, body[:200])
+                page = json.loads(body)
+                assert page["total"] == len(everyone), (sort, way, page["total"])
+                seen.extend(row["username"] for row in page["users"])
+                skip += 37
+            assert len(seen) == len(set(seen)) == len(everyone) and sorted(seen) == everyone, (
+                sort, way, len(seen), len(set(seen)), len(everyone))
+            walks[sort, way] = seen
+        assert walks[sort, "desc"] == walks[sort, "asc"][::-1], sort
+    assert walks["username", "asc"] == everyone
+    roles = walks["role", "asc"]
+    assert roles[0] == "admin" and roles[1] == "external-one", roles[:3]
+    with d.background.begin() as c:
+        c.execute(sa.delete(m.User.__table__).where(m.User.__table__.c.id == external))

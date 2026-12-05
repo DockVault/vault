@@ -116,6 +116,7 @@ carol.email_confirm_wanted = true;
 answers['/users?limit=50&skip=0'] = { users: [carol], total: 1 };          // the first page, no filter
 Object.assign(usersView, { skip: 0, asked: 0, total: 0, filtered: false });
 globalThis.USERS_PAGE = 50;
+globalThis.USERS_SORT_COLUMNS = {};                                        // no column sorted by
 answers['/groups'] = [];
 answers['/settings'] = { smtp_configured: true };
 const noop = () => {};
@@ -127,7 +128,7 @@ list.id = 'users-list';
 document.body.appendChild(list);
 await loadUsers();
 out({ lines: lines(), asked: asked.map((a) => a.path) });
-""", ("loadUsers", "usersPageQuery"))
+""", ("loadUsers", "usersPageQuery", "usersSort"))
     assert got["lines"] == [UNCONFIRMED + " They can confirm it under Your account with a code sent to it, or you "
                                           "can, with Confirm address."]
     assert got["asked"][-1] == "/settings"

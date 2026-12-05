@@ -170,6 +170,7 @@ def lists_of(d):
         ("GET /dashboard/summary", admin, "/dashboard/summary", b""),
         # A page of each list that grows with the people (app/core/paging.py).
         ("GET /users (a page)", admin, "/users", b"limit=50"),
+        ("GET /users (a page by last sign-in)", admin, "/users", b"limit=50&sort=last_sign_in&dir=desc"),
         ("GET /temp-creds/list (admin, a page)", admin, "/temp-creds/list", b"limit=50"),
         ("GET /invites (a page)", admin, "/invites", b"limit=50"),
         ("GET /shares/{id}/claims (a page)", admin, f"/shares/{d.share}/claims", b"limit=50"),

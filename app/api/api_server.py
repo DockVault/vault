@@ -11815,6 +11815,29 @@ def _users_narrowed(db, query, *, search=None, role=None, status=None, group_id=
     return query
 
 
+# The columns of the Users table that GET /users sorts by, each one stored field: the name and the address in any
+# case, the role by its name, when the account was made and when it last signed in. The table's other columns
+# (status, sign-in methods, departments, second factor) are worked out from other rows and are not sorted here.
+USERS_SORTS = ("username", "email", "role", "created", "last_sign_in")
+
+
+def _users_order(sort, direction):
+    """The ORDER BY of GET /users sorted by ``sort`` (one of USERS_SORTS) in ``direction`` (asc or desc): an account
+    with nothing in the column (no address, never signed in) last either way, then the column, then the row's id in
+    the same direction, so accounts that tie on the column keep one order and a walk through the pages meets each
+    once. None when no sort was asked for (a route called directly passes its marker)."""
+    from sqlalchemy import String, cast, func
+    if not isinstance(sort, str) or sort not in USERS_SORTS:
+        return None
+    # The role by its name in every database: PostgreSQL would order its enum as the values were declared.
+    column = {"username": func.lower(User.username), "email": func.lower(User.email),
+              "role": cast(User.role, String), "created": User.created_at,
+              "last_sign_in": User.last_login}[sort]
+    order = [column.desc(), User.id.desc()] if direction == "desc" else [column.asc(), User.id.asc()]
+    # Only these can be empty; the name and the role never are.
+    return ([column.is_(None)] if sort in ("email", "created", "last_sign_in") else []) + order
+
+
 @app.get("/users", response_model=List[UserResponse])
 @require_endpoint_permission("USER_VIEW")
 async def list_users(
@@ -11826,18 +11849,29 @@ async def list_users(
     status_: Optional[str] = Query(None, alias="status", pattern="^(active|inactive|locked)$",
                                    description="active (and not locked), inactive (suspended) or locked."),
     group_id: Optional[uuid.UUID] = Query(None, description="Only the members of this department."),
+    sort: Optional[str] = Query(None, pattern="^(" + "|".join(USERS_SORTS) + ")$",
+                                description="The column to sort by; without it a page is newest first."),
+    dir_: Optional[str] = Query(None, alias="dir", pattern="^(asc|desc)$",
+                                description="asc (the default) or desc, with sort."),
 ):
     """
     List all users (admin only). With ``limit`` a page of them, newest first (app/core/paging.py):
     ``{"users": [...], "total", "skip", "limit"}``, each row as in the whole list. ``search``, ``role``, ``status``
     and ``group_id`` narrow the list, and a page's ``total`` is of the accounts that match (_users_narrowed): the
-    Users page asks for a page of what its filters show, not every account.
+    Users page asks for a page of what its filters show, not every account. ``sort`` (one of USERS_SORTS) and
+    ``dir`` order the list, a page or the whole of it, by that column (_users_order); ``dir`` alone changes
+    nothing.
     """
     page = paging.asked(page)
     query = _users_narrowed(db, db.query(User), search=search, role=role,
                             status=status_ if status_ in USERS_STATUSES else None, group_id=group_id)
+    order = _users_order(sort, dir_)
+    if order is not None:
+        query = query.order_by(*order)
     if page is None:
         users, total = query.all(), None
+    elif order is not None:
+        users, total = paging.take(query, page)
     else:
         users, total = paging.take(query.order_by(User.created_at.desc(), User.id), page)
     user_ids = [u.id for u in users]
