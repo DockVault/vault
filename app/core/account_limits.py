@@ -61,7 +61,8 @@ administration is served (app/core/admin_power.py, acts_as_interactive_admin: at
 funding). For the bytes stored in the vaults an administrator owns, and in the host command's answers, the
 exemption is the account's where it signs in (exempt_where_they_sign_in): an administrator's on a combined
 deployment, never on demand. A check of the request would not do there: the host process serves the admin surface,
-so every administrator would be exempt in its answers. Nobody is exempt from the file size, as before.
+so every administrator would be exempt in its answers. A person's own plan (GET /account/plan) tells the request's,
+the exemption that person's creates and resizes are held to (answer). Nobody is exempt from the file size, as before.
 
 The arithmetic here reads no database. The functions that read one say so, and import what they need when called,
 so the web paths, SFTP, the vault service and the host command share them.
@@ -699,24 +700,35 @@ def own_values(user) -> dict:
             **{ENTITLEMENT_ANSWER_KEYS[c]: extra(getattr(user, c, None)) for c in ENTITLEMENT_COLUMNS}}
 
 
-def answer(db, user) -> dict:
+def answer(db, user, *, exempt: Optional[bool] = None) -> dict:
     """The answer for ``user``'s limits and extras, the host command's (limits, set-limits, set-entitlements) and the
     account's plan (GET /account/plan, GET /users/{id}/plan): ``limits`` in force where the account signs in,
     ``use``, ``own`` (the person's own values; null follows the deployment's default), ``stored_bytes_counted``:
     whether the storage limit bounds ``use.stored_bytes`` too (STORED_KEY), so whether a limit below it stops new
-    uploads, and the extras (entitlements): ``entitlements`` in force and ``entitled``. One read of the settings."""
+    uploads, and the extras (entitlements): ``entitlements`` in force and ``entitled``. One read of the settings.
+
+    ``exempt``: the administrator's exemption from the storage limit and the vault count to answer with, when not the
+    account's where it signs in (exempt_where_they_sign_in). The person's own plan passes the request's
+    (acts_as_interactive_admin), the one a vault's create and resize hold them to: on a combined deployment an
+    administrator signed in from outside ADMIN_ALLOWED_NETWORKS / ADMIN_ALLOWED_HOSTS is held to the limits, and on
+    the admin surface of an on-demand deployment one is not. What the vaults store is held by the account's exemption
+    whatever the request (api_server._refuse_over_owner_storage), so ``stored_bytes_counted`` is false where the
+    limits answered are in force and the account's exemption leaves what its vaults store unbounded."""
     blob = stored_settings(db)
-    limits = effective_limits(db, user, exempt=exempt_where_they_sign_in(user), blob=blob)
+    signs_in = exempt_where_they_sign_in(user)
+    limits = effective_limits(db, user, exempt=signs_in if exempt is None else exempt, blob=blob)
+    counted = limits.stored_counted and (limits.exempt or not signs_in)
     return {"limits": {"storage_bytes": limits.storage_bytes, "vaults": limits.vaults,
                        "file_size_bytes": limits.file_size_bytes},
             "exempt": limits.exempt, "use": use(db, user), "own": own_values(user),
-            "stored_bytes_counted": limits.stored_counted, **entitlements(db, user, blob=blob)}
+            "stored_bytes_counted": counted, **entitlements(db, user, blob=blob)}
 
 
-def plan_of(db, user) -> dict:
+def plan_of(db, user, *, exempt: Optional[bool] = None) -> dict:
     """The account's plan: who (``account``) and answer's fields. What the host command's limits answers, and the
-    person's GET /account/plan and the administrators' GET /users/{id}/plan, so the three never disagree."""
-    return {"account": user.username, **answer(db, user)}
+    administrators' GET /users/{id}/plan, so the two never disagree. The person's own GET /account/plan passes
+    ``exempt``, the request's exemption (answer): for anyone but an administrator it is the same answer."""
+    return {"account": user.username, **answer(db, user, exempt=exempt)}
 
 
 # --------------------------------------------------------------------------- the turns

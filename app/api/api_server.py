@@ -14628,8 +14628,10 @@ async def get_user_plan(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """One account's plan, for the administrators: what GET /account/plan answers its owner (app/core/
-    account_limits.py, plan_of). Own-or-admin, checked before the account is looked up, as /users/{id}/storage."""
+    """One account's plan, for the administrators: what the host command's limits answers (app/core/
+    account_limits.py, plan_of), the administrator's exemption the account's where it signs in; what GET /account/plan
+    answers its owner, an administrator's own aside. Own-or-admin, checked before the account is looked up, as
+    /users/{id}/storage."""
     if not acts_as_admin(current_user) and current_user.id != user_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
     user = db.query(User).filter(User.id == user_id).first()
@@ -21924,19 +21926,21 @@ async def account_plan(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """The current account's plan: its limits in force where it signs in (``limits``: ``storage_bytes``, ``vaults``,
+    """The current account's plan: its limits in force for the request (``limits``: ``storage_bytes``, ``vaults``,
     null for no limit, ``file_size_bytes``), whether an administrator's exemption applies (``exempt``), what it uses
     (``use``: ``storage_bytes`` allocated, ``vaults`` owned, ``stored_bytes`` stored in them), whether the storage limit
     counts what is stored (``stored_bytes_counted``), its extras (``entitlements`` in force, ``entitled`` whether or
     not the deployment offers each: ``zero_knowledge``, ``public_links``) and its own values (``own``: null follows the
-    deployment's default). The answer the host command's ``limits`` gives (app/core/account_limits.py, plan_of).
+    deployment's default). The answer the host command's ``limits`` gives (app/core/account_limits.py, plan_of), but
+    with the exemption a vault's create and resize hold the caller to (_is_budget_exempt), so an administrator's
+    plan says what applies where they are signed in now; for anyone else the two answers are the same.
     A temporary credential is refused, as on the privacy and contacts routes below and GET /account/storage; GET
     /users/me and the sign-in's answer leave its owner's limits out of the account, and a size refusal tells it what a
     member is told (account_limits.told_as_owner)."""
     if getattr(current_user, "_is_temp_session", False):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                             detail="A temporary credential cannot read its owner's plan.")
-    return account_limits.plan_of(db, current_user)
+    return account_limits.plan_of(db, current_user, exempt=_is_budget_exempt(current_user))
 
 
 # ---------------------------------------------------------------------------

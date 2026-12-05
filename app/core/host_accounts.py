@@ -443,8 +443,8 @@ def _answer_key(column: str) -> str:
 
 def limits_of(db, user) -> dict:
     """``limits``: the person's limits in force where the account signs in, what they use, their extras in force and
-    their own values (app/core/account_limits.py plan_of, the account's plan as the web app answers it too). Changes
-    nothing."""
+    their own values (app/core/account_limits.py plan_of, the account's plan as the web app answers it too, an
+    administrator's own plan aside: that tells the exemption of the request). Changes nothing."""
     from app.core import account_limits
     return account_limits.plan_of(db, user)
 

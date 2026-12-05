@@ -40,7 +40,8 @@ set_bare_api_env()
 
 from test_host_accounts import (_accept, _accepting, _audit, _file, _host, _insert, _invite, _named,  # noqa: E402,F401
                                 _person, _rows, _vault, world)
-from test_account_limits_enforcement import _create, _own, _raw, _receiver_tag, _request, people  # noqa: E402,F401
+from test_account_limits_enforcement import (_count_stored, _create, _own, _raw, _receiver_tag,  # noqa: E402,F401
+                                             _request, people)
 
 from app.api import api_server as api  # noqa: E402
 from app.api import ecc_router  # noqa: E402
@@ -926,6 +927,56 @@ def test_the_accounts_plan_is_what_the_hosts_limits_answers(world, capsys):
     assert code == 0 and plan == {k: v for k, v in answer.items() if k != "ok"}
     assert plan["limits"]["vaults"] == 4 and plan["use"]["vaults"] == 1
     assert plan["entitlements"]["public_links"] is False and plan["own"]["public_links"] is False
+
+
+def test_an_administrators_own_plan_tells_the_exemption_their_creates_and_resizes_are_held_to(
+        world, capsys, monkeypatch):
+    """GET /account/plan says what a vault's create and resize hold the caller to (the request's exemption,
+    _is_budget_exempt), not the account's where it signs in. On a combined deployment an administrator signed in from
+    outside ADMIN_ALLOWED_NETWORKS / ADMIN_ALLOWED_HOSTS is held to the limits; on an on-demand deployment's admin
+    surface, which serves the person's routes too, one is not. The host command's limits and GET /users/{id}/plan
+    (plan_of without the request's exemption) keep the account's."""
+    from app.core import admin_access
+    ada, bob = _person(world, "ada", role=m.RoleEnum.ADMIN), _person(world, "bob")
+
+    def told(who, *, outside):
+        monkeypatch.setattr(admin_access, "request_refused", lambda: outside)
+        with world.factory() as db:
+            me = db.get(m.User, who)
+            plan = run_coroutine(api.account_plan(current_user=me, db=db))
+            held = api._vault_count_limits(db, me)
+            assert plan["exempt"] is held.exempt, "the plan's exemption is the one a create is held to"
+            assert (plan["limits"]["storage_bytes"], plan["limits"]["vaults"]) == (held.storage_bytes, held.vaults)
+            assert plan["limits"]["storage_bytes"] == api._account_quota_bytes(db, me), "and a resize"
+            return plan["exempt"], al.plan_of(db, me)["exempt"], plan["stored_bytes_counted"]
+
+    def host_says(name):
+        answer, code, _err = _host(capsys, "limits", "--username", name)
+        assert code == 0
+        return answer["exempt"]
+
+    monkeypatch.setattr(settings, "admin_surface", "combined")
+    assert told(ada, outside=False) == (True, True, False)
+    assert told(ada, outside=True) == (False, True, False), "held to the limits from outside the networks"
+    assert told(bob, outside=True) == (False, False, False)
+    monkeypatch.setattr(admin_access, "request_refused", lambda: False)
+    assert host_says("ada") is True
+    # Where the deployment counts what the vaults store, an exempt account's vaults are not held to it: the plan
+    # says the limits it tells bound what is set aside, not what is stored.
+    _count_stored(world)
+    assert told(ada, outside=True) == (False, True, False)
+    with world.factory() as db:
+        me = db.get(m.User, ada)
+        assert al.effective_limits(db, me, exempt=al.exempt_where_they_sign_in(me)).stored_limit is None
+    assert told(bob, outside=True) == (False, False, True)
+    _count_stored(world, on=False)
+
+    monkeypatch.setattr(settings, "admin_surface", "on_demand")
+    monkeypatch.setattr(surfaces, "_declared", surfaces.ADMIN)
+    assert told(ada, outside=False) == (True, False, False), "exempt at a create on the admin surface"
+    assert host_says("ada") is False
+    monkeypatch.setattr(surfaces, "_declared", surfaces.USER)
+    assert told(ada, outside=False) == (False, False, False), "a person on the user surface"
 
 
 def test_a_temporary_credential_reads_no_plan_of_its_owner(world):
