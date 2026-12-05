@@ -1585,7 +1585,8 @@
                     <div class="toolbar mb-md">
                         <div class="toolbar-search">
                             <svg class="icon icon-sm"><use href="#i-search"/></svg>
-                            <input type="text" id="users-search" placeholder="Search username or email…" autocomplete="off">
+                            <input type="text" id="users-search" placeholder="Search username or email…"
+                                   autocomplete="off" maxlength="128">
                         </div>
                         <select id="users-role-filter" class="form-control toolbar-select" aria-label="Filter by role">
                             <option value="all">All roles</option>
@@ -1602,7 +1603,7 @@
                             <option value="inactive">Inactive</option>
                             <option value="locked">Locked</option>
                         </select>
-                        <span id="users-count" class="toolbar-count"></span>
+                        <span id="users-count" class="toolbar-count" role="status"></span>
                     </div>
 
                     <!-- Sign-in changes waiting for a second administrator's approval -->

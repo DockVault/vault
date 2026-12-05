@@ -11783,22 +11783,63 @@ def _load_groups_of(db: Session, users) -> None:
         set_committed_value(user, "groups", held[user.id])
 
 
+USERS_STATUSES = ("active", "inactive", "locked")
+
+
+def _users_narrowed(db, query, *, search=None, role=None, status=None, group_id=None):
+    """GET /users' rows narrowed by the Users page's filters, each in the query, so a page and its total are of the
+    accounts that match: ``search`` (the username or the address contains it, case-insensitive, its wildcards taken
+    literally; SQLite folds the case of ASCII letters only, PostgreSQL of every letter), ``role``, ``status``
+    (``active``: active and not locked; ``inactive``: suspended; ``locked``: locked by an administrator, or held by
+    an automatic sign-in lock in force) and ``group_id`` (members of that department). A value a route called
+    directly leaves as its marker narrows nothing."""
+    from sqlalchemy import exists, func, or_
+    if isinstance(search, str) and search.strip():
+        pattern = f"%{_like_escape(search.strip().lower())}%"
+        query = query.filter(or_(func.lower(User.username).like(pattern, escape="\\"),
+                                 func.lower(func.coalesce(User.email, "")).like(pattern, escape="\\")))
+    if isinstance(role, RoleEnum):
+        query = query.filter(User.role == role)
+    if status == "active":
+        query = query.filter(User.is_active.is_(True), User.is_locked.isnot(True))
+    elif status == "inactive":
+        query = query.filter(User.is_active.isnot(True))
+    elif status == "locked":
+        from app.core.models import SignInLockout
+        now = datetime.utcnow()
+        held = exists().where(SignInLockout.user_id == User.id, SignInLockout.locked_at.isnot(None),
+                              or_(SignInLockout.locked_until.is_(None), SignInLockout.locked_until > now))
+        query = query.filter(or_(User.is_locked.is_(True), held))
+    if isinstance(group_id, uuid.UUID):
+        query = query.filter(exists().where(user_groups.c.user_id == User.id, user_groups.c.group_id == group_id))
+    return query
+
+
 @app.get("/users", response_model=List[UserResponse])
 @require_endpoint_permission("USER_VIEW")
 async def list_users(
     current_user: User = Depends(require_interactive_admin),
     db: Session = Depends(get_db),
     page: Optional[Page] = Depends(page_of),
+    search: Optional[str] = Query(None, max_length=128, description="The username or the address contains it."),
+    role: Optional[RoleEnum] = Query(None, description="Only this role."),
+    status_: Optional[str] = Query(None, alias="status", pattern="^(active|inactive|locked)$",
+                                   description="active (and not locked), inactive (suspended) or locked."),
+    group_id: Optional[uuid.UUID] = Query(None, description="Only the members of this department."),
 ):
     """
     List all users (admin only). With ``limit`` a page of them, newest first (app/core/paging.py):
-    ``{"users": [...], "total", "skip", "limit"}``, each row as in the whole list.
+    ``{"users": [...], "total", "skip", "limit"}``, each row as in the whole list. ``search``, ``role``, ``status``
+    and ``group_id`` narrow the list, and a page's ``total`` is of the accounts that match (_users_narrowed): the
+    Users page asks for a page of what its filters show, not every account.
     """
     page = paging.asked(page)
+    query = _users_narrowed(db, db.query(User), search=search, role=role,
+                            status=status_ if status_ in USERS_STATUSES else None, group_id=group_id)
     if page is None:
-        users, total = db.query(User).all(), None
+        users, total = query.all(), None
     else:
-        users, total = paging.take(db.query(User).order_by(User.created_at.desc(), User.id), page)
+        users, total = paging.take(query.order_by(User.created_at.desc(), User.id), page)
     user_ids = [u.id for u in users]
     # Each account's groups (the list's groups column), in one more query, not one per account.
     _load_groups_of(db, users)

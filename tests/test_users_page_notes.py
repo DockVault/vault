@@ -113,7 +113,9 @@ def test_the_notes_are_filled_again_once_the_page_knows_whether_the_vault_sends_
     """The list is drawn (and its notes filled) before GET /settings answers: the notes are filled again after."""
     got = _node(r"""
 carol.email_confirm_wanted = true;
-answers['/users'] = [carol];
+answers['/users?limit=50&skip=0'] = { users: [carol], total: 1 };          // the first page, no filter
+Object.assign(usersView, { skip: 0, asked: 0, total: 0, filtered: false });
+globalThis.USERS_PAGE = 50;
 answers['/groups'] = [];
 answers['/settings'] = { smtp_configured: true };
 const noop = () => {};
@@ -125,7 +127,7 @@ list.id = 'users-list';
 document.body.appendChild(list);
 await loadUsers();
 out({ lines: lines(), asked: asked.map((a) => a.path) });
-""", ("loadUsers",))
+""", ("loadUsers", "usersPageQuery"))
     assert got["lines"] == [UNCONFIRMED + " They can confirm it under Your account with a code sent to it, or you "
                                           "can, with Confirm address."]
     assert got["asked"][-1] == "/settings"

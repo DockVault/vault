@@ -7357,7 +7357,43 @@ async function terminateTempCredSessions(username) {
 // USER MANAGEMENT — dense table with expandable rows, search & filters
 // ============================================================================
 
-const usersView = { users: [], groups: [], expanded: new Set() };
+const usersView = { users: [], groups: [], expanded: new Set(), total: 0, skip: 0, asked: 0, filtered: false,
+                    timer: null, focus: null };
+// The Users page shows a page of the accounts at a time, read from the server with the page's filters (GET /users
+// with limit, skip, search, role, status and group_id): never every account at once.
+const USERS_PAGE = 50;
+
+// GET /users for the page the Users page shows: the filters as they stand, at usersView.skip. Whether any filter is
+// set rides along, so the page can tell "no users yet" from "none match".
+function usersPageQuery() {
+    const value = (id) => (document.getElementById(id)?.value || '').trim();
+    const params = new URLSearchParams({ limit: String(USERS_PAGE), skip: String(usersView.skip) });
+    const search = value('users-search');
+    const role = value('users-role-filter');
+    const group = value('users-group-filter');
+    const status = value('users-status-filter');
+    if (search) params.set('search', search);
+    if (role && role !== 'all') params.set('role', role);
+    if (status && status !== 'all') params.set('status', status);
+    if (group && group !== 'all') params.set('group_id', group);
+    return { path: '/users?' + params.toString(), filtered: !!(search || (role && role !== 'all')
+        || (status && status !== 'all') || (group && group !== 'all')) };
+}
+
+// A filter changed: back to the first page, read again (the search box after a short pause in typing).
+function usersFiltersChanged(typing) {
+    usersView.skip = 0;
+    clearTimeout(usersView.timer);
+    if (typing) usersView.timer = setTimeout(() => loadUsers(), 300);
+    else loadUsers();
+}
+
+// Another page of the same filters; ``from`` is the pager button that asked (it has the focus back once drawn).
+function usersGoToPage(skip, from) {
+    usersView.skip = Math.max(0, skip);
+    usersView.focus = from || null;
+    loadUsers();
+}
 
 // Load Users (Admin Only)
 async function loadUsers() {
@@ -7367,13 +7403,23 @@ async function loadUsers() {
     if (!container) return;
 
     container.innerHTML = '<div class="spinner"></div>';
+    const asked = ++usersView.asked;
 
     try {
-        const [users, groups] = await Promise.all([
-            apiRequest('/users'),
+        const query = usersPageQuery();
+        const [answer, groups] = await Promise.all([
+            apiRequest(query.path),
             apiRequest('/groups', { silent: true }).catch(() => [])
         ]);
-        usersView.users = users || [];
+        if (asked !== usersView.asked) return;            // a later page or filter has been asked for
+        usersView.users = Array.isArray(answer && answer.users) ? answer.users : [];
+        usersView.total = Number.isFinite(answer && answer.total) ? answer.total : usersView.users.length;
+        usersView.filtered = query.filtered;
+        if (!usersView.users.length && usersView.skip > 0 && usersView.total > 0) {
+            // The page asked for is past the end now (accounts went meanwhile): the last page there is.
+            usersView.skip = Math.floor((usersView.total - 1) / USERS_PAGE) * USERS_PAGE;
+            return loadUsers();
+        }
         usersView.groups = Array.isArray(groups) ? groups : [];
         populateUsersGroupFilter();
         renderUsersTable();
@@ -7391,6 +7437,7 @@ async function loadUsers() {
         loadCredentialRequests();
         loadSsoAdminRequests();
     } catch (error) {
+        if (asked !== usersView.asked) return;
         console.error('Failed to load users:', error);
         container.innerHTML = `<div class="alert alert-error">Failed to load users: ${escapeHtml(error.message)}</div>`;
     }
@@ -8170,30 +8217,26 @@ function renderUsersTable() {
     const container = document.getElementById('users-list');
     if (!container) return;
 
-    const q = (document.getElementById('users-search')?.value || '').trim().toLowerCase();
-    const roleF = document.getElementById('users-role-filter')?.value || 'all';
-    const groupF = document.getElementById('users-group-filter')?.value || 'all';
-    const statusF = document.getElementById('users-status-filter')?.value || 'all';
-
-    const list = usersView.users.filter(u => {
-        if (roleF !== 'all' && u.role !== roleF) return false;
-        if (statusF === 'active' && !(u.is_active && !u.is_locked)) return false;
-        if (statusF === 'inactive' && u.is_active) return false;
-        if (statusF === 'locked' && !u.is_locked && !u.sign_in_block) return false;
-        if (groupF !== 'all' && !(u.groups || []).some(g => g.id === groupF)) return false;
-        if (q && !(u.username.toLowerCase().includes(q) || (u.email || '').toLowerCase().includes(q))) return false;
-        return true;
-    });
-
+    // The server has already narrowed and cut the list (GET /users with the page's filters): this draws the page.
+    const list = usersView.users;
     const countEl = document.getElementById('users-count');
-    if (countEl) countEl.textContent = `${list.length} of ${usersView.users.length}`;
+    if (countEl) countEl.textContent = usersPageCount();
 
-    if (usersView.users.length === 0) {
-        container.innerHTML = `<div class="card"><div class="card-body text-center text-secondary p-xl">${iconSvg('users', 'icon-lg')}<p class="mt-sm">No users yet — create your first user to get started.</p></div></div>`;
-        return;
-    }
     if (list.length === 0) {
-        container.innerHTML = `<div class="card"><div class="card-body text-center text-secondary p-xl">No users match your filters.</div></div>`;
+        const card = _el('div', 'card');
+        const body = _el('div', 'card-body text-center text-secondary p-xl');
+        if (usersView.filtered) {
+            body.textContent = 'No users match your filters.';
+        } else {
+            const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+            icon.setAttribute('class', 'icon icon-lg');
+            const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+            use.setAttribute('href', '#i-users');
+            icon.appendChild(use);
+            body.append(icon, _el('p', 'mt-sm', 'No users yet — create your first user to get started.'));
+        }
+        card.appendChild(body);
+        container.replaceChildren(card);
         return;
     }
 
@@ -8217,9 +8260,60 @@ function renderUsersTable() {
             </div>
         </div>`;
     attachUserListeners();
-    // Sortable headers, remembered for this account; the toggle column has no title and is skipped.
     const usersTable = container.querySelector('table');
-    if (usersTable && window.Tables) Tables.enhance(usersTable, { key: 'users' });
+    const pager = usersPager();
+    if (pager) {
+        // More than one page: the server's order holds (newest first), since sorting by a column would sort this
+        // page alone and the next page would not follow it. The people and times are drawn all the same.
+        if (usersTable && window.People && typeof People.hydrate === 'function') People.hydrate(usersTable);
+        container.appendChild(pager);
+        // The button that opened this page keeps the focus (it was redrawn); at an end, the one still in use.
+        if (usersView.focus) {
+            const buttons = Array.from(pager.querySelectorAll('button'));
+            const wanted = buttons.find(b => b.textContent === usersView.focus && !b.disabled)
+                || buttons.find(b => !b.disabled);
+            if (wanted) wanted.focus();
+        }
+    } else if (usersTable && window.Tables) {
+        // Sortable headers, remembered for this account; the toggle column has no title and is skipped.
+        Tables.enhance(usersTable, { key: 'users' });
+    }
+    usersView.focus = null;
+}
+
+// "1-50 of 120": the accounts this page shows, of the ones that match the filters.
+function usersPageCount() {
+    const shown = usersView.users.length;
+    if (!shown) return `0 of ${usersView.total}`;
+    return `${usersView.skip + 1}–${usersView.skip + shown} of ${usersView.total}`;
+}
+
+// Previous and Next under the table, when the accounts that match fill more than one page; null when one page holds
+// them all. Built with DOM nodes. The count above the table (#users-count, a status) says which accounts a new page
+// shows.
+function usersPager() {
+    const pages = Math.ceil(usersView.total / USERS_PAGE);
+    if (pages <= 1) return null;
+    const at = Math.floor(usersView.skip / USERS_PAGE) + 1;
+    const nav = document.createElement('nav');
+    nav.className = 'users-pager flex items-center gap-sm mt-md';
+    nav.setAttribute('aria-label', 'Pages of users');
+    const button = (text, label, skip, enabled) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'btn btn-secondary btn-sm';
+        b.textContent = text;
+        b.setAttribute('aria-label', label);
+        b.disabled = !enabled;
+        b.addEventListener('click', () => usersGoToPage(skip, text));
+        return b;
+    };
+    const where = document.createElement('span');
+    where.className = 'text-sm text-secondary';
+    where.textContent = `Page ${at} of ${pages}`;
+    nav.append(button('Previous', 'Previous page of users', usersView.skip - USERS_PAGE, at > 1), where,
+               button('Next', 'Next page of users', usersView.skip + USERS_PAGE, at < pages));
+    return nav;
 }
 
 // Show an admin-minted password-reset link ONCE in a copyable overlay. The link is a single-use secret
@@ -27331,8 +27425,8 @@ document.addEventListener('DOMContentLoaded', () => {
     ['users-search', 'users-role-filter', 'users-group-filter', 'users-status-filter'].forEach(id => {
         const el = document.getElementById(id);
         if (el) {
-            const evt = el.tagName === 'SELECT' ? 'change' : 'input';
-            el.addEventListener(evt, () => renderUsersTable());
+            const typing = el.tagName !== 'SELECT';
+            el.addEventListener(typing ? 'input' : 'change', () => usersFiltersChanged(typing));
         }
     });
     const usersListEl = document.getElementById('users-list');
