@@ -21,12 +21,14 @@ What holds:
   restore that moves the version back still reloads. An earlier release writes the row without the version, but its
   write still changes ``updated_at``, which the stamp compares too. A row with neither is read every time.
 - Nothing else is kept: no other row of system_settings, and nothing of any other table.
-- Two readers keep what they read for five seconds instead, on purpose: the general API request limits
-  (rate_limiter.ApiRateLimitPolicyCache) and the login, vault and SFTP throttles (rate_limit_settings).
+- Three readers keep what they read for five seconds instead, on purpose: the general API request limits
+  (rate_limiter.ApiRateLimitPolicyCache), the login, vault and SFTP throttles (rate_limit_settings), and the
+  largest file a request's body may carry before the route reads it (body_limit.LARGEST_FILE_CACHE_SECONDS).
   A save in the same process replaces or drops their copy at once; one in another process is in force
   there within five seconds. A few seconds of the old limits is harmless, and a stamp read would add a
-  statement to every rate-limited request. Nothing else may keep a window: what people are told of what is
-  recorded (app/core/recording_notice.py) is read for each request.
+  statement to every rate-limited request and every upload; the upload route holds each file to the limit in
+  force at once. Nothing else may keep a window: what people are told of what is recorded
+  (app/core/recording_notice.py) is read for each request.
 - An object that is not a SQLAlchemy session (a stand-in some callers are given) is asked and written the old way:
   the row by a query of its own, every time, and a new row added or the one found changed.
 """

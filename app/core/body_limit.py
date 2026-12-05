@@ -226,7 +226,10 @@ def too_large_body(limit: int, hint: Optional[str] = None) -> bytes:
 # --------------------------------------------------------------------------- the largest file
 
 # How long the answer of largest_file_bytes is kept, so an upload burst pays for one read. Saving the
-# administrators' maximum file size forgets it at once (forget_largest_file).
+# administrators' maximum file size forgets it at once (forget_largest_file) in the process that saved it.
+# One of the three windows kept on purpose (app/core/settings_store.py): a save in another process is in
+# force here within five seconds. Only this early refusal of a request's body lags; the upload route holds
+# each file to the limit in force at once, so nothing larger than that is ever kept.
 LARGEST_FILE_CACHE_SECONDS = 5.0
 _largest = {"value": None, "until": 0.0}
 
