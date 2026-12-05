@@ -5,24 +5,50 @@ no entry of the administration to anyone, an administrator included (whose accou
 on the dashboard saying the administration runs elsewhere).
 
 These run against such a stack only (they skip elsewhere). People are invited from the host
-(python -m app.core.host_operator invite, run in the web container) and accept in the app, as people do there.
+(python -m app.core.host_operator invite --email ... --ttl-hours ..., run in the web container) and accept in the
+app, as people do there.
 """
 import json
 import os
+import re
 import subprocess
 import uuid
+from urllib.parse import urlsplit
 
 import pytest
 import requests
 from playwright.sync_api import Page, expect
 
 from conftest import BASE_URL, skip_if_container_absent
+from app.core import surfaces
 
 pytestmark = pytest.mark.ui
 
 API = os.environ.get("VAULT_API_CONTAINER", "vault-api")
 PASSWORD = "Pers0nal-" + uuid.uuid4().hex[:12]
 ADMIN_ITEMS = ("users", "groups", "activity", "settings")
+INVITE_HOURS = "24"
+
+
+def _route_pattern(path: str) -> str:
+    return "".join("[^/]+" if part.startswith("{") else re.escape(part) for part in re.split(r"(\{[^}]+\})", path))
+
+
+# Every route the app declares, as (method, a pattern of its path, how many of its parts are named, its surface).
+ROUTES = [(key.split(" ", 1)[0], re.compile(_route_pattern(key.split(" ", 1)[1])), key.count("{"), surface)
+          for key, surface in surfaces.ROUTES.items()]
+
+
+def is_administration(method: str, url: str) -> bool:
+    """Whether a request the page sent is to a route of the administration (app/core/surfaces.py), judged by its
+    method and its path: the declared route it meets, the one with the fewest named parts where several do (as
+    /users/me before /users/{user_id}). A file under /static/ is none, whatever its name says."""
+    path = urlsplit(url).path
+    if path.startswith("/static/"):
+        return False
+    met = sorted((named, surface) for m, pattern, named, surface in ROUTES
+                 if m == method.upper() and pattern.fullmatch(path))
+    return bool(met) and met[0][1] == surfaces.ADMIN
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -56,7 +82,8 @@ def person():
 
     def make(prefix="p"):
         name = f"{prefix}{uuid.uuid4().hex[:8]}"
-        invitation = host("invite", "--username", name)
+        invitation = host("invite", "--username", name, "--email", f"{name}@example.com",
+                          "--ttl-hours", INVITE_HOURS)
         r = requests.post(f"{BASE_URL}/invites/{invitation['token']}/accept", json={"password": PASSWORD},
                           timeout=30, verify=False)
         assert r.status_code in (200, 201), r.text[:300]
@@ -87,7 +114,7 @@ def _item(page: Page, section: str):
 
 def test_an_administrator_sees_no_administration_and_a_line_saying_where_it_runs(page: Page, admin_creds):
     asked = []
-    page.on("request", lambda req: asked.append(req.url))
+    page.on("request", lambda req: asked.append((req.method, req.url)))
     sign_in(page, admin_creds["username"], admin_creds["password"])
     for section in ADMIN_ITEMS:
         expect(_item(page, section)).to_be_attached()
@@ -99,8 +126,7 @@ def test_an_administrator_sees_no_administration_and_a_line_saying_where_it_runs
     expect(line).to_contain_text("the administration of this vault runs at an address of its own")
     page.click("#profile-btn")
     expect(page.locator("#profile-role")).to_have_text("Administrator")
-    assert not [u for u in asked if "/settings" in u or u.rstrip("/").endswith("/users")], \
-        "no administration route is asked"
+    assert not [(m, u) for m, u in asked if is_administration(m, u)], "no administration route is asked"
 
 
 def test_a_person_sees_no_administration_and_no_line(page: Page, person):
@@ -216,6 +242,19 @@ ADMIN_URL = os.environ.get("VAULT_ADMIN_SURFACE_URL")      # the administration'
 
 
 def test_on_the_administration_limits_are_left_to_the_host_and_no_account_is_made(page: Page, admin_creds, person):
+    """Runs only with VAULT_ADMIN_SURFACE_URL, the administration's address while it runs on demand. To give it one
+    on a stack (the one-container layout, ADMIN_SURFACE=on_demand, ADMIN_ALLOWED_NETWORKS naming ``gateway``):
+
+    * publish the administration's port on the host's loopback: dockvault.py adds
+      deploy/docker-compose.admin-on-demand.yml to its compose commands, which publishes
+      127.0.0.1:${ADMIN_HOST_PORT} to the container's ADMIN_API_PORT (both 8001 unless .env says otherwise); with
+      Compose by hand, name that file beside docker-compose.secure.yml in every command;
+    * start it, from the repository's root: ``python dockvault.py admin start --minutes 30``, or in the container:
+      ``docker exec <the vault container> python -m app.core.host_operator admin-surface start --minutes 30``;
+      ``admin status`` says when it runs;
+    * then set VAULT_ADMIN_SURFACE_URL=https://127.0.0.1:8001 (http:// when API_USE_HTTPS is off), the host port
+      above.
+    """
     if not ADMIN_URL:
         pytest.skip("set VAULT_ADMIN_SURFACE_URL to the administration's address, started with admin-surface start")
     name, _password = person("lim")
@@ -243,8 +282,9 @@ def test_on_the_administration_limits_are_left_to_the_host_and_no_account_is_mad
 # --------------------------------------------------------------------------- a username chosen at acceptance
 
 def test_a_person_invited_without_a_username_chooses_theirs_and_signs_in_with_it(page: Page):
-    invitation = host("invite")                     # no --username: the host draws one, and the person chooses
     chosen = f"chosen{uuid.uuid4().hex[:6]}"
+    # No --username: the host draws one, and the person chooses.
+    invitation = host("invite", "--email", f"{chosen}@example.com", "--ttl-hours", INVITE_HOURS)
     try:
         page.goto(invitation["path"])
         expect(page.locator("#invite-screen")).to_be_visible(timeout=15000)
