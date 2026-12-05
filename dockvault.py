@@ -4510,10 +4510,78 @@ def passkey_requirement_env_note(env):
     return None
 
 
+# The upgrade matrix's condition on the SETTINGS_LOCKED_KEYS lines 0.36.x ignores (it warns) and 0.37.0 holds: the
+# groups and keys of the account policy and of each person's default limits and extras. * does not lock them on 0.37.0
+# (they are locked only by name), so only these tokens count.
+LOCKED_SETTINGS_CONDITION = "locked-settings-not-held-before-0-37"
+LOCKED_SETTINGS_IGNORED_BEFORE_0_37 = (
+    "access_policy", "invite_enabled", "signup_enabled", "sharing_enabled", "directory_search_scope",
+    "public_note_links_enabled", "public_file_links_enabled", "public_receivers_enabled", "zero_knowledge_enabled",
+    "person_limits", "default_user_quota", "max_vaults_per_user", "max_file_size", "storage_counts_stored_bytes",
+    "default_zero_knowledge_entitled", "default_public_links_entitled")
+# The conditions on where the administration answers from, and on the force of zero-knowledge vaults, which .env sets
+# too (ADMIN_ALLOWED_NETWORKS and ADMIN_ALLOWED_HOSTS; PLAN_FORCE_ZERO_KNOWLEDGE and PLAN_ALLOWED_VAULT_TYPES).
+ADMIN_ACCESS_CONDITION = "administration-reachable-from-anywhere"
+ZK_FORCE_CONDITION = "zero-knowledge-force-applies-to-everyone"
+
+
+def locked_settings_env_note(env):
+    """What SETTINGS_LOCKED_KEYS in ``env`` (the parsed .env) adds to the condition
+    locked-settings-not-held-before-0-37, as a sentence, or None when it names none of those tokens. Pure."""
+    tokens = settings_locked_tokens((env or {}).get("SETTINGS_LOCKED_KEYS"))
+    named = [token for token in LOCKED_SETTINGS_IGNORED_BEFORE_0_37 if token in tokens]
+    if not named:
+        return None
+    return ("SETTINGS_LOCKED_KEYS in .env names %s: 0.36.x ignores them (it warns), so administrators can change those "
+            "settings there; back on 0.37.0 the value saved meanwhile is kept, locked." % ", ".join(named))
+
+
+def admin_access_env_note(env):
+    """What ADMIN_ALLOWED_NETWORKS and ADMIN_ALLOWED_HOSTS in ``env`` (the parsed .env) add to the condition
+    administration-reachable-from-anywhere, as a sentence, or None when neither names anything. Pure."""
+    env = env or {}
+    named = [name for name in ("ADMIN_ALLOWED_NETWORKS", "ADMIN_ALLOWED_HOSTS")
+             if any(part.strip() for part in str(env.get(name) or "").strip().strip("'\"").split(","))]
+    if not named:
+        return None
+    return ("%s in .env: 0.36.x does not know %s, so it answers the administration at the web address from any "
+            "network and for any host name." % (" and ".join(named), "it" if len(named) == 1 else "them"))
+
+
+def _env_true(value):
+    """A .env boolean as the vault reads it (true, 1, yes, on; any case). Pure."""
+    return str(value or "").strip().strip("'\"").lower() in ("1", "true", "t", "yes", "y", "on")
+
+
+def zero_knowledge_force_env_note(env):
+    """What the plan's lines in ``env`` (the parsed .env) add to the condition zero-knowledge-force-applies-to-everyone:
+    PLAN_FORCE_ZERO_KNOWLEDGE, or PLAN_ALLOWED_VAULT_TYPES naming only zero_knowledge, force new vaults to be
+    zero-knowledge, which the query (it reads the administrators' saved force) does not see. None when neither does.
+    Pure."""
+    env = env or {}
+    types = {t.strip().lower() for t in str(env.get("PLAN_ALLOWED_VAULT_TYPES") or "").strip("'\"").split(",")
+             if t.strip()}
+    if _env_true(env.get("PLAN_FORCE_ZERO_KNOWLEDGE")):
+        cause = "PLAN_FORCE_ZERO_KNOWLEDGE=true"
+    elif types == {"zero_knowledge"}:
+        cause = "PLAN_ALLOWED_VAULT_TYPES=zero_knowledge"
+    else:
+        return None
+    return ("%s in .env: where the plan offers zero-knowledge vaults, 0.36.x asks them of everyone, people without "
+            "the zero-knowledge extra included, outside an exempt department." % cause)
+
+
 def condition_env_note(condition, env):
     """What .env adds to an upgrade-matrix condition whose query cannot read it, or None. Pure."""
-    if isinstance(condition, dict) and condition.get("id") == PASSKEY_REQUIREMENT_CONDITION:
+    cid = condition.get("id") if isinstance(condition, dict) else None
+    if cid == PASSKEY_REQUIREMENT_CONDITION:
         return passkey_requirement_env_note(env)
+    if cid == LOCKED_SETTINGS_CONDITION:
+        return locked_settings_env_note(env)
+    if cid == ADMIN_ACCESS_CONDITION:
+        return admin_access_env_note(env)
+    if cid == ZK_FORCE_CONDITION:
+        return zero_knowledge_force_env_note(env)
     return None
 
 

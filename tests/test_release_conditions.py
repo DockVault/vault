@@ -370,7 +370,7 @@ def test_the_text_on_older_images_names_every_record_kept_in_data_requirements()
     writers = sorted(path.relative_to(ROOT).as_posix() for path in (ROOT / "app").rglob("*.py")
                      if writes.search(path.read_text(encoding="utf-8")))
     # The rows of 0.37.0's state an earlier release would open again, one module for all of them, are named by 0.37.0's
-    # text (tests/test_release_conditions_0_37.py).
+    # text, each by its own words.
     assert writers == sorted([*named, "app/core/rollback_markers.py"])
     assert len({key for key, _words in named.values()}) == len(named)
     text = rc.SUMMARY["older-images-refuse-newer-data"]
@@ -378,6 +378,19 @@ def test_the_text_on_older_images_names_every_record_kept_in_data_requirements()
         assert text.count(words) == 1, (path, key)
     assert ("for as long as it lasts: archived audit days, legal holds and what they kept, recording levels below "
             "Full, and open compliance cases and the records") in text
+    import _release_conditions_0_37 as rc037
+    from app.core import rollback_markers as rbm
+    rows = {rbm.ADMIN_ON_DEMAND: "the administration on demand from the host",
+            rbm.PERSONAL_PROFILE: "the personal deployment profile",
+            rbm.CREDENTIALS: "temporary credentials of administrators made where administrator power did not apply",
+            rbm.DISCOVERY: "who may find, reach or share with whom narrowed",
+            rbm.PRIVACY: "people's own choice of who may find or reach them",
+            rbm.LINKS: "live links of people whose public links were taken away",
+            rbm.INVITATIONS: "open invitations from the host that set a limit or withhold an extra"}
+    assert sorted(rows) == sorted(rbm.KEYS)
+    text = rc037.SUMMARY["older-releases-refuse-0-37-data"]
+    for key, words in rows.items():
+        assert text.count(words) == 1, key
 
 
 def test_the_promotion_text_says_what_a_rollback_leaves_unrecorded():
