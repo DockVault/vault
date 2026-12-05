@@ -879,8 +879,9 @@ def _register() -> None:
     from app.core import settings_registry as registry
     entries = (
         (DISCOVERY_KEY, "How people find each other",
-         "prefix (the default): the start of a username or an email address. exact_username: only a username typed "
-         "exactly, never an email address, with a person's own contacts as suggestions. off: nobody is found."),
+         "prefix (the default): people are found by the start of a username or an email address. With "
+         "exact_username, people are found only by a username typed exactly, never an email address, with a "
+         "person's own contacts as suggestions. With off, nobody is found."),
         (CONTACTS_ONLY_KEY, "Share only with contacts",
          "On: people share only with the contacts they accepted, and a share to a department or to anyone with the "
          "link, and a department's access to a vault, are refused. Off (the default): with anyone they may find."),
@@ -888,9 +889,9 @@ def _register() -> None:
          "anyone (the default), contacts or nobody: what a person who chose nothing has for who may find them."),
         (REACHABLE_KEY, "Who may share with a person, unless they choose",
          "anyone who may find them (the default) or contacts: what a person who chose nothing has for who may share "
-         "with them or invite them. contacts also refuses a share to a department or to anyone with the link, and a "
-         "department's access to a vault. A person's own choice of contacts does not take them out of a department "
-         "an administrator placed them in: what is shared with that department reaches them."),
+         "with them or invite them. With contacts, a share to a department or to anyone with the link, and a "
+         "department's access to a vault, are refused too. A person's own choice of contacts does not take them out "
+         "of a department an administrator placed them in: what is shared with that department reaches them."),
     )
     for key, label, help_ in entries:
         if key not in registry._LISTED:
