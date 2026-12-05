@@ -32416,6 +32416,11 @@ async def lifespan(app: FastAPI):
             _record_the_deployment_profile(_admin_bootstrap_status)
             # A run of the administration on demand another start left open is closed (app/core/admin_run.py).
             _close_an_administration_left_open()
+            # While this release holds state an earlier one would open again (the records just written, .env, the
+            # settings, the people's rows), an earlier release must not start on this data
+            # (app/core/rollback_markers.py). Never raises; the pruner's passes check it again.
+            from app.core import rollback_markers
+            rollback_markers.check_at_start()
             try:
                 one_at_a_time.mark_ready(_version)
             except Exception as e:  # noqa: BLE001 -- the mark only spares a waiting process the work; never stops the start

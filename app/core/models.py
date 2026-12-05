@@ -2381,6 +2381,10 @@ _sa_event.listen(NoteLink, 'refresh', _decrypt_notelink_snapshot)
 _sa_event.listen(_SaSessionForNoteSeal, 'before_flush', _seal_note_content_before_flush)
 # The one after-commit dispatcher, installed with the models: before any session exists (see its docstring).
 from app.core import after_commit as _after_commit  # noqa: E402,F401
+# The rows that stop an earlier release on state it would open again, kept in step before each commit: installed with
+# the models, so in every process (app/core/rollback_markers.py).
+from app.core import rollback_markers as _rollback_markers  # noqa: E402
+_rollback_markers.install()
 
 
 class RateLimitRecord(Base):

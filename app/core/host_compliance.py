@@ -142,15 +142,24 @@ def downgrade_blockers(db, target) -> list:
     connection's lock_timeout) left a counted row with no marker until the pruner's next pass, up to hours later,
     while this answer, which dockvault.py update reads before a rollback, said nothing stopped it. When the marker
     cannot be written now either, what it would say is named all the same while the records must be kept."""
-    from app.core import compliance_marker
+    from app.core import compliance_marker, rollback_markers
     from app.core import data_requirements as dr
     kept = _compliance_marker_in_line(db)
+    # The rows of state this release holds and an earlier one would open again, brought in line the same way: one
+    # whose state ended with time (a credential's end) is gone before the answer, and one that cannot be written now
+    # is named from its state (rollback_markers.in_line).
+    holding = rollback_markers.in_line(db)
     rows = dr.unmet(dr.read_requirements(db.connection()), target)
     if kept and not any(r.key == compliance_marker.KEY for r in rows):
         params = compliance_marker._params(compliance_marker._utcnow())
         rows += dr.unmet([dr.Requirement(key=params["key"], requires_at_least=params["version"],
                                          reason=params["reason"], undo=params["undo"], since=params["since"])],
                          target)
+    for key in holding or ():
+        if not any(r.key == key for r in rows):
+            reason, undo = rollback_markers.texts(key)
+            rows += dr.unmet([dr.Requirement(key=key, requires_at_least=rollback_markers.required_version(),
+                                             reason=reason, undo=undo, since=None)], target)
     return [{"key": r.key, "requires_at_least": r.requires_at_least, "reason": r.reason, "undo": r.undo}
             for r in rows]
 

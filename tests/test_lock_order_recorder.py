@@ -226,3 +226,30 @@ def test_a_row_of_an_auditor_right_stands_where_a_row_of_a_change_does():
     assert in_order.take(SESSIONS_TURN, "u1") == []
     for kind, key in locks_of(read, {"user_id_1": "u1", "status_1_1": "active"}):
         assert in_order.take(kind, key) == []
+
+
+def test_a_stopping_rows_turn_is_read_and_is_the_last_of_all():
+    """The turn app/core/rollback_markers.py takes before a commit is read as a row's turn, keyed by the row's place;
+    it may come after every other lock, the deployment's turns included, and nothing may come after it but the turn of
+    a row of a higher key (the order the rows are synced in)."""
+    from _lock_order_recorder import ROW_TURN
+    from _bare_api_env import set_bare_api_env
+    set_bare_api_env()
+    from app.core import rollback_markers, settings_store
+    db = _OnPostgres()
+    db.info = {}
+    original = settings_store.forget
+    settings_store.forget = lambda _db: None
+    try:
+        rollback_markers._take_turn(db, rollback_markers.KEYS[2])
+    finally:
+        settings_store.forget = original
+    assert [locks_of(statement, parameters) for statement, parameters in db.sent] == [[(ROW_TURN, "3")]]
+    in_order = [[(SESSIONS_TURN, A), (ACCOUNT_ROW, A), (PLACES_TURN, "1"), (ROW_TURN, "1"), (ROW_TURN, "3")],
+                [(ZERO_KNOWLEDGE_TURN, "1"), (ROW_TURN, "2")], [(ROW_TURN, "4"), (ROW_TURN, "4")]]
+    for shape in in_order:
+        assert _taken(*shape) == [[] for _ in shape], shape
+    assert _taken((ROW_TURN, "3"), (ROW_TURN, "1"))[-1] == [(ROW_TURN, "3")]
+    for after in ((ACCOUNT_ROW, A), (SESSIONS_TURN, A), (PLACES_TURN, "1"), (ZERO_KNOWLEDGE_TURN, "1"),
+                  (CHANGE_ROW, "c"), (PROVIDER_ROW, "p"), (SIGN_IN_TURN, A)):
+        assert _taken((ROW_TURN, "1"), after)[-1] == [(ROW_TURN, "1")], after

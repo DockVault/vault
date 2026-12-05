@@ -205,12 +205,13 @@ def _read_env(key: str, settings=None):
     return raw
 
 
-def deployment_value(key: str, settings=None):
+def deployment_value(key: str, settings=None, *, own: bool = False):
     """The deployment's value of ``key``: its .env line, else the shipped value. An .env value that is not one is
     refused at the start (the registry's contract), never read as another. Under the personal profile, its value
-    (app/core/deployment_profile.py: an .env line that sets another stops the start)."""
+    (app/core/deployment_profile.py: an .env line that sets another stops the start), unless ``own`` asks for the
+    deployment's own value, the profile set aside."""
     from app.core import deployment_profile
-    pinned = deployment_profile.discovery_value(key, settings)
+    pinned = None if own else deployment_profile.discovery_value(key, settings)
     if pinned is not None:
         return pinned
     raw = _read_env(key, settings)
@@ -223,14 +224,14 @@ def is_locked(key: str, settings=None) -> bool:
     return settings_registry.listed_locked(key, settings)
 
 
-def in_force(key: str, blob, settings=None):
+def in_force(key: str, blob, settings=None, *, own: bool = False):
     """The value of ``key`` in force: the one saved in the general settings ``blob`` when it is valid and the key is
-    not locked, else the deployment's (deployment_value)."""
+    not locked, else the deployment's (deployment_value; ``own``: the profile set aside)."""
     if isinstance(blob, dict) and not is_locked(key, settings):
         saved = blob.get(key)
         if _valid(key, saved):
             return saved
-    return deployment_value(key, settings)
+    return deployment_value(key, settings, own=own)
 
 
 def stored_settings(db) -> dict:
@@ -239,10 +240,11 @@ def stored_settings(db) -> dict:
     return read(db)
 
 
-def policy(db=None, *, blob=None, settings=None) -> Policy:
-    """The discovery policy in force, from the stored settings ``blob`` (read from ``db`` when not given)."""
+def policy(db=None, *, blob=None, settings=None, own: bool = False) -> Policy:
+    """The discovery policy in force, from the stored settings ``blob`` (read from ``db`` when not given); ``own``:
+    the deployment's own, the personal profile's values set aside (app/core/rollback_markers.py)."""
     blob = blob if blob is not None else (stored_settings(db) if db is not None else {})
-    return Policy(*(in_force(key, blob, settings) for key in KEYS))
+    return Policy(*(in_force(key, blob, settings, own=own) for key in KEYS))
 
 
 def values_in_force(blob, settings=None) -> dict:

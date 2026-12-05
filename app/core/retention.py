@@ -614,6 +614,16 @@ def run_sso_freshness(p: Pass) -> JobResult:
     return JobResult()
 
 
+def run_rollback_markers(p: Pass) -> JobResult:
+    """The rows that stop an earlier release while this one holds state it would open again
+    (app/core/rollback_markers.py), brought in line in a transaction of their own: a state that ends with time (a
+    temporary credential's end) leaves its row until this pass. Deletes nothing."""
+    from app.core import rollback_markers
+    with p.transaction() as db:
+        rollback_markers.sync_all(db, now=p.now)
+    return JobResult()
+
+
 def archive_audit_rows(p: Pass) -> JobResult:
     """Audit days older than the row window, moved whole into compressed daily blocks once checked against
     their seals (app/core/audit_archive.py). Deletes nothing, so the hold does not stop it."""
@@ -640,6 +650,8 @@ JOBS: list[Job] = [
         prune_owner_notices, held=True),
     Job("rate_limit_records", "Sign-in throttle records", prune_rate_limit_records),
     Job("invitations", "Invitations that ended 30 days ago", prune_invitations),
+    Job("rollback_markers", "The rows that stop an earlier release while this one holds state it would open again",
+        run_rollback_markers),
     Job("one_time_proofs", "Reset links and one-time codes that ended 30 days ago", prune_one_time_proofs),
     Job("notifications", "Notifications older than their window", prune_notifications),
     Job("retired_passkeys", "Passkeys retired 30 days ago", prune_retired_passkeys),

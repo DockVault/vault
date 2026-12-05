@@ -38,6 +38,7 @@ from sqlalchemy import text
 #   0x6273  app/core/one_at_a_time.py         the start's work and the background loops (below)
 #   0x6372  app/core/compliance_marker.py     the compliance records' marker
 #   0x6374  app/core/contacts.py              a pair's turn at their contact and their contact requests
+#   0x6762  app/core/rollback_markers.py      a row that stops an earlier release (one key per row)
 #   0x6976  app/core/host_accounts.py         the deployment's places (PLAN_MAX_USERS): accounts and invitations
 #   0x6978  app/core/background_maintenance.py  the database maintenance
 #   0x6c68  app/core/legal_holds.py           a hold or a case, and the deletions they hold back

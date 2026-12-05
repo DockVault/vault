@@ -1,0 +1,377 @@
+"""Keep an earlier release from starting while this release holds state that release would open again.
+
+Some of what this release stores, an earlier one cannot read: it would serve again what an operator closed, or set
+aside what a person chose. So while such state holds, a row stays in ``data_requirements`` (the table every release
+from 0.33.1 reads at its start, app/core/data_requirements.py: it refuses to start when a row names a version above
+its own, unless ALLOW_START_ON_NEWER_DATA is set), and ``dockvault.py update`` refuses the rollback, naming the row
+(app/core/host_compliance.py, downgrade_blockers). Each row says why and how to undo it with this release.
+
+The rows (ROWS), each with the question that says whether its state holds now (holds):
+
+- ``admin-surface-on-demand``: the last start served the administration only on demand (ADMIN_SURFACE=on_demand,
+  recorded by app/core/surface_mode.py). An earlier release ignores the setting and serves the administration at the
+  web address.
+- ``deployment-profile-personal``: the last start ran DEPLOYMENT_PROFILE=personal (recorded by
+  app/core/deployment_profile.py). An earlier release knows no profile and opens again everything it holds.
+- ``credentials-without-administrator-power``: a temporary credential made where administrator power did not apply
+  (``minted_with_admin_power`` false) is still in force, and its owner holds the administrator role. An earlier
+  release knows no such flag and gives its sessions the owner's power. "In force" is what an earlier release still
+  accepts: active, its connection not finished, and neither its validity nor its lifetime over.
+- ``discovery-and-reach-narrowed``: the deployment's own discovery policy (in .env, or saved in the settings) is
+  narrower than an earlier release's, which lets anyone find anyone by the start of a name and share with anyone. The
+  personal profile's own values are its row's, not this one's.
+
+How a row keeps in step with its state. sync(db, key) answers the question in the caller's transaction and writes
+the row (recording_marker.write_row, the shared upsert) or removes it. It first takes a lock of its own for the row
+(LOCK_CLASS, held to the end of the transaction), after the state was written: of two transactions that change the state
+at once, the later one asks only once the earlier one has committed, so it sees both changes. On other databases
+there is one writer at a time anyway.
+
+It runs:
+
+- just before each commit of a session whose transaction changed the state through the ORM (a session listener notes
+  the change at each flush and at the commit: install()), as the last thing the transaction does, after every other
+  lock it takes; a statement that changes the state without the ORM marks its session itself (touch). A row is so
+  written and removed in the transaction of the change: one rolled back leaves no row behind.
+- at each start (check_at_start), after the start recorded the profile and the way it serves the administration, and
+  before anything is served: the rows read from .env and from those records.
+- by every pass of the pruner (app/core/retention.py): a state that ends with time (a credential's end) leaves its
+  row until then.
+- before downgrade_blockers answers (in_line): what it names is the state now.
+
+A release older than the reader of that table (before 0.33.1) is not protected by these rows.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Callable, Optional
+
+from sqlalchemy import text
+
+TABLE = "data_requirements"
+# The first release that keeps these rows: the oldest that can be gone back to while their state holds.
+INTRODUCED = "0.37.0"
+# The rows' lock: (LOCK_CLASS, the row's place in ROWS), taken by sync() in that order.
+LOCK_CLASS = 0x6762
+
+ADMIN_ON_DEMAND = "admin-surface-on-demand"
+PERSONAL_PROFILE = "deployment-profile-personal"
+CREDENTIALS = "credentials-without-administrator-power"
+DISCOVERY = "discovery-and-reach-narrowed"
+
+# Where the session keeps the rows its transaction must bring in line before it commits.
+_TOUCHED = "rollback_markers.touched"
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def _postgres(db) -> bool:
+    bind = db.get_bind()
+    return bind is not None and bind.dialect.name == "postgresql"
+
+
+# --------------------------------------------------------------------------- the questions
+
+def _on_demand(db, now) -> bool:
+    from app.core import surface_mode
+    return surface_mode.recorded_mode(db) == "on_demand"
+
+
+def _personal(db, now) -> bool:
+    from app.core import deployment_profile
+    return deployment_profile.recorded(db) == deployment_profile.PERSONAL
+
+
+# A temporary credential in force as an earlier release (0.36.1) checks one at each request and each SFTP operation:
+# active, its connection not finished, and now within its validity and its lifetime (each skipped when unset). A
+# session of it never outlives those, so the credential's own columns answer. Its owner's role is ADMIN as stored.
+CREDENTIALS_SQL = ("SELECT 1 FROM temporary_credentials t JOIN users u ON u.id = t.user_id "
+                   "WHERE t.minted_with_admin_power = false AND u.role = 'ADMIN' AND t.is_active = true "
+                   "AND t.slot_released_at IS NULL AND (t.deactivate_at IS NULL OR t.deactivate_at >= :now) "
+                   "AND (t.expires_at IS NULL OR t.expires_at >= :now) LIMIT 1")
+
+
+def _with_now(sql: str):
+    from sqlalchemy import DateTime, bindparam
+    return text(sql).bindparams(bindparam("now", type_=DateTime()))
+
+
+def _credentials(db, now) -> bool:
+    return db.execute(_with_now(CREDENTIALS_SQL), {"now": now}).first() is not None
+
+
+def discovery_narrowed(policy) -> bool:
+    """Whether the discovery ``policy`` (contacts.Policy) lets fewer people find or reach a person than an earlier
+    release does."""
+    from app.core import contacts
+    return (policy.discovery != contacts.PREFIX or policy.contacts_only is True
+            or policy.reachable == contacts.CONTACTS or policy.findable != contacts.ANYONE)
+
+
+def _discovery(db, now) -> bool:
+    from app.core import contacts
+    return discovery_narrowed(contacts.policy(db, own=True))
+
+
+# --------------------------------------------------------------------------- the rows
+
+@dataclass(frozen=True)
+class Row:
+    key: str
+    reason: str
+    undo: str
+    holds: Callable
+    # The tables the question reads: a database without one of them holds nothing of the row.
+    tables: tuple = ()
+
+
+_THEN_START = "then start DockVault {version} or later once so it removes this marker."
+
+ROWS = (
+    Row(ADMIN_ON_DEMAND,
+        "The administration runs only on demand from the host (ADMIN_SURFACE=on_demand). A release before "
+        "{introduced} ignores the setting and serves the administration at the web address.",
+        "If DEPLOYMENT_PROFILE=personal is set, set it to standard first (personal does not start otherwise), which "
+        "opens again what that profile holds: sign-up and invitations as stored, each person's limits and extras, "
+        "search by the start of a name, temporary credentials and SFTP. Then set ADMIN_SURFACE=combined, or remove "
+        "the line, and start DockVault {version} or later once so it removes this marker: that start serves the "
+        "administration at the web address again and signs everyone out.",
+        _on_demand, ("system_settings",)),
+    Row(PERSONAL_PROFILE,
+        "This deployment runs DEPLOYMENT_PROFILE=personal: no sign-up or invitations in the app, each person's limits "
+        "and extras from the host, people found by exact username and shared with as contacts only, no temporary "
+        "credentials or SFTP. A release before {introduced} knows no profile and opens all of it again.",
+        "Set DEPLOYMENT_PROFILE=standard, so the settings as stored apply again (ADMIN_SURFACE may stay on_demand), "
+        + _THEN_START,
+        _personal, ("system_settings",)),
+    Row(CREDENTIALS,
+        "Temporary credentials of administrators made where administrator power did not apply are still in force. A "
+        "release before {introduced} would give their sessions administrator power.",
+        "Revoke those temporary credentials, or wait until they end, " + _THEN_START,
+        _credentials, ("temporary_credentials", "users")),
+    Row(DISCOVERY,
+        "This deployment narrows who may find and reach whom (DIRECTORY_DISCOVERY, SHARE_WITH_CONTACTS_ONLY, "
+        "DEFAULT_FINDABLE_BY or DEFAULT_REACHABLE_BY, in .env or saved in the settings). A release before "
+        "{introduced} knows none of them: anyone finds anyone by the start of a name and may share with anyone.",
+        "Remove those lines from .env and set the four back in the settings (prefix, off, anyone, anyone), "
+        + _THEN_START,
+        _discovery, ("system_settings",)),
+)
+BY_KEY = {row.key: row for row in ROWS}
+KEYS = tuple(row.key for row in ROWS)
+
+
+def required_version() -> str:
+    """The version the rows ask for: the release that introduced them, or this build's own version when it is an
+    earlier one (a build made before the release must still start on its own data)."""
+    from app.core import recording_marker
+    running = recording_marker.running_version()
+    have = recording_marker._parse(running)
+    return running if have is not None and have < recording_marker._parse(INTRODUCED) else INTRODUCED
+
+
+def texts(key: str) -> tuple:
+    """(reason, undo) of the row ``key``, as written."""
+    row = BY_KEY[key]
+    version = required_version()
+    return row.reason.format(introduced=INTRODUCED), row.undo.format(version=version)
+
+
+_FOUND: dict = {}
+
+
+def _has_table(db, table: str) -> bool:
+    """Whether ``db``'s database has ``table``, asked on the session's own connection (a connection of the pool,
+    returned with a rollback, would end the transaction on a database of one connection); remembered per engine once
+    found."""
+    import weakref
+    from sqlalchemy import inspect as sa_inspect
+    engine = getattr(db.get_bind(), "engine", None)
+    found = _FOUND.setdefault(table, weakref.WeakSet())
+    if engine is not None and engine in found:
+        return True
+    if not sa_inspect(db.connection()).has_table(table):
+        return False
+    if engine is not None:
+        found.add(engine)
+    return True
+
+
+def _readable(db, row: Row) -> bool:
+    return all(_has_table(db, table) for table in row.tables)
+
+
+def holds(db, key: str, *, now: Optional[datetime] = None) -> bool:
+    """Whether the state of the row ``key`` holds now, read from ``db``."""
+    row = BY_KEY[key]
+    return _readable(db, row) and bool(row.holds(db, now or _utcnow()))
+
+
+def _take_turn(db, key: str) -> None:
+    if not _postgres(db):
+        return
+    from app.core import settings_store
+    db.execute(text("SELECT pg_advisory_xact_lock(:c, :k)"), {"c": LOCK_CLASS, "k": KEYS.index(key) + 1})
+    settings_store.forget(db)
+
+
+def sync(db, key: str, *, now: Optional[datetime] = None) -> bool:
+    """Bring the row ``key`` in line with its state, in the caller's transaction (the caller commits), under the
+    row's lock: written while the state holds, removed otherwise. Returns whether the row is there."""
+    from app.core import recording_marker
+    when = now or _utcnow()
+    _take_turn(db, key)
+    there = holds(db, key, now=when)
+    recording_marker._ensure_table(db)
+    if not there:
+        db.execute(text(f"DELETE FROM {TABLE} WHERE key = :key"), {"key": key})
+        return False
+    reason, undo = texts(key)
+    recording_marker.write_row(db, key, required_version(), reason, undo, when)
+    return True
+
+
+def sync_all(db, *, now: Optional[datetime] = None) -> dict:
+    """sync() of every row, in their order. Returns {key: whether the row is there}."""
+    return {key: sync(db, key, now=now) for key in KEYS}
+
+
+def holding(db, *, now: Optional[datetime] = None) -> list:
+    """The keys of the rows whose state holds now, in their order."""
+    return [key for key in KEYS if holds(db, key, now=now)]
+
+
+def check_at_start() -> Optional[dict]:
+    """sync_all() in a transaction of its own, at the start. Never raises: a failure is said, and the pruner's next
+    pass syncs again. Returns {key: whether the row is there}, or None when it could not be checked."""
+    from app.core.database import get_db_context
+    try:
+        with get_db_context() as db:
+            there = sync_all(db)
+            db.commit()
+            return there
+    except Exception as exc:  # noqa: BLE001
+        print(f"Warning: the rollback markers were not brought in line ({type(exc).__name__})")
+        return None
+
+
+def in_line(db) -> Optional[list]:
+    """For downgrade_blockers: sync_all() in a transaction of its own, then None. When it cannot run, the keys whose
+    state holds (holding), so they are named all the same; [] when even that cannot be read. Never raises."""
+    import sys
+    try:
+        sync_all(db)
+        db.commit()
+        return None
+    except Exception as exc:  # noqa: BLE001 -- answered from the state, below
+        db.rollback()
+        print(f"Warning: the rollback markers were not brought in line ({type(exc).__name__}); naming them from "
+              "the state", file=sys.stderr)
+    try:
+        return holding(db)
+    except Exception as exc:  # noqa: BLE001
+        db.rollback()
+        print(f"Warning: the state behind the rollback markers was not read ({type(exc).__name__})",
+              file=sys.stderr)
+        return []
+
+
+# --------------------------------------------------------------------------- the transactions that change the state
+
+def touch(db, *keys: str) -> None:
+    """Have the rows ``keys`` brought in line just before ``db``'s transaction commits: for a statement that changes
+    their state without the ORM, which the session's listener does not see."""
+    info = getattr(db, "info", None)
+    if isinstance(info, dict):
+        info.setdefault(_TOUCHED, set()).update(keys)
+
+
+# The columns whose change moves a row's state, by table: (the rows a new object moves, the rows a deleted one moves,
+# {column: the rows its change moves}).
+_CHANGES = {
+    "temporary_credentials": ((CREDENTIALS,), (CREDENTIALS,),
+                              {column: (CREDENTIALS,) for column in (
+                                  "is_active", "slot_released_at", "deactivate_at", "expires_at",
+                                  "minted_with_admin_power", "user_id")}),
+    "users": ((), (CREDENTIALS,), {"role": (CREDENTIALS,)}),
+}
+# The rows of system_settings whose value moves a row's state, by key: the records of the last start, and the general
+# settings (the four discovery settings saved there).
+_SETTINGS = {"admin_surface_mode": (ADMIN_ON_DEMAND,), "deployment_profile": (PERSONAL_PROFILE,),
+             "global": (DISCOVERY,)}
+
+
+def _moved(obj, which: int) -> tuple:
+    """The rows a new (0), deleted (1) or changed (2) ``obj`` moves."""
+    from sqlalchemy import inspect as sa_inspect
+    table = getattr(type(obj), "__tablename__", None)
+    if table == "system_settings":
+        keys = _SETTINGS.get(getattr(obj, "key", None), ())
+        if which == 2 and keys and not sa_inspect(obj).attrs.value.history.has_changes():
+            return ()
+        return keys
+    rule = _CHANGES.get(table)
+    if rule is None:
+        return ()
+    if which < 2:
+        return rule[which]
+    state = sa_inspect(obj)
+    return tuple(key for column, keys in rule[2].items() if state.attrs[column].history.has_changes()
+                 for key in keys)
+
+
+def changed_rows(session) -> set:
+    """The rows the pending changes of ``session`` (new, changed and deleted objects) may move."""
+    found = set()
+    for objects, which in ((session.new, 0), (session.deleted, 1), (session.dirty, 2)):
+        for obj in objects:
+            found.update(_moved(obj, which))
+    return found
+
+
+def _before_flush(session, flush_context, instances) -> None:
+    found = changed_rows(session)
+    if found:
+        session.info.setdefault(_TOUCHED, set()).update(found)
+
+
+def _before_commit(session) -> None:
+    if session.in_nested_transaction():
+        return
+    found = changed_rows(session)
+    touched = session.info.get(_TOUCHED)
+    if not found and not touched:
+        return
+    session.flush()     # the transaction's last changes, so the questions read them
+    keys = set(session.info.pop(_TOUCHED, None) or ()) | found
+    now = _utcnow()
+    for key in KEYS:            # in their order: the rows' locks are always taken the same way
+        if key in keys:
+            sync(session, key, now=now)
+
+
+def _after_transaction_end(session, transaction) -> None:
+    # The outermost transaction ended: what it touched was synced by its commit, or rolled back with it.
+    if transaction.parent is None:
+        session.info.pop(_TOUCHED, None)
+
+
+# Set on the Session class once install() has added the listeners to it.
+_INSTALLED = "_rollback_markers_installed"
+
+
+def install() -> None:
+    """Listen on every session for the changes that move a row, and bring the rows in line before each commit.
+    Idempotent; app/core/models.py calls it when it is imported, before any session of the app exists (adding a
+    listener to the Session class while SQLAlchemy runs its listeners breaks that run: app/core/after_commit.py)."""
+    from sqlalchemy import event
+    from sqlalchemy.orm import Session
+    if getattr(Session, _INSTALLED, False):
+        return
+    event.listen(Session, "before_flush", _before_flush)
+    event.listen(Session, "before_commit", _before_commit)
+    event.listen(Session, "after_transaction_end", _after_transaction_end)
+    setattr(Session, _INSTALLED, True)

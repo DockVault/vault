@@ -1,0 +1,175 @@
+"""The rows that stop an earlier release, when two transactions change their state at once, on a real PostgreSQL in a
+throwaway container (docker; app/core/rollback_markers.py).
+
+  * an account is made an administrator while a credential without administrator power is made for it: neither
+    transaction alone finds the row's state (one sees a user's credential, the other an administrator without one),
+    so each must ask only once the other has committed. The row's turn (an advisory lock held to the commit) makes
+    the later one wait and then see both: the row is there. Without the turn neither writes it;
+  * a transaction that read the settings before it waited for the turn reads them again after it: a narrower
+    discovery saved meanwhile keeps the discovery row.
+
+tests/test_rollback_markers.py covers the rest offline.
+"""
+import secrets
+import shutil
+import socket
+import subprocess
+import threading
+import time
+import uuid
+from datetime import datetime, timedelta
+
+import pytest
+from sqlalchemy import create_engine, text
+from sqlalchemy.orm import sessionmaker
+
+from _bare_api_env import set_bare_api_env
+
+set_bare_api_env()
+
+from _throwaway_pg import reclaim_stale  # noqa: E402
+from app.core import models as m  # noqa: E402
+from app.core import recording_marker  # noqa: E402
+from app.core import rollback_markers as rbm  # noqa: E402
+from app.core import settings_store  # noqa: E402
+
+pytestmark = [pytest.mark.unit, pytest.mark.docker]
+
+_PG_NAME = "dvhx-pg-rollback-" + secrets.token_hex(4)
+_PG_PW = secrets.token_hex(16)
+
+
+@pytest.fixture(scope="module")
+def engine():
+    if shutil.which("docker") is None:
+        pytest.skip("docker not available")
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    reclaim_stale(_PG_NAME)
+    up = subprocess.run(["docker", "run", "-d", "--name", _PG_NAME, "-e", "POSTGRES_PASSWORD=" + _PG_PW,
+                         "-e", "POSTGRES_DB=rollbackdb", "-p", f"{port}:5432", "postgres:15-alpine"],
+                        capture_output=True, text=True)
+    if up.returncode != 0:
+        pytest.skip("could not start throwaway postgres: %s" % up.stderr[:200])
+    url = f"postgresql+psycopg2://postgres:{_PG_PW}@127.0.0.1:{port}/rollbackdb"
+    made = None
+    try:
+        last = None
+        for _ in range(45):
+            try:
+                made = create_engine(url)
+                with made.begin() as c:
+                    c.execute(text("SELECT 1"))
+                break
+            except Exception as exc:  # noqa: BLE001
+                last = exc
+                time.sleep(1)
+        else:
+            pytest.skip("throwaway postgres never accepted a connection: %r" % last)
+        m.Base.metadata.create_all(made)
+        yield made
+    finally:
+        if made is not None:
+            made.dispose()
+        subprocess.run(["docker", "rm", "-f", _PG_NAME], capture_output=True, text=True)
+
+
+@pytest.fixture
+def make(engine, monkeypatch):
+    monkeypatch.setattr(recording_marker, "running_version", lambda: "0.37.0")
+    with engine.begin() as c:
+        c.execute(text("DROP TABLE IF EXISTS data_requirements"))
+        c.execute(text("DELETE FROM temporary_credentials"))
+        c.execute(text("DELETE FROM users"))
+        c.execute(text("DELETE FROM system_settings"))
+    return sessionmaker(bind=engine, autoflush=False)
+
+
+def _rows(engine):
+    with engine.connect() as c:
+        if c.execute(text("SELECT to_regclass('data_requirements')")).scalar() is None:
+            return set()
+        return {r[0] for r in c.execute(text("SELECT key FROM data_requirements"))}
+
+
+def _waiting_for_the_turn(engine) -> bool:
+    with engine.connect() as c:
+        return c.execute(text("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted "
+                              "AND classid = :c"), {"c": rbm.LOCK_CLASS}).scalar() > 0
+
+
+def test_a_promotion_and_a_credential_made_at_once_keep_the_row(make, engine, monkeypatch):
+    """Mutation: _take_turn doing nothing leaves no row (and the second commit never waits): caught."""
+    setup = make()
+    xavier = m.User(id=uuid.uuid4(), username="xavier", password_hash="x", role=m.RoleEnum.USER, is_active=True)
+    setup.add(xavier)
+    setup.commit()
+    xid = xavier.id
+    setup.close()
+
+    asked, go, out = threading.Event(), threading.Event(), {}
+    real = rbm.sync
+
+    def held(db, key, **kw):
+        there = real(db, key, **kw)
+        if threading.current_thread().name == "mint" and key == rbm.CREDENTIALS:
+            out["mint_saw"] = there
+            asked.set()
+            go.wait(20)
+        return there
+    monkeypatch.setattr(rbm, "sync", held)
+
+    def mint():
+        db = make()
+        try:
+            now = datetime.utcnow()
+            db.add(m.TemporaryCredential(user_id=xid, temp_username="t-" + uuid.uuid4().hex[:10],
+                                         credential_hash="x", minted_with_admin_power=False, is_active=True,
+                                         deactivate_at=now + timedelta(minutes=30),
+                                         expires_at=now + timedelta(minutes=30)))
+            db.commit()
+        finally:
+            db.close()
+
+    def promote():
+        db = make()
+        try:
+            db.get(m.User, xid).role = m.RoleEnum.ADMIN
+            db.commit()
+            out["promoted"] = True
+        finally:
+            db.close()
+
+    first = threading.Thread(target=mint, name="mint")
+    first.start()
+    assert asked.wait(20), "the mint never reached its row"
+    second = threading.Thread(target=promote, name="promote")
+    second.start()
+    deadline = time.monotonic() + 10
+    while not _waiting_for_the_turn(engine) and second.is_alive() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    out["second_waited"] = second.is_alive() and _waiting_for_the_turn(engine)
+    go.set()
+    first.join(30)
+    second.join(30)
+    assert out == {"mint_saw": False, "second_waited": True, "promoted": True}
+    assert rbm.CREDENTIALS in _rows(engine)
+
+
+def test_the_settings_are_read_again_after_the_turn(make, engine):
+    """A transaction that read the settings (they are kept for the rest of it) and then waits for the row's turn reads
+    them again: a narrower discovery saved meanwhile keeps the row. Mutation: dropping settings_store.forget from
+    _take_turn answers from what it read first, and removes the row: caught."""
+    reader = make()
+    assert settings_store.global_settings(reader) == {}
+    saver = make()
+    settings_store.write(saver, "global", {"directory_discovery": "exact_username"})
+    saver.commit()
+    saver.close()
+    assert rbm.DISCOVERY in _rows(engine)
+    assert rbm.sync(reader, rbm.DISCOVERY) is True
+    reader.commit()
+    reader.close()
+    assert rbm.DISCOVERY in _rows(engine)

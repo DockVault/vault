@@ -369,7 +369,9 @@ def test_the_text_on_older_images_names_every_record_kept_in_data_requirements()
     writes = re.compile(r"INSERT INTO \{(?:\w+\.)?TABLE\} \(key, requires_at_least|\bwrite_row\(")
     writers = sorted(path.relative_to(ROOT).as_posix() for path in (ROOT / "app").rglob("*.py")
                      if writes.search(path.read_text(encoding="utf-8")))
-    assert writers == sorted(named)
+    # The rows of 0.37.0's state an earlier release would open again, one module for all of them, are named by 0.37.0's
+    # text (tests/test_release_conditions_0_37.py).
+    assert writers == sorted([*named, "app/core/rollback_markers.py"])
     assert len({key for key, _words in named.values()}) == len(named)
     text = rc.SUMMARY["older-images-refuse-newer-data"]
     for path, (key, words) in named.items():

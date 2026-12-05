@@ -104,6 +104,9 @@ def backfill_released_slots(db) -> int:
         {TemporaryCredential.slot_released_at: func.coalesce(TemporaryCredential.used_at, now)},
         synchronize_session=False,
     )
+    # Ends credentials' force without the ORM: their rollback row is brought in line at the commit.
+    from app.core import rollback_markers
+    rollback_markers.touch(db, rollback_markers.CREDENTIALS)
     from app.core import settings_store
     settings_store.write(db, _BACKFILL_MARKER_KEY, {"rows": updated})
     db.commit()
@@ -194,6 +197,9 @@ def release_expired_slots(db, cred_model, now: datetime) -> int:
     records the finished state and bounds a SIGKILL orphan. Idempotent (only unreleased rows), and it
     never touches ``is_used``. Returns rows released."""
     from sqlalchemy import func
+    # Ends credentials' force without the ORM: their rollback row is brought in line at the commit.
+    from app.core import rollback_markers
+    rollback_markers.touch(db, rollback_markers.CREDENTIALS)
     return (
         db.query(cred_model)
         .filter(
