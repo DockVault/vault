@@ -285,6 +285,15 @@ API_CATALOG = {
                 role_requirement=RoleRequirement.ADMIN,
                 ui_widgets=["stat-users", "stat-temp-creds", "events-feed"]
             ),
+            APIEndpoint(
+                method="GET",
+                path="/dashboard/summary",
+                function_name="get_dashboard_summary",
+                description="Get the dashboard's counts of accounts, active temporary credentials and pending "
+                            "invitations (admin only)",
+                role_requirement=RoleRequirement.ADMIN,
+                ui_widgets=["stat-users", "stat-temp-creds"]
+            ),
         ]
     ),
     

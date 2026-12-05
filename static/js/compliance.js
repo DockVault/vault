@@ -1556,12 +1556,14 @@
         who.focus();
     }
 
-    // An account's id from its username, through the administrators' user list.
+    // An account's id from its username, whatever its case: the administrators' directory is asked for that name
+    // alone (never the whole list of accounts); an exact match is preferred when two names differ only in case.
     async function accountId(username) {
         if (!username) throw problem(0, null, 'Give the account\'s username.');
-        const users = await cmp('/users');
+        const users = await cmp('/api/user-management/users?limit=10&username=' + encodeURIComponent(username));
         const list = Array.isArray(users) ? users : (users && (users.users || users.items)) || [];
-        const found = list.find((u) => String(u.username).toLowerCase() === username.toLowerCase());
+        const found = list.find((u) => String(u.username) === username)
+            || list.find((u) => String(u.username).toLowerCase() === username.toLowerCase());
         if (!found) throw problem(404, null, 'No account is called ' + username + '.');
         return found.id;
     }

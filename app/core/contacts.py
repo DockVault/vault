@@ -830,17 +830,20 @@ def remove(db, me_id, other_id) -> bool:
 
 # --------------------------------------------------------------------------- the lists
 
-def contacts_of(db, me_id) -> list:
+def contacts_of(db, me_id, page=None):
     """``me_id``'s contacts that are active, by username: [{"id", "username", "since"}]. A suspended one is left
-    out until it is active again."""
+    out until it is active again. With ``page`` (app/core/paging.py): (that page of them, how many there are)."""
     from sqlalchemy import and_, or_
+    from app.core import paging
     from app.core.models import Contact, User
-    rows = (db.query(User.id, User.username, Contact.created_at)
-            .join(Contact, or_(and_(Contact.user_a_id == me_id, Contact.user_b_id == User.id),
-                               and_(Contact.user_b_id == me_id, Contact.user_a_id == User.id)))
-            .filter(User.is_active == True)  # noqa: E712
-            .order_by(User.username).all())
-    return [{"id": str(uid), "username": name, "since": _iso(since)} for uid, name, since in rows]
+    query = (db.query(User.id, User.username, Contact.created_at)
+             .join(Contact, or_(and_(Contact.user_a_id == me_id, Contact.user_b_id == User.id),
+                                and_(Contact.user_b_id == me_id, Contact.user_a_id == User.id)))
+             .filter(User.is_active == True)  # noqa: E712
+             .order_by(User.username, User.id))
+    rows, total = paging.take(query, page) if page is not None else (query.all(), None)
+    listed = [{"id": str(uid), "username": name, "since": _iso(since)} for uid, name, since in rows]
+    return listed if page is None else (listed, total)
 
 
 def requests_of(db, me_id) -> dict:

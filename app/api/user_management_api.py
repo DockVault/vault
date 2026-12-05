@@ -312,6 +312,10 @@ async def list_users(
     is_active: Optional[bool] = Query(None, description="Filter by active status"),
     is_locked: Optional[bool] = Query(None, description="Filter by locked status"),
     internal_only: bool = Query(False, description="Leave out external accounts"),
+    ids: Optional[List[uuid.UUID]] = Query(None, description="Only these accounts (at most 1000): a picker that "
+                                                              "names the people it already holds"),
+    username: Optional[str] = Query(None, max_length=255, description="Only the account of this username, "
+                                                                      "whatever its case"),
     skip: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=1000),
     current_user: User = Depends(get_current_user),
@@ -319,7 +323,9 @@ async def list_users(
 ):
     """List all users with filtering and search (supports ETag for conditional updates). ``internal_only`` leaves
     external accounts out before the page is cut, so a picker of the administration's that asks for ten people gets
-    ten it can offer (the people /users/search finds: active and not external)."""
+    ten it can offer (the people /users/search finds: active and not external). ``ids`` keeps the named accounts
+    only, so a picker shows the names of the people it holds without loading everyone; ``username`` the account of
+    that name, whatever its case, so a form that is given a name finds its account the same way."""
 
     # USER_VIEW is admin-only by default; a fleet-wide user listing has no "own" subset, so if an
     # operator grants USER_VIEW to a non-admin, restrict the listing to admins (mirrors the
@@ -330,6 +336,12 @@ async def list_users(
     query = db.query(User)
     
     # Apply filters
+    if isinstance(ids, (list, tuple, set, frozenset)):
+        if len(ids) > 1000:
+            raise HTTPException(status_code=422, detail="At most 1000 ids at a time.")
+        query = query.filter(User.id.in_(ids))
+    if isinstance(username, str):
+        query = query.filter(func.lower(User.username) == func.lower(username))
     if search:
         search_pattern = f"%{_like_escape(search)}%"
         query = query.filter(

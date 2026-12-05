@@ -223,3 +223,36 @@ def test_a_notice_to_500_people_is_written_in_as_many_statements_as_one_to_50(de
                          {"k": f"share-{SIZES[1]}:%"}).scalar() == SIZES[1]
         assert c.execute(text("SELECT count(*) FROM notifications WHERE user_id = :a AND dedup_key LIKE 'share-%'"),
                          {"a": d.admin}).scalar() == 0
+
+
+# --------------------------------------------------------------------------- the pages, where ties have no order
+
+PAGED = [("GET /users", "/users", "users", None), ("GET /temp-creds/list", "/temp-creds/list", "credentials", None),
+         ("GET /invites", "/invites", "invites", None), ("GET /groups/{id}", "group", "members", "members"),
+         ("GET /shares/{id}/claims", "claims", "claims", None)]
+
+
+def test_walking_each_page_at_500_people_meets_every_row_once(deployment, measured):
+    """Every account, credential, invitation, membership and claim of the 500 was made in one transaction with
+    one timestamp, so their order column ties: only the id at the end of each paged order keeps the pages from
+    repeating and losing rows (PostgreSQL gives tied rows in no fixed order between two LIMITs)."""
+    import json
+    d = deployment
+    paths = {"group": f"/groups/{d.everyone}", "claims": f"/shares/{d.share}/claims"}
+    for name, path, key, inner in PAGED:
+        path = paths.get(path, path)
+        status, _h, body, _t, _s = lw.answer(d, d.admin, "GET", path)
+        assert status == 200, (name, status)
+        whole = json.loads(body)
+        whole = whole if inner is None else whole[inner]
+        ids = [row.get("id") or row.get("user_id") for row in whole]
+        seen, skip = [], 0
+        while skip < len(whole):
+            status, _h, body, _t, _s = lw.answer(d, d.admin, "GET", path, f"skip={skip}&limit=37".encode())
+            assert status == 200, (name, status, body[:200])
+            page = json.loads(body)
+            assert page["total"] == len(whole), (name, page["total"], len(whole))
+            seen.extend(row.get("id") or row.get("user_id") for row in page[key])
+            skip += 37
+        assert len(seen) == len(set(seen)) == len(ids) and set(seen) == set(ids), (
+            name, len(seen), len(set(seen)), len(ids))

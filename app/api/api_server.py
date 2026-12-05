@@ -49,6 +49,8 @@ from app.core.auth_offload import (
     auth_offload_slot, run_offloaded, FIRE_OFFLOOP_LIMIT, _offload_executor)
 from app.core.chunk_cleanup import fail_chunk_session
 from app.core.session_hash_utils import hash_session_token
+from app.core.paging import Page, page_of
+from app.core import paging
 from app.core.models import User, RoleEnum, PermissionEnum, VaultPermissionEnum, Vault, File, Folder, Group, user_groups, ChunkedUploadSession, UserPreference, ShareTag, Share, ShareClaim, RetiredObjectId, VaultStorageGrant, SchemaStep, NoteLinkTag, NoteLink, PublicLink, ReceiverTag, Receiver, ReceiverUploadSession, SecondFactorEnrollment, SecondFactorRecoveryCode, SecondFactorAction, PendingLogin
 from app.core import sharing_policy
 from app.core import note_link_policy
@@ -5938,15 +5940,19 @@ async def create_invite(
 async def list_invites(
     current_user: User = Depends(require_interactive_admin),
     db: Session = Depends(get_db),
+    page: Optional[Page] = Depends(page_of),
 ):
-    """List invitations with server-derived status. Never returns the token hash or plaintext."""
+    """List invitations with server-derived status, newest first. Never returns the token hash or plaintext.
+    With ``limit`` a page of them (app/core/paging.py): ``{"invites": [...], "total", "skip", "limit"}``."""
+    page = paging.asked(page)
     from app.core.models import AccountInvitation
     now = datetime.utcnow()
-    rows = db.query(AccountInvitation).order_by(AccountInvitation.created_at.desc()).all()
+    query = db.query(AccountInvitation).order_by(AccountInvitation.created_at.desc(), AccountInvitation.id)
+    rows, total = paging.take(query, page) if page is not None else (query.all(), None)
     # Who invited, by name, for the pending list (an administrator reads it; the names are other accounts').
     inviter_ids = {i.created_by for i in rows if i.created_by}
     inviters = dict(db.query(User.id, User.username).filter(User.id.in_(inviter_ids)).all()) if inviter_ids else {}
-    return [{
+    out = [{
         "id": str(i.id), "username": i.username, "email": i.email, "role": i.role,
         "token_prefix": i.token_prefix, "status": _invite_status(i, now),
         "expires_at": i.expires_at.isoformat(),
@@ -5956,6 +5962,7 @@ async def list_invites(
         "created_by": str(i.created_by) if i.created_by else None,
         "created_by_username": inviters.get(i.created_by) if i.created_by else None,
     } for i in rows]
+    return out if page is None else paging.envelope("invites", out, total, page)
 
 
 def _invite_email_refusal(pol, email):
@@ -10079,39 +10086,36 @@ async def create_temp_credentials(
 async def list_temp_credentials(
     request: Request,
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    page: Optional[Page] = Depends(page_of),
 ) -> Response:
     """
-    List all temporary credentials for the current user (admin can see all).
-    Now includes decrypted password for active credentials within validity window.
-    Also includes active session information for each credential.
-    
+    List all temporary credentials for the current user (admin can see all), newest first.
+    Also includes active session information for each credential. With ``limit`` a page of them
+    (app/core/paging.py): ``{"credentials": [...], "total", "skip", "limit"}``.
+
     Performance: Supports ETag caching to reduce redundant data transfer.
     Returns 304 Not Modified when data unchanged.
     """
+    page = paging.asked(page)
     from app.core.models import TemporaryCredential, ActiveSession
     from datetime import datetime
     from app.core import temp_cred_slot
-    
+
     # A temp session (scoped OR legacy NULL-scope) sees only the credentials IT created —
     # never the whole deployment's, even though a NULL-scope temp cred keeps the admin role.
     # A degraded temp session whose cred id could not be loaded fails closed (empty).
     # Otherwise: admins see all, users see their own.
+    query = db.query(TemporaryCredential)
     if getattr(current_user, '_is_temp_session', False):
         _my_cred_id = getattr(current_user, '_temp_cred_id', None)
-        temp_creds = (
-            db.query(TemporaryCredential).filter(
-                TemporaryCredential.created_by_temp_credential_id == _my_cred_id
-            ).order_by(TemporaryCredential.created_at.desc()).all()
-            if _my_cred_id is not None else []
-        )
-    elif acts_as_admin(current_user):
-        temp_creds = db.query(TemporaryCredential).order_by(TemporaryCredential.created_at.desc()).all()
-    else:
-        temp_creds = db.query(TemporaryCredential).filter(
-            TemporaryCredential.user_id == current_user.id
-        ).order_by(TemporaryCredential.created_at.desc()).all()
-    
+        query = (query.filter(TemporaryCredential.created_by_temp_credential_id == _my_cred_id)
+                 if _my_cred_id is not None else query.filter(sqlalchemy.false()))
+    elif not acts_as_admin(current_user):
+        query = query.filter(TemporaryCredential.user_id == current_user.id)
+    query = query.order_by(TemporaryCredential.created_at.desc(), TemporaryCredential.id)
+    temp_creds, total = paging.take(query, page) if page is not None else (query.all(), None)
+
     result = []
     now = datetime.now(timezone.utc)  # Use timezone-naive to match database
 
@@ -10197,7 +10201,8 @@ async def list_temp_credentials(
     
     # Use conditional response with ETag to reduce traffic
     from app.core.response_hash_utils import handle_conditional_response
-    return handle_conditional_response(request, result)
+    return handle_conditional_response(
+        request, result if page is None else paging.envelope("credentials", result, total, page))
 
 
 
@@ -11714,12 +11719,18 @@ def _load_groups_of(db: Session, users) -> None:
 @require_endpoint_permission("USER_VIEW")
 async def list_users(
     current_user: User = Depends(require_interactive_admin),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    page: Optional[Page] = Depends(page_of),
 ):
     """
-    List all users (admin only).
+    List all users (admin only). With ``limit`` a page of them, newest first (app/core/paging.py):
+    ``{"users": [...], "total", "skip", "limit"}``, each row as in the whole list.
     """
-    users = db.query(User).all()
+    page = paging.asked(page)
+    if page is None:
+        users, total = db.query(User).all(), None
+    else:
+        users, total = paging.take(db.query(User).order_by(User.created_at.desc(), User.id), page)
     user_ids = [u.id for u in users]
     # Each account's groups (the list's groups column), in one more query, not one per account.
     _load_groups_of(db, users)
@@ -11791,7 +11802,10 @@ async def list_users(
             item.password_set_by_other = {"by": setters.get(user.password_set_by),
                                           "at": user.password_set_by_other_at.isoformat() + "Z"}
         result.append(item)
-    return result
+    if page is None:
+        return result
+    from fastapi.encoders import jsonable_encoder
+    return JSONResponse(content=jsonable_encoder(paging.envelope("users", result, total, page)))
 
 
 @app.get("/users/me", response_model=UserResponse)
@@ -15442,20 +15456,21 @@ async def create_group(
 async def get_group(
     group_id: uuid.UUID,
     current_user: User = Depends(require_interactive_admin),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    page: Optional[Page] = Depends(page_of),
 ):
-    """Group detail: members (with their per-group role) and direct sub-groups."""
+    """Group detail: members (with their per-group role, by username) and direct sub-groups. With ``limit`` a
+    page of the members (app/core/paging.py): the same detail with ``total`` (the members), ``skip`` and
+    ``limit``."""
+    page = paging.asked(page)
     from sqlalchemy import select
     group = db.query(Group).filter(Group.id == group_id).first()
     if not group:
         raise HTTPException(status_code=404, detail="Group not found")
     members_map, children_map = _group_counts(db)
-    rows = db.execute(
-        select(User, user_groups.c.group_role)
-        .join(user_groups, User.id == user_groups.c.user_id)
-        .where(user_groups.c.group_id == group_id)
-        .order_by(User.username)
-    ).all()
+    query = db.query(User, user_groups.c.group_role).join(user_groups, User.id == user_groups.c.user_id).filter(
+        user_groups.c.group_id == group_id).order_by(User.username, User.id)
+    rows, total = paging.take(query, page) if page is not None else (query.all(), None)
     members = [
         GroupMemberRef(id=u.id, username=u.username, email=u.email, role=u.role, group_role=gr or 'member')
         for (u, gr) in rows
@@ -15466,8 +15481,13 @@ async def get_group(
     ]
     base = _group_to_response(group, members_map, children_map)
     from app.services import sso_group_mappings
-    return GroupDetailResponse(**base.model_dump(), members=members, children=children,
-                               sso_group_mappings=sso_group_mappings.naming(db, group.id))
+    detail = GroupDetailResponse(**base.model_dump(), members=members, children=children,
+                                 sso_group_mappings=sso_group_mappings.naming(db, group.id))
+    if page is None:
+        return detail
+    from fastapi.encoders import jsonable_encoder
+    body = jsonable_encoder(detail)
+    return JSONResponse(content=paging.envelope("members", body.pop("members"), total, page, **body))
 
 
 @app.patch("/groups/{group_id}", response_model=GroupResponse)
@@ -16877,19 +16897,27 @@ def _notelink_admin_dict(link, tag, owner) -> dict:
 async def admin_list_note_links(
     current_user: User = Depends(require_interactive_admin),
     db: Session = Depends(get_db),
+    page: Optional[Page] = Depends(page_of),
 ):
     """List ALL public note links across every user (interactive-admin), so an admin can audit and
     revoke exposures. Newest first, capped; each row carries the owner + tag + status (NEVER the body
-    snapshot)."""
+    snapshot).
+    With ``limit`` a page of them, newest first (app/core/paging.py): ``total`` is then how many there are in
+    all, ``capped`` false, ``skip`` and ``limit`` added, and ``page_active_count`` (the active rows of the page) in
+    place of ``active_count``."""
+    page = paging.asked(page)
     _CAP = 1000
-    links = db.query(NoteLink).order_by(NoteLink.created_at.desc()).limit(_CAP).all()
+    query = db.query(NoteLink).order_by(NoteLink.created_at.desc(), NoteLink.id)
+    links, total = paging.take(query, page) if page is not None else (query.limit(_CAP).all(), None)
     tag_ids = {l.tag_id for l in links if l.tag_id}
     owner_ids = {l.owner_id for l in links}
     tags = {t.id: t for t in db.query(NoteLinkTag).filter(NoteLinkTag.id.in_(tag_ids)).all()} if tag_ids else {}
     owners = {u.id: u for u in db.query(User).filter(User.id.in_(owner_ids)).all()} if owner_ids else {}
     active = sum(1 for l in links if _notelink_status(l) == "active")
-    return {"links": [_notelink_admin_dict(l, tags.get(l.tag_id), owners.get(l.owner_id)) for l in links],
-            "active_count": active, "total": len(links), "capped": len(links) >= _CAP}
+    rows = [_notelink_admin_dict(l, tags.get(l.tag_id), owners.get(l.owner_id)) for l in links]
+    if page is not None:
+        return paging.envelope("links", rows, total, page, page_active_count=active, capped=False)
+    return {"links": rows, "active_count": active, "total": len(links), "capped": len(links) >= _CAP}
 
 
 @app.post("/admin/note-links/{link_id}/revoke")
@@ -17921,19 +17949,27 @@ async def delete_public_link(
 async def admin_list_public_links(
     current_user: User = Depends(require_interactive_admin),
     db: Session = Depends(get_db),
+    page: Optional[Page] = Depends(page_of),
 ):
     """List ALL public file/folder links across every user (interactive-admin), so an admin can audit
     and revoke exposures. Newest first, capped; each row carries owner/vault/target/tag/status/counters
-    (NEVER a token or URL)."""
+    (NEVER a token or URL).
+    With ``limit`` a page of them, newest first (app/core/paging.py): ``total`` is then how many there are in
+    all, ``capped`` false, ``skip`` and ``limit`` added, and ``page_active_count`` (the active rows of the page) in
+    place of ``active_count``."""
+    page = paging.asked(page)
     _CAP = 1000
-    links = db.query(PublicLink).order_by(PublicLink.created_at.desc()).limit(_CAP).all()
+    query = db.query(PublicLink).order_by(PublicLink.created_at.desc(), PublicLink.id)
+    links, total = paging.take(query, page) if page is not None else (query.limit(_CAP).all(), None)
     tag_ids = {l.tag_id for l in links if l.tag_id}
     owner_ids = {l.owner_id for l in links}
     tags = {t.id: t for t in db.query(NoteLinkTag).filter(NoteLinkTag.id.in_(tag_ids)).all()} if tag_ids else {}
     owners = {u.id: u for u in db.query(User).filter(User.id.in_(owner_ids)).all()} if owner_ids else {}
     active = sum(1 for l in links if _notelink_status(l) == "active")
-    return {"links": [_publiclink_admin_dict(l, tags.get(l.tag_id), owners.get(l.owner_id)) for l in links],
-            "active_count": active, "total": len(links), "capped": len(links) >= _CAP}
+    rows = [_publiclink_admin_dict(l, tags.get(l.tag_id), owners.get(l.owner_id)) for l in links]
+    if page is not None:
+        return paging.envelope("links", rows, total, page, page_active_count=active, capped=False)
+    return {"links": rows, "active_count": active, "total": len(links), "capped": len(links) >= _CAP}
 
 
 @app.post("/admin/public-links/{link_id}/revoke")
@@ -19157,18 +19193,26 @@ async def set_receiver_retention(
 async def admin_list_receivers(
     current_user: User = Depends(require_interactive_admin),
     db: Session = Depends(get_db),
+    page: Optional[Page] = Depends(page_of),
 ):
     """List ALL receivers across every user (interactive-admin) so an admin can audit and revoke them.
-    Newest first, capped; each row carries owner/vault/tag/status/counters (NEVER a token)."""
+    Newest first, capped; each row carries owner/vault/tag/status/counters (NEVER a token).
+    With ``limit`` a page of them, newest first (app/core/paging.py): ``total`` is then how many there are in
+    all, ``capped`` false, ``skip`` and ``limit`` added, and ``page_active_count`` (the active rows of the page) in
+    place of ``active_count``."""
+    page = paging.asked(page)
     _CAP = 1000
-    rows = db.query(Receiver).order_by(Receiver.created_at.desc()).limit(_CAP).all()
+    query = db.query(Receiver).order_by(Receiver.created_at.desc(), Receiver.id)
+    rows, total = paging.take(query, page) if page is not None else (query.limit(_CAP).all(), None)
     tag_ids = {r.tag_id for r in rows if r.tag_id}
     owner_ids = {r.owner_id for r in rows}
     tags = {t.id: t for t in db.query(ReceiverTag).filter(ReceiverTag.id.in_(tag_ids)).all()} if tag_ids else {}
     owners = {u.id: u for u in db.query(User).filter(User.id.in_(owner_ids)).all()} if owner_ids else {}
     active = sum(1 for r in rows if _receiver_status(r) == "active")
-    return {"receivers": [_receiver_admin_dict(r, tags.get(r.tag_id), owners.get(r.owner_id)) for r in rows],
-            "active_count": active, "total": len(rows), "capped": len(rows) >= _CAP}
+    listed = [_receiver_admin_dict(r, tags.get(r.tag_id), owners.get(r.owner_id)) for r in rows]
+    if page is not None:
+        return paging.envelope("receivers", listed, total, page, page_active_count=active, capped=False)
+    return {"receivers": listed, "active_count": active, "total": len(rows), "capped": len(rows) >= _CAP}
 
 
 @app.post("/admin/receivers/{receiver_id}/revoke")
@@ -20420,20 +20464,23 @@ async def list_share_claims(
     share_id: uuid.UUID,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    page: Optional[Page] = Depends(page_of),
 ):
     """The recipients who have claimed a share, for the creator's (or an admin's) management view —
     so they can see usage and kick a specific recipient. Creator/admin only (via _load_manageable_share,
     which also blocks temp sessions). Returns per-recipient id/username + download usage + revoked flag;
-    no tokens."""
+    no tokens. In the order they claimed it; with ``limit`` a page of them (app/core/paging.py):
+    ``{"claims": [...], "total", "skip", "limit"}``."""
+    page = paging.asked(page)
     share = _load_manageable_share(db, share_id, current_user)
-    rows = (
+    query = (
         db.query(ShareClaim, User.username)
         .join(User, User.id == ShareClaim.user_id)
         .filter(ShareClaim.share_id == share.id)
-        .order_by(ShareClaim.claimed_at.asc())
-        .all()
+        .order_by(ShareClaim.claimed_at.asc(), ShareClaim.id)
     )
-    return [{
+    rows, total = paging.take(query, page) if page is not None else (query.all(), None)
+    out = [{
         "user_id": str(c.user_id),
         "username": username,
         "download_count": c.download_count,
@@ -20442,6 +20489,7 @@ async def list_share_claims(
         "claimed_at": c.claimed_at.isoformat() if c.claimed_at else None,
         "last_access_at": c.last_access_at.isoformat() if c.last_access_at else None,
     } for c, username in rows]
+    return out if page is None else paging.envelope("claims", out, total, page)
 
 
 def _share_claim_dict(claim: ShareClaim, share: Share) -> dict:
@@ -20998,32 +21046,42 @@ def _get_owned_note(db, current_user, note_id):
 async def list_notes(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    page: Optional[Page] = Depends(page_of),
 ):
-    """My notes: the ones I authored plus received copies I have adopted. Favourites first."""
+    """My notes: the ones I authored plus received copies I have adopted. Favourites first, then the latest
+    changed. With ``limit`` a page of them (app/core/paging.py): ``{"notes": [...], "total", "skip", "limit"}``."""
+    page = paging.asked(page)
     from app.core.models import Note
     if _notes_denied_for_temp(current_user):
-        return {"notes": []}
-    rows = (db.query(Note)
-            .filter(Note.owner_id == current_user.id, Note.adopted.is_(True))
-            .order_by(Note.is_favorite.desc(), Note.updated_at.desc())
-            .all())
-    return {"notes": [_note_dict(n) for n in rows]}
+        return {"notes": []} if page is None else paging.envelope("notes", [], 0, page)
+    query = (db.query(Note)
+             .filter(Note.owner_id == current_user.id, Note.adopted.is_(True))
+             .order_by(Note.is_favorite.desc(), Note.updated_at.desc(), Note.id))
+    if page is None:
+        return {"notes": [_note_dict(n) for n in query.all()]}
+    rows, total = paging.take(query, page)
+    return paging.envelope("notes", [_note_dict(n) for n in rows], total, page)
 
 
 @app.get("/notes/received")
 async def list_received_notes(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    page: Optional[Page] = Depends(page_of),
 ):
-    """Notes other users sent me that I have not adopted yet ("sent to me")."""
+    """Notes other users sent me that I have not adopted yet ("sent to me"), newest first. With ``limit`` a page
+    of them (app/core/paging.py): ``{"notes": [...], "total", "skip", "limit"}``."""
+    page = paging.asked(page)
     from app.core.models import Note
     if _notes_denied_for_temp(current_user):
-        return {"notes": []}
-    rows = (db.query(Note)
-            .filter(Note.owner_id == current_user.id, Note.adopted.is_(False))
-            .order_by(Note.created_at.desc())
-            .all())
-    return {"notes": [_note_dict(n) for n in rows]}
+        return {"notes": []} if page is None else paging.envelope("notes", [], 0, page)
+    query = (db.query(Note)
+             .filter(Note.owner_id == current_user.id, Note.adopted.is_(False))
+             .order_by(Note.created_at.desc(), Note.id))
+    if page is None:
+        return {"notes": [_note_dict(n) for n in query.all()]}
+    rows, total = paging.take(query, page)
+    return paging.envelope("notes", [_note_dict(n) for n in rows], total, page)
 
 
 @app.post("/notes")
@@ -21821,11 +21879,17 @@ async def lookup_contact(
 async def list_contacts(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    page: Optional[Page] = Depends(page_of),
 ):
     """The caller's contacts that are active, by username: ``{"contacts": [{"id", "username", "since"}]}``. A
-    suspended contact is left out until it is active again."""
+    suspended contact is left out until it is active again. With ``limit`` a page of them (app/core/paging.py):
+    ``{"contacts": [...], "total", "skip", "limit"}``."""
+    page = paging.asked(page)
     _contacts_refusal(current_user)
-    return {"contacts": contacts.contacts_of(db, current_user.id)}
+    if page is None:
+        return {"contacts": contacts.contacts_of(db, current_user.id)}
+    listed, total = contacts.contacts_of(db, current_user.id, page)
+    return paging.envelope("contacts", listed, total, page)
 
 
 @app.delete("/contacts/{user_id}")
@@ -29293,6 +29357,30 @@ async def get_dashboard_stats(
         total_storage_bytes=total_storage,
         active_sessions=active_sessions
     )
+
+
+@app.get("/dashboard/summary")
+@require_endpoint_permission("DASHBOARD_VIEW")
+async def get_dashboard_summary(
+    current_user: User = Depends(require_interactive_admin),
+    db: Session = Depends(get_db),
+):
+    """The administrators' dashboard's counts, each counted by the database, so the dashboard need not load every
+    account, temporary credential and invitation to show three numbers: ``users`` (every account, as GET /users
+    lists them), ``temporary_credentials_active`` (the active ones of GET /temp-creds/list, which shows an
+    administrator every one) and ``invitations_pending`` (GET /invites' pending ones: not revoked, not accepted,
+    not expired). Admin only, like each of those lists."""
+    from sqlalchemy import func
+    from app.core.models import AccountInvitation, TemporaryCredential
+    now = datetime.utcnow()
+    return {
+        "users": int(db.query(func.count(User.id)).scalar() or 0),
+        "temporary_credentials_active": int(db.query(func.count(TemporaryCredential.id)).filter(
+            TemporaryCredential.is_active.is_(True)).scalar() or 0),
+        "invitations_pending": int(db.query(func.count(AccountInvitation.id)).filter(
+            AccountInvitation.revoked_at.is_(None), AccountInvitation.accepted_at.is_(None),
+            AccountInvitation.expires_at > now).scalar() or 0),
+    }
 
 
 def _end_web_session(db, session_token: str, user_id=None):

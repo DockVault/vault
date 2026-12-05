@@ -383,6 +383,7 @@ ROUTES = {
     "GET /compliance/me": ADMIN,
     "GET /compliance/vault-picker": ADMIN,
     "GET /dashboard/stats": ADMIN,
+    "GET /dashboard/summary": ADMIN,
     "GET /email/actions": ADMIN,
     "PUT /email/actions/{key}": ADMIN,
     "POST /email/actions/{key}/test": ADMIN,

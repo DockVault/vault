@@ -167,6 +167,19 @@ def lists_of(d):
         ("GET /api/dashboard/active-connections", admin, "/api/dashboard/active-connections", b""),
         ("GET /compliance/vault-picker", admin, "/compliance/vault-picker", b"owner=hoarder"),
         ("GET /dashboard/stats", admin, "/dashboard/stats", b""),
+        ("GET /dashboard/summary", admin, "/dashboard/summary", b""),
+        # A page of each list that grows with the people (app/core/paging.py).
+        ("GET /users (a page)", admin, "/users", b"limit=50"),
+        ("GET /temp-creds/list (admin, a page)", admin, "/temp-creds/list", b"limit=50"),
+        ("GET /invites (a page)", admin, "/invites", b"limit=50"),
+        ("GET /shares/{id}/claims (a page)", admin, f"/shares/{d.share}/claims", b"limit=50"),
+        ("GET /groups/{id} (a page)", admin, f"/groups/{d.everyone}", b"limit=50"),
+        ("GET /admin/note-links (a page)", admin, "/admin/note-links", b"limit=50"),
+        ("GET /admin/public-links (a page)", admin, "/admin/public-links", b"limit=50"),
+        ("GET /admin/receivers (a page)", admin, "/admin/receivers", b"limit=50"),
+        ("GET /notes/received (admin, a page)", admin, "/notes/received", b"limit=50"),
+        ("GET /notes (admin, a page)", admin, "/notes", b"limit=50"),
+        ("GET /contacts (person, a page)", person, "/contacts", b"limit=50"),
     ]
 
 
@@ -192,11 +205,18 @@ def _asgi(method, path, query=b""):
         await api.app(scope, receive, send)
     run_coroutine(drive(), timeout=120)
     start = next(x for x in sent if x["type"] == "http.response.start")
-    return start["status"], b"".join(x.get("body", b"") for x in sent if x["type"] == "http.response.body")
+    headers = {k.decode().lower(): v.decode() for k, v in start.get("headers", [])}
+    return start["status"], headers, b"".join(x.get("body", b"") for x in sent if x["type"] == "http.response.body")
 
 
 def ask(d, who, method, path, query=b""):
     """(status, statements on the requests' engine, seconds, bytes, the statements) of one request as ``who``."""
+    status, _headers, body, took, seen = answer(d, who, method, path, query)
+    return status, len(seen), took, len(body), seen
+
+
+def answer(d, who, method, path, query=b""):
+    """(status, headers, body, seconds, the statements on the requests' engine) of one request as ``who``."""
     factory = sessionmaker(bind=d.request_engine, autocommit=False, autoflush=False)
 
     def db_dep():
@@ -220,14 +240,14 @@ def ask(d, who, method, path, query=b""):
     sa.event.listen(d.request_engine, "before_cursor_execute", record)
     started = time.monotonic()
     try:
-        status, body = _asgi(method, path, query)
+        status, headers, body = _asgi(method, path, query)
     finally:
         took = time.monotonic() - started
         sa.event.remove(d.request_engine, "before_cursor_execute", record)
         api.app.dependency_overrides.pop(api.get_db, None)
         for door in doors:
             api.app.dependency_overrides.pop(door, None)
-    return status, len(seen), took, len(body), seen
+    return status, headers, body, took, seen
 
 
 def measure(d, sizes=SIZES, after_growth=None):
