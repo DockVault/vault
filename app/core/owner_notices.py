@@ -18,11 +18,12 @@ failure; a row that still fails is marked ``failed`` and raises a security alert
 stands. A crash between the step's commit and the send loses nothing: the row waits for the next pass, in this
 process or another. A message handed to SMTP just before a crash may go twice: at least once, never lost.
 
-The administration on demand runs no loop. A step committed there is sent by one pass of its own, on a thread
-started by the commit's wake (serve_wakes), under the same lock. A pass on a wake, in either process, asks again for
-the turn a few times while the other process holds it; after that the row goes at the next poll. The
-administration's stop waits a few seconds for its pass (stop_serving_wakes); a pass cut there may send a message
-twice, as after a crash.
+The administration on demand runs no loop, and neither does the host's compliance tool (app/core/host_compliance.py).
+A step committed in either is sent by one pass of its own, on a thread started by the commit's wake (serve_wakes),
+under the same lock. A pass on a wake, in any process, asks again for the turn a few times while another process
+holds it; after that the row goes at the next poll. The administration's stop waits a few seconds for its pass
+(stop_serving_wakes), and the tool waits for it within its time for background work before it exits; a pass cut
+there may send a message twice, as after a crash.
 
 Only the owners' notices go through the outbox. Administrators and the auditor are told after the commit, in the
 app, best effort, as before.
@@ -699,9 +700,9 @@ def wake() -> None:
 
 def serve_wakes() -> None:
     """Send the notices of a step committed in this process, which runs no sender loop (the administration on
-    demand). A wake starts a pass on a thread of its own unless one is under way; wakes during it add one pass more;
-    a pass asks for the sender's turn up to TURN_TRIES times. Without it those notices wait for the web process's
-    next poll. Idempotent."""
+    demand, the host's compliance tool). A wake starts a pass on a thread of its own unless one is under way; wakes
+    during it add one pass more; a pass asks for the sender's turn up to TURN_TRIES times. Without it those notices
+    wait for the web process's next poll. Idempotent."""
     global _serving_wakes
     _serving_wakes = True
 

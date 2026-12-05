@@ -204,6 +204,10 @@ def run(argv=None) -> int:
     with contextlib.redirect_stdout(sys.stderr):
         try:
             import app.api.api_server as api  # noqa: F401 -- sets up the configuration, the database and the cache
+            from app.core import owner_notices
+            # This process runs no sender loop: the owners' notices of a step committed here are sent from here, on
+            # a thread its commit starts and the wait below joins, not at the web process's next poll.
+            owner_notices.serve_wakes()
             started_before = set(threading.enumerate())
             try:
                 _run(args)
@@ -211,6 +215,7 @@ def run(argv=None) -> int:
                 answer, code = done.obj, done.code
             finally:
                 _wait_for_background_work(started_before)
+                owner_notices.stop_serving_wakes(0)     # the wait above gave the pass its time
         except (Exception, SystemExit):  # noqa: BLE001 - whatever stopped it, the caller still gets one answer
             # Something nothing here expected (the database out of reach, say, or a start-up that refused this
             # container's configuration and exited): the answer above says the tool stopped, with exit status 1,

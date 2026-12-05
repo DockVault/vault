@@ -791,6 +791,34 @@ def test_the_administration_serves_its_wakes_before_it_serves_and_stops_them_as_
     assert "serve_wakes" not in web and "stop_serving_wakes" not in web
 
 
+def test_the_host_compliance_tool_sends_the_notices_of_its_step_before_it_exits(made, db, people, monkeypatch):
+    """The host's compliance tool (dockvault.py cases) runs no sender loop: the notices of a step it commits are sent
+    by the pass its commit starts, which the tool waits for before it answers, and it serves no wakes after that.
+    Mutation: dropping serve_wakes from its run leaves the row pending for the web process's next poll: caught."""
+    from app.core import host_compliance as hc
+    monkeypatch.setattr(on, "_serving_wakes", False)
+    monkeypatch.setattr(on, "_thread", None)
+    monkeypatch.setattr(on, "_drainer", None)
+    monkeypatch.setattr(on, "TURN_WAIT_SECONDS", 0)
+    sent, passes, cases = Sent(), [], []
+    monkeypatch.setattr(on, "_send_pass", _real_pass(made, sent, passes))
+
+    def a_step(args):
+        cases.append(_place(db, people.ada, [people.v1]))   # its commit wakes the sender
+        hc._answer({"ok": True}, 0)
+    monkeypatch.setattr(hc, "_run", a_step)
+    on._wake.clear()
+    try:
+        assert hc.run(["list"]) == 0
+    finally:
+        on._wake.clear()
+    assert sent.messages == [("olga@example.test", on.HOLD_PLACED, cases[0].number)]
+    assert passes == [("owner-notices-wake", [on.SENT])]
+    assert on._drainer is None and on._serving_wakes is False
+    db.expire_all()
+    assert [row.status for row in _outbox(db)] == [on.SENT]
+
+
 # --------------------------------------------------------------------------- what a notice says
 
 SENTINELS = ("Payroll 2026", "salaries-q3.xlsx", "Board minutes", "Preserve the records named in the claim",
