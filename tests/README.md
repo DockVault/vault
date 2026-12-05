@@ -109,7 +109,11 @@ Two more session-state traps worth knowing:
   *overrides* the env limits above for every later login — so the next run 429s from wherever
   that setting landed, and so does every run after it, because the value is persisted in the
   Postgres volume. If a run was interrupted, reset it before the next one:
-  `UPDATE system_settings SET value = jsonb_set(value::jsonb,'{max_login_attempts}','0') WHERE key='global';`
+  `UPDATE system_settings SET value = jsonb_set(value::jsonb,'{max_login_attempts}','0')::json, version = coalesce(version, 0) + 1, updated_at = (now() AT TIME ZONE 'utc') WHERE key='global';`
+  Keep the `version` and `updated_at` parts: each process of the stack keeps one copy of these
+  settings and reads the row again only when they move, so an UPDATE without them is never seen
+  until the stack restarts. Even with them, the sign-in throttle keeps the old limit for up to
+  five seconds. A test that writes this table does the same through `tests/_settings_rows.py`.
 * **The test venv's paramiko must match the image's.** The SFTP suite is a paramiko client
   talking to the vault's paramiko server, and the two negotiate algorithms. A paramiko 5 client
   against a paramiko 3 server fails every SFTP test with `AuthenticationException` while the

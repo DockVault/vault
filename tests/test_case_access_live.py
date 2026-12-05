@@ -21,6 +21,7 @@ import requests
 from _account_change_helpers import DB, in_api_container, psql
 from _auditor_helpers import forget_grants, grant_right, new_auditor_account, two_admins
 from _owner_notice_helpers import approved_case, forget_cases, owner_with_vault
+from _settings_rows import ensure_row, set_value
 from conftest import ApiClient, BASE_URL, unique
 
 pytestmark = pytest.mark.integration
@@ -315,16 +316,16 @@ def _redis_del(pattern):
 @contextmanager
 def _vault_attempts(limit):
     """The vault-password throttle's limit for accounts set to ``limit`` (an administrator's override, read by the
-    throttle within five seconds); the stack's own value afterwards."""
-    psql("INSERT INTO system_settings (key, value) VALUES ('global', '{}') ON CONFLICT (key) DO NOTHING")
-    psql("UPDATE system_settings SET value = (coalesce(value::jsonb, '{}'::jsonb) || "
-         f"'{{\"rate_limit_vault_attempts\": {int(limit)}}}'::jsonb)::json WHERE key = 'global'")
+    throttle within five seconds); the stack's own value afterwards. Both writes move the row's stamp, or no process
+    of the stack would see them (_settings_rows.py)."""
+    psql(ensure_row())
+    psql(set_value("(coalesce(value::jsonb, '{}'::jsonb) || "
+                   f"'{{\"rate_limit_vault_attempts\": {int(limit)}}}'::jsonb)::json"))
     time.sleep(6)
     try:
         yield
     finally:
-        psql("UPDATE system_settings SET value = (value::jsonb - 'rate_limit_vault_attempts')::json "
-             "WHERE key = 'global'")
+        psql(set_value("(value::jsonb - 'rate_limit_vault_attempts')::json"))
 
 
 def test_a_password_vault_opens_with_its_password_and_the_throttle_spans_cases(world):

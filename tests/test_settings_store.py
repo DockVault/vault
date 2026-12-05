@@ -55,8 +55,13 @@ APP = ROOT / "app"
 
 _ALIASES = {"SystemSetting"}
 _GLOBAL_NAMES = {"GLOBAL", "_SETTINGS_KEY", "_LEGACY_SETTINGS_KEY"}
-_RAW_WRITE = re.compile(r"\b(INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+system_settings\b", re.I)
+# In any case, with or without a schema and quotes: UPDATE public."system_settings" is a write too.
+_RAW_WRITE = re.compile(r'\b(INSERT\s+INTO|UPDATE|DELETE\s+FROM|TRUNCATE(\s+TABLE)?|COPY|MERGE\s+INTO)\s+'
+                        r'("?\w+"?\.)?"?system_settings\b', re.I)
 _RAW_SQL = re.compile(r"\b(SELECT|INSERT|UPDATE|DELETE|FROM|TABLE|INTO|JOIN)\b[\s\S]*\bsystem_settings\b")
+# A read in lower case: the shape of a query, so the docstrings that say what a module reads "from system_settings"
+# are not taken for one.
+_RAW_SELECT = re.compile(r'\bselect\b[^;"]*?\b(from|join)\s+("?\w+"?\.)?"?system_settings\b', re.I)
 _COLUMNS = {"value", "version", "updated_at"}
 _MODEL_WRITERS = {"insert", "update", "delete", "upsert", "merge", "bulk_insert_mappings", "bulk_update_mappings",
                   "bulk_save_objects"}
@@ -216,7 +221,7 @@ def _contract(sources) -> dict:
                 if isinstance(node, ast.Constant) and isinstance(node.value, str):
                     if _RAW_WRITE.search(node.value):
                         add(rel, fn, "raw write", node)
-                    elif _RAW_SQL.search(node.value):
+                    elif _RAW_SQL.search(node.value) or _RAW_SELECT.search(node.value):
                         add(rel, fn, "raw allowed" if (rel, fn) in RAW_ALLOWED else "raw sql", node)
     return found
 
@@ -230,6 +235,31 @@ def test_nothing_in_app_writes_system_settings_or_reads_the_general_settings_but
     allowed = {(rel, fn) for rel, fn, kind in found if kind == "raw allowed"}
     assert {k: v for k, v in found.items() if k[2] != "raw allowed"} == {}
     assert allowed == set(RAW_ALLOWED), "listed, and no longer there"
+
+
+def _host_sources():
+    """The Python that runs outside app/: the management tool, the container's start, the scripts and the
+    workflows' scripts. They reach the database with psql, so only their SQL can write the table."""
+    paths = [ROOT / "dockvault.py", ROOT / "run_combined.py", ROOT / "docker-entrypoint.py"]
+    paths += sorted((ROOT / "scripts").rglob("*.py")) + sorted((ROOT / ".github" / "scripts").rglob("*.py"))
+    return {p.relative_to(ROOT).as_posix(): p.read_text(encoding="utf-8") for p in paths}
+
+
+def test_nothing_outside_app_writes_system_settings():
+    """A raw write from the host moves no stamp, so a running deployment would never see it (each process keeps one
+    copy of the general settings until the stamp moves); the host changes settings through the app's own commands."""
+    sources = _host_sources()
+    assert "dockvault.py" in sources and len(sources) > 3
+    found = []
+    for rel, src in sources.items():
+        for node in ast.walk(ast.parse(src)):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) and _RAW_WRITE.search(node.value):
+                found.append((rel, node.lineno))
+            elif isinstance(node, ast.JoinedStr):
+                text = "".join(v.value if isinstance(v, ast.Constant) else "{}" for v in node.values)
+                if _RAW_WRITE.search(text):
+                    found.append((rel, node.lineno))
+    assert found == []
 
 
 PLANTED = {
@@ -293,6 +323,21 @@ def peek(db):
     return db.execute(text("SELECT value FROM system_settings WHERE key = 'global'")).scalar()
 def other(db):
     return db.execute(text("SELECT value FROM system_settings WHERE key = :k"), {"k": "m"}).scalar()
+''',
+    "core/raw_forms.py": '''
+from sqlalchemy import text
+def lower_read(db):
+    return db.execute(text("select value from system_settings where key = 'global'")).scalar()
+def schema_write(db):
+    db.execute(text("update public.system_settings set value = '{}' where key = 'global'"))
+def quoted_write(db):
+    db.execute(text('UPDATE "system_settings" SET value = \\'{}\\''))
+def emptied(db):
+    db.execute(text("TRUNCATE TABLE system_settings"))
+def copied_in(cursor, stream):
+    cursor.copy_expert("COPY system_settings FROM STDIN", stream)
+def merged(db):
+    db.execute(text("MERGE INTO system_settings s USING src ON s.key = src.key WHEN MATCHED THEN DELETE"))
 ''',
     "core/reads.py": '''
 from app.core.models import SystemSetting
@@ -363,6 +408,12 @@ def test_the_contract_finds_each_planted_write_and_read_and_nothing_fine():
         ("core/raw.py", "put", "raw write"),
         ("core/raw.py", "peek", "raw sql"),
         ("core/raw.py", "other", "raw sql"),
+        ("core/raw_forms.py", "lower_read", "raw sql"),
+        ("core/raw_forms.py", "schema_write", "raw write"),
+        ("core/raw_forms.py", "quoted_write", "raw write"),
+        ("core/raw_forms.py", "emptied", "raw write"),
+        ("core/raw_forms.py", "copied_in", "raw write"),
+        ("core/raw_forms.py", "merged", "raw write"),
         ("core/reads.py", "literal", "read"),
         ("core/reads.py", "named", "read"),
         ("core/reads.py", "bound", "read"),
