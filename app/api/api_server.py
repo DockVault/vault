@@ -31131,6 +31131,10 @@ def _run_lightweight_migrations():
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS privacy_seen_version INTEGER",
             # The passkeys an auditor grant was approved with (see AuditorGrant in models.py). Nullable.
             "ALTER TABLE auditor_grants ADD COLUMN IF NOT EXISTS approved_credential_ids JSON",
+            # A case's legal basis, made at 16 characters by releases before 0.37.0, which refused every case and
+            # hold on 'legitimate_interests' (20) on PostgreSQL. Widening a varchar rewrites nothing, and repeating
+            # it is a no-op; an older release reads and writes the wider column as before.
+            "ALTER TABLE compliance_cases ALTER COLUMN legal_basis TYPE VARCHAR(32)",
             # Whether a passkey was registered under direct attestation (see WebAuthnCredential in models.py).
             "ALTER TABLE webauthn_credentials ADD COLUMN IF NOT EXISTS attested BOOLEAN NOT NULL DEFAULT FALSE",
             # The address a passkey was made at (see WebAuthnCredential in models.py). For a database whose table

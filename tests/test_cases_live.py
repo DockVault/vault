@@ -161,6 +161,14 @@ FOR EACH ROW WHEN (NEW.type = 'compliance_access') EXECUTE FUNCTION test_refuse_
 """
 
 
+def test_a_case_on_legitimate_interests_is_kept_on_postgres(world):
+    """'legitimate_interests' is the longest basis the rules accept (20 characters); a column made too narrow for it
+    refused every such case with a 500 on PostgreSQL alone, since SQLite keeps a string of any length."""
+    case = _ask(world, legal_basis="legitimate_interests", lia_reference="LIA-2026-014")
+    assert case["legal_basis"] == "legitimate_interests", case
+    assert psql(f"SELECT legal_basis FROM compliance_cases WHERE id = '{case['id']}'") == "legitimate_interests"
+
+
 def test_a_fault_in_the_owners_notice_fails_the_approval_and_nothing_is_given(world):
     case = _ask(world)
     psql(_FAULT)

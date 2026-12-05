@@ -3620,7 +3620,9 @@ class ComplianceCase(Base):
     number = Column(String(20), unique=True, nullable=True)
     status = Column(String(24), nullable=False, default='pending')
     purpose = Column(String(32), nullable=False)
-    legal_basis = Column(String(16), nullable=False)
+    # Wide enough for every basis app/core/case_rules.py accepts ('legitimate_interests' is 20); a database a release
+    # before 0.37.0 made has it at 16 until the start widens it (app/api/api_server.py, _run_lightweight_migrations).
+    legal_basis = Column(String(32), nullable=False)
     lia_reference = Column(String(255), nullable=True)
     special_category = Column(Boolean, nullable=False, default=False, server_default='false')
     art9_condition = Column(String(32), nullable=True)

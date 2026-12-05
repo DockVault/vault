@@ -44,6 +44,22 @@ def test_the_open_grant_and_open_hold_indexes_are_partial():
     assert rows["idx_legal_hold_vault_open"].endswith("WHERE (released_at IS NULL)")
 
 
+def test_every_value_the_case_rules_accept_fits_its_column_here():
+    """The widths PostgreSQL holds, not the model's: a database an older release made keeps its widths until the
+    start's statements change them (compliance_cases.legal_basis was 16, too narrow for 'legitimate_interests')."""
+    from app.core import case_rules
+    accepted = {"purpose": case_rules.PURPOSES, "legal_basis": case_rules.LEGAL_BASES,
+                "art9_condition": case_rules.ART9_CONDITIONS}
+    widths = dict(line.split("|", 1) for line in psql(
+        "SELECT column_name, character_maximum_length FROM information_schema.columns WHERE table_schema = "
+        "current_schema() AND table_name = 'compliance_cases' AND column_name IN ('purpose', 'legal_basis', "
+        "'art9_condition')").splitlines())
+    assert set(widths) == set(accepted), widths
+    for column, values in accepted.items():
+        too_long = [v for v in values if len(v) > int(widths[column])]
+        assert not too_long, (column, widths[column], too_long)
+
+
 def test_the_case_index_is_built_in_the_background_and_valid():
     assert _wait_for(lambda: psql(
         "SELECT count(*) FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid "
