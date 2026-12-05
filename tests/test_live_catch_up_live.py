@@ -39,7 +39,7 @@ _API_CONTAINER = os.environ.get("VAULT_API_CONTAINER", "vault-api")
 pytestmark = [
     pytest.mark.ui,
     pytest.mark.websocket,
-    pytest.mark.timeout(480),
+    pytest.mark.timeout(720),
     pytest.mark.skipif(
         os.environ.get("VAULT_REDIS_OUTAGE_TEST") not in ("1", "true", "yes"),
         reason="opt-in: set VAULT_REDIS_OUTAGE_TEST=1 to run the open pages' catch-up after a Redis outage and "
@@ -54,8 +54,11 @@ _SUBSCRIPTION_BACK = "[WS] the live sockets' subscription stands again"
 # script only listens: it records the moment, in the page's clock, which is this machine's.
 _HEAR_CATCH_UP = ("window.__caughtUp = [];"
                   "window.addEventListener('dockvault:catch-up', () => window.__caughtUp.push(Date.now() / 1000));")
-# How far apart the page's read and its catch-up are allowed to be: the read is made in the same call, just before.
-_READ_WITH_CATCH_UP_SECONDS = 1.5
+# Where the page's read lies around its catch-up moment: the bell reads its count in the same call, just before the
+# event; the Activity page reads its rows when it hears the event, just after. A read is timed here when the browser
+# reports it, which can only be later than it was made.
+_BELL_READ_WINDOW = (-1.5, 1.0)
+_ACTIVITY_READ_WINDOW = (0.0, 1.5)
 
 
 def _docker(*args, timeout=60):
@@ -87,7 +90,7 @@ class _Person:
         self.sockets = []      # (when it was made, the socket): every try, open or not
         self.frames = []       # (when, which socket, the frame as sent)
         self.closes = []       # (when, which socket)
-        self.reads = []        # (when, the address): the bell's count and the Activity page's rows
+        self.reads = []        # (when, the address, the request): the bell's count and the Activity page's rows
         self.page.on("websocket", self._socket)
         self.page.on("request", self._request)
 
@@ -108,7 +111,7 @@ class _Person:
 
     def _request(self, request):
         if "/notifications/unread-count" in request.url or "/activity/events" in request.url:
-            self.reads.append((time.time(), request.url))
+            self.reads.append((time.time(), request.url, request))
 
     def connected(self):
         """The sockets the server accepted: each sends one "connected" frame once it has the token."""
@@ -120,8 +123,14 @@ class _Person:
     def caught_up(self):
         return self.page.evaluate("window.__caughtUp.slice()")
 
-    def reads_near(self, moment, what):
-        return [at for at, url in self.reads if what in url and abs(at - moment) <= _READ_WITH_CATCH_UP_SECONDS]
+    def answers_near(self, moment, what, window):
+        """What the server answered to the page's reads of ``what`` made within ``window`` of ``moment``."""
+        answers = []
+        for at, url, request in self.reads:
+            if what in url and window[0] <= at - moment <= window[1]:
+                response = request.response()
+                answers.append(response.json() if response is not None and response.ok else None)
+        return answers
 
     def close(self):
         try:
@@ -190,8 +199,30 @@ def _redis_healthy(seconds=60):
     while time.time() < deadline:
         state = _docker("inspect", "--format", "{{.State.Health.Status}}", _REDIS_CONTAINER)
         if state.returncode == 0 and state.stdout.strip() == "healthy":
-            return
+            return True
         time.sleep(2)
+    return False
+
+
+def _unpause_redis():
+    """Unpause Redis, trying again on a failure; whether it runs now."""
+    for _ in range(3):
+        try:
+            _docker("unpause", _REDIS_CONTAINER)
+        except subprocess.TimeoutExpired:
+            continue
+        state = _docker("inspect", "--format", "{{.State.Paused}}", _REDIS_CONTAINER)
+        if state.returncode == 0 and state.stdout.strip() == "false":
+            return True
+    return False
+
+
+def _web_container_up():
+    """The web container is answering, started again if it is not; whether it answers."""
+    if _wait_healthy(5):
+        return True
+    _docker("start", _API_CONTAINER, timeout=120)
+    return _wait_healthy()
 
 
 def _require_docker(*containers):
@@ -206,10 +237,12 @@ def _require_docker(*containers):
 def two_pages(browser: Browser, admin, anon):
     """A person with their bell, and an administrator with the Activity page filtered to a name no account has.
     Yields (bell, activity, the name, the person's own client, the person's unread count at the start)."""
-    person = admin.create_user(role="user")
-    watcher = admin.create_user(role="admin")
-    pages = []
+    made, pages = [], []
     try:
+        person = admin.create_user(role="user")
+        made.append(person)
+        watcher = admin.create_user(role="admin")
+        made.append(watcher)
         name = failed_sign_in(anon)
         own = ApiClient()
         own.login(person["_username"], person["_password"])
@@ -228,21 +261,39 @@ def two_pages(browser: Browser, admin, anon):
             _wait(each.page, each.connected, 20, "the page's socket to be accepted")
         yield bell, activity, name, own, _unread(own)
     finally:
-        for each in pages:
-            each.close()
-        admin.delete_user(person["id"])
-        admin.delete_user(watcher["id"])
+        try:
+            for each in pages:
+                each.close()
+        finally:
+            # A test that restarted the web container may have left it down: the accounts are deleted through it.
+            _web_container_up()
+            for user in made:
+                try:
+                    admin.delete_user(user["id"])
+                except Exception as e:  # noqa: BLE001 -- the other account is still deleted
+                    print(f"could not delete a test account: {type(e).__name__}")
 
 
-def _shows_the_change(bell, activity, expected_unread, caught_up_at):
-    """The page read again at its catch-up and shows the change: the bell's count, and the newer row."""
-    assert bell.reads_near(caught_up_at["bell"], "/notifications/unread-count"), (
-        f"the bell did not read its count at its catch-up: {bell.reads[-5:]}")
-    assert activity.reads_near(caught_up_at["activity"], "/activity/events"), (
-        f"the Activity page did not read its rows at its catch-up: {activity.reads[-5:]}")
+def _shows_the_change(bell, activity, expected_unread, caught_up_at, changed_at):
+    """The page read again at its catch-up, the read brought the change, and the page shows it: the bell's count,
+    and the newer row."""
+    counts = bell.answers_near(caught_up_at["bell"], "/notifications/unread-count", _BELL_READ_WINDOW)
+    assert {"count": expected_unread} in counts, (
+        f"the bell's read at its catch-up did not bring the new count {expected_unread}: {counts}, "
+        f"reads {[(at, url) for at, url, _ in bell.reads[-5:]]}")
+    pages = activity.answers_near(caught_up_at["activity"], "/activity/events", _ACTIVITY_READ_WINDOW)
+    newer = [e for page in pages if page for e in page.get("events", [])
+             if e.get("timestamp") and _epoch(e["timestamp"]) >= changed_at - 1]
+    assert newer, (f"the Activity page's read at its catch-up did not bring the newer row: {pages}, "
+                   f"reads {[(at, url) for at, url, _ in activity.reads[-5:]]}")
     expect(bell.page.locator("#notif-badge")).to_have_text(str(expected_unread), timeout=5000)
     expect(rows(activity.page)).to_have_count(2, timeout=5000)
-    expect(rows(activity.page).first).to_contain_text("Sign-in failed")
+
+
+def _epoch(iso):
+    from datetime import datetime, timezone
+    moment = datetime.fromisoformat(iso)
+    return (moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)).timestamp()
 
 
 def test_a_redis_outage_ends_in_a_catch_up_on_every_open_page(two_pages, admin, anon):
@@ -252,32 +303,32 @@ def test_a_redis_outage_ends_in_a_catch_up_on_every_open_page(two_pages, admin, 
     bell, activity, name, own, unread_before = two_pages
 
     paused_at = time.time()
-    assert _docker("pause", _REDIS_CONTAINER).returncode == 0
     try:
-        # The breaker opens: a GET during the outage is served without counting, so it reports the full limit.
-        during = None
-        for _ in range(3):
-            during = own.get("/vaults")
-            assert during.status_code == 200, during.text
-        limit, remaining = during.headers.get("X-RateLimit-Limit"), during.headers.get("X-RateLimit-Remaining")
-        assert limit is not None and remaining == limit, (
-            f"the breaker did not open during the outage (remaining {remaining} of {limit})")
-        # The web process finds its subscription gone (a ping unanswered after a silence): its own metrics say so.
-        _wait(bell.page, lambda: _live_feed_state(admin) == "down", 60,
-              "the web process to report its subscription down")
-        changed_at = time.time()
-        _send_note(admin, own.person_id)
-        failed_sign_in(anon, name)
-        bell.page.wait_for_timeout(3000)
-        # Nothing could be published: neither page received a frame for the changes.
-        assert not bell.frames_of("notification", since=paused_at), bell.frames
-        assert not activity.frames_of("activity", since=changed_at), activity.frames
-        assert not bell.caught_up() and not activity.caught_up()
-    finally:
-        unpaused_at = time.time()
-        _docker("unpause", _REDIS_CONTAINER)
+        assert _docker("pause", _REDIS_CONTAINER).returncode == 0
+        try:
+            # The breaker opens: a GET during the outage is served without counting, so it reports the full limit.
+            during = None
+            for _ in range(3):
+                during = own.get("/vaults")
+                assert during.status_code == 200, during.text
+            limit, remaining = during.headers.get("X-RateLimit-Limit"), during.headers.get("X-RateLimit-Remaining")
+            assert limit is not None and remaining == limit, (
+                f"the breaker did not open during the outage (remaining {remaining} of {limit})")
+            # The web process finds its subscription gone (a ping unanswered after a silence): its own metrics say so.
+            _wait(bell.page, lambda: _live_feed_state(admin) == "down", 60,
+                  "the web process to report its subscription down")
+            changed_at = time.time()
+            _send_note(admin, own.person_id)
+            failed_sign_in(anon, name)
+            bell.page.wait_for_timeout(3000)
+            # Nothing could be published: neither page received a frame for the changes.
+            assert not bell.frames_of("notification", since=paused_at), bell.frames
+            assert not activity.frames_of("activity", since=changed_at), activity.frames
+            assert not bell.caught_up() and not activity.caught_up()
+        finally:
+            unpaused_at = time.time()
+            _unpause_redis()
 
-    try:
         # Each socket that stayed open is sent one catch-up frame once the subscription stands again: within the
         # subscription's longest pause between tries, and the time one try may take, of Redis coming back.
         heal = RETRY_MAX_SECONDS + SUBSCRIBE_SECONDS + 5
@@ -292,7 +343,7 @@ def test_a_redis_outage_ends_in_a_catch_up_on_every_open_page(two_pages, admin, 
             seen = _wait(each.page, each.caught_up, spread + 3, "the page to catch up after the frame")
             caught_up_at[key] = seen[0]
             assert 0 <= seen[0] - frame_at[key] <= spread + 1, (key, seen[0] - frame_at[key])
-        _shows_the_change(bell, activity, unread_before + 1, caught_up_at)
+        _shows_the_change(bell, activity, unread_before + 1, caught_up_at, changed_at)
         # No socket looped: each page opened its one socket, and it stayed open through the outage.
         bell.page.wait_for_timeout(10000)
         for each in (bell, activity):
@@ -300,6 +351,9 @@ def test_a_redis_outage_ends_in_a_catch_up_on_every_open_page(two_pages, admin, 
                 len(each.sockets), each.connected(), each.closes)
             assert len(each.frames_of("catch_up")) == 1, each.frames_of("catch_up")
             assert len(each.caught_up()) == 1, each.caught_up()
+        # What was published while Redis was down was lost, not sent later: the pages learnt of it only by reading.
+        assert not bell.frames_of("notification", since=paused_at), bell.frames
+        assert not activity.frames_of("activity", since=changed_at), activity.frames
         # The web process logged both. Its output reaches the container's log when Python flushes it, which may be
         # some seconds after the line was written, so the log is read last and waited for.
         _wait(bell.page, lambda: _logged_since(paused_at, _SUBSCRIPTION_FAILED)
@@ -310,8 +364,11 @@ def test_a_redis_outage_ends_in_a_catch_up_on_every_open_page(two_pages, admin, 
               f"unpause; the pages caught up {caught_up_at['bell'] - frame_at['bell']:.1f} s / "
               f"{caught_up_at['activity'] - frame_at['activity']:.1f} s after it")
     finally:
-        _redis_healthy()
+        # Whatever happened above: Redis runs again, and the rate limiter's breaker is waited out.
+        running = _unpause_redis()
+        healthy = _redis_healthy()
         wait_out_breaker_cooldown()
+    assert running and healthy, "Redis was left paused or unhealthy"
 
 
 @pytest.mark.disruptive
@@ -321,24 +378,25 @@ def test_an_unplanned_close_ends_in_a_catch_up_on_every_open_page(two_pages, adm
     bell, activity, name, own, unread_before = two_pages
 
     offline_at = time.time()
-    for each in (bell, activity):
-        each.context.set_offline(True)
     try:
-        restart = _docker("restart", "-t", "10", _API_CONTAINER, timeout=120)
-        assert restart.returncode == 0, restart.stderr
-        assert _wait_healthy(), "the web container did not come back"
-        # The server closed both sockets; the pages cannot open new ones.
         for each in (bell, activity):
-            _wait(each.page, lambda each=each: any(n == 0 for _, n in each.closes), 30,
-                  "the server to close the page's socket")
-        _send_note(admin, own.person_id)
-        failed_sign_in(anon, name)
-    finally:
-        online_at = time.time()
-        for each in (bell, activity):
-            each.context.set_offline(False)
+            each.context.set_offline(True)
+        try:
+            restart = _docker("restart", "-t", "10", _API_CONTAINER, timeout=120)
+            assert restart.returncode == 0, restart.stderr
+            assert _wait_healthy(), "the web container did not come back"
+            # The server closed both sockets; the pages cannot open new ones.
+            for each in (bell, activity):
+                _wait(each.page, lambda each=each: any(n == 0 for _, n in each.closes), 30,
+                      "the server to close the page's socket")
+            changed_at = time.time()
+            _send_note(admin, own.person_id)
+            failed_sign_in(anon, name)
+        finally:
+            online_at = time.time()
+            for each in (bell, activity):
+                each.context.set_offline(False)
 
-    try:
         # Each page opens its socket again at its next try: the waits double from the first, up to the longest.
         for each in (bell, activity):
             _wait(each.page, lambda each=each: len(each.connected()) >= 2, longest + 5,
@@ -349,18 +407,23 @@ def test_an_unplanned_close_ends_in_a_catch_up_on_every_open_page(two_pages, adm
             seen = _wait(each.page, each.caught_up, spread + 3, "the page to catch up after it opened again")
             caught_up_at[key] = seen[0]
             assert 0 <= seen[0] - opened_at <= spread + 1, (key, seen[0] - opened_at)
-        _shows_the_change(bell, activity, unread_before + 1, caught_up_at)
+        _shows_the_change(bell, activity, unread_before + 1, caught_up_at, changed_at)
         bell.page.wait_for_timeout(10000)
         offline_for = online_at - offline_at
         for each in (bell, activity):
             # Once open again it stays open: no second reopen, no catch_up frame from the server (the subscription
             # never went down in the new process), and one catch-up.
             assert len(each.connected()) == 2, each.connected()
+            assert each.connected()[1][0] >= online_at, ("opened again before the network came back",
+                                                         each.connected(), online_at)
             assert not each.frames_of("catch_up"), each.frames_of("catch_up")
             assert len(each.caught_up()) == 1, each.caught_up()
             # The tries while the network was out back off: waits from ``first`` s, each about twice the last.
             tries = len([at for at, _ in each.sockets if offline_at <= at <= online_at])
-            assert tries <= int(math.log2(offline_for / (first / 2) + 1)) + 1, (tries, offline_for)
+            assert 1 <= tries <= int(math.log2(offline_for / (first / 2) + 1)) + 1, (tries, offline_for)
+        # The changes reached the pages only through their reads: no frame carried them.
+        assert not bell.frames_of("notification", since=offline_at), bell.frames
+        assert not activity.frames_of("activity", since=changed_at), activity.frames
         print(f"[catch-up timings] offline {offline_for:.1f} s (web container restarted); tries while offline "
               f"{[len([a for a, _ in p.sockets if offline_at <= a <= online_at]) for p in (bell, activity)]}; "
               f"reopened {bell.connected()[1][0] - online_at:.1f} s / "
@@ -368,4 +431,11 @@ def test_an_unplanned_close_ends_in_a_catch_up_on_every_open_page(two_pages, adm
               f"{caught_up_at['bell'] - bell.connected()[1][0]:.1f} s / "
               f"{caught_up_at['activity'] - activity.connected()[1][0]:.1f} s after the reopen")
     finally:
-        _wait_healthy()
+        # Whatever happened above: the pages' network is back and the web container answers.
+        for each in (bell, activity):
+            try:
+                each.context.set_offline(False)
+            except Exception:  # noqa: BLE001 -- a context already gone has no network to give back
+                pass
+        up = _web_container_up()
+    assert up, "the web container was left down"

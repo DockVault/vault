@@ -10,7 +10,8 @@ of. Then, over more than a minute:
 - a note sent to one person reaches each of that person's sockets as a notification frame, and no other socket;
 - one person signs out: that person's sockets are closed at the next session check (CHECK_SECONDS), and nobody
   else's;
-- the web process's thread count, read from /proc in its container, stays flat while the sockets are held.
+- the web process's thread count, read from /proc in its container, stays flat while the sockets are held: no
+  thread for each socket (a bounded pool kept busy would not show here).
 
 The numbers (opening times, delivery, the close after the sign-out, threads, Redis clients) are printed under
 "[many sockets]".
@@ -127,11 +128,14 @@ class _Socket:
         self.close_code = None
 
 
-async def _open(sock, token, gate):
+async def _open(sock, token, gate, opened):
+    """Open one socket and sign it in; it goes into ``opened`` as soon as it is connected, to be closed whatever
+    happens next."""
     from websockets.asyncio.client import connect
     async with gate:
         started = time.monotonic()
         ws = await connect(_ws_url(), open_timeout=30, max_size=2 ** 20)
+        opened.append(ws)
         await ws.send(json.dumps({"type": "auth", "token": token}))
         while sock.connected_at is None:
             frame = json.loads(await asyncio.wait_for(ws.recv(), 30))
@@ -168,7 +172,10 @@ def people(admin):
         yield made
     finally:
         for user in made:
-            admin.delete_user(user["id"])
+            try:
+                admin.delete_user(user["id"])
+            except Exception as e:  # noqa: BLE001 -- the other accounts are still deleted
+                print(f"could not delete a test account: {type(e).__name__}")
 
 
 def test_many_sockets_share_one_subscription_and_stay_open(people, admin):
@@ -215,17 +222,21 @@ def test_many_sockets_share_one_subscription_and_stay_open(people, admin):
     async def scenario():
         gate = asyncio.Semaphore(20)
         started = time.monotonic()
-        handles = []
-        for at in range(0, len(sockets), batch):
-            if at:
-                await asyncio.sleep(max(0.0, started + (at // batch) * (window + 1) - time.monotonic()))
-            handles += await asyncio.gather(*(_open(s, people[s.person]["_client"].token, gate)
-                                              for s in sockets[at:at + batch]))
-        events["opened_in"] = time.monotonic() - started
-        readers = [asyncio.create_task(_read(s, ws)) for s, ws in zip(sockets, handles)]
-        all_open = time.time()
-        events["all_open"] = all_open
+        handles, opened, readers = [], [], []
         try:
+            for at in range(0, len(sockets), batch):
+                if at:
+                    await asyncio.sleep(max(0.0, started + (at // batch) * (window + 1) - time.monotonic()))
+                done = await asyncio.gather(*(_open(s, people[s.person]["_client"].token, gate, opened)
+                                              for s in sockets[at:at + batch]), return_exceptions=True)
+                failed = [d for d in done if isinstance(d, BaseException)]
+                if failed:
+                    raise failed[0]
+                handles += done
+            events["opened_in"] = time.monotonic() - started
+            readers = [asyncio.create_task(_read(s, ws)) for s, ws in zip(sockets, handles)]
+            all_open = time.time()
+            events["all_open"] = all_open
             readings.append(await asyncio.to_thread(reading, all_open))
             await asyncio.sleep(5)
             events["note_sent"] = time.time()
@@ -238,8 +249,8 @@ def test_many_sockets_share_one_subscription_and_stay_open(people, admin):
                 await asyncio.sleep(10)
                 readings.append(await asyncio.to_thread(reading, all_open))
         finally:
-            for ws in handles:
-                await ws.close()
+            # Every socket opened is closed, each on its own, whatever happened above.
+            await asyncio.gather(*(ws.close() for ws in opened), return_exceptions=True)
             await asyncio.gather(*readers, return_exceptions=True)
 
     run_coroutine(scenario(), timeout=HOLD_SECONDS + 240)
@@ -273,8 +284,10 @@ def test_many_sockets_share_one_subscription_and_stay_open(people, admin):
     ended = min(s.closed_at for s in sockets if s.person != 1)
     assert ended >= events["all_open"] + HOLD_SECONDS, ended - events["all_open"]
     # Opening the sockets cost the servers' thread pools some threads for their checks (the handshake's, in the
-    # loop's default pool, and the requests' own), never one for each socket; their idle threads end again. Once
-    # settled the count stays flat while the sockets are held (each reading, at its own moment).
+    # loop's default pool, and the requests' own), never one for each socket; the requests' idle threads end again.
+    # Once settled the count stays flat while the sockets are held (each reading, at its own moment). This shows no
+    # thread is kept for each socket; it cannot show that a pool's threads are idle: the loop's default pool keeps
+    # its threads (at most min(32, CPUs + 4)) once made, busy or not.
     held = [threads for _, threads, *_ in readings]
     settled = [threads for at, threads, *_ in readings if at >= SETTLED_AFTER]
     assert max(held) - sum(threads_before.values()) <= 40, (threads_before, held)
