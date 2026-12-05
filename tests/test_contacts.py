@@ -508,9 +508,32 @@ def _hidden_cases(w):
             "suspended": "sid", "external": "eve"}
 
 
+def _hold_the_windows(monkeypatch):
+    """Stop the clock of the three readers that keep the general settings for five seconds (app/core/settings_store.py:
+    the API request limits, the throttles, the largest file), at the time it is now, for the rest of the test. A
+    window open now stays open, and one that has closed refills once, at the warm-up, never between two cases: on a
+    slow machine five seconds can pass among the cases, and the refill's reads would then land in one case's
+    statements and not the others'. These two routes reach the API request limits' window (the middleware asks it on
+    every request); the other two are held as well, should a route come to read them. Nothing else is held: the
+    least answer time and each case's time run on the real clock."""
+    from app.core import body_limit
+    from app.core import rate_limit_settings
+    held = time.monotonic()
+    policy = api._api_rate_limit_policy_cache
+    assert policy is not None or not getattr(settings, "rate_limit_api_enabled", True), "hold the limits' window"
+    for cache in (policy, rate_limit_settings._cache):
+        if cache is not None:
+            monkeypatch.setattr(cache, "_clock", lambda: held)
+    monkeypatch.setattr(body_limit, "time", SimpleNamespace(monotonic=lambda: held))
+    return held
+
+
 def _alike(w, method, path, make, monkeypatch):
-    """Each hidden case through the whole app: what it answered, the statements it sent, and its time."""
+    """Each hidden case through the whole app: what it answered, the statements it sent, and its time. The settings'
+    windows are held first (_hold_the_windows), so the warm-up reads what a first request of a process reads once
+    and no case refills a window the others do not."""
     monkeypatch.setattr(C, "MIN_ANSWER_SECONDS", LEAST)
+    _hold_the_windows(monkeypatch)
     out = {}
     with _signed_in(w, w.ada):
         _asgi(method, path, *make("warm-up"))       # what a first request of a process reads once
