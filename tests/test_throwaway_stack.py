@@ -28,11 +28,16 @@ _ROLES = ("pg_data", "storage", "logs", "keys", "brand")
 class FakeDocker:
     """Answers the docker commands the stacks run, and records each with the environment it got."""
 
-    def __init__(self, *, up_rc=0, up_stderr="", health="healthy", existing=(), prefix=None):
+    def __init__(self, *, up_rc=0, up_stderr="", health="healthy", existing=(), prefix=None,
+                 containers=(), networks=(), stuck=(), kept_volumes=()):
         self.calls = []
         self.up_rc, self.up_stderr, self.health = up_rc, up_stderr, health
         self.existing = set(existing)      # volume roles that already exist, e.g. {"pg_data"}
         self.prefix = prefix               # a volume prefix other than the project's (a leak)
+        # What docker lists with the project's label, until it is removed; `stuck` is never removed, and a
+        # volume in `kept_volumes` refuses `volume rm` and is still there afterwards.
+        self.containers, self.networks = set(containers), set(networks)
+        self.stuck, self.kept_volumes = set(stuck), set(kept_volumes)
 
     def __call__(self, args, **kw):
         args = list(args)
@@ -49,7 +54,18 @@ class FakeDocker:
             elif sub[:1] == ["up"]:
                 return subprocess.CompletedProcess(args, self.up_rc, "", self.up_stderr)
         elif args[:3] == ["docker", "volume", "inspect"]:
-            rc = 0 if any(args[3].endswith("_vault_" + r) for r in self.existing) else 1
+            rc = 0 if (any(args[3].endswith("_vault_" + r) for r in self.existing)
+                       or args[3] in self.kept_volumes) else 1
+        elif args[:3] == ["docker", "volume", "rm"]:
+            rc = 1 if args[3] in self.kept_volumes else 0
+        elif args[:3] == ["docker", "ps", "-a"]:
+            out = "\n".join(sorted(self.containers | self.stuck))
+        elif args[:3] == ["docker", "network", "ls"]:
+            out = "\n".join(sorted(self.networks))
+        elif args[:3] == ["docker", "rm", "-f"]:
+            self.containers -= set(args[3:])
+        elif args[:3] == ["docker", "network", "rm"]:
+            self.networks -= set(args[3:])
         elif args[:2] == ["docker", "inspect"] and "{{.State.Health.Status}}" in args:
             out = self.health
         return subprocess.CompletedProcess(args, rc, out, "")
@@ -187,8 +203,34 @@ def test_teardown_never_raises_and_still_removes_every_volume(docker):
     def compose(*args, timeout=None):
         raise subprocess.TimeoutExpired(["docker", "compose", "down"], timeout)
 
-    _throwaway_stack.tear_down(compose, ["p_vault_pg_data", "p_vault_storage"])
+    _throwaway_stack.tear_down(compose, ["p_vault_pg_data", "p_vault_storage"], "p")
     assert docker.removed() == ["p_vault_pg_data", "p_vault_storage"]
+
+
+def _a_deadline(*args, timeout=None):
+    """What pytest-timeout's signal method raises where the test is when its deadline fires: pytest's
+    failure, which is no Exception, so an `except Exception` does not stop it."""
+    pytest.fail("Timeout (>600.0s) from pytest-timeout.")
+
+
+def test_a_deadline_during_compose_down_still_removes_everything_by_name(monkeypatch):
+    fake = FakeDocker(containers={"c1", "c2"}, networks={"n1"})
+    monkeypatch.setattr(_throwaway_stack, "_spawn", fake)
+    left = _throwaway_stack.tear_down(_a_deadline, ["p_vault_pg_data", "p_vault_storage"], "p")
+    assert ["docker", "rm", "-f", "c1", "c2"] in [a for a, _env in fake.calls], "the containers were not removed"
+    assert ["docker", "network", "rm", "n1"] in [a for a, _env in fake.calls], "the network was not removed"
+    assert fake.removed() == ["p_vault_pg_data", "p_vault_storage"], "the volumes were not removed"
+    assert left == []
+    labelled = [a for a, _env in fake.calls if a[:3] == ["docker", "ps", "-a"]]
+    assert labelled and all(a[-1] == "label=com.docker.compose.project=p" for a in labelled), (
+        "only the project's own containers may be listed")
+
+
+def test_teardown_says_what_is_left(monkeypatch):
+    fake = FakeDocker(stuck={"x9"}, kept_volumes={"p_vault_pg_data"})
+    monkeypatch.setattr(_throwaway_stack, "_spawn", fake)
+    left = _throwaway_stack.tear_down(lambda *a, **k: None, ["p_vault_pg_data", "p_vault_storage"], "p")
+    assert left == ["ps x9", "volume p_vault_pg_data"]
 
 
 @pytest.fixture
@@ -233,3 +275,22 @@ def test_the_rollback_drill_refuses_volumes_that_already_exist_and_touches_nothi
     with pytest.raises(pytest.fail.Exception, match="already exist"):
         next(rollback_drill(tmp_path_factory))
     assert not fake.compose("up") and not fake.compose("down") and not fake.removed()
+
+
+def test_the_rollback_drill_fails_when_its_stack_leaves_something_behind(monkeypatch, rollback_drill,
+                                                                          tmp_path_factory):
+    fake = FakeDocker(stuck={"zkrb-left-api"})
+    monkeypatch.setattr(_throwaway_stack, "_spawn", fake)
+    stack = rollback_drill(tmp_path_factory)
+    next(stack)
+    with pytest.raises(AssertionError, match="zkrb-left-api"):
+        next(stack)
+    _torn_down(fake)
+
+
+def test_the_rollback_drills_deadline_never_reaches_its_teardown():
+    # A deadline that covers fixtures fires during the module stack's teardown, after the walk used most of it.
+    (deadline,) = [m for m in rollback_module.pytestmark if m.name == "timeout"]
+    assert deadline.kwargs.get("func_only") is True, "the deadline must bound the walk alone"
+    assert deadline.kwargs.get("method") == "signal", (
+        "the thread method ends the process when it fires, so nothing is torn down at all")

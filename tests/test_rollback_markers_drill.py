@@ -347,7 +347,7 @@ def _tear_down(state, volumes):
     by name, each step run whatever the one before it did (a timeout or an interrupt included); then what is still
     there of the project, which the caller reports. Never raises."""
     project = state.project
-    steps = [lambda: tear_down(state.compose, volumes),
+    steps = [lambda: tear_down(state.compose, volumes, project),
              lambda: run(["docker", "rm", "-f", f"{project}-vault", f"{project}-db", f"{project}-redis"], timeout=120),
              lambda: run(["docker", "network", "rm", f"{project}_vault-network"], timeout=60)]
     steps += [lambda n=n: run(["docker", "volume", "rm", n], timeout=60) for n in volumes]
