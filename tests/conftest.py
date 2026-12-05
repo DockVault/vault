@@ -517,7 +517,7 @@ class ApiClient:
         other = self.create_user(role="admin")
         done = False
         try:
-            second = ApiClient(self.base_url)
+            second = self.clone_anonymous()
             second.login(other["_username"], other["_password"])
             answer = getattr(second, verb)(path, **kw)
             done = True
@@ -582,6 +582,212 @@ class ApiClient:
 
 
 # ---------------------------------------------------------------------------
+# A deployment whose web address serves people alone.
+# ---------------------------------------------------------------------------
+# On a deployment run with DEPLOYMENT_PROFILE=personal and ADMIN_SURFACE=on_demand, the web address (BASE_URL)
+# serves the user surface: no route of the administration answers there, and an administrator who signs in there
+# acts as a person. The administration answers only at an address of its own while the server's operator runs it
+# (VAULT_ADMIN_SURFACE_URL), and people arrive by an invitation made on the host, never by POST /users.
+#
+# The suite's fixtures follow the stack they are given. Its kind is read from the stack, never from a flag a
+# default run could set by mistake: the web address says ``surface: user`` at GET /info AND the run was given the
+# administration's address. Either alone is a default deployment, and the fixtures work as they always did. On such
+# a deployment:
+#
+# - the ``admin`` client sends each request to a route of the administration (app/core/surfaces.py) to
+#   VAULT_ADMIN_SURFACE_URL, signed in there with the administrator's own credentials; every other request goes to
+#   the web address, where the administrator acts as a person;
+# - ``admin.create_user`` invites the person from the host (python -m app.core.host_operator invite, in the
+#   container VAULT_API_CONTAINER), accepts the invitation at the web address, and gives a role other than ``user``
+#   at the administration; ``admin.delete_user`` deletes the person with the host command (delete-person).
+PERSONAL = "personal"
+DEFAULT = "default"
+ADMIN_SURFACE_URL = (os.environ.get("VAULT_ADMIN_SURFACE_URL") or "").strip().rstrip("/")
+API_CONTAINER = os.environ.get("VAULT_API_CONTAINER", "vault-api")
+HOST_INVITE_HOURS = "24"
+
+
+def read_deployment_kind(base_url, admin_url, get=requests.get) -> str:
+    """PERSONAL when the web address at ``base_url`` serves the user surface (GET /info says ``surface: user``) and
+    ``admin_url`` names the administration's address; DEFAULT otherwise. Without ``admin_url`` nothing is asked: a
+    default run sends no request it did not send before. A web address that does not answer /info is DEFAULT, and
+    the live tests then skip or fail as they did before."""
+    if not admin_url:
+        return DEFAULT
+    try:
+        info = get(f"{base_url}/info", timeout=10).json()
+    except Exception:  # noqa: BLE001 -- no answer: nothing to follow
+        return DEFAULT
+    return PERSONAL if isinstance(info, dict) and info.get("surface") == "user" else DEFAULT
+
+
+_DEPLOYMENT_KIND = {}
+
+
+def deployment_kind() -> str:
+    """The kind of the stack under test (read_deployment_kind), read once a run."""
+    if "kind" not in _DEPLOYMENT_KIND:
+        _DEPLOYMENT_KIND["kind"] = read_deployment_kind(BASE_URL, ADMIN_SURFACE_URL)
+    return _DEPLOYMENT_KIND["kind"]
+
+
+_ROUTE_PATTERNS = []
+
+
+def route_is_administration(method: str, path: str) -> bool:
+    """Whether ``method`` ``path`` (a path as sent, or a full address) is a route of the administration
+    (app/core/surfaces.py), judged as the web app's own split judges it: the declared route the path meets, the one
+    with the fewest named parts where several do (as /users/me before /users/{user_id})."""
+    import re
+    from urllib.parse import urlsplit
+    from app.core import surfaces
+    if not _ROUTE_PATTERNS:
+        for key, surface in surfaces.ROUTES.items():
+            verb, declared = key.split(" ", 1)
+            pattern = "".join("[^/]+" if part.startswith("{") else re.escape(part)
+                              for part in re.split(r"(\{[^}]+\})", declared))
+            _ROUTE_PATTERNS.append((verb, re.compile(pattern), declared.count("{"), surface))
+    bare = urlsplit(path).path
+    met = sorted((named, surface) for verb, pattern, named, surface in _ROUTE_PATTERNS
+                 if verb == method.upper() and pattern.fullmatch(bare))
+    return bool(met) and met[0][1] == surfaces.ADMIN
+
+
+def host_command(*args):
+    """Run the host command (python -m app.core.host_operator) in the web container: (its exit status, the JSON
+    line it answered, or {} when it answered none)."""
+    done = subprocess.run(["docker", "exec", "-i", API_CONTAINER, "python", "-m", "app.core.host_operator", *args],
+                          capture_output=True, text=True, timeout=180)
+    lines = (done.stdout or "").strip().splitlines()
+    try:
+        answer = json.loads(lines[-1]) if lines else {}
+    except ValueError:
+        answer = {}
+    if not answer:
+        answer = {"ok": False, "error": (done.stderr or done.stdout or "")[-800:]}
+    return done.returncode, answer
+
+
+def _host_answer(code, answer) -> requests.Response:
+    """The host command's answer as a response: 200 with its JSON when it did the work, 409 with its refusal as
+    the detail otherwise. A test that checks a deletion's status reads it as it reads the app's."""
+    r = requests.Response()
+    done = code == 0 and answer.get("ok") is not False
+    r.status_code = 200 if done else 409
+    r._content = json.dumps(answer if done else {"detail": answer.get("error"), **answer}).encode()
+    r.headers["Content-Type"] = "application/json"
+    return r
+
+
+class _AdministrationClient(ApiClient):
+    """The administrator at the administration's own address. Sends no X-Forwarded-For: where the administration
+    may be reached from is judged on the address a request comes from, and a made-up one is not the test host's.
+    A person it needs (a second administrator to answer a step-up) is made by the client it belongs to."""
+
+    def __init__(self, owner, renew_before_expiry=False):
+        super().__init__(owner.admin_url, renew_before_expiry=renew_before_expiry)
+        self.session.headers.pop("X-Forwarded-For", None)
+        self.owner = owner
+
+    def clone_anonymous(self) -> "ApiClient":
+        other = ApiClient(self.base_url)
+        other.session.headers.pop("X-Forwarded-For", None)
+        return other
+
+    def create_user(self, *args, **kwargs):
+        return self.owner.create_user(*args, **kwargs)
+
+    def delete_user(self, user_id):
+        return self.owner.delete_user(user_id)
+
+
+class PersonalAdminClient(ApiClient):
+    """The ``admin`` client on a deployment whose web address serves people alone (see above)."""
+
+    def __init__(self, base_url: str = BASE_URL, admin_url: str = ADMIN_SURFACE_URL,
+                 renew_before_expiry: bool = False):
+        super().__init__(base_url, renew_before_expiry=renew_before_expiry)
+        self.admin_url = admin_url
+        self._administration = None
+        self._invited = {}          # the id of each person this client invited -> their username
+
+    def administration(self) -> ApiClient:
+        """The administrator signed in at the administration's address, on the first request that needs it."""
+        if self._administration is None:
+            side = _AdministrationClient(self, renew_before_expiry=self._renew_before_expiry)
+            side.login(*self._credentials)
+            self._administration = side
+        return self._administration
+
+    def clone_anonymous(self) -> "ApiClient":
+        return PersonalAdminClient(self.base_url, self.admin_url)
+
+    def _routed(self, verb, path, kw):
+        if not path.startswith("http") and route_is_administration(verb, path):
+            return getattr(self.administration(), verb)(path, **kw)
+        return getattr(super(), verb)(path, **kw)
+
+    def get(self, path, **kw):
+        return self._routed("get", path, kw)
+
+    def post(self, path, **kw):
+        return self._routed("post", path, kw)
+
+    def put(self, path, **kw):
+        return self._routed("put", path, kw)
+
+    def patch(self, path, **kw):
+        return self._routed("patch", path, kw)
+
+    def delete(self, path, **kw):
+        return self._routed("delete", path, kw)
+
+    def create_user(self, username=None, email=GENERATE_EMAIL, password=None, role="user"):
+        """A person invited from the host who accepted at the web address, as ApiClient.create_user answers: the
+        account as GET /users/me shows it, with ``_username`` and ``_password``."""
+        username = username or unique("user")
+        if email is None:
+            pytest.skip("DEPLOYMENT_PROFILE=personal: people arrive by a host invitation, which always gives an "
+                        "email, so an account with none cannot be made")
+        address = f"{username}@example.com" if email is GENERATE_EMAIL else email
+        password = password or "TestPassw0rd!123"
+        code, invitation = host_command("invite", "--username", username, "--email", address,
+                                        "--ttl-hours", HOST_INVITE_HOURS)
+        assert code == 0 and invitation.get("token"), f"the host did not invite {username}: {invitation}"
+        person = ApiClient(self.base_url)
+        accepted = person.session.post(f"{self.base_url}/invites/{invitation['token']}/accept",
+                                       json={"password": password}, timeout=30)
+        assert accepted.status_code in (200, 201), f"{username} could not accept: {accepted.text[:300]}"
+        person.login(username, password)
+        out = person.get("/users/me")
+        out.raise_for_status()
+        out = out.json()
+        self._invited[str(out["id"])] = username
+        if role != "user":
+            given = self.administration().patch(f"/users/{out['id']}", json={"role": role})
+            assert given.status_code == 200, f"the administration did not make {username} {role}: {given.text[:300]}"
+            out["role"] = role
+        out["_password"] = password
+        out["_username"] = username
+        return out
+
+    def delete_user(self, user_id):
+        """The person deleted with their data by the host command. An account this client did not invite is looked
+        up at the administration first, and that answer is returned when it finds none."""
+        username = self._invited.get(str(user_id))
+        if username is None:
+            found = self.administration().get(f"/users/{user_id}")
+            if found.status_code != 200:
+                return found
+            username = found.json()["username"]
+        answer = _host_answer(*host_command("delete-person", "--username", username,
+                                            "--confirm-username", username, "--with-data"))
+        if answer.status_code == 200:
+            self._invited.pop(str(user_id), None)
+        return answer
+
+
+# ---------------------------------------------------------------------------
 # Live-deployment guard. Unit tests bypass this; every other test is
 # classified as integration during collection and must see a healthy stack.
 # ---------------------------------------------------------------------------
@@ -628,13 +834,21 @@ def _sftp_service_health():
 _stack_was_healthy = False
 
 
+def _uses_the_stack_under_test(item) -> bool:
+    """Whether ``item`` is a test of the stack under test (BASE_URL): a live test that neither makes a stack or
+    containers of its own (docker) nor restarts or reconfigures the stack (disruptive). Only such a test says
+    anything of that stack by failing, so only such a test has the stack asked for its health after a failure."""
+    return all(item.get_closest_marker(name) is None for name in ("unit", "docker", "disruptive"))
+
+
 @pytest.fixture(autouse=True)
 def _require_running_container(request):
     global _stack_was_healthy
     if request.node.get_closest_marker("unit") is not None:
         return None
     health = request.getfixturevalue("_live_container_health")
-    _stack_was_healthy = True
+    if _uses_the_stack_under_test(request.node):
+        _stack_was_healthy = True
     if request.node.get_closest_marker("sftp") is not None:
         request.getfixturevalue("_sftp_service_health")
     return health
@@ -653,6 +867,9 @@ def _require_running_container(request):
 #
 # Asked only where a stack was there to lose: never after a unit test, never in a run that selected
 # only unit tests, and never when no stack answered at the start (the live tests skip then, as before).
+# Asked only after a test of the stack under test (_uses_the_stack_under_test), at that stack's address
+# (BASE_URL, from VAULT_BASE_URL): a drill that boots a stack of its own, or one that restarts the stack,
+# fails for its own reasons, and the address of the stack under test says nothing of the stack it used.
 STACK_GONE_EXIT_STATUS = 2      # pytest's own status for a run that was cut short
 
 _a_phase_failed = pytest.StashKey[bool]()
@@ -681,7 +898,7 @@ def pytest_runtest_makereport(item, call):
 def pytest_runtest_protocol(item, nextitem):
     result = yield
     if (_stack_was_healthy and item.stash.get(_a_phase_failed, False)
-            and item.get_closest_marker("unit") is None):
+            and _uses_the_stack_under_test(item)):
         gone = _why_the_stack_is_gone()
         if gone is not None:
             pytest.exit(
@@ -928,7 +1145,8 @@ def admin_creds():
 
 @pytest.fixture(scope="session")
 def admin(admin_creds):
-    """A session-scoped ApiClient logged in as the admin user.
+    """A session-scoped ApiClient logged in as the admin user (a PersonalAdminClient on a deployment whose web
+    address serves people alone: see "A deployment whose web address serves people alone").
 
     This is the one client that outlives an access token, so it is the one that renews before
     expiry. Without that, any run longer than the token's 30-minute life failed every remaining
@@ -951,9 +1169,16 @@ def admin(admin_creds):
     (`auth_service.py` reuses an existing active session for one), which is the likely origin of
     the confusion.
     """
-    client = ApiClient(renew_before_expiry=True)
+    client = admin_client()
     client.login(admin_creds["username"], admin_creds["password"])
     return client
+
+
+def admin_client():
+    """The client the ``admin`` fixture signs in: the kind the stack under test calls for (deployment_kind)."""
+    if deployment_kind() == PERSONAL:
+        return PersonalAdminClient(renew_before_expiry=True)
+    return ApiClient(renew_before_expiry=True)
 
 
 # NOTE: an autouse fixture used to reset max_login_attempts / lockout_duration / session_timeout to

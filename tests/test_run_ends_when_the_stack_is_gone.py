@@ -74,6 +74,8 @@ markers =
     unit: runs without a stack
     integration: needs a stack
     sftp: needs the stack's SFTP service
+    docker: makes containers or a stack of its own
+    disruptive: restarts or reconfigures the stack
 """
 
 
@@ -334,3 +336,57 @@ def test_nor_does_one_that_fails_after_a_live_test_was_skipped_for_want_of_a_sta
     assert done.returncode == TESTS_FAILED
     assert asked == [HEALTH]                        # by the first test, before it was skipped
     assert "is gone" not in done.stdout + done.stderr
+
+
+@pytest.mark.parametrize("marker", ["docker", "disruptive"])
+def test_a_drill_that_fails_never_has_the_stack_under_test_asked(tmp_path, marker):
+    """A drill that boots a stack of its own (docker), or restarts the stack under test (disruptive), fails for
+    reasons of its own: the address of the stack under test says nothing of the stack it used, and the run goes
+    on, whatever that address answers."""
+    done, asked = _run(tmp_path, f"""
+        import pytest
+
+        def test_uses_the_stack():
+            pass
+
+        @pytest.mark.{marker}
+        def test_a_drill_fails():
+            assert False, "the drill's own stack did not come up"
+
+        def test_uses_the_stack_after_it():
+            pass
+    """, ["healthy", "silent"])
+    assert _outcomes(done) == {"test_uses_the_stack": "PASSED", "test_a_drill_fails": "FAILED",
+                               "test_uses_the_stack_after_it": "PASSED"}, done.stdout
+    assert done.returncode == TESTS_FAILED
+    assert asked == [HEALTH]                        # the one before the first live test
+    assert "is gone" not in done.stdout + done.stderr
+
+
+def test_a_drill_that_passed_does_not_count_as_the_stack_under_test_answering(tmp_path):
+    """Only a test of the stack under test that was given a healthy stack makes a later failure a sign of a stack
+    that went away. A drill before it does not, so a failure before any such test is a run with no stack, as
+    before."""
+    done, asked = _run(tmp_path, """
+        import pytest
+
+        @pytest.mark.docker
+        def test_a_drill():
+            pass
+
+        @pytest.fixture(scope="module")
+        def signed_in():
+            raise ConnectionError("nothing listens there")
+
+        def test_needs_a_sign_in(signed_in):
+            pass
+
+        def test_uses_the_stack_after_it():
+            pass
+    """, ["healthy", "silent"])
+    assert _outcomes(done) == {"test_a_drill": "PASSED", "test_needs_a_sign_in": "ERROR",
+                               "test_uses_the_stack_after_it": "PASSED"}, done.stdout
+    assert done.returncode == TESTS_FAILED
+    assert asked == [HEALTH]
+    assert "is gone" not in done.stdout + done.stderr
+
