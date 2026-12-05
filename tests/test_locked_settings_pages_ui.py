@@ -7,7 +7,8 @@ comes from: a setting a .env line sets is set by the provider; one no line sets 
 The levels (static/js/settings-levels.js) take a locked setting out of its place and list it, with its value and
 reason, under "Set by your provider (N)" at the foot of its page. A container marked data-setting-shows-lock (the
 single sign-on card, whose own page shows the lock and stays readable) stays where it is, is listed all the same,
-and counts neither as an essential setting nor as an advanced one.
+and counts neither as an essential setting nor as an advanced one. A long help text in that list says its first
+sentence, with the rest under "More" (static/js/settings-help.js), like every other help text in Settings.
 """
 import json
 import os
@@ -23,6 +24,7 @@ pytestmark = pytest.mark.unit
 ROOT = Path(__file__).resolve().parent.parent
 SIGN_IN = ROOT / "static" / "js" / "settings-signin.js"
 LEVELS = ROOT / "static" / "js" / "settings-levels.js"
+HELP = ROOT / "static" / "js" / "settings-help.js"
 
 PRELUDE = r"""
 const dom = require('./tests/js/mini_dom.js');
@@ -158,3 +160,76 @@ def test_the_sign_in_pages_single_sign_on_card_is_marked_as_showing_its_own_lock
     assert len(tags) == 1, tags
     assert 'id="signin-sso-card"' in tags[0], tags[0]
     assert re.search(r"\sdata-setting-shows-lock(?=[\s>=])", tags[0]), tags[0]
+
+
+# A browser matches a selector's first parts anywhere above the element it is asked on: the provider's list, asked for
+# Settings' help texts (".settings-tab-content p.text-secondary"), finds its own paragraphs. The small document looks
+# only inside that element, so here an element in the document asks the whole document and keeps what lies inside it
+# (a ":scope" selector, or an element not yet placed, asks as before).
+_AS_A_BROWSER_DOES = r"""
+const insideOnly = dom.Element.prototype.querySelectorAll;
+dom.Element.prototype.querySelectorAll = function (sel) {
+    if (sel.includes(':scope') || !document.documentElement.contains(this)) return insideOnly.call(this, sel);
+    return document.querySelectorAll(sel).filter((n) => n !== this && this.contains(n));
+};
+"""
+
+_LONG_HELP = ("Whether people can sign in with a passkey: off, optional for everyone, or required for the roles listed "
+              "below. A passkey is kept by the person's device or password manager and never leaves it; the vault "
+              "stores only its public half. Turning this off keeps the passkeys people have registered, unused, until "
+              "it is turned on again.")
+
+
+def test_a_long_help_text_in_the_providers_list_says_its_first_sentence_with_the_rest_under_more():
+    """Settings shortens its help texts when it opens (static/js/settings-help.js), before the catalogue is read: the
+    rows the provider's list draws then, and draws again when a value changes, are shortened as they are drawn, each
+    once. Nothing in Settings shows more than forty words of help at once."""
+    def catalogue(mode):
+        return {"entries": [
+            {"key": "sso", "kind": "group", "page": "signin", "level": "essential", "since": "0.36.0", "new": False,
+             "label": "Single sign-on providers", "help": "The providers people sign in with.", "locked": True,
+             "value": "The providers are kept as they are.", "reason": "Locked in the deployment."},
+            {"key": "webauthn_mode", "kind": "setting", "page": "signin", "level": "essential", "since": "0.36.0",
+             "new": False, "label": "Passkeys", "help": _LONG_HELP, "locked": True, "value": mode,
+             "reason": "Set by your provider."},
+        ]}
+    setup = (_LEVELS_SETUP + _AS_A_BROWSER_DOES + HELP.read_text(encoding="utf-8")
+             + "\nanswers['/settings/catalogue'] = %s;" % json.dumps(catalogue("off")))
+    got = _node(LEVELS, setup, r"""
+// Settings opens: its help texts are shortened; then the catalogue is read and the list drawn.
+SettingsHelp.shorten();
+await window.SettingsLevels.load();
+const fold = signin.querySelector(':scope > .settings-provider-fold');
+const words = (t) => t.trim().split(/\s+/).filter(Boolean).length;
+// What a help text shows with "More" closed.
+const shown = (p) => p.childNodes.filter((c) => !(c.nodeType === 1 && c.classList.contains('help-more')))
+    .reduce((text, c) => text + c.textContent, '').trim();
+const rows = () => Array.from(fold.querySelectorAll('.settings-provider-item'), (item) => {
+    const help = item.querySelector('p:not(.settings-provider-reason)');
+    const rest = help.querySelector('.help-more-text');
+    return { key: item.dataset.foldKey, value: item.querySelector('.settings-provider-value').textContent,
+             shown: shown(help), words: words(shown(help)), more: help.querySelectorAll('.help-more').length,
+             rest: rest ? rest.textContent : null,
+             reason: item.querySelector('.settings-provider-reason').textContent };
+});
+const drawn = rows();
+// The provider changes a value: the list is drawn again, with new rows.
+answers['/settings/catalogue'] = %s;
+await window.SettingsLevels.load();
+const redrawn = rows();
+const again = SettingsHelp.shorten();
+out({ drawn, redrawn, again, after: rows() });
+""" % json.dumps(catalogue("optional")))
+    first = _LONG_HELP[:_LONG_HELP.index(" A passkey")]
+    assert len(_LONG_HELP.split()) > 40 and len(first.split()) <= 40     # over forty words, one short sentence first
+    for rows, value in ((got["drawn"], "off"), (got["redrawn"], "optional")):
+        by = {row["key"]: row for row in rows}
+        long_one = by["webauthn_mode"]
+        assert long_one["value"] == value
+        assert long_one["shown"] == first and long_one["words"] <= 40, long_one
+        assert long_one["more"] == 1 and long_one["rest"] == _LONG_HELP[len(first) + 1:], long_one
+        assert long_one["reason"] == "Set by your provider."
+        # A short help text stays whole.
+        assert by["sso"]["shown"] == "The providers people sign in with." and by["sso"]["more"] == 0, by["sso"]
+    # Shortened once: a pass over Settings after the list is drawn changes nothing.
+    assert got["again"] == 0 and got["after"] == got["redrawn"]

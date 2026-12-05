@@ -291,6 +291,10 @@
             item.appendChild(el('p', 'text-secondary text-sm settings-provider-reason', row.reason || ''));
             return item;
         }));
+        // Settings shortened its help texts when it opened, before these rows were drawn: a long help text here
+        // says its first sentence too, with the rest under "More" (static/js/settings-help.js). The rows are new
+        // each time they are drawn, and a text already split is not split again.
+        if (window.SettingsHelp) { try { SettingsHelp.shorten(list); } catch (_) {} }
     }
 
     function applyPage(pageEl) {

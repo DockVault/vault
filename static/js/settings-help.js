@@ -1,7 +1,8 @@
 // Settings help texts, kept short (static/js/settings-help.js).
 //
 // A help text under a setting says one plain sentence; when it has more to say, the rest waits under "More".
-// Done when the Settings page is wired, on every help text in it longer than LONG_WORDS words: a plain
+// Done when the Settings page is wired (and by static/js/settings-levels.js on the rows it draws later in a
+// page's "Set by your provider" list), on every help text in it longer than LONG_WORDS words: a plain
 // paragraph, a <small> hint or an email hint, with or without markup inside (a link, a code span or a bold
 // word travels whole into the part under "More", or stays in the first sentence when it is part of it).
 // Idempotent: a text already split is not split again. Nothing here reads a value or talks to the server.
