@@ -122,21 +122,39 @@ def test_the_web_server_is_given_a_certificate_and_its_key_and_nothing_else():
     assert not [key for key in websocket_guard.server_options() if key.startswith("ssl")]
 
 
-def test_the_one_server_start_takes_its_tls_settings_from_web_tls_only():
+def test_both_server_starts_take_their_tls_settings_from_web_tls_only():
+    """The web process (api_server.py) and the administration's own process (admin_server.py) both start uvicorn
+    with uvicorn_options() alone, and uvicorn_options() takes its TLS settings from web_tls.server_options()."""
     source = (ROOT / "app" / "api" / "api_server.py").read_text(encoding="utf-8")
     tree = ast.parse(source)
+    admin_tree = ast.parse((ROOT / "app" / "api" / "admin_server.py").read_text(encoding="utf-8"))
     runs = [node for node in ast.walk(tree) if isinstance(node, ast.Call) and ast.unparse(node.func) == "uvicorn.run"]
+    configs = [node for node in ast.walk(admin_tree)
+               if isinstance(node, ast.Call) and ast.unparse(node.func) == "uvicorn.Config"]
     assert len(runs) == 1, "expected exactly one uvicorn.run"
-    named = [k.arg for k in runs[0].keywords if k.arg and k.arg.startswith("ssl")]
-    assert not named, "TLS settings passed to uvicorn.run beside web_tls.server_options: %s" % named
-    spread = sorted(ast.unparse(k.value) for k in runs[0].keywords if k.arg is None)
+    assert len(configs) == 1, "expected exactly one uvicorn.Config"
+    for start, owner in ((runs[0], ""), (configs[0], "api.")):
+        named = [k.arg for k in start.keywords if k.arg and k.arg.startswith("ssl")]
+        assert not named, "TLS settings passed to a server start beside web_tls.server_options: %s" % named
+        spread = [ast.unparse(k.value.func) for k in start.keywords
+                  if k.arg is None and isinstance(k.value, ast.Call)]
+        assert spread == [owner + "uvicorn_options"], spread
+        assert len([k for k in start.keywords if k.arg is None]) == 1
+    options = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "uvicorn_options"]
+    assert len(options) == 1
+    returned = [node.value for node in ast.walk(options[0]) if isinstance(node, ast.Return)]
+    assert len(returned) == 1 and isinstance(returned[0], ast.Call)
+    named = [k.arg for k in returned[0].keywords if k.arg and k.arg.startswith("ssl")]
+    assert not named, "TLS settings set in uvicorn_options beside web_tls.server_options: %s" % named
+    spread = sorted(ast.unparse(k.value) for k in returned[0].keywords if k.arg is None)
     assert spread == ["ssl_config", "websocket_guard.server_options()"], spread
     assigned = [ast.unparse(node.value) for node in ast.walk(tree) if isinstance(node, ast.Assign)
                 and any(isinstance(t, ast.Name) and t.id == "ssl_config" for t in node.targets)]
     assert assigned == ["web_tls.server_options(settings)"], assigned
     # Nothing else in the application builds a server of its own (test_websocket_guard.py holds the launchers
     # and the compose files to the same start).
-    others = [str(p.relative_to(ROOT)) for p in (ROOT / "app").rglob("*.py") if p.name != "api_server.py"
+    others = [str(p.relative_to(ROOT)) for p in (ROOT / "app").rglob("*.py")
+              if p.name not in ("api_server.py", "admin_server.py")
               and re.search(r"uvicorn\.(run|Config|Server)\(|from uvicorn import", p.read_text(encoding="utf-8"))]
     assert not others, others
 
