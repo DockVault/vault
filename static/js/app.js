@@ -5404,10 +5404,13 @@ function onShareTagChange() {
     const t = currentShareTag();
     const audSel = document.getElementById('share-audience-select');
     if (!t) { audSel.replaceChildren(); _shareToggleRecipientGroups(null); return; }
-    // Where people share only with their contacts, a share names people one by one: the tag's other audiences (a
-    // department, anyone with the link) are not offered, as the server refuses them.
-    const contactsOnly = sharingWithContactsOnly();
-    const auds = (t.allowed_audiences || []).filter(a => !contactsOnly || a === 'users');
+    // Where a share names people one by one only (people share only with their contacts, or by the deployment's
+    // default only contacts reach people), the tag's other audiences (a department, anyone with the link) are not
+    // offered, as the server refuses them. The people are "Your contacts" only where the picker offers contacts
+    // alone: under the deployment's default, someone who lets anyone reach them may be picked too.
+    const oneByOne = sharingWithContactsOnly();
+    const contactsOnly = typeof AccountPages !== 'undefined' && AccountPages.contactsOnly();
+    const auds = (t.allowed_audiences || []).filter(a => !oneByOne || a === 'users');
     audSel.replaceChildren(...Array.from(auds, a => {
         const o = _el('option', null, contactsOnly && a === 'users' ? 'Your contacts' : (_SHARE_AUD_LABEL[a] || a));
         o.value = a;

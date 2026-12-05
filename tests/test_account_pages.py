@@ -610,14 +610,54 @@ out({ only, admin, unread, open, openFlag, policyAsks });
     assert got["policyAsks"] == 3, "read again for each sign-in"
 
 
+def _share_audiences() -> str:
+    """The share dialog's list of who to share with, as shipped in static/js/app.js: its labels, what fills it and the
+    function after it (what view-only gives), and the helper it asks."""
+    start = APP.index("const _SHARE_AUD_LABEL = {")
+    head = APP.index("function onShareTagChange() {", start)
+    after = APP.index("\n}\n", head) + 3
+    helper = APP.index("function sharingWithContactsOnly() {")
+    return APP[start:APP.index("\n}\n", after) + 3] + APP[helper:APP.index("\n}\n", helper) + 3]
+
+
 def test_every_people_picker_and_the_share_audiences_follow_the_contacts_rule():
     assert APP.count("pickablePeople(") == 4, "one helper, used by the three people searches"
     assert "const users = await pickablePeople(found);" in APP                                # share dialog
     assert "const users = await pickablePeople(await apiRequest(url, { silent: true }));" in APP  # vault access
     assert "const users = await pickablePeople(await apiRequest('/users/search?q=' + encodeURIComponent(q)," in APP
+    # Who to share with, run as shipped in each policy shape: under a deployment default of contacts (one by one, but
+    # people who allow anyone may still be picked) the people are not called "Your contacts".
+    got = _contacts(_share_audiences() + """
+const _el = (tag, cls, text) => { const e = document.createElement(tag); if (text != null) e.textContent = text;
+                                  return e; };
+for (const id of ['share-audience-select', 'share-viewonly-group', 'share-view-only', 'share-limits-group']) {
+    const e = document.createElement(id === 'share-audience-select' ? 'select' : 'div');
+    e.id = id;
+    document.body.appendChild(e);
+}
+const _shareCreate = {};
+const _shareRefreshLimitHints = () => {}, onShareAudienceChange = () => {}, _shareToggleRecipientGroups = () => {};
+const currentShareTag = () => ({ id: 't1', allowed_audiences: ['anyone_internal', 'users', 'departments'] });
+const shapes = {};
+for (const [name, policy] of [['open', { share_with_contacts_only: false, one_by_one: false }],
+                              ['contacts', { share_with_contacts_only: true, one_by_one: true }],
+                              ['reachDefault', { share_with_contacts_only: false, one_by_one: true }]]) {
+    answers = { 'GET /discovery-policy': policy };
+    P.sessionKnown({ is_temp_session: false });
+    await P.discoveryPolicy();
+    onShareTagChange();
+    shapes[name] = Array.from(document.getElementById('share-audience-select').childNodes,
+                              (o) => [o.value, o.textContent]);
+}
+out(shapes);
+""")
+    assert got["open"] == [["anyone_internal", "Anyone internal with the link"], ["users", "Specific users"],
+                           ["departments", "Departments"]]
+    assert got["contacts"] == [["users", "Your contacts"]]
+    assert got["reachDefault"] == [["users", "Specific users"]], "people who allow anyone may be picked there too"
     tags = APP.index("function onShareTagChange()")
     body = APP[tags:APP.index("\n}\n", tags)]
-    assert "const auds = (t.allowed_audiences || []).filter(a => !contactsOnly || a === 'users');" in body
+    assert "const auds = (t.allowed_audiences || []).filter(a => !oneByOne || a === 'users');" in body
     assert "'Your contacts'" in body
     opens = APP.index("_shareCreate.policy = policy;")
     assert "await AccountPages.discoveryPolicy();" in APP[opens - 400:opens]
