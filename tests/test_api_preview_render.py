@@ -8,7 +8,7 @@ it -- the recipient uses /download, which burns the cap).
 """
 import uuid
 
-from conftest import ApiClient, create_zk_vault, unique
+from conftest import ApiClient, audiences_of_a_tag, create_zk_vault, to_its_people, unique
 
 
 def _upload(client, vault_id, name, content):
@@ -97,12 +97,12 @@ def test_share_recipient_cannot_render(admin):
         fid = _upload(admin, vid, unique("doc") + ".md", b"# shared secret\n")
         tag = admin.post("/share-tags", json={
             "name": unique("prtag"), "auto_enroll_new_users": True,
-            "allowed_audiences": ["anyone_internal"], "max_recipients_cap": 10,
+            "allowed_audiences": audiences_of_a_tag("anyone_internal"), "max_recipients_cap": 10,
             "max_downloads_cap": 100}).json()
-        share = admin.post("/shares", json={
-            "vault_id": vid, "tag_id": tag["id"], "target_type": "vault",
-            "claim_audience": "anyone_internal", "max_downloads": 1}).json()
         u = admin.create_user(role="user")
+        share = admin.post("/shares", json=to_its_people({
+            "vault_id": vid, "tag_id": tag["id"], "target_type": "vault",
+            "claim_audience": "anyone_internal", "max_downloads": 1}, u["id"])).json()
         c = ApiClient()
         c.login(u["_username"], u["_password"])
         assert c.post("/shares/claim", json={"token": share["link_token"]}).status_code == 200

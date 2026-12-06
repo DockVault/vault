@@ -7,7 +7,7 @@ plus the happy path (limit snapshot + show-once link token) and that GET /shares
 import os
 import subprocess
 
-from conftest import ApiClient, unique
+from conftest import ApiClient, refused_by_link_where_shared_one_by_one, to_its_people, unique
 
 _DB = os.environ.get("VAULT_DB_CONTAINER", "vault-db")
 
@@ -38,19 +38,22 @@ def _permissive_tag(admin, **over):
     return r.json()
 
 
-def _share_body(v, tag, **over):
+def _share_body(v, tag, *people, **over):
+    """A share of ``v`` to anyone inside who has its link; given ``people``, where a share names its people one by
+    one, to them (conftest.to_its_people)."""
     body = {"vault_id": v["id"], "tag_id": tag["id"], "target_type": "vault",
             "claim_audience": "anyone_internal"}
     body.update(over)
-    return body
+    return to_its_people(body, *people) if people else body
 
 
-def test_create_whole_vault_share_and_show_once_token(admin):
+def test_create_whole_vault_share_and_show_once_token(admin, temp_user):
     _enable_sharing(admin, True)
     tag = _permissive_tag(admin)
     v = admin.create_vault(name=unique("shv"))
     try:
-        r = admin.post("/shares", json=_share_body(v, tag))
+        refused_by_link_where_shared_one_by_one(admin, _share_body(v, tag))
+        r = admin.post("/shares", json=_share_body(v, tag, temp_user["id"]))
         assert r.status_code == 200, r.text
         share = r.json()
         assert share["target_type"] == "vault" and share["status"] == "active"
@@ -125,14 +128,14 @@ def test_audience_must_be_allowed_by_tag(admin):
         admin.delete_user(u["id"])
 
 
-def test_limit_override_within_and_over_cap(admin):
+def test_limit_override_within_and_over_cap(admin, temp_user):
     _enable_sharing(admin, True)
     tag = _permissive_tag(admin, max_recipients_cap=3)
     v = admin.create_vault(name=unique("shlim"))
     try:
-        r = admin.post("/shares", json=_share_body(v, tag, max_recipients=2))
+        r = admin.post("/shares", json=_share_body(v, tag, temp_user["id"], max_recipients=2))
         assert r.status_code == 200 and r.json()["max_recipients"] == 2
-        assert admin.post("/shares", json=_share_body(v, tag, max_recipients=9)).status_code == 400
+        assert admin.post("/shares", json=_share_body(v, tag, temp_user["id"], max_recipients=9)).status_code == 400
     finally:
         admin.delete_vault(v["id"])
 
@@ -153,7 +156,7 @@ def test_target_must_belong_to_vault(admin):
         admin.delete_vault(v["id"])
 
 
-def test_password_protected_folder_target_refused_and_strict_target(admin):
+def test_password_protected_folder_target_refused_and_strict_target(admin, temp_user):
     _enable_sharing(admin, True)
     tag = _permissive_tag(admin)
     v = admin.create_vault(name=unique("shpwf"))
@@ -166,16 +169,16 @@ def test_password_protected_folder_target_refused_and_strict_target(admin):
         # give the folder its OWN password gate; a share must not bypass it (same reason a
         # password-protected vault is refused). The file-target branch mirrors this code.
         _psql(f"UPDATE folders SET password_hash='x' WHERE id='{fid}'")
-        r = admin.post("/shares", json=_share_body(v, tag, target_type="folder", target_folder_id=fid))
+        r = admin.post("/shares", json=_share_body(v, tag, temp_user["id"], target_type="folder", target_folder_id=fid))
         assert r.status_code == 400 and "password" in r.text.lower()
         # a folder share must reject a stray file target (strict, like the whole-vault branch)
         _psql(f"UPDATE folders SET password_hash=NULL WHERE id='{fid}'")
         assert admin.post("/shares", json=_share_body(
-            v, tag, target_type="folder", target_folder_id=fid,
+            v, tag, temp_user["id"], target_type="folder", target_folder_id=fid,
             target_file_id="00000000-0000-0000-0000-000000000000")).status_code == 400
         # with the password cleared + no stray id, the folder share succeeds
         assert admin.post("/shares", json=_share_body(
-            v, tag, target_type="folder", target_folder_id=fid)).status_code == 200
+            v, tag, temp_user["id"], target_type="folder", target_folder_id=fid)).status_code == 200
     finally:
         admin.delete_vault(v["id"])
 

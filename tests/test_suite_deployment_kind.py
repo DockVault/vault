@@ -1182,3 +1182,50 @@ def test_a_setting_never_saved_is_put_back_as_the_app_reads_it_and_a_put_back_re
         for teardown in teardowns:
             teardown()
     assert "force_zero_knowledge, standard_vault_allowed_groups could not be put back" in str(stopped.value)
+
+
+def test_a_share_to_anyone_with_its_link_names_its_people_where_shares_go_one_by_one(kind):
+    by_link = {"vault_id": "v", "tag_id": "t", "target_type": "vault", "claim_audience": "anyone_internal"}
+    named = {**by_link, "claim_audience": "users", "audience_user_ids": ["u1"]}
+    kind(DEFAULT)
+    assert conftest.to_its_people(by_link, "u1") == by_link
+    kind(PERSONAL)
+    assert conftest.to_its_people(by_link, "u1") == {**by_link, "claim_audience": "users", "audience_user_ids": ["u1"]}
+    assert conftest.to_its_people(named, "u2") == named                     # a body that names people: as it is
+    with pytest.raises(AssertionError, match="names at least one"):
+        conftest.to_its_people(by_link)
+
+
+def test_a_share_by_link_is_asserted_refused_only_where_shares_go_one_by_one(kind):
+    class _Maker:
+        def __init__(self, status, text):
+            self.status, self.text, self.sent = status, text, []
+
+        def post(self, path, json):
+            self.sent.append((path, json))
+            answer = requests.Response()
+            answer.status_code, answer._content = self.status, self.text.encode()
+            return answer
+
+    body = {"vault_id": "v", "tag_id": "t", "target_type": "vault", "claim_audience": "users"}
+    kind(DEFAULT)
+    maker = _Maker(200, "{}")
+    conftest.refused_by_link_where_shared_one_by_one(maker, body)
+    assert maker.sent == []
+    kind(PERSONAL)
+    refusal = '{"detail": "%s: choose the people"}' % conftest.SHARED_ONE_BY_ONE
+    maker = _Maker(403, refusal)
+    conftest.refused_by_link_where_shared_one_by_one(maker, body)
+    assert maker.sent == [("/shares", {**body, "claim_audience": "anyone_internal"})]
+    for status, text in ((200, "{}"), (403, '{"detail": "Forbidden"}')):
+        with pytest.raises(AssertionError):
+            conftest.refused_by_link_where_shared_one_by_one(_Maker(status, text), body)
+
+
+def test_a_tag_that_allows_a_share_by_link_allows_its_people_too_where_shares_go_one_by_one(kind):
+    kind(DEFAULT)
+    assert conftest.audiences_of_a_tag("anyone_internal") == ["anyone_internal"]
+    kind(PERSONAL)
+    assert conftest.audiences_of_a_tag("anyone_internal") == ["anyone_internal", "users"]
+    assert conftest.audiences_of_a_tag("users", "anyone_internal") == ["users", "anyone_internal"]
+    assert conftest.audiences_of_a_tag("departments") == ["departments"]

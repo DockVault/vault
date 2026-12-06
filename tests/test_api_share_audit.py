@@ -8,7 +8,7 @@ share_downloaded, share_revoked, and the per-recipient kick) are exercised by th
 import os
 import subprocess
 
-from conftest import unique
+from conftest import audiences_of_a_tag, to_its_people, unique
 
 _DB = os.environ.get("VAULT_DB_CONTAINER", "vault-db")
 
@@ -26,14 +26,15 @@ def _enable_sharing(admin, on=True):
 
 def _tag(admin):
     r = admin.post("/share-tags", json={"name": unique("autag"), "auto_enroll_new_users": True,
-                                        "allowed_audiences": ["anyone_internal"], "max_recipients_cap": 10})
+                                        "allowed_audiences": audiences_of_a_tag("anyone_internal"),
+                                        "max_recipients_cap": 10})
     assert r.status_code == 200, r.text
     return r.json()
 
 
-def _make_share(admin, v, tag):
-    r = admin.post("/shares", json={"vault_id": v["id"], "tag_id": tag["id"],
-                                    "target_type": "vault", "claim_audience": "anyone_internal"})
+def _make_share(admin, v, tag, *people):
+    body = {"vault_id": v["id"], "tag_id": tag["id"], "target_type": "vault", "claim_audience": "anyone_internal"}
+    r = admin.post("/shares", json=to_its_people(body, *people))
     assert r.status_code == 200, r.text
     return r.json()  # includes the show-once link_token
 
@@ -43,14 +44,14 @@ def _expired_count(share_id):
                      f"AND details->>'share_id'='{share_id}'") or "0")
 
 
-def test_expired_claim_audits_once(admin, temp_user_client):
+def test_expired_claim_audits_once(admin, temp_user, temp_user_client):
     """Claiming a share past its expiry is denied (410) and writes exactly ONE 'share_expired' audit
     row. A second attempt stays 410 but does NOT re-emit — the event fires on the active->expired
     transition only. The row is name-redacted (ids only, never the vault name)."""
     _enable_sharing(admin, True)
     v = admin.create_vault(name=unique("auexp"))
     try:
-        share = _make_share(admin, v, _tag(admin))
+        share = _make_share(admin, v, _tag(admin), temp_user["id"])
         assert _expired_count(share["id"]) == 0  # freshly created -> not expired yet
 
         # Force the share past its expiry deterministically (mirrors the concurrency tests' psql use).

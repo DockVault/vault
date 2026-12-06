@@ -841,6 +841,37 @@ TEMPORARY_CREDENTIALS_OFF = "Temporary credentials are not offered on this deplo
 LIMITS_SET_FROM_THE_HOST = "a person's limits and extras are set from the host"
 MAKER_NOT_RECORDED = "who created it is not recorded"
 PASSWORD_THEIR_OWN = "its password is their own"
+SHARED_ONE_BY_ONE = "Here people are shared with one by one, through their contacts"   # app/core/contacts.py
+
+
+def to_its_people(body, *people):
+    """A share's body (POST /shares) as the deployment takes it. A share to anyone inside who has its link
+    (claim_audience anyone_internal) is one where that is offered; where a share names its people one by one
+    (a personal deployment: share_with_contacts_only), it names ``people`` (ids of the people the test has claim
+    it, each a contact of its maker as the suite makes people) instead. Its link is minted all the same, so a
+    claim by the link works for them as it does for anyone inside elsewhere. Any other body is returned as it is."""
+    if not personal() or body.get("claim_audience") != "anyone_internal":
+        return body
+    assert people, "a share that names its people names at least one"
+    return {**body, "claim_audience": "users", "audience_user_ids": [str(person) for person in people]}
+
+
+def audiences_of_a_tag(*allowed):
+    """A share tag's allowed_audiences: ``allowed``, and, where a share names its people one by one, the people
+    (users) as well when it allows anyone inside who has the link, so to_its_people's share of it is allowed."""
+    allowed = list(allowed)
+    if personal() and "anyone_internal" in allowed and "users" not in allowed:
+        allowed.append("users")
+    return allowed
+
+
+def refused_by_link_where_shared_one_by_one(maker, body):
+    """On a personal deployment, the answer to ``maker``'s share of ``body`` to anyone inside who has its link:
+    refused (403), as the app words it. Asserts both; elsewhere does nothing."""
+    if not personal():
+        return
+    refused = maker.post("/shares", json={**body, "claim_audience": "anyone_internal"})
+    assert refused.status_code == 403 and SHARED_ONE_BY_ONE in refused.text, refused.text
 
 
 def kept_out_of_the_administration(client, answer):
@@ -1085,6 +1116,9 @@ ROUTE_ASKED_HERE = ("ADMIN_SURFACE=on_demand: the test sends a request for a rou
 ADMINISTRATOR_BUDGETED = ("ADMIN_SURFACE=on_demand: at the web address an administrator acts as a person, so the "
                           "account's storage budget applies to it there (the test expects the administrator's "
                           "exemption)")
+MANAGES_NO_OTHERS_SHARE = ("ADMIN_SURFACE=on_demand: a share is managed at the web address alone, where an "
+                           "administrator acts as a person, so an administrator cannot manage another person's share "
+                           "(403)")
 MADE_ON_THE_HOST = ("DEPLOYMENT_PROFILE=personal: an account is made by a host invitation, which records no account as "
                     "its maker (users.created_by), so the test's maker is not recorded")
 ADMIN_ACCESS_LISTED = ("ADMIN_SURFACE=on_demand: the administration on demand needs ADMIN_ALLOWED_NETWORKS, "
@@ -1213,14 +1247,7 @@ PERSONAL_SKIPS = {
     "tests/test_api_email_optional.py::test_a_whitespace_padded_duplicate_is_refused": ACCOUNTS_FROM_HOST,
     "tests/test_api_email_optional.py::test_an_exact_duplicate_is_refused": ACCOUNTS_FROM_HOST,
     "tests/test_api_endpoint_denial_audit.py::test_endpoint_permission_denial_is_audited": NOT_SERVED_HERE,
-    "tests/test_api_expiry_reminders.py::test_the_maker_is_reminded_once_per_expiry_date": NO_SHARE_BY_LINK,
-    "tests/test_api_extend_expiry.py::test_a_long_extension_needs_the_second_factor_of_an_enrolled_account":
-        NO_SHARE_BY_LINK,
-    "tests/test_api_extend_expiry.py::test_a_share_is_extended_within_its_tags_ceiling_and_recorded": NO_SHARE_BY_LINK,
-    "tests/test_api_extend_expiry.py::test_a_share_whose_maker_lost_the_vault_cannot_be_extended": NO_SHARE_BY_LINK,
     "tests/test_api_extend_expiry.py::test_a_temporary_credential_cannot_extend": NO_TEMPORARY_CREDENTIALS,
-    "tests/test_api_extend_expiry.py::test_an_expired_share_stays_expired_and_a_locked_lifetime_or_a_widened_type_"
-    "does_not_move": NO_SHARE_BY_LINK,
     "tests/test_api_extend_expiry.py::test_every_item_carries_its_extend_ceiling_and_a_refusal_reads_as_a_date":
         NO_SHARE_BY_LINK,
     "tests/test_api_extend_expiry.py::test_a_link_is_extended_only_while_it_could_still_be_made": RECEIVERS_PINNED,
@@ -1244,14 +1271,7 @@ PERSONAL_SKIPS = {
     "tests/test_api_permissions.py::test_temp_admin_cannot_use_permission_admin_surface": NO_TEMPORARY_CREDENTIALS,
     "tests/test_api_notifications.py::test_temp_login_notifies_owner": NO_TEMPORARY_CREDENTIALS,
     "tests/test_api_notifications.py::test_temp_session_owns_no_notifications": NO_TEMPORARY_CREDENTIALS,
-    "tests/test_api_preview_recorded_as_preview.py::test_a_capped_shares_preview_is_counted_as_a_preview":
-        NO_SHARE_BY_LINK,
-    "tests/test_api_preview_render.py::test_share_recipient_cannot_render": NO_SHARE_BY_LINK,
     "tests/test_api_preview_render.py::test_upload_only_credential_cannot_render": NO_TEMPORARY_CREDENTIALS,
-    "tests/test_api_preview_route.py::test_a_view_only_recipient_previews_and_never_downloads": NO_SHARE_BY_LINK,
-    "tests/test_api_preview_route.py::test_an_unlimited_share_counts_nothing": NO_SHARE_BY_LINK,
-    "tests/test_api_preview_route.py::test_previews_and_downloads_have_separate_budgets_under_one_cap":
-        NO_SHARE_BY_LINK,
     "tests/test_api_preview_route.py::test_a_stranger_and_a_credential_without_download_are_refused":
         NO_TEMPORARY_CREDENTIALS,
     "tests/test_api_public_links.py::test_admin_endpoints_require_admin": NOT_SERVED_HERE,
@@ -1283,24 +1303,11 @@ PERSONAL_SKIPS = {
         NO_TEMPORARY_CREDENTIALS,
     "tests/test_api_settings_policy.py::test_zero_knowledge_enabled_round_trip": ZERO_KNOWLEDGE_PINNED,
     "tests/test_api_share_audience_revocation.py::test_department_removal_cuts_live_share_access": NO_SHARE_BY_LINK,
-    "tests/test_api_share_audit.py": NO_SHARE_BY_LINK,
-    "tests/test_api_share_authz.py": NO_SHARE_BY_LINK,
-    "tests/test_api_share_claims_list.py": NO_SHARE_BY_LINK,
-    "tests/test_api_share_downloads.py": NO_SHARE_BY_LINK,
-    "tests/test_api_share_claim.py::test_claim_anyone_internal_idempotent_and_counted": NO_SHARE_BY_LINK,
+    "tests/test_api_share_authz.py::test_disabling_sharing_org_wide_cuts_existing_access": SHARING_PINNED,
     "tests/test_api_share_claim.py::test_claim_departments_audience_enforced": NO_SHARE_BY_LINK,
-    "tests/test_api_share_claim.py::test_claim_expired_and_revoked_share_gone": NO_SHARE_BY_LINK,
-    "tests/test_api_share_claim.py::test_claim_max_recipients_enforced": NO_SHARE_BY_LINK,
-    "tests/test_api_share_claim.py::test_claim_refused_for_temp_session_and_sharing_off": NO_SHARE_BY_LINK,
-    "tests/test_api_share_claim.py::test_claim_refused_if_vault_becomes_zk": NO_SHARE_BY_LINK,
-    "tests/test_api_share_claim.py::test_claim_refused_if_vault_gains_password": NO_SHARE_BY_LINK,
-    "tests/test_api_share_claim.py::test_revoked_claim_is_not_reopened": NO_SHARE_BY_LINK,
-    "tests/test_api_share_direct_push.py::test_anyone_internal_share_is_link_only": NO_SHARE_BY_LINK,
+    "tests/test_api_share_claim.py::test_claim_refused_for_temp_session_and_sharing_off": NO_TEMPORARY_CREDENTIALS,
     "tests/test_api_share_direct_push.py::test_department_push_available_to_member": NO_SHARE_BY_LINK,
     "tests/test_api_share_direct_push.py::test_claim_by_id_temp_session_denied": NO_TEMPORARY_CREDENTIALS,
-    "tests/test_api_share_force_view_only.py::test_default_view_only_still_overridable_when_not_forced":
-        NO_SHARE_BY_LINK,
-    "tests/test_api_share_force_view_only.py::test_force_view_only_overrides_creator_request": NO_SHARE_BY_LINK,
     "tests/test_api_email_change_verification.py::test_temp_credential_cannot_request_or_confirm":
         NO_TEMPORARY_CREDENTIALS,
     "tests/test_api_login_identifier.py::test_temp_credential_logs_in_in_every_mode": NO_TEMPORARY_CREDENTIALS,
@@ -1316,40 +1323,18 @@ PERSONAL_SKIPS = {
 
     "tests/test_api_users.py::test_non_admin_cannot_list_users": NOT_SERVED_HERE,
     "tests/test_api_users.py::test_non_admin_cannot_create_users": NOT_SERVED_HERE,
-    "tests/test_api_share_hardening.py": NO_SHARE_BY_LINK,
     "tests/test_api_share_policy.py::test_share_policy_empty_when_sharing_off": SHARING_PINNED,
     "tests/test_api_share_policy.py::test_temp_session_never_creatable_and_denied_tag_crud": NO_TEMPORARY_CREDENTIALS,
     "tests/test_api_share_push_scope.py::test_admin_creator_not_department_scoped": DIRECTORY_PINNED,
     "tests/test_api_share_push_scope.py::test_push_to_out_of_department_user_rejected_under_same_department":
         DIRECTORY_PINNED,
-    "tests/test_api_share_revoke.py": NO_SHARE_BY_LINK,
-    "tests/test_api_share_scope.py": NO_SHARE_BY_LINK,
+    "tests/test_api_share_revoke.py::test_admin_can_revoke_another_users_share": MANAGES_NO_OTHERS_SHARE,
+    "tests/test_api_share_revoke.py::test_revoke_idempotent_and_temp_session_denied": NO_TEMPORARY_CREDENTIALS,
     "tests/test_api_share_tags.py::test_sharing_enabled_settings_key_bool_only_and_effective": SHARING_PINNED,
     "tests/test_api_share_tags.py::test_tag_crud_requires_interactive_admin": NOT_SERVED_HERE,
-    "tests/test_api_share_view_only_preview.py::test_a_share_is_viewable_only_when_its_maker_was_not_told_otherwise":
-        NO_SHARE_BY_LINK,
-    "tests/test_api_share_view_only_preview.py::test_a_share_its_maker_was_shown_as_view_only_stays_view_only":
-        NO_SHARE_BY_LINK,
-    "tests/test_api_share_view_only_preview.py::test_a_share_that_allows_downloads_previews_whatever_the_switch_says":
-        NO_SHARE_BY_LINK,
-    "tests/test_api_share_view_only_preview.py::test_a_share_that_reads_its_column_default_is_refused_the_preview":
-        NO_SHARE_BY_LINK,
-    "tests/test_api_share_view_only_preview.py::test_a_view_only_share_under_a_tag_with_the_switch_off_shows_names_and_"
-    "sizes_only": NO_SHARE_BY_LINK,
-    "tests/test_api_share_view_only_preview.py::test_a_view_only_share_under_a_tag_with_the_switch_on_is_viewed_and_nev"
-    "er_downloaded": NO_SHARE_BY_LINK,
-    "tests/test_api_share_view_only_preview.py::test_switching_a_tag_on_later_leaves_a_share_made_before_closed":
-        NO_SHARE_BY_LINK,
-    "tests/test_api_share_viewonly.py": NO_SHARE_BY_LINK,
-    "tests/test_api_shared_with_me.py::test_every_card_names_its_sharer": NO_SHARE_BY_LINK,
     "tests/test_api_shared_with_me.py::test_shared_with_me_empty_for_temp_session": NO_TEMPORARY_CREDENTIALS,
-    "tests/test_api_shared_with_me.py::test_shared_with_me_lists_claim_with_metadata": NO_SHARE_BY_LINK,
-    "tests/test_api_shared_with_me.py::test_shared_with_me_shows_revoked_and_expired_status": NO_SHARE_BY_LINK,
     "tests/test_api_shared_with_me_scope.py::test_available_scan_scoped_by_audience": NO_SHARE_BY_LINK,
     "tests/test_api_shares.py::test_create_refused_when_sharing_off": SHARING_PINNED,
-    "tests/test_api_shares.py::test_create_whole_vault_share_and_show_once_token": NO_SHARE_BY_LINK,
-    "tests/test_api_shares.py::test_limit_override_within_and_over_cap": NO_SHARE_BY_LINK,
-    "tests/test_api_shares.py::test_password_protected_folder_target_refused_and_strict_target": NO_SHARE_BY_LINK,
     "tests/test_api_shares.py::test_temp_session_cannot_create_or_list_shares": NO_TEMPORARY_CREDENTIALS,
     "tests/test_api_sign_in_pipeline_live.py::test_a_temporary_credential_sign_in_answers_as_before_and_names_the_proof"
     "": NO_TEMPORARY_CREDENTIALS,
@@ -1479,7 +1464,8 @@ PERSONAL_SKIPS = {
     "tests/test_api_vault_size_quota.py::test_per_vault_ceiling_enforced_at_edit": LIMITS_FROM_HOST,
     "tests/test_api_vault_size_quota.py::test_settings_quota_validation": LIMITS_FROM_HOST,
     "tests/test_api_vault_size_quota.py::test_the_bounded_default_has_a_floor": LIMITS_FROM_HOST,
-    "tests/test_api_vault_storage_grants.py": LIMITS_FROM_HOST,
+    "tests/test_api_vault_storage_grants.py::test_a_temporary_credential_cannot_spend_the_account_budget":
+        NO_TEMPORARY_CREDENTIALS,
     "tests/test_api_vault_views.py::test_a_temporary_credential_cannot_read_the_owners_history":
         NO_TEMPORARY_CREDENTIALS,
     "tests/test_api_vault_views.py::test_a_temporary_credential_does_not_stamp_the_owners_history":
@@ -1533,8 +1519,6 @@ PERSONAL_SKIPS = {
     "tests/test_credential_change_rule_live.py::test_every_kind_opens_the_window": NO_SSH_KEYS,
     "tests/test_credential_change_rule_live.py::test_who_made_or_approved_a_change_to_the_account_cannot_approve_the_ne"
     "xt": NO_SSH_KEYS,
-    "tests/test_download_range.py::test_a_shared_download_ignores_a_range_and_still_costs_exactly_one":
-        NO_SHARE_BY_LINK,
     "tests/test_ecc_register_ratelimit_order.py::test_temp_session_register_is_refused_without_charging_the_budget":
         NO_TEMPORARY_CREDENTIALS,
     "tests/test_ecc_zk_hardening.py::test_ecc_register_rejects_temp_session": NO_TEMPORARY_CREDENTIALS,
@@ -1551,8 +1535,6 @@ PERSONAL_SKIPS = {
     "tests/test_email_triggers.py::test_invitation_without_email_reports_not_sent": INVITES_PINNED,
     "tests/test_file_info_and_sort.py::test_a_temporary_credential_is_told_no_usernames_by_the_listing_or_info":
         NO_TEMPORARY_CREDENTIALS,
-    "tests/test_file_info_and_sort.py::test_share_recipient_does_not_see_member_usernames": NO_SHARE_BY_LINK,
-    "tests/test_file_info_and_sort.py::test_view_only_share_recipient_gets_no_hash": NO_SHARE_BY_LINK,
     "tests/test_granted_by.py::test_a_department_grant_names_who_granted_it": NO_DEPARTMENT_ACCESS,
     "tests/test_host_operator_zk_status_live.py::test_a_force_kept_after_the_plan_dropped_zero_knowledge_refuses_no_sta"
     "ndard_vault": EXTRAS_FROM_HOST,
@@ -1742,7 +1724,6 @@ PERSONAL_SKIPS = {
     "tests/test_request_body_limit_live.py::test_a_signed_in_multipart_upload_is_held_to_the_single_request_cap":
         LIMITS_FROM_HOST,
     "tests/test_settings_levels_live.py::test_only_an_administrator_reads_it_or_marks_it_seen": NOT_SERVED_HERE,
-    "tests/test_share_concurrency.py": NO_SHARE_BY_LINK,
     "tests/test_sign_in_lock_order_live.py::test_a_sign_in_writing_in_its_turn_and_what_ends_the_sessions_both_"
     "finish[the lock of an administrator]": SCENARIO_ON_THE_USER_SURFACE,
     "tests/test_sign_in_lock_order_live.py::test_a_sign_in_writing_in_its_turn_and_what_ends_the_sessions_both_"
@@ -1898,7 +1879,22 @@ PERSONAL_SKIPS = {
         INVITATIONS_FROM_HOST,
     "tests/test_ui_storage_quota.py::test_editing_a_user_quota_writes_the_override": LIMITS_FROM_HOST,
     "tests/test_ui_storage_quota.py::test_unlimited_is_a_distinct_choice_from_inherit": LIMITS_FROM_HOST,
-    "tests/test_upload_session_principal.py": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_upload_session_principal.py::test_a_credential_cannot_reach_a_session_it_did_not_open":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_upload_session_principal.py::test_a_credential_can_still_run_its_own_upload": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_upload_session_principal.py::test_the_account_owner_may_clear_but_not_finish_a_credentials_upload":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_upload_session_principal.py::test_revoking_a_credential_releases_the_uploads_it_left_open":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_upload_session_principal.py::test_a_credential_cannot_adopt_the_owners_session_by_resuming":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_upload_session_principal.py::test_the_folder_scope_check_still_runs_after_the_principal_matches":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_upload_session_principal.py::test_a_credential_cannot_exhaust_the_accounts_upload_slots":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_upload_session_principal.py::test_a_credentials_actions_are_attributed_to_it": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_upload_session_principal.py::test_the_account_ceiling_engages": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_upload_session_principal.py::test_the_owner_can_tell_whose_session_is_whose": NO_TEMPORARY_CREDENTIALS,
     "tests/test_value_removal_live.py::test_a_user_and_no_session_are_refused": NOT_SERVED_HERE,
     "tests/test_vault_last_access_live.py::test_an_sftp_listing_records_its_opening": NO_SFTP,
     "tests/test_web_door_refuses_device_credentials.py::test_wrong_password_is_indistinguishable_across_credential_"
