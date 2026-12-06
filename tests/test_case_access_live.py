@@ -48,7 +48,8 @@ def _folder(client, vid, name):
 @pytest.fixture
 def world(admin):
     """ada and bob (independent administrators), uma (an auditor they granted), olga (who owns a vault with a folder
-    and three files). The cases made are removed afterwards with what their holds kept."""
+    and three files). The cases made are removed afterwards with what their holds kept, and then the vaults a test
+    locked with a password (``locked``, vault id to password), which olga alone can delete, with their password."""
     with two_admins(admin) as admins:
         uma, uma_c, codes = new_auditor_account(admin)
         grant_right(admins, uma["id"])
@@ -57,13 +58,15 @@ def world(admin):
         files = {"minutes": _upload(olga_c, vid, "minutes.txt", MINUTES, board),
                  "notes": _upload(olga_c, vid, "notes.md", NOTES),
                  "clip": _upload(olga_c, vid, "clip.bin", CLIP)}
-        made, vaults = [], [vid]
+        made, vaults, locked = [], [vid], {}
         try:
             yield {"admins": admins, "admin": admin, "uma": (uma, uma_c, codes), "olga": (olga, olga_c, vid),
-                   "board": board, "files": files, "cases": made, "vaults": vaults}
+                   "board": board, "files": files, "cases": made, "vaults": vaults, "locked": locked}
         finally:
             forget_cases(made, vaults)
             forget_grants(uma["id"])
+            gone = {pv: olga_c.delete_vault(pv, vault_password=pw).status_code for pv, pw in locked.items()}
+            assert all(code in (200, 204) for code in gone.values()), f"password vaults not deleted: {gone}"
 
 
 def _case(world, vault_ids, **extra):
@@ -337,6 +340,7 @@ def test_a_password_vault_opens_with_its_password_and_the_throttle_spans_cases(w
     _olga, olga_c, _vid = world["olga"]
     pv = olga_c.create_vault(name=unique("locked"), password="Vault-Pass-2026!")["id"]
     world["vaults"].append(pv)
+    world["locked"][pv] = "Vault-Pass-2026!"
     fid = _upload(olga_c, pv, "salaries.csv", b"name,amount\n", password="Vault-Pass-2026!")
     first = _case(world, [pv])
     second = _case(world, [pv])
