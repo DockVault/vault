@@ -9,8 +9,9 @@
     (byte-exact, never an email address, one row, the person's contacts as suggestions) and off (nothing), and GET
     /contacts/lookup, which asks no vault of the caller;
   * "no such user" and "hidden" answer alike: the same status, body and headers through the whole app, the same
-    statements and writes, and no sooner than the least time, for nobody by that name, a person hidden by nobody or
-    by contacts, a suspended one and an external one; and a request not delivered records nothing of its target;
+    statements and writes, no sooner than the least time and in the same time (the medians of rounds that take the
+    cases in turn), for nobody by that name, a person hidden by nobody or by contacts, a suspended one and an external
+    one; and a request not delivered records nothing of its target;
   * the rate limits, charged first and failing closed, and the cap on a sender's waiting requests;
   * a request's life: sent, accepted, declined (still waiting to its sender, never asked again), withdrawn, asked
     the other way, removed; suspended and deleted contacts; the erase's coverage;
@@ -52,6 +53,14 @@ pytestmark = pytest.mark.unit
 
 ROOT = Path(__file__).resolve().parent.parent
 LEAST = C.MIN_ANSWER_SECONDS          # the least answer time as shipped (the fixture shortens it)
+# The hidden cases' answers are compared over this many rounds, each taking every case in turn, the first case of
+# one round being the second of the round before (so no case always goes first), and each case's time is the least
+# of its rounds: a busy machine only adds time to an answer, so the least is the nearest to the case's own.
+ROUNDS = 5
+# The most the cases' times may differ: half the least answer time. Every case takes at least that time, so one
+# answered later than the others by half of it again can be told apart by its time. When only the times differ by
+# more, the cases are measured once more, and they fail if they differ by more again.
+SPREAD = LEAST / 2
 
 
 def _raw(endpoint):
@@ -529,37 +538,63 @@ def _hold_the_windows(monkeypatch):
 
 
 def _alike(w, method, path, make, monkeypatch):
-    """Each hidden case through the whole app: what it answered, the statements it sent, and its time. The settings'
-    windows are held first (_hold_the_windows), so the warm-up reads what a first request of a process reads once
-    and no case refills a window the others do not."""
+    """Each hidden case through the whole app, ROUNDS times, the cases taken in turn in each round and their order
+    turned by one each round: what it answered, the statements it sent and its time, each round's (``answers``,
+    ``rounds``, ``times``), and its first round's answer and statements and its least time (``answer``,
+    ``statements``, ``took``). ``w.requests_sent`` counts the requests sent, the warm-up's too. The settings'
+    windows are held first (_hold_the_windows), so the warm-up reads what a first request of a process reads once and
+    no case refills a window the others do not."""
     monkeypatch.setattr(C, "MIN_ANSWER_SECONDS", LEAST)
     _hold_the_windows(monkeypatch)
     out = {}
     with _signed_in(w, w.ada):
         _asgi(method, path, *make("warm-up"))       # what a first request of a process reads once
-        for case, name in _hidden_cases(w).items():
-            seen, stop = _statements(w)
-            try:
-                status, headers, body, took = _asgi(method, path, *make(name))
-            finally:
-                stop()
-            out[case] = SimpleNamespace(answer=(status, headers, body), statements=list(seen), took=took)
+        items = list(_hidden_cases(w).items())
+        w.requests_sent = getattr(w, "requests_sent", 0) + 1 + ROUNDS * len(items)
+        for round_ in range(ROUNDS):
+            turn = round_ % len(items)
+            for case, name in items[turn:] + items[:turn]:
+                seen, stop = _statements(w)
+                try:
+                    status, headers, body, took = _asgi(method, path, *make(name))
+                finally:
+                    stop()
+                got = out.setdefault(case, SimpleNamespace(answers=[], rounds=[], times=[]))
+                got.answers.append((status, headers, body))
+                got.rounds.append(list(seen))
+                got.times.append(took)
+    for got in out.values():
+        got.answer, got.statements, got.took = got.answers[0], got.rounds[0], min(got.times)
     return out
 
 
-def _same(out):
+def _same(out, again=None):
+    """Every case answered as the first, sent the statements the first sent in the same round and took no less than
+    the least time each time; and the cases' least times lie within SPREAD of each other. When only that last holds
+    not, ``again`` measures the cases once more (_alike) and all of this must hold of that measure."""
     first = next(iter(out.values()))
     for case, got in out.items():
-        assert got.answer == first.answer, case
-        assert got.statements == first.statements, case
-        assert got.took >= LEAST, (case, got.took)
+        assert got.answers == first.answers, case
+        assert got.rounds == first.rounds, case
+        assert min(got.times) >= LEAST, (case, got.times)
+    least = {case: round(got.took, 4) for case, got in out.items()}
+    if max(least.values()) - min(least.values()) > SPREAD and again is not None:
+        _same(again())
+        return first
+    assert max(least.values()) - min(least.values()) <= SPREAD, least
     return first
+
+
+def _alike_in_time(w, method, path, make, monkeypatch):
+    """_alike, checked by _same, measured once more when only the times differ. Returns (the measure, its first)."""
+    out = _alike(w, method, path, make, monkeypatch)
+    return out, _same(out, again=lambda: _alike(w, method, path, make, monkeypatch))
 
 
 def test_a_lookup_answers_nobody_and_hidden_alike_in_the_same_time(town, monkeypatch):
     w = town
-    out = _alike(w, "GET", "/contacts/lookup", lambda name: (b"", b"username=" + name.encode()), monkeypatch)
-    first = _same(out)
+    _out, first = _alike_in_time(w, "GET", "/contacts/lookup", lambda name: (b"", b"username=" + name.encode()),
+                                 monkeypatch)
     assert first.answer[0] == 200 and first.answer[2] == b"[]"
     assert any("FROM users" in s for s in first.statements), "the one statement ran"
     assert not any(s.lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE")) for s in first.statements)
@@ -571,15 +606,14 @@ def test_a_lookup_answers_nobody_and_hidden_alike_in_the_same_time(town, monkeyp
 
 def test_a_request_answers_nobody_and_hidden_alike_writes_alike_and_names_no_target(town, monkeypatch):
     w = town
-    out = _alike(w, "POST", "/contacts/requests", lambda name: (('{"username": "%s"}' % name).encode(), b""),
-                 monkeypatch)
-    first = _same(out)
+    _out, first = _alike_in_time(w, "POST", "/contacts/requests",
+                                 lambda name: (('{"username": "%s"}' % name).encode(), b""), monkeypatch)
     assert first.answer[0] == 202 and first.answer[2] == b'{"status":"sent"}'
     writes = [s for s in first.statements if s.lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE"))]
     assert writes and all("audit" in s for s in writes), writes
     assert _rows(w, "contact_requests") == [] and _rows(w, "notifications") == [] and w.emails == []
     rows = _rows(w, "audit_logs", action="contact_request_sent")
-    assert len(rows) == 6 and all(r["details"] == {"outcome": "sent"} for r in rows)
+    assert len(rows) == w.requests_sent and all(r["details"] == {"outcome": "sent"} for r in rows)
     assert all(r["resource_id"] is None for r in rows)
     # Nothing anywhere names a hidden target: the name typed is in no row but its own account's.
     with w.engine.connect() as c:
@@ -1049,8 +1083,7 @@ def test_a_search_under_exact_username_answers_nobody_and_hidden_alike_in_the_sa
     w = town
     _vault(w, w.ada, "Ada's")
     _policy(w, directory_discovery="exact_username")
-    out = _alike(w, "GET", "/users/search", lambda name: (b"", b"q=" + name.encode()), monkeypatch)
-    first = _same(out)
+    _out, first = _alike_in_time(w, "GET", "/users/search", lambda name: (b"", b"q=" + name.encode()), monkeypatch)
     assert first.answer[0] == 200 and first.answer[2] == b"[]"
     assert any("users.username = " in s for s in first.statements), "the one statement ran"
     with _signed_in(w, w.ada):
