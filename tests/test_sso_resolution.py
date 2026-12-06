@@ -57,7 +57,8 @@ class Resolving(Harness):
         fields = dict(id=uuid.uuid4(), username=username, email=email, role=role, token_prefix=prefix,
                       token_hash=invitations.hash_invite_token(token, self.S._invite_pepper()),
                       expires_at=datetime.utcnow() + timedelta(hours=24), accepted_at=None, accepted_user_id=None,
-                      revoked_at=None, created_at=datetime.utcnow(), created_by=created_by, inviter_lineage=None)
+                      revoked_at=None, created_at=datetime.utcnow(), created_by=created_by, inviter_lineage=None,
+                      username_refusals=0)
         fields.update(extra)
         inv = types.SimpleNamespace(**fields)
         self.db.rows_of(AccountInvitation).append(inv)

@@ -5,7 +5,8 @@ which rows an UPDATE changes, which rows a DELETE removes. A recording fake that
 results cannot fail when a filter is dropped from a query; this one can, because it evaluates the
 SQLAlchemy criteria the code under test builds against the rows it holds, the way the database would
 for the small set of expressions these paths use: comparisons, IS [NOT] NULL, IN (a list or a
-``select()``), AND, OR, true/false, with SQL's three-valued logic.
+``select()``), AND, OR, true/false, with SQL's three-valued logic; and an UPDATE that counts a
+column up (``n = n + 1``, or ``n = coalesce(n, 0) + 1``).
 
 Rows are plain objects (``types.SimpleNamespace`` is enough) filed under their model class::
 
@@ -26,7 +27,7 @@ import operator
 
 from sqlalchemy.exc import InternalError, OperationalError
 from sqlalchemy.orm.attributes import InstrumentedAttribute
-from sqlalchemy.sql import elements, operators
+from sqlalchemy.sql import elements, functions, operators
 from sqlalchemy.sql.selectable import ScalarSelect, Select
 
 _COMPARE = {
@@ -128,6 +129,14 @@ class MemoryDB:
             return True
         if isinstance(expr, elements.False_):
             return False
+        if isinstance(expr, elements.BinaryExpression) and expr.operator is operators.add:
+            # A column counted up (SET n = n + 1); NULL plus anything is NULL, as in SQL.
+            left, right = self.value(expr.left, row), self.value(expr.right, row)
+            return None if left is None or right is None else left + right
+        if isinstance(expr, functions.FunctionElement) and expr.name == "coalesce":
+            # The first of its arguments that is not NULL, as in SQL.
+            values = (self.value(arg, row) for arg in expr.clauses.clauses)
+            return next((v for v in values if v is not None), None)
         if isinstance(expr, ScalarSelect):
             expr = expr.element
         if isinstance(expr, Select):
@@ -269,6 +278,8 @@ class MemoryQuery:
                 key = (col.key if hasattr(col, "key") else col)
                 if isinstance(new, InstrumentedAttribute):
                     new = getattr(r, new.key)          # col = col: left as it is
+                elif isinstance(new, elements.BinaryExpression) and new.operator is operators.add:
+                    new = self.db.value(new, r)        # col = col + n: counted up from the row's own value
                 setattr(r, key, new)
         self.db.log.append(("update", self.model, len(rows)))
         return len(rows)

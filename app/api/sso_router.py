@@ -457,11 +457,13 @@ async def start_sign_in(
         if body.username is not None and body.username != inv.username:
             # Judged now, before the person is sent to the provider, by the password acceptance's rules, and again
             # when the account is made (a name taken meanwhile is refused then). The invitation's own name sent back
-            # is no choice.
-            why = api._chosen_username_refusal(db, inv, body.username)
+            # is no choice. Every name tried here is counted on the invitation, free or taken, before the provider
+            # is asked: a free one uses nothing up (_chosen_username_answer).
+            prefix = inv.token_prefix
+            why = api._chosen_username_answer(db, inv, body.username, at=api.CHOSEN_AT_START)
             if why is not None:
-                api._audit_accept_failure(db, inv.token_prefix, client_ip, reason=why)
-                code = sso.USERNAME_NOT_CHOOSABLE if why == "username_not_choosable" else sso.USERNAME_TAKEN
+                api._audit_accept_failure(db, prefix, client_ip, reason=why)
+                code = sso.chosen_username_reason(why)
                 raise HTTPException(status_code=409, detail={"reason": code, "message": sso.reason_text(code)})
             extras["username"] = body.username
     from app.core import sign_in_lockout

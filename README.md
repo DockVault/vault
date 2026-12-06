@@ -512,8 +512,10 @@ docker exec vault python -m app.core.host_operator limits --username ada
   or not administrators may send invitations. The account it makes takes that address and no other. It
   prints the link's secret part and the path to open (`/?invite=...`) once, and nowhere else; give it to
   the person yourself, as no email is sent. The account's username is the one `--username` names, or one
-  drawn at random (`user-` and eight hexadecimal digits), printed with it. It is refused when the
-  deployment is full: `PLAN_MAX_USERS` counts the active accounts and the invitations not yet used. With
+  drawn at random (`user-` and eight hexadecimal digits), printed with it. With a drawn one, the person
+  may choose their own when they accept: each name refused as taken counts, and at the start of a sign-on
+  through a provider each name tried counts, free or taken; after five, the drawn one stays. It is refused
+  when the deployment is full: `PLAN_MAX_USERS` counts the active accounts and the invitations not yet used. With
   `--entitlements storage-gb=N,vaults=N,file-size-mb=N,zero-knowledge=on|off,public-links=on|off` (any of
   them) the account gets those limits and extras of its own instead of the deployment's defaults, as
   `set-limits` and `set-entitlements` set them, from the moment it is made.

@@ -128,8 +128,9 @@ def test_the_start_and_the_page_hold_an_invitation_to_one_rule():
 # --------------------------------------------------------------------------- the page
 
 APP_JS = ROOT / "static" / "js" / "app.js"
-_SHIPPED = ("_el", "_inviteCard", "_signInOriginElsewhere", "_refusalWords", "_chosenUsername", "_inviteProviders",
-            "_renderInviteForm")
+_SHIPPED = ("_el", "_inviteCard", "_signInOriginElsewhere", "_refusalWords", "_chosenUsername", "_inviteChoiceClosed",
+            "_inviteProviders", "_renderInviteForm")
+_SHIPPED_CONSTANTS = ("_INVITE_CHOICE_CLOSED",)
 
 
 def _function(js, name):
@@ -137,6 +138,13 @@ def _function(js, name):
     assert found, name
     start = found.start() + 1
     return js[start:js.index("\n}\n", start) + 3]
+
+
+def _constant(js, name):
+    found = re.search(rf"\nconst {re.escape(name)} = ", js)
+    assert found, name
+    start = found.start() + 1
+    return js[start:js.index(";\n", start) + 2]
 
 
 PRELUDE = r"""
@@ -162,7 +170,8 @@ def _node(scenario):
     node = shutil.which("node")
     assert node, "Node is required: the page's own code must not be skipped"
     js = APP_JS.read_text(encoding="utf-8")
-    script = (PRELUDE + "".join(_function(js, n) for n in _SHIPPED) + "(async () => {\n" + scenario
+    script = (PRELUDE + "".join(_constant(js, n) for n in _SHIPPED_CONSTANTS)
+              + "".join(_function(js, n) for n in _SHIPPED) + "(async () => {\n" + scenario
               + "\n})().catch((e) => { console.error(e); process.exit(1); });\n")
     done = subprocess.run([node, "-"], input=script, capture_output=True, text=True, encoding="utf-8", timeout=60,
                           cwd=str(ROOT), env=dict(os.environ, TZ="UTC"))
@@ -319,3 +328,74 @@ out({ early, refused: box.textContent, role: box.getAttribute('role') });
     assert got["early"]["focused"] is True
     assert got["refused"] == "username may not contain '@'", "the form's problem said in words, never [object Object]"
     assert got["role"] == "alert"
+
+
+CLOSED = "This invitation's username can no longer be chosen: accept it with the username it shows."
+TAKEN = "That username is already taken."
+
+
+def test_a_choice_closed_shows_the_form_again_with_the_username_the_invitation_keeps():
+    """Too many names chosen were counted, so the server refuses any (with the password or at a provider's start). The
+    page asks the invitation again after a refusal: it now offers no choice, so the form is shown anew with the
+    username it keeps and the server's words for a closed choice, even when the refusal that closed it said only that
+    its name was taken; the password and a provider's start then send no username. While the invitation still offers
+    a choice, a refusal is said in place, the form kept. Mutation: the refusal's own words shown once closed: the drawn
+    name reads as taken, caught."""
+    assert CLOSED == api.CHOSEN_USERNAME_WORDS["username_choice_closed"]
+    assert TAKEN == api.CHOSEN_USERNAME_WORDS["username_taken"]
+    got = _node(r"""
+const TAKEN = "That username is already taken.";
+const sent = [];
+let choosable = true;
+global.fetch = async (url, init) => {
+    sent.push([url, init && init.body ? JSON.parse(init.body) : null]);
+    if (url.endsWith('/accept')) return { ok: false, json: async () => ({ detail: TAKEN }) };
+    return { ok: true, json: async () => Object.assign({}, INFO, { username: 'user-0a1b2c3d',
+                                                                    username_choosable: choosable }) };
+};
+global._inviteAccepted = () => {};
+const DRAWN = Object.assign({}, INFO, { username: 'user-0a1b2c3d', username_choosable: true });
+// Still open: said in place.
+_renderInviteForm('the-invite-token', DRAWN);
+byId('invite-accept-username').value = 'taken-name';
+card.querySelectorAll('input')[1].value = 'a long enough password';
+card.querySelector('form').dispatch('submit');
+await tick();
+const open = { field: !!byId('invite-accept-username'), said: card.querySelector('.alert-error').textContent,
+               asked: Array.from(sent, (s) => s[0]) };
+// Closed, at the password's acceptance.
+sent.length = 0;
+choosable = false;
+card.querySelector('form').dispatch('submit');
+await tick();
+const box = card.querySelector('.alert-error');
+const closed = { field: !!byId('invite-accept-username'), sub: card.children[1].textContent, said: box.textContent,
+                 shown: box.style.display, asked: Array.from(sent, (s) => s[0]) };
+card.querySelectorAll('input')[0].value = 'a long enough password';
+sent.length = 0;
+card.querySelector('form').dispatch('submit');
+await tick();
+closed.then = sent[0][1];
+// Closed, at a provider's start, by a name refused there as taken.
+refuse = TAKEN;
+_renderInviteForm('the-invite-token', DRAWN);
+byId('invite-accept-username').value = 'another-taken';
+card.querySelectorAll('#invite-sso button')[0].click();
+await tick();
+const atStart = { field: !!byId('invite-accept-username'), said: card.querySelector('.alert-error').textContent,
+                  ssoSaid: byId('invite-sso-error').style.display };
+refuse = null;
+card.querySelectorAll('#invite-sso button')[0].click();
+await tick();
+out({ open, closed, atStart, started });
+""")
+    base = "https://vault.example.test/invites/the-invite-token"
+    assert got["open"] == {"field": True, "said": TAKEN, "asked": [base + "/accept", base]}
+    closed = got["closed"]
+    assert closed["field"] is False and closed["said"] == CLOSED and closed["shown"] == "block"
+    assert closed["sub"].startswith("You are claiming the username user-0a1b2c3d.")
+    assert closed["asked"] == [base + "/accept", base]
+    assert closed["then"] == {"password": "a long enough password"}, "no username sent once the choice closed"
+    assert got["atStart"] == {"field": False, "said": CLOSED, "ssoSaid": "none"}
+    assert got["started"] == [["p-1", {"invitation": "the-invite-token", "username": "another-taken"}],
+                              ["p-1", {"invitation": "the-invite-token"}]]

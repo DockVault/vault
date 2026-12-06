@@ -850,4 +850,8 @@ How people find each other, and contacts:
   [Email](#email)): "Contact request received", off until an administrator turns it on, naming only the username of
   the person who asked.
 - `account_invitations.username_drawn`: whether the host drew the invitation's username (the operator named none),
-  so the person may choose their own when they accept.
+  so the person may choose their own when they accept; and `account_invitations.username_refusals`, how many names
+  chosen for it were counted (a number, no name): with a password, each name refused as taken; at the start of a
+  sign-on through a provider, each name tried, free or taken, since a free one uses nothing up. After five the
+  invitation takes no chosen name and is accepted with the drawn one, so its holder learns of five names at most.
+  Each refusal is also recorded as `account_invitation_accept_failed`, with the reason and no name.

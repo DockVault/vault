@@ -1627,6 +1627,30 @@ function _chosenUsername(usernameInput) {
     return usernameInput ? String(usernameInput.value || '').trim() : '';
 }
 
+// The server's words for an invitation that takes no chosen username any more (CHOSEN_USERNAME_WORDS).
+const _INVITE_CHOICE_CLOSED = "This invitation's username can no longer be chosen: accept it with the username it "
+    + "shows.";
+
+// After a chosen username was refused: an invitation takes no chosen name once too many were counted, and
+// GET /invites/{token} then says so (username_choosable no longer true). The invitation is asked again; when it says
+// so, the form is shown anew with the username the invitation keeps and the words that say why (_INVITE_CHOICE_CLOSED:
+// the refusal that closed it said only that its name was taken), and the answer is true. A question that fails
+// leaves the form as it is.
+async function _inviteChoiceClosed(token) {
+    let info;
+    try {
+        const res = await fetch(`${API_BASE}/invites/${encodeURIComponent(token)}`,
+                                { headers: { Accept: 'application/json' } });
+        if (!res.ok) return false;
+        info = await res.json();
+    } catch (_) {
+        return false;
+    }
+    if (!info || typeof info !== 'object' || info.username_choosable === true) return false;
+    _renderInviteForm(token, info, _INVITE_CHOICE_CLOSED);
+    return true;
+}
+
 function _inviteProviders(body, token, info, usernameInput) {
     const providers = (info && Array.isArray(info.providers))
         ? info.providers.filter((p) => p && typeof p.id === 'string' && p.id) : [];
@@ -1667,8 +1691,10 @@ function _inviteProviders(body, token, info, usernameInput) {
             if (usernameInput) options.username = chosen;
             try { await Sso.startSignIn(provider.id, options); }      // leaves the page
             catch (e) {
+                const words = (e && e.message) || 'This sign-in could not be started. Try again in a moment.';
+                if (usernameInput && await _inviteChoiceClosed(token)) return;
                 box.querySelectorAll('button').forEach((b) => { b.disabled = false; });
-                said.textContent = (e && e.message) || 'This sign-in could not be started. Try again in a moment.';
+                said.textContent = words;
                 said.style.display = 'block';
             }
         });
@@ -1679,7 +1705,8 @@ function _inviteProviders(body, token, info, usernameInput) {
     return true;
 }
 
-function _renderInviteForm(token, info) {
+// `said`: a refusal to show on the form as it opens (_inviteChoiceClosed), else nothing.
+function _renderInviteForm(token, info, said) {
     const body = _inviteCard();
     if (!body) return;
     body.replaceChildren();
@@ -1782,7 +1809,9 @@ function _renderInviteForm(token, info) {
             });
             if (!res.ok) {
                 const data = await res.json().catch(() => ({}));
-                err.textContent = _refusalWords(data) || _INVITE_GENERIC_ERROR;
+                const words = _refusalWords(data) || _INVITE_GENERIC_ERROR;
+                if (usernameInput && await _inviteChoiceClosed(token)) return;
+                err.textContent = words;
                 err.style.display = 'block';
                 btn.disabled = false;
                 btn.textContent = 'Create account';
@@ -1800,6 +1829,10 @@ function _renderInviteForm(token, info) {
     });
     body.appendChild(form);
     _inviteProviders(body, token, info, usernameInput);
+    if (said) {
+        err.textContent = said;
+        err.style.display = 'block';
+    }
     if (usernameInput) usernameInput.focus(); else if (emailInput) emailInput.focus(); else pw.focus();
 }
 

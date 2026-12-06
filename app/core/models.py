@@ -1826,6 +1826,12 @@ class AccountInvitation(Base):
     # is fixed. Added to existing deployments by the lightweight migrations; a release that does not know it keeps
     # the drawn username.
     username_drawn = Column(Boolean, nullable=True)
+    # How many usernames the person chose for such an invitation were counted: refused as taken, or tried at a
+    # provider's start, free or taken. At CHOSEN_USERNAME_REFUSALS_MAX (app/api/api_server.py) the choice closes: no
+    # newly chosen name is judged any more, and the invitation is accepted with the drawn one. Added to existing
+    # deployments by the lightweight migrations, 0 for every invitation; a release that does not know it offers no
+    # choice and leaves it at 0.
+    username_refusals = Column(Integer, nullable=False, default=0, server_default=text('0'))
 
     __table_args__ = (
         Index('idx_account_invitation_prefix', 'token_prefix'),

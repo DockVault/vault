@@ -1261,9 +1261,179 @@ def test_a_chosen_username_is_refused_when_taken_or_for_an_invitation_that_names
         assert api._chosen_username_refusal(db, inv, "bob") == "username_taken"
         assert api._chosen_username_refusal(db, inv, "Bob") is None
         assert api._chosen_username_refusal(db, inv, "fresh") is None
-    # The invitation still stands, and its own name is the person's when they choose none.
+        # A name that is an account's address is refused as a taken one is, and counted as one (the form refuses
+        # "@", so only a caller that skips it reaches this). Mutation: that refusal left out of the count, caught below.
+        assert api._chosen_username_answer(db, inv, "bob@example.com", at=api.CHOSEN_AT_ACCEPTANCE) == (
+            "username_email_conflict")
+    # Each name refused as taken is counted on its invitation; a set username's refusal says nothing of a name, and
+    # is not.
+    assert _rows(w, "account_invitations", username=drawn["username"])[0]["username_refusals"] == 3
+    assert _rows(w, "account_invitations", username="carol")[0]["username_refusals"] == 0
+    # Under the limit (test_a_chosen_username_closes_after_five_refused_as_taken) the invitation still stands and
+    # takes a free name, and its own name is the person's when they choose none.
     assert _accept_as(w, drawn["token"], username="fresh") == {"ok": True, "username": "fresh"}
     assert _accept_as(w, named["token"]) == {"ok": True, "username": "carol"}
+
+
+CLOSED_WORDS = "This invitation's username can no longer be chosen: accept it with the username it shows."
+FIVE_TAKEN = ("bob", "cat", "dan", "eve", "fay")
+
+
+def _not_looked_up(*_args, **_kwargs):
+    raise AssertionError("a chosen name was looked up after the choice had closed")
+
+
+def test_a_chosen_username_closes_after_five_refused_as_taken(world, capsys, monkeypatch):
+    """Each refusal of a chosen name as taken tells the invitation's holder that the name is in use, which the
+    deployment tells nobody else without an account. After five, the invitation takes no chosen name: a free name is
+    answered as a taken one is, in words that say why, without the name being looked up, and the drawn name still
+    accepts it. Four leave the choice open. A free name makes the account and uses the invitation up, so only a name
+    refused as taken is counted here. Mutations: the closed check dropped: the free name is accepted; the name looked
+    up before the closed answer, counted or not: the lookup raises; each caught."""
+    w = world
+    assert api.CHOSEN_USERNAME_REFUSALS_MAX == 5
+    for name in FIVE_TAKEN:
+        _person(w, name, email=f"{name}@example.com")
+    closing = _invite(capsys)
+    staying = _invite(capsys, email="second@example.com")
+    _accepting(monkeypatch, invitations_on=False)
+    for token, names in ((closing["token"], FIVE_TAKEN), (staying["token"], FIVE_TAKEN[:4])):
+        for name in names:
+            with pytest.raises(api.HTTPException) as refused:
+                _accept_as(w, token, username=name)
+            assert (refused.value.status_code, refused.value.detail) == (400, "That username is already taken."), name
+    counts = {r["username"]: r["username_refusals"] for r in _rows(w, "account_invitations")}
+    assert counts == {closing["username"]: 5, staying["username"]: 4}
+    # Closed: a free name and a taken one get the same answer, neither is looked up, and neither is counted.
+    with monkeypatch.context() as spy:
+        spy.setattr(api, "_chosen_username_refusal", _not_looked_up)
+        for name in ("free-name", "bob"):
+            with pytest.raises(api.HTTPException) as refused:
+                _accept_as(w, closing["token"], username=name)
+            assert (refused.value.status_code, refused.value.detail) == (400, CLOSED_WORDS), name
+    assert _rows(w, "account_invitations", username=closing["username"])[0]["username_refusals"] == 5
+    reasons = [r["details"]["reason"] for r in _rows(w, "audit_logs", action="account_invitation_accept_failed")]
+    assert reasons == ["username_taken"] * 9 + ["username_choice_closed"] * 2
+    assert {u["username"] for u in _rows(w, "users")} == set(FIVE_TAKEN), "nothing made"
+    # The page is told: the closed invitation shows its drawn name with no choice; the other still offers one.
+    with w.factory() as db:
+        shown = [run_coroutine(api.get_invite(token=t, request=SimpleNamespace(headers={}, client=None), db=db))
+                 for t in (closing["token"], staying["token"])]
+    assert [(s["username"], s["username_choosable"]) for s in shown] == [
+        (closing["username"], False), (staying["username"], True)]
+    # Four refusals: a free name is still the person's.
+    assert _accept_as(w, staying["token"], username="free-name") == {"ok": True, "username": "free-name"}
+    # Closed, the invitation is accepted with its drawn name, sent back as it was shown.
+    assert _accept_as(w, closing["token"], username=closing["username"]) == {
+        "ok": True, "username": closing["username"]}
+    (made,) = _rows(w, "users", username=closing["username"])
+    assert made["email"] == "newbie@example.com"
+
+
+def _committed_before_rolled_back(log):
+    """Whether the first count of a chosen name in ``log`` was committed before a rollback that followed it."""
+    from app.core.models import AccountInvitation
+    i = log.index(("update", AccountInvitation, 1))
+    ends = [entry for entry in log[i + 1:] if entry in (("commit",), ("rollback",))]
+    return ends[:1] == [("commit",)]
+
+
+def test_a_chosen_username_closes_through_a_provider_too(monkeypatch):
+    """At a provider's start every name tried is counted on the invitation, free or taken, before the provider is
+    asked: a free one is answered with the provider's address and uses nothing up, so it says as much as a refusal
+    does. After five the start answers any name with the closed reason and the acceptance's words, without looking it
+    up, and the invitation is still accepted through the provider with its drawn name. A name its start counted is
+    judged again at the completion whatever the count says by then, so the fifth start, which closes the choice,
+    still completes with its name; it is refused there if it was taken meanwhile: counted too, in a statement
+    committed before the completion's own rollback. The name the completion judges is the one the start kept in the
+    sign-in state on the server (the callback reads it from there into the handover, and the finish from the
+    handover), never anything the browser sends at the completion: a username sent with the callback or the finish
+    is ignored. Mutations: the closed check dropped: a free name's start is answered with a provider's address; the
+    name looked up before the closed answer: the lookup raises; only names refused as taken counted at the start: five
+    free names leave the choice open; the count's own commit dropped: the completion's rollback comes first; each
+    caught."""
+    from urllib.parse import parse_qs
+    from test_sso_resolution import Resolving, _accept as sso_accept
+    from test_sso_sign_in import _call as sso_call, _provider, _user
+    from app.core.models import User
+    from app.services import sso_sign_in as sso
+    root, p = _user("root", role="admin"), _provider()
+    h = Resolving(monkeypatch, [root] + [_user(n) for n in FIVE_TAKEN], [p])
+    assert sso.REASON_TEXTS[sso.USERNAME_CHOICE_CLOSED] == api.CHOSEN_USERNAME_WORDS["username_choice_closed"]
+    closed = {"reason": "username_choice_closed", "message": CLOSED_WORDS}
+    # Five taken names: each refused and counted.
+    token, inv = h.invite(username="user-0a1b2c3d", username_drawn=True, created_by=root.id)
+    for name in FIVE_TAKEN:
+        status, out = h.start(p, invitation=token, username=name)
+        assert status == 409 and out["detail"]["reason"] == "username_taken", (name, out)
+    assert inv.username_refusals == 5
+    # Five free names: each answered with the provider's address, and counted all the same.
+    free_token, free_inv = h.invite(username="user-11223344", username_drawn=True, created_by=root.id)
+    for n in range(1, 6):
+        status, out = h.start(p, invitation=free_token, username=f"free-{n}")
+        assert status == 200 and free_inv.username_refusals == n, (n, out)
+    # Closed: any name, free or taken, gets the same answer, is not looked up, and is not counted.
+    with monkeypatch.context() as spy:
+        spy.setattr(api, "_chosen_username_refusal", _not_looked_up)
+        for t in (token, free_token):
+            for name in ("free-6", "bob"):
+                status, out = h.start(p, invitation=t, username=name)
+                assert status == 409 and out["detail"] == closed, (name, out)
+    assert (inv.username_refusals, free_inv.username_refusals) == (5, 5)
+    # Closed, the invitation is accepted through the provider with its drawn name.
+    _location, record, _done = sso_accept(h, p, free_token, sub="subject-9", email="closed@example.test")
+    assert "username" not in record["extras"]
+    assert len(h.users_named("user-11223344")) == 1 and h.users_named("free-5") == []
+    # The fifth start closes the choice and still completes with its name; a sixth start is answered with the closed
+    # words. A username the browser sends at the callback or the finish is ignored.
+    late_token, late = h.invite(username="user-55667788", username_drawn=True, created_by=root.id,
+                                username_refusals=4)
+    status, out = h.start(p, invitation=late_token, username="later")
+    assert status == 200 and late.username_refusals == 5, out
+    state, record = h.state_of(out["authorization_url"])
+    assert record["extras"]["username"] == "later", "kept in the sign-in state on the server"
+    status, out = h.start(p, invitation=late_token, username="other")          # another tab: the sixth, closed
+    assert status == 409 and out["detail"] == closed, out
+    h.claims_override = {"sub": "subject-10", "email": "later@example.test"}
+    status, location, _ = h.callback(p, state, username="hijack")
+    assert status == 302 and location.startswith("/#sso="), location
+    code = parse_qs(location.split("#", 1)[1])["sso"][0]
+    status, body, _ = sso_call(h.S, "POST", "/auth/finish",
+                               {"code": code, "verifier": "tab-verifier", "username": "hijack"})
+    assert status == 200, body
+    assert len(h.users_named("later")) == 1 and h.users_named("user-55667788") == [] and late.username_refusals == 5
+    assert h.users_named("hijack") == [] and h.users_named("other") == []
+    # Taken while the person was at the provider: refused at the callback, and counted in a statement committed
+    # before the callback's rollback.
+    cb_token, cb_inv = h.invite(username="user-99aabbcc", username_drawn=True, created_by=root.id)
+    status, out = h.start(p, invitation=cb_token, username="soon-taken")
+    assert status == 200 and cb_inv.username_refusals == 1, out
+    state, _record = h.state_of(out["authorization_url"])
+    h.db.rows_of(User).append(_user("soon-taken"))
+    since = len(h.db.log)
+    h.claims_override = {"sub": "subject-11", "email": "soon@example.test"}
+    status, location, _ = h.callback(p, state)
+    assert status == 302 and location.endswith("sso-error=username_taken"), location
+    assert cb_inv.username_refusals == 2 and _committed_before_rolled_back(h.db.log[since:]), h.db.log[since:]
+    # Taken after the callback, before the account is made: refused at the finish, counted and committed so too.
+    fin_token, fin_inv = h.invite(username="user-ddeeff00", username_drawn=True, created_by=root.id)
+    status, out = h.start(p, invitation=fin_token, username="taken-late")
+    assert status == 200 and fin_inv.username_refusals == 1, out
+    state, _record = h.state_of(out["authorization_url"])
+    h.claims_override = {"sub": "subject-12", "email": "taken-late@example.test"}
+    status, location, _ = h.callback(p, state)
+    assert status == 302 and location.startswith("/#sso="), location
+    h.db.rows_of(User).append(_user("taken-late", email="someone-else@example.test"))
+    since = len(h.db.log)
+    status, body = h.finish(location)
+    assert status == 409 and body["detail"]["reason"] == "username_taken", body
+    assert fin_inv.username_refusals == 2 and _committed_before_rolled_back(h.db.log[since:]), h.db.log[since:]
+    assert h.users_named("user-ddeeff00") == [] and len(h.users_named("taken-late")) == 1
+    # An invitation whose count is not set (a row from before the column) counts up from nothing.
+    null_token, null_inv = h.invite(username="user-0f0f0f0f", username_drawn=True, created_by=root.id,
+                                    username_refusals=None)
+    status, out = h.start(p, invitation=null_token, username="bob")
+    assert status == 409 and null_inv.username_refusals == 1, out
 
 
 def test_a_chosen_username_that_only_reads_as_another_is_refused_and_makes_nothing(world, capsys, monkeypatch):

@@ -58,9 +58,18 @@ EMAIL_REQUIRED = "email_required"
 ACCOUNT_LIMIT = "account_limit"
 USERNAME_UNAVAILABLE = "username_unavailable"
 # A username the person chose for an invitation whose username the host drew, refused (the password acceptance's
-# rules: app/api/api_server.py, _chosen_username_refusal): taken, or the invitation's username is not theirs to choose.
+# rules: app/api/api_server.py, _chosen_username_answer): taken, the invitation's username is not theirs to choose,
+# or too many names chosen for it were counted (refused as taken, or tried at a start), so it keeps the drawn one.
 USERNAME_TAKEN = "username_taken"
 USERNAME_NOT_CHOOSABLE = "username_not_choosable"
+USERNAME_CHOICE_CLOSED = "username_choice_closed"
+
+
+def chosen_username_reason(why: str) -> str:
+    """The reason a chosen username refused for ``why`` (a word of _chosen_username_answer) is said with."""
+    return {"username_not_choosable": USERNAME_NOT_CHOOSABLE,
+            "username_choice_closed": USERNAME_CHOICE_CLOSED}.get(why, USERNAME_TAKEN)
+
 
 USERNAME_MIN, USERNAME_MAX = 3, 50          # the account rules (the creation and invitation schemas)
 
@@ -146,6 +155,8 @@ REASON_TEXTS = {
                            "Ask your administrator to invite you."),
     USERNAME_TAKEN: "That username is already taken. Open the invitation again and choose another.",
     USERNAME_NOT_CHOOSABLE: "This invitation's username is set: it cannot be chosen. Open the invitation again.",
+    # The password acceptance's own words (app/api/api_server.py, CHOSEN_USERNAME_WORDS).
+    USERNAME_CHOICE_CLOSED: "This invitation's username can no longer be chosen: accept it with the username it shows.",
 }
 
 
@@ -856,11 +867,13 @@ def _link_by_email(db, row, answer: ProviderAnswer, policy: dict):
 def judge_invitation(db, row, answer: ProviderAnswer, invitation_id, *, lock: bool = False, username=None):
     """Whether the invitation ``invitation_id`` may be accepted with this answer of the provider's, and with what:
     (the invitation, the account's address, its role, the provider's policy, now, the account's username). Nothing is
-    written. The checks are the password acceptance's (app/api/api_server.py, accept_invite), in its order; each
-    refusal is a reason here, its detail the audit's reason word. The person can type nothing in this flow, so a
-    required address the provider did not verify is a refusal rather than a prompt. ``username``: the one the person
-    chose when they started (for an invitation whose username the host drew), judged by the password acceptance's
-    rules (_chosen_username_refusal); None keeps the invitation's.
+    written, but for the count of a chosen username refused as taken. The checks are the password acceptance's
+    (app/api/api_server.py, accept_invite), in its order; each refusal is a reason here, its detail the audit's reason
+    word. The person can type nothing in this flow, so a required address the provider did not verify is a refusal
+    rather than a prompt. ``username``: the one the person chose when they started (for an invitation whose username
+    the host drew), judged by the password acceptance's rules (_chosen_username_answer, which counts a name refused as
+    taken; the start counted this name, so it is judged here even when the choice has closed since); None keeps the
+    invitation's.
 
     An invitation that names an address names a person: it is accepted only where the provider says, verified,
     that the person at the provider holds that address. Anyone at the provider could otherwise finish the
@@ -889,9 +902,9 @@ def judge_invitation(db, row, answer: ProviderAnswer, invitation_id, *, lock: bo
         raise Refusal(INVITATION_UNUSABLE, "username_reserved")
     account_username = inv.username
     if username and username != inv.username:          # the invitation's own name sent back is no choice
-        why = api._chosen_username_refusal(db, inv, username)
+        why = api._chosen_username_answer(db, inv, username, at=api.CHOSEN_AT_COMPLETION)
         if why is not None:
-            raise Refusal(USERNAME_NOT_CHOOSABLE if why == "username_not_choosable" else USERNAME_TAKEN, why)
+            raise Refusal(chosen_username_reason(why), why)
         account_username = username
     if subject_owner(db, row, answer) is not None:
         raise Refusal(ALREADY_LINKED, "subject_linked_elsewhere")     # the same subject, pinned to another tenant

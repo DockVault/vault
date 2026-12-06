@@ -6263,8 +6263,9 @@ async def get_invite(token: str, request: Request, db: Session = Depends(get_db)
         "providers": _sign_in_providers(db) if sso_sign_in.invitation_takes_a_provider(inv) else [],
         "origin": public_url.public_base_url() or None,
         # Whether the person may choose their own username in place of ``username`` (one the host drew), with the
-        # password or through a provider (the ``username`` of the acceptance and of the provider's start).
-        "username_choosable": bool(getattr(inv, "username_drawn", None)),
+        # password or through a provider (the ``username`` of the acceptance and of the provider's start): not once
+        # too many chosen names were counted (_username_choice_closed).
+        "username_choosable": bool(getattr(inv, "username_drawn", None)) and not _username_choice_closed(inv),
     }
 
 
@@ -6392,7 +6393,7 @@ async def _accept_invite(token: str, payload, request: Request, db: Session):
     # invitation's own name sent back, byte for byte, is no choice (a form that sends what it showed).
     account_username = inv.username
     if payload.username is not None and payload.username != inv.username:
-        why = _chosen_username_refusal(db, inv, payload.username)
+        why = _chosen_username_answer(db, inv, payload.username, at=CHOSEN_AT_ACCEPTANCE)
         if why is not None:
             _audit_accept_failure(db, prefix, client_ip, reason=why)
             raise HTTPException(status_code=400, detail=CHOSEN_USERNAME_WORDS[why])
@@ -6515,7 +6516,56 @@ CHOSEN_USERNAME_WORDS = {
     "username_not_choosable": "This invitation's username is set: it cannot be chosen.",
     "username_taken": "That username is already taken.",
     "username_email_conflict": "That username is already taken.",
+    "username_choice_closed": ("This invitation's username can no longer be chosen: accept it with the username it "
+                               "shows."),
 }
+
+# How many usernames chosen for one invitation may be counted before the choice closes. Each counted answer says
+# whether a name is in use, which the deployment tells nobody else who has no account; past this the invitation is
+# accepted with the username the host drew. Counted in the invitation's row (``username_refusals``), so a restart
+# keeps it and no setting of what is recorded drops it.
+CHOSEN_USERNAME_REFUSALS_MAX = 5
+# The refusals counted wherever the name is judged: those that say a name is in use.
+_CHOSEN_USERNAME_COUNTED = ("username_taken", "username_email_conflict")
+# Where a chosen username is judged (_chosen_username_answer's ``at``): the password acceptance, where a free name
+# makes the account and uses the invitation up, so only a name refused as taken is counted; a provider's start, where
+# a free name is answered with the provider's address and nothing is used up, so every name tried is counted; and
+# the completion through a provider, which judges again the name its start counted.
+CHOSEN_AT_ACCEPTANCE, CHOSEN_AT_START, CHOSEN_AT_COMPLETION = "acceptance", "start", "completion"
+
+
+def _username_choice_closed(inv) -> bool:
+    """Whether the invitation ``inv`` takes no chosen username any more: CHOSEN_USERNAME_REFUSALS_MAX of them were
+    counted."""
+    return (getattr(inv, "username_refusals", None) or 0) >= CHOSEN_USERNAME_REFUSALS_MAX
+
+
+def _chosen_username_answer(db, inv, chosen: str, *, at: str = CHOSEN_AT_ACCEPTANCE) -> Optional[str]:
+    """Why ``chosen`` cannot replace the username of the invitation ``inv`` (a key of CHOSEN_USERNAME_WORDS), or
+    None: what every place that takes a chosen username asks, ``at`` it (CHOSEN_AT_ACCEPTANCE, CHOSEN_AT_START or
+    CHOSEN_AT_COMPLETION). At the acceptance and at a provider's start, an invitation whose choice has closed
+    (_username_choice_closed) is answered so before the name is judged: the name is not looked up, so a free name and
+    a taken one then get the same answer. At the completion the name is the one its start counted, and it is judged
+    whatever the count says now. A name refused as taken is counted on the invitation, and at a provider's start every
+    name tried is, in an UPDATE committed before the answer; nothing of the caller's is pending then (each caller
+    judges the name before it writes anything), and the caller's own rollback afterwards does not undo it. Requests
+    at the same moment may each be judged on a count read before the others added theirs, so a few more names than
+    the limit can be judged; every one is still counted."""
+    if at not in (CHOSEN_AT_ACCEPTANCE, CHOSEN_AT_START, CHOSEN_AT_COMPLETION):
+        raise ValueError(at)
+    if not getattr(inv, "username_drawn", None):
+        return "username_not_choosable"
+    if at != CHOSEN_AT_COMPLETION and _username_choice_closed(inv):
+        return "username_choice_closed"
+    why = _chosen_username_refusal(db, inv, chosen)
+    if at == CHOSEN_AT_START or why in _CHOSEN_USERNAME_COUNTED:
+        from sqlalchemy import func
+        from app.core.models import AccountInvitation
+        counted = func.coalesce(AccountInvitation.username_refusals, 0) + 1      # a row from before the column: 0
+        (db.query(AccountInvitation).filter(AccountInvitation.id == inv.id)
+         .update({AccountInvitation.username_refusals: counted}, synchronize_session=False))
+        db.commit()
+    return why
 
 
 def _chosen_username_refusal(db, inv, chosen: str) -> Optional[str]:
@@ -6525,7 +6575,8 @@ def _chosen_username_refusal(db, inv, chosen: str) -> Optional[str]:
     has that username, compared byte for byte as sign-in compares it, nor that address; and, as the host's own
     invitations are held, no other invitation still waiting has it. The drawn name of an invitation accepted under
     another name is free again: it was random, and names nobody (the host's answer that gave it said what the
-    invitation was for, and tooling that kept it reads the account by its address or asks again)."""
+    invitation was for, and tooling that kept it reads the account by its address or asks again). The name alone is
+    judged here: every place that takes one asks through _chosen_username_answer, which counts and closes."""
     from app.core.email_identity import email_in_use
     from app.core.models import AccountInvitation
     if not getattr(inv, "username_drawn", None):
@@ -31285,6 +31336,9 @@ END $$;""",
             # An invitation whose username the host drew lets the person choose theirs at acceptance
             # (app/core/host_accounts.py). Nullable.
             "ALTER TABLE account_invitations ADD COLUMN IF NOT EXISTS username_drawn BOOLEAN",
+            # How many usernames chosen for such an invitation were counted (_chosen_username_answer). 0
+            # by default, so a release that does not know it still writes an invitation.
+            "ALTER TABLE account_invitations ADD COLUMN IF NOT EXISTS username_refusals INTEGER NOT NULL DEFAULT 0",
             # The indexes of the plan's places (the active accounts, the invitations not yet used) and of the
             # address an invitation waiting holds: create_all builds them on a fresh database, this on an existing
             # one. Idempotent.
