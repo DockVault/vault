@@ -129,20 +129,42 @@ def test_accept_creates_the_account_with_the_invited_role(admin, invites_on):
 
 
 # --- mass-assignment: privileged fields in the body are ignored --------------
+NAME_IS_SET = "This invitation's username is set: it cannot be chosen."
+
+
 def test_accept_ignores_privileged_body_fields(admin, invites_on):
     uname = unique("mass")
     inv = _mint(admin, username=uname, role="user")
     try:
+        # The invitation's own username sent back (as a form that sends what it showed) is no choice.
         r = _anon().post(f"/invites/{inv['token']}/accept", json={
-            "password": STRONG_PW, "role": "admin", "username": "attacker",
+            "password": STRONG_PW, "role": "admin", "username": uname,
             "is_locked": False, "is_active": True, "storage_quota_gb": 99999})
         assert r.status_code == 200, r.text
         # username + role come from the invite ROW, not the body
         row = _psql(f"SELECT username||'|'||role FROM users WHERE username={_q(uname)}")
         assert row and "admin" not in row.lower()
-        assert _psql(f"SELECT count(*) FROM users WHERE username='attacker'") == "0"
     finally:
         _cleanup_user(admin, uname)
+
+
+def test_accept_refuses_another_username_for_an_invitation_whose_name_is_set(admin, invites_on):
+    # Only an invitation whose username the host drew takes one chosen at acceptance; any other refuses a
+    # different name outright, before an account is made, and stays open for its invitee.
+    uname, other = unique("named"), unique("attacker")
+    inv = _mint(admin, username=uname, role="user")
+    try:
+        r = _anon().post(f"/invites/{inv['token']}/accept", json={
+            "password": STRONG_PW, "role": "admin", "username": other,
+            "is_locked": False, "is_active": True, "storage_quota_gb": 99999})
+        assert r.status_code == 400 and r.json()["detail"] == NAME_IS_SET, r.text
+        made = _psql(f"SELECT count(*) FROM users WHERE username IN ({_q(uname)}, {_q(other)})")
+        assert made == "0", made
+        assert _anon().get(f"/invites/{inv['token']}").status_code == 200, "the refusal used up the invitation"
+    finally:
+        _cleanup_user(admin, uname)
+        _cleanup_user(admin, other)
+        admin.delete(f"/invites/{inv['id']}")
 
 
 # --- accept-path body email is ASCII + domain gated (same as signup / mint) -------------------
