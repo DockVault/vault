@@ -10,7 +10,8 @@ import time
 import pytest
 from playwright.sync_api import Page, expect
 
-from _activity_ui import activity_admin, failed_sign_in, filter_by_person, login, open_activity, rows  # noqa: F401
+from _activity_ui import (PANELS_READ, activity_admin, failed_sign_in, filter_by_person, login,  # noqa: F401
+                          open_activity, rows)
 from conftest import unique
 
 pytestmark = pytest.mark.ui
@@ -31,6 +32,15 @@ def _filters(resp) -> dict:
 
 def _ids_read(resp):
     return "/activity/events" in resp.url and "ids" in _filters(resp)
+
+
+def _panels_fail(page: Page):
+    """The panels' counts are refused from here on. The page reads the list again by itself when an answer of the
+    panels' says the range now starts elsewhere (it moves on as time passes), or when a live event reads the
+    panels again 10 seconds later and that answer says so: a read the test did not ask for, which can bring in or
+    move rows under its checks. A refused answer reads nothing again. Both forms of the read are refused: with a
+    person or another typed filter, the page posts it to /activity/summary/search, with no query string."""
+    page.route(PANELS_READ, lambda route: route.fulfill(status=500, json={"detail": "The database is busy."}))
 
 
 def _open_on(page: Page, user, name):
@@ -81,6 +91,7 @@ def test_with_the_detail_open_new_events_wait_behind_the_pill(page: Page, anon, 
     pane = page.locator("#act-detail")
     expect(pane.locator(".act-d-pos")).to_have_text("1 of 1")
     shown = rows(page).first.get_attribute("data-id")
+    _panels_fail(page)
     page.mouse.move(1, 1)                                     # only the open detail holds rows back now
     page.wait_for_timeout(1700)
 
@@ -124,12 +135,16 @@ def test_a_row_committed_late_goes_in_by_its_time(page: Page, anon, activity_adm
             held["done"] = True
         return route.fulfill(response=resp, json=body)
 
+    def events(url):
+        return "/activity/events" in url
+
     login(page, activity_admin)
     open_activity(page)
-    page.route(lambda url: "/activity/events" in url, first_read_without_the_middle_row)
+    _panels_fail(page)
+    page.route(events, first_read_without_the_middle_row)
     filter_by_person(page, name)
     expect(rows(page)).to_have_count(2, timeout=10000)
-    page.unroute(lambda url: "/activity/events" in url)
+    page.unroute(events, first_read_without_the_middle_row)    # the same matcher: a new one would remove nothing
     late = held["row"]["id"]
     page.mouse.move(1, 1)
     page.wait_for_timeout(1700)
