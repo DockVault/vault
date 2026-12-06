@@ -2856,7 +2856,22 @@ def _start_the_run_with_its_own_settings():
         # The tests then start from the settings as they are, not started, and a module that imports the
         # server reports the refusal itself, as it did before.
         pass
+    _no_free_space_floor_unless_named(config.settings)
     return _SettingsAtStart(config, credential_manager)
+
+
+# The free space the storage volume keeps (MIN_FREE_SPACE_GB, app/core/free_space.py) is the volume the test
+# process writes to here: this machine's disk. By default the floor is 5% of it, up to 20 GB, so on a machine with
+# less than that free every unit test that stores a file was refused (507, "The server's storage is nearly full"),
+# although none of them is about the floor. So the run's settings start with the floor off; the floor's own tests
+# (tests/test_free_space.py) set the floor and the volume's figures they need. A run given MIN_FREE_SPACE_GB in its
+# environment keeps that value.
+TEST_RUN_FREE_SPACE_GB = 0
+
+
+def _no_free_space_floor_unless_named(settings):
+    if "MIN_FREE_SPACE_GB" not in os.environ and hasattr(settings, "min_free_space_gb"):
+        settings.min_free_space_gb = TEST_RUN_FREE_SPACE_GB
 
 
 _SETTINGS_AT_START = _start_the_run_with_its_own_settings()
