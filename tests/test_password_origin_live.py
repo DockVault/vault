@@ -15,7 +15,7 @@ import time
 import pytest
 import requests
 
-from conftest import ApiClient, BASE_URL
+from conftest import ApiClient, BASE_URL, chosen_by_its_maker, personal
 from _account_change_helpers import (API, MAILPIT_URL, mail_sink, make_independent, psql, second_admin,
                                      signed_in)
 
@@ -90,7 +90,12 @@ def _reset_link_in_mail(address):
 
 def test_a_password_a_delegate_set_is_taken_back_when_its_account_is_made_an_administrator(admin, delegate, uma):
     d_account, d_client = delegate
-    assert _mark(uma["id"])[1] is True, "created by an administrator with a password"
+    # Invited from the host, the person chose it. An administrator's choice there is a recorded change, after
+    # which the delegate's change below would need two administrators.
+    if personal():
+        assert _mark(uma["id"]) == (None, False)
+    else:
+        assert _mark(uma["id"])[1] is True, "created by an administrator with a password"
     _set_own_password(uma)
     assert _mark(uma["id"]) == (None, False)
     _delegate_sets_the_password(d_client, uma)
@@ -132,6 +137,7 @@ PROMOTE = {
 
 @pytest.mark.parametrize("route", sorted(PROMOTE))
 def test_each_promotion_route_takes_back_a_password_an_administrator_chose(admin, uma, route):
+    chosen_by_its_maker(admin, uma)
     r = PROMOTE[route](admin, uma["id"])
     assert r.status_code == 200, r.text
     taken = r.json()["promotion_password_reset"]
@@ -193,6 +199,7 @@ def test_the_start_marks_existing_accounts_from_the_audit_log(admin, uma, delega
     made = admin.create_user(role="user")                        # an administrator chose its password
     own = admin.create_user(role="user")
     try:
+        chosen_by_its_maker(admin, made)
         _set_own_password(own)                                   # then changed it themselves
         _delegate_sets_the_password(d_client, uma)               # a delegate's link, used
         # As on a deployment upgraded from a release without the columns.

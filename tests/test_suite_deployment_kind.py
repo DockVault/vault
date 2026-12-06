@@ -923,3 +923,31 @@ def test_the_listed_settings_are_saved_back_as_they_were_after_a_listed_test(mon
     teardowns = []
     conftest.put_back_settings(_Item("tests/test_y.py::test_one"), _Administrator(), teardowns.append)
     assert teardowns == []
+
+
+def test_an_administrators_choice_of_a_password_is_made_at_the_administration_only_where_people_choose_their_own(
+        monkeypatch):
+    calls = []
+
+    class _Side:
+        def patch(self, path, json):
+            calls.append((path, json))
+            return type("Answer", (), {"status_code": 200, "text": ""})()
+
+    class _Maker:
+        def administration(self):
+            return _Side()
+
+    class _Person:
+        _credentials = ("bob", "Chosen-Passw0rd!1")
+
+        def login(self, *credentials):
+            calls.append(("login", *credentials))
+
+    account = {"id": "u1", "_password": "Chosen-Passw0rd!1"}
+    monkeypatch.setattr(conftest, "_DEPLOYMENT_KIND", {"kind": DEFAULT})
+    assert conftest.chosen_by_its_maker(_Maker(), account, _Person()) is account
+    assert calls == [], "where POST /users chose it, nothing more is asked"
+    monkeypatch.setattr(conftest, "_DEPLOYMENT_KIND", {"kind": PERSONAL})
+    assert conftest.chosen_by_its_maker(_Maker(), account, _Person()) is account
+    assert calls == [("/users/u1", {"password": "Chosen-Passw0rd!1"}), ("login", "bob", "Chosen-Passw0rd!1")]

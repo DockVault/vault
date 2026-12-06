@@ -982,8 +982,6 @@ ROUTE_ASKED_HERE = ("ADMIN_SURFACE=on_demand: the test sends a request for a rou
 ADMINISTRATOR_BUDGETED = ("ADMIN_SURFACE=on_demand: at the web address an administrator acts as a person, so the "
                           "account's storage budget applies to it there (the test expects the administrator's "
                           "exemption)")
-OWN_PASSWORD = ("DEPLOYMENT_PROFILE=personal: an account is made by a host invitation whose person chooses their own "
-                "password, so none is one whose password someone else set, a reason the test expects")
 MADE_ON_THE_HOST = ("DEPLOYMENT_PROFILE=personal: an account is made by a host invitation, which records no account as "
                     "its maker (users.created_by), so the test's maker is not recorded")
 ADMIN_ACCESS_LISTED = ("ADMIN_SURFACE=on_demand: the administration on demand needs ADMIN_ALLOWED_NETWORKS, "
@@ -1406,7 +1404,6 @@ PERSONAL_SKIPS = {
     "tests/test_audit_privacy_live.py::test_a_shortened_address_and_no_typed_name_on_web_and_sftp": NO_SFTP,
     "tests/test_audit_privacy_live.py::test_an_address_names_the_account_only_where_the_sign_in_method_takes_one":
         NO_SFTP,
-    "tests/test_auditor_grants_live.py::test_an_unfit_account_is_refused_before_any_code_and_recorded": OWN_PASSWORD,
     "tests/test_auditor_liveness_live.py::test_an_administrators_change_suspends_the_right_and_the_holder_reconfirms[ss"
     "h_key-ssh_key]": NO_SSH_KEYS,
     "tests/test_bounded_memory_transfers_live.py::test_a_file_larger_than_the_ceiling_streams_up_and_round_trips_identi"
@@ -1518,10 +1515,6 @@ PERSONAL_SKIPS = {
     "tests/test_sftp_versions_live.py::test_a_web_container_started_on_its_own_never_answers_that_sftp_is_off": NO_SFTP,
     "tests/test_sftp_versions_live.py::test_a_row_its_process_stopped_refreshing_counts_for_about_a_minute_only":
         NO_SFTP,
-    "tests/test_password_origin_live.py::test_a_password_a_delegate_set_is_taken_back_when_its_account_is_made_an_admin"
-    "istrator": OWN_PASSWORD,
-    "tests/test_password_origin_live.py::test_each_promotion_route_takes_back_a_password_an_administrator_chose":
-        OWN_PASSWORD,
     "tests/test_password_reset.py::test_temp_credential_cannot_send_reset_link": NO_TEMPORARY_CREDENTIALS,
     "tests/test_temp_cred_admin_escalation.py::test_deactivated_temp_cred_is_401_on_dashboard":
         NO_TEMPORARY_CREDENTIALS,
@@ -1635,7 +1628,6 @@ PERSONAL_SKIPS = {
         NO_TEMPORARY_CREDENTIALS,
     "tests/test_temp_zk_compatibility.py::test_zk_policy_denies_new_selected_all_and_unrestricted_mints":
         NO_TEMPORARY_CREDENTIALS,
-    "tests/test_password_origin_live.py::test_the_start_marks_existing_accounts_from_the_audit_log": OWN_PASSWORD,
     "tests/test_person_erase_live.py::test_a_user_and_no_session_are_refused": PERSON_NOT_ADMITTED,
     "tests/test_receiver_replace_link.py::test_replace_link_refuses_once_upload_links_are_switched_off":
         RECEIVERS_PINNED,
@@ -1757,7 +1749,6 @@ PERSONAL_SKIPS = {
     "tests/test_ui_extend_expiry.py::test_the_suggested_date_is_within_the_ceiling_and_the_server_accepts_it":
         NO_SHARE_BY_LINK,
     "tests/test_ui_invite_resend.py::test_the_dialog_says_how_the_invitation_goes_out": INVITATIONS_FROM_HOST,
-    "tests/test_ui_password_origin.py": OWN_PASSWORD,
     "tests/test_ui_tables.py::test_users_table_has_the_new_columns_sorts_and_remembers_the_sort": HAS_SIGNED_IN,
     "tests/test_ui_sign_out_replaces_the_page.py::test_a_reset_or_invitation_page_brought_back_from_the_cache_is_"
     "loaded_again_without_its_form[chromium-invitation]": INVITATIONS_FROM_HOST,
@@ -1817,8 +1808,6 @@ PERSONAL_SKIPS = {
     "tests/test_zk_key_proof_challenge_live.py::test_a_temporary_credential_cannot_ask_to_set_up_or_reset":
         NO_TEMPORARY_CREDENTIALS,
     "tests/test_zk_key_proof_live.py::test_a_temporary_session_cannot_reset_a_key": NO_TEMPORARY_CREDENTIALS,
-    "tests/test_zk_notices_live.py::test_a_key_set_up_with_the_password_an_administrator_chose_is_flagged":
-        OWN_PASSWORD,
     "tests/test_zk_passphrase_change.py::test_passphrase_change_blocked_for_temp_credential": NO_TEMPORARY_CREDENTIALS,
     "tests/test_zk_unsealed_count.py::test_zk_unsealed_count_is_admin_only": NOT_SERVED_HERE,
     "tests/test_zk_vault_type_scope.py": NO_TEMPORARY_CREDENTIALS,
@@ -1890,6 +1879,7 @@ ADMINISTRATION_PAGES = {
     "tests/test_ui_log_access_lists_served_components.py": "Settings, Log access",
     "tests/test_ui_log_token_usage.py": "Settings, Log access",
     "tests/test_ui_notice_targets_live.py": "Settings",
+    "tests/test_ui_password_origin.py": "Users",
     "tests/test_ui_password_policy_save.py": "Settings, Password policy",
     "tests/test_ui_password_rule_on_admin_forms.py": "Users",
     "tests/test_ui_person_erase.py": "Settings, erase a person",
@@ -2313,6 +2303,24 @@ def invite_person(maker, username=None, email=GENERATE_EMAIL, password=None, rol
     out["_password"] = password
     out["_username"] = username
     return out
+
+
+def chosen_by_its_maker(maker, account, *clients):
+    """``account`` with a password its administrator chose, as POST /users makes one. On a personal deployment a
+    person chooses their own at the invitation, so the administration sets it there, to the one ``account`` holds:
+    recorded as someone else's, as POST /users records it. Unlike POST /users that is a change of the account's
+    sign-in details by an administrator, so the 14-day window is open afterwards, as it is there for such a change.
+    The change ends the account's sessions: each of ``clients`` (signed in as it) signs in again. Elsewhere POST
+    /users did it already, and this does nothing. Returns ``account``."""
+    if not personal():
+        return account
+    side = maker.administration()
+    assert side is not None, "the administration did not let the maker in to choose a password"
+    chosen = side.patch(f"/users/{account['id']}", json={"password": account["_password"]})
+    assert chosen.status_code == 200, f"the administration did not set the password: {chosen.text[:300]}"
+    for client in clients:
+        client.login(*client._credentials)
+    return account
 
 
 def make_contacts(maker, person, username, user_id):
