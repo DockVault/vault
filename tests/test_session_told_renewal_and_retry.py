@@ -119,7 +119,7 @@ store.set('authToken', renewed);
 listener({{ data: {{ type: 'renewed', token: _tokenTail(mine), next: _tokenTail(renewed) }} }});
 const took = authToken === renewed;
 route = (url) => Promise.resolve(url.endsWith('/auth/session/extend')
-    ? answer(200, {{ access_token: third }}) : answer(200, {{}}));
+    ? answer(200, {{ session: third }}) : answer(200, {{}}));
 await stay();
 const renewedItself = authToken === third;
 listener({{ data: {{ type: 'signed-out', token: _tokenTail(renewed) }} }});
@@ -149,7 +149,7 @@ def test_a_renewal_tells_the_other_tabs_which_token_replaced_which():
     out = _node(TOLD + f"""
 vm.runInThisContext({json.dumps(CHANNEL)}, {{ filename: 'app-channel.js' }});
 route = (url) => Promise.resolve(url.endsWith('/auth/session/extend')
-    ? answer(200, {{ access_token: renewed }}) : answer(200, {{}}));
+    ? answer(200, {{ session: renewed }}) : answer(200, {{}}));
 await stay();
 const here = authToken === renewed;
 // The other tab, which still holds the old token.
@@ -209,7 +209,7 @@ let releaseExtend;
 let deletes = 0;
 route = (url) => {
     if (url.endsWith('/auth/session/extend'))
-        return new Promise((r) => { releaseExtend = () => r(answer(200, { access_token: renewed })); });
+        return new Promise((r) => { releaseExtend = () => r(answer(200, { session: renewed })); });
     if (url.endsWith('/files/f1')) {
         deletes += 1;
         return Promise.resolve(deletes === 1
@@ -415,7 +415,7 @@ results.someone_else_held = await SessionWatch.refusedSession(mine, 401, ended);
 authToken = mine;
 store.set('authToken', mine);
 let release;
-route = () => new Promise((r) => { release = () => r(answer(200, { access_token: renewed })); });
+route = () => new Promise((r) => { release = () => r(answer(200, { session: renewed })); });
 SessionWatch.armAt(Date.now() + 30000);
 SessionWatch.show();
 const pressed = listeners['session-stay:click']();

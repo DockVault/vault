@@ -1,5 +1,11 @@
 // A minute before the signed-in session ends, the page asks whether to stay (static/js/session-watch.js).
 //
+// It reads the session's marker, never its token: the token is in an httpOnly cookie the page cannot read, and the
+// page keeps the marker where it kept the token (authToken, 'authToken' in storage; static/js/app.js). The marker
+// carries the token's times (iat, exp, auth_time), who it is for and whether it is a temporary credential's, none
+// of it secret, and is read as a token was, so "token" below means the marker. A request of the session sends
+// sessionHeaders(marker): the session's id and X-Requested-With, the cookie going along on its own.
+//
 // The session's end is measured on this device's own clock: the token's lifetime (exp - iat) counted
 // from the moment the token arrived here, which is kept in storage so a reload measures the same way.
 // A token with no stored arrival (one that just arrived, or one held from before the arrival was kept)
@@ -50,6 +56,20 @@
 
     function el(id) { return document.getElementById(id); }
 
+    // The headers a request of the session sends, as app.js's authHeaders (kept here too, so this file needs nothing
+    // of app.js to send one): for the session's marker, the session's id and X-Requested-With, the cookie going along
+    // on its own; for any other token, a Bearer header.
+    function sessionHeaders(token) {
+        const headers = { 'X-Requested-With': 'XMLHttpRequest' };
+        if (typeof token === 'string' && token.startsWith('session.')) {
+            const sid = token.slice(token.lastIndexOf('.') + 1);
+            if (sid) headers['X-DV-Session'] = sid;
+        } else if (token) {
+            headers['Authorization'] = `Bearer ${token}`;
+        }
+        return headers;
+    }
+
     function tailOf(token) { return String(token).slice(-24); }
 
     // When this token arrived on this device, as stored for the same token: { ms, guessed } (guessed: the
@@ -81,7 +101,7 @@
         const timer = stop ? setTimeout(() => stop.abort(), CHECK_TIMEOUT_MS) : null;
         try {
             const res = await fetch(`${API_BASE}/users/me`, {
-                headers: { 'Authorization': `Bearer ${token}` }, ...(stop ? { signal: stop.signal } : {}),
+                headers: sessionHeaders(token), ...(stop ? { signal: stop.signal } : {}),
             });
             let detail = '';
             try {
@@ -595,7 +615,7 @@
     // nobody's now, and it is ended on the server rather than left open.
     function endUnwantedSession(token) {
         try {
-            fetch(`${API_BASE}/auth/sign-out`, { method: 'POST', headers: { 'Authorization': `Bearer ${token}` } })
+            fetch(`${API_BASE}/auth/sign-out`, { method: 'POST', headers: sessionHeaders(token) })
                 .then((r) => r.text()).catch(() => {});
         } catch (_) {}
     }
@@ -629,7 +649,7 @@
             let body = null;
             try {
                 res = await fetch(`${API_BASE}/auth/session/extend`, {
-                    method: 'POST', headers: { 'Authorization': `Bearer ${sent}` },
+                    method: 'POST', headers: sessionHeaders(sent),
                     ...(stop ? { signal: stop.signal } : {}),
                 });
                 try { body = await res.json(); } catch (_) {}
@@ -664,9 +684,10 @@
                 show();
                 return;
             }
-            if (!body || !body.access_token) throw new Error('no token');
-            if (authToken !== sent) { endUnwantedSession(body.access_token); return; }
-            authToken = body.access_token;
+            // The renewed session is in the cookie the answer set; the answer carries its marker.
+            if (!body || !body.session) throw new Error('no session');
+            if (authToken !== sent) { endUnwantedSession(body.session); return; }
+            authToken = body.session;
             if (renewing) renewing.renewed = authToken;
             try { storage.setItem('authToken', authToken); } catch (_) {}
             armFromToken(authToken);   // hides the dialog and arms for the new expiry

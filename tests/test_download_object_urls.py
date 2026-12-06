@@ -33,7 +33,8 @@ def _function(head: str) -> str:
     return APP[start:APP.index("\n}\n", start) + 3]
 
 
-DOWNLOAD = _function("async function _downloadFile(fileId, fileName) {")
+# The download, and the headers it sends its request with.
+DOWNLOAD = _function("function authHeaders(token) {") + _function("async function _downloadFile(fileId, fileName) {")
 READ = _function("async function readResponseWithProgress(response, onProgress) {")
 
 STAGE = r"""

@@ -208,5 +208,6 @@ def test_both_places_a_write_handle_is_made_give_it_its_session():
     code = "\n".join(ln for ln in open_fn.splitlines() if not ln.lstrip().startswith("#"))
     assert code.count("VaultSFTPHandle(flags=os.O_WRONLY)") == 2
     # (mutation: a write handle made without its session -> it can never learn the session ended
-    # -> it finalizes on cleanup again -> red.)
-    assert code.count("handle._interface = self") == 2
+    # -> it finalizes on cleanup again -> red.) The third is the read handle's (_open_read), which asks
+    # its session during a download.
+    assert code.count("handle._interface = self") == 3

@@ -36,6 +36,12 @@ def _download_src(js: str) -> str:
     return js[start:js.index("\n}\n", start) + 3]
 
 
+def _auth_src(js: str) -> str:
+    """The headers the download sends its request with (the page's authHeaders)."""
+    start = js.index("function authHeaders(token) {")
+    return js[start:js.index("\n}\n", start) + 3]
+
+
 def _code(src: str) -> str:
     return strip_comments(src)
 
@@ -110,7 +116,7 @@ def test_each_of_the_four_refusals_refuses_a_file_over_the_ceiling_and_lets_a_sm
     node = shutil.which("node")
     assert node, "Node is required: the shipped download path must not be skipped"
     js = APP_JS.read_text(encoding="utf-8")
-    done = subprocess.run([node, "-"], input=HARNESS % _download_src(js), capture_output=True, text=True,
+    done = subprocess.run([node, "-"], input=HARNESS % (_auth_src(js) + _download_src(js)), capture_output=True, text=True,
                           encoding="utf-8", timeout=60, cwd=str(ROOT))
     assert done.returncode == 0, done.stdout + done.stderr
     assert done.stdout.strip(), "the harness ended without writing its result"

@@ -131,6 +131,8 @@ LIFTED = "\n".join([
     _block("function _previewNeverText(type) {", "\n}\n"),
     _block("function _previewKinds(type, ext) {", "\n}\n"),
     _block("function _renderNoInlinePreview(bodyEl) {", "\n}\n"),
+    # The headers the preview sends its request with.
+    _block("function authHeaders(token) {", "\n}\n"),
     PREVIEW,
     CLOSE,
 ])
