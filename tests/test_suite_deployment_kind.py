@@ -1012,7 +1012,7 @@ def test_the_notices_of_making_people_contacts_are_dismissed_and_no_other():
 
 
 def test_the_listed_settings_are_saved_back_as_they_were_after_a_listed_test(monkeypatch):
-    monkeypatch.setattr(conftest, "SETTINGS_PUT_BACK", {"tests/test_x.py": ("force_zero_knowledge",)})
+    monkeypatch.setattr(conftest, "SETTINGS_PUT_BACK", {"tests/test_x.py": {"force_zero_knowledge": False}})
     stored = {"force_zero_knowledge": False, "zero_knowledge_enabled": True}
     saved = []
 
@@ -1105,3 +1105,44 @@ def test_a_put_back_that_cannot_be_made_stops_the_session_naming_what_was_left(m
             conftest.put_back_or_stop(saver, {"rate_limit_api_default": 0}, "The API rate-limit policy")
         assert "The API rate-limit policy could not be put back" in str(stopped.value), stopped.value
         assert "rate_limit_api_default" in str(stopped.value) and len(saver.saved) == tried
+
+
+
+def test_a_setting_never_saved_is_put_back_as_the_app_reads_it_and_a_put_back_refused_stops_the_session(
+        monkeypatch):
+    monkeypatch.setattr(conftest, "SETTINGS_PUT_BACK",
+                        {"tests/test_x.py": {"force_zero_knowledge": False, "standard_vault_allowed_groups": []}})
+    stored = {"force_zero_knowledge": None}                 # a new deployment: neither was ever saved
+    saved = []
+
+    class _Administrator:
+        refuse = False
+
+        def get(self, path):
+            return _Response(200, dict(stored))
+
+        def put(self, path, json):
+            saved.append(json)
+            if self.refuse or not isinstance(json.get("standard_vault_allowed_groups"), list):
+                return _Response(400, {"detail": "standard_vault_allowed_groups must be a list of group ids"})
+            stored.update(json)
+            return _Response(200, dict(stored))
+
+    administrator = _Administrator()
+    teardowns = []
+    conftest.put_back_settings(_Item("tests/test_x.py::test_one"), administrator, teardowns.append)
+    stored.update({"force_zero_knowledge": True, "standard_vault_allowed_groups": ["g-1"]})
+    try:
+        for teardown in teardowns:
+            teardown()
+    except pytest.exit.Exception as stopped:
+        pytest.fail(f"a setting never saved was not put back: {stopped}")
+    assert saved == [{"force_zero_knowledge": False, "standard_vault_allowed_groups": []}], saved
+    assert stored["force_zero_knowledge"] is False and stored["standard_vault_allowed_groups"] == []
+
+    stored["force_zero_knowledge"] = True
+    administrator.refuse = True
+    with pytest.raises(pytest.exit.Exception) as stopped:
+        for teardown in teardowns:
+            teardown()
+    assert "force_zero_knowledge, standard_vault_allowed_groups could not be put back" in str(stopped.value)

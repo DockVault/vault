@@ -2082,29 +2082,33 @@ def opens_at_the_administration(item) -> bool:
 # Settings a test saves back together with a value the profile pins otherwise (zero_knowledge_enabled off). On such a
 # deployment that save is refused whole, so what the test had set stays for every test after it (a force to
 # zero-knowledge, then the vault type no one may choose). For the tests listed (by file or by test, as PERSONAL_SKIPS
-# is), the keys named are read before the test and saved again after it, as they were, by the administrator.
+# is), the keys named are read before the test and saved again after it, as they were, by the administrator. Each
+# key names the value the app reads when it was never saved (null on a new deployment), which is what is saved back
+# then: a save takes no null for these (the groups must be a list).
 SETTINGS_PUT_BACK = {
-    "tests/test_api_zk_vault.py": ("force_zero_knowledge", "standard_vault_allowed_groups"),
-    "tests/test_ui_e2e.py": ("force_zero_knowledge", "standard_vault_allowed_groups"),
+    "tests/test_api_zk_vault.py": {"force_zero_knowledge": False, "standard_vault_allowed_groups": []},
+    "tests/test_ui_e2e.py": {"force_zero_knowledge": False, "standard_vault_allowed_groups": []},
 }
 
 
 def put_back_settings(item, administrator, on_teardown):
     """Read the SETTINGS_PUT_BACK keys of ``item`` now, and save them again as they were once it ends
-    (``on_teardown``), when they changed; nothing for a test not listed."""
+    (``on_teardown``), when they changed; nothing for a test not listed. A key never saved is read, and saved
+    back, as the value the app reads for it then. A put-back that fails stops the session (put_back_or_stop)."""
     keys = _listed(SETTINGS_PUT_BACK, item)
     if not keys:
         return
-    before = administrator.get("/settings")
-    before.raise_for_status()
-    kept = {key: before.json().get(key) for key in keys}
+
+    def read():
+        answer = administrator.get("/settings")
+        answer.raise_for_status()
+        stored = answer.json()
+        return {key: unset if stored.get(key) is None else stored.get(key) for key, unset in keys.items()}
+    kept = read()
 
     def back():
-        now = administrator.get("/settings")
-        now.raise_for_status()
-        if any(now.json().get(key) != value for key, value in kept.items()):
-            saved = administrator.put("/settings", json=kept)
-            assert saved.status_code in (200, 204), f"{sorted(kept)} were not put back: {saved.text[:300]}"
+        if read() != kept:
+            put_back_or_stop(administrator, kept, f"The settings {', '.join(sorted(kept))}")
     on_teardown(back)
 
 
