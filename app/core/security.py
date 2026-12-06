@@ -1421,14 +1421,16 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -
         Encoded JWT token string
     """
     to_encode = data.copy()
-    
+    # The settings this process runs with, before anything below reads them: the surface (and so the audience) is
+    # read from them, and until the runtime is started they hold only the defaults (a combined deployment), so a
+    # process that mints first (a script, a one-off command) would mint for the wrong surface.
+    runtime = _runtime_settings()
+
     if expires_delta:
         expire = datetime.now(timezone.utc) + expires_delta
     else:
-        expire = datetime.now(timezone.utc) + timedelta(
-            minutes=_runtime_settings().jwt_access_token_expire_minutes
-        )
-    
+        expire = datetime.now(timezone.utc) + timedelta(minutes=runtime.jwt_access_token_expire_minutes)
+
     to_encode.update({"exp": expire, "iat": datetime.now(timezone.utc)})
     # The surface this token is minted on is its audience, whatever the caller passed: verify_access_token takes
     # it only on a surface of the same kind (app/core/surfaces.py). A combined surface's token carries none.
@@ -1448,10 +1450,10 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -
 
     encoded_jwt = jwt.encode(
         to_encode,
-        _runtime_settings().jwt_secret_key,
-        algorithm=_runtime_settings().jwt_algorithm
+        runtime.jwt_secret_key,
+        algorithm=runtime.jwt_algorithm
     )
-    
+
     return encoded_jwt
 
 

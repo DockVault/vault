@@ -711,3 +711,47 @@ def test_the_audit_catalogue_labels_the_row():
     from app.core.audit_catalog import lookup
     entry = lookup("sessions_ended_for_surface_change")
     assert entry is not None and entry.category == "sign_in" and entry.automatic
+
+
+_MINT_BEFORE_THE_START = r'''
+import json, os, sys
+from datetime import timedelta
+sys.path[:0] = [sys.argv[1], os.path.join(sys.argv[1], "tests")]
+from _bare_api_env import set_bare_api_env
+set_bare_api_env()
+os.environ["ADMIN_SURFACE"] = "on_demand"
+import jwt
+from app.core import config, security, surfaces
+if sys.argv[2] == "admin":
+    surfaces.serve_as(surfaces.ADMIN)          # as the host command declares, before anything started its runtime
+started = config.runtime_is_initialized()
+# The token with its own lifetime first: the one without reads the lifetime from the settings, which starts the runtime.
+with_lifetime = security.create_access_token({"sub": "x"}, expires_delta=timedelta(minutes=5))
+plain = security.create_access_token({"sub": "x"})
+claims = lambda token: jwt.decode(token, options={"verify_signature": False})
+print(json.dumps({"started_before": started, "with_lifetime": claims(with_lifetime), "plain": claims(plain)}))
+'''
+
+
+@pytest.mark.parametrize("declared", ["user", "admin"])
+def test_a_token_minted_before_the_runtime_started_is_for_the_surface_the_deployment_says(tmp_path, declared):
+    """A process that mints a token before anything started its runtime (a script, a one-off command, one that
+    declared the admin surface as the host command does) mints it for the surface its deployment serves: its settings
+    are read first, never the defaults they hold until the start (a combined deployment, whose tokens carry no
+    audience, and which neither surface of an on_demand one takes). With no run of the administration on demand in
+    this process, no run is bound into the token. In a process of its own, in an empty directory, so no deployment's
+    .env reaches it."""
+    script = tmp_path / "mint_before_the_start.py"
+    script.write_text(_MINT_BEFORE_THE_START, encoding="utf-8")
+    env = dict(os.environ, PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1")
+    env.pop("ADMIN_SURFACE", None)
+    proc = subprocess.run([sys.executable, str(script), str(ROOT), declared], cwd=tmp_path, env=env,
+                          stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                          timeout=300, check=False)
+    assert proc.returncode == 0, proc.stderr[-4000:]
+    answer = json.loads(proc.stdout.strip().splitlines()[-1])
+    audience = surfaces.token_audience(surfaces.ADMIN if declared == "admin" else surfaces.USER)
+    assert audience is not None and answer["started_before"] is False, answer
+    for kind in ("with_lifetime", "plain"):
+        assert answer[kind].get("aud") == audience, (kind, answer)
+        assert set(answer[kind]) == {"sub", "exp", "iat", "aud"}, (kind, answer)      # no run bound
