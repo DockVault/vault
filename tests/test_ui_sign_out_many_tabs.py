@@ -19,7 +19,7 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from _sign_out_helpers import expired_copy, session_row, shipped_auth_limit
-from _ui_hand_over import in_the_background, mark_old, sign_in_on_the_tab, wait_replaced
+from _ui_hand_over import TourCheck, in_the_background, mark_old, sign_in_on_the_tab, wait_replaced
 
 pytestmark = pytest.mark.ui
 
@@ -34,15 +34,21 @@ def ana(admin):
 
 
 def _tabs_of_one_session(page: Page, account):
-    """`page` signed in, and TABS - 1 more tabs opened after it, which take its stored session."""
+    """`page` signed in, and TABS - 1 more tabs opened after it, which take its stored session. The welcome tour's
+    check a moment after each tab shows the app is answered before this returns: sent after the session has run out,
+    it would sign its tab out on its own."""
+    checks = [TourCheck(page)]
     sign_in_on_the_tab(page, account)
     token = page.evaluate("() => authToken")
     tabs = [page]
     for _ in range(TABS - 1):
         tab = page.context.new_page()
+        checks.append(TourCheck(tab))
         tab.goto("/")
         expect(tab.locator("#dashboard-screen")).to_be_visible(timeout=30000)
         tabs.append(tab)
+    for check in checks:
+        check.wait()
     assert [t.evaluate("() => authToken") for t in tabs] == [token] * TABS
     for t in tabs:
         t.evaluate("() => { clearInterval(notifPollTimer); }")

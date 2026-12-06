@@ -9,7 +9,7 @@ import requests
 from playwright.sync_api import Page, expect
 
 from conftest import BASE_URL
-from _ui_hand_over import expect_reason, mark_old, wait_replaced
+from _ui_hand_over import expect_reason, mark_old, tour_check_answered, wait_replaced
 
 pytestmark = pytest.mark.ui
 
@@ -84,8 +84,11 @@ def test_an_account_made_inactive_while_the_warning_is_open_signs_the_tab_out_wi
 def test_a_renewal_beaten_by_another_tab_takes_its_token(page: Page, person):
     _login(page, person)
     other = page.context.new_page()
-    other.goto("/")
-    expect(other.locator("#dashboard-screen")).to_be_visible(timeout=15000)
+    # The welcome tour's check as the second tab opens is answered first: sent with the old token after the renewal,
+    # its refusal would have the second tab take the renewed token before the test asks.
+    with tour_check_answered(other):
+        other.goto("/")
+        expect(other.locator("#dashboard-screen")).to_be_visible(timeout=15000)
     old = page.evaluate("() => authToken")
     assert other.evaluate("() => authToken") == old
     # The second tab does not hear of the first tab's renewal in time (as when both are clicked at once).
