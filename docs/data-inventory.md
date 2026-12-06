@@ -794,9 +794,11 @@ Where the administration can be reached from:
 Each person's limits and extras:
 
 - `users` holds two more columns, `vault_limit` and `file_size_limit_bytes`: the account's own vault count and
-  largest file, beside its storage quota (empty: the deployment's defaults apply). An administrator sets them in
-  the user editor, the server's operator from the host (`set-limits`); each change is recorded as
-  `user_updated`, naming the values before and after (numbers, no personal data).
+  largest file, beside its storage quota (empty: the deployment's defaults apply). An administrator sets them
+  through `PATCH /users/{id}` (its fields `vault_limit` and `file_size_limit_mb`, the largest file in megabytes;
+  the web editor offers the storage quota only), the server's operator from the host
+  (`set-limits`); each change is recorded as `user_updated`, naming the values before and after (numbers, no
+  personal data).
 - `users` holds two more, `zero_knowledge_entitled` and `public_links_entitled`: whether the account may make
   zero-knowledge vaults and publish public links (note, file and upload links), true or false of its own (empty:
   the deployment's default for everyone applies). Set and recorded as the limits are (`set-entitlements` from

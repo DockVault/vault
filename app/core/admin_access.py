@@ -6,8 +6,15 @@ lists allow any (as every release before them). A request from outside is answer
 the administration's routes are not there for it, so the router itself answers 404 like a path that does not exist (or
 405 or a redirect, exactly as for a deployment without those routes), with every header a 404 carries; a route the
 route table does not know is not there for it either. And no administrator power applies to it: an administrator who
-signs in from outside works as a user on every route (request_refused, read by app/core/admin_power.py). One Activity
-row records an attempt, at most once per source in a window.
+signs in from outside at the web address works as a user on every route there (request_refused, read by
+app/core/admin_power.py). One Activity row records an attempt, at most once per source in a window.
+
+The lists judge only the requests that reach the web address and the administration on demand (AdminAccessMiddleware
+runs in their app). An administrator who signs in over SFTP with their own account (password or key) is not judged by
+them: nothing sets the mark in the SFTP process, so on a combined deployment administrator power applies to that
+session as it always did (on demand that process serves the user surface, where it applies to nobody). A temporary
+credential carries only the power it was made with (``minted_with_admin_power``, app/core/temp_scope.py), so one made
+from outside has none over SFTP either.
 
 How: AdminAccessMiddleware runs just inside ClientIPMiddleware, once the client address is known and before anything
 reads the body, checks a session or counts the request against a budget. For a request outside the rule it puts a
