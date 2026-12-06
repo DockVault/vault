@@ -28,11 +28,16 @@ def enroll_totp(user, client):
 
 def enrolled_admin(admin):
     """A throwaway role=admin account, logged in and TOTP-enrolled. Returns (user, client, secret, codes).
-    Creating it is deliberately NOT gated (admin.* default require_otp off, model B)."""
+    Creating it is deliberately NOT gated (admin.* default require_otp off, model B). Deleted again when signing
+    it in or enrolling it fails: the caller deletes it only once it has it."""
     ta = admin.create_user(role="admin")
-    c = admin.clone_anonymous()
-    c.login(ta["_username"], ta["_password"])
-    secret, codes = enroll_totp(ta, c)
+    try:
+        c = admin.clone_anonymous()
+        c.login(ta["_username"], ta["_password"])
+        secret, codes = enroll_totp(ta, c)
+    except BaseException:
+        admin.delete_user(ta["id"])
+        raise
     return ta, c, secret, codes
 
 

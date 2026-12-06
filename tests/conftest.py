@@ -752,14 +752,17 @@ class ApiClient:
         r = self.post("/users", json=body)
         r.raise_for_status()
         out = r.json()
+        _record_made_account(self, out["id"], body["username"])
         out["_password"] = body["password"]  # remember for login tests
         out["_username"] = body["username"]
         return out
 
     def delete_user(self, user_id):
         if deployment_kind() == PERSONAL:
-            return delete_person(self, user_id)
-        return self.post(f"/users/{user_id}/delete")
+            return delete_person(self, user_id)            # crosses the account off itself
+        answer = self.post(f"/users/{user_id}/delete")
+        _forget_made_account(self, user_id, answer)
+        return answer
 
 
 # ---------------------------------------------------------------------------
@@ -2447,6 +2450,7 @@ def invite_person(maker, username=None, email=GENERATE_EMAIL, password=None, rol
     out.raise_for_status()
     out = out.json()
     _INVITED[str(out["id"])] = username
+    _record_made_account(maker, out["id"], username)       # written down before any later step can fail
     make_contacts(maker, person, username, out["id"])
     if role != "user":
         side = maker.administration()
@@ -2578,11 +2582,14 @@ def delete_person(client, user_id):
                                  f"{found.text[:200]}")
         elif found.status_code == 404 or username is None:
             _INVITED.pop(str(user_id), None)        # gone already (a test deleted them), or never known here
+            if _no_such_user(found):
+                made_accounts().discard(user_id)
             return found
     answer = _host_answer(*host_command("delete-person", "--username", username,
                                         "--confirm-username", username, "--with-data"))
     if answer.status_code == 200:
         _INVITED.pop(str(user_id), None)
+        made_accounts().discard(user_id)
         for others in _PEOPLE.values():
             others[:] = [other for other in others if other[0] != username]
     return answer
@@ -2609,6 +2616,313 @@ class PersonalAdminClient(ApiClient):
                                                       "--public-links", grants["public-links"]))):
             code, answer = host_command(action, "--username", username, "--confirm-username", username, *options)
             assert code == 0, f"the host did not {action} for {username}: {answer}"
+
+
+# ---------------------------------------------------------------------------
+# The accounts a run makes are deleted, also when the run stopped part-way.
+# ---------------------------------------------------------------------------
+# A test deletes the accounts it makes in a `finally`, a fixture's teardown or a context manager. None of
+# those runs when the run itself stops part-way: pytest-timeout ends the whole process when a test hangs,
+# and a run can be killed for memory or by hand. The accounts it made then stay on the stack, and a stack
+# used again gives other answers than a fresh one. The rule for confirming a legal hold counts every
+# administrator who could confirm it, so two administrators left behind with an authenticator turned the
+# host's confirmation of a hold into a refusal in a later run.
+#
+# So each account a client of this file makes on the stack under test (create_user) is written down in a
+# file of this process's own until the client deletes it (delete_user). The files are kept in a directory of
+# this user's own under the system's temporary directory (mode 0700; on a POSIX system one another user owns,
+# or others may enter, is not used). The process holds a lock on its file while it lives, and writes the file
+# only while it holds that lock; the operating system lets go of the lock when the process ends, however it
+# ends. When a run signs its administrator in (the ``admin`` fixture), it deletes what the files of ended runs
+# on the same stack list; a run still going keeps its lock, and its file is left alone. When the run ends
+# normally, it deletes what its own file still lists.
+#
+# Only an id that parses as a UUID is acted on, and an account is looked up by that id on the server, so
+# nothing but an account a run made can be deleted. An account is crossed off when it is deleted, when the
+# server says there is no such user, and when the server refuses for good (409, 400, 422: it stays, and that is
+# told); an answer that may change (no answer, 401, 403, 429, 5xx, another 404) keeps it written down for the
+# next run. All of this is bookkeeping: a file that cannot be written, read or removed is told as a warning or
+# left for the next run, and never fails a test or a run.
+#
+# On a deployment whose web address serves people alone the same holds, by that deployment's own ways: a person
+# the suite invites from the host is written down as soon as their account is there (invite_person), and
+# delete_person crosses them off when the host command has deleted them or the administration finds nobody. A
+# sweep deletes through delete_user, which there runs the host command (delete-person) and never POST
+# /users/{id}/delete; the name written down stands in where the administration cannot be asked for the name the
+# person has now. A refusal of the host command is never taken for good: docker or the container may be what
+# refused, so the person stays written down for the next run.
+def _this_user() -> str:
+    import getpass
+    try:
+        name = getpass.getuser()
+    except Exception:  # noqa: BLE001 -- no name to be had: the id stands in
+        name = str(os.getuid()) if hasattr(os, "getuid") else "user"
+    return "".join(ch if ch.isalnum() or ch in "-_." else "_" for ch in name) or "user"
+
+
+MADE_ACCOUNTS_DIR = Path(tempfile.gettempdir()) / f"dockvault-test-accounts-{_this_user()}"
+# The answers that cross an account off however they read: deleted, or refused for good.
+_FINAL_DELETED = (200, 204)
+_FINAL_REFUSED = (400, 409, 422)
+
+
+def _warn(text):
+    import warnings
+    warnings.warn(text, stacklevel=3)
+
+
+def _private_directory(directory) -> bool:
+    """Whether ``directory`` exists (made now, mode 0700, when missing) and is this user's alone. On a POSIX system
+    one that another user owns, or that others may enter, is not used."""
+    directory = Path(directory)
+    try:
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if os.name == "nt":
+            return directory.is_dir()
+        st = directory.stat()
+        return directory.is_dir() and st.st_uid == os.getuid() and not st.st_mode & 0o077
+    except OSError:
+        return False
+
+
+def _unlink(path):
+    """Remove ``path`` if it can be; another process holding it open (Windows) leaves it for the next run."""
+    try:
+        Path(path).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _lock_if_free(path):
+    """An open handle holding an exclusive lock on ``path`` (created when missing), or None when another handle
+    holds one or the file cannot be opened. A process's locks end with the process."""
+    handle = None
+    try:
+        handle = open(path, "a+b")
+        if os.name == "nt":
+            import msvcrt
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        if handle is not None:
+            handle.close()
+        return None
+    return handle
+
+
+def _account_ids(accounts) -> dict:
+    """The entries of ``accounts`` ({id: username}) whose id parses as a UUID."""
+    out = {}
+    for account_id, username in (accounts.items() if isinstance(accounts, dict) else ()):
+        try:
+            out[str(uuid.UUID(str(account_id)))] = str(username)
+        except ValueError:
+            continue
+    return out
+
+
+def _write_list(path, accounts):
+    part = Path(path).with_suffix(".part")
+    part.write_text(json.dumps(accounts), encoding="utf-8")
+    os.replace(part, path)
+
+
+class MadeAccounts:
+    """The accounts this process made on the stack at ``base_url`` and has not deleted ({id: username}), kept in
+    a file in ``directory`` that this process writes only while it holds the file's lock."""
+
+    def __init__(self, directory, base_url):
+        import threading
+        self.directory = Path(directory)
+        self.stack = _hashlib.sha256(base_url.encode()).hexdigest()[:16]
+        self.path = self.directory / f"{self.stack}-{os.getpid()}-{uuid.uuid4().hex[:8]}.json"
+        self.accounts = {}
+        self._lock = None
+        self._guard = threading.Lock()
+
+    def add(self, account_id, username):
+        with self._guard:
+            self.accounts[str(account_id)] = username
+            self._write()
+
+    def discard(self, account_id):
+        with self._guard:
+            if self.accounts.pop(str(account_id), None) is not None:
+                self._write()
+
+    def keep_only(self, accounts):
+        with self._guard:
+            self.accounts = dict(accounts)
+            self._write()
+
+    def _write(self):
+        """Write the list, taking the lock first; without the lock nothing is written."""
+        try:
+            if self._lock is None:
+                if not self.accounts:
+                    return                            # nothing to write down, and no file yet
+                if not _private_directory(self.directory):
+                    _warn(f"the accounts this run makes are not written down: {self.directory} is not this "
+                          "user's own")
+                    return
+                held = _lock_if_free(self.path.with_suffix(".lock"))
+                if held is None:
+                    _warn(f"the accounts this run makes are not written down: {self.path} could not be locked")
+                    return
+                self._lock = held
+            _write_list(self.path, self.accounts)
+        except OSError as exc:
+            _warn(f"the accounts this run makes could not be written down: {type(exc).__name__}: {exc}")
+
+    def release(self):
+        """Let go of the lock and leave the file (when it lists anything) for the next run."""
+        with self._guard:
+            if not self.accounts:
+                _unlink(self.path)
+            if self._lock is not None:
+                self._lock.close()
+                self._lock = None
+            if not self.accounts:
+                _unlink(self.path.with_suffix(".lock"))
+
+    def close(self):
+        """Forget the list and remove its file and lock."""
+        with self._guard:
+            self.accounts = {}
+        self.release()
+
+
+_MADE_ACCOUNTS = {}
+
+
+def made_accounts() -> MadeAccounts:
+    """This process's record of the accounts it made on the stack under test."""
+    if "record" not in _MADE_ACCOUNTS:
+        _MADE_ACCOUNTS["record"] = MadeAccounts(MADE_ACCOUNTS_DIR, BASE_URL)
+    return _MADE_ACCOUNTS["record"]
+
+
+def _record_made_account(client, account_id, username):
+    if client.base_url == BASE_URL:
+        made_accounts().add(account_id, username)
+
+
+def _no_such_user(answer) -> bool:
+    if answer.status_code != 404:
+        return False
+    try:
+        detail = answer.json().get("detail")
+    except Exception:  # noqa: BLE001 -- not JSON: not the server's answer for a missing user
+        return False
+    return isinstance(detail, str) and "user not found" in detail.lower()
+
+
+def _from_the_host(answer) -> bool:
+    """Whether ``answer`` is the host command's (_host_answer: its JSON carries ``ok``), not the app's."""
+    try:
+        body = answer.json()
+    except Exception:  # noqa: BLE001 -- not JSON: not the host command's
+        return False
+    return isinstance(body, dict) and "ok" in body
+
+
+def _crossed_off(answer) -> bool:
+    """A host command's refusal (409) is no answer for good: docker or the container may be what refused."""
+    if _from_the_host(answer):
+        return answer.status_code in _FINAL_DELETED
+    return answer.status_code in _FINAL_DELETED + _FINAL_REFUSED or _no_such_user(answer)
+
+
+def _forget_made_account(client, account_id, answer):
+    if client.base_url == BASE_URL and (answer.status_code in _FINAL_DELETED or _no_such_user(answer)):
+        made_accounts().discard(account_id)
+
+
+def _delete_listed(client, accounts):
+    """Delete each account of ``accounts`` ({id: username}) with ``client``. Returns (one line for each account that
+    is not deleted, the accounts to keep for the next run: those whose answer may yet change). An id that is not a
+    UUID is never acted on."""
+    left, kept = [], {}
+    for account_id, username in _account_ids(accounts).items():
+        if deployment_kind() == PERSONAL:
+            _INVITED.setdefault(account_id, username)    # delete_person's name for it, where it cannot look it up
+        try:
+            answer = client.delete_user(account_id)
+        except Exception as exc:  # noqa: BLE001 -- no answer: tried again by the next run
+            left.append(f"{username} ({account_id}): {type(exc).__name__}: {str(exc)[:200]}")
+            kept[account_id] = username
+            continue
+        if answer.status_code in _FINAL_DELETED or _no_such_user(answer):
+            continue
+        left.append(f"{username} ({account_id}): {answer.status_code} {answer.text[:200]}")
+        if not _crossed_off(answer):
+            kept[account_id] = username
+    return left, kept
+
+
+def _stem(path) -> Path:
+    return Path(path).with_suffix("")
+
+
+def delete_accounts_of_ended_runs(client, record: MadeAccounts) -> list:
+    """Delete the accounts that the files of ended runs on ``record``'s stack list. A file whose run still holds its
+    lock is left alone; a file is removed once nothing in it is kept, and rewritten with what is. Lock and part
+    files no process holds are removed. Returns one line for each account that was not deleted."""
+    left = []
+    if not _private_directory(record.directory):
+        return left
+    own = _stem(record.path)
+    for path in sorted(record.directory.glob(f"{record.stack}-*.json")):
+        if _stem(path) == own:
+            continue
+        lock = path.with_suffix(".lock")
+        held = _lock_if_free(lock)
+        if held is None:
+            continue                                  # its run is still going
+        kept = {}
+        try:
+            try:
+                accounts = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                accounts = {}
+            lines, kept = _delete_listed(client, accounts)
+            left += lines
+            try:
+                _write_list(path, kept) if kept else _unlink(path)
+            except OSError:
+                pass                                  # the next run reads what is there
+        finally:
+            held.close()
+        if not kept:
+            _unlink(lock)
+    for leftover in sorted([*record.directory.glob(f"{record.stack}-*.lock"),
+                            *record.directory.glob(f"{record.stack}-*.part")]):
+        if _stem(leftover) == own or _stem(leftover).with_suffix(".json").exists():
+            continue
+        held = _lock_if_free(_stem(leftover).with_suffix(".lock"))
+        if held is None:
+            continue
+        held.close()
+        _unlink(leftover.with_suffix(".part"))
+        _unlink(leftover.with_suffix(".lock"))
+    return left
+
+
+def delete_accounts_this_run_left(client, record: MadeAccounts) -> list:
+    """Delete what ``record`` still lists. What may yet be deleted stays written down for the next run; the rest of
+    the file is forgotten. Returns one line for each account that was not deleted."""
+    left, kept = _delete_listed(client, dict(record.accounts))
+    record.keep_only(kept)
+    record.release()
+    return left
+
+
+def _tell_of_accounts_left(left, how):
+    if left:
+        _warn(f"accounts {how} were not deleted: " + "; ".join(left))
 
 
 # ---------------------------------------------------------------------------
@@ -3054,6 +3368,9 @@ def admin(admin_creds):
     """A session-scoped ApiClient logged in as the admin user (a PersonalAdminClient on a deployment whose web
     address serves people alone: see "A deployment whose web address serves people alone").
 
+    Signed in, it deletes the accounts that runs which stopped part-way left on the stack, and at the end of the
+    run the accounts this run made and left (see "The accounts a run makes are deleted").
+
     This is the one client that outlives an access token, so it is the one that renews before
     expiry. Without that, any run longer than the token's 30-minute life failed every remaining
     admin call — including the cleanup in `finally` blocks, which then leaked fixtures into the
@@ -3079,7 +3396,13 @@ def admin(admin_creds):
     client.login(admin_creds["username"], admin_creds["password"])
     if isinstance(client, PersonalAdminClient):
         client.prepare(admin_creds["username"])
-    return client
+    try:
+        _tell_of_accounts_left(delete_accounts_of_ended_runs(client, made_accounts()),
+                               "that a run on this stack made before it stopped part-way")
+    except Exception as exc:  # noqa: BLE001 -- bookkeeping: the run goes on, and the next one tries again
+        _warn(f"the accounts runs that stopped part-way left were not looked at: {type(exc).__name__}: {exc}")
+    yield client
+    _tell_of_accounts_left(delete_accounts_this_run_left(client, made_accounts()), "this run made and left")
 
 
 def admin_client():
