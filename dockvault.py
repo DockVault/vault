@@ -4118,6 +4118,47 @@ def image_present(image, run=None):
     return getattr(r, "returncode", 1) == 0
 
 
+# The app's services, and the process each runs as the start names it (python -m app.core.start_check --component).
+START_CHECK_SERVICES = (("vault", "API"), ("vault-api", "API"), ("vault-sftp", "SFTP"))
+# The environment a start check is given leaves out what reads as a secret: none of the rules it answers reads one.
+_SECRET_NAME = re.compile(r"KEY|PASSWORD|SECRET|PEPPER|TOKEN|DATABASE_URL|CREDENTIAL")
+
+
+def image_start_refusals(image, environment, component, run=None):
+    """The refusals the vault in ``image`` gives at the start of ``component`` (API or SFTP) on ``environment`` (the
+    service's environment as Compose gives it): the image's own rules and words (python -m app.core.start_check), asked
+    in a throwaway container with no volume and Docker's default network, before the deployment's own container is
+    recreated (on a network, as the vault's own container is: ADMIN_ALLOWED_NETWORKS=gateway needs a default route).
+    A list of messages, empty when it would start. None when the image cannot be asked: Docker could not run it, or
+    the image is a release from before the check existed.
+
+    The values go to `docker run` through its environment (``-e NAME``), never its command line, and a value whose
+    name reads as a secret is not given at all."""
+    if not image:
+        return None
+    names = sorted(name for name, value in (environment or {}).items()
+                   if value is not None and not _SECRET_NAME.search(str(name).upper()))
+    env = dict(os.environ)
+    env.update({name: str(environment[name]) for name in names})
+    argv = ["docker", "run", "--rm", "--user", str(APP_UID), "--entrypoint", "python"]
+    for name in names:
+        argv += ["-e", name]
+    argv += [image, "-m", "app.core.start_check", "--component", component]
+    try:
+        r = (run or subprocess.run)(argv, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                    timeout=120)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    if getattr(r, "returncode", 1) != 0:
+        return None
+    lines = [line for line in (getattr(r, "stdout", "") or "").splitlines() if line.startswith("{")]
+    try:
+        answer = json.loads(lines[-1])
+        return [str(item["message"]) for item in answer["refusals"]] if answer.get("ok") else None
+    except (IndexError, ValueError, TypeError, KeyError, AttributeError):
+        return None
+
+
 def describe_image_mode(env):
     """One-line, operator-facing description of which image THIS .env runs: a pinned published
     release, or a local build of the checkout. Used so a setup re-run is never silent about the
@@ -6014,6 +6055,9 @@ class DockVault:
     # Every container this deployment can run. The composes pin these names globally, so a
     # container answering to one of them IS this deployment - two sets cannot coexist.
     OWN_CONTAINERS = frozenset({"vault", "vault-api", "vault-sftp", DB_CONTAINER, "vault-redis"})
+    # Set by restart once it asked the image whether it starts (before taking the deployment down), so that the start
+    # it then runs is not asked again (_recreate_stack).
+    _start_checked = False
 
     def __init__(self, pal, root=APP_ROOT):
         self.pal = pal
@@ -6603,6 +6647,9 @@ class DockVault:
                     print(self.pal.paint("  Nothing was taken down: the deployment keeps running as it is.",
                                          "yellow"))
                     raise SystemExit(1)
+            # Before anything is taken down: the image just built or made present is asked whether it starts on .env.
+            self._refuse_what_the_vault_refuses(tail="Nothing was taken down: the deployment keeps running as it is.")
+            self._start_checked = True
         self._tear_down_containers()
         self.start(args)
 
@@ -6955,6 +7002,9 @@ class DockVault:
         healthy = self._wait_secure_healthy(profiles)
         logs_shown = False if healthy else self._tail_logs(self._web_service(profiles))
         self._print_setup_summary(summary, healthy, logs_shown)
+        if not healthy:
+            # Said above, with the last log lines: a setup whose vault did not report healthy did not finish.
+            raise SystemExit(1)
         # Once the deployment is up and the admin is bootstrapped, ADMIN_PASSWORD is spent: drop it
         # from the host .env so the initial admin password is not retained in plaintext at rest. The
         # app scrubs its own in-container copy; this closes the on-disk copy. Fail-safe (keeps the
@@ -7789,6 +7839,46 @@ class DockVault:
             return False
         return True
 
+    def _refuse_what_the_vault_refuses(self, env=None, tail="Nothing was recreated: the deployment keeps running "
+                                                             "as it is."):
+        """Stop (SystemExit 1, with nothing stopped or recreated) when the image about to start would refuse to start on
+        what Compose gives it: each app service `docker compose config` lists is asked with that service's image and
+        environment (image_start_refusals), so a .env line the vault refuses (DEPLOYMENT_PROFILE=personal beside
+        RUN_SFTP=1, an ADMIN_SURFACE it does not take, ...) is named here, in the vault's own words, rather than by a
+        recreated container that does not start. ``env``: the process environment Compose runs with (update's pull
+        names the new image there). When the image cannot be asked (an image from before the check, Docker cannot
+        run it), it says so and the start goes on as before."""
+        pal = self.pal
+        try:
+            r = self._run_dc("config", "--format", "json", timeout=120, **({"env": env} if env else {}))
+            listed = json.loads(getattr(r, "stdout", "") or "") if getattr(r, "returncode", 1) == 0 else {}
+            services = listed.get("services")
+        except (OSError, subprocess.SubprocessError, ValueError, TypeError, AttributeError):
+            services = None
+        if not isinstance(services, dict):
+            print(pal.paint("  Could not read the services Compose would start, so the vault was not asked whether "
+                            "it starts on this .env.", "yellow"))
+            return
+        refused = []
+        for name, component in START_CHECK_SERVICES:
+            service = services.get(name)
+            if not isinstance(service, dict):
+                continue
+            environment = service.get("environment")
+            answer = image_start_refusals(service.get("image"), environment if isinstance(environment, dict) else {},
+                                          component)
+            if answer is None:
+                print(pal.paint("  Could not ask %s whether it starts on this .env (an image from before that check, "
+                                "or Docker could not run it)." % (service.get("image") or name), "yellow"))
+                continue
+            refused += [message for message in answer if message not in refused]
+        if not refused:
+            return
+        for message in refused:
+            print(pal.paint("  The vault would not start: %s" % message, "red"))
+        print(pal.paint("  " + tail, "yellow"))
+        raise SystemExit(1)
+
     def _recreate_stack(self, build):
         """Recreate the stack. build=True builds the local Dockerfile (setup / from-source update);
         build=False recreates from the already-present image (the pull-update path - must NOT rebuild,
@@ -7797,11 +7887,25 @@ class DockVault:
         Never for a set whose restore did not finish (RESTORE_INCOMPLETE), whatever asked: every `up` of the stack
         comes here, and each command that starts the set refuses before it changes anything, so this one is the
         backstop (SystemExit, with nothing touched). A restore starts the set it restored only once it has removed
-        that set's marker."""
+        that set's marker.
+
+        Never either over what the vault would refuse to start on (_refuse_what_the_vault_refuses): with build=True the
+        checkout is built first, so that the image asked is the one about to start. A restart that asked before it took
+        the deployment down (_start_checked) is not asked again."""
         self._refuse_incomplete_restore(None, notes=False)
         if not self._container_logs_readable():
             return False
-        if not self._remove_inactive_profile():
+        try:
+            inactive = profile_reconciliation_args(self._normalize_compose_profile())
+        except (OSError, ValueError):
+            return False
+        if self._start_checked:
+            self._start_checked = False
+        else:
+            if build and not self._build_checkout():
+                return False
+            self._refuse_what_the_vault_refuses()
+        if not self._remove_inactive_profile(inactive):
             return False
         args = ["up", "-d", "--force-recreate", "--remove-orphans"]
         if build:
@@ -7812,19 +7916,21 @@ class DockVault:
             return False
         return getattr(r, "returncode", 1) == 0
 
-    def _remove_inactive_profile(self):
+    def _remove_inactive_profile(self, args=None):
         """Remove only app containers from the profile that is no longer selected.
 
         Compose does not consider services behind an inactive profile to be orphans, so a
         combined-to-split rerun otherwise leaves ``vault`` holding the web/SFTP ports (and the
         reverse transition leaves ``vault-api``/``vault-sftp``). ``compose rm`` stops and removes
         only those inactive app containers; database/cache containers and every named volume stay
-        in place. Fail closed before ``up`` if reconciliation itself fails.
+        in place. Fail closed before ``up`` if reconciliation itself fails. ``args``: the removal, when the caller
+        has already worked it out (and so persisted the profile .env selects).
         """
-        try:
-            args = profile_reconciliation_args(self._normalize_compose_profile())
-        except (OSError, ValueError):
-            return False
+        if args is None:
+            try:
+                args = profile_reconciliation_args(self._normalize_compose_profile())
+            except (OSError, ValueError):
+                return False
         try:
             result = self._run_dc(*args, capture=False, timeout=120)
         except (OSError, subprocess.SubprocessError):
@@ -10458,6 +10564,10 @@ class DockVault:
                 self._fail("docker compose pull failed: %s" % exc)
             if pr.returncode != 0:
                 self._fail("docker compose pull failed - is %s published? (or use --source to build)" % image)
+            # The pulled image's own rules, before .env names it: a release that would refuse this .env leaves .env and
+            # the running deployment as they were.
+            self._refuse_what_the_vault_refuses(env=_pull_env, tail="Nothing was changed: .env and the running "
+                                                                    "deployment are as they were.")
             self._set_env_key(self._env_path(), "DOCKVAULT_IMAGE", image)
             print(pal.paint("  set DOCKVAULT_IMAGE=%s" % image, "cyan"))
 

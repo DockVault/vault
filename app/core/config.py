@@ -791,6 +791,71 @@ def load_runtime_environment(dotenv_path=None):
     return None
 
 
+def env_line_refusals(candidate) -> list:
+    """The start's refusals that an .env line causes and that need no secret, as (code, message) in the order the start
+    checks them (_validate_runtime_settings raises the first). Also asked before a start, by python -m
+    app.core.start_check, in a throwaway container of the image about to start."""
+    found = []
+    from app.core.audit_privacy import env_problems
+    unreadable = env_problems(candidate)
+    if unreadable:
+        found.append((
+            "audit-recording-limit-invalid",
+            "A recording limit in .env cannot be read: " + "; ".join(unreadable)
+            + ". Fix the line in .env, then restart the vault (python dockvault.py restart).",
+        ))
+
+    # Where the administration is served (ADMIN_SURFACE and the settings beside it), in words that name the line: a
+    # value the start does not take stops it, on a combined deployment too. Not secrets, so each value is named.
+    from app.core.surfaces import setting_problems as admin_surface_problems
+    wrong = admin_surface_problems(candidate)
+    if wrong:
+        found.append((
+            "admin-surface-invalid",
+            "; ".join(wrong) + ". Fix the line in .env, then restart the vault (python dockvault.py restart).",
+        ))
+
+    # What kind of deployment this is (DEPLOYMENT_PROFILE), in the same words: a value that is not a profile, and
+    # with personal a way of serving the administration other than on demand or an .env line that sets one of its
+    # values to another, stop the start. Not secrets, so each value is named.
+    from app.core.deployment_profile import setting_problems as profile_problems
+    wrong = profile_problems(candidate)
+    if wrong:
+        found.append((
+            "deployment-profile-invalid",
+            "; ".join(wrong) + ". Fix the line in .env, then restart the vault (python dockvault.py restart).",
+        ))
+    return found
+
+
+def allowed_hosts_refusal(candidate):
+    """The start's refusal of ALLOWED_HOSTS as (code, message), or None. Asked before a start as well
+    (app/core/start_check.py)."""
+    # An ALLOWED_HOSTS entry with no host name to check would otherwise be dropped (with it alone, no Host check at
+    # all) or stop the API with a traceback. Host names are not secrets, so the entry is named.
+    from app.core.allowed_hosts import problems as allowed_hosts_problems
+    unreadable = allowed_hosts_problems(candidate.allowed_hosts)
+    if unreadable:
+        return (
+            "allowed-hosts-invalid",
+            "ALLOWED_HOSTS has an entry with no host name that can be read: " + ", ".join(unreadable)
+            + ". Write each entry as a name (vault.example.com), a wildcard (*.example.com) or an address "
+            "(https://vault.example.com:8443), then restart the vault (python dockvault.py restart).",
+        )
+    return None
+
+
+def component_refusal(component: str, candidate):
+    """The start's refusal of the process ``component`` (API, SFTP) under the deployment's profile, as (code, message),
+    or None. Asked before a start as well (app/core/start_check.py)."""
+    from app.core.deployment_profile import refuse_component
+    refused = refuse_component(component, candidate)
+    if refused:
+        return ("deployment-profile-component",
+                refused + ". Take it out of the deployment (RUN_SFTP, the split layout).")
+    return None
+
+
 def _validate_runtime_settings(candidate: Settings) -> None:
     required = {
         "DATABASE_URL": candidate.database_url,
@@ -818,35 +883,8 @@ def _validate_runtime_settings(candidate: Settings) -> None:
             "The JWT signing secret is missing, too short, or a known placeholder.",
         )
 
-    from app.core.audit_privacy import env_problems
-    unreadable = env_problems(candidate)
-    if unreadable:
-        raise RuntimeBootstrapError(
-            "audit-recording-limit-invalid",
-            "A recording limit in .env cannot be read: " + "; ".join(unreadable)
-            + ". Fix the line in .env, then restart the vault (python dockvault.py restart).",
-        )
-
-    # Where the administration is served (ADMIN_SURFACE and the settings beside it), in words that name the line: a
-    # value the start does not take stops it, on a combined deployment too. Not secrets, so each value is named.
-    from app.core.surfaces import setting_problems as admin_surface_problems
-    wrong = admin_surface_problems(candidate)
-    if wrong:
-        raise RuntimeBootstrapError(
-            "admin-surface-invalid",
-            "; ".join(wrong) + ". Fix the line in .env, then restart the vault (python dockvault.py restart).",
-        )
-
-    # What kind of deployment this is (DEPLOYMENT_PROFILE), in the same words: a value that is not a profile, and
-    # with personal a way of serving the administration other than on demand or an .env line that sets one of its
-    # values to another, stop the start. Not secrets, so each value is named.
-    from app.core.deployment_profile import setting_problems as profile_problems
-    wrong = profile_problems(candidate)
-    if wrong:
-        raise RuntimeBootstrapError(
-            "deployment-profile-invalid",
-            "; ".join(wrong) + ". Fix the line in .env, then restart the vault (python dockvault.py restart).",
-        )
+    for code, message in env_line_refusals(candidate):
+        raise RuntimeBootstrapError(code, message)
 
     from app.core.audit_fingerprints import key_problem
     weak = key_problem(candidate)
@@ -858,17 +896,9 @@ def _validate_runtime_settings(candidate: Settings) -> None:
     if weak:
         raise RuntimeBootstrapError("audit-chain-key-weak", weak + ".")
 
-    # An ALLOWED_HOSTS entry with no host name to check would otherwise be dropped (with it alone, no Host check at
-    # all) or stop the API with a traceback. Host names are not secrets, so the entry is named.
-    from app.core.allowed_hosts import problems as allowed_hosts_problems
-    unreadable = allowed_hosts_problems(candidate.allowed_hosts)
-    if unreadable:
-        raise RuntimeBootstrapError(
-            "allowed-hosts-invalid",
-            "ALLOWED_HOSTS has an entry with no host name that can be read: " + ", ".join(unreadable)
-            + ". Write each entry as a name (vault.example.com), a wildcard (*.example.com) or an address "
-            "(https://vault.example.com:8443), then restart the vault (python dockvault.py restart).",
-        )
+    refused = allowed_hosts_refusal(candidate)
+    if refused:
+        raise RuntimeBootstrapError(*refused)
 
     if (candidate.jwt_algorithm or "").strip() not in {"HS256", "HS384", "HS512"}:
         raise RuntimeBootstrapError(
@@ -945,11 +975,9 @@ def bootstrap_entrypoint(component: str, *, dotenv_path=None, master_password=No
             interactive=interactive,
         )
         # A process the deployment's profile does not run (the SFTP server on a personal deployment) stops here.
-        from app.core.deployment_profile import refuse_component
-        refused = refuse_component(component, active)
+        refused = component_refusal(component, active)
         if refused:
-            raise RuntimeBootstrapError("deployment-profile-component",
-                                        refused + ". Take it out of the deployment (RUN_SFTP, the split layout).")
+            raise RuntimeBootstrapError(*refused)
         # Import only after credentials/settings are installed; database.py is import-safe
         # and this explicit call constructs the SQLAlchemy/Redis consumers once. Only the web server
         # carries the transfers the ceiling admits, so only its pool is sized from the ceiling.

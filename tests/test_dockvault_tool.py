@@ -2888,6 +2888,13 @@ def test_compose_calls_close_stdin(tmp_path, monkeypatch):
         assert kw.get("stdin") is dv.subprocess.DEVNULL, \
             "%s ran with stdin open - Compose could block on an unseen prompt" % " ".join(cmd[:4])
 
+def _without_the_start_check(tool, monkeypatch):
+    """The profile's reconciliation alone: the checkout's build and the image's start check before it
+    (test_dockvault_start_check.py) answer as done."""
+    monkeypatch.setattr(tool, "_build_checkout", lambda: True)
+    monkeypatch.setattr(tool, "_refuse_what_the_vault_refuses", lambda *a, **k: None)
+
+
 @pytest.mark.parametrize(
     ("profile", "inactive"),
     [
@@ -2906,6 +2913,7 @@ def test_recreate_removes_only_inactive_app_profile_before_up(
         lambda *args, **kwargs: calls.append((args, kwargs)) or _Proc(0, ""),
     )
 
+    _without_the_start_check(tool, monkeypatch)
     assert tool._recreate_stack(build=True) is True
     assert calls[0][0] == inactive
     assert calls[0][1]["capture"] is False
@@ -2936,6 +2944,7 @@ def test_recreate_persists_legacy_or_empty_profile_before_compose(
 
     monkeypatch.setattr(tool, "_run_dc", run_dc)
 
+    _without_the_start_check(tool, monkeypatch)
     assert tool._recreate_stack(build=False) is True
     assert calls[0][0] == inactive
     assert calls[1][0] == ("up", "-d", "--force-recreate", "--remove-orphans")
@@ -2952,6 +2961,7 @@ def test_recreate_fails_closed_when_inactive_profile_cleanup_fails(tmp_path, mon
         lambda *args, **kwargs: calls.append(args) or _Proc(1, ""),
     )
 
+    _without_the_start_check(tool, monkeypatch)
     assert tool._recreate_stack(build=True) is False
     assert calls == [("--profile", "combined", "rm", "-s", "-f", "vault")]
 

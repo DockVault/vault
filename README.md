@@ -387,6 +387,13 @@ config); `down` mirrors `docker compose down` (the containers are removed, clear
 never passes `-v`, so your data volumes always survive). To clear *every* at-rest copy of the secrets in
 one step, use `python dockvault.py down --lock` (removes the containers **and** seals `.env`).
 
+Before `setup`, `start`, `restart` or `update` recreate the deployment, they ask the image about to start
+whether it starts on your `.env` (in a throwaway container with no volume, given no secret).
+A line the vault would refuse, such as `DEPLOYMENT_PROFILE=personal` beside `RUN_SFTP=1`, is named in the
+vault's own words and the command stops with nothing taken down: the running deployment keeps running. An
+image from before 0.37.0 cannot be asked; the command says so and starts as before. A `setup` whose vault
+does not report healthy prints its last log lines and exits with a non-zero status.
+
 Where the administration is served on demand, it is opened and closed from the server (see
 [Administration on its own address](#administration-on-its-own-address)):
 
