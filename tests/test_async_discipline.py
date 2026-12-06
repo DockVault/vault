@@ -20,14 +20,17 @@ The general form, worth writing beside it: a test that manipulates process-wide 
 interpreter state must confine it to state it owns.
 """
 import asyncio
+import gc
 import io
 import re
 import threading
+import time
 import tokenize
 from pathlib import Path
 
 import pytest
 
+import _async_run
 from _async_run import call_with_a_running_loop_in_a_worker, run_coroutine
 
 pytestmark = pytest.mark.unit
@@ -207,3 +210,95 @@ def test_a_coroutine_that_never_finishes_is_cancelled_and_reported_not_waited_fo
     assert cancelled == [True]
     lingering = {t.name for t in threading.enumerate()} - before
     assert "test-coroutine" not in lingering, "the timed-out thread was left behind"
+
+
+# A cancellation is only a request. The three bodies below refuse it in the three ways a hung test
+# can: swallowing it and awaiting again, never yielding to the loop, and blocking outside Python.
+# The first two must still end with their thread gone; the third cannot be ended from outside, and
+# the error must then say the thread is still running rather than imply it was stopped.
+
+@pytest.fixture
+def quick_stop(monkeypatch):
+    monkeypatch.setattr(_async_run, "CANCEL_GRACE", 0.5)
+    monkeypatch.setattr(_async_run, "STOP_GRACE", 1.0)
+
+
+def _started_since(before):
+    return [t for t in threading.enumerate() if t not in before and t.is_alive()]
+
+
+def test_a_coroutine_that_swallows_its_cancellation_is_still_stopped(quick_stop, caplog):
+    swallowed = []
+
+    async def stubborn():
+        while True:
+            try:
+                await asyncio.sleep(3600)
+            except asyncio.CancelledError:
+                swallowed.append(True)
+
+    before = set(threading.enumerate())
+    with pytest.raises(TimeoutError, match="did not finish") as caught:
+        run_coroutine(stubborn(), timeout=0.3)
+    said = str(caught.value)
+    del caught                                          # its traceback holds the task until it goes
+    assert swallowed == [True], "the cancellation was never delivered"
+    assert "still running" not in said and "arbitrary point" not in said
+    assert _started_since(before) == [], "the thread of a coroutine that swallowed its cancellation was left running"
+    # Its task stays pending in the closed loop. Collected later, it must not log "Task was destroyed but it is
+    # pending" into whichever test runs then.
+    caplog.clear()
+    with caplog.at_level("ERROR", logger="asyncio"):
+        gc.collect()
+    assert [r.getMessage() for r in caplog.records if r.name == "asyncio"] == []
+
+
+def test_a_coroutine_that_never_yields_to_its_loop_is_still_stopped(quick_stop):
+    entered = []
+
+    async def busy():
+        entered.append(True)
+        while True:
+            try:
+                time.sleep(0.01)                        # never awaits: the loop cannot cancel it
+            except Exception:                           # a retry loop: only what is not an Exception ends it
+                pass
+
+    before = set(threading.enumerate())
+    with pytest.raises(TimeoutError, match="did not finish") as caught:
+        run_coroutine(busy(), timeout=0.3)
+    assert entered == [True]
+    assert "still running" not in str(caught.value)
+    assert "stopped by an exception raised at an arbitrary point" in str(caught.value)
+    assert "a lock it held may still be held" in str(caught.value)
+    assert _started_since(before) == [], "the thread of a coroutine that never yields was left running"
+
+
+def test_a_worker_that_never_returns_is_still_stopped(quick_stop):
+    def busy():
+        while True:
+            try:
+                time.sleep(0.01)
+            except Exception:                           # a retry loop: only what is not an Exception ends it
+                pass
+
+    before = set(threading.enumerate())
+    with pytest.raises(TimeoutError, match="did not finish") as caught:
+        call_with_a_running_loop_in_a_worker(busy, timeout=0.3)
+    assert "still running" not in str(caught.value)
+    assert "stopped by an exception raised at an arbitrary point" in str(caught.value)
+    assert _started_since(before) == [], "the worker's thread was left running"
+
+
+def test_a_thread_blocked_outside_python_is_reported_as_still_running(quick_stop):
+    release = threading.Event()
+    before = set(threading.enumerate())
+    try:
+        with pytest.raises(TimeoutError, match=r"could not be stopped \(it is blocked outside Python, or it caught "
+                           r"the exception\) and is still running"):
+            call_with_a_running_loop_in_a_worker(lambda: release.wait(60), timeout=0.3)
+    finally:
+        release.set()                                   # the wait returns; the pending stop then ends it
+    for t in _started_since(before):
+        t.join(5)
+    assert _started_since(before) == [], "the worker did not end once its wait returned"
