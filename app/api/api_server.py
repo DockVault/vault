@@ -20330,18 +20330,21 @@ def _share_effective_status(share: Share) -> str:
 def _share_target_names(db: Session, shares) -> dict:
     """The names a list of shares shows, for all of them at once: {"vault": {id: name}, "folder": {id: name},
     "file": {id: original name}}, a file only while it is live, in three queries at most (what _share_dict and
-    _shared_with_me_dict read one share at a time)."""
+    _shared_with_me_dict read one share at a time).
+
+    Whole rows are loaded, never the name columns alone: a standard vault keeps these names sealed at rest
+    (enc_name, with the plain column NULL), and only loading a whole row opens them."""
     vault_ids = {s.vault_id for s in shares if s.vault_id}
     folder_ids = {s.target_folder_id for s in shares if s.target_type == "folder" and s.target_folder_id}
     file_ids = {s.target_file_id for s in shares if s.target_type == "file" and s.target_file_id}
     names = {"vault": {}, "folder": {}, "file": {}}
     if vault_ids:
-        names["vault"] = dict(db.query(Vault.id, Vault.name).filter(Vault.id.in_(vault_ids)).all())
+        names["vault"] = {v.id: v.name for v in db.query(Vault).filter(Vault.id.in_(vault_ids)).all()}
     if folder_ids:
-        names["folder"] = dict(db.query(Folder.id, Folder.name).filter(Folder.id.in_(folder_ids)).all())
+        names["folder"] = {f.id: f.name for f in db.query(Folder).filter(Folder.id.in_(folder_ids)).all()}
     if file_ids:
-        names["file"] = dict(db.query(File.id, File.original_name).filter(
-            File.id.in_(file_ids), file_expiry.live_clause()).all())
+        names["file"] = {x.id: x.original_name for x in db.query(File).filter(
+            File.id.in_(file_ids), file_expiry.live_clause()).all()}
     return names
 
 

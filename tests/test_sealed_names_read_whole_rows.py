@@ -1,0 +1,116 @@
+"""A sealed name is read from a whole loaded row, never from a column query.
+
+A standard vault keeps its own name and description, its folders' names and its files' names, MIME types and
+checksums sealed at rest: the enc_* column holds the sealed value and the plain column is NULL. Only the ORM's
+load and refresh events open them, and those run when a whole row is loaded. A column query such as
+`db.query(Vault.id, Vault.name)` skips them and reads NULL. Written after a share list read its names that way
+and showed every share with no vault, folder or file name; the offline lanes could not see it, because their
+databases do not seal.
+
+Static on purpose: it reads the syntax tree of app/, so it costs nothing and needs no deployment. It looks only
+at what a query projects (the arguments of query, with_entities, add_columns, load_only, values and select),
+never at filters or ordering.
+"""
+import ast
+import pathlib
+
+import pytest
+
+pytestmark = pytest.mark.unit
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+APP = ROOT / "app"
+
+# The fields each model's load event opens, by the sealed column that holds them.
+SEALED = {
+    "Vault": {"enc_name": {"name"}, "enc_description": {"description"}},
+    "Folder": {"enc_name": {"name"}},
+    "File": {
+        "enc_name": {"name", "original_name"},
+        "enc_mime": {"mime_type"},
+        "enc_checksum": {"checksum_sha256"},
+    },
+}
+SEALED_FIELDS = {model: set().union(*by_col.values()) for model, by_col in SEALED.items()}
+
+PROJECTING = {"query", "with_entities", "add_columns", "load_only", "values", "select"}
+
+
+def _model_of(node):
+    """The model name an attribute's owner spells (`Vault` or `models.Vault`), else None."""
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    return None
+
+
+def _projecting(call):
+    func = call.func
+    if isinstance(func, ast.Attribute):
+        return func.attr in PROJECTING
+    return isinstance(func, ast.Name) and func.id in PROJECTING
+
+
+def sealed_column_reads(source, filename="<source>"):
+    """(line, "Model.field") for every sealed field a query projects in ``source``."""
+    hits = []
+    for call in ast.walk(ast.parse(source, filename)):
+        if not (isinstance(call, ast.Call) and _projecting(call)):
+            continue
+        for arg in list(call.args) + [kw.value for kw in call.keywords]:
+            for node in ast.walk(arg):
+                if not isinstance(node, ast.Attribute):
+                    continue
+                model = _model_of(node.value)
+                if model in SEALED_FIELDS and node.attr in SEALED_FIELDS[model]:
+                    hits.append((node.lineno, f"{model}.{node.attr}"))
+    return hits
+
+
+def test_the_sealed_columns_listed_here_are_every_sealed_column_of_the_three_models():
+    from app.core import models
+
+    for name, by_col in SEALED.items():
+        table = getattr(models, name).__table__
+        sealed_here = {c.name for c in table.columns if c.name.startswith("enc_")}
+        assert sealed_here == set(by_col), (
+            f"{name} seals {sorted(sealed_here)}; this test lists {sorted(by_col)}. Name the field the new sealed "
+            "column opens on load, so a column query of it is caught too.")
+        for fields in by_col.values():
+            for field in fields:
+                assert field in table.columns, f"{name}.{field} is not a column"
+
+
+def test_no_query_in_app_reads_a_sealed_name_as_a_column():
+    found = []
+    for path in sorted(APP.rglob("*.py")):
+        for line, field in sealed_column_reads(path.read_text(encoding="utf-8"), str(path)):
+            found.append(f"{path.relative_to(ROOT).as_posix()}:{line} {field}")
+    assert not found, (
+        "These queries read a sealed field as a column, which is NULL for a standard vault. Load the whole row "
+        "and read the attribute from it:\n" + "\n".join(found))
+
+
+@pytest.mark.parametrize("source", [
+    "db.query(Vault.id, Vault.name).all()",
+    "db.query(Folder.id, Folder.name).filter(Folder.id.in_(ids)).all()",
+    "db.query(models.File.id, models.File.original_name).all()",
+    "db.query(File).with_entities(File.mime_type)",
+    "select(Vault.description)",
+    "db.query(func.lower(Folder.name))",
+    "db.query(File).options(load_only(File.checksum_sha256))",
+])
+def test_the_guard_sees_a_column_query_of_a_sealed_field(source):
+    assert sealed_column_reads(source)
+
+
+@pytest.mark.parametrize("source", [
+    "db.query(Vault).filter(Vault.id.in_(ids)).all()",
+    "db.query(Vault.id).filter(Vault.name == x)",
+    "db.query(File.id, File.size).order_by(File.name)",
+    "select(Folder.id).where(Folder.vault_id == v)",
+    "db.query(Share.name)",
+])
+def test_the_guard_leaves_whole_rows_filters_and_other_fields_alone(source):
+    assert not sealed_column_reads(source)
