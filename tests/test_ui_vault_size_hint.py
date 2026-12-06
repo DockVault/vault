@@ -42,8 +42,9 @@ def _login(page: Page, username: str, password: str):
     expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
 
 
-def _open_create_vault(page: Page):
-    """Open the dialog and return the note text ONLY once the async render has landed.
+def _open_create_vault(page: Page, status=200):
+    """Open the dialog and return the note text ONLY once the async render has landed: once the
+    storage read that feeds it is answered with ``status`` (a temporary credential is refused it).
 
     Anchoring on text does not work here, and both obvious choices are traps:
 
@@ -61,7 +62,7 @@ def _open_create_vault(page: Page):
     tied to a real event rather than being a bare guess at how slow the box is.
     """
     page.click('.sidebar-item[data-section="vaults"]')
-    with page.expect_response(lambda r: "/account/storage" in r.url and r.status == 200):
+    with page.expect_response(lambda r: "/account/storage" in r.url and r.status == status):
         page.evaluate("() => showCreateVault()")
     expect(page.locator("#create-vault-modal.active")).to_be_visible(timeout=10000)
     page.wait_for_timeout(300)
@@ -118,7 +119,9 @@ def test_scoped_temp_credential_is_never_promised_later(page: Page, admin):
         _login(page, body["temp_username"], body["credential"])
         # Non-vacuous anchor: prove this really is the scoped-temp shape before asserting absence.
         expect(page.locator('.sidebar-item[data-section="settings"]')).to_be_hidden()
-        note = _open_create_vault(page)
+        # GET /account/storage refuses a temporary credential (it reads none of its owner's numbers): the
+        # note keeps its own words.
+        note = _open_create_vault(page, status=403)
         assert PROMISE not in note.lower(), f"an expiring credential must not be promised: {note}"
         assert note.startswith(BASE), note
     finally:
