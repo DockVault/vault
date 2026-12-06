@@ -17,6 +17,7 @@ Waits are on state, never on time (the timing rules of the browser tests).
 import io
 import json
 import re
+import time
 import zipfile
 from datetime import datetime
 
@@ -562,6 +563,16 @@ def test_a_password_vault_opens_in_the_workspace_with_its_password(browser: Brow
         olga_c.delete_vault(pv, vault_password="Vault-Pass-2026!")
 
 
+def _placed_on(vault_id, timeout=15.0) -> str:
+    """The case of the hold standing on ``vault_id``, once there is one (waited for up to ``timeout`` s), or ''."""
+    deadline = time.time() + timeout
+    while True:
+        case_id = psql(f"SELECT case_id FROM legal_hold_vaults WHERE vault_id = '{vault_id}' AND released_at IS NULL")
+        if case_id or time.time() >= deadline:
+            return case_id
+        time.sleep(0.25)
+
+
 def test_a_legal_hold_is_placed_confirmed_and_released_in_the_browser(browser: Browser, world):
     ada, _ada_c, ada_codes = world["admins"]["ada"]
     bob, _bob_c, bob_codes = world["admins"]["bob"]
@@ -584,10 +595,11 @@ def test_a_legal_hold_is_placed_confirmed_and_released_in_the_browser(browser: B
         sheet.locator(f'.cmp-vault-picker input[data-vault-id="{held}"]').check()
         sheet.locator(".cmp-hold-go").click()
         _step_up(a, ada, ada_codes)
-        card = a.locator(".cmp-hold").filter(has=a.locator(".cmp-h", has_text="Legal hold")).first
-        expect(card).to_be_visible(timeout=15000)
-        case_id = psql("SELECT case_id FROM legal_hold_vaults WHERE vault_id = '" + held + "' AND released_at IS NULL")
+        # This hold's own card, found by its case: the card of another hold on the list (one an earlier test left
+        # standing) is there at once, and says nothing of whether this one was placed yet.
+        case_id = _placed_on(held)
         assert case_id, "no hold was placed"
+        expect(a.locator(f'.cmp-hold[data-case-id="{case_id}"] .cmp-h')).to_contain_text("Legal hold", timeout=15000)
 
         b = _page(browser, "v1")
         pages.append(b)
