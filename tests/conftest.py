@@ -752,7 +752,7 @@ class ApiClient:
         r = self.post("/users", json=body)
         r.raise_for_status()
         out = r.json()
-        _record_made_account(self, out["id"], body["username"])
+        _record_made_account(self, out["id"], body["username"], out)
         out["_password"] = body["password"]  # remember for login tests
         out["_username"] = body["username"]
         return out
@@ -2637,8 +2637,10 @@ class PersonalAdminClient(ApiClient):
 # nothing but an account a run made can be deleted. An account is crossed off when it is deleted, when the
 # server says there is no such user, and when the server refuses for good (409, 400, 422: it stays, and that is
 # told); an answer that may change (no answer, 401, 403, 429, 5xx, another 404) keeps it written down for the
-# next run. All of this is bookkeeping: a file that cannot be written, read or removed is told as a warning or
-# left for the next run, and never fails a test or a run.
+# next run. No administrator may delete a vault another owns, so an account refused because it still owns vaults
+# is signed in as at the end of the run, with the password the run chose for it (kept in the process, never in the
+# file), deletes them itself, and is asked for again. All of this is bookkeeping: a file that cannot be written,
+# read or removed is told as a warning or left for the next run, and never fails a test or a run.
 #
 # On a deployment whose web address serves people alone the same holds, by that deployment's own ways: a person
 # the suite invites from the host is written down as soon as their account is there (invite_person), and
@@ -2736,22 +2738,29 @@ class MadeAccounts:
         self.stack = _hashlib.sha256(base_url.encode()).hexdigest()[:16]
         self.path = self.directory / f"{self.stack}-{os.getpid()}-{uuid.uuid4().hex[:8]}.json"
         self.accounts = {}
+        # The accounts as create_user returned them, with the password it chose: held in this process alone and
+        # never written to the file, so that the end of the run can sign in as one that still owns vaults.
+        self.holders = {}
         self._lock = None
         self._guard = threading.Lock()
 
-    def add(self, account_id, username):
+    def add(self, account_id, username, holder=None):
         with self._guard:
             self.accounts[str(account_id)] = username
+            if holder is not None:
+                self.holders[str(account_id)] = holder
             self._write()
 
     def discard(self, account_id):
         with self._guard:
+            self.holders.pop(str(account_id), None)
             if self.accounts.pop(str(account_id), None) is not None:
                 self._write()
 
     def keep_only(self, accounts):
         with self._guard:
             self.accounts = dict(accounts)
+            self.holders = {k: v for k, v in self.holders.items() if k in self.accounts}
             self._write()
 
     def _write(self):
@@ -2788,6 +2797,7 @@ class MadeAccounts:
         """Forget the list and remove its file and lock."""
         with self._guard:
             self.accounts = {}
+            self.holders = {}
         self.release()
 
 
@@ -2801,9 +2811,9 @@ def made_accounts() -> MadeAccounts:
     return _MADE_ACCOUNTS["record"]
 
 
-def _record_made_account(client, account_id, username):
+def _record_made_account(client, account_id, username, holder=None):
     if client.base_url == BASE_URL:
-        made_accounts().add(account_id, username)
+        made_accounts().add(account_id, username, holder)
 
 
 def _no_such_user(answer) -> bool:
@@ -2832,21 +2842,52 @@ def _crossed_off(answer) -> bool:
     return answer.status_code in _FINAL_DELETED + _FINAL_REFUSED or _no_such_user(answer)
 
 
+def _owns_vaults(answer) -> bool:
+    """Whether ``answer`` is the app's refusal to delete an account that still owns vaults."""
+    if answer.status_code != 409 or _from_the_host(answer):
+        return False
+    try:
+        detail = answer.json().get("detail")
+    except Exception:  # noqa: BLE001 -- not JSON: not that refusal
+        return False
+    return isinstance(detail, str) and "owns" in detail and "vault" in detail
+
+
+def _delete_their_vaults(holder):
+    """Sign in as ``holder`` (an account as create_user returned it) and delete the vaults it owns, which no
+    administrator may delete for it. Bookkeeping: what fails here leaves the refusal to be told."""
+    try:
+        owner = ApiClient(BASE_URL)
+        owner.login(holder["_username"], holder["_password"])
+        listing = owner.get("/vaults")
+        listing.raise_for_status()
+        for vault in listing.json():
+            if str(vault.get("owner_id")) == str(holder["id"]):
+                owner.delete_vault(vault["id"])
+    except Exception:  # noqa: BLE001 -- the account's deletion is asked again, and its answer told
+        pass
+
+
 def _forget_made_account(client, account_id, answer):
     if client.base_url == BASE_URL and (answer.status_code in _FINAL_DELETED or _no_such_user(answer)):
         made_accounts().discard(account_id)
 
 
-def _delete_listed(client, accounts):
+def _delete_listed(client, accounts, holders=None):
     """Delete each account of ``accounts`` ({id: username}) with ``client``. Returns (one line for each account that
     is not deleted, the accounts to keep for the next run: those whose answer may yet change). An id that is not a
-    UUID is never acted on."""
+    UUID is never acted on. An account refused because it still owns vaults, whose password ``holders`` holds
+    ({id: account as create_user returned it}), deletes its vaults itself, signed in, and is asked for again: no
+    administrator may delete a vault another owns."""
     left, kept = [], {}
     for account_id, username in _account_ids(accounts).items():
         if deployment_kind() == PERSONAL:
             _INVITED.setdefault(account_id, username)    # delete_person's name for it, where it cannot look it up
         try:
             answer = client.delete_user(account_id)
+            if _owns_vaults(answer) and account_id in (holders or {}):
+                _delete_their_vaults(holders[account_id])
+                answer = client.delete_user(account_id)
         except Exception as exc:  # noqa: BLE001 -- no answer: tried again by the next run
             left.append(f"{username} ({account_id}): {type(exc).__name__}: {str(exc)[:200]}")
             kept[account_id] = username
@@ -2910,7 +2951,7 @@ def delete_accounts_of_ended_runs(client, record: MadeAccounts) -> list:
 def delete_accounts_this_run_left(client, record: MadeAccounts) -> list:
     """Delete what ``record`` still lists. What may yet be deleted stays written down for the next run; the rest of
     the file is forgotten. Returns one line for each account that was not deleted."""
-    left, kept = _delete_listed(client, dict(record.accounts))
+    left, kept = _delete_listed(client, dict(record.accounts), dict(record.holders))
     record.keep_only(kept)
     record.release()
     return left

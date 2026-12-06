@@ -248,6 +248,103 @@ def test_a_run_with_nothing_left_leaves_no_files(record):
     assert list(record.directory.iterdir()) == []
 
 
+OWNS_A_VAULT = _Answer(409, {"detail": "User owns 1 vault(s); reassign or delete them before deleting the user."})
+
+
+class _InTurn:
+    """A client whose delete_user gives, for each account id, the next of its ``answers`` (200 once they run out)."""
+
+    def __init__(self, answers):
+        self.answers = {k: list(v) for k, v in answers.items()}
+        self.deleted = []
+
+    def delete_user(self, account_id):
+        self.deleted.append(account_id)
+        waiting = self.answers.get(account_id) or [_Answer(200)]
+        return waiting.pop(0)
+
+
+class _Owner:
+    """Stands in for ApiClient: an account that signs in to delete the vaults it owns."""
+    signed_in, deleted, vaults = [], [], []
+
+    def __init__(self, base_url):
+        self.base_url = base_url
+
+    def login(self, username, password):
+        _Owner.signed_in.append((username, password))
+
+    def get(self, path, **kwargs):
+        assert path == "/vaults", path
+        return _Answer(200, list(_Owner.vaults))
+
+    def delete_vault(self, vault_id):
+        _Owner.deleted.append(vault_id)
+        return _Answer(200)
+
+
+@pytest.fixture
+def owner(monkeypatch):
+    monkeypatch.setattr(_Owner, "signed_in", [])
+    monkeypatch.setattr(_Owner, "deleted", [])
+    monkeypatch.setattr(_Owner, "vaults", [])
+    monkeypatch.setattr(conftest, "ApiClient", _Owner)
+    return _Owner
+
+
+def test_an_account_that_still_owns_vaults_deletes_them_itself_and_then_goes(record, owner):
+    """No administrator may delete a vault another owns, so an account a test made with a vault of its own is refused
+    (409) while the vault stands. The end of the run signs in as the account with the password the run chose for it,
+    deletes the vaults it owns (not one it is only a member of), and asks for the account again."""
+    owner_id = _id("owner")
+    record.add(owner_id, "owner", {"id": owner_id, "_username": "owner", "_password": "Chosen-by-the-run-1"})
+    owner.vaults = [{"id": "its-own", "owner_id": owner_id}, {"id": "anothers", "owner_id": _id("another")}]
+    client = _InTurn({owner_id: [OWNS_A_VAULT, _Answer(200)]})
+
+    left = conftest.delete_accounts_this_run_left(client, record)
+
+    assert left == [], left
+    assert client.deleted == [owner_id, owner_id]
+    assert owner.signed_in == [("owner", "Chosen-by-the-run-1")]
+    assert owner.deleted == ["its-own"]
+    assert record.accounts == {} and record.holders == {} and not record.path.exists()
+
+
+def test_the_password_a_run_chose_is_never_written_down(record):
+    record.add(_id("owner"), "owner", {"id": _id("owner"), "_username": "owner", "_password": "Chosen-by-the-run-1"})
+    assert _listed(record.path) == {_id("owner"): "owner"}
+    assert "Chosen-by-the-run-1" not in record.path.read_text(encoding="utf-8")
+    record.discard(_id("owner"))
+    assert record.holders == {}
+
+
+def test_an_ended_runs_account_that_owns_vaults_is_told_and_not_signed_in_as(record, tmp_path, owner):
+    """An ended run's file holds no password: its account that still owns vaults is refused, told and crossed off."""
+    stopped = MadeAccounts(tmp_path, BASE_URL)
+    stopped.add(_id("owner"), "owner", {"id": _id("owner"), "_username": "owner", "_password": "x"})
+    _ended(stopped)
+    client = _InTurn({_id("owner"): [OWNS_A_VAULT]})
+
+    left = conftest.delete_accounts_of_ended_runs(client, record)
+
+    assert len(left) == 1 and left[0].startswith("owner") and "owns 1 vault" in left[0], left
+    assert client.deleted == [_id("owner")] and owner.signed_in == []
+    assert not stopped.path.exists()
+
+
+def test_a_sign_in_that_fails_leaves_the_refusal_to_be_told(record, owner, monkeypatch):
+    def refused(self, username, password):
+        raise requests.HTTPError("401")
+    monkeypatch.setattr(_Owner, "login", refused)
+    record.add(_id("owner"), "owner", {"id": _id("owner"), "_username": "owner", "_password": "x"})
+    client = _InTurn({_id("owner"): [OWNS_A_VAULT, OWNS_A_VAULT]})
+
+    left = conftest.delete_accounts_this_run_left(client, record)
+
+    assert len(left) == 1 and "owns 1 vault" in left[0], left
+    assert owner.deleted == [] and record.accounts == {}
+
+
 def test_bookkeeping_that_cannot_touch_its_files_fails_nothing(record, tmp_path, monkeypatch, recwarn):
     assert conftest._lock_if_free(tmp_path / "no-such-directory" / "x.lock") is None
 
