@@ -899,9 +899,15 @@ def may_use_the_administration(username):
     return {"yes": True, "no": False}.get(answer[0] if answer else None)
 
 
+# Set in host_command's answer when the host command did not run to an answer of its own: docker or the exec
+# failed, or it printed no JSON line. No answer of the command carries it.
+HOST_COMMAND_DID_NOT_RUN = "_host_command_did_not_run"
+
+
 def host_command(*args):
     """Run the host command (python -m app.core.host_operator) in the web container: (its exit status, the JSON
-    line it answered, or {} when it answered none)."""
+    line it answered). When it answered none, {"ok": False, "error": what docker or the command printed,
+    HOST_COMMAND_DID_NOT_RUN: True}."""
     done = subprocess.run(["docker", "exec", "-i", API_CONTAINER, "python", "-m", "app.core.host_operator", *args],
                           capture_output=True, text=True, timeout=180)
     lines = (done.stdout or "").strip().splitlines()
@@ -910,7 +916,7 @@ def host_command(*args):
     except ValueError:
         answer = {}
     if not answer:
-        answer = {"ok": False, "error": (done.stderr or done.stdout or "")[-800:]}
+        answer = {"ok": False, "error": (done.stderr or done.stdout or "")[-800:], HOST_COMMAND_DID_NOT_RUN: True}
     return done.returncode, answer
 
 
@@ -1002,7 +1008,10 @@ def give_back_a_refused_sign_in(before):
 
 def _host_answer(code, answer) -> requests.Response:
     """The host command's answer as a response: 200 with its JSON when it did the work, 409 with its refusal as
-    the detail otherwise. A test that checks a deletion's status reads it as it reads the app's."""
+    the detail otherwise. A test that checks a deletion's status reads it as it reads the app's. A command that did
+    not run (HOST_COMMAND_DID_NOT_RUN) raises: no answer of the app's, a refusal (409) above all, is made of it."""
+    if answer.get(HOST_COMMAND_DID_NOT_RUN):
+        raise AssertionError(f"the host command did not run (exit {code}): {answer.get('error')}")
     r = requests.Response()
     done = code == 0 and answer.get("ok") is not False
     r.status_code = 200 if done else 409
@@ -2542,17 +2551,31 @@ def forget_contact_notices(client, names):
             client.delete(f"/notifications/{notice['id']}")
 
 
+def _detail_of(answer):
+    """The ``detail`` of a JSON answer, or None."""
+    try:
+        body = answer.json()
+    except ValueError:
+        return None
+    return body.get("detail") if isinstance(body, dict) else None
+
+
 def delete_person(client, user_id):
     """The person deleted with their data by the host command, answered as a response (_host_answer). The person is
     looked up at the administration first, for the username they have now; that answer is returned when it finds
-    nobody (404: deleted already), and for one the suite did not invite when it does not find them. Where the lookup
-    is refused (a client that is not let in there), the name kept at the invitation is used."""
+    nobody (404 "User not found": deleted already), and for one the suite did not invite when it does not find them.
+    Any other 404 (no such route there) fails, naming the route: it says nothing of the person. Where the lookup is
+    refused (a client that is not let in there), the name kept at the invitation is used."""
     username = _INVITED.get(str(user_id))
     side = client.administration() if isinstance(client, ApiClient) else client
     if side is not None or username is None:
         found = (side or client).get(f"/users/{user_id}")
         if found.status_code == 200:
             username = found.json()["username"]     # the name it has now: a test may have changed it in the database
+        elif found.status_code == 404 and _detail_of(found) != "User not found":
+            asked = getattr(getattr(found, "request", None), "url", None) or f"/users/{user_id}"
+            raise AssertionError(f"GET {asked} answered 404 without finding nobody (no such route?): "
+                                 f"{found.text[:200]}")
         elif found.status_code == 404 or username is None:
             _INVITED.pop(str(user_id), None)        # gone already (a test deleted them), or never known here
             return found

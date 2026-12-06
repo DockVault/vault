@@ -7,6 +7,7 @@ ways, and what the ``admin`` client does on each kind, with no stack: requests a
 import fnmatch
 import json
 import re
+import subprocess
 
 import pytest
 import requests
@@ -16,6 +17,8 @@ from conftest import (ApiClient, DEFAULT, PERSONAL, PersonalAdminClient, persona
                       read_deployment_kind, route_is_administration)
 
 pytestmark = pytest.mark.unit
+
+_REAL_HOST_COMMAND = conftest.host_command        # the stack fixture stands in for it
 
 WEB = "http://web.invalid:8642"
 ADMINISTRATION = "http://administration.invalid:8611"
@@ -1106,6 +1109,39 @@ def test_a_put_back_that_cannot_be_made_stops_the_session_naming_what_was_left(m
         assert "The API rate-limit policy could not be put back" in str(stopped.value), stopped.value
         assert "rate_limit_api_default" in str(stopped.value) and len(saver.saved) == tried
 
+
+def test_a_host_command_that_did_not_run_is_never_read_as_the_hosts_refusal(stack, monkeypatch):
+    def broken(*args, **kwargs):
+        return subprocess.CompletedProcess(args, 1, stdout="", stderr="Error response from daemon: No such container")
+    monkeypatch.setattr(conftest.subprocess, "run", broken)
+    code, answer = _REAL_HOST_COMMAND("delete-person", "--username", "kim")
+    assert code == 1 and answer.get(conftest.HOST_COMMAND_DID_NOT_RUN) is True
+    conftest._INVITED["u-8"] = "kim"
+    stack["refused"].add("kim")
+    monkeypatch.setattr(conftest, "host_command", lambda *a: (code, answer))
+    with pytest.raises(AssertionError, match="the host command did not run"):
+        _signed_in().delete_user("u-8")
+    # The host's own refusal, a JSON answer of the command, still reads as one.
+    monkeypatch.setattr(conftest, "host_command", lambda *a: (2, {"ok": False, "error": "held"}))
+    assert _signed_in().delete_user("u-8").status_code == 409
+
+
+def test_a_lookup_404_that_is_not_the_persons_absence_fails_the_deletion_naming_the_route(stack, monkeypatch):
+    client = _signed_in()
+    client.get("/users")
+    side = client.administration()
+    real_get = side.get
+
+    def no_route(url, **kwargs):
+        if "/users/u-6" in url:
+            return _Response(404, {"detail": "Not Found"})
+        return real_get(url, **kwargs)
+    monkeypatch.setattr(side, "get", no_route)
+    conftest._INVITED["u-6"] = "kim"
+    stack["host"].clear()
+    with pytest.raises(AssertionError, match=r"/users/u-6 answered 404 without finding nobody"):
+        client.delete_user("u-6")
+    assert stack["host"] == [] and conftest._INVITED.get("u-6") == "kim"
 
 
 def test_a_setting_never_saved_is_put_back_as_the_app_reads_it_and_a_put_back_refused_stops_the_session(
