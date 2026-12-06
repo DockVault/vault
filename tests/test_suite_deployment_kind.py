@@ -10,8 +10,8 @@ import pytest
 import requests
 
 import conftest
-from conftest import (ApiClient, DEFAULT, PERSONAL, PersonalAdminClient, read_deployment_kind,
-                      route_is_administration)
+from conftest import (ApiClient, DEFAULT, PERSONAL, PersonalAdminClient, personal_skip_reason,
+                      read_deployment_kind, route_is_administration)
 
 pytestmark = pytest.mark.unit
 
@@ -94,114 +94,813 @@ def test_a_route_of_the_administration_is_told_from_the_others(method, path, adm
     assert route_is_administration(method, path) is administration
 
 
-class _Recorder:
-    def __init__(self, name, calls, answer=None):
-        self.name, self.calls, self.answer = name, calls, answer
-
-    def __getattr__(self, verb):
-        def call(path, **kw):
-            self.calls.append((self.name, verb, path))
-            return self.answer
-        return call
-
-
-def test_the_administrator_sends_the_administration_its_requests_and_acts_as_a_person_elsewhere(monkeypatch):
-    calls = []
-    client = PersonalAdminClient(WEB, ADMINISTRATION)
-    client._administration = _Recorder("administration", calls)
-    monkeypatch.setattr(ApiClient, "get", lambda self, path, **kw: calls.append(("web", "get", path)))
-    monkeypatch.setattr(ApiClient, "post", lambda self, path, **kw: calls.append(("web", "post", path)))
-    monkeypatch.setattr(ApiClient, "put", lambda self, path, **kw: calls.append(("web", "put", path)))
-    client.get("/users")
-    client.put("/settings", json={})
-    client.post("/vaults", json={})
-    client.get("/users/me")
-    client.get(f"{WEB}/users")                         # a full address goes where it says
-    assert calls == [("administration", "get", "/users"), ("administration", "put", "/settings"),
-                     ("web", "post", "/vaults"), ("web", "get", "/users/me"), ("web", "get", f"{WEB}/users")]
-
-
-def test_the_administrations_side_signs_in_there_with_the_administrators_own_credentials(monkeypatch):
-    signed_in = []
-    monkeypatch.setattr(ApiClient, "login", lambda self, u, p: signed_in.append((self.base_url, u, p)))
-    client = PersonalAdminClient(WEB, ADMINISTRATION)
-    client._credentials = ("root", "secret")
-    side = client.administration()
-    assert signed_in == [(ADMINISTRATION, "root", "secret")]
-    assert "X-Forwarded-For" not in side.session.headers
-    assert client.administration() is side             # once
-
-
-# --------------------------------------------------------------------------- people, made and removed on the host
-
 class _Response:
     def __init__(self, status, body):
         self.status_code, self.body, self.text = status, body, json.dumps(body)
+        self.response = self
 
     def json(self):
         return self.body
 
     def raise_for_status(self):
         if self.status_code >= 400:
-            raise requests.HTTPError(str(self.status_code))
+            raise requests.HTTPError(str(self.status_code), response=self)
 
 
 @pytest.fixture
-def host(monkeypatch):
-    """The host command and the web address, answered here: each command and each request written down."""
-    seen = {"host": [], "web": []}
+def stack(monkeypatch, kind):
+    """A deployment whose web address serves people alone, answered here: the host command and every request,
+    each written down. ``refused`` holds the usernames the administration does not let sign in."""
+    kind(PERSONAL)
+    monkeypatch.setattr(conftest, "_INVITED", {})
+    monkeypatch.setattr(conftest, "_PEOPLE", {})
+    monkeypatch.setattr(conftest, "_RUNNING", {"file": "tests/test_x.py"})
+    seen = {"host": [], "web": [], "refused": set(), "admins": set(), "second_factor": set(), "asked": [],
+            "ended": set(), "privacy": [],
+            "email_only": False, "names": {}, "gone": set(), "closed": False, "run": 0}
 
     def host_command(*args):
         seen["host"].append(list(args))
+        if args[:2] == ("admin-surface", "status"):
+            return 0, {"ok": True, "admin_surface": {"running": not seen["closed"], "starting": False}}
+        if args[:2] == ("admin-surface", "start"):
+            seen["closed"] = False
+            seen["run"] += 1
+            return 0, {"ok": True, "started": True}
         if args[0] == "invite":
             return 0, {"ok": True, "token": "tok-1", "path": "/invite/tok-1"}
         return 0, {"ok": True, "deleted": True}
 
     def request(self, method, url, **kw):
-        seen["web"].append((method.upper(), url, kw.get("json")))
+        body = kw.get("json")
+        seen["web"].append((method.upper(), url, body))
+        seen.setdefault("headers", []).append((method.upper(), url, dict(kw.get("headers") or {})))
+        me = str(self.headers.get("Authorization", "")).replace("Bearer t-", "").split("@", 1)[0]
+        if url.startswith(ADMINISTRATION) and seen["closed"]:
+            raise requests.ConnectionError("Connection reset by peer")
+        if url == f"{ADMINISTRATION}/health":
+            return _Response(200, {"status": "healthy"})
+        if (url.startswith(ADMINISTRATION) and not url.endswith("/auth/login")
+                and str(self.headers.get("Authorization", "")).endswith(f"@run{seen['run'] - 1}")):
+            return _Response(401, {"detail": "Not authenticated"})      # a session of an earlier run
+        if url == f"{WEB}/users/me/second-factor/recovery/regenerate":
+            seen.setdefault("regenerated", []).append(dict(kw.get("headers") or {}))
+            return _Response(200, {"recovery_codes": [f"n{i}" for i in range(1, 11)]})
+        if url.endswith("/auth/second-factor/step-up") and seen.get("step_ups_answered"):
+            where = "adm" if url.startswith(ADMINISTRATION) else "web"
+            return _Response(200, {"receipt": f"{where}-{body.get('code') or body.get('password')}"})
+        if url.endswith("/auth/policy"):
+            return _Response(200, {"login_identifier": "email" if seen["email_only"] else "username"})
         if url.endswith("/accept"):
             return _Response(200, {"ok": True})
         if url.endswith("/auth/login"):
-            return _Response(200, {"access_token": "t", "user": {}})
+            if url.startswith(ADMINISTRATION) and body["username"] in seen["refused"]:
+                return _Response(401, {"detail": "Incorrect username or password"})
+            if url.startswith(ADMINISTRATION) and body["username"] in seen["second_factor"]:
+                return _Response(200, {"second_factor_required": True, "pre_auth_token": f"p-{body['username']}"})
+            if seen["email_only"] and "@" not in body["username"] and body["username"] != "root":
+                return _Response(401, {"detail": "Invalid username or password"})
+            if not url.startswith(ADMINISTRATION):
+                seen["ended"].discard(body["username"])                  # signed in again
+            role = "admin" if body["username"] in seen["admins"] else "user"
+            run = f"@run{seen['run']}" if url.startswith(ADMINISTRATION) else ""
+            return _Response(200, {"access_token": f"t-{body['username']}{run}",
+                                   "user": {"role": role, "id": f"id-{body['username']}"}})
+        if url.endswith("/auth/second-factor/verify"):
+            who = str(kw.get("headers", {}).get("Authorization", "")).replace("Bearer p-", "")
+            return _Response(200, {"access_token": f"t-{who}", "user": {"role": "admin"}})
         if url.endswith("/users/me"):
-            return _Response(200, {"id": "u-1", "username": "pat", "email": "pat@example.com", "role": "user"})
+            return _Response(200, {"id": f"id-{me}", "username": me, "email": f"{me}@example.com", "role": "user"})
+        if url.endswith("/account/privacy"):
+            seen["privacy"].append((me, body))
+            return _Response(200, body)
+        if url.endswith("/contacts/requests") and method.upper() == "POST":
+            if me in seen["ended"]:
+                return _Response(401, {"detail": "Not authenticated"})
+            seen["asked"].append((me, body["username"]))
+            return _Response(202, {"status": "sent"})
+        if url.endswith("/contacts/requests"):
+            return _Response(200, {"incoming": [{"id": f"{a}-{b}", "from": {"username": a}}
+                                                for a, b in seen["asked"] if b == me], "outgoing": []})
+        if "/contacts/requests/" in url and url.endswith("/accept"):
+            return _Response(200, {"status": "accepted"})
+        if method.upper() == "GET" and url.startswith(f"{ADMINISTRATION}/users/") and url.count("/") == 4:
+            who = url.rsplit("/", 1)[1]
+            name = None if who in seen["gone"] else seen["names"].get(who) or conftest._INVITED.get(who)
+            return _Response(200, {"username": name}) if name else _Response(404, {"detail": "User not found"})
+        if method.upper() == "PATCH" and url.startswith(ADMINISTRATION):
+            if "role" in (body or {}):
+                seen["ended"].add(url.rsplit("/id-", 1)[-1])             # a promotion ends its sessions
+            return _Response(200, {})
+        if method.upper() == "PUT" and url.startswith(ADMINISTRATION):
+            return _Response(400 if (body or {}).get("refused") else 200, {})
+        if method.upper() == "POST" and url == f"{WEB}/users":
+            return _Response(200, {"id": "u-3", "username": body["username"]})
         return _Response(404, {"detail": "Not Found"})
 
+    seen["forgotten"] = []
+    monkeypatch.setattr(ApiClient, "LOW_ON_CODES", 0)      # codes are replaced only where a test asks for it
     monkeypatch.setattr(conftest, "host_command", host_command)
+    monkeypatch.setattr(conftest, "forget_requests_made", seen["forgotten"].append)
+    seen["given_back"] = []
+    monkeypatch.setattr(conftest, "give_back_a_step_up", seen["given_back"].append)
     monkeypatch.setattr(requests.Session, "request", request)
     return seen
 
 
-def test_a_person_is_invited_from_the_host_and_accepts_at_the_web_address(host):
-    client = PersonalAdminClient(WEB, ADMINISTRATION)
+def _signed_in(username="root", cls=PersonalAdminClient):
+    client = cls(WEB) if cls is ApiClient else cls(WEB, ADMINISTRATION)
+    client.admin_url = ADMINISTRATION
+    client.login(username, "secret")
+    return client
+
+
+def _where(stack):
+    return [(m, url) for m, url, _b in stack["web"] if not url.endswith("/auth/login")]
+
+
+def test_a_request_for_the_administration_goes_there_and_every_other_stays(stack):
+    client = _signed_in()
+    client.get("/users")
+    client.put("/settings", json={})
+    client.post("/vaults", json={})
+    client.get("/users/me")
+    client.get(f"{WEB}/users")                          # a full address goes where it says
+    assert _where(stack) == [("GET", f"{ADMINISTRATION}/users"), ("PUT", f"{ADMINISTRATION}/settings"),
+                             ("POST", f"{WEB}/vaults"), ("GET", f"{WEB}/users/me"), ("GET", f"{WEB}/users")]
+
+
+def test_an_administrators_view_of_another_account_is_asked_there_and_its_own_and_a_persons_here(stack):
+    stack["admins"].add("root")
+    client = _signed_in()
+    client.get("/permissions/users/id-pat")
+    client.get("/permissions/users/id-root")
+    client.get("/permissions/groups/id-pat")
+    person = _signed_in("pat", ApiClient)
+    person.get("/permissions/users/id-kim")
+    assert _where(stack) == [("GET", f"{ADMINISTRATION}/permissions/users/id-pat"),
+                             ("GET", f"{WEB}/permissions/users/id-root"),
+                             ("GET", f"{WEB}/permissions/groups/id-pat"),
+                             ("GET", f"{WEB}/permissions/users/id-kim")]
+
+
+def test_the_administration_is_signed_in_there_once_with_the_clients_own_credentials(stack):
+    client = _signed_in()
+    client.get("/users")
+    client.get("/settings")
+    logins = [(url, b["username"]) for m, url, b in stack["web"] if url.endswith("/auth/login")]
+    assert logins == [(f"{WEB}/auth/login", "root"), (f"{ADMINISTRATION}/auth/login", "root")]
+    assert "X-Forwarded-For" not in client.administration().session.headers
+
+
+def test_signing_in_anew_signs_in_anew_at_the_administration(stack):
+    client = _signed_in()
+    client.get("/users")
+    client.login("kim", "secret")
+    client.get("/users")
+    logins = [(url, b["username"]) for m, url, b in stack["web"] if url.endswith("/auth/login")]
+    assert logins[-1] == (f"{ADMINISTRATION}/auth/login", "kim")
+
+
+def test_a_step_up_for_the_administrations_action_is_earned_there_and_another_here(stack):
+    client = _signed_in()
+    for action in ("admin.settings.write", "compliance.case.request", "share.create", "vault.delete"):
+        client.post("/auth/second-factor/step-up", json={"action": action, "method": "password", "code": "x"})
+    assert _where(stack) == [("POST", f"{ADMINISTRATION}/auth/second-factor/step-up")] * 2 + \
+        [("POST", f"{WEB}/auth/second-factor/step-up")] * 2
+
+
+def test_a_receipt_earned_here_is_earned_there_only_when_it_is_sent_there(stack):
+    stack["step_ups_answered"] = True
+    client = _signed_in()
+    codes = ["c1", "c2", "c3"]
+    client.second_factor_held("root", "secret", codes)
+    r = client.post("/auth/second-factor/step-up", json={"action": "account.second_factor", "method": "recovery",
+                                                         "code": codes.pop(0)})
+    assert r.json()["receipt"] == "web-c1" and codes == ["c2", "c3"]    # nothing earned there yet
+    client.patch("/users/me", json={}, headers={"X-Second-Factor": "web-c1"})
+    assert codes == ["c2", "c3"]                                        # spent here: still nothing there
+    client.put("/second-factor/actions", json={}, headers={"X-Second-Factor": "web-c1"})
+    client.put("/second-factor/actions", json={}, headers={"X-Second-Factor": "web-c1"})
+    assert codes == ["c3"]                                              # c2 was spent there, once
+    sent = [(m, u, h) for m, u, h in stack["headers"] if "X-Second-Factor" in h]
+    assert sent == [("PATCH", f"{WEB}/users/me", {"X-Second-Factor": "web-c1"})] + \
+        [("PUT", f"{ADMINISTRATION}/second-factor/actions", {"X-Second-Factor": "adm-c2"})] * 2
+    client.post("/auth/second-factor/step-up", json={"action": "account.second_factor", "password": "secret"})
+    client.put("/second-factor/actions", json={}, headers={"X-Second-Factor": "web-secret"})
+    assert client._receipts_there["web-secret"] == "adm-secret"
+    client.put("/second-factor/actions", json={}, headers={"X-Second-Factor": "unknown"})
+    assert stack["headers"][-1][2] == {"X-Second-Factor": "unknown"}    # a receipt not earned here goes as it is
+
+
+def test_the_requests_a_person_made_as_the_suite_made_them_are_forgotten_contact_requests_too(monkeypatch):
+    ran = []
+    monkeypatch.setattr(conftest.subprocess, "run", lambda args, **kw: ran.append(args) or
+                        conftest.subprocess.CompletedProcess(args, 0, "", ""))
+    conftest.forget_requests_made("u-1")
+    script = ran[0][-1]
+    for key in ("rate_limit:api:*:user:u-1", "contact_request_hour:u-1", "contact_request_day:u-1"):
+        assert f"--pattern '{key}' | xargs -r redis-cli del" in script, script
+
+
+def test_codes_running_low_are_replaced_here_before_a_receipt_is_earned_there(stack, monkeypatch):
+    monkeypatch.setattr(ApiClient, "LOW_ON_CODES", 4)
+    stack["step_ups_answered"] = True
+    client = _signed_in()
+    codes = ["c1", "c2", "c3", "c4", "c5", "c6"]
+    client.second_factor_held("root", "secret", codes)
+    for receipt in ("web-c1", "web-c3"):
+        client.post("/auth/second-factor/step-up", json={"action": "account.second_factor", "method": "recovery",
+                                                         "code": codes.pop(0)})
+        client.put("/second-factor/actions", json={}, headers={"X-Second-Factor": receipt})
+    assert stack["regenerated"] == [{"X-Second-Factor": "web-c4"}]       # three left once c3 was taken: replaced
+    sent = [h["X-Second-Factor"] for m, u, h in stack["headers"] if u == f"{ADMINISTRATION}/second-factor/actions"]
+    assert sent == ["adm-c2", "adm-n1"] and codes == [f"n{i}" for i in range(2, 11)]
+    steps = [(u, (b or {}).get("code")) for m, u, b in stack["web"] if u.endswith(("/step-up", "/regenerate"))]
+    assert steps.index((f"{WEB}/users/me/second-factor/recovery/regenerate", None)) < \
+        steps.index((f"{ADMINISTRATION}/auth/second-factor/step-up", "n1"))
+    # The suite's own step-ups (two there, one to replace the codes) are given back; the test's own two are not.
+    assert stack["given_back"] == ["id-root"] * 3
+
+
+def test_the_suites_own_step_up_given_back_is_the_newest_of_the_accounts(monkeypatch):
+    ran = []
+    monkeypatch.setattr(conftest.subprocess, "run", lambda args, **kw: ran.append(args) or
+                        conftest.subprocess.CompletedProcess(args, 0, "", ""))
+    conftest.give_back_a_step_up("u-1")
+    conftest.give_back_a_step_up(None)
+    assert len(ran) == 1, ran
+    script = ran[0][-1]
+    assert "--scan --pattern 'sf_step_up:*:u-1'" in script and "zrevrange" in script, script
+    assert script.endswith("| sort -n | tail -n 1 | cut -d' ' -f2 | xargs -r redis-cli zpopmax"), script
+
+
+def test_a_client_that_leaves_the_mail_relay_step_up_unanswered_leaves_it_so_at_the_administration(stack):
+    client = _signed_in()
+    assert client.administration().answers_mail_relay_step_up is True
+    client.answers_mail_relay_step_up = False
+    assert client.administration().answers_mail_relay_step_up is False
+
+
+def test_an_administration_a_restart_closed_is_opened_again_and_its_people_sign_in_there_again(stack):
+    ada, kim = _signed_in(), _signed_in("kim")
+    assert ada.get("/users").status_code == 404 and kim.get("/users").status_code == 404
+    stack["closed"] = True                              # the web container was restarted
+    stack["host"].clear()
+    assert ada.get("/users").status_code == 404         # answered by the administration opened again
+    assert stack["host"] == [["admin-surface", "status"], ["admin-surface", "start", "--minutes", "60"]]
+    logins = [u for m, u, b in stack["web"] if u == f"{ADMINISTRATION}/auth/login"]
+    assert kim.get("/users").status_code == 404         # signed in to the earlier run: signs in again first
+    assert [u for m, u, b in stack["web"] if u == f"{ADMINISTRATION}/auth/login"] == logins + logins[-1:]
+    assert all(not h.get("Authorization", "").endswith("@run0") for m, u, h in stack["headers"][-2:])
+
+
+def test_a_client_that_first_signs_in_there_after_a_restart_opens_the_administration_again(stack):
+    stack["closed"] = True
+    ada = _signed_in()
+    assert ada.get("/users").status_code == 404 and stack["closed"] is False
+    assert [a[:2] for a in stack["host"]] == [["admin-surface", "status"], ["admin-surface", "start"]]
+    assert _where(stack)[-1] == ("GET", f"{ADMINISTRATION}/users")
+
+
+def test_an_administration_that_runs_and_cannot_be_reached_is_not_opened_again(stack):
+    ada = _signed_in()
+    ada.get("/users")
+    stack["host"].clear()
+
+    def unreachable(*args):
+        stack["host"].append(list(args))
+        return 0, {"ok": True, "admin_surface": {"running": True}}
+    conftest.host_command, kept = unreachable, conftest.host_command
+    try:
+        stack["closed"] = True
+        with pytest.raises(requests.ConnectionError):
+            ada.get("/users")
+    finally:
+        conftest.host_command = kept
+    assert stack["host"] == [["admin-surface", "status"]]
+
+
+def test_signing_in_at_the_administration_now_signs_in_there_once_and_only_on_such_a_deployment(stack, kind):
+    client = _signed_in()
+    client.sign_in_at_the_administration_now()
+    client.sign_in_at_the_administration_now()
+    client.get("/users")
+    assert [u for m, u, b in stack["web"] if u.endswith("/auth/login")] == [f"{WEB}/auth/login",
+                                                                          f"{ADMINISTRATION}/auth/login"]
+    kind(DEFAULT)
+    other = _signed_in("kim", cls=ApiClient)
+    other.sign_in_at_the_administration_now()
+    assert [u for m, u, b in stack["web"] if u.endswith("/auth/login")][-1] == f"{WEB}/auth/login"
+
+
+def test_a_person_renamed_since_the_invitation_is_deleted_by_the_name_they_have_now(stack):
+    client = _signed_in()
+    conftest._INVITED["id-ann"] = "ann"
+    stack["names"]["id-ann"] = "ann-renamed"
+    assert client.delete_user("id-ann").status_code == 200
+    assert stack["host"][-1][:3] == ["delete-person", "--username", "ann-renamed"]
+    assert "id-ann" not in conftest._INVITED
+    stack["host"].clear()
+    conftest._INVITED["id-bo"] = "bo"                   # deleted already: not found, and nothing is run
+    stack["gone"].add("id-bo")
+    assert client.delete_user("id-bo").status_code == 404 and stack["host"] == []
+    assert "id-bo" not in conftest._INVITED
+    assert client.delete_user("id-nobody").status_code == 404 and stack["host"] == []
+    stack["refused"].add("kim")                         # not let in there: the name kept at the invitation is used
+    person = _signed_in("kim", cls=ApiClient)
+    conftest._INVITED["id-cy"] = "cy"
+    assert person.delete_user("id-cy").status_code == 200
+    assert stack["host"][-1][:3] == ["delete-person", "--username", "cy"]
+
+
+def test_a_code_from_the_authenticator_or_a_spent_list_is_not_given_again(stack):
+    stack["step_ups_answered"] = True
+    client = _signed_in()
+    client.second_factor_held("root", "secret", [])
+    client.post("/auth/second-factor/step-up", json={"action": "account.second_factor", "method": "recovery",
+                                                     "code": "spent"})
+    client.post("/auth/second-factor/step-up", json={"action": "account.second_factor", "method": "totp",
+                                                     "code": "123456"})
+    client.put("/second-factor/actions", json={}, headers={"X-Second-Factor": "web-spent"})
+    client.put("/second-factor/actions", json={}, headers={"X-Second-Factor": "web-123456"})
+    assert [u for m, u, b in stack["web"] if u.endswith("/step-up")] == [f"{WEB}/auth/second-factor/step-up"] * 2
+    assert client._receipts_there == {}
+
+
+def test_on_a_default_deployment_a_step_up_is_earned_once(stack, kind):
+    kind(DEFAULT)
+    stack["step_ups_answered"] = True
+    client = _signed_in()
+    client.second_factor_held("root", "secret", ["c2"])
+    client.post("/auth/second-factor/step-up", json={"action": "account.second_factor", "method": "recovery",
+                                                     "code": "c1"})
+    assert [u for m, u, b in stack["web"] if u.endswith("/step-up")] == [f"{WEB}/auth/second-factor/step-up"]
+
+
+def test_a_person_the_administration_does_not_let_in_sends_its_requests_to_the_web_address(stack):
+    stack["refused"].add("pat")
+    client = _signed_in("pat", ApiClient)
+    assert client.get("/users").status_code == 404
+    client.get("/settings")
+    assert _where(stack) == [("GET", f"{WEB}/users"), ("GET", f"{WEB}/settings")]
+    tried = [url for m, url, b in stack["web"] if url == f"{ADMINISTRATION}/auth/login"]
+    assert len(tried) == 1                              # asked once
+
+
+def test_a_save_of_a_setting_each_process_keeps_a_while_waits_until_the_web_address_has_it(stack, monkeypatch):
+    slept = []
+    monkeypatch.setattr(conftest.time, "sleep", slept.append)
+    client = _signed_in()
+    for body in ({"max_login_attempts": 3}, {"rate_limit_api_default": 5}, {"max_file_size": 9},
+                 {"invite_ttl_hours": 72}):
+        client.put("/settings", json=body)
+    assert slept == [conftest.WEB_COPY_SECONDS] * 3
+    client.put("/vaults/v", json={"max_login_attempts": 3})          # not the administration's: no wait
+    assert len(slept) == 3
+
+
+def test_a_refused_save_does_not_wait(stack, monkeypatch):
+    slept = []
+    monkeypatch.setattr(conftest.time, "sleep", slept.append)
+    client = _signed_in()
+    client.put("/settings", json={"max_login_attempts": 3, "refused": True})   # answered 400 there
+    assert slept == []
+
+
+def test_an_account_asked_there_for_a_second_factor_sends_its_requests_to_the_web_address(stack):
+    stack["second_factor"].add("ada")
+    client = _signed_in("ada", ApiClient)
+    client.get("/users")
+    assert _where(stack) == [("GET", f"{WEB}/users")]
+
+
+def test_an_account_that_holds_an_authenticator_signs_in_there_with_one_of_its_recovery_codes(stack):
+    stack["admins"].add("ada")
+    client = _signed_in("ada", ApiClient)
+    stack["second_factor"].add("ada")
+    codes = ["c1", "c2"]
+    client.second_factor_held("ada", "pw", codes)          # its other sessions ended: signed in again when needed
+    client.get("/users")
+    verified = [(u, b) for m, u, b in stack["web"] if u.endswith("/auth/second-factor/verify")]
+    assert verified == [(f"{ADMINISTRATION}/auth/second-factor/verify", {"method": "recovery", "code": "c1"})]
+    assert codes == ["c2"]                                  # spent from the test's own list
+    assert _where(stack)[-1] == ("GET", f"{ADMINISTRATION}/users")
+    client.get("/users")
+    assert codes == ["c2"]                                  # signed in there once
+
+
+def test_codes_running_low_are_replaced_in_the_tests_own_list_when_the_account_signs_in_with_one(stack, monkeypatch,
+                                                                                                kind):
+    monkeypatch.setattr(ApiClient, "LOW_ON_CODES", 4)
+    stack["step_ups_answered"] = True
+    stack["admins"].add("ada")
+    client = _signed_in("ada", ApiClient)
+    stack["second_factor"].add("ada")
+    codes = ["c1", "c2", "c3", "c4", "c5"]
+    client.second_factor_held("ada", "pw", codes)          # five left: none replaced
+    assert "regenerated" not in stack
+    taken = codes.pop(0)                                    # the test takes one for a request it is still to send
+    client.get("/users")                                    # the suite's sign-in there spends one: none replaced
+    assert "regenerated" not in stack and codes == ["c3", "c4", "c5"] and taken == "c1"
+    client.second_factor_held("ada", "pw", codes)          # signed in again with one: three left, replaced
+    assert stack["regenerated"] == [{"X-Second-Factor": "web-c3"}]
+    assert codes == [f"n{i}" for i in range(1, 11)]         # the same list
+    kind(DEFAULT)
+    other = ["d1", "d2"]
+    _signed_in("bo", ApiClient).second_factor_held("bo", "pw", other)
+    assert other == ["d1", "d2"] and len(stack["regenerated"]) == 1     # never on another deployment
+
+
+def test_an_account_whose_codes_are_spent_sends_its_requests_to_the_web_address(stack):
+    client = _signed_in("ada", ApiClient)
+    stack["second_factor"].add("ada")
+    client.second_factor_held("ada", "pw", [])
+    client.get("/users")
+    assert _where(stack)[-1] == ("GET", f"{WEB}/users")
+
+
+def test_a_client_signed_in_again_with_a_code_signs_in_there_as_its_account(stack):
+    stack["second_factor"].add("ada")
+    client = ApiClient(WEB)                                 # signed in by hand, as a test's helper does
+    client.admin_url = ADMINISTRATION
+    client.session.headers["Authorization"] = "Bearer t-ada"
+    client.second_factor_held("ada", "pw", ["c1"])
+    client.get("/users")
+    logins = [(u, b["username"]) for m, u, b in stack["web"] if u.endswith("/auth/login")]
+    assert logins == [(f"{ADMINISTRATION}/auth/login", "ada")]
+    assert _where(stack)[-1] == ("GET", f"{ADMINISTRATION}/users")
+    assert client._credentials is None                      # this client's own answers are unchanged
+
+
+def test_an_administrator_signs_in_at_the_administration_as_it_signs_in_here(stack):
+    stack["admins"].add("root")
+    _signed_in()
+    logins = [(url, b["username"]) for m, url, b in stack["web"] if url.endswith("/auth/login")]
+    assert logins == [(f"{WEB}/auth/login", "root"), (f"{ADMINISTRATION}/auth/login", "root")]
+
+
+def test_a_person_is_not_signed_in_there_until_a_request_needs_it(stack):
+    _signed_in("pat", ApiClient)
+    assert [url for m, url, b in stack["web"] if url.endswith("/auth/login")] == [f"{WEB}/auth/login"]
+
+
+def test_a_client_not_signed_in_goes_to_the_administration_as_it_is(stack):
+    client = ApiClient(WEB)
+    client.admin_url = ADMINISTRATION
+    client.session.headers["Authorization"] = "Bearer forged"
+    client.get("/users")
+    assert _where(stack) == [("GET", f"{ADMINISTRATION}/users")]
+    assert client.administration().session.headers["Authorization"] == "Bearer forged"
+    assert not [url for m, url, b in stack["web"] if url.endswith("/auth/login")]
+
+
+def test_on_a_default_deployment_nothing_is_sent_to_the_administration(stack, kind):
+    kind(DEFAULT)
+    client = _signed_in()
+    client.get("/users")
+    client.post("/auth/second-factor/step-up", json={"action": "admin.settings.write"})
+    assert _where(stack) == [("GET", f"{WEB}/users"), ("POST", f"{WEB}/auth/second-factor/step-up")]
+
+
+def test_a_client_of_the_administrations_own_address_is_left_alone(stack):
+    client = ApiClient(ADMINISTRATION)
+    client.admin_url = ADMINISTRATION
+    client.login("root", "secret")
+    client.get("/users")
+    client.get("/vaults")
+    assert _where(stack) == [("GET", f"{ADMINISTRATION}/users"), ("GET", f"{ADMINISTRATION}/vaults")]
+    assert len([1 for _m, url, _b in stack["web"] if url.endswith("/auth/login")]) == 1
+
+
+# --------------------------------------------------------------------------- people, made and removed on the host
+
+def test_a_person_is_invited_from_the_host_accepts_and_becomes_the_makers_contact(stack):
+    client = _signed_in()
     made = client.create_user(username="pat", password="Pw-123456789!")
-    assert host["host"] == [["invite", "--username", "pat", "--email", "pat@example.com", "--ttl-hours", "24"]]
-    assert (("POST", f"{WEB}/invites/tok-1/accept", {"password": "Pw-123456789!"}) in host["web"])
-    assert not [url for _m, url, _b in host["web"] if url.startswith(ADMINISTRATION) or url.endswith("/users")]
-    assert made["id"] == "u-1" and made["_username"] == "pat" and made["_password"] == "Pw-123456789!"
-    gone = client.delete_user("u-1")
+    assert stack["host"] == [["invite", "--username", "pat", "--email", "pat@example.com", "--ttl-hours", "24",
+                              "--entitlements", "zero-knowledge=on", "public-links=on", "vaults=100000",
+                              "storage-gb=1000", "file-size-mb=10240"]]
+    assert ("POST", f"{WEB}/invites/tok-1/accept", {"password": "Pw-123456789!"}) in stack["web"]
+    assert [(m, url, b) for m, url, b in stack["web"] if "/contacts" in url or "/privacy" in url] == [
+        ("PUT", f"{WEB}/account/privacy", {"findable_by": "anyone"}),
+        ("POST", f"{WEB}/contacts/requests", {"username": "root"}),
+        ("GET", f"{WEB}/contacts/requests", None),
+        ("POST", f"{WEB}/contacts/requests/pat-root/accept", None)]
+    assert not [url for _m, url, _b in stack["web"] if url.startswith(ADMINISTRATION) or url.endswith("/users")]
+    assert made["id"] == "id-pat" and made["_username"] == "pat" and made["_password"] == "Pw-123456789!"
+    assert stack["forgotten"] == ["id-pat"]               # its budget of requests starts unspent, as POST /users'
+    gone = client.clone_anonymous().delete_user("id-pat")  # whoever deletes them
     assert gone.status_code == 200
-    assert host["host"][-1] == ["delete-person", "--username", "pat", "--confirm-username", "pat", "--with-data"]
+    assert stack["host"][-1] == ["delete-person", "--username", "pat", "--confirm-username", "pat", "--with-data"]
 
 
-def test_a_role_other_than_user_is_given_at_the_administration(host):
-    calls = []
-    client = PersonalAdminClient(WEB, ADMINISTRATION)
-    client._administration = _Recorder("administration", calls, _Response(200, {}))
-    made = client.create_user(username="pat", role="admin")
-    assert calls == [("administration", "patch", "/users/u-1")]
+def test_the_maker_is_made_findable_once(stack):
+    client = _signed_in()
+    client.create_user(username="p1")
+    client.create_user(username="p2")
+    assert [body for me, body in stack["privacy"] if me == "root"] == [{"findable_by": "anyone"}]
+
+
+def test_people_made_in_one_file_become_each_others_contacts_and_keep_their_own_choice(stack):
+    client = _signed_in()
+    for name in ("p1", "p2", "p3"):
+        client.create_user(username=name)
+    assert stack["asked"] == [("p1", "root"), ("p2", "root"), ("p1", "p2"), ("p3", "root"), ("p1", "p3"),
+                              ("p2", "p3")]
+    accepted = [url.rsplit("/", 2)[-2] for m, url, _b in stack["web"] if url.endswith("/accept")
+                and "/contacts/" in url]
+    assert accepted == ["p1-root", "p2-root", "p1-p2", "p3-root", "p1-p3", "p2-p3"]
+    assert stack["privacy"] == [("root", {"findable_by": "anyone"}), ("p2", {"findable_by": "anyone"}),
+                                ("p2", {"findable_by": None}), ("p3", {"findable_by": "anyone"}),
+                                ("p3", {"findable_by": None})]
+    # Each one's requests are forgotten after the last it made: the asking ones' as well.
+    assert stack["forgotten"] == ["id-p1", "id-p1", "id-p2", "id-p1", "id-p2", "id-p3"]
+
+
+def test_only_the_last_few_people_of_the_same_file_are_asked(stack, monkeypatch):
+    client = _signed_in()
+    for name in ("p1", "p2", "p3", "p4", "p5", "p6"):
+        client.create_user(username=name)
+    assert sorted(a for a, b in stack["asked"] if b == "p6") == ["p2", "p3", "p4", "p5"]
+    monkeypatch.setitem(conftest._RUNNING, "file", "tests/test_y.py")
+    client.create_user(username="q1")
+    assert [a for a, b in stack["asked"] if b == "q1"] == []
+
+
+def test_a_test_that_shares_with_more_people_makes_more_of_them_contacts_and_the_next_test_fewer(stack, monkeypatch):
+    monkeypatch.setattr(conftest, "MORE_CONTACTS", {"tests/test_x.py::test_many": 6})
+    monkeypatch.setitem(conftest._RUNNING, "test", "tests/test_x.py::test_many[chromium]")
+    client = _signed_in()
+    for name in ("p1", "p2", "p3", "p4", "p5", "p6", "p7"):
+        client.create_user(username=name)
+    assert sorted(a for a, b in stack["asked"] if b == "p7") == ["p1", "p2", "p3", "p4", "p5", "p6"]
+    monkeypatch.setitem(conftest._RUNNING, "test", "tests/test_x.py::test_next")
+    client.create_user(username="p8")
+    assert sorted(a for a, b in stack["asked"] if b == "p8") == ["p4", "p5", "p6", "p7"]
+
+
+def test_a_person_deleted_or_signed_out_is_asked_no_more(stack):
+    client = _signed_in()
+    for name in ("p1", "p2", "p3"):
+        client.create_user(username=name)
+    client.delete_user("id-p1")
+    stack["ended"].add("p2")
+    client.create_user(username="p4")
+    assert [a for a, b in stack["asked"] if b == "p4"] == ["p3"]
+    assert [name for name, _c, _id in conftest._PEOPLE["tests/test_x.py"]] == ["p3", "p4"]
+    assert stack["forgotten"][-3:] == ["id-p2", "id-p3", "id-p4"]     # p2's refused request counted too
+
+
+def test_a_person_signs_in_by_email_where_the_deployment_asks_for_it(stack):
+    stack["email_only"] = True
+    made = _signed_in().create_user(username="pat", email="pat@example.com")
+    logins = [b["username"] for m, url, b in stack["web"] if url == f"{WEB}/auth/login"]
+    assert logins == ["root", "pat@example.com"]                      # asked first: no sign-in refused
+    assert made["_username"] == "pat"
+
+
+def test_a_role_other_than_user_is_given_at_the_administration(stack):
+    made = _signed_in().create_user(username="pat", role="admin")
+    assert ("PATCH", f"{ADMINISTRATION}/users/id-pat", {"role": "admin"}) in stack["web"]
     assert made["role"] == "admin"
 
 
-def test_a_person_with_no_email_is_skipped_as_the_deployment_makes_none(host):
+def test_a_person_given_a_role_signs_in_again_and_is_asked_by_the_next_person(stack):
+    client = _signed_in()
+    client.create_user(username="pat", role="admin")
+    client.create_user(username="sam")
+    assert ("pat", "sam") in stack["asked"]
+    assert [name for name, _c, _id in conftest._PEOPLE["tests/test_x.py"]] == ["pat", "sam"]
+
+
+def test_a_person_with_no_email_is_skipped_as_the_deployment_makes_none(stack):
     with pytest.raises(pytest.skip.Exception, match="DEPLOYMENT_PROFILE=personal"):
-        PersonalAdminClient(WEB, ADMINISTRATION).create_user(email=None)
-    assert host["host"] == []
+        _signed_in().create_user(email=None)
+    assert stack["host"] == []
 
 
-def test_a_refused_deletion_answers_as_a_refusal(host, monkeypatch):
+def test_a_person_the_suite_did_not_invite_is_looked_up_at_the_administration(stack):
+    answer = _signed_in().delete_user("u-7")
+    assert answer.status_code == 404 and stack["host"] == []
+    assert ("GET", f"{ADMINISTRATION}/users/u-7", None) in stack["web"]
+
+
+def test_a_refused_deletion_answers_as_a_refusal(stack, monkeypatch):
     monkeypatch.setattr(conftest, "host_command", lambda *a: (2, {"ok": False, "error": "held"}))
-    client = PersonalAdminClient(WEB, ADMINISTRATION)
-    client._invited["u-9"] = "kim"
-    gone = client.delete_user("u-9")
+    conftest._INVITED["u-9"] = "kim"
+    gone = _signed_in().delete_user("u-9")
     assert gone.status_code == 409 and gone.json()["detail"] == "held"
+    assert conftest._INVITED == {"u-9": "kim"}
+
+
+def test_the_administrator_the_deployment_started_with_is_given_the_same_room(stack):
+    PersonalAdminClient(WEB, ADMINISTRATION).prepare("root")
+    assert stack["host"] == [
+        ["set-limits", "--username", "root", "--confirm-username", "root", "--vaults", "100000", "--storage-gb", "1000",
+         "--file-size-mb", "10240"],
+        ["set-entitlements", "--username", "root", "--confirm-username", "root", "--zero-knowledge", "on",
+         "--public-links", "on"]]
+
+
+def test_on_a_default_deployment_a_person_is_made_and_removed_as_before(stack, kind):
+    kind(DEFAULT)
+    client = _signed_in()
+    client.create_user(username="pat")
+    client.delete_user("u-3")
+    assert stack["host"] == [] and stack["forgotten"] == []
+    assert [(m, url) for m, url, _b in stack["web"] if "/users" in url] == [
+        ("POST", f"{WEB}/users"), ("POST", f"{WEB}/users/u-3/delete")]
+
+
+# --------------------------------------------------------------------------- what such a deployment changes on purpose
+
+class _Item:
+    def __init__(self, nodeid, *markers):
+        self.nodeid, self.markers = nodeid, set(markers)
+
+    def get_closest_marker(self, name):
+        return name if name in self.markers else None
+
+
+def test_a_listed_file_or_test_skips_with_the_setting_named_and_nothing_else_does(monkeypatch):
+    monkeypatch.setattr(conftest, "PERSONAL_SKIPS", {
+        "tests/test_a.py": "ADMIN_SURFACE=on_demand: a",
+        "tests/test_b.py::test_one": "DEPLOYMENT_PROFILE=personal: b",
+        "tests/test_d.py::test_one[q]": "DEPLOYMENT_PROFILE=personal: d",
+        "tests/test_e.py::test_one[x@b\\xfcch]": "DEPLOYMENT_PROFILE=personal: e"})
+    # pytest writes a parameter's characters beyond ASCII escaped, with a backslash, as the entry does
+    assert personal_skip_reason(_Item("tests/test_e.py::test_one[x@b\\xfcch]")) == "DEPLOYMENT_PROFILE=personal: e"
+    assert personal_skip_reason(_Item("tests\\test_e.py::test_one[x@b\\xfcch]")) == "DEPLOYMENT_PROFILE=personal: e"
+    assert personal_skip_reason(_Item("tests/test_a.py::test_x[1]")) == "ADMIN_SURFACE=on_demand: a"
+    assert personal_skip_reason(_Item("tests/test_b.py::test_one[p-q]")) == "DEPLOYMENT_PROFILE=personal: b"
+    assert personal_skip_reason(_Item("tests/test_b.py::test_two")) is None
+    assert personal_skip_reason(_Item("tests/test_c.py::test_one")) is None
+    assert personal_skip_reason(_Item("tests/test_c.py::test_one", "sftp")) == conftest.NO_SFTP
+    assert personal_skip_reason(_Item("tests/test_d.py::test_one[q]")) == "DEPLOYMENT_PROFILE=personal: d"
+    assert personal_skip_reason(_Item("tests/test_d.py::test_one[p]")) is None
+    assert personal_skip_reason(_Item("tests\\test_a.py::test_x")) == "ADMIN_SURFACE=on_demand: a"
+
+
+def test_every_listed_reason_names_the_setting_and_every_entry_names_a_test_that_exists():
+    import os
+    tests = os.path.dirname(os.path.abspath(__file__))
+    for entry, reason in conftest.PERSONAL_SKIPS.items():
+        assert reason.startswith(("DEPLOYMENT_PROFILE=personal: ", "ADMIN_SURFACE=on_demand: ",
+                                  "ENVIRONMENT=production: ")), entry
+        path, _, name = entry.partition("::")
+        assert path.startswith("tests/") and os.path.isfile(os.path.join(tests, path[len("tests/"):])), entry
+        # pytest names a parameter beyond printable ASCII by its escape: an entry holding the character never meets it
+        assert all(" " <= ch <= "~" for ch in entry), entry
+        if name:
+            source = open(os.path.join(tests, path[len("tests/"):]), encoding="utf-8").read()
+            assert f"def {name.split('::')[-1].split('[', 1)[0]}(" in source, entry
+
+
+def test_no_test_is_listed_twice_and_none_beside_its_whole_file():
+    import ast
+    import collections
+    tree = ast.parse(open(conftest.__file__, encoding="utf-8").read())
+    listed = next(node.value for node in ast.walk(tree) if isinstance(node, ast.Assign)
+                  and getattr(node.targets[0], "id", None) == "PERSONAL_SKIPS")
+    keys = [ast.literal_eval(key) for key in listed.keys]
+    assert [k for k, n in collections.Counter(keys).items() if n > 1] == []    # a second entry would hide the first
+    files = {k for k in keys if "::" not in k}
+    assert [k for k in keys if "::" in k and k.split("::", 1)[0] in files] == []
+
+
+# --------------------------------------------------------------------------- the administration's pages in a browser
+
+class _Node(_Item):
+    def __init__(self, nodeid):
+        super().__init__(nodeid)
+        self.added = []
+
+    def add_marker(self, mark):
+        self.added.append(mark)
+
+
+def test_a_listed_browser_test_opens_the_administrations_address_there_and_nowhere_else(monkeypatch, kind):
+    monkeypatch.setattr(conftest, "ADMINISTRATION_PAGES", {"tests/test_ui_a.py": "Activity",
+                                                           "tests/test_ui_a.py::test_person": None,
+                                                           "tests/test_ui_b.py::test_one": "Settings"})
+    monkeypatch.setattr(conftest, "ADMIN_SURFACE_URL", "http://admin.test:8611")
+    kind(PERSONAL)
+    for nodeid in ("tests/test_ui_a.py::test_x[chromium]", "tests/test_ui_b.py::test_one[chromium]"):
+        node = _Node(nodeid)
+        conftest.place_the_browser(node)
+        assert [(m.name, m.kwargs) for m in node.added] == [
+            ("browser_context_args", {"base_url": "http://admin.test:8611"})], nodeid
+    for nodeid in ("tests/test_ui_b.py::test_two[chromium]", "tests/test_ui_c.py::test_one[chromium]",
+                   "tests/test_ui_a.py::test_person[chromium]"):
+        node = _Node(nodeid)
+        conftest.place_the_browser(node)
+        assert node.added == [], nodeid
+    kind(DEFAULT)                                    # a default deployment: every browser opens the web address
+    node = _Node("tests/test_ui_a.py::test_x[chromium]")
+    conftest.place_the_browser(node)
+    assert node.added == []
+
+
+def test_every_administration_page_entry_names_a_browser_test_that_exists_once():
+    import ast
+    import collections
+    import os
+    tests = os.path.dirname(os.path.abspath(__file__))
+    for entry, page in conftest.ADMINISTRATION_PAGES.items():
+        path, _, name = entry.partition("::")
+        assert path.startswith("tests/test_ui_") and os.path.isfile(os.path.join(tests, path[len("tests/"):])), entry
+        assert all(" " <= ch <= "~" for ch in entry), entry
+        assert page or (name and path in conftest.ADMINISTRATION_PAGES), entry   # None: a person's part of a file
+        if name:
+            source = open(os.path.join(tests, path[len("tests/"):]), encoding="utf-8").read()
+            assert f"def {name.split('::')[-1].split('[', 1)[0]}(" in source, entry
+    for path in conftest.OWN_BROWSER_CONTEXT:
+        assert path in conftest.ADMINISTRATION_PAGES and os.path.isfile(os.path.join(tests, path[len("tests/"):]))
+    tree = ast.parse(open(conftest.__file__, encoding="utf-8").read())
+    listed = next(node.value for node in ast.walk(tree) if isinstance(node, ast.Assign)
+                  and getattr(node.targets[0], "id", None) == "ADMINISTRATION_PAGES")
+    keys = [ast.literal_eval(key) for key in listed.keys]
+    assert [k for k, n in collections.Counter(keys).items() if n > 1] == []
+
+
+def test_a_test_that_makes_its_own_browser_context_is_given_the_administrations_address_for_its_run(
+        monkeypatch, kind):
+    import types
+    monkeypatch.setattr(conftest, "ADMINISTRATION_PAGES", {"tests/test_ui_own.py": "Compliance",
+                                                           "tests/test_ui_other.py": "Activity"})
+    monkeypatch.setattr(conftest, "OWN_BROWSER_CONTEXT", {"tests/test_ui_own.py"})
+    monkeypatch.setattr(conftest, "ADMIN_SURFACE_URL", "http://admin.test:8611")
+    kind(PERSONAL)
+    for nodeid, swapped in (("tests/test_ui_own.py::test_x", True), ("tests/test_ui_other.py::test_x", False)):
+        node, given_back = _Node(nodeid), []
+        node.module = types.SimpleNamespace(BASE_URL=conftest.BASE_URL)
+        conftest.place_the_browser(node, given_back.append)
+        assert node.module.BASE_URL == ("http://admin.test:8611" if swapped else conftest.BASE_URL), nodeid
+        assert len(given_back) == (1 if swapped else 0), nodeid
+        for undo in given_back:
+            undo()
+        assert node.module.BASE_URL == conftest.BASE_URL, nodeid
+    kind(DEFAULT)
+    node = _Node("tests/test_ui_own.py::test_x")
+    node.module = types.SimpleNamespace(BASE_URL=conftest.BASE_URL)
+    conftest.place_the_browser(node, None)
+    assert node.module.BASE_URL == conftest.BASE_URL and node.added == []
+
+
+def test_the_notices_of_making_people_contacts_are_dismissed_and_no_other():
+    notices = [{"id": "1", "type": "contact_accepted", "title": "maker accepted your contact request"},
+               {"id": "2", "type": "contact_request", "title": "other wants to add you as a contact"},
+               {"id": "3", "type": "contact_request", "title": "stranger wants to add you as a contact"},
+               {"id": "4", "type": "share", "title": "maker shared a vault with you"}]
+    dismissed = []
+
+    class _Client:
+        def get(self, path, params=None):
+            assert path == "/notifications"
+            return _Response(200, {"notifications": notices, "unread_count": len(notices)})
+
+        def delete(self, path):
+            dismissed.append(path)
+            return _Response(200, {"ok": True})
+
+    conftest.forget_contact_notices(_Client(), {"maker", "other"})
+    assert dismissed == ["/notifications/1", "/notifications/2"]
+
+    class _Ended(_Client):
+        def get(self, path, params=None):
+            return _Response(401, {"detail": "Not authenticated"})
+
+    dismissed.clear()
+    conftest.forget_contact_notices(_Ended(), {"maker"})
+    assert dismissed == []
+
+
+def test_the_listed_settings_are_saved_back_as_they_were_after_a_listed_test(monkeypatch):
+    monkeypatch.setattr(conftest, "SETTINGS_PUT_BACK", {"tests/test_x.py": ("force_zero_knowledge",)})
+    stored = {"force_zero_knowledge": False, "zero_knowledge_enabled": True}
+    saved = []
+
+    class _Administrator:
+        def get(self, path):
+            assert path == "/settings"
+            return _Response(200, dict(stored))
+
+        def put(self, path, json):
+            saved.append(json)
+            stored.update(json)
+            return _Response(200, dict(stored))
+
+    for changed in (True, False):
+        teardowns = []
+        conftest.put_back_settings(_Item("tests/test_x.py::test_one"), _Administrator(), teardowns.append)
+        if changed:
+            stored["force_zero_knowledge"] = True           # the test's own restore was refused
+        for teardown in teardowns:
+            teardown()
+        assert stored["force_zero_knowledge"] is False
+        assert saved == ([{"force_zero_knowledge": False}] if changed else []), saved
+        saved.clear()
+    teardowns = []
+    conftest.put_back_settings(_Item("tests/test_y.py::test_one"), _Administrator(), teardowns.append)
+    assert teardowns == []

@@ -33,6 +33,7 @@ def signed_in_with_code(user, codes, client=None):
     assert r.status_code == 200, r.text
     client.token = r.json()["access_token"]
     client.session.headers.update({"Authorization": f"Bearer {client.token}"})
+    client.second_factor_held(user["_username"], user["_password"], codes)
     return client
 
 
@@ -87,7 +88,9 @@ def sign_in_after_the_approval(user, client, codes):
     deadline = time.time() + 15
     while time.time() < deadline and client.get("/compliance/me").status_code != 401:
         time.sleep(0.2)
-    return signed_in_with_code(user, codes, client=client)
+    client = signed_in_with_code(user, codes, client=client)
+    client.sign_in_at_the_administration_now()
+    return client
 
 
 def holder_signs_in_again(user_id):

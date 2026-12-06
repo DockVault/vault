@@ -22,6 +22,7 @@ def enroll_totp(user, client):
     codes = client.post("/users/me/second-factor/totp/confirm",
                         json={"code": totp(secret)}).json()["recovery_codes"]
     client.post("/users/me/second-factor/recovery/acknowledge").raise_for_status()
+    client.second_factor_held(user["_username"], user["_password"], codes)
     return secret, codes
 
 
@@ -95,12 +96,10 @@ def put_settings_with_password(client, password, body):
 
 
 def _put_settings_as_a_second_administrator(client, body):
-    from conftest import ApiClient
-
     other = client.create_user(role="admin")
     done = False
     try:
-        second = ApiClient()
+        second = client.clone_anonymous()
         second.login(other["_username"], other["_password"])
         r = second.post("/auth/second-factor/step-up",
                         json={"action": SESSION_LIMITS_ACTION, "method": "password", "code": other["_password"]})
