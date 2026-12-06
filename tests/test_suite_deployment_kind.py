@@ -4,7 +4,9 @@ tests/conftest.py reads the kind from the stack itself, never from a flag: the w
 GET /info AND the run was given the administration's address (VAULT_ADMIN_SURFACE_URL). These pin that choice both
 ways, and what the ``admin`` client does on each kind, with no stack: requests and the host command are answered here.
 """
+import fnmatch
 import json
+import re
 
 import pytest
 import requests
@@ -201,9 +203,18 @@ def stack(monkeypatch, kind):
     seen["forgotten"] = []
     monkeypatch.setattr(ApiClient, "LOW_ON_CODES", 0)      # codes are replaced only where a test asks for it
     monkeypatch.setattr(conftest, "host_command", host_command)
-    monkeypatch.setattr(conftest, "forget_requests_made", seen["forgotten"].append)
+    monkeypatch.setattr(conftest, "requests_made_entries", lambda user_id: set())
+    seen["refusals_given_back"] = []
+    seen["rule_asked"] = []
+    seen["rule"] = {}                                     # username -> the administration's rule; None: not told
+    monkeypatch.setattr(conftest, "may_use_the_administration",
+                        lambda name: seen["rule_asked"].append(name) or seen["rule"].get(name))
+    monkeypatch.setattr(conftest, "sign_in_entries", lambda: set())
+    monkeypatch.setattr(conftest, "give_back_a_refused_sign_in", seen["refusals_given_back"].append)
+    monkeypatch.setattr(conftest, "forget_requests_made", lambda user_id, before=(): seen["forgotten"].append(user_id))
     seen["given_back"] = []
-    monkeypatch.setattr(conftest, "give_back_a_step_up", seen["given_back"].append)
+    monkeypatch.setattr(conftest, "step_up_entries", lambda user_id: set())
+    monkeypatch.setattr(conftest, "give_back_a_step_up", lambda user_id, before: seen["given_back"].append(user_id))
     monkeypatch.setattr(requests.Session, "request", request)
     return seen
 
@@ -312,13 +323,23 @@ def test_a_receipt_earned_here_is_earned_there_only_when_it_is_sent_there(stack)
 
 
 def test_the_requests_a_person_made_as_the_suite_made_them_are_forgotten_contact_requests_too(monkeypatch):
-    ran = []
-    monkeypatch.setattr(conftest.subprocess, "run", lambda args, **kw: ran.append(args) or
-                        conftest.subprocess.CompletedProcess(args, 0, "", ""))
-    conftest.forget_requests_made("u-1")
-    script = ran[0][-1]
-    for key in ("rate_limit:api:*:user:u-1", "contact_request_hour:u-1", "contact_request_day:u-1"):
-        assert f"--pattern '{key}' | xargs -r redis-cli del" in script, script
+    windows = {"rate_limit:api:auth:user:u-1": ["r1"], "rate_limit:api:default:user:u-1": ["r2"],
+               "contact_request_hour:u-1": ["h1"], "contact_request_day:u-1": ["d1"],
+               "rate_limit:api:auth:user:u-2": ["other"], "sf_step_up:web:u-1": ["s1"]}
+    _windows(monkeypatch, windows)
+    conftest.forget_requests_made("u-1")                  # made just now: all of its requests are the suite's
+    assert {key: members for key, members in windows.items() if members} == {
+        "rate_limit:api:auth:user:u-2": ["other"], "sf_step_up:web:u-1": ["s1"]}
+
+
+def test_the_requests_an_earlier_person_made_in_the_test_stay_counted(monkeypatch):
+    windows = {"rate_limit:api:default:user:u-1": ["test-1"], "contact_request_hour:u-1": ["test-2"]}
+    _windows(monkeypatch, windows)
+    before = conftest.requests_made_entries("u-1")
+    windows["rate_limit:api:default:user:u-1"].append("suite-1")
+    windows["contact_request_hour:u-1"].append("suite-2")
+    conftest.forget_requests_made("u-1", before)
+    assert windows == {"rate_limit:api:default:user:u-1": ["test-1"], "contact_request_hour:u-1": ["test-2"]}
 
 
 def test_codes_running_low_are_replaced_here_before_a_receipt_is_earned_there(stack, monkeypatch):
@@ -341,16 +362,47 @@ def test_codes_running_low_are_replaced_here_before_a_receipt_is_earned_there(st
     assert stack["given_back"] == ["id-root"] * 3
 
 
-def test_the_suites_own_step_up_given_back_is_the_newest_of_the_accounts(monkeypatch):
+def _windows(monkeypatch, windows):
+    """A stand-in for Redis holding the limiter windows ``windows`` (key -> its members, oldest first)."""
     ran = []
-    monkeypatch.setattr(conftest.subprocess, "run", lambda args, **kw: ran.append(args) or
-                        conftest.subprocess.CompletedProcess(args, 0, "", ""))
-    conftest.give_back_a_step_up("u-1")
-    conftest.give_back_a_step_up(None)
-    assert len(ran) == 1, ran
-    script = ran[0][-1]
-    assert "--scan --pattern 'sf_step_up:*:u-1'" in script and "zrevrange" in script, script
-    assert script.endswith("| sort -n | tail -n 1 | cut -d' ' -f2 | xargs -r redis-cli zpopmax"), script
+
+    def run(args, **kw):
+        ran.append(args)
+        if "zrem" in args:
+            windows[args[-2]].remove(args[-1])
+            return conftest.subprocess.CompletedProcess(args, 0, "1\n", "")
+        patterns = re.findall(r"--pattern '([^']+)'", args[-1])
+        listed = "".join(f"{key} {member}\n" for key, members in windows.items() for member in members
+                         if any(fnmatch.fnmatchcase(key, pattern) for pattern in patterns))
+        return conftest.subprocess.CompletedProcess(args, 0, listed, "")
+
+    monkeypatch.setattr(conftest.subprocess, "run", run)
+    return ran
+
+
+def test_the_suites_own_step_up_given_back_is_the_entry_it_added_and_no_other(monkeypatch):
+    windows = {"sf_step_up:web:u-1": ["test-1", "test-2"], "sf_step_up:admin:u-1": ["test-3"]}
+    ran = _windows(monkeypatch, windows)
+    before = conftest.step_up_entries("u-1")
+    windows["sf_step_up:admin:u-1"].append("suite-1")             # the suite's own step-up, made there
+    conftest.give_back_a_step_up("u-1", before)
+    assert windows == {"sf_step_up:web:u-1": ["test-1", "test-2"], "sf_step_up:admin:u-1": ["test-3"]}
+    ran.clear()
+    conftest.give_back_a_step_up(None, before)
+    assert conftest.step_up_entries(None) == set() and ran == []
+
+
+def test_a_step_up_the_suite_did_not_add_is_never_given_back(monkeypatch):
+    windows = {"sf_step_up:web:u-1": ["test-1", "test-2"]}
+    _windows(monkeypatch, windows)
+    # Nothing new since the snapshot: the newest entry is the test's own, and it stays.
+    conftest.give_back_a_step_up("u-1", conftest.step_up_entries("u-1"))
+    assert windows == {"sf_step_up:web:u-1": ["test-1", "test-2"]}
+    # Two new entries: which is the suite's is not known, so both stay.
+    before = conftest.step_up_entries("u-1")
+    windows["sf_step_up:web:u-1"] += ["suite-1", "test-3"]
+    conftest.give_back_a_step_up("u-1", before)
+    assert windows == {"sf_step_up:web:u-1": ["test-1", "test-2", "suite-1", "test-3"]}
 
 
 def test_a_client_that_leaves_the_mail_relay_step_up_unanswered_leaves_it_so_at_the_administration(stack):
@@ -464,6 +516,70 @@ def test_a_person_the_administration_does_not_let_in_sends_its_requests_to_the_w
     assert _where(stack) == [("GET", f"{WEB}/users"), ("GET", f"{WEB}/settings")]
     tried = [url for m, url, b in stack["web"] if url == f"{ADMINISTRATION}/auth/login"]
     assert len(tried) == 1                              # asked once
+
+
+def test_one_the_administrations_rule_does_not_let_in_is_never_signed_in_there(stack):
+    stack["rule"]["pat"] = False
+    client = _signed_in("pat", ApiClient)
+    assert client.get("/users").status_code == 404 and client.administration() is None
+    assert [u for m, u, b in stack["web"] if u == f"{ADMINISTRATION}/auth/login"] == []
+    assert stack["rule_asked"] == ["pat"] and stack["refusals_given_back"] == []
+    stack["rule"]["kim"] = True                          # a holder of a grant: signed in there
+    _signed_in("kim", ApiClient).get("/users")
+    assert [b["username"] for m, u, b in stack["web"] if u == f"{ADMINISTRATION}/auth/login"] == ["kim"]
+    stack["admins"].add("root")
+    _signed_in().get("/users")                           # an administrator by its sign-in: not asked about
+    assert stack["rule_asked"] == ["pat", "kim"]
+
+
+def test_the_suites_refused_sign_in_at_the_administration_is_given_back_and_no_other(stack):
+    stack["refused"].add("pat")
+    _signed_in("pat", ApiClient).get("/users")
+    assert stack["refusals_given_back"] == [set()]      # with what was counted just before it
+    _signed_in().get("/users")                          # let in: nothing to give back
+    assert stack["refusals_given_back"] == [set()]
+
+
+def test_a_refused_sign_in_gives_back_only_the_entries_it_added(monkeypatch):
+    windows = {"rate_limit:login_ip:10.0.0.1": ["test-1"], "rate_limit:login_user:abc|10.0.0.1": ["test-2"],
+               "rate_limit:api:auth:ip:10.0.0.1": ["api-1"]}
+    _windows(monkeypatch, windows)
+    before = conftest.sign_in_entries()
+    windows["rate_limit:login_ip:10.0.0.1"].append("suite-1")
+    windows["rate_limit:login_user:def|10.0.0.1"] = ["suite-2"]
+    conftest.give_back_a_refused_sign_in(before)
+    assert windows == {"rate_limit:login_ip:10.0.0.1": ["test-1"], "rate_limit:login_user:abc|10.0.0.1": ["test-2"],
+                       "rate_limit:api:auth:ip:10.0.0.1": ["api-1"], "rate_limit:login_user:def|10.0.0.1": []}
+
+
+def _throttled(retry_after):
+    answer = requests.Response()
+    answer.status_code = 429
+    answer._content = json.dumps({"detail": "Too many attempts", "retry_after": retry_after}).encode()
+    return requests.HTTPError("429 Client Error", response=answer)
+
+
+def test_a_sign_in_the_throttle_refuses_as_the_suite_makes_a_person_is_tried_once_more_when_it_would_pass(
+        monkeypatch):
+    slept = []
+    monkeypatch.setattr(conftest.time, "sleep", slept.append)
+
+    class _Person:
+        def __init__(self, refusals):
+            self.refusals, self.tried = list(refusals), 0
+
+        def login(self, identifier, password):
+            self.tried += 1
+            if self.refusals:
+                raise self.refusals.pop(0)
+
+    person = _Person([_throttled(40)])
+    conftest.sign_in_as_made(person, "pat", "secret")
+    assert (person.tried, slept) == (2, [41])
+    for refusals in ([_throttled(40), _throttled(40)], [_throttled(conftest.SIGN_IN_THROTTLE_WINDOW + 1)],
+                     [requests.HTTPError("401", response=requests.Response())]):
+        with pytest.raises(requests.HTTPError):          # once more only, never past the window, a 429 only
+            conftest.sign_in_as_made(_Person(refusals), "pat", "secret")
 
 
 def test_a_save_of_a_setting_each_process_keeps_a_while_waits_until_the_web_address_has_it(stack, monkeypatch):
@@ -951,3 +1067,41 @@ def test_an_administrators_choice_of_a_password_is_made_at_the_administration_on
     monkeypatch.setattr(conftest, "_DEPLOYMENT_KIND", {"kind": PERSONAL})
     assert conftest.chosen_by_its_maker(_Maker(), account, _Person()) is account
     assert calls == [("/users/u1", {"password": "Chosen-Passw0rd!1"}), ("login", "bob", "Chosen-Passw0rd!1")]
+
+
+class _Saver:
+    """A client whose saves are answered, in turn, by ``answers`` (status, retry_after)."""
+
+    def __init__(self, answers):
+        self.answers, self.saved = list(answers), []
+
+    def put(self, path, json):
+        self.saved.append((path, json))
+        status, retry_after = self.answers.pop(0)
+        answer = requests.Response()
+        answer.status_code = status
+        answer._content = (b'{"retry_after": %d}' % retry_after) if retry_after else b"{}"
+        return answer
+
+
+def test_a_put_back_refused_by_the_limit_the_test_set_waits_it_out_and_tries_again(monkeypatch):
+    slept = []
+    monkeypatch.setattr(conftest.time, "sleep", slept.append)
+    saver = _Saver([(429, 50), (429, 500), (200, 0)])
+    try:
+        answer = conftest.put_back_or_stop(saver, {"rate_limit_api_default": 0}, "The policy")
+    except pytest.exit.Exception as stopped:           # caught here: uncaught, it would end this session
+        pytest.fail(f"the put-back stopped the session: {stopped}")
+    assert answer.status_code == 200
+    assert saver.saved == [("/settings", {"rate_limit_api_default": 0})] * 3
+    assert slept == [51, conftest.PUT_BACK_WAIT + 1]      # as the answer says, never past the longest window
+
+
+def test_a_put_back_that_cannot_be_made_stops_the_session_naming_what_was_left(monkeypatch):
+    monkeypatch.setattr(conftest.time, "sleep", lambda seconds: None)
+    for answers, tried in (([(429, 5)] * conftest.PUT_BACK_TRIES, conftest.PUT_BACK_TRIES), ([(500, 0)], 1)):
+        saver = _Saver(answers)
+        with pytest.raises(pytest.exit.Exception) as stopped:
+            conftest.put_back_or_stop(saver, {"rate_limit_api_default": 0}, "The API rate-limit policy")
+        assert "The API rate-limit policy could not be put back" in str(stopped.value), stopped.value
+        assert "rate_limit_api_default" in str(stopped.value) and len(saver.saved) == tried

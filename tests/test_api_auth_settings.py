@@ -27,9 +27,9 @@ def _jwt_exp(token):
 
 
 def test_max_login_attempts_override_locks_account(admin, admin_creds):
-    _set(admin, max_login_attempts=3)
     u = admin.create_user(role="user")
     try:
+        _set(admin, max_login_attempts=3)     # within the try: put back whatever happens next
         c = admin.clone_anonymous()
         for _ in range(3):
             r = c.post("/auth/login", json={"username": u["_username"], "password": "wrong-pw-xyz"})
@@ -43,9 +43,9 @@ def test_max_login_attempts_override_locks_account(admin, admin_creds):
 
 
 def test_session_timeout_override_shapes_token_ttl(admin, admin_creds):
-    _set(admin, session_timeout=1)  # 1 minute
     u = admin.create_user(role="user")
     try:
+        _set(admin, session_timeout=1)  # 1 minute; within the try: put back whatever happens next
         c = admin.clone_anonymous()
         r = c.post("/auth/login", json={"username": u["_username"], "password": u["_password"]})
         assert r.status_code == 200, r.text

@@ -567,10 +567,11 @@ class ApiClient:
             if code is None:
                 return None
             body = {**body, "code": code}
+        before = step_up_entries((self.user or {}).get("id"))
         there = side.post("/auth/second-factor/step-up", json=body)
         if there.status_code != 200:
             return None
-        give_back_a_step_up((self.user or {}).get("id"))
+        give_back_a_step_up((self.user or {}).get("id"), before)
         self._receipts_there[receipt] = there.json().get("receipt")
         return self._receipts_there[receipt]
 
@@ -584,7 +585,13 @@ class ApiClient:
             side = _AdministrationClient(self, renew_before_expiry=self._renew_before_expiry)
             held = self._second_factor
             credentials = self._credentials or (held[:2] if held else None)
-            if credentials and not side.sign_in(*credentials, recovery_codes=held[2] if held else None):
+            # One its sign-in answered as no administrator is asked of only if the administration's rule lets them in:
+            # a sign-in refused there counts against the address every sign-in of the suite comes from.
+            if credentials and (self.user or {}).get("role") != "admin" \
+                    and self._serves_the_administration_elsewhere() \
+                    and may_use_the_administration(credentials[0]) is False:
+                side = _NOT_ADMITTED
+            elif credentials and not side.sign_in(*credentials, recovery_codes=held[2] if held else None):
                 side = _NOT_ADMITTED
             self._administration = side
         side = self._administration
@@ -622,11 +629,12 @@ class ApiClient:
         sent: one replaced would no longer be good. Codes that cannot be replaced stay as they were."""
         if not codes or len(codes) > self.LOW_ON_CODES:
             return
+        before = step_up_entries((self.user or {}).get("id"))
         step = self.session.post(self._url("/auth/second-factor/step-up"), timeout=30, json={
             "action": "account.second_factor", "method": "recovery", "code": codes[0]})
         if step.status_code != 200:
             return
-        give_back_a_step_up((self.user or {}).get("id"))
+        give_back_a_step_up((self.user or {}).get("id"), before)
         codes.pop(0)
         new = self.session.post(self._url("/users/me/second-factor/recovery/regenerate"), timeout=30,
                                 headers={"X-Second-Factor": step.json().get("receipt") or ""})
@@ -862,6 +870,35 @@ def route_is_administration(method: str, path: str) -> bool:
     return bool(met) and met[0][1] == surfaces.ADMIN
 
 
+# The administration's own rule for who may sign in there (app/core/admin_run.py: may_sign_in), asked of the database
+# in the web container as the administration's process asks it, for a username: "yes", "no" or "unknown". Nothing is
+# written: the session is rolled back.
+_MAY_SIGN_IN_THERE = """
+import sys
+from app.core import admin_run
+from app.core.database import SessionLocal
+from app.core.models import User
+admin_run.signs_in_managers_only = lambda: True
+db = SessionLocal()
+try:
+    user = db.query(User).filter(User.username == sys.argv[1]).one_or_none()
+    print("unknown" if user is None else ("yes" if admin_run.may_sign_in(db, user) else "no"))
+finally:
+    db.rollback()
+    db.close()
+"""
+
+
+def may_use_the_administration(username):
+    """Whether the administration would let ``username`` sign in (an administrator, the holder of a grant to view or
+    manage users, an auditor whose right is in force, or the holder of a suspended right who may confirm it again),
+    by its own rule: True or False, or None when that cannot be told (no such username, or no answer)."""
+    done = subprocess.run(["docker", "exec", "-i", API_CONTAINER, "python", "-", username], input=_MAY_SIGN_IN_THERE,
+                          capture_output=True, text=True, timeout=60)
+    answer = (done.stdout or "").strip().splitlines()[-1:] if done.returncode == 0 else []
+    return {"yes": True, "no": False}.get(answer[0] if answer else None)
+
+
 def host_command(*args):
     """Run the host command (python -m app.core.host_operator) in the web container: (its exit status, the JSON
     line it answered, or {} when it answered none)."""
@@ -877,17 +914,40 @@ def host_command(*args):
     return done.returncode, answer
 
 
-def give_back_a_step_up(user_id):
-    """Give back the charge of the step-up the suite just answered for the account ``user_id`` (the newest entry of
-    its sf_step_up windows, app/api/api_server.py): one the test did not ask for, made to send a receipt to the
-    administration's address or to replace codes running low. The test's own step-ups count as they would where
-    one address serves both, and their limit (so many in five minutes) is reached as there."""
+def step_up_entries(user_id) -> set:
+    """The entries of the account ``user_id``'s sf_step_up windows (app/api/api_server.py), as "<key> <member>":
+    each step-up charged adds one, under a name of its own. Empty for no account."""
+    if not user_id:
+        return set()
+    return _window_entries([f"sf_step_up:*:{user_id}"])
+
+
+def _window_entries(patterns) -> set:
+    """The members of every Redis sorted set (a rate limiter's window) whose key matches one of ``patterns``, as
+    "<key> <member>"."""
+    listed = " ; ".join(f"for k in $(redis-cli --scan --pattern '{pattern}'); do "
+                        f"redis-cli zrange \"$k\" 0 -1 | while read -r m; do echo \"$k $m\"; done; done"
+                        for pattern in patterns)
+    done = subprocess.run(["docker", "exec", REDIS_CONTAINER, "sh", "-c", listed],
+                          capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, f"the windows could not be read: {done.stderr[-300:]}"
+    return {line.strip() for line in done.stdout.splitlines() if line.strip()}
+
+
+def give_back_a_step_up(user_id, before):
+    """Give back the charge of the step-up the suite just answered for the account ``user_id``: one the test did
+    not ask for, made to send a receipt to the administration's address or to replace codes running low. It is the
+    one entry of its sf_step_up windows that is not among ``before`` (step_up_entries() just before the suite's
+    request): the test asks for nothing while the suite's request runs, so every entry of the test's own is among
+    them and stays. With no new entry, or more than one, nothing is given back. The test's own step-ups count as
+    they would where one address serves both, and their limit (so many in five minutes) is reached as there."""
     if not user_id:
         return
-    newest = (f"for k in $(redis-cli --scan --pattern 'sf_step_up:*:{user_id}'); do "
-              f"echo \"$(redis-cli zrevrange \"$k\" 0 0 withscores | tail -n 1) $k\"; done "
-              f"| sort -n | tail -n 1 | cut -d' ' -f2 | xargs -r redis-cli zpopmax")
-    done = subprocess.run(["docker", "exec", REDIS_CONTAINER, "sh", "-c", newest],
+    new = step_up_entries(user_id) - set(before)
+    if len(new) != 1:
+        return
+    key, member = new.pop().split(" ", 1)
+    done = subprocess.run(["docker", "exec", REDIS_CONTAINER, "redis-cli", "zrem", key, member],
                           capture_output=True, text=True, timeout=30)
     assert done.returncode == 0, f"the suite's own step-up was not given back: {done.stderr[-300:]}"
 
@@ -898,15 +958,46 @@ def requests_made_keys(user_id) -> list:
     return [f"rate_limit:api:*:user:{user_id}", f"contact_request_hour:{user_id}", f"contact_request_day:{user_id}"]
 
 
-def forget_requests_made(user_id):
+def requests_made_entries(user_id) -> set:
+    """The entries of the windows that count the account ``user_id``'s requests (requests_made_keys), as
+    "<key> <member>": each request counted adds one, under a name of its own."""
+    return _window_entries(requests_made_keys(user_id))
+
+
+def forget_requests_made(user_id, before=()):
     """Forget the requests the account ``user_id`` made as the suite made a person (accepting, signing in, contacts):
     an account a test is given has made none, as one made by POST /users has not, and a test that counts what
-    its requests may number (rate_limit_api_*, contact requests by the hour) counts from there."""
-    scans = " && ".join(f"redis-cli --scan --pattern '{pattern}' | xargs -r redis-cli del"
-                       for pattern in requests_made_keys(user_id))
-    done = subprocess.run(["docker", "exec", REDIS_CONTAINER, "sh", "-c", scans],
-                          capture_output=True, text=True, timeout=30)
-    assert done.returncode == 0, f"the requests {user_id} made were not forgotten: {done.stderr[-300:]}"
+    its requests may number (rate_limit_api_*, contact requests by the hour) counts from there. Only the entries
+    that are not among ``before`` (requests_made_entries() as the suite began) are taken out: the test asks for
+    nothing while the suite makes a person, so the requests of the test's own stay counted."""
+    new = requests_made_entries(user_id) - set(before)
+    for entry in sorted(new):
+        key, member = entry.split(" ", 1)
+        done = subprocess.run(["docker", "exec", REDIS_CONTAINER, "redis-cli", "zrem", key, member],
+                              capture_output=True, text=True, timeout=30)
+        assert done.returncode == 0, f"the requests {user_id} made were not forgotten: {done.stderr[-300:]}"
+
+
+def sign_in_entries() -> set:
+    """The entries of the sign-in throttle's windows (app/services/auth_service.py: by address, and by account and
+    address), as "<key> <member>": each refused sign-in adds one to each, under a name of its own."""
+    return _window_entries(["rate_limit:login_ip:*", "rate_limit:login_user:*"])
+
+
+def give_back_a_refused_sign_in(before):
+    """Give back what the suite's own sign-in at the administration, just refused, counted in the sign-in throttle:
+    the entries that are not among ``before`` (sign_in_entries() just before it). One the administration's rule
+    does not let in is not asked to sign in there (ApiClient.administration); what is left is a sign-in that rule
+    could not be asked about (a username it does not know) and an administrator's, by the role its sign-in
+    answered, whom the test has since made no administrator. Where one address serves both no sign-in is made, so
+    none is counted, and the address the suite's sign-ins share keeps its budget of refusals for the tests' own.
+    The test asks for nothing while the suite signs in, so every entry of a refusal of the test's own is among
+    ``before`` and stays. The refusal stays recorded where the server records it (the audit log)."""
+    for entry in sorted(sign_in_entries() - set(before)):
+        key, member = entry.split(" ", 1)
+        done = subprocess.run(["docker", "exec", REDIS_CONTAINER, "redis-cli", "zrem", key, member],
+                              capture_output=True, text=True, timeout=30)
+        assert done.returncode == 0, f"the suite's refused sign-in was not given back: {done.stderr[-300:]}"
 
 
 def _host_answer(code, answer) -> requests.Response:
@@ -2094,6 +2185,7 @@ class _AdministrationClient(ApiClient):
         def asked():
             return self.session.post(f"{self.base_url}/auth/login", json={"username": username, "password": password},
                                      timeout=15)
+        counted = sign_in_entries()
         try:
             r = asked()
         except requests.ConnectionError:
@@ -2101,6 +2193,7 @@ class _AdministrationClient(ApiClient):
                 raise
             r = asked()
         if r.status_code in (401, 403):
+            give_back_a_refused_sign_in(counted)
             return False
         r.raise_for_status()
         body = r.json()
@@ -2263,6 +2356,57 @@ def asks_about_another_account(verb, path, me) -> bool:
     return False
 
 
+def sign_in_as_made(person, identifier, password):
+    """``person`` signs in as the suite makes it. Where one address serves both, POST /users makes an account with no
+    sign-in, so none is refused there; here the suite signs in, at the address every sign-in of the suite comes
+    from, and a sign-in throttle the test under check tightened may refuse it for the refusals of the tests before
+    it. Refused so (429), it is tried once more when the throttle's answer says it would pass, at most the
+    throttle's window later, as a person would; nothing the throttle counted is changed."""
+    try:
+        person.login(identifier, password)
+    except requests.HTTPError as refused:
+        answer = refused.response
+        if answer is None or answer.status_code != 429:
+            raise
+        try:
+            wait = int((answer.json() or {}).get("retry_after") or answer.headers.get("Retry-After") or 0)
+        except (ValueError, TypeError):
+            wait = 0
+        if not 0 < wait <= SIGN_IN_THROTTLE_WINDOW:
+            raise
+        time.sleep(wait + 1)
+        person.login(identifier, password)
+
+
+SIGN_IN_THROTTLE_WINDOW = 300     # seconds: RATE_LIMIT_LOGIN_WINDOW_SECONDS as the deployments the suite runs on set it
+
+# The longest a put-back waits for a limit the test set to let it through: the longest window such a test sets.
+PUT_BACK_WAIT = 61
+PUT_BACK_TRIES = 4
+
+
+def put_back_or_stop(client, body, what):
+    """PUT /settings ``body`` as ``client``, to put back ``what`` a test changed. A refusal by a rate limit the
+    test itself set (429) is waited out, as its answer says (retry_after, at most PUT_BACK_WAIT seconds), and the
+    save is tried again, PUT_BACK_TRIES times in all. A put-back that still fails stops the session
+    (pytest.exit), naming what was left: every later test would run on a stack the test left so. Returns the
+    answer of the save that put it back."""
+    answer = None
+    for _ in range(PUT_BACK_TRIES):
+        answer = client.put("/settings", json=body)
+        if answer.status_code in (200, 204):
+            return answer
+        if answer.status_code != 429:
+            break
+        try:
+            wait = int((answer.json() or {}).get("retry_after") or answer.headers.get("Retry-After") or 0)
+        except (ValueError, TypeError):
+            wait = 0
+        time.sleep(min(max(wait, 1), PUT_BACK_WAIT) + 1)
+    pytest.exit(f"{what} could not be put back ({answer.status_code}: {answer.text[:300]}): it is left as the test "
+                f"set it, so no later test runs on this stack. Put back: {body}", returncode=3)
+
+
 def invite_person(maker, username=None, email=GENERATE_EMAIL, password=None, role="user"):
     """A person invited from the host who accepted at the web address and is a contact of ``maker``, as
     ApiClient.create_user answers: the account as GET /users/me shows it, with ``_username`` and ``_password``."""
@@ -2285,7 +2429,7 @@ def invite_person(maker, username=None, email=GENERATE_EMAIL, password=None, rol
     policy = person.session.get(f"{person.base_url}/auth/policy", timeout=15)
     policy.raise_for_status()
     identifier = address if policy.json().get("login_identifier") == "email" else username
-    person.login(identifier, password)
+    sign_in_as_made(person, identifier, password)
     out = person.get("/users/me")
     out.raise_for_status()
     out = out.json()
@@ -2299,7 +2443,8 @@ def invite_person(maker, username=None, email=GENERATE_EMAIL, password=None, rol
         out["role"] = role
         # A session from before the promotion has ended: the person signs in again, so later people of the file
         # are asked by a client that still works.
-        person.login(identifier, password)
+        sign_in_as_made(person, identifier, password)
+        forget_requests_made(out["id"])     # its new sessions' requests: the suite's too
     out["_password"] = password
     out["_username"] = username
     return out
@@ -2348,6 +2493,7 @@ def make_contacts(maker, person, username, user_id):
     others = _PEOPLE.setdefault(_RUNNING["file"], [])
     del others[:-recent]
     asking = list(others)
+    counted = {other[2]: requests_made_entries(other[2]) for other in asking}   # theirs from the test stay counted
     if others:
         opened = person.put("/account/privacy", json={"findable_by": "anyone"})
         assert opened.status_code == 200, f"{username} could not be made findable: {opened.text[:300]}"
@@ -2365,13 +2511,14 @@ def make_contacts(maker, person, username, user_id):
         finally:
             back = person.put("/account/privacy", json={"findable_by": None})
             assert back.status_code == 200, f"{username}'s own choice was not put back: {back.text[:300]}"
-    for other in asking:                    # a request refused still counts: those left out too
-        forget_requests_made(other[2])
-    forget_requests_made(user_id)
     forget_contact_notices(maker, {username})
     forget_contact_notices(person, {maker._credentials[0]} | {other[0] for other in others})
     for other in others:
         forget_contact_notices(other[1], {username})
+    # Last, so the requests of the forgetting above are forgotten too.
+    for other in asking:                    # a request refused still counts: those left out too
+        forget_requests_made(other[2], counted[other[2]])
+    forget_requests_made(user_id)           # made just now: every request it made was the suite's
     others.append((username, person, user_id))
     del others[:-recent]
 

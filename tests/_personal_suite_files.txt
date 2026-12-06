@@ -255,6 +255,7 @@ tests/test_sso_group_mappings_live.py
 tests/test_sso_leavers_live.py
 tests/test_sso_lock_order_live.py
 tests/test_standard_rotation_honesty.py
+tests/test_suite_personal_live.py
 tests/test_temp_cred_admin_escalation.py
 tests/test_temp_creds_sections_live.py
 tests/test_temp_session_cannot_manage_devices.py
