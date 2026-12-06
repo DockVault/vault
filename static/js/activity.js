@@ -2603,14 +2603,20 @@
         const tr = el('div', 'act-now-row is-static act-now-transfers');
         tr.title = 'Uploads and downloads in progress through the web on this server, of the most allowed at once. SFTP transfers are not counted yet.';
         const limit = n && n.transfer_limit;
-        const count = el('span', 'act-now-value', unavailable ? '—' : `${nf(n.transfers_in_flight)}${limit ? ' / ' + nf(limit) : ''}`);
+        // Not counted at all: the administration on demand's own process counts only the web server's processes (its
+        // ceiling is not the one people wait for), and none of their counts could be read just now. The server marks
+        // that partial; no process counted is never shown as a 0 that reads as idle.
+        const uncounted = !unavailable && n.transfer_processes === 0;
+        const count = el('span', 'act-now-value', unavailable || uncounted ? '—' : `${nf(n.transfers_in_flight)}${limit ? ' / ' + nf(limit) : ''}`);
         // The server's other processes could not be counted (their counts are read from the cache): these are the
         // answering process's alone, and the row says so, with the words for screen readers.
         if (!unavailable && n.transfers_partial) {
             tr.classList.add('is-partial');
-            tr.title = "Only this process's uploads and downloads through the web: the server's other processes could not be counted just now. SFTP transfers are not counted yet.";
+            tr.title = uncounted
+                ? "The web server's uploads and downloads could not be counted just now. SFTP transfers are not counted yet."
+                : "Only this process's uploads and downloads through the web: the server's other processes could not be counted just now. SFTP transfers are not counted yet.";
             count.prepend(icon('alert-triangle', 'act-warn-icon'), ' ');
-            count.append(el('span', 'sr-only', ' (this process only)'));
+            count.append(el('span', 'sr-only', uncounted ? ' (not counted just now)' : ' (this process only)'));
         }
         tr.append(el('span', 'act-now-label', 'Web transfers'), count);
         plot.appendChild(tr);

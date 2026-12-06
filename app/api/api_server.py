@@ -3440,9 +3440,12 @@ def _process_transfers() -> dict:
 
 def _activity_transfers() -> dict:
     """The web transfers of the whole deployment: this process's and every other web process's, as each writes
-    them to Redis (app/core/transfer_census.py); this process's alone, marked partial, when Redis cannot say."""
+    them to Redis (app/core/transfer_census.py); this process's alone, marked partial, when Redis cannot say. The
+    administration on demand's own process (_serving_admin_on_demand) leaves itself out: it serves the
+    administration's networks alone, so its ceiling is not the one people wait for, and an administrator's own
+    transfers through it are not counted."""
     from app.core import transfer_census
-    return transfer_census.deployment(_process_transfers())
+    return transfer_census.deployment(_process_transfers(), count_own=not _serving_admin_on_demand())
 
 
 @app.get("/activity/now")

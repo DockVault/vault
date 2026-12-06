@@ -1,7 +1,8 @@
 """The Activity page's "Now" panel counts the web transfers of every web process, through Redis.
 
 Each process writes its own counts under a key of its own that runs out, and the panel adds its own to every other
-live key. Redis is a stand-in here.
+live key. Where the administration is served on demand, its own process answers the panel and counts only the others:
+it serves the administration's networks alone. Redis is a stand-in here.
 """
 import json
 
@@ -103,3 +104,76 @@ def test_the_now_panel_says_when_its_transfers_are_this_processs_alone(monkeypat
         with factory() as db:
             answer = api_server.activity_now(current_user=SimpleNamespace(), db=db)
         assert (answer["transfers_partial"], answer["transfer_processes"]) == (False, 2)
+
+
+def test_a_process_that_serves_none_of_the_peoples_transfers_counts_the_others_alone():
+    """Its own counts and its own limit are never added: the web server's are the panel's. With none counted (no live
+    key, a key that ran out between the scan and the read, or Redis out of reach) nothing is known, and the answer
+    says so: a web process always runs beside it, so none counted is never 0 transfers."""
+    redis = FakeRedis()
+    redis.setex(transfer_census.PREFIX + "web", 20, json.dumps({"in_progress": 3, "in_flight": 1, "waiting": 2,
+                                                                "limit": 16}))
+    assert transfer_census.deployment(OWN, redis=redis, count_own=False) == {
+        "in_progress": 3, "in_flight": 1, "waiting": 2, "limit": 16, "processes": 1}
+    unknown = {"in_progress": 0, "in_flight": 0, "waiting": 0, "limit": None, "processes": 0, "partial": True}
+    assert transfer_census.deployment(OWN, redis=FakeRedis(), count_own=False) == unknown
+    ran_out = FakeRedis()
+    ran_out.setex(transfer_census.PREFIX + "web", 20, json.dumps(OWN))
+    ran_out.get = lambda key: None
+    assert transfer_census.deployment(OWN, redis=ran_out, count_own=False) == unknown
+    assert transfer_census.deployment(OWN, redis=BrokenRedis(), count_own=False) == unknown
+    # A process that counts its own always counts at least one, so this answer is the administration on demand's alone.
+    assert transfer_census.deployment(OWN, redis=FakeRedis()) == {**OWN, "processes": 1}
+
+
+@pytest.mark.parametrize("mode, declared, own_counted", [
+    ("on_demand", "ADMIN", False),
+    ("on_demand", "USER", True),
+    ("on_demand", None, True),
+    ("combined", "ADMIN", True),
+    ("combined", None, True),
+])
+def test_the_administration_on_demands_own_process_leaves_itself_out(monkeypatch, mode, declared, own_counted):
+    """The administration on demand's own process serves the administration's networks alone: the people's transfers
+    and the ceiling they wait for are the web server's, so an administrator never reads twice the people's ceiling
+    while people wait. Every other process (and every process of a combined deployment) counts its own as well."""
+    from app.api import api_server
+    from app.core import database, surfaces
+    from app.core.config import settings
+    monkeypatch.setattr(settings, "admin_surface", mode)
+    monkeypatch.setattr(surfaces, "_declared", getattr(surfaces, declared) if declared else None)
+    monkeypatch.setattr(api_server, "_process_transfers",
+                        lambda: {"in_progress": 1, "in_flight": 1, "waiting": 0, "limit": 16})
+    redis = FakeRedis()
+    redis.setex(transfer_census.PREFIX + "web", 20, json.dumps({"in_progress": 2, "in_flight": 2, "waiting": 1,
+                                                                "limit": 16}))
+    monkeypatch.setattr(database, "redis_client", redis)
+    shown = api_server._activity_transfers()
+    if own_counted:
+        assert (shown["in_flight"], shown["limit"], shown["processes"]) == (3, 32, 2)
+    else:
+        assert (shown["in_flight"], shown["limit"], shown["processes"]) == (2, 16, 1)
+
+
+def test_the_administration_on_demands_now_panel_says_when_no_web_process_could_be_counted(monkeypatch):
+    """The answer the Now panel draws (/activity/now; the summary's "now" is the same now_panel), from the
+    administration on demand's own process: with the web server's count live, it and its ceiling alone; with none
+    live, or Redis out of reach, no count known (partial, no process, no ceiling), never a 0 that reads as idle."""
+    from types import SimpleNamespace
+    from _kept_db import kept_database
+    from app.api import api_server
+    from app.core import database, surfaces
+    from app.core.config import settings
+    monkeypatch.setattr(settings, "admin_surface", "on_demand")
+    monkeypatch.setattr(surfaces, "_declared", surfaces.ADMIN)
+    shape = ("transfers_partial", "transfer_processes", "transfer_limit", "transfers_in_flight")
+    with kept_database() as (factory, _engine):
+        live = FakeRedis()
+        live.setex(transfer_census.PREFIX + "web", 20, json.dumps({"in_progress": 2, "in_flight": 2, "waiting": 0,
+                                                                   "limit": 16}))
+        for redis, expected in ((live, (False, 1, 16, 2)), (FakeRedis(), (True, 0, None, 0)),
+                                (BrokenRedis(), (True, 0, None, 0))):
+            monkeypatch.setattr(database, "redis_client", redis)
+            with factory() as db:
+                answer = api_server.activity_now(current_user=SimpleNamespace(), db=db)
+            assert tuple(answer[k] for k in shape) == expected, (type(redis).__name__, answer)

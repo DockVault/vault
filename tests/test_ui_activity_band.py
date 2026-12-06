@@ -298,6 +298,31 @@ def test_the_now_panel_marks_transfers_counted_in_this_process_alone(page: Page,
     assert page.evaluate(_NOW_CUT) == []
 
 
+def test_the_now_panel_says_when_no_web_process_could_be_counted(page: Page, activity_admin):
+    """The administration on demand's own process counts only the web server's processes, and their counts could not
+    be read: Web transfers shows no count (never a 0 that reads as idle), carries the warning mark, and says it could
+    not count them, in its title and to screen readers."""
+    def uncounted(route):
+        response = route.fetch()
+        body = response.json()
+        body.update(transfers_partial=True, transfer_processes=0, transfers_in_flight=0, transfers_waiting=0,
+                    transfer_limit=None)
+        route.fulfill(response=response, json=body)
+
+    page.route(re.compile(r".*/activity/now(\?.*)?$"), uncounted)
+    login(page, activity_admin)
+    open_activity(page)
+    transfers = page.locator("#act-p-now .act-now-transfers")
+    expect(transfers).to_have_class(re.compile(r"\bis-partial\b"))
+    value = transfers.locator(".act-now-value")
+    expect(value.locator(".act-warn-icon")).to_have_count(1)
+    expect(value.locator(".sr-only")).to_contain_text("not counted just now")
+    expect(value).to_contain_text("—")
+    expect(value).not_to_contain_text("0")
+    title = transfers.get_attribute("title") or ""
+    assert "could not be counted" in title and "this process" not in title, title
+
+
 def _cut(page: Page, selectors):
     return page.evaluate("""(sel) => Array.from(document.querySelectorAll(sel))
         .filter((e) => e.offsetParent && e.scrollWidth > e.clientWidth + 0.5).map((e) => e.textContent.trim())""",

@@ -412,7 +412,9 @@ def now_panel(db, now: datetime, transfers: dict) -> dict:
     the people and temporary credentials behind them, and the web transfers in progress (`transfers`,
     every web process's count, app/core/transfer_census.py; SFTP transfers are not counted). When the
     other processes' counts could not be read, the transfers are this process's alone: `transfers_partial`
-    says so, and `transfer_processes` how many processes were counted."""
+    says so, and `transfer_processes` how many processes were counted. The administration on demand's own
+    process counts only the others, so there `transfer_processes` 0 (always with `transfers_partial`) means none
+    could be counted: the transfers are not known, never 0."""
     from sqlalchemy import distinct, func
     from app.core.models import ActiveSession
     sessions, people, temps = _live_sessions(db, now).with_entities(
