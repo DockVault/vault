@@ -1538,7 +1538,9 @@ def test_the_committed_matrix_stays_well_inside_what_its_readers_will_read():
     # may carry only the advisory id, which the readers accept from 0.33.0 on, and a release commit
     # writes it with `matrix_sync.py compact` (283,912 bytes become 217,553). The boundary sits
     # where the host tools of 0.30.0 to 0.32.x stop listing releases from the repeated fields; it
-    # can rise as the releases in their list move up, never fall.
+    # can rise as the releases in their list move up, never fall. The third is the indent: the file
+    # is written with one space (matrix_sync.render), which took it from 343,103 bytes to 320,803
+    # before 0.37.0, when the short form had nothing left to shorten. Every reader parses JSON.
     size = MATRIX_PATH.stat().st_size
     assert size < um.MAX_BYTES * 3 // 4, f"docs/upgrade-matrix.json is {size} bytes"
     # The cap itself stays below the smallest reader's limit, or the validator would pass a file a
