@@ -2772,6 +2772,60 @@ def _no_surface_declared():
 
 
 # ---------------------------------------------------------------------------
+# A device a test registers is removed when the test ends.
+# ---------------------------------------------------------------------------
+# A device registered on a stack (POST /devices) stays there until someone deletes it, and an account's
+# active devices count against max_devices_per_user (10 by default). An administrator acting as a person at
+# a web address that serves people alone is held to that limit too, so a stack reused across runs refused
+# the next registration with 409 once earlier runs had filled it. So a test that registers a device hands
+# it to remove_device_after_test (_device_boundary_helpers.register_device does), and the device is deleted
+# with the client that registered it when the test ends: after a pass, a failed assertion, an exception or
+# a skip alike. The removal runs after the test's own fixtures are torn down (an autouse fixture is set up
+# first, so it ends last): a cache the test paused is running again by then. A device that is already gone
+# (404) was removed by the test itself; anything else is reported as an error of the test's teardown.
+# A device registered outside a test body or a function-scoped fixture would be deleted at the end of the
+# first test that follows: the next test's setup refuses it instead (register it with remove=False).
+_DEVICES_TO_REMOVE = []
+
+
+def remove_device_after_test(client, device_id):
+    """Have the device ``device_id``, registered by ``client``, deleted when the running test ends."""
+    _DEVICES_TO_REMOVE.append((client, str(device_id)))
+
+
+def device_deleted_by_test(device_id):
+    """Take the device ``device_id`` off the list once the test has deleted it itself."""
+    _DEVICES_TO_REMOVE[:] = [entry for entry in _DEVICES_TO_REMOVE if entry[1] != str(device_id)]
+
+
+def remove_registered_devices():
+    """Delete every device handed to remove_device_after_test, the newest first, and forget them all. Returns
+    one line for each device that could not be deleted; a device already gone counts as deleted."""
+    left = []
+    while _DEVICES_TO_REMOVE:
+        client, device_id = _DEVICES_TO_REMOVE.pop()
+        try:
+            r = client.delete(f"/devices/{device_id}")
+        except Exception as exc:  # noqa: BLE001 -- reported below with the rest
+            left.append(f"{device_id}: {type(exc).__name__}: {str(exc)[:200]}")
+            continue
+        if r.status_code not in (200, 204, 404):
+            left.append(f"{device_id}: {r.status_code} {r.text[:200]}")
+    return left
+
+
+@pytest.fixture(autouse=True)
+def _registered_devices_are_removed():
+    assert not _DEVICES_TO_REMOVE, (
+        "a device was handed to remove_device_after_test outside a test body or a function-scoped fixture: "
+        f"{[device_id for _client, device_id in _DEVICES_TO_REMOVE]}. Register it with remove=False and have its "
+        "owner delete it")
+    yield
+    left = remove_registered_devices()
+    assert not left, "devices this test registered could not be deleted: " + "; ".join(left)
+
+
+# ---------------------------------------------------------------------------
 # Every test starts from the application settings the run started with.
 # ---------------------------------------------------------------------------
 # The application keeps one settings object for the whole process (app.core.config.settings). The

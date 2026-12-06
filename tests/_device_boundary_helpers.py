@@ -9,7 +9,7 @@ import time
 
 import paramiko
 
-from conftest import ApiClient, BASE_URL, unique
+from conftest import ApiClient, BASE_URL, remove_device_after_test, unique
 
 SFTP_HOST = os.environ.get("VAULT_SFTP_HOST", "127.0.0.1")
 SFTP_PORT = int(os.environ.get("VAULT_SFTP_PORT", "2322"))
@@ -24,12 +24,19 @@ def temp_login(admin):
     return sess, tc
 
 
-def register_device(admin, label="sync-box", timeout=90):
+def register_device(admin, label="sync-box", timeout=90, remove=True):
+    """Register a device for ``admin``'s account; it is deleted when the test ends (remove_device_after_test).
+    ``remove=False`` where the test's fixtures delete the account itself, which takes its devices with it, and
+    the account's own sessions have ended by the time the test ends; and for a device registered outside a test
+    body or a function-scoped fixture (a module- or session-scoped one), which its owner must delete itself."""
     # Explicit timeout: a caller exercising a cache outage bounds every request at a value that
     # covers the worst-case count of per-call socket-timeout stalls (a paused Redis) with margin.
     r = admin.session.post(f"{BASE_URL}/devices", json={"label": unique(label)}, timeout=timeout)
     r.raise_for_status()
-    return r.json()  # {device_id, label, secret, ...}
+    device = r.json()  # {device_id, label, secret, ...}
+    if remove:
+        remove_device_after_test(admin, device["device_id"])
+    return device
 
 
 def grant(admin, device_id, vault_id, timeout=90):

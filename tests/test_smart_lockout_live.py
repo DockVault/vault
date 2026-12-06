@@ -143,7 +143,9 @@ def test_an_automatic_lock_keeps_sessions_and_devices_an_administrators_lock_doe
     reset_sign_in_throttle()
     session = signed_in(temp_user)
     vault = session.create_vault(name=unique("lockout"))
-    device = register_device(session)
+    # Not removed when the test ends: an administrator's lock below ends this account's sessions, so it
+    # cannot delete the device then; deleting the account (temp_user) takes the device with it.
+    device = register_device(session, remove=False)
     grant(session, device["device_id"], vault["id"])
     transport, sftp = _sftp_session(name, pw)
     ws = _ws_open(session.token)

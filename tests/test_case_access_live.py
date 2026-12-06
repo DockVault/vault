@@ -22,7 +22,7 @@ from _account_change_helpers import DB, in_api_container, psql
 from _auditor_helpers import forget_grants, grant_right, new_auditor_account, two_admins
 from _owner_notice_helpers import approved_case, forget_cases, owner_with_vault
 from _settings_rows import ensure_row, set_value
-from conftest import ApiClient, BASE_URL, unique
+from conftest import ApiClient, BASE_URL, device_deleted_by_test, remove_device_after_test, unique
 
 pytestmark = pytest.mark.integration
 
@@ -194,9 +194,13 @@ def test_refusals_are_each_recorded(world):
 
     device = uma_c.post("/devices", json={"label": unique("sync")})
     assert device.status_code == 200, device.text
+    remove_device_after_test(uma_c, device.json()["device_id"])
     r = ApiClient(BASE_URL).session.get(f"{BASE_URL}{content}",
                                         headers={"Authorization": f"Bearer {device.json()['secret']}"})
     assert r.status_code == 401 and NOTES not in r.content, "a device's secret is no session"
+    gone = uma_c.delete(f"/devices/{device.json()['device_id']}")      # while uma is still an auditor
+    assert gone.status_code in (200, 204), gone.text
+    device_deleted_by_test(device.json()["device_id"])
 
     psql("UPDATE compliance_cases SET access_ends_at = (now() AT TIME ZONE 'utc') - interval '1 second' "
          f"WHERE id = '{case['id']}'")
