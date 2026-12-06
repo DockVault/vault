@@ -244,6 +244,24 @@ def test_an_administrators_view_of_another_account_is_asked_there_and_its_own_an
                              ("GET", f"{WEB}/permissions/users/id-kim")]
 
 
+def test_while_a_listed_test_runs_an_administrator_asks_everything_there_and_a_person_here(stack, monkeypatch):
+    stack["admins"].add("root")
+    listed = "tests/test_vault_owner_not_revocable_live.py::test_the_owner_of_a_standard_vault_cannot_be_removed_either"
+    monkeypatch.setattr(conftest, "_RUNNING", {"file": listed.split("::")[0], "test": listed})
+    client = _signed_in()
+    client.delete("/vaults/v-1/members/id-pat")
+    client.get("/vaults")
+    person = _signed_in("pat", ApiClient)
+    person.get("/vaults")
+    unlisted = "tests/test_api_vaults.py::test_a_vault_is_listed"
+    monkeypatch.setattr(conftest, "_RUNNING", {"file": unlisted.split("::")[0], "test": unlisted})
+    client.get("/vaults")
+    assert _where(stack) == [("DELETE", f"{ADMINISTRATION}/vaults/v-1/members/id-pat"),
+                             ("GET", f"{ADMINISTRATION}/vaults"),
+                             ("GET", f"{WEB}/vaults"),
+                             ("GET", f"{WEB}/vaults")]
+
+
 def test_the_administration_is_signed_in_there_once_with_the_clients_own_credentials(stack):
     client = _signed_in()
     client.get("/users")
@@ -815,8 +833,9 @@ def test_every_administration_page_entry_names_a_browser_test_that_exists_once()
         if name:
             source = open(os.path.join(tests, path[len("tests/"):]), encoding="utf-8").read()
             assert f"def {name.split('::')[-1].split('[', 1)[0]}(" in source, entry
-    for path in conftest.OWN_BROWSER_CONTEXT:
-        assert path in conftest.ADMINISTRATION_PAGES and os.path.isfile(os.path.join(tests, path[len("tests/"):]))
+    for path in conftest.OWN_BROWSER_CONTEXT:   # listed whole, or by a test of it
+        assert any(k.split("::", 1)[0] == path and page for k, page in conftest.ADMINISTRATION_PAGES.items()), path
+        assert os.path.isfile(os.path.join(tests, path[len("tests/"):])), path
     tree = ast.parse(open(conftest.__file__, encoding="utf-8").read())
     listed = next(node.value for node in ast.walk(tree) if isinstance(node, ast.Assign)
                   and getattr(node.targets[0], "id", None) == "ADMINISTRATION_PAGES")

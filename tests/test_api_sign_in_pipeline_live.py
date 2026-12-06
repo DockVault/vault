@@ -15,6 +15,8 @@ import sys
 import time
 import uuid
 
+import requests
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from conftest import ApiClient, BASE_URL                                    # noqa: E402
@@ -57,9 +59,11 @@ _DEPLOYMENT = {}
 
 def _audience():
     """The audience of every token the web address signs: "user" where the deployment serves its surfaces apart
-    (GET /info names this address's surface "user"), none on a combined deployment (app/core/surfaces.py)."""
+    (GET /info names this address's surface "user"), none on a combined deployment (app/core/surfaces.py). Asked
+    from this host as it is, with no address of the suite's making: a combined deployment answers "user" to a
+    request from outside the administration's networks."""
     if "audience" not in _DEPLOYMENT:
-        surface = ApiClient().session.get(f"{BASE_URL}/info").json().get("surface")
+        surface = requests.get(f"{BASE_URL}/info", timeout=30).json().get("surface")
         _DEPLOYMENT["audience"] = None if surface in (None, "combined") else "user"
     return _DEPLOYMENT["audience"]
 

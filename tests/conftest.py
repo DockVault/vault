@@ -517,8 +517,10 @@ class ApiClient:
         receipt it carries that was earned here is replaced by the same one earned there."""
         if not self._serves_the_administration_elsewhere():
             return None
+        administrator = (self.user or {}).get("role") == "admin"
         if not (request_is_for_the_administration(verb, path, kw)
-                or (self.user or {}).get("role") == "admin" and asks_about_another_account(verb, path, self.user)):
+                or administrator and (asks_about_another_account(verb, path, self.user)
+                                      or administrator_acts_there())):
             return None
         side = self.administration()
         headers = kw.get("headers") or {}
@@ -816,6 +818,28 @@ def deployment_kind() -> str:
     return _DEPLOYMENT_KIND["kind"]
 
 
+def personal() -> bool:
+    """Whether the stack under test is a personal deployment (DEPLOYMENT_PROFILE=personal). A test one step of which
+    is answered otherwise there asserts that answer at that step, and runs the rest as it is."""
+    return deployment_kind() == PERSONAL
+
+
+# What a personal deployment answers at such a step, as the app words it (app/core/deployment_profile.py,
+# app/core/access_notices.py).
+TEMPORARY_CREDENTIALS_OFF = "Temporary credentials are not offered on this deployment"
+LIMITS_SET_FROM_THE_HOST = "a person's limits and extras are set from the host"
+MAKER_NOT_RECORDED = "who created it is not recorded"
+PASSWORD_THEIR_OWN = "its password is their own"
+
+
+def kept_out_of_the_administration(client, answer):
+    """On a personal deployment, ``answer`` to a request of the administration's that ``client`` sent: the
+    administration did not let its account in (it may not act there), so the request stayed at the web address,
+    which serves no route of the administration (404). Asserts both."""
+    assert client.administration() is None, "the administration let in an account that may not act there"
+    assert answer.status_code == 404 and answer.json().get("detail") == "Not Found", answer.text
+
+
 _ROUTE_PATTERNS = []
 
 
@@ -907,6 +931,16 @@ NO_TEMPORARY_CREDENTIALS = ("DEPLOYMENT_PROFILE=personal: no temporary credentia
 NO_DEPARTMENT_ACCESS = ("DEPLOYMENT_PROFILE=personal: share_with_contacts_only, so a department cannot be given a "
                         "vault's access (403)")
 INVITES_PINNED = "DEPLOYMENT_PROFILE=personal: invite_enabled is pinned by the profile, so a save of it is refused"
+ADDRESS_FROM_THE_HOST = ("DEPLOYMENT_PROFILE=personal: an invitation is made from the host with its address, checked "
+                         "as it is made (ASCII, the sign-up domain rules, an address in use), and its acceptance takes "
+                         "that address alone, so none leaves its address to its invitee (tests/test_host_accounts.py "
+                         "asserts the host's checks)")
+SWITCH_LEAVES_THE_HOSTS = ("DEPLOYMENT_PROFILE=personal: invite_enabled is pinned off, and an invitation made from the "
+                           "host stands whatever it says (tests/test_host_accounts.py asserts one is accepted with it "
+                           "off), so no invitation is turned off by it")
+NO_ADMINISTRATORS_INVITATION = ("DEPLOYMENT_PROFILE=personal: invitations are made from the host, for the role user "
+                                "alone (invite_enabled is pinned off, so an administrator makes none), so none makes "
+                                "an administrator")
 SIGNUP_PINNED = "DEPLOYMENT_PROFILE=personal: signup_enabled is pinned off by the profile, so a save of it is refused"
 NOTE_LINKS_PINNED = ("DEPLOYMENT_PROFILE=personal: public_note_links_enabled is pinned on by the profile, so the test "
                      "cannot switch note links off")
@@ -933,8 +967,6 @@ ACCOUNTS_FROM_HOST = ("DEPLOYMENT_PROFILE=personal: accounts are made from the h
                       "before the body is read")
 NOT_SERVED_HERE = ("ADMIN_SURFACE=on_demand: the web address serves no route of the administration, so it answers a "
                    "person's request for one 404 (the test expects the administration's 403)")
-ADMINISTRATOR_AS_A_PERSON = ("ADMIN_SURFACE=on_demand: at the web address an administrator acts as a person, so it "
-                             "has no administrator's power over another person's vault there")
 SIGNAL_AT_THE_ADMINISTRATION = ("ADMIN_SURFACE=on_demand: the Activity signal goes only to sockets of the "
                                 "administration's own address, and the test listens at the web address")
 ROUTERS_NOT_SERVED_HERE = ("ADMIN_SURFACE=on_demand: the routers the test compares include the administration's, which "
@@ -960,21 +992,8 @@ ADMIN_ACCESS_LISTED = ("ADMIN_SURFACE=on_demand: the administration on demand ne
 METRICS_PER_PROCESS = ("ADMIN_SURFACE=on_demand: the monitoring metrics are answered by the administration's own "
                        "process, which counts the transfers it serves, and the test's downloads are served by the "
                        "web process")
-DELETED_WITH_DATA = ("DEPLOYMENT_PROFILE=personal: a person is deleted by the host command with their data "
-                     "(delete-person --with-data), so what refuses it is the vault's legal hold, not that the account "
-                     "still owns a vault")
 EXTRAS_FROM_HOST = ("DEPLOYMENT_PROFILE=personal: a person's extras (zero-knowledge vaults, public links) are set from "
                     "the host and are off by default, so the account the test acts as has no zero-knowledge vaults")
-LIMIT_FIELD_REFUSED = ("DEPLOYMENT_PROFILE=personal: a person's limits are set from the host, so a save that carries a "
-                       "limit field (storage_quota_gb), even unchanged, is refused (the administration's form leaves "
-                       "it out there)")
-ROLE_GIVEN_AFTERWARDS = ("DEPLOYMENT_PROFILE=personal: an account is made by a host invitation as a user and given "
-                         "any other role at the administration afterwards, a change of role that writes a "
-                         "permissions_reset_for_role row of its own")
-SESSION_OF_THE_MAKING = ("DEPLOYMENT_PROFILE=personal: an account is made by a host invitation its person accepts "
-                         "and signs in to, to become a contact of the people made beside it; that session stays "
-                         "(the people made after ask from it), so the account holds one more session than one made "
-                         "by POST /users")
 SCENARIO_ON_THE_USER_SURFACE = ("ADMIN_SURFACE=on_demand: the scenario runs an administrator's step in a process of "
                                 "the web container, which serves the user surface, where an administrator acts as a "
                                 "person, so the step is refused (403 Access denied); there the administration's own "
@@ -1023,18 +1042,12 @@ PEOPLE_AND_ADMINISTRATION_IN_ONE_TEST = ("ADMIN_SURFACE=on_demand: the test open
 HAS_SIGNED_IN = ("DEPLOYMENT_PROFILE=personal: a person arrives by a host invitation and the suite signs them in "
                  "to make them a contact of the people they share with, so no account the test makes has never "
                  "signed in, the case the test reads")
-HEALTH_NAMES_THE_ADMINISTRATION = ("ADMIN_SURFACE=on_demand: /health also says whether the administration runs "
-                                   "now (admin_surface), a key the exact set of keys the test expects does not hold")
 
 PERSONAL_SKIPS = {
     "tests/test_access_changes_are_audited.py::test_a_group_grant_records_the_level_written_and_refuses_one_it_"
     "cannot_grant": NO_DEPARTMENT_ACCESS,
     "tests/test_access_changes_are_audited.py::test_revoking_group_access_is_recorded_once_and_only_when_it_happened":
         NO_DEPARTMENT_ACCESS,
-    "tests/test_access_notices_live.py::test_an_administrators_grant_tells_the_owner_in_its_own_transaction_and_by_"
-    "email": ADMINISTRATOR_AS_A_PERSON,
-    "tests/test_access_notices_live.py::test_a_grant_by_someone_other_than_the_owner_never_writes_the_compliance_"
-    "records_marker": ADMINISTRATOR_AS_A_PERSON,
     "tests/test_access_notices_live.py::test_the_department_paths_each_tell_the_owner_in_the_changes_transaction":
         NO_DEPARTMENT_ACCESS,
     "tests/test_account_change_notices_live.py::test_the_user_is_told_in_the_app[ssh key]": NO_SSH_KEYS,
@@ -1110,10 +1123,6 @@ PERSONAL_SKIPS = {
     "tests/test_api_extend_expiry.py::test_every_item_carries_its_extend_ceiling_and_a_refusal_reads_as_a_date":
         NO_SHARE_BY_LINK,
     "tests/test_api_extend_expiry.py::test_a_link_is_extended_only_while_it_could_still_be_made": RECEIVERS_PINNED,
-    "tests/test_api_extend_expiry.py::test_an_administrator_who_extends_a_users_public_or_upload_link_gets_only_the_"
-    "expiry": ADMINISTRATOR_AS_A_PERSON,
-    "tests/test_api_extend_expiry.py::test_an_administrator_who_extends_another_persons_note_link_gets_no_content":
-        ADMINISTRATOR_AS_A_PERSON,
     "tests/test_api_files.py::test_upload_session_maintenance_requires_admin": NOT_SERVED_HERE,
     "tests/test_api_files.py::test_file_password_is_a_header_not_a_url_query": NO_API_DESCRIPTION,
     "tests/test_api_get_started.py::test_only_an_administrator_reads_or_writes_it": NOT_SERVED_HERE,
@@ -1131,13 +1140,6 @@ PERSONAL_SKIPS = {
     "tests/test_api_permissions.py::test_dashboard_toggle_is_a_real_runtime_guard": NOT_SERVED_HERE,
     "tests/test_api_permissions.py::test_non_admin_cannot_grant": NOT_SERVED_HERE,
     "tests/test_api_permissions.py::test_non_admin_cannot_list_groups": NOT_SERVED_HERE,
-    "tests/test_api_permissions.py::test_get_user_permissions": ADMINISTRATOR_AS_A_PERSON,
-    "tests/test_api_permissions.py::test_grant_adds_transitive_dependencies_and_revoke_cascades":
-        ADMINISTRATOR_AS_A_PERSON,
-    "tests/test_api_permissions.py::test_permission_change_rolls_back_when_audit_insert_fails":
-        ADMINISTRATOR_AS_A_PERSON,
-    "tests/test_api_permissions.py::test_vault_permission_grant_cannot_escalate_to_user_directory":
-        ADMINISTRATOR_AS_A_PERSON,
     "tests/test_api_permissions.py::test_temp_admin_cannot_use_permission_admin_surface": NO_TEMPORARY_CREDENTIALS,
     "tests/test_api_notifications.py::test_temp_login_notifies_owner": NO_TEMPORARY_CREDENTIALS,
     "tests/test_api_notifications.py::test_temp_session_owns_no_notifications": NO_TEMPORARY_CREDENTIALS,
@@ -1252,7 +1254,6 @@ PERSONAL_SKIPS = {
     "": NO_TEMPORARY_CREDENTIALS,
     "tests/test_api_sign_out.py::test_a_session_that_has_ended_is_refused_without_clear_site_data":
         NO_TEMPORARY_CREDENTIALS,
-    "tests/test_api_sign_out.py::test_a_signed_out_token_is_refused_everywhere_a_token_is_accepted": ROUTE_ASKED_HERE,
     "tests/test_api_sign_out.py::test_a_temporary_credentials_web_session_ends_and_frees_its_slot":
         NO_TEMPORARY_CREDENTIALS,
     "tests/test_api_sign_out.py::test_no_other_token_of_the_account_uses_up_the_sign_out_of_its_live_session[a-temporar"
@@ -1353,7 +1354,7 @@ PERSONAL_SKIPS = {
     "tests/test_api_tempcreds.py::test_total_lifetime_never_below_validity": NO_TEMPORARY_CREDENTIALS,
     "tests/test_api_test_email.py::test_test_email_requires_admin": NOT_SERVED_HERE,
     "tests/test_api_update_settings.py::test_update_endpoints_admin_only": NOT_SERVED_HERE,
-    "tests/test_api_upload_policy.py": LIMITS_FROM_HOST,
+    "tests/test_api_upload_policy.py::test_max_file_size_setting_enforced": LIMITS_FROM_HOST,
     "tests/test_api_user_preferences_activity.py::test_a_temporary_credential_cannot_change_them_for_the_account":
         NO_TEMPORARY_CREDENTIALS,
     "tests/test_api_user_search.py::test_directory_search_scope_validation": DIRECTORY_PINNED,
@@ -1453,8 +1454,6 @@ PERSONAL_SKIPS = {
     "tests/test_file_info_and_sort.py::test_share_recipient_does_not_see_member_usernames": NO_SHARE_BY_LINK,
     "tests/test_file_info_and_sort.py::test_view_only_share_recipient_gets_no_hash": NO_SHARE_BY_LINK,
     "tests/test_granted_by.py::test_a_department_grant_names_who_granted_it": NO_DEPARTMENT_ACCESS,
-    "tests/test_hold_refusals_live.py::test_a_custodians_account_is_kept_while_the_cases_hold_stands":
-        DELETED_WITH_DATA,
     "tests/test_host_operator_zk_status_live.py::test_a_force_kept_after_the_plan_dropped_zero_knowledge_refuses_no_sta"
     "ndard_vault": EXTRAS_FROM_HOST,
     "tests/test_id_scope_enforcement.py::test_chunked_resume_is_folder_aware": NO_TEMPORARY_CREDENTIALS,
@@ -1471,37 +1470,30 @@ PERSONAL_SKIPS = {
         NO_TEMPORARY_CREDENTIALS,
     "tests/test_inflight_upload_markers_live.py::test_a_sigkilled_client_removes_the_marker_before_the_ttl":
         NO_TEMPORARY_CREDENTIALS,
-    "tests/test_invite_accept.py": INVITES_PINNED,
+    "tests/test_invite_accept.py::test_accept_body_email_is_ascii_and_domain_gated": ADDRESS_FROM_THE_HOST,
+    "tests/test_invite_accept.py::test_email_required_when_invite_has_none_and_policy_requires": ADDRESS_FROM_THE_HOST,
+    "tests/test_invite_accept.py::test_email_in_use_rejected_at_accept": ADDRESS_FROM_THE_HOST,
+    "tests/test_invite_accept.py::test_disabled_after_mint_is_not_acceptable": SWITCH_LEAVES_THE_HOSTS,
+    "tests/test_invite_accept.py::test_accepting_an_administrators_invitation_records_who_invited":
+        NO_ADMINISTRATORS_INVITATION,
+    "tests/test_invite_accept.py::test_an_administrators_invitation_goes_with_its_inviter":
+        NO_ADMINISTRATORS_INVITATION,
+    "tests/test_invite_accept.py::test_an_administrators_invitation_left_pending_by_a_departed_inviter_is_refused":
+        NO_ADMINISTRATORS_INVITATION,
     "tests/test_invites.py": INVITES_PINNED,
     "tests/test_invites_resend.py": INVITES_PINNED,
-    "tests/test_last_admin_live.py::test_an_administrator_cannot_change_their_own_role_deactivate_or_lock_themselves":
-        LIMIT_FIELD_REFUSED,
-    "tests/test_legal_holds_live.py::test_a_demoted_placer_no_longer_releases_the_hold_alone": PERSON_NOT_ADMITTED,
     "tests/test_legal_holds_live.py::test_a_hold_is_refused_while_an_sftp_server_of_another_version_runs": NO_SFTP,
-    "tests/test_legal_holds_live.py::test_an_auditor_whose_right_was_revoked_no_longer_releases_the_hold_alone":
-        NOT_SERVED_HERE,
     "tests/test_managed_settings_live.py::test_a_user_and_no_session_are_refused": PERSON_NOT_ADMITTED,
     "tests/test_name_reveal_live.py::test_a_vault_with_a_password_is_refused_and_only_an_auditor_reveals":
         PERSON_NOT_ADMITTED,
     "tests/test_name_reveal_live.py::test_reveals_at_once_in_one_vault_tell_its_owner_once_and_all_succeed":
         ROUTE_ASKED_HERE,
-    "tests/test_no_self_granted_access_live.py::test_an_admin_cannot_grant_themselves_another_persons_vault":
-        ADMINISTRATOR_AS_A_PERSON,
-    "tests/test_no_self_granted_access_live.py::test_a_second_admin_can_grant_the_first_who_may_then_lower_but_not_rais"
-    "e_it": ADMINISTRATOR_AS_A_PERSON,
-    "tests/test_no_self_granted_access_live.py::test_an_admin_can_still_grant_other_people": ADMINISTRATOR_AS_A_PERSON,
     "tests/test_no_self_granted_access_live.py::test_the_owner_can_still_share": NO_DEPARTMENT_ACCESS,
-    "tests/test_no_self_granted_access_live.py::test_an_admin_cannot_reach_a_vault_through_a_department":
-        NO_DEPARTMENT_ACCESS,
     "tests/test_no_self_granted_access_live.py::test_an_admin_cannot_reach_a_shared_file_by_joining_its_department":
         NO_SHARE_BY_LINK,
     "tests/test_no_self_granted_access_live.py::test_a_share_that_has_ended_does_not_stop_the_join": NO_SHARE_BY_LINK,
-    "tests/test_no_self_granted_access_live.py::test_an_admin_cannot_drop_their_own_row_to_get_their_departments_wider_"
-    "access": NO_DEPARTMENT_ACCESS,
-    "tests/test_no_self_granted_access_live.py::test_an_admin_can_still_drop_their_own_row_when_it_only_narrows":
-        ADMINISTRATOR_AS_A_PERSON,
-    "tests/test_operation_cancellation.py::test_interactive_admin_can_cancel_another_users_operation":
-        ADMINISTRATOR_AS_A_PERSON,
+    "tests/test_no_self_granted_access_live.py::test_an_admin_cannot_drop_their_own_row_to_get_their_departments_"
+    "wider_access": NO_DEPARTMENT_ACCESS,
     "tests/test_operation_cancellation.py::test_temp_admin_does_not_inherit_admin_override": NO_TEMPORARY_CREDENTIALS,
     "tests/test_operation_cancellation.py::test_temp_operation_requires_exact_originating_credential":
         NO_TEMPORARY_CREDENTIALS,
@@ -1512,13 +1504,6 @@ PERSONAL_SKIPS = {
         NO_TEMPORARY_CREDENTIALS,
     "tests/test_request_body_limit_live.py::test_a_device_sync_still_works": NO_SFTP,
     "tests/test_retention_screen_live.py::test_a_user_and_no_session_are_refused": PERSON_NOT_ADMITTED,
-    "tests/test_revoke_idle_sessions_live.py::test_terminating_sessions_ends_an_idle_one": SESSION_OF_THE_MAKING,
-    "tests/test_role_change_permissions_live.py::test_a_demoted_administrator_loses_the_permission_to_manage_users":
-        ROLE_GIVEN_AFTERWARDS,
-    "tests/test_role_change_permissions_live.py::test_an_administrator_made_an_external_user_keeps_no_permission":
-        ROLE_GIVEN_AFTERWARDS,
-    "tests/test_role_change_permissions_live.py::test_a_promotion_and_a_demotion_come_back_to_a_users_permissions":
-        PERSON_NOT_ADMITTED,
     "tests/test_same_name_uploads_live.py::test_sftp_is_refused_while_a_browser_upload_holds_the_name":
         NO_TEMPORARY_CREDENTIALS,
     "tests/test_same_name_uploads_live.py::test_a_browser_upload_is_refused_while_sftp_holds_the_name":
@@ -1817,24 +1802,11 @@ PERSONAL_SKIPS = {
     "tests/test_ui_widths.py::test_a_recipients_shared_section_and_shared_vaults_fit_the_screen": NO_SHARE_BY_LINK,
     "tests/test_ui_widths.py::test_the_users_page_with_a_pending_invitation_does_not_scroll_sideways":
         INVITATIONS_FROM_HOST,
-    "tests/test_ui_zk_rekey_notice.py::test_the_notice_rotates_a_team_vault_whose_member_was_removed_without_a_"
-    "rotation": ADMINISTRATOR_AS_A_PERSON,
-    "tests/test_ui_zk_rekey_notice.py::test_the_notice_is_not_shown_to_a_key_holder_who_cannot_manage_the_vault":
-        ADMINISTRATOR_AS_A_PERSON,
-    "tests/test_ui_zk_rekey_notice.py::test_a_key_holder_removing_themselves_never_rotates": ADMINISTRATOR_AS_A_PERSON,
     "tests/test_ui_storage_quota.py::test_editing_a_user_quota_writes_the_override": LIMITS_FROM_HOST,
     "tests/test_ui_storage_quota.py::test_unlimited_is_a_distinct_choice_from_inherit": LIMITS_FROM_HOST,
-    "tests/test_upgrade_health_honesty.py::test_the_live_health_body_reports_a_schema_state":
-        HEALTH_NAMES_THE_ADMINISTRATION,
     "tests/test_upload_session_principal.py": NO_TEMPORARY_CREDENTIALS,
     "tests/test_value_removal_live.py::test_a_user_and_no_session_are_refused": NOT_SERVED_HERE,
     "tests/test_vault_last_access_live.py::test_an_sftp_listing_records_its_opening": NO_SFTP,
-    "tests/test_vault_owner_not_revocable_live.py::test_a_keyless_manager_and_an_admin_cannot_remove_the_owner":
-        ADMINISTRATOR_AS_A_PERSON,
-    "tests/test_vault_owner_not_revocable_live.py::test_the_owner_of_a_standard_vault_cannot_be_removed_either":
-        ADMINISTRATOR_AS_A_PERSON,
-    "tests/test_vault_owner_not_revocable_live.py::test_removing_someone_who_is_not_a_member_leaves_their_key_alone":
-        ADMINISTRATOR_AS_A_PERSON,
     "tests/test_web_door_refuses_device_credentials.py::test_wrong_password_is_indistinguishable_across_credential_"
     "kinds": NO_TEMPORARY_CREDENTIALS,
     "tests/test_websocket_guard_live.py::test_a_sign_in_opens_the_socket_and_the_activity_signal_still_arrives":
@@ -1844,21 +1816,10 @@ PERSONAL_SKIPS = {
     "tests/test_zk_key_proof_challenge_live.py::test_create_is_checked_as_creating_a_vault_is": ZERO_KNOWLEDGE_PINNED,
     "tests/test_zk_key_proof_challenge_live.py::test_a_temporary_credential_cannot_ask_to_set_up_or_reset":
         NO_TEMPORARY_CREDENTIALS,
-    "tests/test_zk_key_proof_live.py::test_bootstrap_is_refused_to_everyone_else": NO_TEMPORARY_CREDENTIALS,
     "tests/test_zk_key_proof_live.py::test_a_temporary_session_cannot_reset_a_key": NO_TEMPORARY_CREDENTIALS,
     "tests/test_zk_notices_live.py::test_a_key_set_up_with_the_password_an_administrator_chose_is_flagged":
         OWN_PASSWORD,
     "tests/test_zk_passphrase_change.py::test_passphrase_change_blocked_for_temp_credential": NO_TEMPORARY_CREDENTIALS,
-    "tests/test_zk_rekey_key_holder_live.py::test_an_admin_without_the_key_cannot_rotate_it_and_the_owner_can":
-        ADMINISTRATOR_AS_A_PERSON,
-    "tests/test_zk_rekey_key_holder_live.py::test_an_admin_without_the_team_key_cannot_rotate_a_hierarchical_vault":
-        ADMINISTRATOR_AS_A_PERSON,
-    "tests/test_zk_rekey_key_holder_live.py::test_a_removal_without_a_rotation_is_owed_to_the_key_holder":
-        ADMINISTRATOR_AS_A_PERSON,
-    "tests/test_zk_rekey_key_holder_live.py::test_a_member_cannot_be_rotated_out_by_themselves":
-        ADMINISTRATOR_AS_A_PERSON,
-    "tests/test_zk_rekey_key_holder_live.py::test_an_admin_without_the_key_cannot_mint_the_name_index_key":
-        ADMINISTRATOR_AS_A_PERSON,
     "tests/test_zk_unsealed_count.py::test_zk_unsealed_count_is_admin_only": NOT_SERVED_HERE,
     "tests/test_zk_vault_type_scope.py": NO_TEMPORARY_CREDENTIALS,
     "tests/test_activity_auditor_live.py::test_an_auditor_reads_the_log_but_not_the_live_views_and_is_recorded_once":
@@ -1948,6 +1909,8 @@ ADMINISTRATION_PAGES = {
     "tests/test_ui_users_sort.py": "Users",
     "tests/test_ui_value_removal.py": "Settings, Activity and records",
     "tests/test_ui_zk_idle_lock.py": "Settings, Zero-knowledge vaults",
+    "tests/test_ui_zk_rekey_notice.py::test_a_key_holder_removing_themselves_never_rotates":
+        "A vault's members, by an administrator who removes their own access",
     "tests/test_ui_app_socket.py::test_the_live_monitor_and_the_settings_audit_log_are_gone":
         "the administrators' sidebar items",
     "tests/test_ui_branding.py::test_admin_branding_editor_saves_live": "Settings, Branding",
@@ -2067,7 +2030,7 @@ def put_back_settings(item, administrator, on_teardown):
 # Files of ADMINISTRATION_PAGES whose tests make their browser context themselves, from the BASE_URL they import:
 # there it names the administration's address while such a test runs (they use it for nothing else).
 OWN_BROWSER_CONTEXT = {"tests/test_ui_activity_case_unlock.py", "tests/test_ui_case_export_download.py",
-                       "tests/test_ui_compliance.py"}
+                       "tests/test_ui_compliance.py", "tests/test_ui_zk_rekey_notice.py"}
 
 
 def place_the_browser(item, on_teardown=None):
@@ -2222,6 +2185,38 @@ def recent_people() -> int:
     import types
     listed = _listed(MORE_CONTACTS, types.SimpleNamespace(nodeid=_RUNNING.get("test") or _RUNNING["file"]))
     return listed or RECENT_PEOPLE
+
+
+# Tests of what an administrator may and may not do to another person's vaults, access and links. On such a
+# deployment an administrator holds that power at the administration alone (at the web address it acts as a
+# person), and the administration serves every route, so while one of these runs an administrator's client sends
+# every request there. Listed as PERSONAL_SKIPS is, each with what it guards.
+ADMINISTRATOR_THERE = {
+    "tests/test_access_notices_live.py::test_an_administrators_grant_tells_the_owner_in_its_own_transaction_and_by_"
+    "email": "an administrator's grant",
+    "tests/test_access_notices_live.py::test_a_grant_by_someone_other_than_the_owner_never_writes_the_compliance_"
+    "records_marker": "an administrator's grant",
+    "tests/test_api_extend_expiry.py::test_an_administrator_who_extends_a_users_public_or_upload_link_gets_only_the_"
+    "expiry": "an administrator's extension",
+    "tests/test_api_extend_expiry.py::test_an_administrator_who_extends_another_persons_note_link_gets_no_content":
+        "an administrator's extension",
+    "tests/test_api_permissions.py::test_get_user_permissions": "permissions",
+    "tests/test_api_permissions.py::test_grant_adds_transitive_dependencies_and_revoke_cascades": "permissions",
+    "tests/test_api_permissions.py::test_permission_change_rolls_back_when_audit_insert_fails": "permissions",
+    "tests/test_api_permissions.py::test_vault_permission_grant_cannot_escalate_to_user_directory": "permissions",
+    "tests/test_no_self_granted_access_live.py": "no self-granted access",
+    "tests/test_operation_cancellation.py::test_interactive_admin_can_cancel_another_users_operation":
+        "an administrator's cancellation",
+    "tests/test_ui_zk_rekey_notice.py": "the rotation of a zero-knowledge vault",
+    "tests/test_vault_owner_not_revocable_live.py": "the owner is not revocable",
+    "tests/test_zk_rekey_key_holder_live.py": "the rotation of a zero-knowledge vault",
+}
+
+
+def administrator_acts_there() -> bool:
+    """Whether the running test is listed in ADMINISTRATOR_THERE."""
+    import types
+    return bool(_listed(ADMINISTRATOR_THERE, types.SimpleNamespace(nodeid=_RUNNING.get("test") or _RUNNING["file"])))
 
 
 # Three settings are kept for five seconds by each process that reads them (app/core/settings_store.py): a save at

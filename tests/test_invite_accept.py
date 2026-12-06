@@ -12,7 +12,8 @@ import subprocess
 
 import pytest
 
-from conftest import ApiClient, unique
+import conftest
+from conftest import ApiClient, host_command, unique
 
 pytestmark = pytest.mark.integration
 
@@ -44,12 +45,19 @@ def restorable(snap):
     return {k: (False if k.startswith("require_") and v is None else v) for k, v in snap.items()}
 
 
+def _from_the_host():
+    """Whether people arrive by an invitation made from the host alone (DEPLOYMENT_PROFILE=personal): there the
+    invitation switch is pinned off, and the invitations the tests accept are made from the host."""
+    return conftest.deployment_kind() == conftest.PERSONAL
+
+
 @pytest.fixture
 def invites_on(admin):
     before = admin.get("/settings").json()
     snap = restorable({k: before.get(k) for k in (ACCOUNT_KEYS + PW_KEYS)})
+    switch = {} if _from_the_host() else {"invite_enabled": True}
     r = admin.put("/settings", json={
-        "invite_enabled": True, "invite_ttl_hours": 48,
+        **switch, "invite_ttl_hours": 48,
         "email_requirement": "optional", "signup_email_domain_mode": "off", "signup_email_domains": []})
     assert r.status_code == 200, r.text
     yield
@@ -58,9 +66,24 @@ def invites_on(admin):
 
 
 def _mint(admin, **body):
+    if _from_the_host():
+        return _made_from_the_host(**body)
     r = admin.post("/invites", json=body)
     assert r.status_code == 200, r.text
     return r.json()          # includes token + token_prefix
+
+
+def _made_from_the_host(username, role="user", email=None):
+    """An invitation made from the host (python -m app.core.host_operator invite), with what the tests read of one
+    POST /invites made: its token and username, and its id and token_prefix from its row. Always with an address."""
+    assert role == "user", "the host invites people for the role user alone"
+    code, inv = host_command("invite", "--username", username, "--email", email or f"{username}@example.com",
+                             "--ttl-hours", "48")
+    assert code == 0 and inv.get("token"), inv
+    row = _psql(f"SELECT id::text || '|' || token_prefix FROM account_invitations WHERE username={_q(username)} "
+                "ORDER BY expires_at DESC LIMIT 1")
+    inv["id"], inv["token_prefix"] = row.split("|")
+    return inv
 
 
 def _anon():

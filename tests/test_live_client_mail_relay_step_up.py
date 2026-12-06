@@ -18,6 +18,12 @@ from conftest import ApiClient
 
 pytestmark = pytest.mark.unit
 
+
+@pytest.fixture(autouse=True)
+def _a_combined_deployment(monkeypatch):
+    """The client as it is where one address serves both, whatever stack the environment names."""
+    monkeypatch.setattr(conftest, "_DEPLOYMENT_KIND", {"kind": conftest.DEFAULT})
+
 STEP_UP = {"detail": {"second_factor_required": True, "action": "admin.mail_relay.write",
                       "reason": "step_up_required", "methods": ["password"]}}
 OTHER_STEP_UP = {"detail": {"second_factor_required": True, "action": "admin.auth_policy.write",

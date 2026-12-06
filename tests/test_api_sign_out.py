@@ -46,7 +46,7 @@ from _sign_out_helpers import claims as _claims, expired_copy as _expired_copy, 
 from _sign_out_helpers import redis_cli, session_digest, shipped_auth_limit
 from _sign_out_helpers import session_row as _row, sign_outs_recorded as _sign_outs_recorded
 from _sf_helpers import enroll_totp
-from conftest import BASE_URL, unique
+from conftest import BASE_URL, personal, unique
 
 pytestmark = pytest.mark.integration
 
@@ -421,7 +421,12 @@ def test_a_signed_out_token_is_refused_everywhere_a_token_is_accepted(admin):
         begun = _upload(client, vault_id, "b.bin", body)           # an upload begun before the sign-out
         got = _as(token, "GET", f"/vaults/{vault_id}/files/{file_id}/download")
         assert got.status_code == 200 and got.content == body, got.status_code
-        assert _as(token, "GET", "/api/dashboard/stats").status_code == 200
+        stats = _as(token, "GET", "/api/dashboard/stats")
+        if personal():
+            # The web address serves no route of the administration: not found, before the sign-out and after.
+            assert stats.status_code == 404, stats.text
+        else:
+            assert stats.status_code == 200
         live, first = _ws_open(token)
         assert first.get("type") == "connected", first
 
@@ -443,6 +448,9 @@ def test_a_signed_out_token_is_refused_everywhere_a_token_is_accepted(admin):
             "an SFTP temporary credential": _as(token, "POST", "/auth/temp-credentials",
                                                 json={"note": unique("after-sign-out")}),
         }
+        if personal():
+            stats = refused.pop("an administrator's route")
+            assert stats.status_code == 404, stats.text
         assert {what: r.status_code for what, r in refused.items()} == {what: 401 for what in refused}, \
             {what: (r.status_code, r.text[:120]) for what, r in refused.items()}
         assert _closed_within(live, 20), "the socket opened before the sign-out was left open"

@@ -13,7 +13,7 @@ import subprocess
 
 import pytest
 
-from conftest import ApiClient, BASE_URL, skip_if_container_absent
+from conftest import ApiClient, BASE_URL, personal, skip_if_container_absent
 
 pytestmark = pytest.mark.integration
 
@@ -65,7 +65,11 @@ def test_terminating_sessions_ends_an_idle_one(admin, temp_user):
 
     r = admin.post(f"/users/{temp_user['id']}/terminate-sessions")
     assert r.status_code == 200, r.text
-    assert r.json()["terminated_count"] == 1, r.json()
+    if personal():
+        # The person also holds the session they signed in to as they accepted the host's invitation: both end.
+        assert r.json()["terminated_count"] == 2, r.json()
+    else:
+        assert r.json()["terminated_count"] == 1, r.json()
 
     assert idle.get("/users/me").status_code == 401, "the idle session survived terminate-sessions"
     assert _psql(f"SELECT bool_and(revoked) FROM active_sessions WHERE user_id = '{temp_user['id']}'") == "t"

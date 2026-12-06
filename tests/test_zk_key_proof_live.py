@@ -29,8 +29,8 @@ from cryptography.hazmat.primitives.asymmetric import ec
 
 import zk_proof_harness as harness
 from conftest import (
-    ApiClient, ZK_ENC_NAME_STUB, ZK_EPHEMERAL_STUB, ZK_WRAPPED_DEK_STUB, create_zk_vault, ensure_ecc_keypair,
-    post_zk, put_zk, team_public_key, unique,
+    TEMPORARY_CREDENTIALS_OFF, ApiClient, ZK_ENC_NAME_STUB, ZK_EPHEMERAL_STUB, ZK_WRAPPED_DEK_STUB, create_zk_vault,
+    ensure_ecc_keypair, personal, post_zk, put_zk, team_public_key, unique,
 )
 
 pytestmark = pytest.mark.integration
@@ -627,11 +627,16 @@ def test_bootstrap_is_refused_to_everyone_else(admin, people):
         # The owner, proving with a key that is not their identity key.
         _refused(put_zk(oc, path, json=_bootstrap_body(vid), roles={"identity": _foreign()}))
         # A temporary session, even of the owner's own account.
-        cred = oc.post("/auth/temp-credentials", json={"note": unique("kpbtemp")}).json()
-        temp = oc.clone_anonymous()
-        temp.login(cred["temp_username"], cred["credential"])
-        r = temp.put(path, json=_bootstrap_body(vid))
-        assert r.status_code == 403, r.text
+        cred = oc.post("/auth/temp-credentials", json={"note": unique("kpbtemp")})
+        if personal():
+            # None is offered there, so no temporary session exists to try.
+            assert cred.status_code == 403 and TEMPORARY_CREDENTIALS_OFF in cred.json()["detail"], cred.text
+        else:
+            cred = cred.json()
+            temp = oc.clone_anonymous()
+            temp.login(cred["temp_username"], cred["credential"])
+            r = temp.put(path, json=_bootstrap_body(vid))
+            assert r.status_code == 403, r.text
         # A team vault: its team public key is its verifier.
         r = put_zk(oc, f"/ecc/vaults/{team_vid}/key-proof", json=_bootstrap_body(team_vid))
         assert r.status_code == 400 and r.json()["reason"] == "zk-key-proof-malformed", r.text

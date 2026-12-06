@@ -31,7 +31,7 @@ import threading
 
 import pytest
 
-from conftest import ApiClient, BASE_URL, skip_if_container_absent
+from conftest import LIMITS_SET_FROM_THE_HOST, ApiClient, BASE_URL, personal, skip_if_container_absent
 
 pytestmark = pytest.mark.integration
 
@@ -118,6 +118,11 @@ def test_an_administrator_cannot_change_their_own_role_deactivate_or_lock_themse
     # Resaving what you already have is not a change: the edit form sends every field.
     r = me.patch(f"/users/{uid}", json={"email": me.account["email"], "role": "admin",
                                         "is_active": True, "storage_quota_gb": None})
+    if personal():
+        # A person's limits are set from the host there, so a save that carries one is refused, and the
+        # administration's form leaves it out: that save is not a change either.
+        assert r.status_code == 403 and LIMITS_SET_FROM_THE_HOST in r.json()["detail"], r.text
+        r = me.patch(f"/users/{uid}", json={"email": me.account["email"], "role": "admin", "is_active": True})
     assert r.status_code == 200, r.text
     r = me.put(f"/api/user-management/users/{uid}", json={"role": "admin", "is_active": True})
     assert r.status_code == 200, r.text
