@@ -463,3 +463,68 @@ process.stdout.write(JSON.stringify(out));
     assert out["noneShape"] == {"wrap": "preview-none text-center text-secondary p-xl",
                                 "icon": ["svg", "icon icon-lg", "true", "#i-file"],
                                 "p1": "mt-sm", "p2": "text-sm"}, out
+
+
+# ---- what a names-only recipient and an administrator are told ------------------------------------
+
+def test_opening_a_file_says_names_only_exactly_when_no_claim_lets_its_recipient_view_files():
+    """The title on a file's name in the list: a preview, or why there is none. It follows the open vault's claims
+    (via_share.preview), not whether the share is view-only."""
+    lifted = _block("function viaShareNoPreview(vault) {", "\n}\n") + _block("function _fileOpenTitle() {", "\n}\n")
+    out = _node("const state = { currentVault: null };\n" + lifted + r"""
+const out = {};
+for (const [name, vault] of [
+    ['own', { id: 'v' }],
+    ['downloadable', { id: 'v', via_share: { view_only: false, preview: true } }],
+    ['viewable', { id: 'v', via_share: { view_only: true, preview: true } }],
+    ['names', { id: 'v', via_share: { view_only: true, preview: false } }],
+    ['unsaid', { id: 'v', via_share: { view_only: true } }],
+]) { state.currentVault = vault; out[name] = _fileOpenTitle(); }
+process.stdout.write(JSON.stringify(out));
+""")
+    names = "Names and sizes only: this share does not let you view the file"
+    assert out == {"own": "Click to preview", "downloadable": "Click to preview", "viewable": "Click to preview",
+                   "names": names, "unsaid": "Click to preview"}, out
+
+
+def test_the_tag_list_says_what_a_view_only_share_under_each_tag_gives():
+    """The administrator's list of share tags: a tag that allows view-only says whether such a share's recipients
+    view files or see names and sizes; a tag that does not allow view-only says neither."""
+    lifted = _block("function renderShareTagsList() {", "\n}\n")
+    stage = r"""
+class El {
+  constructor(tag) { this.tagName = tag; this.children = []; this.style = {}; this.attrs = {}; this.className = '';
+    this.textContent = ''; }
+  setAttribute(k, v) { this.attrs[k] = v; } appendChild(c) { this.children.push(c); }
+  replaceChildren(...c) { this.children = c; } addEventListener() {}
+}
+const host = new El('div');
+global.document = { createElement: (t) => new El(t) };
+const _stEl = (id) => (id === 'share-tags-list' ? host : null);
+const chipColorValue = (c) => c, _svgIcon = () => new El('svg');
+const openShareTagEditor = () => {}, deactivateShareTag = () => {}, reactivateShareTag = () => {};
+const base = { is_active: true, max_lifetime_minutes: 60, default_lifetime_minutes: 30, max_recipients_cap: null,
+               max_downloads_cap: 3, allowed_audiences: ['users'], force_view_only: false, default_view_only: false,
+               auto_enroll_new_users: false };
+let shareTagsCache = [
+  { ...base, id: 'a', name: 'a-viewable', allow_view_only: true, view_only_preview: true },
+  { ...base, id: 'b', name: 'b-names', allow_view_only: true, view_only_preview: false },
+  { ...base, id: 'c', name: 'c-no-view-only', allow_view_only: false, view_only_preview: true },
+];
+"""
+    out = _node(stage + lifted + r"""
+renderShareTagsList();
+const out = {};
+for (const row of host.children) {
+  const [left] = row.children, [named, summary] = left.children;
+  out[row.attrs['data-tag-id']] = { name: named.children.find((c) => c.className === 'font-medium').textContent,
+                                    summary: summary.textContent };
+}
+process.stdout.write(JSON.stringify(out));
+""")
+    assert {k: v["name"] for k, v in out.items()} == {"a": "a-viewable", "b": "b-names", "c": "c-no-view-only"}, out
+    parts = {k: v["summary"].split(" \u00b7 ") for k, v in out.items()}
+    assert parts["a"][-1] == "view-only: viewable", out
+    assert parts["b"][-1] == "view-only: names and sizes", out
+    assert not [p for p in parts["c"] if p.startswith("view-only")], out
+    assert parts["c"] == ["lifetime max 60m (default 30m)", "recipients \u221e", "downloads 3", "audiences: users"], out
