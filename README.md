@@ -390,7 +390,9 @@ one step, use `python dockvault.py down --lock` (removes the containers **and** 
 Before `setup`, `start`, `restart` or `update` recreate the deployment, they ask the image about to start
 whether it starts on your `.env` (in a throwaway container with no volume, given no secret).
 A line the vault would refuse, such as `DEPLOYMENT_PROFILE=personal` beside `RUN_SFTP=1`, is named in the
-vault's own words and the command stops with nothing taken down: the running deployment keeps running. An
+vault's own words and the command stops with nothing taken down: the running deployment keeps running. On a
+deployment built from source, the checkout is built first, so the image asked is the one that would start: it
+stays built and is not started, and a `docker compose up` would meet the same refusal until the line is fixed. An
 image from before 0.37.0 cannot be asked; the command says so and starts as before. A `setup` whose vault
 does not report healthy prints its last log lines and exits with a non-zero status.
 

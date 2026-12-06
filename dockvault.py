@@ -6648,7 +6648,8 @@ class DockVault:
                                          "yellow"))
                     raise SystemExit(1)
             # Before anything is taken down: the image just built or made present is asked whether it starts on .env.
-            self._refuse_what_the_vault_refuses(tail="Nothing was taken down: the deployment keeps running as it is.")
+            self._refuse_what_the_vault_refuses(tail="Nothing was taken down: the deployment keeps running as it is.",
+                                                built=not uses_release_image(self._load_env()))
             self._start_checked = True
         self._tear_down_containers()
         self.start(args)
@@ -7840,14 +7841,15 @@ class DockVault:
         return True
 
     def _refuse_what_the_vault_refuses(self, env=None, tail="Nothing was recreated: the deployment keeps running "
-                                                             "as it is."):
+                                                             "as it is.", built=False):
         """Stop (SystemExit 1, with nothing stopped or recreated) when the image about to start would refuse to start on
         what Compose gives it: each app service `docker compose config` lists is asked with that service's image and
         environment (image_start_refusals), so a .env line the vault refuses (DEPLOYMENT_PROFILE=personal beside
         RUN_SFTP=1, an ADMIN_SURFACE it does not take, ...) is named here, in the vault's own words, rather than by a
         recreated container that does not start. ``env``: the process environment Compose runs with (update's pull
         names the new image there). When the image cannot be asked (an image from before the check, Docker cannot
-        run it), it says so and the start goes on as before."""
+        run it), it says so and the start goes on as before. ``built``: the image asked was just built from the
+        checkout, which a refusal then says (it stays built and is not started)."""
         pal = self.pal
         try:
             r = self._run_dc("config", "--format", "json", timeout=120, **({"env": env} if env else {}))
@@ -7877,6 +7879,10 @@ class DockVault:
         for message in refused:
             print(pal.paint("  The vault would not start: %s" % message, "red"))
         print(pal.paint("  " + tail, "yellow"))
+        if built:
+            print(pal.paint("  The new image is built but not started: the running containers keep the image they run. "
+                            "A `docker compose up` would meet the same refusal until the .env line named above is "
+                            "fixed.", "yellow"))
         raise SystemExit(1)
 
     def _recreate_stack(self, build):
@@ -7904,7 +7910,7 @@ class DockVault:
         else:
             if build and not self._build_checkout():
                 return False
-            self._refuse_what_the_vault_refuses()
+            self._refuse_what_the_vault_refuses(built=build)
         if not self._remove_inactive_profile(inactive):
             return False
         args = ["up", "-d", "--force-recreate", "--remove-orphans"]

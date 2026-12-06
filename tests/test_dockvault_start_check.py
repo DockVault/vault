@@ -166,9 +166,30 @@ def test_start_refuses_what_the_vault_refuses_before_anything_is_built_or_recrea
         tool.start()
     said = _said(capsys)
     assert exc.value.code == 1 and REFUSED in said and "Nothing was recreated" in said, said
+    assert "built but not started" not in said, said             # a release image: nothing was built
     assert asked == ["ghcr.io/dockvault/vault:v0.36.1"]
     assert not _compose(calls, "up") and not _compose(calls, "down") and not _compose(calls, "rm"), calls
     assert (tmp_path / ".env").read_bytes() == before
+
+
+BUILT_NOT_STARTED = ("The new image is built but not started: the running containers keep the image they run. A "
+                     "`docker compose up` would meet the same refusal until the .env line named above is fixed.")
+
+
+@pytest.mark.parametrize("command", ["start", "restart"])
+def test_a_refusal_after_a_source_build_says_the_new_image_is_built_and_not_started(tmp_path, monkeypatch, capsys,
+                                                                                     command):
+    tool, calls, asked = _tool(tmp_path, monkeypatch, *PERSONAL_WITH_SFTP)
+    monkeypatch.setattr(tool, "_refuse_older_build", lambda *a, **k: None)
+    with pytest.raises(SystemExit) as exc:
+        if command == "start":
+            tool.start()
+        else:
+            tool.restart(argparse.Namespace(non_interactive=True))
+    said = _said(capsys)
+    assert exc.value.code == 1 and REFUSED in said and BUILT_NOT_STARTED in said, said
+    assert asked == [dv.LOCAL_IMAGE] and _compose(calls, "build"), calls
+    assert not _compose(calls, "up") and not _compose(calls, "down") and not _compose(calls, "rm"), calls
 
 
 def test_start_asks_the_checkout_it_builds_and_then_starts_it(tmp_path, monkeypatch):
