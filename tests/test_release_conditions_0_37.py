@@ -137,11 +137,6 @@ def test_the_rows_listed_are_every_row_the_vault_keeps_and_the_text_names_each_o
     assert rc.condition("older-releases-refuse-0-37-data")["blocks_rollback"] is True
 
 
-def test_the_computed_keys_are_the_ones_get_settings_adds():
-    from app.core import settings_registry
-    assert rc.COMPUTED == tuple(sorted(settings_registry.COMPUTED_KEYS))
-
-
 def test_the_locked_tokens_are_the_account_policy_and_the_default_limits_which_0_36_1_does_not_know():
     """The tokens 0.37.0 locks that 0.36.x ignores (it has neither registry entry: app/core/policy_settings.py and
     app/core/account_limits.py are new in 0.37.0), and dockvault.py's own copy of them."""
@@ -228,20 +223,6 @@ def test_the_administrations_networks_are_settings_0_36_1_does_not_know():
         assert f"{name}: str" in (ROOT / "app" / "core" / "config.py").read_text(encoding="utf-8"), name
         assert name not in old_config, name
     assert "admin_access_networks" not in _at_0_36_1("app/api/api_server.py")
-
-
-def test_the_computed_keys_the_query_looks_for_are_the_ones_0_36_1_shows_as_saved():
-    """0.36.1's GET /settings sets SET_BY_0_36_1 itself and shows the others as saved. Mutation: a key moved from one
-    list to the other: caught."""
-    old = _at_0_36_1("app/api/api_server.py")
-    assert set(rc.SET_BY_0_36_1) <= set(rc.COMPUTED)
-    for key in rc.SET_BY_0_36_1:
-        assert f'data["{key}"] = ' in old, key
-    for key in rc.ECHOED:
-        assert f'data["{key}"] = ' not in old, key
-        assert f"'{key}'" in rc.DETECT["computed-settings-saved-earlier"], key
-    for key in rc.SET_BY_0_36_1:
-        assert f"'{key}'" not in rc.DETECT["computed-settings-saved-earlier"], key
 
 
 def test_the_force_and_the_invitation_switch_are_read_as_the_code_reads_them():

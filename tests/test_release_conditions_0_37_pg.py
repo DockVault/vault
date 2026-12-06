@@ -99,8 +99,7 @@ def test_each_detect_query_finds_what_was_seeded_and_only_that(engine, monkeypat
     before = _run(engine)
     assert set(before) == set(rc.DETECT)
     for cid in ("older-releases-refuse-0-37-data", "per-person-limits-not-applied",
-                "file-and-upload-links-on-a-personal-deployment", "host-invitations-held-to-the-invitation-switch",
-                "computed-settings-saved-earlier"):
+                "file-and-upload-links-on-a-personal-deployment", "host-invitations-held-to-the-invitation-switch"):
         assert before[cid] == [], cid
     for cid in ("zero-knowledge-extra-not-known", "public-links-extra-not-known",
                 "zero-knowledge-force-applies-to-everyone", "invitations-with-a-drawn-username"):
@@ -121,7 +120,6 @@ def test_each_detect_query_finds_what_was_seeded_and_only_that(engine, monkeypat
     _invitation(db, made_by_host=True, username_drawn=True, revoked_at=datetime.utcnow())
     _invitation(db, made_by_host=True, limits={"vault_limit": 1})
     settings_store.write(db, "global", {"force_zero_knowledge": True, "invite_enabled": False,
-                                        "deployment_profile": "personal", "smtp_configured": True,
                                         "public_file_links_enabled": True})
     db.commit()
     # The administration's networks saved; its host names saved empty (no narrowing); another setting. Its row is
@@ -139,8 +137,6 @@ def test_each_detect_query_finds_what_was_seeded_and_only_that(engine, monkeypat
     assert after["host-invitations-held-to-the-invitation-switch"] == [
         {"host_invitations": "2", "invite_enabled": "false"}]
     assert after["invitations-with-a-drawn-username"] == [{"count": "1"}]
-    # smtp_configured is computed by 0.36.1 itself (shown as it is, not as saved): only deployment_profile is listed.
-    assert after["computed-settings-saved-earlier"] == [{"k": "deployment_profile"}]
     assert after["file-and-upload-links-on-a-personal-deployment"] == []
     # The open invitation with a limit and the saved networks keep their rows: the vault's own code wrote them.
     assert [r["key"] for r in after["older-releases-refuse-0-37-data"]] == ["admin-access-narrowed",

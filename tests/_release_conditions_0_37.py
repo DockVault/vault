@@ -77,30 +77,11 @@ DETECT = {
     "zero-knowledge-force-applies-to-everyone": (
         "SELECT count(*) FROM users u WHERE EXISTS (SELECT 1 FROM system_settings f WHERE f.key = 'global' AND "
         f"f.value->>'force_zero_knowledge' = 'true') AND {_ZK_OFF}"),
-    # Keys GET /settings computes, saved into the general settings by a build before PUT /settings left them out.
-    "computed-settings-saved-earlier": (
-        "SELECT k FROM system_settings s, json_object_keys(s.value) k WHERE s.key = 'global' AND k IN ("
-        "__COMPUTED__) ORDER BY k"),
     # Open host invitations whose username the host drew.
     "invitations-with-a-drawn-username": (
         "SELECT count(*) FROM account_invitations WHERE username_drawn AND accepted_at IS NULL AND revoked_at IS NULL "
         "AND expires_at > (now() AT TIME ZONE 'utc')"),
 }
-# The keys GET /settings computes (app/core/settings_registry.py COMPUTED_KEYS), in order; those 0.36.1's GET
-# /settings sets itself (it starts from the saved values, then writes its own over them); and the others, which it shows
-# as saved: the ones the query looks for.
-COMPUTED = ("access_policy_locked", "brand_assets_missing", "deployment_profile", "deployment_storage_limit_bytes",
-            "deployment_storage_max_gb", "deployment_storage_used_bytes", "discovery_locked",
-            "force_zero_knowledge_in_effect", "person_limits_locked", "public_address_configured",
-            "sftp_effective_max_file_mb", "signup_locked", "smtp_configured", "zero_knowledge_in_effect",
-            "zero_knowledge_switches_locked")
-SET_BY_0_36_1 = ("brand_assets_missing", "deployment_storage_limit_bytes", "deployment_storage_max_gb",
-                 "deployment_storage_used_bytes", "force_zero_knowledge_in_effect", "public_address_configured",
-                 "sftp_effective_max_file_mb", "signup_locked", "smtp_configured", "zero_knowledge_in_effect",
-                 "zero_knowledge_switches_locked")
-ECHOED = tuple(key for key in COMPUTED if key not in SET_BY_0_36_1)
-DETECT["computed-settings-saved-earlier"] = DETECT["computed-settings-saved-earlier"].replace(
-    "__COMPUTED__", ", ".join(f"'{key}'" for key in ECHOED))
 
 # The SETTINGS_LOCKED_KEYS tokens 0.36.x ignores (it warns) and 0.37.0 locks: the groups and the keys of the account
 # policy (app/core/policy_settings.py) and of each person's default limits (app/core/account_limits.py). dockvault.py
@@ -125,7 +106,8 @@ SUMMARY = {
         "(0.36.1 answers it from every network that reaches the web address). 0.36.1 refuses to start while one is "
         "recorded and says how to undo it with 0.37.0; python dockvault.py update refuses to go back unless "
         "--force-downgrade is given. People's own choice has no undo the operator can make: only "
-        "ALLOW_START_ON_NEWER_DATA=true starts 0.36.1, which then ignores it. The check lists the records."),
+        "ALLOW_START_ON_NEWER_DATA=true starts 0.36.1, which then ignores it. The check lists the records; "
+        "python dockvault.py cases --action downgrade-blockers --target 0.36.1 lists them with how to undo each."),
     "zero-knowledge-extra-not-known": (
         "Going back: 0.36.1 knows no zero-knowledge extra, so people not given it (by the host's set-entitlements or "
         "an administrator's edit of the account, or by default: saved off in the settings, or off under the personal "
@@ -137,7 +119,7 @@ SUMMARY = {
         "already own are a record that stops the rollback. The check counts them."),
     "per-person-limits-not-applied": (
         "Going back: 0.36.1 applies none of a person's own vault or file-size limit, does not count what a person's "
-        "vaults store against their storage limit, does not charge a vault's owner for what others write into it, "
+        "vaults store against their storage limit, does not hold what others store into a vault to its owner's limits, "
         "and does not count upload links toward the vault limit; each person's storage limit still applies. The "
         "check counts the people with a limit of their own and says whether stored bytes count and whether the last "
         "start ran the personal profile, which sets both."),
@@ -159,10 +141,6 @@ SUMMARY = {
         "it only of people with the zero-knowledge extra and 0.36.1 asks it of everyone: people without the extra, "
         "who make standard vaults on 0.37.0, must make zero-knowledge vaults there outside an exempt department. The "
         "check counts them where the force is saved; dockvault.py reads .env for the plan's."),
-    "computed-settings-saved-earlier": (
-        "Going back: keys GET /settings computes from 0.37.0 that a build before the release saved into the "
-        "general settings, and that 0.36.1 does not compute itself, are shown by 0.36.1's GET /settings as they were "
-        "saved; they change nothing. The check lists them."),
     "invitations-with-a-drawn-username": (
         "Going back: an open invitation from the host whose username the host drew (user- and eight hex digits) is "
         "accepted on 0.36.1 with that username: the person cannot choose their own there. The check counts them."),
@@ -178,7 +156,6 @@ CONDITIONS = (
     "file-and-upload-links-on-a-personal-deployment",
     "host-invitations-held-to-the-invitation-switch",
     "zero-knowledge-force-applies-to-everyone",
-    "computed-settings-saved-earlier",
     "invitations-with-a-drawn-username",
 )
 # The condition whose rows stop the upgraded deployment going back across the edge.
@@ -202,7 +179,6 @@ READS = {
         "system_settings": {"key", "value"}},
     "zero-knowledge-force-applies-to-everyone": {"users": {"zero_knowledge_entitled"},
                                                  "system_settings": {"key", "value"}},
-    "computed-settings-saved-earlier": {"system_settings": {"key", "value"}},
     "invitations-with-a-drawn-username": {
         "account_invitations": {"username_drawn", "accepted_at", "revoked_at", "expires_at"}},
 }
