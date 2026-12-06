@@ -20,6 +20,7 @@ import requests
 from playwright.sync_api import Page, expect
 
 from conftest import BASE_URL, skip_if_container_absent
+from _users_ui import search_users
 from app.core import surfaces
 
 pytestmark = pytest.mark.ui
@@ -265,6 +266,7 @@ def test_on_the_administration_limits_are_left_to_the_host_and_no_account_is_mad
     page.click("#login-form button[type=submit]")
     expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
     page.click('.sidebar-item[data-section="users"]')
+    search_users(page, name)                                # 50 accounts a page: the one made here, alone
     expect(page.locator("#users-list")).to_contain_text(name, timeout=15000)
     expect(page.locator("#create-user-btn")).to_be_hidden()
     row = page.locator(".exp-row").filter(has_text=name)

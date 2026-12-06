@@ -14,6 +14,7 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from conftest import ApiClient, BASE_URL, unique
+from _users_ui import search_users
 
 pytestmark = pytest.mark.ui
 
@@ -52,8 +53,9 @@ def world(admin):
     sharing_before = admin.get("/settings").json().get("sharing_enabled")
     admin.put("/settings", json={"sharing_enabled": True, "public_note_links_enabled": True})
     import uuid
-    a = admin.create_user(username=unique("ada_lovelace"), role="user")          # two words: "AL"
-    b = admin.create_user(username="bob" + uuid.uuid4().hex[:8], role="user")    # one word: "BO"
+    token = uuid.uuid4().hex[:12]           # in both names, so the Users page's search shows the two of them alone
+    a = admin.create_user(username=f"ada_lovelace_{token}", role="user")         # two words: "AL"
+    b = admin.create_user(username="bob" + token, role="user")                   # one word: "BO"
     group = admin.post("/groups", json={"name": unique("dept")}).json()
     admin.post(f"/groups/{group['id']}/members", json={"user_ids": [a["id"], b["id"]]})
     ca = ApiClient(BASE_URL)
@@ -78,7 +80,7 @@ def world(admin):
     assert cred.status_code == 200, cred.text
     try:
         yield {"a": a, "b": b, "ca": ca, "cb": cb, "vault": vault, "group": group, "share": share.json(),
-               "note_sent": sent.status_code in (200, 201), "cred": cred.json()}
+               "note_sent": sent.status_code in (200, 201), "cred": cred.json(), "token": token}
     finally:
         ca.post(f"/temp-creds/{cred.json()['temp_username']}/delete")
         ca.delete_vault(vault["id"])
@@ -95,8 +97,10 @@ def test_each_list_names_people_with_the_same_chip(page: Page, admin_creds, worl
     _skin_and_theme(page, skin, theme)
     _login(page, admin_creds["username"], admin_creds["password"])
 
-    # Users: the avatar is the chip, coloured by the account; initials from the first two words.
+    # Users: the avatar is the chip, coloured by the account; initials from the first two words. The page shows 50
+    # accounts at a time: the search narrows it to the two, which a stack with more accounts could put on page 2.
     page.click('.sidebar-item[data-section="users"]')
+    search_users(page, world["token"], 2)
     row_a = page.locator(f'#users-list .exp-row[data-id="{a["id"]}"]')
     expect(row_a.locator(CHIP)).to_have_count(1, timeout=15000)
     assert _initials(row_a.locator(CHIP)) == "AL"

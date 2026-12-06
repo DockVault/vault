@@ -14,6 +14,7 @@ from playwright.sync_api import Page, expect
 
 from conftest import ApiClient, BASE_URL, unique
 from _ui_hand_over import replaced
+from _users_ui import search_users
 
 pytestmark = pytest.mark.ui
 
@@ -40,21 +41,27 @@ def no_saved_sort(admin):
 
 @pytest.fixture
 def two_users(admin):
-    a = admin.create_user(username="aaa" + unique("")[1:9], role="user")
-    z = admin.create_user(username="zzz" + unique("")[1:9], role="user")
+    """Two accounts whose names sort first and last, with one token in both: the Users page's search shows the two
+    alone. The page shows 50 accounts at a time, and sorted by name over every account the two would be pages apart
+    on a stack with more than 50."""
+    token = unique("")[1:9]
+    a = admin.create_user(username="aaa" + token, role="user")
+    z = admin.create_user(username="zzz" + token, role="user")
     try:
-        yield a, z
+        yield a, z, token
     finally:
         admin.delete_user(a["id"])
         admin.delete_user(z["id"])
 
 
 def test_users_table_has_the_new_columns_sorts_and_remembers_the_sort(page: Page, admin, admin_creds, two_users, no_saved_sort):
-    a, z = two_users
+    a, z, token = two_users
     _login(page, admin_creds["username"], admin_creds["password"])
     page.click('.sidebar-item[data-section="users"]')
     table = page.locator("#users-list table")
     expect(table).to_be_visible(timeout=15000)
+    # The two accounts alone, both on the one page: a sort keeps the search, and the search keeps the sort.
+    search_users(page, token, 2)
     headers = [h.strip() for h in table.locator("thead th").all_text_contents()]
     assert headers[-2:] == ["Last sign-in", "Created"], headers
     row_a = table.locator(f'.exp-row[data-id="{a["id"]}"]')
@@ -98,6 +105,7 @@ def test_users_table_has_the_new_columns_sorts_and_remembers_the_sort(page: Page
     expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
     page.click('.sidebar-item[data-section="users"]')
     expect(table.locator("thead th", has_text="User")).to_have_attribute("aria-sort", "descending", timeout=15000)
+    search_users(page, token, 2)          # the reload emptied the search; the list is read again, in the kept order
     names = table.locator("tbody tr.exp-row .cell-user-name").all_inner_texts()
     assert names.index(z["_username"]) < names.index(a["_username"])
 

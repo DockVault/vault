@@ -13,6 +13,7 @@ import pytest
 from playwright.sync_api import Page, expect
 from _settings_ui import leave_settings, open_settings, show_advanced
 from _ui_hand_over import expect_reason, replaced
+from _users_ui import search_users
 
 pytestmark = pytest.mark.ui
 
@@ -596,6 +597,7 @@ def test_user_sftp_password_auth_toggle_via_ui(logged_in: Page, admin):
     uid = user["id"]
     try:
         page.click('.sidebar-item[data-section="users"]')
+        search_users(page, user["_username"])
         page.wait_for_selector(f'.exp-row[data-id="{uid}"]', timeout=10000)
         page.click(f'.exp-row[data-id="{uid}"] .exp-toggle')
 
@@ -686,6 +688,7 @@ def test_user_sftp_enabled_toggle_via_ui(logged_in: Page, admin):
     uid = user["id"]
     try:
         page.click('.sidebar-item[data-section="users"]')
+        search_users(page, user["_username"])
         page.wait_for_selector(f'.exp-row[data-id="{uid}"]', timeout=10000)
         page.click(f'.exp-row[data-id="{uid}"] .exp-toggle')
 
@@ -2159,6 +2162,7 @@ def test_user_ssh_key_add_and_delete_via_ui(logged_in: Page, admin):
     pub = _gen_ssh_pubkey()
     try:
         page.click('.sidebar-item[data-section="users"]')
+        search_users(page, user["_username"])
         page.wait_for_selector(f'.exp-row[data-id="{uid}"]', timeout=10000)
         page.click(f'.exp-row[data-id="{uid}"] .exp-toggle')
 

@@ -11,6 +11,7 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from conftest import unique
+from _users_ui import search_users
 
 pytestmark = pytest.mark.ui
 
@@ -71,6 +72,7 @@ def test_change_user_password_shows_the_rule_and_refuses_what_it_forbids(page: P
     try:
         _login(page, admin_creds)
         _open_users(page)
+        search_users(page, u["_username"])
         page.click(f'#users-list .exp-row[data-id="{u["id"]}"] .exp-toggle')  # the actions sit in the row's details
         page.click(f'.change-password-btn[data-user-id="{u["id"]}"]')
         expect(page.locator("#change-password-modal.active")).to_be_visible()
