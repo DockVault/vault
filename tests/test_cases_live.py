@@ -41,14 +41,19 @@ def world(admin):
         try:
             yield {"admins": admins, "uma": (uma, uma_c, codes), "olga": (olga, olga_c, vid), "cases": made}
         finally:
-            for cid in made:
-                psql(f"UPDATE legal_hold_vaults SET released_at = now() WHERE case_id = '{cid}' AND released_at IS NULL")
-            for table in ("held_files", "held_folders", "held_name_history"):
-                psql(f"DELETE FROM {table} WHERE vault_id = '{vid}'")
-            for cid in made:
-                psql(f"DELETE FROM compliance_cases WHERE id = '{cid}'")
-            in_api_container("from app.core import legal_hold_marker\nlegal_hold_marker.check_at_start()\n")
+            _forget(made, vid)
             forget_grants(uma["id"])
+
+
+def _forget(case_ids, vid):
+    """Release and remove the cases ``case_ids``, with their holds and what they kept of the vault ``vid``."""
+    for cid in case_ids:
+        psql(f"UPDATE legal_hold_vaults SET released_at = now() WHERE case_id = '{cid}' AND released_at IS NULL")
+    for table in ("held_files", "held_folders", "held_name_history"):
+        psql(f"DELETE FROM {table} WHERE vault_id = '{vid}'")
+    for cid in case_ids:
+        psql(f"DELETE FROM compliance_cases WHERE id = '{cid}'")
+    in_api_container("from app.core import legal_hold_marker\nlegal_hold_marker.check_at_start()\n")
 
 
 def _ask(world, **extra):
@@ -354,22 +359,28 @@ def test_an_administrator_the_case_names_sees_nothing_of_it_pending_or_active(wo
     from _account_change_helpers import second_admin
     with second_admin(admin, independent=True) as (otto, otto_c):
         case = _ask(world, named_user_ids=[otto["id"]], hold=True)
-        for when in ("pending", "active"):
-            assert case["id"] not in {c["id"] for c in otto_c.get("/compliance/cases").json()["cases"]}, when
-            assert otto_c.get(f"/compliance/cases/{case['id']}").status_code == 404, when
-            assert case["id"] not in {c["id"] for c in otto_c.get("/compliance/holds").json()["cases"]}, when
-            r = otto_c.post(f"/compliance/cases/{case['id']}/approve", headers={"If-Match": '"1"'})
-            assert r.status_code == 404 and "concerns" not in r.text, when
-            assert otto_c.post(f"/compliance/cases/{case['id']}/hold/confirm").status_code == 404, when
-            if when == "pending":
-                _bob, bob_c, _ = _as(world, "bob")
-                assert bob_c.get(f"/compliance/cases/{case['id']}").status_code == 200
-                assert _approve(world, "bob", case["id"], 1).status_code == 200
-        assert otto_c.get("/me/compliance-access").json()["cases"] == []
-        assert psql(f"SELECT count(*) FROM audit_logs WHERE user_id = '{otto['id']}' AND status = 'failure' "
-                    f"AND resource_id = '{case['id']}'") == "0"
-        assert psql(f"SELECT count(*) FROM notifications WHERE user_id = '{otto['id']}' "
-                    "AND title = 'Case approved'") == "0"
+        try:
+            for when in ("pending", "active"):
+                assert case["id"] not in {c["id"] for c in otto_c.get("/compliance/cases").json()["cases"]}, when
+                assert otto_c.get(f"/compliance/cases/{case['id']}").status_code == 404, when
+                assert case["id"] not in {c["id"] for c in otto_c.get("/compliance/holds").json()["cases"]}, when
+                r = otto_c.post(f"/compliance/cases/{case['id']}/approve", headers={"If-Match": '"1"'})
+                assert r.status_code == 404 and "concerns" not in r.text, when
+                assert otto_c.post(f"/compliance/cases/{case['id']}/hold/confirm").status_code == 404, when
+                if when == "pending":
+                    _bob, bob_c, _ = _as(world, "bob")
+                    assert bob_c.get(f"/compliance/cases/{case['id']}").status_code == 200
+                    assert _approve(world, "bob", case["id"], 1).status_code == 200
+            assert otto_c.get("/me/compliance-access").json()["cases"] == []
+            assert psql(f"SELECT count(*) FROM audit_logs WHERE user_id = '{otto['id']}' AND status = 'failure' "
+                        f"AND resource_id = '{case['id']}'") == "0"
+            assert psql(f"SELECT count(*) FROM notifications WHERE user_id = '{otto['id']}' "
+                        "AND title = 'Case approved'") == "0"
+        finally:
+            # The case goes before otto does. Deleting a person with their data from the host (delete-person, the
+            # only deletion a deployment that serves people alone has) is refused while an open case names them;
+            # an administrator's deletion here refuses only the custodian of a held case.
+            _forget([case["id"]], world["olga"][2])
 
 
 def test_an_administrator_the_proposer_made_may_not_approve_the_auditors_case(world, admin):
