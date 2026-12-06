@@ -19,6 +19,10 @@ pytestmark = pytest.mark.unit
 
 ROOT = Path(__file__).resolve().parents[1]
 JS = (ROOT / "static" / "js" / "activity.js").read_text(encoding="utf-8")
+_APP = (ROOT / "static" / "js" / "app.js").read_text(encoding="utf-8")
+# The headers a request of the session sends: the page's own (app.js), which activity.js calls.
+_AUTH_START = _APP.index("\nfunction authHeaders(") + 1
+AUTH_HEADERS = _APP[_AUTH_START:_APP.index("\n}\n", _AUTH_START) + 3]
 
 
 def _fn(name: str) -> str:
@@ -377,7 +381,7 @@ let S = { vaultList: null };
 
 # The page's reads (get), with a fetch the test answers when it chooses, and a sign-out (a new state, S) made while
 # a read is on its way. The outcome of each read: "data", "threw: <status>", or "pending" (it never settles).
-READ = _fn("dropped") + _fn("get") + """
+READ = AUTH_HEADERS + _fn("dropped") + _fn("get") + """
 class RequestError extends Error { constructor(m, s, d) { super(m); this.status = s; this.detail = d; } }
 const SEARCHES = {};
 const API_BASE = '';

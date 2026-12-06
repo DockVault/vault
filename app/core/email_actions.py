@@ -394,11 +394,11 @@ _ACTION_META: tuple[tuple[str, str, str, str], ...] = (
     ("login_alert", "New sign-in alert",
      "Optional — notify a user when their account signs in.", OPTIONAL),
     ("sign_in_method_changed", "Sign-in method changed",
-     "Sent to a user when a passkey is added to or removed from their own account, an authenticator app is "
-     "set up or turned off on it, a single sign-on provider is linked to it or unlinked (by them or an "
-     "administrator), an administrator changes how a linked provider signs it in, holds its keys before removing "
+     "Sent to a user when a passkey is added to or removed from their account, it adds an SSH key, an "
+     "authenticator app is set up or turned off, a single sign-on provider is linked to it or unlinked (by them or "
+     "an administrator), an administrator changes how a linked provider signs it in, holds its keys before removing "
      "that provider or removes it, or its password sign-in stops as its administrator role or auditor right ends, "
-     "or is given back at start-up while it holds one — says what, when, and what to do.",
+     "or returns at start-up while it holds one — says what, when and what to do.",
      SYSTEM),
     ("share_created", "File / folder shared",
      "Optional — notify a recipient when something is shared with them.", OPTIONAL),

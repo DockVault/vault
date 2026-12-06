@@ -469,7 +469,12 @@ def test_an_open_sftp_connection_goes_no_further_once_what_made_it_would_be_refu
         handler = types.SimpleNamespace(server=server, _SCOPE_ATTRS=("_is_temp_session",))
         return S.SFTPServerInterface._load_principal(handler, db)
 
+    # The key the key's connection was made with, still on the account (a removed key ends its connection
+    # whatever the provider says: test_sftp_removed_key_ends_its_connection.py).
+    from app.core.models import UserSSHKey
     a_key = uuid.uuid4()
+    db.tables[UserSSHKey] = [UserSSHKey(id=a_key, user_id=alice.id, name="laptop", key_type="ssh-ed25519",
+                                        public_key="ssh-ed25519 AAAA", fingerprint="SHA256:laptop")]
     assert principal() is None and principal(key=a_key) is None and principal(temporary=True) is None
     # The provider only pauses keys: the password's connection goes on, the other two do not.
     p.policy = {"sso_lapse_ends_sign_in": False}

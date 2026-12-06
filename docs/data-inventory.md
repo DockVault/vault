@@ -357,7 +357,7 @@ link.
 | Password reset | The account's address. **New in 0.33.0:** for 14 days after an administrator changed it, a reset the person asks for goes to the address before (nothing is sent if there was none). **New in 0.34.0:** also sent the same way when the person is made an administrator while holding a password someone else set | A reset link; when it goes to the address before, a line saying why; at a promotion, a line saying why. |
 | Email change verification | The new address | A confirmation code. |
 | Email address confirmation **New in 0.36.0** | The address the account holds, when its owner asks to confirm it | A confirmation code. |
-| Sign-in method changed **New in 0.36.0** | The person | What changed and when, naming the provider, and a passkey by the name the person gave it: a passkey added or removed; an authenticator app set up or turned off; a single sign-on provider linked (by the person, or by a sign-in with their verified address) or unlinked (by the person, or by an administrator, then naming that administrator's username); an administrator pointing a provider the account is linked to somewhere else, changing its password sign-in, its rule for the accounts it makes or how often it must be signed in through, or removing it; the account's SSH keys, temporary credentials and devices kept paused before a provider's removal; the account's password stopping when it stops being an administrator or holding the auditor right, or allowed again at start-up for an administrator's account or one holding that right. It cannot be switched off. |
+| Sign-in method changed **New in 0.36.0** | The person | What changed and when, naming the provider, a passkey by the name the person gave it, and an SSH key by that name and its fingerprint: a passkey added or removed; an SSH key added from one of the account's own sessions; an authenticator app set up or turned off; a single sign-on provider linked (by the person, or by a sign-in with their verified address) or unlinked (by the person, or by an administrator, then naming that administrator's username); an administrator pointing a provider the account is linked to somewhere else, changing its password sign-in, its rule for the accounts it makes or how often it must be signed in through, or removing it; the account's SSH keys, temporary credentials and devices kept paused before a provider's removal; the account's password stopping when it stops being an administrator or holding the auditor right, or allowed again at start-up for an administrator's account or one holding that right. It cannot be switched off. |
 | Sign in through your organisation **New in 0.36.0** | A person linked to a provider that asks for a sign-in within a number of days, up to five days before the deadline (never more than half those days) | Which provider to sign in through, the deadline, a link to the vault, and whether the password and passkeys stop signing the person in too. Its wording is fixed and it cannot be switched off. |
 | How people sign in **New in 0.36.0** | Every active administrator | What changed in the passkey or single sign-on settings, the provider and the usernames of the accounts concerned where there are some, when and by whom. It cannot be switched off. |
 | Account invitation | The invitee | The invitation link and their username. |
@@ -434,8 +434,12 @@ link.
 
 ## The browser
 
-The web app keeps the sign-in token and the signed-in account's basic details in the browser's local
-storage (session storage in a private window), the tab's vault unlock state in session storage, and
+The web app keeps the sign-in token in a cookie that no script on the page can read (httpOnly,
+SameSite=Strict, for the vault's own host only: `__Host-dv_session`, Secure, over HTTPS; `dv_session` over
+plain HTTP; with `_<port>` after it when the vault's address names a port). It keeps the session's marker
+(whom the session is for, when it began and ends, an id for it; nothing secret) and the signed-in account's
+basic details in the browser's local storage (session storage in a private window), the tab's vault unlock
+state in session storage, and
 display choices (theme, skin, layout; and a copy of the table sorts and the density the account keeps, see
 `user_preferences`). Signing out removes the token, the account details
 and the unlock state. **New in 0.34.0:** it also ends the session on the server at once (its row in
@@ -445,6 +449,11 @@ stayed valid on the server until it expired. Theme, skin and layout are kept; th
 and the density (`dv_tables`, `dv_density`) are removed. A tab that could not check its
 session as it loaded (no answer from the server, a server error, a rate limit) signs out only itself, as
 before, and ends nothing: the session is refused only when the server says so.
+
+**Changed after 0.36.0:** the token used to be kept in the browser's local storage, where any script on
+the page could read it. A page that finds one there ends its session on the server and drops it; the person
+signs in once more. Scripts and other API clients are not affected: they still receive the token in the
+answer and send it in an Authorization header. Signing out removes the cookie as well.
 
 A sign-out the server did not answer (the browser offline, the sign-out's rate limit, a server error) is
 sent again while the page stays open: when the browser is back online, after the wait the server asks

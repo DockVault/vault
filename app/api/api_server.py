@@ -323,8 +323,9 @@ app.add_middleware(BodyLimitMiddleware)
 from app.core.websocket_guard import WebSocketGuardMiddleware  # noqa: E402
 app.add_middleware(WebSocketGuardMiddleware)
 
-# Add CORS middleware. Bearer-token auth (no cookies anywhere) already makes credentialed
-# cross-origin theft impossible, but don't bake a dev origin into a production image: read the
+# Add CORS middleware. The web app's session cookie is SameSite=Strict, and a request it authenticates that changes
+# something must carry X-Requested-With, which a page of another origin can send only after a preflight that this
+# allow-list answers (app/core/session_cookie.py). Don't bake a dev origin into a production image: read the
 # allow-list from CORS_ALLOW_ORIGINS (comma-separated) and fall back to the localhost dev origin
 # only in a development build (empty allow-list otherwise -> no cross-origin browser access).
 _cors_env = os.getenv('CORS_ALLOW_ORIGINS', '').strip()
@@ -925,7 +926,11 @@ async def root():
     }
 
 # Security
+# A device's sync secret and a sign-in's pre-authentication token travel only in an Authorization header.
 security = HTTPBearer()
+# A session: an Authorization header, or the web app's session cookie (app/core/session_cookie.py).
+from app.core.session_cookie import SessionBearer, session_answer  # noqa: E402
+session_security = SessionBearer()
 
 
 # Pydantic Models (Request/Response Schemas)
@@ -945,6 +950,9 @@ class LoginRequest(BaseModel):
 
 
 class LoginResponse(BaseModel):
+    # The answer of a script or any other API client, unchanged. The web app's page gets its session in a cookie
+    # instead, and an answer of its own: these fields but the token's, and `session`, the session's marker
+    # (_login_answer, app/core/session_cookie.py).
     access_token: str
     token_type: str = "bearer"
     user: 'UserResponse'
@@ -954,6 +962,15 @@ class LoginResponse(BaseModel):
     # intentionally unrestricted). Lets the frontend fail CLOSED — hide admin nav
     # up-front, before/without the GET /auth/session probe — for scoped creds only.
     is_scoped_temp: bool = False
+
+
+def _login_answer(request, access_token: str, user, is_temporary: bool = False, is_scoped_temp: bool = False):
+    """A sign-in's answer, LoginResponse: for the web app's page the session in its cookie and the marker in the
+    body, for any other client the token in the body (session_cookie.session_answer)."""
+    body = LoginResponse(access_token=access_token, user=UserResponse.model_validate(user),
+                         is_temporary=is_temporary, is_scoped_temp=is_scoped_temp).model_dump(
+        mode="json", by_alias=True, exclude={"access_token", "token_type"})
+    return session_answer(request, body, access_token)
 
 
 # --- Name-field input hygiene (defence in depth) ---------------------------
@@ -1807,7 +1824,7 @@ async def get_current_device_principal(
 
 
 async def get_current_user(
-    credentials: HTTPAuthorizationCredentials = Depends(security),
+    credentials: HTTPAuthorizationCredentials = Depends(session_security),
     db: Session = Depends(get_db)
 ) -> User:
     """
@@ -4753,19 +4770,25 @@ def _enforce_step_up(db, user, request, action):
 
 def require_step_up(action: str):
     """Decorator (stacks UNDER @require_endpoint_permission) enforcing the step-up policy for `action`.
-    Reads current_user + db + request from kwargs — a guarded route MUST accept `request: Request`. It
+    Reads current_user + db + the HTTP request from kwargs — a guarded route MUST declare a parameter
+    annotated `Request`, whatever its name (a route whose `request` is its body names it otherwise). A
+    route that declares none stops the import (app/core/step_up_route.py): it would run with no step-up
+    and nothing to say so. It
     consumes an X-Second-Factor receipt minted by POST /auth/second-factor/step-up; a no-op when the
     action requires nothing of this user (no action, admin.* included, carries a special 'never a
     no-op' rule — an admin who has enabled no requirement is not gated, per the owner policy)."""
     from functools import wraps
+    from app.core.step_up_route import request_parameter
     GUARDED_STEP_UP_ACTIONS.add(action)
 
     def decorator(func):
+        request_name = request_parameter(func, action)
+
         @wraps(func)
         async def wrapper(*args, **kwargs):
             user = kwargs.get("current_user")
             db = kwargs.get("db")
-            request = kwargs.get("request")
+            request = kwargs.get(request_name)
             if user is not None and db is not None and request is not None:
                 _enforce_step_up(db, user, request, action)
             return await func(*args, **kwargs)
@@ -8053,6 +8076,26 @@ async def get_reset(token: str, request: Request, db: Session = Depends(get_db))
     return {"username": (user.username if user else None)}
 
 
+def _remind_of_ssh_keys(db, user) -> None:
+    """After a password reset: tell the account, in the app, of the SSH keys it keeps. A new password ends the
+    account's sessions and leaves its keys, and a key signs in to SFTP without the password; someone who reset
+    theirs because another person may have had the account should look at them. Nothing is said to an account
+    with no key. Best-effort, after the commit: it never undoes the reset."""
+    try:
+        from app.core.models import UserSSHKey
+        kept = db.query(UserSSHKey.id).filter(UserSSHKey.user_id == user.id).count()
+        if not kept:
+            return
+        keys, still = (("1 SSH key", "It still signs") if kept == 1 else (f"{kept} SSH keys", "They still sign"))
+        _notify_users([str(user.id)], "account_changed", title="Your account keeps its SSH keys",
+                      body=(f"Your password was reset. Your account has {keys}. {still} in to SFTP as you: a "
+                            "new password does not remove an SSH key. Look at them under Your account, and "
+                            "remove any you do not recognise."),
+                      target="#profile")
+    except Exception as e:  # noqa: BLE001
+        print(f"⚠ SSH key reminder skipped: {type(e).__name__}")
+
+
 @app.post("/reset/{token}")
 async def do_reset(token: str, body: ResetPasswordRequest, request: Request, db: Session = Depends(get_db)):
     """Public: set a new password using a valid reset token. Single-use (atomic claim); revokes the
@@ -8144,6 +8187,7 @@ async def do_reset(token: str, body: ResetPasswordRequest, request: Request, db:
                                    ip_address=ip, details={"link_made_by_other": bool(made_by_other)})
     except Exception:  # noqa: BLE001
         pass
+    _remind_of_ssh_keys(db, user)
     return {"ok": True}
 
 
@@ -8966,7 +9010,7 @@ async def get_pre_auth_principal(
 
 
 async def get_enrolling_principal(
-    credentials: HTTPAuthorizationCredentials = Depends(security),
+    credentials: HTTPAuthorizationCredentials = Depends(session_security),
     db: Session = Depends(get_db),
 ):
     """Principal for the TOTP enrollment endpoints, accepting EITHER a normal session OR a
@@ -9078,9 +9122,8 @@ async def second_factor_login_verify(
                           target="#profile")
     except Exception:  # noqa: BLE001
         pass
-    return {"access_token": access_token, "token_type": "bearer",
-            "recovery_code_used": recovery_used,
-            "recovery_codes_remaining": _sf_recovery_remaining(db, user.id)}
+    return session_answer(request, {"recovery_code_used": recovery_used,
+                                    "recovery_codes_remaining": _sf_recovery_remaining(db, user.id)}, access_token)
 
 
 @app.post("/auth/second-factor/cancel")
@@ -9165,8 +9208,7 @@ async def finish_sign_in(
                             detail=sign_in.BUSY_START_AGAIN) from None
     if isinstance(outcome, sign_in.PendingStep):
         return JSONResponse(status_code=200, content=outcome.body)
-    return LoginResponse(access_token=outcome.access_token, user=UserResponse.model_validate(result.user),
-                         is_temporary=False, is_scoped_temp=False)
+    return _login_answer(request, outcome.access_token, result.user)
 
 
 def _record_a_refused_sign_in_code(db, why_not, client_ip) -> None:
@@ -9422,12 +9464,8 @@ async def login(
             return JSONResponse(status_code=200, content=outcome.body)
 
         from app.core.temp_scope import is_scoped as _is_scoped
-        return LoginResponse(
-            access_token=outcome.access_token,
-            user=UserResponse.model_validate(user),
-            is_temporary=outcome.is_temporary,
-            is_scoped_temp=_is_scoped(user),
-        )
+        return _login_answer(request, outcome.access_token, user, is_temporary=outcome.is_temporary,
+                             is_scoped_temp=_is_scoped(user))
 
     except (InvalidCredentialsError, AccountLockedError, SessionLimitExceededError) as e:
         if pending is not None:
@@ -10943,6 +10981,8 @@ async def websocket_monitor_endpoint(websocket: WebSocket):
     - Token leakage via Referer headers
     
     Client must send: {"type": "auth", "token": "JWT_TOKEN_HERE"}
+    The web app's page holds no token: it sends {"type": "auth", "session": "<its session's id>"}, and the socket is
+    the session cookie's when the cookie holds that session (app/core/session_cookie.py: socket_token).
     """
     import asyncio
     from app.core.database import monitor_redis_client
@@ -10981,8 +11021,14 @@ async def websocket_monitor_endpoint(websocket: WebSocket):
             await websocket.close(code=1008)
             return
         
-        # Extract token from auth message
+        # Extract token from auth message; for the web app's page, from its session cookie. A cookie's token sent in
+        # the message is refused: taken from the cookie by anything but the page, it opens nothing.
+        from app.core.session_cookie import is_cookie_token, socket_token
         token = auth_message.get("token")
+        if token and is_cookie_token(token):
+            token = None
+        elif not token:
+            token = socket_token(websocket, auth_message.get("session"))
         if not token:
             await websocket.send_json({
                 "type": "error",
@@ -11905,10 +11951,11 @@ def _current_session_hash(request) -> Optional[str]:
     keep the caller's own session when revoking the account's OTHER sessions, and (later) to bind a
     step-up receipt to the session that earned it."""
     try:
-        auth = request.headers.get("Authorization") or ""
-        if not auth.lower().startswith("bearer "):
+        from app.core.session_cookie import token_of
+        token = token_of(request)[0]
+        if not token:
             return None
-        payload = verify_access_token(auth.split(None, 1)[1].strip())
+        payload = verify_access_token(token)
         st = (payload or {}).get("session_token")
         return hash_session_token(st) if st else None
     except Exception:      # noqa: BLE001
@@ -11919,10 +11966,11 @@ def _current_session_token(request) -> Optional[str]:
     """The CURRENT request's PLAINTEXT session token (the value inside the JWT), or None. Callers hash
     it at the comparison site (never store or compare it plaintext) — see _revoke_sessions."""
     try:
-        auth = request.headers.get("Authorization") or ""
-        if not auth.lower().startswith("bearer "):
+        from app.core.session_cookie import token_of
+        token = token_of(request)[0]
+        if not token:
             return None
-        payload = verify_access_token(auth.split(None, 1)[1].strip())
+        payload = verify_access_token(token)
         return (payload or {}).get("session_token") or None
     except Exception:      # noqa: BLE001
         return None
@@ -12170,7 +12218,7 @@ async def acknowledge_recovery_codes(
             # The table asks for one more step (the password, for an account made an administrator during
             # its sign-in): the enrollment stands, the sign-in is held again.
             return {"enrolled": True, "method": "totp", **outcome.body}
-        return {"enrolled": True, "method": "totp", "access_token": outcome.access_token, "token_type": "bearer"}
+        return session_answer(request, {"enrolled": True, "method": "totp"}, outcome.access_token)
 
     # Normal (already-signed-in) path: a change to how the account authenticates should not leave older
     # sessions standing — but keep the session that just did the enrollment (the user stays logged in).
@@ -12836,8 +12884,7 @@ async def passkey_register_verify(
             user_verified=bool(row.uv_initialized), sessions_ended=sign_in.ended_of(pending)))
         if isinstance(outcome, sign_in.PendingStep):
             return JSONResponse(status_code=201, content={"passkey": shown, **outcome.body})
-        return JSONResponse(status_code=201, content={"passkey": shown, "access_token": outcome.access_token,
-                                                      "token_type": "bearer"})
+        return session_answer(request, {"passkey": shown}, outcome.access_token, status_code=201)
     return shown
 
 
@@ -13351,8 +13398,7 @@ async def passkey_sign_in_verify(
     AuthService._give_back(throttle)
     if isinstance(outcome, sign_in.PendingStep):
         return JSONResponse(status_code=200, content=outcome.body)
-    return LoginResponse(access_token=outcome.access_token, user=UserResponse.model_validate(user),
-                         is_temporary=False, is_scoped_temp=False)
+    return _login_answer(request, outcome.access_token, user)
 
 
 # --- Passkeys: the second factor and the step-up ------------------------------------------------------
@@ -13580,8 +13626,9 @@ async def passkey_second_factor_verify(
         user_verified=assertion.uv, sessions_ended=sign_in.ended_of(pending)))
     if isinstance(outcome, sign_in.PendingStep):
         return JSONResponse(status_code=200, content=outcome.body)
-    return {"access_token": outcome.access_token, "token_type": "bearer", "recovery_code_used": False,
-            "recovery_codes_remaining": _sf_recovery_remaining(db, user.id)}
+    return session_answer(request, {"recovery_code_used": False,
+                                    "recovery_codes_remaining": _sf_recovery_remaining(db, user.id)},
+                          outcome.access_token)
 
 
 # --- Second factor: admin policy matrix ------------------------------------------------------------
@@ -14322,6 +14369,12 @@ def _ssh_key_response(key, owner) -> SSHKeyResponse:
     return out
 
 
+# Adding an SSH key to your own account asks for the password again, and any second factor the account has
+# enrolled (app/core/second_factor_actions.py, OWN_SSH_KEY_ADD). No toggle of the matrix changes it.
+from app.core.second_factor_actions import OWN_SSH_KEY_ADD as _OWN_SSH_KEY_ADD  # noqa: E402 - beside its guard
+_own_ssh_key_step_up = _fixed_step_up.guard(_OWN_SSH_KEY_ADD)
+
+
 @app.get("/users/{user_id}/ssh-keys", response_model=List[SSHKeyResponse])
 async def list_ssh_keys(
     user_id: uuid.UUID,
@@ -14353,6 +14406,11 @@ async def add_ssh_key(
         # their second factor. Adding your own key is not an administrator's action.
         check_endpoint_permission(db, current_user, "USER_MANAGE")
         _enforce_step_up(db, current_user, request, "admin.user.manage")
+    else:
+        # Your own key takes no administrator's permission. It takes your password again, and any second
+        # factor you have enrolled: a key keeps signing in to SFTP through a change of password and a
+        # sign-out of every session, so a session somebody else got hold of must not be enough to add one.
+        _own_ssh_key_step_up(db, current_user, request)
     key_type, normalized, fingerprint = _parse_ssh_public_key(body.public_key)
     if db.query(UserSSHKey).filter(
         UserSSHKey.user_id == user_id, UserSSHKey.fingerprint == fingerprint
@@ -14375,6 +14433,12 @@ async def add_ssh_key(
     db.refresh(key)
     if target.id != current_user.id:
         _notify_credential_change(db, "ssh_key", target, outcome.result, by_name=current_user.username)
+    else:
+        # The owner is told of a key added from their own account too, in the app and by email: whoever
+        # holds one of their sessions and their password would otherwise add a key unseen.
+        _passkey_notice(db, target, "An SSH key was added to your account",
+                        f"The SSH key \"{key.name}\" ({fingerprint}) was added to your account from one of "
+                        "its own sessions. It can sign in to SFTP as you.")
     try:
         AuditLogger(db).log_action(
             action="ssh_key_add", status="success", user=current_user,
@@ -14395,9 +14459,16 @@ async def delete_ssh_key(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Remove an authorized SSH key (admin or self)."""
+    """Remove an authorized SSH key (admin or self). A connection the key opened goes no further: the
+    SFTP server asks for the key again at each operation (app/sftp/sftp_server.py, _load_principal)."""
+    from app.core.endpoint_permissions import check_endpoint_permission
     from app.core.models import UserSSHKey
-    _ssh_key_target_user(user_id, current_user, db, write=True)
+    target = _ssh_key_target_user(user_id, current_user, db, write=True)
+    if target.id != current_user.id:
+        # A key on someone else's account is removed under what adding one there takes: the permission to
+        # manage users, and its step-up. Removing your own key takes neither.
+        check_endpoint_permission(db, current_user, "USER_MANAGE")
+        _enforce_step_up(db, current_user, request, "admin.user.manage")
     key = db.query(UserSSHKey).filter(
         UserSSHKey.id == key_id, UserSSHKey.user_id == user_id
     ).first()
@@ -20462,13 +20533,17 @@ async def send_note(
 
 
 @app.post("/groups/{group_id}/members")
+@require_step_up("admin.user.manage")
 async def add_group_members(
     group_id: uuid.UUID,
     payload: GroupMembersAdd,
     current_user: User = Depends(require_interactive_admin),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    request: Request = None,
 ):
-    """Add one or more users to a group (idempotent)."""
+    """Add one or more users to a group (idempotent). A group decides what its members are held to (a
+    second factor, a temporary credential for SFTP) and what they reach, so who is in it changes under the
+    step-up that editing an account asks for."""
     # Locked for the rest of the request, as POST /vaults/{id}/group-access locks it, so the
     # self-access check below and a concurrent grant to this department cannot interleave.
     group = db.query(Group).filter(Group.id == group_id).with_for_update().first()
@@ -20535,13 +20610,16 @@ async def add_group_members(
 
 
 @app.delete("/groups/{group_id}/members/{user_id}")
+@require_step_up("admin.user.manage")
 async def remove_group_member(
     group_id: uuid.UUID,
     user_id: uuid.UUID,
     current_user: User = Depends(require_interactive_admin),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    request: Request = None,
 ):
-    """Remove a user from a group."""
+    """Remove a user from a group. Leaving a group can lift what it held the account to, so this asks for
+    the step-up that adding a member asks for."""
     if not db.query(Group).filter(Group.id == group_id).first():
         raise HTTPException(status_code=404, detail="Group not found")
     result = db.execute(user_groups.delete().where(
@@ -24356,6 +24434,10 @@ def _bearer_credentials(request: Request) -> HTTPAuthorizationCredentials:
     """The bearer token this request carried, in the shape `get_current_user` takes -- so the
     post-stream re-check of the principal runs the SAME code that admitted it."""
     raw = request.headers.get("authorization") or ""
+    if not raw:
+        # The web app's page: its session is the cookie's (session_cookie.SessionBearer admitted it so).
+        from app.core.session_cookie import cookie_token
+        return HTTPAuthorizationCredentials(scheme="Bearer", credentials=cookie_token(request) or "")
     scheme, _, token = raw.partition(" ")
     return HTTPAuthorizationCredentials(scheme=scheme, credentials=token.strip())
 
@@ -28260,12 +28342,16 @@ async def extend_session(
     refusal before anything changes, then the new session and the end of the old one in one transaction,
     under the account's turn at its sessions. It runs in a worker thread: it may wait for that turn."""
     from starlette.concurrency import run_in_threadpool
-    token = request.headers.get("Authorization", "").replace("Bearer ", "").strip()
-    payload = verify_access_token(token) or {}
+    from app.core.session_cookie import token_of
+    # The session renewed is the one this request came with: its Authorization header's, or the page's cookie's.
+    # The renewed session goes where the old one was: into the cookie for the page, into the body for other clients.
+    token, by_cookie = token_of(request)
+    payload = verify_access_token(token or "") or {}
     client_ip = get_client_ip(request)
     renewed = await run_in_threadpool(lambda: sign_in.renew(db, current_user, payload, client_ip=client_ip))
-    return {"access_token": renewed.access_token, "token_type": "bearer",
-            "expires_at": renewed.expires_at.replace(microsecond=0).isoformat().replace("+00:00", "Z")}
+    return session_answer(request, {
+        "expires_at": renewed.expires_at.replace(microsecond=0).isoformat().replace("+00:00", "Z")},
+        renewed.access_token, cookie=by_cookie)
 
 
 @app.post("/api/logout")
@@ -28280,9 +28366,10 @@ async def logout(
     Kept as it is for its callers (scripts and other clients). Its answer carries Clear-Site-Data, which also
     clears the origin's storage in every tab of a browser that acts on it, so the web app ends its session with
     POST /auth/sign-out instead."""
-    # Get JWT token from request
-    token = request.headers.get('Authorization', '').replace('Bearer ', '')
-    payload = verify_access_token(token)
+    # The session's token: its Authorization header's, or the web app's session cookie's.
+    from app.core.session_cookie import clear_session_cookie, token_of
+    token, by_cookie = token_of(request)
+    payload = verify_access_token(token or "")
 
     session_invalidated = False
     if payload:
@@ -28318,6 +28405,8 @@ async def logout(
     # Delete auth cookies
     response.delete_cookie("dockvault_token")
     response.delete_cookie("dockvault_user")
+    if by_cookie:
+        clear_session_cookie(response, request)
     
     # Log logout event
     client_ip = get_client_ip(request)
@@ -28339,13 +28428,14 @@ async def logout(
 
 
 # The sign-out route reads the token itself: a missing one is answered by the route (401, without
-# Clear-Site-Data), not by the scheme's own refusal.
-_sign_out_bearer = HTTPBearer(auto_error=False)
+# Clear-Site-Data), not by the scheme's own refusal. The web app's page sends its session in the cookie.
+_sign_out_bearer = SessionBearer(auto_error=False)
 
 
 @app.post("/auth/sign-out")
 def sign_out(
     request: Request,
+    response: Response,
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(_sign_out_bearer),
     db: Session = Depends(get_db),
 ):
@@ -28361,7 +28451,9 @@ def sign_out(
     download worker. So the web app never called it, and its sessions stayed valid on the server until they
     expired. This route ends the session the same way (_end_web_session: the row inactive and revoked, a
     temporary credential's slot released when this was its last session, the token denylisted for the rest of
-    its life) and answers without that header and without touching cookies.
+    its life) and answers without that header. The one cookie it touches is the session cookie: a sign-out of the
+    session the page's cookie holds removes it from the browser (a request sent for another session than the
+    cookie holds is refused before this, session_cookie.check_cookie_request, and removes nothing).
 
     - A token this server signed is enough, expired or not (verify_access_token_for_sign_out): the page also
       signs out after its session has run out, and the row stays listed as signed in until it is ended. Ending
@@ -28425,6 +28517,9 @@ def sign_out(
         except Exception:  # noqa: BLE001
             db.rollback()
     answer = {"signed_out": True, "session_ended": ended}
+    from app.core.session_cookie import clear_session_cookie, token_of
+    if token_of(request)[1]:
+        clear_session_cookie(response, request)
     if logout_url:
         # Only a session that came through a provider whose logout the administrator turned on has one. Every other
         # sign-out answers exactly what it always answered: its callers compare the whole answer.
@@ -28821,13 +28916,16 @@ async def get_user_permissions(
 
 
 @app.post("/permissions/users/{user_id}/grant")
+@require_step_up("admin.user.manage")
 async def grant_user_permission(
     user_id: uuid.UUID,
     request: GrantPermissionRequest,
     current_user: User = Depends(require_interactive_admin),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    http_request: Request = None,
 ):
-    """Atomically grant a functionality group and its dependencies."""
+    """Atomically grant a functionality group and its dependencies. What an account may do is part of
+    managing it, so this asks for the step-up that editing the account asks for."""
     from app.core.api_catalog import GRANTABLE_API_CATALOG
     from app.core.endpoint_permissions import grant_endpoint_permission
 
@@ -28883,13 +28981,16 @@ async def grant_user_permission(
 
 
 @app.delete("/permissions/users/{user_id}/revoke/{group_name}")
+@require_step_up("admin.user.manage")
 async def revoke_user_permission(
     user_id: uuid.UUID,
     group_name: str,
     current_user: User = Depends(require_interactive_admin),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    request: Request = None,
 ):
-    """Atomically revoke a group and every group that depends on it."""
+    """Atomically revoke a group and every group that depends on it. Asks for the step-up that editing
+    the account asks for, as the grant does."""
     from app.core.api_catalog import GRANTABLE_API_CATALOG
     from app.core.endpoint_permissions import revoke_endpoint_permission
 

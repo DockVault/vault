@@ -460,6 +460,9 @@ class VaultSFTPHandle(paramiko.SFTPHandle):
         # The SFTP interface of the session this handle belongs to (set in open()); it is what
         # knows that the session has ended.
         self._interface = None
+        # When an open download last asked whether its session still stands (_session_stands). The open
+        # itself just asked.
+        self._session_checked_at = time.monotonic()
         # Back-reference to the paramiko SFTP protocol handler, set on an upload handle in open().
         # A raw int status return (e.g. SFTP_FAILURE) carries only paramiko's default word "Failure";
         # setting a pending description here lets _send_status attach a message that names the actual
@@ -482,9 +485,42 @@ class VaultSFTPHandle(paramiko.SFTPHandle):
     # client is trusted to keep.
     MAX_READ = 1024 * 1024
 
+    # How long an open download goes on before it asks again whether its session still stands. Every other
+    # operation asks each time; a read comes thousands of times in one transfer, so it asks at most this
+    # often. An ended session's connection is closed at once by the termination signal; this is what stops
+    # a download under way when that signal did not arrive.
+    SESSION_RECHECK_SECONDS = 15.0
+
+    def _session_stands(self, now=None) -> bool:
+        """Whether the session this download belongs to still stands, and its account and what made the
+        connection with it: asked at most once in SESSION_RECHECK_SECONDS, as every other operation asks
+        (_check_session_valid, _load_principal). A refusal is not remembered, so the next read asks again;
+        a check that could not run refuses, as it does for those operations."""
+        interface = self._interface
+        if interface is None:
+            return True
+        now = time.monotonic() if now is None else now
+        if now - self._session_checked_at < self.SESSION_RECHECK_SECONDS:
+            return True
+        try:
+            stands = interface._check_session_valid()
+            if stands:
+                with get_db_context() as db:
+                    stands = interface._load_principal(db) is not None
+        except Exception as e:  # noqa: BLE001
+            safe_event('read.session-check.failed', e, file=self.file_id)
+            return False
+        if not stands:
+            safe_event('read.stopped.session-ended', file=self.file_id)
+            return False
+        self._session_checked_at = now
+        return True
+
     def read(self, offset: int, length: int):
         if self.reader is None:
             return paramiko.SFTP_OP_UNSUPPORTED
+        if not self._session_stands():
+            return paramiko.SFTP_PERMISSION_DENIED
         if offset >= self.reader.size:
             return paramiko.SFTP_EOF
         try:
@@ -1181,6 +1217,15 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
         # sign-in. See _policy_unreadable.
         if not getattr(user, "_is_temp_session", False) and _user_requires_temp_cred_for_sftp(db, user):
             return None
+        # A key's connection goes no further once its key is removed from the account. The key is what made
+        # the connection, so removing it ends what it opened at the next operation, as locking the account
+        # or turning its SFTP off does. One read by primary key.
+        key_id = getattr(self.server, "_key_id", None)
+        if key_id is not None and not getattr(user, "_is_temp_session", False):
+            from app.core.models import UserSSHKey
+            if db.query(UserSSHKey.id).filter(
+                    UserSSHKey.id == key_id, UserSSHKey.user_id == user.id).first() is None:
+                return None
         # Single sign-on: a connection goes no further once what made it would be refused. A key's and a
         # temporary credential's stop when the account's sign-in through its provider has lapsed (their own
         # sign-in is refused then), a password's when that provider closes the other ways in as well
@@ -1692,6 +1737,7 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
             handle = VaultSFTPHandle(flags=os.O_RDONLY)
             handle.reader = reader
             handle.file_id = str(f.id)
+            handle._interface = self      # a read asks it, now and then, whether the session still stands
             # The size the format itself reports, which for the current format is authenticated by
             # its terminal -- unlike the directory listing's, which comes from the database row.
             handle.attrs = self._file_attr(name, size=reader.size, mtime=self._ts(f.created_at))
@@ -2425,6 +2471,7 @@ class SFTPServer(paramiko.ServerInterface):
                         self.user = user
                         self.user_id = user.id  # capture while the session is open
                         self.session_token = session_token
+                        self._key_id = None
 
                         audit_logger.log_login_success(
                             user, self.client_address, is_temporary=True
@@ -2465,6 +2512,10 @@ class SFTPServer(paramiko.ServerInterface):
                         self.user = user
                         self.user_id = user.id  # capture while the session is open
                         self.session_token = session_token
+                        # A key the client offered before this made nothing (the library asks about a key
+                        # before any signature, and that sets _key_id): the connection is the password's,
+                        # and is judged as one at every operation.
+                        self._key_id = None
 
                         audit_logger.log_login_success(
                             user, self.client_address, is_temporary=False

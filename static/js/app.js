@@ -36,6 +36,18 @@ const storage = {
 
 // Initialize from storage
 authToken = storage.getItem('authToken');
+if (authToken && !isSessionMarker(authToken)) {
+    // A session token a page from before the cookie kept in storage, where any script on the page could read it. Its
+    // session is ended on the server (a copy of the token would work until it ran out otherwise), the token is
+    // dropped, and the person signs in once more, into a session in the cookie.
+    const storedToken = authToken;
+    authToken = null;
+    try { storage.removeItem('authToken'); storage.removeItem('authTokenAt'); } catch (_) {}
+    try {
+        fetch(`${window.location.origin}/auth/sign-out`, { method: 'POST', headers: { 'Authorization': `Bearer ${storedToken}` } })
+            .catch(() => {});
+    } catch (_) {}
+}
 try {
     const storedUser = storage.getItem('currentUser');
     if (storedUser) {
@@ -188,7 +200,7 @@ async function loadUserPermissions() {
         console.log('Loading permissions for user:', currentUser.id);
         const response = await fetch(`${API_BASE}/permissions/users/${currentUser.id}`, {
             headers: {
-                'Authorization': `Bearer ${authToken}`
+                ...authHeaders(authToken)
             }
         });
         
@@ -268,7 +280,7 @@ async function loadSessionAccess() {
     if (!authToken) { navDecided('uploadlinks'); return; }
     try {
         const r = await fetch(`${API_BASE}/auth/session`, {
-            headers: { 'Authorization': `Bearer ${authToken}` }
+            headers: { ...authHeaders(authToken) }
         });
         if (!r.ok) throw new Error(`session probe ${r.status}`);
         sessionAccess = await r.json();
@@ -819,6 +831,35 @@ function _mayResendWith(sentToken, sentEnded) {
         && !!window.SessionWatch && typeof SessionWatch.renews === 'function' && SessionWatch.renews(sentToken, authToken);
 }
 
+// The session lives in the browser, in a cookie the server sets at sign-in and the page's scripts cannot read
+// (httpOnly). The page keeps only the session's marker where it used to keep the token ('authToken'):
+// "session.<claims>.<id>", what the page needs to know about its session (who, when it began and ends, whether it is
+// a temporary credential's) and the session's id, none of it secret. Its claims read as a token's did (_tokenClaims,
+// SessionWatch), and authToken still names the session a request is sent for. authHeaders(token) gives the headers
+// that send a session: for a marker, X-DV-Session (the session the request is sent for: the server refuses it when
+// the browser's cookie holds another one by then, as after a sign-in in another tab) and X-Requested-With (which the
+// server requires of every request the cookie authenticates that changes something); for a real token (the
+// pre-authentication token of a two-step sign-in) a Bearer header, as before.
+// Each of these three stands on its own (no shared constant), so a test can run any one of them by itself.
+function isSessionMarker(value) {
+    return typeof value === 'string' && value.startsWith('session.');
+}
+
+function sessionIdOf(marker) {
+    return typeof marker === 'string' && marker.startsWith('session.') ? marker.slice(marker.lastIndexOf('.') + 1) : '';
+}
+
+function authHeaders(token) {
+    const headers = { 'X-Requested-With': 'XMLHttpRequest' };
+    if (typeof token === 'string' && token.startsWith('session.')) {
+        const sid = token.slice(token.lastIndexOf('.') + 1);
+        if (sid) headers['X-DV-Session'] = sid;
+    } else if (token) {
+        headers['Authorization'] = `Bearer ${token}`;
+    }
+    return headers;
+}
+
 // Every call made through apiRequest belongs to the session open on this page when it was made. Once that session has
 // ended here (logout counts it), its answer is dropped: the promise never settles, so nothing the call would do with
 // it (draw a list into a page that has gone, show an error) is done for the next person or on the sign-in screen.
@@ -846,7 +887,7 @@ async function _apiRequestNow(endpoint, options = {}) {
     // signed in now, or about to: signing out again would empty the form they are filling in, or sign them out.
     const sentToken = authToken;
     if (sentToken) {
-        headers['Authorization'] = `Bearer ${sentToken}`;
+        Object.assign(headers, authHeaders(sentToken));
     }
     // How many sessions had ended on the page when it was sent: a refused request is never sent again with a token
     // held after one more has ended (_mayResendWith).
@@ -1816,9 +1857,10 @@ document.getElementById('login-form').addEventListener('submit', async (e) => {
     _signingIn = true;
     _passwordSending = true;
     try {
-        const headers = { 'Content-Type': 'application/json' };
+        // X-Requested-With: the session this sign-in opens goes into the browser's cookie (authHeaders).
+        const headers = { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' };
         // A sign-in a passkey started, waiting for its password: the stage's token says which account.
-        if (_passwordStage) headers['Authorization'] = `Bearer ${_passwordStage.token}`;
+        if (_passwordStage) Object.assign(headers, authHeaders(_passwordStage.token));
         const response = await fetch(`${API_BASE}/auth/login`, {
             method: 'POST',
             headers,
@@ -1844,7 +1886,9 @@ document.getElementById('login-form').addEventListener('submit', async (e) => {
             return;
         }
 
-        authToken = data.access_token;
+        // The session is in the cookie the answer set; the page keeps its marker.
+        authToken = data.session || null;
+        if (!authToken) throw new Error('The vault did not open a session for this page. Try again.');
 
         // The credentials have been accepted and are no longer needed. Without this the account
         // password sits in the login field for the whole session — every session, every user, no
@@ -2079,7 +2123,7 @@ async function _ssoOnSignInScreen(back) {
     let wentOn = false;
     try {
         const resp = await fetch(`${API_BASE}/auth/finish`, {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
             body: JSON.stringify({ code: back.value, verifier: back.flow.verifier })
         });
         const data = await resp.json().catch(() => ({}));
@@ -2300,7 +2344,7 @@ async function _passkeySignIn({ conditional = false } = {}) {
         if (!current()) return;
         if (conditional) _passkeyHoldsPage();        // a passkey picked from the field's offer: a sign-in from here
         const resp = await fetch(`${API_BASE}/auth/passkeys/sign-in/verify`, {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
             body: JSON.stringify({ challenge_id, credential })
         });
         const data = await resp.json().catch(() => ({}));
@@ -2331,7 +2375,7 @@ async function _passkeySignInAnswer(data, how) {
     if (data.second_factor_required) { beginSecondFactor(data); return; }
     const form = document.getElementById('login-form');
     if (form) form.reset();
-    await finishSecondFactorLogin(data.access_token);
+    await finishSecondFactorLogin(data.session);
 }
 
 // The password form behind a link, when every provider of this vault holds its people to no password (the sign-in
@@ -2394,7 +2438,7 @@ async function _signInStepAnswer(data) {
         return;
     }
     if (data && data.second_factor_required) { beginSecondFactor(data); return; }
-    await finishSecondFactorLogin(data && data.access_token);
+    await finishSecondFactorLogin(data && data.session);
 }
 
 function _beginPasswordStage(data, how) {
@@ -2505,7 +2549,7 @@ function _sfRestoreLoginForm(policyWhenShown) {
 async function _sfCancel(preAuthToken) {
     try {
         await fetch(`${API_BASE}/auth/second-factor/cancel`, {
-            method: 'POST', headers: { 'Authorization': `Bearer ${preAuthToken}` }
+            method: 'POST', headers: { ...authHeaders(preAuthToken) }
         });
     } catch (_) {}
     _sfRestoreLoginForm();
@@ -2564,7 +2608,8 @@ function beginSecondFactor(data) {
     if (form) form.reset();   // safe now: the password was captured (if needed) and the field is hidden
 }
 
-// Complete a two-step login once the factor is proven (verify) or enrollment finishes (acknowledge).
+// Complete a two-step login once the factor is proven (verify) or enrollment finishes (acknowledge). `accessToken` is
+// the marker of the session the answer opened: the token itself is in the cookie the answer set.
 async function finishSecondFactorLogin(accessToken) {
     if (!accessToken) return;
     // A fresh interactive login — never a scoped temp credential (those don't do MFA).
@@ -2576,7 +2621,7 @@ async function finishSecondFactorLogin(accessToken) {
     // account stored beside it, as the password sign-in stores it (the new page also verifies a token stored alone).
     if (_pageEnded) {
         try {
-            const resp = await fetch(`${API_BASE}/users/me`, { headers: { 'Authorization': `Bearer ${accessToken}` },
+            const resp = await fetch(`${API_BASE}/users/me`, { headers: { ...authHeaders(accessToken) },
                 signal: (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) ? AbortSignal.timeout(10000) : undefined });
             if (resp.ok) storage.setItem('currentUser', JSON.stringify(await resp.json()));
         } catch (_) { /* the new page verifies the token itself */ }
@@ -2631,7 +2676,7 @@ function renderVerifyCard(box, opts) {
             const method = (mode === 'recovery') ? 'recovery' : primary;
             const resp = await fetch(`${API_BASE}/auth/second-factor/verify`, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${preAuthToken}` },
+                headers: { 'Content-Type': 'application/json', ...authHeaders(preAuthToken) },
                 body: JSON.stringify({ method, code })
             });
             if (!resp.ok) {
@@ -2658,7 +2703,7 @@ function renderVerifyCard(box, opts) {
             err.style.display = 'none';
             passkey.disabled = true;
             try {
-                const headers = { 'Content-Type': 'application/json', 'Authorization': `Bearer ${preAuthToken}` };
+                const headers = { 'Content-Type': 'application/json', ...authHeaders(preAuthToken) };
                 const start = await fetch(`${API_BASE}/auth/second-factor/passkey/options`, { method: 'POST', headers });
                 if (!start.ok) {
                     const e = await start.json().catch(() => ({}));
@@ -2727,7 +2772,7 @@ function renderPasskeyEnrollment(box, opts) {
             err.style.display = 'none';
             add.disabled = true;
             try {
-                const headers = { 'Content-Type': 'application/json', 'Authorization': `Bearer ${preAuthToken}` };
+                const headers = { 'Content-Type': 'application/json', ...authHeaders(preAuthToken) };
                 const start = await fetch(`${API_BASE}/users/me/passkeys/register/options`, { method: 'POST', headers, body: '{}' });
                 if (!start.ok) {
                     _sfError(err, said(await start.json().catch(() => ({})), 'A passkey cannot be added right now.'));
@@ -2770,12 +2815,12 @@ function renderPasskeyEnrollment(box, opts) {
 function renderEnrollmentWizard(box, opts) {
     // token: a forced-enrollment pre-auth token (login) OR the current session token (account settings).
     // The enroll endpoints accept either. onComplete: called after a successful acknowledge on the
-    // settings path (where acknowledge returns NO access_token because the user is already signed in).
+    // settings path (where acknowledge returns NO session because the user is already signed in).
     const token = opts.token || opts.preAuthToken || authToken;
     const preAuthToken = opts.preAuthToken || null;      // set at a sign-in held for the enrollment, not under Your account
     const password = opts.password || '';
     const onComplete = typeof opts.onComplete === 'function' ? opts.onComplete : null;
-    const auth = { 'Authorization': `Bearer ${token}` };
+    const auth = { ...authHeaders(token) };
     let secret = null, recoveryCodes = null;
 
     const clear = () => box.replaceChildren();
@@ -2932,7 +2977,7 @@ function renderEnrollmentWizard(box, opts) {
                     _sfError(e3, said(e, 'Could not finish enrollment.')); done.disabled = false; return;
                 }
                 const dd = await resp.json();
-                if (dd.access_token || dd.second_factor_required) await _signInStepAnswer(dd);   // signed in, or one more step
+                if (dd.session || dd.second_factor_required) await _signInStepAnswer(dd);   // signed in, or one more step
                 else if (onComplete) onComplete();          // settings path: already signed in
                 else _sfRestoreLoginForm();
             } catch (_) { _sfError(e3, 'Could not reach the server.'); done.disabled = false; }
@@ -2993,7 +3038,7 @@ async function _stepUpByProvider(payload) {
     try {
         const resp = await fetch(`${API_BASE}/auth/second-factor/step-up`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${authToken}` },
+            headers: { 'Content-Type': 'application/json', ...authHeaders(authToken) },
             body: JSON.stringify(Object.assign({}, payload, { password_method: 'idp_reauth' }))
         });
         const d = await resp.json().catch(() => ({}));
@@ -3168,7 +3213,7 @@ function _buildStepUpBody(action, methods, said) {
             err.style.display = 'none';
             passkey.disabled = true;
             try {
-                const auth = { 'Content-Type': 'application/json', 'Authorization': `Bearer ${authToken}` };
+                const auth = { 'Content-Type': 'application/json', ...authHeaders(authToken) };
                 const start = await fetch(`${API_BASE}/auth/passkeys/step-up/options`, { method: 'POST', headers: auth });
                 if (!start.ok) {
                     const e = await start.json().catch(() => ({}));
@@ -3265,7 +3310,7 @@ function _buildStepUpBody(action, methods, said) {
         try {
             const resp = await fetch(`${API_BASE}/auth/second-factor/step-up`, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${authToken}` },
+                headers: { 'Content-Type': 'application/json', ...authHeaders(authToken) },
                 body: JSON.stringify(payload)
             });
             if (!resp.ok) {
@@ -3390,7 +3435,7 @@ function _sendSignOut(token) {
     try {
         answer = fetch(`${API_BASE}/auth/sign-out`, {
             method: 'POST', keepalive: true, cache: 'no-store',
-            headers: { 'Authorization': `Bearer ${token}` },
+            headers: { ...authHeaders(token) },
         });
     } catch (e) {
         answer = Promise.reject(e);
@@ -3526,12 +3571,12 @@ function _tokenClaims(token) {
     }
 }
 
-// The session a token names (the session_token claim), so that two tokens of one session are told apart from the
-// tokens of two sessions; the token itself when the page cannot read it.
+// The session a marker names (its sid claim), so that two markers of one session are told apart from the markers of
+// two sessions; the marker itself when the page cannot read it.
 function _sessionOf(token) {
     if (!token) return null;
     const claims = _tokenClaims(token);
-    if (claims && typeof claims.session_token === 'string' && claims.session_token) return claims.session_token;
+    if (claims && typeof claims.sid === 'string' && claims.sid) return claims.sid;
     return String(token);
 }
 
@@ -10074,8 +10119,9 @@ function connectAppSocket() {
             clearTimeout(appSocketReconnectTimer);
             appSocketReconnectTimer = null;
             setAppSocketState('open');
-            // The token goes in the first message, never the URL (logs, history, Referer).
-            if (authToken) ws.send(JSON.stringify({ type: 'auth', token: authToken }));
+            // The socket is the session cookie's: the first message names the session (never the URL), and the
+            // server takes the cookie only for the session named.
+            if (authToken) ws.send(JSON.stringify({ type: 'auth', session: sessionIdOf(authToken) }));
         };
         ws.onmessage = (event) => {
             try {
@@ -10624,7 +10670,7 @@ async function uploadBrandAsset(slot) {
     try {
         // multipart: let the browser set Content-Type (+ boundary); apiRequest forces JSON.
         const headers = {};
-        if (authToken) headers['Authorization'] = `Bearer ${authToken}`;
+        if (authToken) Object.assign(headers, authHeaders(authToken));
         const resp = await fetch(`${API_BASE}/settings/brand/asset/${slot}`,
             { method: 'POST', headers, body: form });
         const data = await resp.json().catch(() => ({}));
@@ -11520,7 +11566,16 @@ async function _confirmSignUpListChange(next) {
 function _mfaSftpWarningText(policy) {
     return (policy === 'temp_credential_only')
         ? 'MFA users must connect over SFTP through a temporary credential — direct password/key SFTP is refused.'
-        : 'With "Allow", SFTP stays single-factor: anyone who knows the account password (or holds an SSH key) can read and write Standard vaults over SFTP, even for MFA-enabled users.';
+        : 'With "Allow", SFTP stays single-factor: anyone who knows the account password (or holds an SSH key) can read and write Standard vaults over SFTP, even for MFA-enabled users. Choose "Require a temporary credential" to close this.';
+}
+
+// The line under the SFTP policy: shown as a warning while SFTP is left single-factor, plain once it is not.
+function _showMfaSftpWarning(warn, policy) {
+    if (!warn) return;
+    const singleFactor = policy !== 'temp_credential_only';
+    warn.textContent = _mfaSftpWarningText(policy);
+    warn.classList.toggle('text-warning', singleFactor);
+    warn.classList.toggle('text-secondary', !singleFactor);
 }
 
 function loadMfaPolicy(settings) {
@@ -11531,10 +11586,10 @@ function loadMfaPolicy(settings) {
     if (mode) mode.value = (settings.mfa_mode === 'required') ? 'required' : 'optional';
     if (sftp) sftp.value = (settings.mfa_sftp_policy === 'temp_credential_only') ? 'temp_credential_only' : 'allow';
     if (ttl) ttl.value = settings.mfa_email_code_ttl_minutes || 5;
-    if (warn && sftp) warn.textContent = _mfaSftpWarningText(sftp.value);
+    if (warn && sftp) _showMfaSftpWarning(warn, sftp.value);
     if (sftp && !sftp.dataset.wired) {
         sftp.dataset.wired = '1';
-        sftp.addEventListener('change', () => { if (warn) warn.textContent = _mfaSftpWarningText(sftp.value); });
+        sftp.addEventListener('change', () => _showMfaSftpWarning(warn, sftp.value));
     }
     const btn = document.getElementById('save-mfa-policy-btn');
     if (btn && !btn.dataset.wired) { btn.dataset.wired = '1'; btn.addEventListener('click', saveMfaPolicy); }
@@ -13719,7 +13774,7 @@ async function buildImageThumb(res) {
     // An <img src> can't send an Authorization header, so fetch the bytes with the bearer token and
     // use a blob URL for the thumbnail.
     try {
-        const resp = await fetch(`${API_BASE}/email/resources/${res.id}`, { headers: { 'Authorization': `Bearer ${authToken}` } });
+        const resp = await fetch(`${API_BASE}/email/resources/${res.id}`, { headers: { ...authHeaders(authToken) } });
         if (resp.ok) {
             const url = URL.createObjectURL(await resp.blob());
             // Free the blob once the browser has decoded it (the picker can reopen many times, each
@@ -13763,7 +13818,7 @@ async function uploadImageResource(file) {
         msg.textContent = 'Uploading…';
         // FormData must set its own multipart boundary, so fetch directly (apiRequest forces JSON).
         const resp = await fetch(`${API_BASE}/email/resources`, {
-            method: 'POST', headers: { 'Authorization': `Bearer ${authToken}` }, body: fd });
+            method: 'POST', headers: { ...authHeaders(authToken) }, body: fd });
         if (!resp.ok) {
             const d = await resp.json().catch(() => ({}));
             // detail is usually a string, but a 422 makes it a list of error objects — coerce so the
@@ -17246,7 +17301,7 @@ async function zkMaybeDecryptBlob(blob, vault, keyVersion = null, fileId = null)
 const ZK_RESUME_ATTEMPTS = 3;
 
 function zkDownloadHeaders() {
-    const headers = { 'Authorization': `Bearer ${authToken}` };
+    const headers = { ...authHeaders(authToken) };
     if (state.currentVault && state.currentVault.has_password && state.vaultPassword) {
         headers['X-Vault-Password'] = state.vaultPassword;
     }
@@ -18520,7 +18575,7 @@ async function _downloadFile(fileId, fileName) {
         // does hand over each record, so a byte count is available to whoever wants to show one.
         showInfo(`Downloading "${fileName}"…`);
         // Build headers with auth + vault password if needed
-        const headers = { 'Authorization': `Bearer ${authToken}` };
+        const headers = { ...authHeaders(authToken) };
         if (state.currentVault.has_password && state.vaultPassword) {
             headers['X-Vault-Password'] = state.vaultPassword;
         }
@@ -19107,7 +19162,7 @@ async function openFilePreview(fileId, fileName, mime) {
     }
 
     try {
-        const headers = { 'Authorization': `Bearer ${authToken}` };
+        const headers = { ...authHeaders(authToken) };
         if (state.currentVault.has_password && state.vaultPassword) headers['X-Vault-Password'] = state.vaultPassword;
 
         // Bound memory BEFORE fetching the body. Type + size come from the listing meta + name/MIME,
@@ -19538,7 +19593,7 @@ function startVaultAccessWatch(vaultId) {
         try {
             const resp = await fetch(`${API_BASE}/vaults/${vaultId}`, {
                 headers: {
-                    'Authorization': `Bearer ${authToken}`,
+                    ...authHeaders(authToken),
                     // This is a liveness probe, not the user opening the vault. Without the marker
                     // a vault left open in a background tab would re-stamp its own "last viewed"
                     // three times a minute and sit permanently at the top of that ordering.
@@ -19696,7 +19751,7 @@ async function refreshFilesIfChanged() {
     try {
         let url = `${API_BASE}/vaults/${state.currentVault.id}/files`;
         if (state.currentFolderId) url += `?folder_id=${state.currentFolderId}`;
-        const headers = { 'Authorization': `Bearer ${authToken}` };
+        const headers = { ...authHeaders(authToken) };
         if (state.currentVault.has_password && state.vaultPassword) {
             headers['X-Vault-Password'] = state.vaultPassword;
         }
@@ -20138,7 +20193,7 @@ const uploadManager = {
     },
 
     _vaultHeaders() {
-        const h = { 'Authorization': `Bearer ${authToken}` };
+        const h = { ...authHeaders(authToken) };
         if (state.currentVault && state.currentVault.has_password && state.vaultPassword) {
             h['X-Vault-Password'] = state.vaultPassword;
         }
@@ -25940,7 +25995,7 @@ async function enterAuthedSession() {
     if (window.SessionWatch && authToken) SessionWatch.armFromToken(authToken);
     try {
         const resp = await fetch(`${API_BASE}/users/me`, {
-            headers: { 'Authorization': `Bearer ${authToken}` }
+            headers: { ...authHeaders(authToken) }
         });
         if (asked !== _sessionsEnded) return;
         if (!resp.ok) {
@@ -26025,7 +26080,7 @@ async function applyServerPreferences() {
     let prefs = null;
     try {
         const resp = await fetch(`${API_BASE}/users/me/preferences`, {
-            headers: { 'Authorization': `Bearer ${authToken}` }
+            headers: { ...authHeaders(authToken) }
         });
         if (!resp.ok) return false;
         prefs = await resp.json();
@@ -26128,7 +26183,7 @@ function saveUserPreference(patch) {
     const saving = fetch(`${API_BASE}/users/me/preferences`, {
         method: 'PUT',
         keepalive: true,
-        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${authToken}` },
+        headers: { 'Content-Type': 'application/json', ...authHeaders(authToken) },
         body: JSON.stringify(patch)
     }).catch(() => {});   // best-effort; localStorage already holds the local copy
     _preferenceSaves.add(saving);

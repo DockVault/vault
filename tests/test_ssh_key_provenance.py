@@ -228,11 +228,18 @@ def test_the_boot_names_the_makers_of_older_keys():
         assert part in audit, part
 
 
-def test_the_add_route_answers_with_who_added_it(db):
+def test_the_add_route_answers_with_who_added_it(db, monkeypatch):
     import base64
     import os
     bob = _user(db, "bob", role=RoleEnum.USER)
     line = "ssh-ed25519 " + base64.b64encode(os.urandom(51)).decode()
+    # Your own key asks for your password again (test_ssh_key_for_someone_else_is_gated.py); given here.
+    monkeypatch.setattr(api, "_own_ssh_key_step_up", lambda _db, _user, _request: None)
+    told = []
+    monkeypatch.setattr(api, "_passkey_notice", lambda _db, user, title, change, **_k: told.append((user.id, title, change)))
     key = run_coroutine(api.add_ssh_key(user_id=bob.id, body=api.SSHKeyCreate(name="laptop", public_key=line),
                                         request=SimpleNamespace(headers={}, client=None), current_user=bob, db=db))
     assert (key.name, key.added_by, key.added_by_other) == ("laptop", "bob", False)
+    # The owner is told of a key added from their own account, with its name and fingerprint.
+    assert [(who, title) for who, title, _change in told] == [(bob.id, "An SSH key was added to your account")]
+    assert '"laptop"' in told[0][2] and key.fingerprint in told[0][2] and "sign in to SFTP as you" in told[0][2]

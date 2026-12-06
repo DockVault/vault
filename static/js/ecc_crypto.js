@@ -3810,7 +3810,8 @@ class ECCCryptoLibrary {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${localStorage.getItem('access_token')}`
+                    // The session travels in its cookie; these name it (static/js/app.js: authHeaders).
+                    ...(typeof authHeaders === 'function' && typeof authToken !== 'undefined' ? authHeaders(authToken) : {})
                 },
                 body: JSON.stringify({
                     compressed_point: compressedBase64,

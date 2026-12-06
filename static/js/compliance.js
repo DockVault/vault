@@ -478,7 +478,7 @@
         opts = opts || {};
         const headers = Object.assign({}, opts.headers || {});
         if (opts.json !== undefined) headers['Content-Type'] = 'application/json';
-        if (typeof authToken !== 'undefined' && authToken) headers.Authorization = 'Bearer ' + authToken;
+        if (typeof authToken !== 'undefined' && authToken) Object.assign(headers, authHeaders(authToken));
         const init = { method: opts.method || (opts.json !== undefined ? 'POST' : 'GET'), headers };
         if (opts.json !== undefined) init.body = JSON.stringify(opts.json);
         if (opts.signal) init.signal = opts.signal;

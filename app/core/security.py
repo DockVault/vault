@@ -1468,10 +1468,13 @@ def verify_access_token(token: str) -> Optional[dict]:
     if isinstance(token, (str, bytes)) and len(token) > MAX_ACCESS_TOKEN_LENGTH:
         return None
     try:
+        # A token must say when it ends: every token this server signs does (create_access_token), and one
+        # without an end would be accepted for ever.
         payload = jwt.decode(
             token,
             _runtime_settings().jwt_secret_key,
-            algorithms=[_runtime_settings().jwt_algorithm]
+            algorithms=[_runtime_settings().jwt_algorithm],
+            options={"require": ["exp"]},
         )
         return payload
     except (jwt.PyJWTError, RecursionError):
@@ -1496,7 +1499,7 @@ def verify_access_token_for_sign_out(token: str) -> Optional[dict]:
             token,
             _runtime_settings().jwt_secret_key,
             algorithms=[_runtime_settings().jwt_algorithm],
-            options={"verify_exp": False},
+            options={"verify_exp": False, "require": ["exp"]},
         )
     except (jwt.PyJWTError, RecursionError):
         return None

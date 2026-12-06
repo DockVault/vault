@@ -25,7 +25,9 @@ from app.services.auth_service import AuthService
 from app.services.audit_logger import AuditLogger
 from app.core.endpoint_permissions import require_endpoint_permission
 
-security_scheme = HTTPBearer()
+# A session: an Authorization header, or the web app's session cookie (app/core/session_cookie.py).
+from app.core.session_cookie import SessionBearer  # noqa: E402
+security_scheme = SessionBearer()
 
 # =============================================================================
 # Hash Utilities for Conditional Updates
@@ -132,10 +134,14 @@ def require_step_up(action: str):
     single enforcement + registry that lives in api_server (imported lazily to avoid a circular
     import — api_server includes this router at load). The FastAPI ``Request`` is located by TYPE,
     not by parameter name, so a route whose ``request`` parameter is a request BODY (e.g.
-    change_user_role) still works as long as it also declares a ``Request`` parameter."""
+    change_user_role) still works as long as it also declares a ``Request`` parameter. A route that
+    declares none stops the import (app/core/step_up_route.py): it would run with no step-up."""
     from functools import wraps
+    from app.core.step_up_route import request_parameter
 
     def decorator(func):
+        request_parameter(func, action)
+
         @wraps(func)
         async def wrapper(*args, **kwargs):
             from app.api.api_server import _enforce_step_up, GUARDED_STEP_UP_ACTIONS

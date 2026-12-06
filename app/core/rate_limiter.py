@@ -877,8 +877,9 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         signed out or a temporary credential's, can use up that session's sign-out. A token that names
         no session is counted by address.
         """
-        auth = request.headers.get("Authorization") or request.headers.get("authorization")
-        bearer = auth.split(" ", 1)[1].strip() if auth and auth.lower().startswith("bearer ") else None
+        # The session's token: an Authorization header's, or the web app's session cookie's.
+        from app.core.session_cookie import token_of
+        bearer = token_of(request)[0]
 
         if sign_out:
             if bearer:

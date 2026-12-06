@@ -10,7 +10,9 @@
  *     flashes the app shell before bouncing to login.
  *   - no token      -> do nothing; the default #login-screen paints immediately.
  *
- * The token lives in localStorage OR sessionStorage (the app.js storage helper
+ * What is stored is the session's marker, not its token (the token is in an
+ * httpOnly cookie no script reads; see app.js). The marker lives in localStorage
+ * OR sessionStorage (the app.js storage helper
  * falls back to sessionStorage in private mode), so check both. Mirrors the
  * pre-paint pattern of ui-boot.js; app.js clears data-auth once it routes.
  *

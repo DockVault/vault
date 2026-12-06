@@ -61,6 +61,7 @@ def is_admin_action(key: str) -> bool:
 # route guards one with app.core.fixed_step_up.guard(key), called inside its body, and the boot contract
 # refuses to start while one is guarded by no route.
 OWNER_KEY_RESET = "vault.owner_key_reset"
+OWN_SSH_KEY_ADD = "account.ssh_key.add"
 FIXED_STEP_UP_ACTIONS: dict = {
     # A zero-knowledge vault owner's key reset (app/api/ecc_router.py, rekey_vault): whenever the owner has a
     # second factor enrolled, the reset needs it; an account without one is not asked.
@@ -88,6 +89,10 @@ FIXED_STEP_UP_ACTIONS: dict = {
     # save, delete and test send, a save of the older SMTP settings in the general settings, and their test send.
     # The password every time plus any second factor the account has enrolled, as for how people sign in.
     "admin.mail_relay.write": ("Change or test the mail server settings", "password_always"),
+    # Adding an SSH key to your own account (app/api/api_server.py, add_ssh_key): a key signs in to SFTP as the
+    # account for as long as it is kept, through a change of password and a sign-out of every session, so the
+    # session that adds one gives the password again, plus any second factor the account has enrolled.
+    OWN_SSH_KEY_ADD: ("Add an SSH key to your account", "password_always"),
 }
 
 # The steps of compliance access (app/api/compliance_router.py), each under the compliance policy: the password

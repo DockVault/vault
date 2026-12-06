@@ -35,7 +35,9 @@ from app.core.security import decrypt_secret, encrypt_secret
 from app.core.rate_limiter import rate_limiter as _rate_limiter, RateLimiterUnavailable, retry_after_seconds
 from app.services.audit_logger import AuditLogger
 
-security_scheme = HTTPBearer()
+# A session: an Authorization header, or the web app's session cookie (app/core/session_cookie.py).
+from app.core.session_cookie import SessionBearer  # noqa: E402
+security_scheme = SessionBearer()
 
 
 # --------------------------------------------------------------------------------------------------

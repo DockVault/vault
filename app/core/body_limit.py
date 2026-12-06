@@ -343,6 +343,7 @@ class BodyLimitMiddleware:
             await self.app(scope, receive, send)
             return
         declared = authorization = None
+        has_cookie = False
         chunked = False
         for key, value in scope.get("headers") or ():
             if key == b"content-length":
@@ -351,6 +352,14 @@ class BodyLimitMiddleware:
                 chunked = b"chunked" in value.lower()
             elif key == b"authorization":
                 authorization = value
+            elif key == b"cookie":
+                has_cookie = True
+        if authorization is None and has_cookie:
+            # The web app's page sends its session in this vault's session cookie, not in a header.
+            from app.core.session_cookie import cookie_token_of_scope
+            token = cookie_token_of_scope(scope)
+            if token:
+                authorization = b"Bearer " + token.encode("latin-1", "ignore")
         length = None
         if declared is not None:
             try:

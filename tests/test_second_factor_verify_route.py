@@ -15,6 +15,10 @@ from _memory_db import MemoryDB
 
 pytestmark = pytest.mark.unit
 
+# A request from a script, not from the web app's page (no X-Requested-With): a session it makes is answered with
+# the token in the body (app/core/session_cookie.py).
+SCRIPT = types.SimpleNamespace(headers={})
+
 
 @pytest.fixture(autouse=True)
 def _the_provider_stands(monkeypatch):
@@ -106,7 +110,7 @@ def test_a_held_sign_in_makes_no_factor_active_for_an_account_that_may_not_sign_
         user.is_active = False
 
     def acknowledge(principal):
-        return run_coroutine(S.acknowledge_recovery_codes(request=None, principal=principal, db=db), timeout=30)
+        return run_coroutine(S.acknowledge_recovery_codes(request=SCRIPT, principal=principal, db=db), timeout=30)
 
     if state == "in order":
         out = acknowledge((user, pending))
@@ -274,7 +278,8 @@ def test_an_authenticator_set_up_at_a_held_sign_in_is_recorded_whatever_the_sign
     monkeypatch.setattr(sign_in, "finish", finish)
 
     def acknowledge():
-        return run_coroutine(S.acknowledge_recovery_codes(request=None, principal=(user, pending), db=db), timeout=30)
+        return run_coroutine(S.acknowledge_recovery_codes(request=SCRIPT, principal=(user, pending), db=db),
+                             timeout=30)
     if then == "a refusal":
         with pytest.raises(HTTPException):
             acknowledge()

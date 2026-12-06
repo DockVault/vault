@@ -17,8 +17,17 @@
 
     function byId(id) { return document.getElementById(id); }
 
+    // The marker of the session the web app keeps in this browser ("session.<claims>.<id>"), or null: the session
+    // itself is in a cookie this page cannot read and that goes along on its own; the request names the session by
+    // its id, as the web app's own requests do (static/js/app.js: authHeaders).
     function token() {
-        try { return localStorage.getItem('authToken') || sessionStorage.getItem('authToken'); } catch (_) { return null; }
+        let t = null;
+        try { t = localStorage.getItem('authToken') || sessionStorage.getItem('authToken'); } catch (_) { return null; }
+        return typeof t === 'string' && t.startsWith('session.') ? t : null;
+    }
+
+    function sessionHeaders(marker) {
+        return { 'X-Requested-With': 'XMLHttpRequest', 'X-DV-Session': marker.slice(marker.lastIndexOf('.') + 1) };
     }
 
     function show(id) { const n = byId(id); if (n) n.hidden = false; }
@@ -157,7 +166,7 @@
         const t = token();
         if (!t) return;
         try {
-            const r = await fetch('/privacy/recording/history', { headers: { Authorization: `Bearer ${t}` } });
+            const r = await fetch('/privacy/recording/history', { headers: sessionHeaders(t) });
             if (r.ok) renderHistory(await r.json());
         } catch (_) { /* the history is for signed-in visitors only */ }
     }
