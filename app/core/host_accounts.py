@@ -531,6 +531,20 @@ def _case_name(case) -> str:
     return "a compliance case waiting for approval"
 
 
+def audited_case(db, user_id):
+    """The first case (closed or not) the person is the auditor of, else None. Such an account is kept with the
+    records of its cases: the database refuses its deletion (compliance_cases.auditor_id, ON DELETE RESTRICT)."""
+    from app.core.models import ComplianceCase
+    return (db.query(ComplianceCase).filter(ComplianceCase.auditor_id == user_id)
+            .order_by(ComplianceCase.requested_at).first())
+
+
+def auditor_refusal(db, user) -> Optional[str]:
+    """AN_AUDITOR for ``user`` when they are a case's auditor, else None."""
+    case = audited_case(db, user.id)
+    return None if case is None else AN_AUDITOR.format(name=user.username, case=_case_name(case))
+
+
 def case_in_the_way(db, user_id, vault_ids) -> Optional[tuple]:
     """(the kind of refusal, the case) when a compliance case keeps the account: the person is a case's auditor (its
     account is kept with the case, closed or not: AN_AUDITOR), or an open case (waiting, active or suspended) is
@@ -539,8 +553,7 @@ def case_in_the_way(db, user_id, vault_ids) -> Optional[tuple]:
     from app.core import case_rules as rules
     from app.core.models import (ComplianceCase, ComplianceCasePerson, ComplianceCaseScope, ComplianceCaseVault,
                                  Folder)
-    audited = (db.query(ComplianceCase).filter(ComplianceCase.auditor_id == user_id)
-               .order_by(ComplianceCase.requested_at).first())
+    audited = audited_case(db, user_id)
     if audited is not None:
         return AN_AUDITOR, audited
     ids = set(r[0] for r in db.query(ComplianceCasePerson.case_id).filter(ComplianceCasePerson.user_id == user_id))

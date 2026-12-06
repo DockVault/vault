@@ -15511,6 +15511,14 @@ async def delete_user(
         hold_refusals.record(db, current_user, hold_refusals.ACCOUNT, keeping, target=user)
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=hold_refusals.account_text(keeping))
 
+    # A case's auditor keeps their account with the records of its cases, closed or not: the database refuses the
+    # delete (compliance_cases.auditor_id, ON DELETE RESTRICT), which would surface as an opaque 500. A plain read,
+    # before any row is locked below; the host's delete-person gives the same answer.
+    from app.core.host_accounts import auditor_refusal
+    audited = auditor_refusal(db, user)
+    if audited is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=audited)
+
     # Their zero-knowledge key rows go with the account, so the vaults whose current key they were given
     # record, before the delete and in its transaction, that they owe a rotation. This locks those vault
     # rows, and comes before the last-administrator check, which locks every administrator's row: vault
