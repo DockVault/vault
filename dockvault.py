@@ -4121,10 +4121,13 @@ def image_present(image, run=None):
 # The app's services, and the process each runs as the start names it (python -m app.core.start_check --component).
 START_CHECK_SERVICES = (("vault", "API"), ("vault-api", "API"), ("vault-sftp", "SFTP"))
 # The environment a start check is given leaves out what reads as a secret: none of the rules it answers reads one.
-_SECRET_NAME = re.compile(r"KEY|PASSWORD|SECRET|PEPPER|TOKEN|DATABASE_URL|CREDENTIAL")
+# The names whose values are not given to the check: a name that ends in a secret's word, or names the database's
+# address or a credential. Anchored, so that a setting that only contains such a word (JWT_ACCESS_TOKEN_EXPIRE_MINUTES,
+# ZK_KEY_PROOF_ENFORCE, RATE_LIMIT_SFTP_KEY_ATTEMPTS, ...) is still checked.
+_SECRET_NAME = re.compile(r"(KEY|PASSWORD|SECRET|PEPPER|TOKEN|HASH|SALT)$|DATABASE_URL|CREDENTIAL")
 
 
-def image_start_refusals(image, environment, component, run=None):
+def image_start_refusals(image, environment, component, run=None, why=None):
     """The refusals the vault in ``image`` gives at the start of ``component`` (API or SFTP) on ``environment`` (the
     service's environment as Compose gives it): the image's own rules and words (python -m app.core.start_check), asked
     in a throwaway container with no volume and Docker's default network, before the deployment's own container is
@@ -4133,8 +4136,11 @@ def image_start_refusals(image, environment, component, run=None):
     the image is a release from before the check existed.
 
     The values go to `docker run` through its environment (``-e NAME``), never its command line, and a value whose
-    name reads as a secret is not given at all."""
+    name reads as a secret is not given at all. ``why``: a list that, when the image cannot be asked, gets the reason
+    ("older image": it has no check; else what Docker said)."""
+    why = [] if why is None else why
     if not image:
+        why.append("no image named")
         return None
     names = sorted(name for name, value in (environment or {}).items()
                    if value is not None and not _SECRET_NAME.search(str(name).upper()))
@@ -4147,16 +4153,23 @@ def image_start_refusals(image, environment, component, run=None):
     try:
         r = (run or subprocess.run)(argv, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
                                     timeout=120)
-    except (OSError, ValueError, subprocess.SubprocessError):
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        why.append("Docker could not run it: %s" % exc)
         return None
     if getattr(r, "returncode", 1) != 0:
+        said = (getattr(r, "stderr", "") or "").strip()
+        why.append("older image" if "No module named app.core.start_check" in said else
+                   "Docker could not run it: %s" % (said.splitlines()[-1][:200] if said else "no reason given"))
         return None
     lines = [line for line in (getattr(r, "stdout", "") or "").splitlines() if line.startswith("{")]
     try:
         answer = json.loads(lines[-1])
-        return [str(item["message"]) for item in answer["refusals"]] if answer.get("ok") else None
+        if answer.get("ok"):
+            return [str(item["message"]) for item in answer["refusals"]]
     except (IndexError, ValueError, TypeError, KeyError, AttributeError):
-        return None
+        pass
+    why.append("it gave no answer that could be read")
+    return None
 
 
 def describe_image_mode(env):
@@ -6048,6 +6061,14 @@ def username_confirmation_problem(username, typed_again):
     return None
 
 
+class StartRefused(SystemExit):
+    """The vault in the image about to start refuses the .env (_refuse_what_the_vault_refuses): exit status 1, after
+    the refusal is said. A command whose deployment is already down (restore) catches it to say how to finish."""
+
+    def __init__(self):
+        super().__init__(1)
+
+
 class DockVault:
     """The management app: holds the palette + repo root and dispatches menu/arg commands to the
     per-area handlers (setup / backup / volumes / reset / update / logs)."""
@@ -6055,9 +6076,10 @@ class DockVault:
     # Every container this deployment can run. The composes pin these names globally, so a
     # container answering to one of them IS this deployment - two sets cannot coexist.
     OWN_CONTAINERS = frozenset({"vault", "vault-api", "vault-sftp", DB_CONTAINER, "vault-redis"})
-    # Set by restart once it asked the image whether it starts (before taking the deployment down), so that the start
-    # it then runs is not asked again (_recreate_stack).
+    # What the next recreate is told by the command that runs it (_before_recreate): the image was asked already
+    # (restart before its teardown, the chain key's change before .env), and the words a refusal ends with.
     _start_checked = False
+    _refusal_words = None
 
     def __init__(self, pal, root=APP_ROOT):
         self.pal = pal
@@ -6648,11 +6670,39 @@ class DockVault:
                                          "yellow"))
                     raise SystemExit(1)
             # Before anything is taken down: the image just built or made present is asked whether it starts on .env.
-            self._refuse_what_the_vault_refuses(tail="Nothing was taken down: the deployment keeps running as it is.",
+            self._refuse_what_the_vault_refuses(tail=lambda: self._refusal_tail("taken down"),
                                                 built=not uses_release_image(self._load_env()))
-            self._start_checked = True
+            checked = True
+        else:
+            checked = False
         self._tear_down_containers()
-        self.start(args)
+        # Told to the start it runs for that start only: a start that fails before it recreates (a log rotation
+        # Docker refuses, a release image gone) leaves nothing behind that would let a later recreate skip the check.
+        with self._before_recreate(checked=checked):
+            self.start(args)
+
+    @contextlib.contextmanager
+    def _before_recreate(self, checked=False, tail=None):
+        """For the block's length: the image the next recreate starts was asked already (``checked``), and a refusal
+        ends with ``tail`` (what the command has changed by then). Put back as it was when the block ends, however."""
+        saved = (self._start_checked, self._refusal_words)
+        self._start_checked, self._refusal_words = checked, tail
+        try:
+            yield
+        finally:
+            self._start_checked, self._refusal_words = saved
+
+    def _checkout_ref(self):
+        """The checkout's branch, else its commit (short), before a source leg checks out another; None when git
+        cannot say."""
+        for argv in (["git", "symbolic-ref", "--short", "-q", "HEAD"], ["git", "rev-parse", "--short", "HEAD"]):
+            try:
+                r = subprocess.run(argv, cwd=self.root, capture_output=True, text=True, timeout=30)
+            except (OSError, subprocess.SubprocessError):
+                return None
+            if r.returncode == 0 and (r.stdout or "").strip():
+                return r.stdout.strip()
+        return None
 
     def _build_checkout(self):
         """`docker compose build`: the images of a deployment that builds from source, built from the checkout as it
@@ -7840,16 +7890,37 @@ class DockVault:
             return False
         return True
 
-    def _refuse_what_the_vault_refuses(self, env=None, tail="Nothing was recreated: the deployment keeps running "
-                                                             "as it is.", built=False):
+    def _app_running(self):
+        """Whether an app service of the deployment runs now (docker compose ps): True, False, or None when Compose
+        cannot say."""
+        try:
+            r = self._run_dc("ps", "--status", "running", "--services", timeout=60)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if getattr(r, "returncode", 1) != 0:
+            return None
+        running = set((getattr(r, "stdout", "") or "").split())
+        return any(name in running for name, _component in START_CHECK_SERVICES)
+
+    def _refusal_tail(self, action="recreated"):
+        """What a refusal before ``action`` says of the deployment, as it is now."""
+        running = self._app_running()
+        if running:
+            return "Nothing was %s: the deployment keeps running as it is." % action
+        if running is False:
+            return "Nothing was started: the deployment is stopped."
+        return "Nothing was %s or started." % action
+
+    def _refuse_what_the_vault_refuses(self, env=None, tail=None, built=False):
         """Stop (SystemExit 1, with nothing stopped or recreated) when the image about to start would refuse to start on
         what Compose gives it: each app service `docker compose config` lists is asked with that service's image and
         environment (image_start_refusals), so a .env line the vault refuses (DEPLOYMENT_PROFILE=personal beside
         RUN_SFTP=1, an ADMIN_SURFACE it does not take, ...) is named here, in the vault's own words, rather than by a
         recreated container that does not start. ``env``: the process environment Compose runs with (update's pull
         names the new image there). When the image cannot be asked (an image from before the check, Docker cannot
-        run it), it says so and the start goes on as before. ``built``: the image asked was just built from the
-        checkout, which a refusal then says (it stays built and is not started)."""
+        run it), it says so and the start goes on as before. ``tail``: the refusal's closing words, or a function that
+        gives them (by default what is true of the deployment now, _refusal_tail). ``built``: the image asked was just built from the checkout, which
+        a refusal then says (it stays built and is not started). A refusal raises StartRefused (exit status 1)."""
         pal = self.pal
         try:
             r = self._run_dc("config", "--format", "json", timeout=120, **({"env": env} if env else {}))
@@ -7861,29 +7932,38 @@ class DockVault:
             print(pal.paint("  Could not read the services Compose would start, so the vault was not asked whether "
                             "it starts on this .env.", "yellow"))
             return
-        refused = []
+        refused, asked = [], 0
         for name, component in START_CHECK_SERVICES:
             service = services.get(name)
             if not isinstance(service, dict):
                 continue
+            asked += 1
             environment = service.get("environment")
+            why = []
             answer = image_start_refusals(service.get("image"), environment if isinstance(environment, dict) else {},
-                                          component)
+                                          component, why=why)
             if answer is None:
-                print(pal.paint("  Could not ask %s whether it starts on this .env (an image from before that check, "
-                                "or Docker could not run it)." % (service.get("image") or name), "yellow"))
+                reason = why[0] if why else "it gave no answer"
+                print(pal.paint("  Could not ask %s whether it starts on this .env (%s)." % (
+                    service.get("image") or name, "an image from before that check" if reason == "older image"
+                    else reason), "yellow"))
                 continue
             refused += [message for message in answer if message not in refused]
+        if not asked:
+            print(pal.paint("  Could not ask the vault whether it starts on this .env: Compose lists none of its "
+                            "services (%s) for it." % ", ".join(name for name, _c in START_CHECK_SERVICES), "yellow"))
+            return
         if not refused:
             return
         for message in refused:
             print(pal.paint("  The vault would not start: %s" % message, "red"))
-        print(pal.paint("  " + tail, "yellow"))
+        tail = tail() if callable(tail) else tail
+        print(pal.paint("  " + (tail or self._refusal_tail()), "yellow"))
         if built:
             print(pal.paint("  The new image is built but not started: the running containers keep the image they run. "
                             "A `docker compose up` would meet the same refusal until the .env line named above is "
                             "fixed.", "yellow"))
-        raise SystemExit(1)
+        raise StartRefused()
 
     def _recreate_stack(self, build):
         """Recreate the stack. build=True builds the local Dockerfile (setup / from-source update);
@@ -7896,8 +7976,8 @@ class DockVault:
         that set's marker.
 
         Never either over what the vault would refuse to start on (_refuse_what_the_vault_refuses): with build=True the
-        checkout is built first, so that the image asked is the one about to start. A restart that asked before it took
-        the deployment down (_start_checked) is not asked again."""
+        checkout is built first, so that the image asked is the one about to start. A command that asked already,
+        before it changed anything, or that has changed something a refusal must name, says so in _before_recreate."""
         self._refuse_incomplete_restore(None, notes=False)
         if not self._container_logs_readable():
             return False
@@ -7905,12 +7985,10 @@ class DockVault:
             inactive = profile_reconciliation_args(self._normalize_compose_profile())
         except (OSError, ValueError):
             return False
-        if self._start_checked:
-            self._start_checked = False
-        else:
+        if not self._start_checked:
             if build and not self._build_checkout():
                 return False
-            self._refuse_what_the_vault_refuses(built=build)
+            self._refuse_what_the_vault_refuses(tail=self._refusal_words, built=build)
         if not self._remove_inactive_profile(inactive):
             return False
         args = ["up", "-d", "--force-recreate", "--remove-orphans"]
@@ -9426,7 +9504,13 @@ class DockVault:
             return
         print(pal.paint("  Starting the restored deployment ...", "cyan"))
         profiles = self._load_env().get("COMPOSE_PROFILES", "combined")
-        if not self._start_secure_stack():
+        try:
+            started = self._start_secure_stack()
+        except StartRefused:
+            self._say_how_to_finish(marked, carried, finish, rekey, kept_here)
+            self._fail("restored, but the vault refuses to start on the restored .env (the line is named above), so "
+                       "the restored deployment was not started: fix that line, then python dockvault.py start.")
+        if not started:
             self._tail_logs(self._web_service(profiles))
             self._say_how_to_finish(marked, carried, finish, rekey, kept_here)
             self._fail("restored, but the stack did not start - the last log lines are above.")
@@ -10435,13 +10519,13 @@ class DockVault:
                 % (len(legs), "a release" if len(legs) == 2 else "some releases",
                    " -> ".join(legs)), "cyan"))
 
-        self._offer_chain_key(args, interactive, legs[-1])
+        wrote_key = bool(self._offer_chain_key(args, interactive, legs[-1]))
 
         for index, leg_version in enumerate(legs, start=1):
             leg_tag = leg_version if leg_version.startswith("v") else "v" + leg_version
             if len(legs) > 1:
                 print(pal.paint("\n  Stage %d of %d: %s" % (index, len(legs), leg_tag), "cyan"))
-            if not self._perform_leg(leg_tag, from_source, index, len(legs)):
+            if not self._perform_leg(leg_tag, from_source, index, len(legs), wrote_key=wrote_key):
                 return
 
         healthy = self._wait_secure_healthy(self._load_env().get("COMPOSE_PROFILES", "combined"))
@@ -10454,39 +10538,40 @@ class DockVault:
         """Before a release with the audit log's integrity chain first starts: a chain key of its own. Without
         AUDIT_CHAIN_KEY the chain's key is derived from ENCRYPTION_KEY, which everyone who holds that key holds
         too. Offered with yes as the default answer; --no-chain-key declines (the status then says key-shared).
-        Set later on an install whose chain already runs, the chain moves to it on its own, with a proof."""
+        Set later on an install whose chain already runs, the chain moves to it on its own, with a proof. True when
+        this wrote the key into .env."""
         pal = self.pal
         if (self._load_env().get("AUDIT_CHAIN_KEY") or "").strip():
-            return
+            return False
         try:
             if parse_semver(str(target).lstrip("vV")) < parse_semver("0.34.0"):
-                return
+                return False
         except (TypeError, ValueError):
-            return
+            return False
         if args is not None and getattr(args, "no_chain_key", False):
             print(pal.paint("  AUDIT_CHAIN_KEY left unset: the audit log's chain key is derived from "
                             "ENCRYPTION_KEY (the status shows key-shared).", "yellow"))
-            return
+            return False
         if self._is_locked() or not os.path.exists(self._env_path()):
             self._fail("there is no plaintext .env to write AUDIT_CHAIN_KEY into (unlock it first: python "
                        "dockvault.py unlock). Nothing changed.")
         with self._chain_key_lock("the update"):
-            self._offer_chain_key_held(interactive)
+            return self._offer_chain_key_held(interactive)
 
     def _offer_chain_key_held(self, interactive):
         """The key an update offers, under the key change's lock (see _offer_chain_key): .env read again once the
-        lock is held, and once more after the answer."""
+        lock is held, and once more after the answer. True when it wrote the key."""
         pal = self.pal
         if (self._load_env().get("AUDIT_CHAIN_KEY") or "").strip():
-            return
+            return False
         if interactive and not confirm("Give the audit log's integrity chain a key of its own (AUDIT_CHAIN_KEY, "
                                        "recommended)?", pal, default=True):
             print(pal.paint("  Left unset: the chain's key is derived from ENCRYPTION_KEY.", "yellow"))
-            return
+            return False
         if (self._load_env().get("AUDIT_CHAIN_KEY") or "").strip():
             # Written into .env (by hand) while this waited for its answer: never written over.
             print(pal.paint("  AUDIT_CHAIN_KEY was set in .env meanwhile: left as it is.", "yellow"))
-            return
+            return False
         # On the disk before the deployment starts under it: once the chain has moved to the key, it must be in
         # .env whatever happens to the power.
         failed = self._set_env_key_or_put_back("AUDIT_CHAIN_KEY", "'%s'" % gen_hex(32))
@@ -10497,6 +10582,7 @@ class DockVault:
                 ", nor put .env back as it was (%s): check .env before anything else" % unrestored))
         print(pal.paint("  Wrote AUDIT_CHAIN_KEY to .env (it is in every backup with .env; keep it as you keep "
                         "ENCRYPTION_KEY).", "green"))
+        return True
 
     def _downgrade_blockers(self, target):
         """What the running deployment says stops it going back to `target`: (offered, blockers).
@@ -10529,16 +10615,23 @@ class DockVault:
                 return False, []
         return None, []
 
-    def _perform_leg(self, tag, from_source, index=1, total=1):
+    def _perform_leg(self, tag, from_source, index=1, total=1, wrote_key=False):
         """Move the deployment onto one version and prove it came up before going on.
 
         Returns False when the deployment did not come back. The caller stops there rather than
         continuing to the next leg: a stage that failed leaves the deployment on a REAL release,
         which is a defined state someone can reason about, and stacking the next migration on top
         of a boot that did not finish is how a recoverable problem becomes an unrecoverable one.
+
+        ``wrote_key``: the update wrote AUDIT_CHAIN_KEY into .env before this leg, which a refusal says.
         """
         pal = self.pal
+        key_note = (" AUDIT_CHAIN_KEY, which this update wrote into .env before, stays there: a release with the audit "
+                    "log's chain moves the chain to it on its own, with a proof, at its next start." if wrote_key
+                    else "")
+        changed = []
         if from_source:
+            before = self._checkout_ref()
             print(pal.paint("  git checkout %s + rebuild ..." % tag, "cyan"))
             try:
                 r = subprocess.run(["git", "checkout", tag], cwd=self.root, capture_output=True, text=True, timeout=120)
@@ -10550,8 +10643,13 @@ class DockVault:
             # still names a GHCR reference — and `compose up --build` tags its output with whatever
             # it finds there, so the build would be published-image-shaped: same name and version
             # tag as the release, different contents.
+            if before:
+                changed.append("the checkout is now at %s (it was at %s: git checkout %s goes back)"
+                               % (tag, before, before))
             if uses_release_image(self._load_env()):
+                was = (self._load_env().get("DOCKVAULT_IMAGE") or "").strip()
                 self._set_env_key(self._env_path(), "DOCKVAULT_IMAGE", LOCAL_IMAGE)
+                changed.append("DOCKVAULT_IMAGE in .env is now %s (it was %s)" % (LOCAL_IMAGE, was))
         else:
             image = "%s:%s" % (GHCR_IMAGE, tag)
             print(pal.paint("  pulling %s ..." % image, "cyan"))
@@ -10570,21 +10668,31 @@ class DockVault:
                 self._fail("docker compose pull failed: %s" % exc)
             if pr.returncode != 0:
                 self._fail("docker compose pull failed - is %s published? (or use --source to build)" % image)
-            # The pulled image's own rules, before .env names it: a release that would refuse this .env leaves .env and
-            # the running deployment as they were.
-            self._refuse_what_the_vault_refuses(env=_pull_env, tail="Nothing was changed: .env and the running "
-                                                                    "deployment are as they were.")
+            # The pulled image's own rules, before .env names it: a release that would refuse this .env leaves
+            # DOCKVAULT_IMAGE and the deployment as they were (and says so of a chain key written before).
+            self._refuse_what_the_vault_refuses(env=_pull_env, tail=lambda: "DOCKVAULT_IMAGE in .env was not "
+                                                "changed. " + self._refusal_tail() + key_note)
             self._set_env_key(self._env_path(), "DOCKVAULT_IMAGE", image)
             print(pal.paint("  set DOCKVAULT_IMAGE=%s" % image, "cyan"))
 
         # The settings .env.example names and .env lacks, before Compose reads .env to start this version: from the
         # .env.example the checkout holds now (a source leg has just checked out its own), and only after a pull has
         # succeeded, so that a failed one still leaves .env as it was.
-        self._add_example_keys()
+        added = self._add_example_keys()
+        if added:
+            changed.append(".env gained %s from .env.example" % ", ".join(added))
 
         # from-source rebuilds the local Dockerfile; the pull path recreates from the pulled image
-        # WITHOUT --build (a rebuild would clobber the just-pulled release image with a local build).
-        if not (self._start_secure_stack() if from_source else self._recreate_stack(build=False)):
+        # WITHOUT --build (a rebuild would clobber the just-pulled release image with a local build). A source leg's
+        # check runs after the checkout and the build, so its refusal says what this leg changed and how to go back.
+        tail = None
+        if from_source:
+            def tail():
+                return self._refusal_tail() + key_note + (" This step changed: %s." % "; ".join(changed) if changed
+                                                          else "")
+        with self._before_recreate(tail=tail):
+            up = self._start_secure_stack() if from_source else self._recreate_stack(build=False)
+        if not up:
             self._fail("the stack did not come up after the update - check 'docker compose ... logs'.")
 
         if total == 1:
@@ -11209,6 +11317,10 @@ class DockVault:
         if (again.get("AUDIT_CHAIN_KEY") or "").strip() != old or volume_prefix(again) != volume_prefix(env):
             self._fail("AUDIT_CHAIN_KEY or VAULT_VOLUME_PREFIX in .env changed while this waited for its "
                        "confirmation: run audit change-key again. Nothing changed.")
+        # Before the old key is set aside and .env is written: the vault must start on .env (the key's value is never
+        # given to the check, so asking now asks what the start after the change will meet).
+        self._refuse_what_the_vault_refuses(tail="Nothing changed: no key was written, and the deployment is as it "
+                                                 "was.")
         kept = None
         if old:
             kept = kept_path
@@ -11254,7 +11366,9 @@ class DockVault:
                        "Before anything else, make AUDIT_CHAIN_KEY in .env that key again, then remove %s."
                        % (why, unrestored, kept, kept))
         print(pal.paint("  Wrote the new AUDIT_CHAIN_KEY (on the disk); recreating the stack ...", "cyan"))
-        if not self._recreate_stack(build=False):
+        with self._before_recreate(checked=True):
+            recreated = self._recreate_stack(build=False)
+        if not recreated:
             if kept is None:
                 self._fail("the stack did not come up with the new key. Once it is up, the audit log's chain "
                            "moves to the new key on its own, with a proof, at the next sealing pass.")

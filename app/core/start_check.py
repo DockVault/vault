@@ -8,9 +8,11 @@ one: a .env the vault refuses then costs the operator nothing but the run, where
 refused to start and left the deployment down.
 
 It answers the start's refusals that a .env line causes and that need no secret, with the start's own functions
-(app/core/config.py: env_line_refusals, allowed_hosts_refusal, component_refusal), so the words are the start's: a
-setting that cannot be read, the audit log's recording limits, how the administration is served, the deployment
-profile and the process it does not run, and ALLOWED_HOSTS. The rest needs the secrets, which this check is not given.
+(app/core/config.py: env_line_refusals, allowed_hosts_refusal, component_refusal), so the words are the start's, with
+one addition: where the start says only that its settings cannot be read, the answer also names the settings it could
+not read. It covers a setting that cannot be read, the audit log's recording limits, how the administration is served,
+the deployment profile and the process it does not run, and ALLOWED_HOSTS. The rest needs the secrets, which this
+check is not given.
 
 Prints one JSON line: {"ok": true, "refusals": [{"code": ..., "message": ...}, ...]}, empty when the start would go
 on. Exit status 0 either way: the answer is in the line.

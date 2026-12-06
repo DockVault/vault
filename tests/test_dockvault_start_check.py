@@ -70,18 +70,25 @@ def _services(root, env):
     return json.dumps({"services": {name: {"image": image, "environment": dict(lines)} for name in names}})
 
 
-def _docker(root, calls, asked):
-    """subprocess.run as a host with Docker answers it: compose config lists the services, the throwaway container
-    answers with the app's check (each one noted in ``asked``), everything else succeeds. Every command is noted."""
+def _docker(root, calls, asked, running=True):
+    """subprocess.run as a host with Docker answers it: compose config lists the services, compose ps lists the app
+    service as running when ``running``, the throwaway container answers with the app's check (each one noted in
+    ``asked``), everything else succeeds. Every command is noted."""
     def run(cmd, **k):
         calls.append(list(cmd))
         if cmd[:2] == ["docker", "compose"] and "config" in cmd:
             return _Proc(0, _services(root, k.get("env")))
+        if cmd[:2] == ["docker", "compose"] and "ps" in cmd and "--services" in cmd:
+            lines = dv.parse_env((Path(root) / ".env").read_text(encoding="utf-8"))
+            names = ("vault-api", "vault-sftp") if lines.get("COMPOSE_PROFILES") == "split" else ("vault",)
+            return _Proc(0, "".join(name + "\n" for name in names) if running else "")
         if cmd[:2] == ["docker", "run"] and "app.core.start_check" in cmd:
             asked.append(cmd[cmd.index("app.core.start_check") - 2])           # the image asked
             return _Proc(0, _answer_of_the_image(cmd, k["env"]))
         if cmd[:3] == ["docker", "image", "inspect"]:
             return _Proc(0, "sha256:abc\n")
+        if cmd[:2] == ["git", "symbolic-ref"]:
+            return _Proc(0, "main\n")
         return _Proc(0, "")
     return run
 
@@ -99,11 +106,11 @@ def _write_env(root, *extra, image=None, split=False):
     return text
 
 
-def _tool(tmp_path, monkeypatch, *extra, image=None, split=False):
+def _tool(tmp_path, monkeypatch, *extra, image=None, split=False, running=True):
     _write_env(tmp_path, *extra, image=image, split=split)
     tool = dv.DockVault(dv.Palette(False), root=str(tmp_path))
     calls, asked = [], []
-    monkeypatch.setattr(dv.subprocess, "run", _docker(str(tmp_path), calls, asked))
+    monkeypatch.setattr(dv.subprocess, "run", _docker(str(tmp_path), calls, asked, running))
     monkeypatch.setattr(dv, "docker_available", lambda *a, **k: (True, ""))
     monkeypatch.setattr(dv, "port_free", lambda *a, **k: True)
     monkeypatch.setattr(tool, "_print_status", lambda *a, **k: None)
@@ -293,24 +300,189 @@ def test_update_refuses_the_pulled_release_before_env_names_it(tmp_path, monkeyp
         tool.update(argparse.Namespace(tag="v0.2.0", source=False, yes=True, non_interactive=True, dry_run=False,
                                        backup_verified=False))
     said = _said(capsys)
-    assert exc.value.code == 1 and REFUSED in said and "Nothing was changed" in said, said
+    assert exc.value.code == 1 and REFUSED in said and "DOCKVAULT_IMAGE in .env was not changed" in said, said
+    assert "Nothing was recreated: the deployment keeps running as it is" in said and "AUDIT_CHAIN_KEY" not in said
     assert _compose(calls, "pull") and asked == ["ghcr.io/dockvault/vault:v0.2.0"], (calls, asked)
     assert recreated == [] and (tmp_path / ".env").read_bytes() == before
 
 
-def test_an_image_from_before_the_check_is_started_as_before(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("stderr,says,not_says", [
+    ("/usr/local/bin/python: No module named app.core.start_check", "(an image from before that check)",
+     "Docker could not run it"),
+    ("docker: Error response from daemon: failed to create task", "(Docker could not run it: docker: Error response "
+     "from daemon: failed to create task)", "an image from before that check")],
+    ids=["older-image", "docker-failed"])
+def test_an_image_that_cannot_be_asked_is_started_as_before_and_the_reason_is_named(tmp_path, monkeypatch, capsys,
+                                                                                    stderr, says, not_says):
     tool, calls, asked = _tool(tmp_path, monkeypatch, image="ghcr.io/dockvault/vault:v0.36.1")
     real = dv.subprocess.run
 
     def run(cmd, **k):
         if cmd[:2] == ["docker", "run"]:
             calls.append(list(cmd))
-            return _Proc(1, "", "/usr/local/bin/python: No module named app.core.start_check")
+            return _Proc(1, "", stderr)
         return real(cmd, **k)
     monkeypatch.setattr(dv.subprocess, "run", run)
     monkeypatch.setattr(tool, "_wait_secure_healthy", lambda *a, **k: True)
     tool.start()
-    assert _compose(calls, "up") and "Could not ask ghcr.io/dockvault/vault:v0.36.1" in _said(capsys)
+    said = _said(capsys)
+    assert _compose(calls, "up") and "Could not ask ghcr.io/dockvault/vault:v0.36.1" in said, said
+    assert says in said and not_says not in said, said
+
+
+def test_a_compose_file_that_lists_none_of_the_apps_services_says_it_could_not_ask(tmp_path, monkeypatch, capsys):
+    tool, calls, asked = _tool(tmp_path, monkeypatch, *PERSONAL_WITH_SFTP, image="ghcr.io/dockvault/vault:v0.36.1")
+    real = dv.subprocess.run
+
+    def run(cmd, **k):
+        if cmd[:2] == ["docker", "compose"] and "config" in cmd:
+            calls.append(list(cmd))
+            return _Proc(0, json.dumps({"services": {"vault-db": {"image": "postgres", "environment": {}}}}))
+        return real(cmd, **k)
+    monkeypatch.setattr(dv.subprocess, "run", run)
+    tool._refuse_what_the_vault_refuses()
+    said = _said(capsys)
+    assert asked == [] and ("Could not ask the vault whether it starts on this .env: Compose lists none of its "
+                            "services (vault, vault-api, vault-sftp) for it.") in said, said
+
+
+# --------------------------------------------------------------------------- what a refusal says, and when it is asked
+
+
+def test_the_names_whose_values_are_not_given_are_the_secrets_and_no_other_setting():
+    """Every setting the vault reads is given to the check by its name, except those whose name ends in a secret's
+    word or names the database's address: a setting that only contains such a word is checked like any other."""
+    from app.core.config import Settings
+    names = {name.upper() for name in Settings.model_fields}
+    dropped = {name for name in names if dv._SECRET_NAME.search(name)}
+    assert dropped == {"ADMIN_PASSWORD", "AUDIT_CHAIN_KEY", "AUDIT_FINGERPRINT_KEY", "DATABASE_URL",
+                       "ENCRYPTION_KEY", "INVITE_TOKEN_PEPPER", "JWT_SECRET_KEY", "LOG_TOKEN_PEPPER",
+                       "REDIS_PASSWORD"}, sorted(dropped)
+    kept = names - dropped
+    assert {"JWT_ACCESS_TOKEN_EXPIRE_MINUTES", "RATE_LIMIT_SFTP_KEY_ATTEMPTS", "ZK_KEY_PROOF_ENFORCE",
+            "DEVICE_SECRET_ROTATION_GRACE_MINUTES", "DEVICE_SECRET_REUSE_HARD_REVOKE", "SETTINGS_LOCKED_KEYS",
+            "SFTP_HOST_KEY_PATH", "API_SSL_KEYFILE", "COMPLIANCE_PASSWORD_VAULTS"} <= kept, sorted(kept)
+    # Outside the settings: the encrypted credential store's own secrets are not given either.
+    assert dv._SECRET_NAME.search("MASTER_PASSWORD_HASH") and dv._SECRET_NAME.search("MASTER_KEY_SALT")
+    assert dv._SECRET_NAME.search("VAULT_DB_PASSWORD") and dv._SECRET_NAME.search("SOME_CREDENTIAL_FILE")
+
+
+def test_a_setting_whose_name_only_contains_a_secrets_word_is_refused_before_anything_is_recreated(
+        tmp_path, monkeypatch, capsys):
+    tool, calls, asked = _tool(tmp_path, monkeypatch, "JWT_ACCESS_TOKEN_EXPIRE_MINUTES=abc",
+                               image="ghcr.io/dockvault/vault:v0.36.1")
+    monkeypatch.setattr(tool, "_wait_secure_healthy", lambda *a, **k: pytest.fail("the deployment was started"))
+    with pytest.raises(SystemExit) as exc:
+        tool.start()
+    said = _said(capsys)
+    assert exc.value.code == 1, said
+    assert ("The vault would not start: One or more runtime settings have an invalid value: "
+            "JWT_ACCESS_TOKEN_EXPIRE_MINUTES") in said, said
+    assert not _compose(calls, "up") and not _compose(calls, "down"), calls
+
+
+def test_a_refusal_when_the_deployment_is_down_says_it_stays_down(tmp_path, monkeypatch, capsys):
+    tool, calls, asked = _tool(tmp_path, monkeypatch, *PERSONAL_WITH_SFTP, image="ghcr.io/dockvault/vault:v0.36.1",
+                               running=False)
+    with pytest.raises(SystemExit) as exc:
+        tool.start()
+    said = _said(capsys)
+    assert exc.value.code == 1 and REFUSED in said and "Nothing was started: the deployment is stopped." in said, said
+    assert "keeps running" not in said, said
+    assert not _compose(calls, "up"), calls
+
+
+def test_a_start_that_fails_before_it_recreates_leaves_no_later_recreate_unasked(tmp_path, monkeypatch, capsys):
+    """restart asks, takes the deployment down, and runs start; a start that fails before it recreates (here Docker
+    refuses the containers' log settings) leaves nothing that would let the next recreate in the same run skip the
+    question."""
+    tool, calls, asked = _tool(tmp_path, monkeypatch, image="ghcr.io/dockvault/vault:v0.36.1")
+    readable = iter([True, False])
+    monkeypatch.setattr(tool, "_container_logs_readable", lambda: next(readable, True))
+    monkeypatch.setattr(tool, "_tail_logs", lambda *a, **k: False)
+    with pytest.raises(SystemExit):
+        tool.restart(argparse.Namespace(non_interactive=True))
+    assert len(asked) == 1 and not _compose(calls, "up"), calls
+    with (tmp_path / ".env").open("a", encoding="utf-8", newline="") as handle:
+        handle.write("".join(line + "\n" for line in PERSONAL_WITH_SFTP))
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as exc:
+        tool.start()
+    said = _said(capsys)
+    assert exc.value.code == 1 and REFUSED in said and len(asked) == 2, (said, asked)
+    assert not _compose(calls, "up"), calls
+
+
+def test_a_key_change_refuses_before_the_old_key_is_set_aside_or_env_is_written(tmp_path, monkeypatch, capsys):
+    tool, calls, asked = _tool(tmp_path, monkeypatch, *PERSONAL_WITH_SFTP, "AUDIT_CHAIN_KEY='%s'" % dv.gen_hex(32),
+                               image="ghcr.io/dockvault/vault:v0.36.1")
+    monkeypatch.setattr(dv, "tighten_secret_file", lambda _p: True)
+    monkeypatch.setattr(tool, "_audit_tool", lambda *a, **k: pytest.fail("the audit tool was asked"))
+    before = (tmp_path / ".env").read_bytes()
+    with pytest.raises(SystemExit) as exc:
+        tool.audit(dv.build_parser().parse_args(["audit", "change-key", "--yes"]))
+    said = _said(capsys)
+    assert exc.value.code == 1 and REFUSED in said, said
+    assert "Nothing changed: no key was written, and the deployment is as it was." in said, said
+    assert (tmp_path / ".env").read_bytes() == before
+    kept = Path(dv.kept_chain_key_path(str(tmp_path), dv.volume_prefix(dv.parse_env(before.decode("utf-8")))))
+    assert not kept.exists() and sorted(p.name for p in tmp_path.iterdir() if p.name != ".audit-chain-key.lock") == [
+        ".env"], sorted(p.name for p in tmp_path.iterdir())
+    assert not _compose(calls, "up"), calls
+
+
+def _an_update(tmp_path, monkeypatch, versions, *extra, image):
+    """The tool, about to update from ``versions[0]`` to ``versions[1]`` (a direct edge), with the .env ``extra``."""
+    (tmp_path / "VERSION").write_text(versions[0] + "\n", encoding="utf-8", newline="")
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "upgrade-matrix.json").write_text(json.dumps({
+        "schema_version": 1, "about": "test", "kinds": {"direct": "a"},
+        "versions": {versions[0]: {"released": "2026-01-01", "notes": "a"},
+                     versions[1]: {"released": "2026-01-02", "notes": "b"}},
+        "edges": [{"from": versions[0], "to": versions[1], "kind": "direct", "reversible": True,
+                   "requires_backup": False}]}), encoding="utf-8", newline="")
+    tool, calls, asked = _tool(tmp_path, monkeypatch, *extra, image=image)
+    monkeypatch.setattr(dv, "tighten_secret_file", lambda _p: True)
+    monkeypatch.setattr(dv, "fetch_release_tags", lambda *a, **k: [])
+    monkeypatch.setattr(dv, "fetch_main_lifecycle_matrix", lambda *a, **k: None)
+    monkeypatch.setattr(dv, "fetch_upgrade_matrix", lambda tag, root=None, opener=None: (
+        (json.loads((Path(root) / "docs" / "upgrade-matrix.json").read_text(encoding="utf-8")), "the test matrix")
+        if root else (None, "no upgrade matrix could be read")))
+    monkeypatch.setattr(tool, "_running_version", lambda *a, **k: (versions[0], "the running container"))
+    monkeypatch.setattr(tool, "_do_backup", lambda env, args: None)
+    monkeypatch.setattr(tool, "_refuse_older_build", lambda *a, **k: None)
+    return tool, calls, asked
+
+
+def test_an_update_that_wrote_a_chain_key_says_so_when_the_pulled_release_refuses(tmp_path, monkeypatch, capsys):
+    tool, calls, asked = _an_update(tmp_path, monkeypatch, ("0.34.0", "0.34.1"), *PERSONAL_WITH_SFTP,
+                                    image="ghcr.io/dockvault/vault:v0.34.0")
+    assert "AUDIT_CHAIN_KEY" not in dv.parse_env((tmp_path / ".env").read_text(encoding="utf-8"))
+    monkeypatch.setattr(tool, "_recreate_stack", lambda build: pytest.fail("the stack was recreated"))
+    with pytest.raises(SystemExit) as exc:
+        tool.update(argparse.Namespace(tag="v0.34.1", source=False, yes=True, non_interactive=True, dry_run=False,
+                                       backup_verified=False, no_chain_key=False))
+    said = _said(capsys)
+    env = dv.parse_env((tmp_path / ".env").read_text(encoding="utf-8"))
+    assert exc.value.code == 1 and REFUSED in said and env.get("AUDIT_CHAIN_KEY"), said
+    assert env["DOCKVAULT_IMAGE"] == "ghcr.io/dockvault/vault:v0.34.0" and "as they were" not in said, said
+    assert ("DOCKVAULT_IMAGE in .env was not changed. Nothing was recreated: the deployment keeps running as it is. "
+            "AUDIT_CHAIN_KEY, which this update wrote into .env before, stays there") in said, said
+
+
+def test_a_source_update_that_is_refused_says_what_it_changed_and_how_to_go_back(tmp_path, monkeypatch, capsys):
+    tool, calls, asked = _an_update(tmp_path, monkeypatch, ("0.1.0", "0.2.0"), *PERSONAL_WITH_SFTP,
+                                    image="ghcr.io/dockvault/vault:v0.1.0")
+    with pytest.raises(SystemExit) as exc:
+        tool.update(argparse.Namespace(tag="v0.2.0", source=True, yes=True, non_interactive=True, dry_run=False,
+                                       backup_verified=False))
+    said = _said(capsys)
+    assert exc.value.code == 1 and REFUSED in said and BUILT_NOT_STARTED in said, said
+    assert ("This step changed: the checkout is now at v0.2.0 (it was at main: git checkout main goes back); "
+            "DOCKVAULT_IMAGE in .env is now %s (it was ghcr.io/dockvault/vault:v0.1.0)." % dv.LOCAL_IMAGE) in said, said
+    assert ["git", "checkout", "v0.2.0"] in calls and asked == [dv.LOCAL_IMAGE], (calls, asked)
+    assert not _compose(calls, "up"), calls
+
 
 
 # --------------------------------------------------------------------------- the check is the start's own
