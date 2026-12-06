@@ -1,12 +1,17 @@
-"""Two contact requests at once between the same two people, on a real PostgreSQL in a throwaway container (docker;
-app/core/contacts.py).
+"""Two changes at once to the contact requests between the same two people, on a real PostgreSQL in a throwaway
+container (docker; app/core/contacts.py).
 
   * one person asks the other while the other asks them: one contact is made, and no request is left. Each request
     takes the pair's turn (an advisory lock held until it commits) before it reads what the pair has, so the second
     reads the first's request and answers it. Run as two processes, as two web workers would: the first holds the
     turn, its reading done, until the second is seen waiting for it. Without the turn both read nothing and each wrote
     a request of its own;
-  * one person asks the same person twice at once: one request, the second asked already.
+  * one person asks the same person twice at once: one request, the second asked already;
+  * one person withdraws their request while the other accepts it: the acceptance, which read the request as waiting,
+    holds the turn until it has made the contact, and the withdrawal waits for the turn, then changes no row and
+    answers None. Without the turn the withdrawal answered success and the two became contacts all the same;
+  * one person withdraws their request while the other asks them back: the same, for the other's request, which read
+    the first's as waiting and makes the two contacts.
 
 tests/test_contacts.py covers the rest offline.
 """
@@ -165,6 +170,159 @@ def test_two_people_asking_each_other_at_once_become_one_contact(pg_url, tmp_pat
         waiting = c.execute(text("SELECT count(*) FROM contact_requests")).scalar()
     assert [tuple(p) for p in pairs] == [contacts.ordered(ann, ben)] and waiting == 0
     engine.dispose()
+
+
+# An acceptance or a withdrawal of one request, as POST /contacts/requests/{id}/accept and /withdraw make them, or a
+# request to a person, as POST /contacts/requests delivers it. Given a file, the acceptance holds the pair's turn once
+# it has read the request again under it, and the request once it has read the other's own request under it and is
+# about to delete it; each writes a file beside the given one to say whether that request was still waiting, and
+# waits until the given file exists.
+_ACT = textwrap.dedent('''
+    import json, os, sys, time, uuid
+    sys.path[:0] = [{root!r}, {tests!r}]
+    from _bare_api_env import set_bare_api_env
+    os.environ["DATABASE_URL"] = {url!r}
+    os.environ["FILE_STORAGE_PATH"] = {storage!r}
+    set_bare_api_env()
+    from app.core.config import initialize_runtime
+    initialize_runtime(interactive=False)
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app.core import contacts
+    action, me, other, go = sys.argv[1], uuid.UUID(sys.argv[2]), uuid.UUID(sys.argv[3]), sys.argv[4]
+    def hold(waiting):
+        if go == "-":
+            return
+        with open(go + ".part", "w") as f:
+            f.write("still waiting" if waiting else "gone")
+        os.replace(go + ".part", go + ".read")
+        deadline = time.monotonic() + 90
+        while not os.path.exists(go) and time.monotonic() < deadline:
+            time.sleep(0.05)
+    real, reads = contacts._incoming, []
+    def held(db, me_id, rid, states):
+        found = real(db, me_id, rid, states)
+        reads.append(found is not None)
+        if len(reads) == 2:          # read again under the turn
+            hold(found is not None)
+        return found
+    contacts._incoming = held
+    engine = create_engine({url!r})
+    db = sessionmaker(bind=engine)()
+    if action == "deliver":
+        # The first row a request deletes is the other's own request, read under the turn.
+        real_delete, deleted = db.delete, []
+        def held_delete(row):
+            deleted.append(row)
+            if len(deleted) == 1:
+                hold(row.state in (contacts.PENDING, contacts.DECLINED))
+            return real_delete(row)
+        db.delete = held_delete
+        answer = contacts.deliver(db, me, other).outcome
+    else:
+        answer = getattr(contacts, action)(db, me, other)
+    print(json.dumps({{"answer": None if answer is None else str(answer)}}))
+''')
+
+
+def _act(url, storage, action, me, other, go):
+    """``action`` (accept, withdraw: ``other`` is the request; deliver: ``other`` is the person asked) in a process
+    of its own; given a file ``go``, held as _ACT says."""
+    code = _ACT.format(root=str(ROOT), tests=str(ROOT / "tests"), url=url, storage=str(storage))
+    return subprocess.Popen([sys.executable, "-c", code, action, str(me), str(other), go], cwd=str(ROOT),
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                            env={**os.environ, "PYTHONUTF8": "1"})
+
+
+def _answer(proc):
+    out, err = proc.communicate(timeout=120)
+    assert proc.returncode == 0, err[-2000:]
+    return json.loads(out.strip().splitlines()[-1])["answer"]
+
+
+def _waits_for_the_turn_or_ends(url, proc, timeout=90):
+    """True once ``proc`` waits for a pair's turn; False when it ended first (it never waited)."""
+    engine = create_engine(url)
+    try:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            with engine.begin() as c:
+                if c.execute(text("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND classid = :c "
+                                  "AND NOT granted"), {"c": contacts.PAIR_LOCK}).scalar():
+                    return True
+            if proc.poll() is not None:
+                return False
+            time.sleep(0.05)
+        raise AssertionError("the withdrawal neither waited for the turn nor ended")
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.docker
+def test_a_request_withdrawn_while_it_is_accepted_is_not_withdrawn_and_accepted_both(pg_url, tmp_path):
+    """The acceptance read the request as waiting and holds the pair's turn; the withdrawal waits for it; the
+    acceptance commits the contact; the withdrawal then answers None, so the asker is not told the request was
+    withdrawn while the two became contacts. Mutation: the turn taken out of withdraw: it answers the target's id at
+    once, and the acceptance makes the contact all the same, caught."""
+    engine = create_engine(pg_url)
+    with engine.begin() as c:
+        gus, hal = _person(c, "gus"), _person(c, "hal")
+        request_id = uuid.uuid4()
+        c.execute(text("INSERT INTO contact_requests (id, from_user_id, to_user_id, state, created_at) "
+                       "VALUES (:i, :a, :b, 'pending', now())"), {"i": request_id, "a": gus, "b": hal})
+    accepted, withdrawn, waited = _withdrawn_while_held(pg_url, tmp_path, ("accept", hal, request_id),
+                                                        gus, request_id)
+    assert accepted == str(gus), "the acceptance made the contact"
+    assert withdrawn is None, "the asker was told the request was withdrawn while the two became contacts"
+    assert waited, "the withdrawal did not wait for the pair's turn"
+    _one_contact_no_request(engine, gus, hal, request_id)
+    engine.dispose()
+
+
+@pytest.mark.docker
+def test_a_request_withdrawn_while_its_target_asks_back_is_not_withdrawn_and_answered_both(pg_url, tmp_path):
+    """The other asks back: their request read the asker's own request as waiting, under the pair's turn, and is about
+    to make the two contacts; the withdrawal waits for the turn, then answers None. Mutation: the turn taken out of
+    withdraw: it answers the target's id at once, and the request makes the contact all the same, caught."""
+    engine = create_engine(pg_url)
+    with engine.begin() as c:
+        ivy, jon = _person(c, "ivy"), _person(c, "jon")
+        request_id = uuid.uuid4()
+        c.execute(text("INSERT INTO contact_requests (id, from_user_id, to_user_id, state, created_at) "
+                       "VALUES (:i, :a, :b, 'pending', now())"), {"i": request_id, "a": ivy, "b": jon})
+    asked, withdrawn, waited = _withdrawn_while_held(pg_url, tmp_path, ("deliver", jon, ivy), ivy, request_id)
+    assert asked == contacts.BECAME_CONTACTS, "the request made the contact"
+    assert withdrawn is None, "the asker was told the request was withdrawn while the two became contacts"
+    assert waited, "the withdrawal did not wait for the pair's turn"
+    _one_contact_no_request(engine, ivy, jon, request_id)
+    engine.dispose()
+
+
+def _withdrawn_while_held(url, tmp_path, held, asker, request_id):
+    """``held`` (an _act action, its person and its other) holds the pair's turn, having read ``asker``'s request
+    ``request_id`` as still waiting; ``asker`` withdraws it meanwhile. (The held one's answer, the withdrawal's,
+    whether the withdrawal waited for the turn.)"""
+    storage = tmp_path / "storage"
+    storage.mkdir()
+    go = tmp_path / ("go-" + secrets.token_hex(3))
+    holding = _act(url, storage, *held, str(go))
+    read = Path(str(go) + ".read")
+    deadline = time.monotonic() + 90
+    while not read.exists() and holding.poll() is None and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert read.exists() and read.read_text() == "still waiting", "the request was never read under the turn"
+    withdrawing = _act(url, storage, "withdraw", asker, request_id, "-")
+    waited = _waits_for_the_turn_or_ends(url, withdrawing)
+    go.write_text("go")
+    return _answer(holding), _answer(withdrawing), waited
+
+
+def _one_contact_no_request(engine, a, b, request_id):
+    with engine.begin() as c:
+        pairs = c.execute(text("SELECT user_a_id, user_b_id FROM contacts WHERE user_a_id IN (:a, :b)"),
+                          {"a": a, "b": b}).fetchall()
+        left = c.execute(text("SELECT count(*) FROM contact_requests WHERE id = :i"), {"i": request_id}).scalar()
+    assert [tuple(p) for p in pairs] == [contacts.ordered(a, b)] and left == 0
 
 
 @pytest.mark.docker

@@ -69,9 +69,10 @@ given to its members). With nothing set everyone passes the rule, so each place 
 is the WHERE of the one statement that reads the person, so a person who does not exist and one out of reach are
 answered alike, through the same statements.
 
-A request, an acceptance and a removal take the pair's turn (an advisory lock on PostgreSQL, PAIR_LOCK) before they
-read what the pair has, so two at once between the same two people make one contact or one request; the primary key
-of ``contacts`` and the unique pair of ``contact_requests`` stand behind it.
+A request, an acceptance, a withdrawal and a removal take the pair's turn (an advisory lock on PostgreSQL, PAIR_LOCK)
+before they read or change what the pair has, so two at once between the same two people make one contact or one
+request, and a request withdrawn while it is being accepted is either withdrawn or accepted, never both; the primary
+key of ``contacts`` and the unique pair of ``contact_requests`` stand behind it.
 
 The functions that read a database say so and import what they need when called.
 """
@@ -626,8 +627,8 @@ def _on_postgres(db) -> bool:
 
 def take_pair_turn(db, a, b) -> None:
     """The pair's turn at their contact and their requests, held until ``db``'s transaction ends: a request, an
-    acceptance and a removal read what the pair has under it. PostgreSQL only (its wait bounded by the connection's
-    lock_timeout); elsewhere nothing."""
+    acceptance, a withdrawal and a removal read or change what the pair has under it. PostgreSQL only (its wait
+    bounded by the connection's lock_timeout); elsewhere nothing."""
     if _on_postgres(db):
         from sqlalchemy import text
         first, second = ordered(a, b)
@@ -805,11 +806,14 @@ def withdraw(db, me_id, request_id):
     brings that same row back as it was (deliver). So the asker sees the same whether or not they were declined, and
     a declined request still stands in the way of asking again. The target's id, or None when the one conditional
     statement changed no row: no such request, one withdrawn already, one accepted meanwhile, or a target that is
-    not active."""
+    not active. Under the pair's turn: an acceptance (or the target's own request) that read the request as waiting
+    holds the turn until it has made the contact, so the withdrawal then changes no row and answers None, and nobody
+    is told it was withdrawn while the two became contacts."""
     from app.core.models import ContactRequest
     target = _outgoing(db, me_id, request_id)
     if target is None:
         return None
+    take_pair_turn(db, me_id, target)
     changed = (db.query(ContactRequest)
                .filter(ContactRequest.id == request_id, ContactRequest.from_user_id == me_id,
                        ContactRequest.to_user_id == target, ContactRequest.state.in_((PENDING, DECLINED)),
