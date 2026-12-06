@@ -280,21 +280,33 @@ def test_a_folder_deleted_while_an_upload_into_it_completes_is_said_so(admin, va
     def complete():
         client = requests.Session()
         client.headers.update(admin.session.headers)
-        start = time.monotonic()
-        answers["complete"] = client.post(f"{BASE}/vaults/{vault['id']}/uploads/{sid}/complete", timeout=600)
-        answers["took"] = time.monotonic() - start
+        try:
+            answers["complete"] = client.post(f"{BASE}/vaults/{vault['id']}/uploads/{sid}/complete", timeout=600)
+        except Exception as exc:  # noqa: BLE001 -- said in the assertions below, not lost with the thread
+            answers["error"] = f"{type(exc).__name__}: {exc}"
+        answers["ended"] = time.monotonic()
 
-    thread = threading.Thread(target=complete)
+    assert _blobs_on_disk(vault["id"]) == 0
+    # A daemon, so a failure below does not leave the run waiting for its request to time out.
+    thread = threading.Thread(target=complete, daemon=True)
     thread.start()
-    time.sleep(0.5)
-    start = time.monotonic()
+    # The folder is deleted once the completion is writing the file: the vault's directory holds nothing else
+    # (staged chunks live outside it), so its first file is the one being assembled. Waiting on that, not on a
+    # fixed pause, means a slow machine cannot send the delete before the completion has begun.
+    deadline = time.monotonic() + 120
+    while _blobs_on_disk(vault["id"]) == 0:
+        early = answers.get("error") or getattr(answers.get("complete"), "text", None)
+        assert thread.is_alive(), f"the completion ended before its file was seen on the disk: {early}"
+        assert time.monotonic() < deadline, "the completion wrote nothing within 120 s"
+        time.sleep(0.05)
     deleted = admin.post(f"/vaults/{vault['id']}/folders/{folder_id}/delete")
-    delete_took = time.monotonic() - start
+    deleted_at = time.monotonic()
     thread.join(620)
     assert deleted.status_code == 200, deleted.text
+    assert not thread.is_alive(), "the completion did not answer within 620 s"
+    assert "error" not in answers, f"the completion's request failed: {answers.get('error')}"
     r = answers["complete"]
-    assert 0.5 + delete_took < answers["took"], (
-        f"the completion took {answers['took']:.2f} s, ending before the folder's delete did: nothing raced")
+    assert deleted_at < answers["ended"], "the completion ended before the folder's delete did: nothing raced"
     assert r.status_code == 409, r.text
     assert r.json()["detail"] == ("The folder this file was going into was deleted before the file was "
                                   "stored. Nothing has been stored."), r.text

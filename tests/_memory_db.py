@@ -21,6 +21,7 @@ Anything this does not model raises, so a test never passes by accident on an ex
 ignored. ``info`` and ``get_transaction()`` (a new token after each commit and rollback) answer as a
 session's do. There is no ``get_bind()``: code that asks for the database's dialect is given one by the test.
 """
+import copy
 import operator
 
 from sqlalchemy.exc import InternalError, OperationalError
@@ -177,39 +178,44 @@ class MemoryDB:
 
 
 class MemoryQuery:
+    """A query whose builders return a new query and leave the one they were called on as it was, as SQLAlchemy's
+    do. A query that changed in place would let code that drops a builder's result (``q.filter(...)`` on a line of
+    its own) pass here and fail against the database."""
+
     def __init__(self, db, entities):
         self.db, self.entities = db, entities
-        self.criteria, self.order, self.lock, self.limit_n, self.unique = [], [], None, None, False
+        self.criteria, self.order, self.lock, self.limit_n, self.unique = (), (), None, None, False
+        self.offset_n = None
         first = entities[0]
         self.model = first if isinstance(first, type) else first.class_
         self.columns = None if isinstance(first, type) else [e.key for e in entities]
 
+    def _with(self, **changes):
+        q = copy.copy(self)
+        for name, value in changes.items():
+            setattr(q, name, value)
+        return q
+
     def filter(self, *criteria):
-        self.criteria.extend(criteria)
-        return self
+        return self._with(criteria=self.criteria + criteria)
 
     def order_by(self, *cols):
-        self.order.extend(cols)
-        return self
+        return self._with(order=self.order + cols)
 
     def with_for_update(self, **kw):
-        self.lock = kw
-        return self
+        return self._with(lock=kw)
 
     def populate_existing(self):
-        return self
+        return self._with()
 
     def distinct(self):
-        self.unique = True
-        return self
+        return self._with(unique=True)
 
     def limit(self, n):
-        self.limit_n = n
-        return self
+        return self._with(limit_n=n)
 
     def offset(self, n):
-        self.offset_n = n
-        return self
+        return self._with(offset_n=n)
 
     def _matching(self):
         self.db.usable()
