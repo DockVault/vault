@@ -19,7 +19,8 @@ counts of status). app/core/host_operator.py parses the command and answers; the
 * ``delete-person --with-data`` deletes the account with everything it alone owns, in one transaction: its vaults
   with their folders and files (zero-knowledge ones too): the rows a vault's own deletion deletes, in a few statements
   (app/services/vault_service.py delete_vaults_rows_at_once), then each vault's directory once the transaction has
-  committed, and what could not be removed said (``dirs_left``: nothing sweeps such a directory later);
+  committed, and what could not be removed said (``dirs_left``: the pruner removes such a directory at a later
+  pass, an hour after the deletion, unless a legal hold keeps it: app/core/deleted_vault_dirs.py);
   its notes, links, upload links and shares, and its memberships in other people's vaults, which go with the account
   as they go when an administrator deletes one. A vault it owns that other people are members of is the person's
   and goes with them. Refused while a legal hold keeps the person or a vault of theirs, while an open compliance case
@@ -586,7 +587,7 @@ def delete_person(db, api, user) -> dict:
     record. Once that has committed, each vault's directory is removed, the account's deletion is recorded with what
     went, and what the lost standing tells is told. Returns the counts of what went: ``vaults``, ``files`` and
     ``bytes`` (the files' sizes as the database holds them), and ``dirs_left``: the vaults' directories still on the
-    disk (a removal that failed; nothing removes them later)."""
+    disk (a removal that failed; the pruner removes them later, app/core/deleted_vault_dirs.py)."""
     from sqlalchemy import func
     from app.api.ecc_router import record_rotations_owed_by
     from app.core import hold_refusals
@@ -647,7 +648,8 @@ def delete_person(db, api, user) -> dict:
             raise Refused(_held_meanwhile(db, owned) + NOTHING_DELETED)
         raise
     # The directories once the rows are gone, never before (as a vault's own deletion removes it). What could not be
-    # removed is said, in the answer and in the account's record: nothing sweeps such a directory later.
+    # removed is said, in the answer and in the account's record; the pruner's pass removes it later, an hour after
+    # the deletion and through the same gate (app/core/deleted_vault_dirs.py).
     dirs_left = 0
     for vault_id in owned:
         service.remove_vault_dir(vault_id)

@@ -157,6 +157,25 @@ def test_the_committed_blob_destroyers_ask_the_kept_table_before_destroying():
         assert gate in ast.unparse(methods[name]), name
 
 
+# The callers outside the vault service that remove a deleted vault's directory, each through the gate and with no
+# destructive call of its own in its module (a call of its own would also be unclassified above): the server's
+# operator deleting a person, and the pruner's job over the directories deleted vaults left.
+GATED_CALLERS = {("app/core/deleted_vault_dirs.py", "sweep"): "._destroy_vault_dir(",
+                 ("app/core/host_accounts.py", "delete_person"): ".remove_vault_dir("}
+
+
+def test_the_callers_that_remove_a_deleted_vaults_directory_go_through_the_gate():
+    found = _all_calls()
+    for (rel, name), gate in GATED_CALLERS.items():
+        tree = ast.parse((ROOT / rel).read_text(encoding="utf-8"))
+        functions = {n.name: n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+        assert gate in ast.unparse(functions[name]), (rel, name)
+        assert not [k for k in found if k[0] == rel], (rel, [k for k in found if k[0] == rel])
+    source = (ROOT / "app" / "services" / "vault_service.py").read_text(encoding="utf-8")
+    methods = {n.name: n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.FunctionDef)}
+    assert "self._destroy_vault_dir(" in ast.unparse(methods["remove_vault_dir"])
+
+
 # --------------------------------------------------------------------------- the gate, driven
 
 class _Allow:

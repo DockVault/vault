@@ -7,7 +7,8 @@ one statement), each transaction bounded by a statement timeout, and every pass 
 that deletes or clears something adds a ``retention_pruned`` audit row to itself, with the job, the table, how
 many rows went and the times of the oldest and newest of them. So a pass stopped part way (a crash, a
 restart) leaves a record of every batch it committed, and a batch whose record cannot be written deletes
-nothing.
+nothing. One job, the last, removes directories rather than rows: those deleted vaults left on the disk
+(app/core/deleted_vault_dirs.py), at most a fixed number a pass, each through the legal holds' gate.
 
 Where it runs. run_forever() is started by the web process only, so a split deployment's SFTP container
 never runs a second pruner. Its passes run on a thread of their own (a single-thread executor), never on the
@@ -631,6 +632,14 @@ def archive_audit_rows(p: Pass) -> JobResult:
     return audit_archive.archive_job(p)
 
 
+def sweep_deleted_vault_dirs(p: Pass) -> JobResult:
+    """The directories deleted vaults left on the disk, an hour after the deletion, each through the gate that asks
+    the legal holds first (app/core/deleted_vault_dirs.py), at most MAX_PER_PASS a pass. Not stopped by the hold
+    switch, which is about records: a legal hold keeps a vault's directory through the gate."""
+    from app.core import deleted_vault_dirs
+    return JobResult(deleted=deleted_vault_dirs.sweep(p).dirs_removed)
+
+
 JOBS: list[Job] = [
     # First: cheap, and a pass whose time runs out on a long job later never leaves it out.
     Job("rollback_markers", "The rows that stop an earlier release while this one holds state it would open again",
@@ -665,6 +674,9 @@ JOBS: list[Job] = [
     Job("audit_ip_shortening", "Full addresses in audit rows past their days", shorten_audit_addresses, held=True),
     Job("audit_logs", "Audit rows", prune_audit_logs, held=True),
     Job("audit_archive", "Audit days moved into compressed daily blocks", archive_audit_rows),
+    # Last: one directory can take a while to remove, and the jobs over records come first.
+    Job("deleted_vault_dirs", "Directories deleted vaults left on the disk, an hour after the deletion",
+        sweep_deleted_vault_dirs),
 ]
 
 
