@@ -2,7 +2,8 @@ name: Setup matrix
 
 # Drives dockvault.py against real Docker, in the states a self-hosting operator actually reaches:
 # a first install, a re-run over existing data, a backup/restore round trip, a mismatched .env, a
-# split deployment, and an install from the published image rather than a source build.
+# split deployment, the administration on demand and the personal profile, and an install from the
+# published image rather than a source build.
 # tests/test_dockvault_tool.py already covers the tool's REASONING thoroughly —
 # 124 tests — but every one of them injects a fake `run` hook, so nothing has ever checked that the
 # tool can actually stand a deployment up, or that re-running it leaves a user's data where it was.
@@ -45,6 +46,8 @@ env:
   BASE: https://localhost:8443
   WEB_PORT: "8443"
   SFTP_PORT: "2222"
+  # The administration on demand's port on this host's loopback (ADMIN_HOST_PORT), in the on-demand scenarios.
+  ADMIN_PORT: "8001"
 
 jobs:
   preflight:
@@ -427,6 +430,203 @@ jobs:
             sleep 3
           done
           echo "profile transition: split -> combined preserved state, volumes, and SFTP"
+
+      - name: Scenario K — the administration on demand, over the planted deployment
+        # ADMIN_SURFACE=on_demand: the web address never serves the administration, and the server's operator runs it
+        # from this host for a set time, published on this host's 127.0.0.1 alone. A setup re-run that reuses .env
+        # does not rewrite how the vault serves its administration: it names the flags it did not apply, so the lines
+        # go into .env as that note says, and setup runs again over the same data. The markers that stop a rollback
+        # to a release that would serve the administration at the web address again are read from the database.
+        shell: bash
+        env:
+          # Below every version these markers ask for (0.37.0, or the checkout's own VERSION while it is older).
+          GO_BACK_TO: "0.36.0"
+        run: |
+          set -euo pipefail
+          . .github/scripts/on_demand_helpers.sh
+          deployment_volumes > /tmp/volumes-before-on-demand
+          flags=(--admin-surface on_demand --admin-allowed-networks gateway --admin-host-port "$ADMIN_PORT")
+
+          # The flags alone, over a .env that does not say on_demand: named as not applied, .env left as it was.
+          matrix_setup "${flags[@]}" --no-start | tee /tmp/setup-k-flags.log
+          grep -q "Not applied to the existing .env" /tmp/setup-k-flags.log \
+            || { echo "::error::setup did not say which flags it left unapplied"; exit 1; }
+          for flag in "--admin-surface on_demand" "--admin-allowed-networks gateway"; do
+            grep -qF -- "$flag" /tmp/setup-k-flags.log || { echo "::error::setup did not name $flag"; exit 1; }
+          done
+          ! grep -q '^ADMIN_SURFACE=on_demand' .env \
+            || { echo "::error::a re-run's flag rewrote ADMIN_SURFACE"; exit 1; }
+
+          # The lines, as the note says, and the same re-run over the same data.
+          sed -i '/^ADMIN_SURFACE=/d; /^ADMIN_ALLOWED_NETWORKS=/d; /^ADMIN_HOST_PORT=/d' .env
+          printf '%s\n' ADMIN_SURFACE=on_demand ADMIN_ALLOWED_NETWORKS=gateway "ADMIN_HOST_PORT=${ADMIN_PORT}" >> .env
+          matrix_setup "${flags[@]}" | tee /tmp/setup-k.log
+          ! grep -q "did NOT report healthy" /tmp/setup-k.log \
+            || { echo "::error::the on-demand vault is not healthy"; exit 1; }
+          ! grep -q "Not applied" /tmp/setup-k.log \
+            || { echo "::error::setup disagreed with the .env it was given"; exit 1; }
+          on_disk="$(markers)"
+          for key in admin-surface-on-demand admin-access-narrowed; do
+            grep -qx "$key" <<<"$on_disk" || { echo "::error::the start wrote no $key marker"; exit 1; }
+          done
+
+          # The web address serves the user surface: an administration route answers what a missing path answers.
+          [ "$(surface "$BASE")" = user ] || { echo "::error::/info does not say the user surface"; exit 1; }
+          token="$(sign_in "$BASE")"
+          echo "::add-mask::${token}"
+          ask() {
+            curl -sS --cacert certs/cert.pem -o "$2" -w '%{http_code}' "$BASE$1" -H "Authorization: Bearer $token"
+          }
+          missing="$(ask "/no-such-address-$RANDOM" /tmp/k-missing.body)"
+          for route in /users /settings; do
+            code="$(ask "$route" /tmp/k-route.body)"
+            [ "$code" = 404 ] && [ "$code" = "$missing" ] && cmp -s /tmp/k-route.body /tmp/k-missing.body || {
+              echo "::error::$route answered $code, a missing path $missing"; cat /tmp/k-route.body; exit 1; }
+          done
+
+          # Published on the loopback alone, and nothing answers there until it runs.
+          published="$(docker port vault 8001/tcp)"
+          [ "$published" = "127.0.0.1:${ADMIN_PORT}" ] \
+            || { echo "::error::the administration's port is published as '$published'"; exit 1; }
+          [ "$(admin_answers)" = 000 ] || { echo "::error::the administration's port answered before a start"; exit 1; }
+          [ "$(admin_word)" = off ] || { echo "::error::/health does not say the administration is off"; exit 1; }
+
+          python3 dockvault.py admin start --minutes 5 --non-interactive | tee /tmp/admin-start.log
+          [ "$(admin_answers)" = 200 ] || { echo "::error::the administration does not answer on 127.0.0.1"; exit 1; }
+          [ "$(surface "$ADMIN_AT" "${PIN[@]}")" = admin ] \
+            || { echo "::error::the loopback port does not serve the administration"; exit 1; }
+          [ "$(admin_word)" = running ] || { echo "::error::/health does not say the administration runs"; exit 1; }
+          # This host's own address reaches the web port, and not the administration's.
+          other="$(hostname -I | awk '{print $1}')"
+          code="$(answers_at "$other" "$WEB_PORT")"
+          [ "$code" = 200 ] || { echo "::error::the web port answers $code at ${other}: no control"; exit 1; }
+          code="$(answers_at "$other" "$ADMIN_PORT")"
+          [ "$code" = 000 ] || { echo "::error::the administration answered $code at ${other}"; exit 1; }
+          python3 dockvault.py admin status --non-interactive | tee /tmp/admin-status.log
+          grep -q "The administration is running" /tmp/admin-status.log \
+            && grep -qF "(127.0.0.1:${ADMIN_PORT})" /tmp/admin-status.log \
+            || { echo "::error::admin status does not say it runs on 127.0.0.1:${ADMIN_PORT}"; exit 1; }
+          # The planted data, the usernames read where the administration runs.
+          python3 .github/scripts/deployment_state.py --identity-only "--admin-base=${ADMIN_AT}" \
+            "$BASE" "$ADMIN_USER" "$ADMIN_PASS" > /tmp/identity-on-demand.json
+          diff /tmp/identity-planted.json /tmp/identity-on-demand.json \
+            || { echo "::error::the planted data changed on demand"; exit 1; }
+
+          python3 dockvault.py admin stop --non-interactive
+          for attempt in $(seq 1 15); do
+            python3 dockvault.py admin status --non-interactive > /tmp/admin-status.log
+            grep -q "The administration is off" /tmp/admin-status.log && break
+            [ "$attempt" -lt 15 ] || { echo "::error::admin stop did not end it"; cat /tmp/admin-status.log; exit 1; }
+            sleep 2
+          done
+          [ "$(admin_answers)" = 000 ] || { echo "::error::the administration's port answers after stop"; exit 1; }
+
+          python3 dockvault.py cases --action downgrade-blockers --target "$GO_BACK_TO" --non-interactive \
+            | tee /tmp/blockers-k.log
+          grep -q "ADMIN_SURFACE=on_demand" /tmp/blockers-k.log \
+            || { echo "::error::downgrade-blockers does not say why going back is stopped"; exit 1; }
+          named="$(blockers)"
+          for key in admin-surface-on-demand admin-access-narrowed; do
+            grep -qx "$key" <<<"$named" || { echo "::error::downgrade-blockers does not name $key"; exit 1; }
+          done
+          echo "K: the user surface at the web address, the administration on 127.0.0.1 alone while it runs"
+
+      - name: Scenario K2 — the personal profile, as a managing operator writes it
+        # Setup asks nothing about DEPLOYMENT_PROFILE: a managing operator writes the line into .env, and setup keeps
+        # it as written. personal turns SFTP off, so a .env that also sets RUN_SFTP=1 is refused, naming the line,
+        # and the deployment that runs keeps running.
+        shell: bash
+        env:
+          GO_BACK_TO: "0.36.0"
+        run: |
+          set -euo pipefail
+          . .github/scripts/on_demand_helpers.sh
+          grep -qx 'RUN_SFTP=1' .env || { echo "::error::this scenario starts from a .env with RUN_SFTP=1"; exit 1; }
+          running_before="$(docker inspect -f '{{.Id}} {{.State.Running}}' vault)"
+          printf '%s\n' DEPLOYMENT_PROFILE=personal >> .env
+          set +e
+          matrix_setup > /tmp/setup-k2-refused.log 2>&1
+          rc=$?
+          set -e
+          [ "$rc" -ne 0 ] \
+            || { echo "::error::setup took personal with RUN_SFTP=1"; cat /tmp/setup-k2-refused.log; exit 1; }
+          grep -q 'RUN_SFTP=1' /tmp/setup-k2-refused.log \
+            || { echo "::error::the refusal did not name the line"; cat /tmp/setup-k2-refused.log; exit 1; }
+          [ "$(docker inspect -f '{{.Id}} {{.State.Running}}' vault 2>/dev/null || true)" = "$running_before" ] \
+            || { echo "::error::the refused re-run took the running deployment down"; docker ps -a; exit 1; }
+          [ "$(surface "$BASE")" = user ] || { echo "::error::no answer after the refusal"; exit 1; }
+
+          sed -i '/^RUN_SFTP=/d' .env
+          matrix_setup | tee /tmp/setup-k2.log
+          ! grep -q "did NOT report healthy" /tmp/setup-k2.log \
+            || { echo "::error::the personal vault is not healthy"; exit 1; }
+          [ "$(grep -c '^DEPLOYMENT_PROFILE=' .env)" = 1 ] && grep -qx 'DEPLOYMENT_PROFILE=personal' .env \
+            || { echo "::error::setup did not keep DEPLOYMENT_PROFILE=personal as written"; exit 1; }
+          [ "$(surface "$BASE")" = user ] || { echo "::error::/info does not say the user surface"; exit 1; }
+          # The profile in force, as the running vault says: no sign-up, no SFTP.
+          curl -sS --cacert certs/cert.pem "$BASE/features" | python3 -c '
+          import json, sys
+          f = json.load(sys.stdin)
+          sys.exit(0 if not f["signup"]["enabled"] and not f["services"]["sftp_enabled"] else "not personal: %s" % f)'
+          grep -qx deployment-profile-personal <<<"$(markers)" \
+            || { echo "::error::the start wrote no deployment-profile-personal marker"; markers; exit 1; }
+          python3 dockvault.py cases --action downgrade-blockers --target "$GO_BACK_TO" --non-interactive \
+            | tee /tmp/blockers-k2.log
+          grep -q "DEPLOYMENT_PROFILE=personal" /tmp/blockers-k2.log \
+            || { echo "::error::downgrade-blockers does not say why going back is stopped"; exit 1; }
+          grep -qx deployment-profile-personal <<<"$(blockers)" \
+            || { echo "::error::downgrade-blockers does not name deployment-profile-personal"; exit 1; }
+
+          # The planted data, through the administration a personal deployment runs on demand.
+          python3 dockvault.py admin start --minutes 5 --non-interactive > /tmp/admin-start-k2.log
+          python3 .github/scripts/deployment_state.py --identity-only "--admin-base=${ADMIN_AT}" \
+            "$BASE" "$ADMIN_USER" "$ADMIN_PASS" > /tmp/identity-personal.json
+          python3 dockvault.py admin stop --non-interactive
+          diff /tmp/identity-planted.json /tmp/identity-personal.json \
+            || { echo "::error::the planted data changed under the personal profile"; exit 1; }
+          echo "K2: personal kept as written, refused beside RUN_SFTP=1 while the deployment ran on"
+
+      - name: Scenario K3 — back to standard and combined, each undone as its marker says
+        # deployment-profile-personal: DEPLOYMENT_PROFILE=standard, then start once. admin-surface-on-demand and
+        # admin-access-narrowed together: no ADMIN_SURFACE line (combined) and no ADMIN_ALLOWED_NETWORKS, then start
+        # once. Each marker is gone after that start, and the deployment is the one planted, SFTP included, so the
+        # scenarios after this one run on it unchanged.
+        shell: bash
+        env:
+          GO_BACK_TO: "0.36.0"
+        run: |
+          set -euo pipefail
+          . .github/scripts/on_demand_helpers.sh
+          sed -i 's/^DEPLOYMENT_PROFILE=personal$/DEPLOYMENT_PROFILE=standard/' .env
+          printf '%s\n' RUN_SFTP=1 >> .env
+          python3 dockvault.py restart
+          on_disk="$(markers)"
+          ! grep -qx deployment-profile-personal <<<"$on_disk" \
+            || { echo "::error::the start on standard left deployment-profile-personal"; exit 1; }
+          for key in admin-surface-on-demand admin-access-narrowed; do
+            grep -qx "$key" <<<"$on_disk" || { echo "::error::$key went with the profile"; exit 1; }
+          done
+          [ "$(surface "$BASE")" = user ] || { echo "::error::on demand, standard serves no user surface"; exit 1; }
+
+          sed -i '/^ADMIN_SURFACE=/d; /^ADMIN_ALLOWED_NETWORKS=/d; /^ADMIN_HOST_PORT=/d' .env
+          python3 dockvault.py restart
+          on_disk="$(markers)"
+          named="$(blockers)"
+          for key in admin-surface-on-demand admin-access-narrowed deployment-profile-personal; do
+            ! grep -qx "$key" <<<"$on_disk" || { echo "::error::the start on combined left $key"; exit 1; }
+            ! grep -qx "$key" <<<"$named" || { echo "::error::downgrade-blockers still names $key"; exit 1; }
+          done
+          [ "$(surface "$BASE")" = combined ] || { echo "::error::/info does not say combined"; exit 1; }
+          [ -z "$(docker port vault 8001/tcp 2>/dev/null || true)" ] \
+            || { echo "::error::combined still publishes the administration's port"; exit 1; }
+          python3 .github/scripts/deployment_state.py "$BASE" "$ADMIN_USER" "$ADMIN_PASS" \
+            > /tmp/state-after-on-demand.json
+          diff /tmp/state-planted.json /tmp/state-after-on-demand.json \
+            || { echo "::error::the deployment is not the planted one after the way back"; exit 1; }
+          deployment_volumes > /tmp/volumes-after-on-demand
+          diff /tmp/volumes-before-on-demand /tmp/volumes-after-on-demand \
+            || { echo "::error::the on-demand round trip changed the volume set"; exit 1; }
+          echo "K3: every marker gone after its undo, the planted deployment intact"
 
       - name: New volume set and paired-env repoint round trip
         shell: bash

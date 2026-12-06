@@ -76,7 +76,7 @@ def test_profile_transitions_preserve_state_volumes_sftp_and_inventory():
     )
     to_combined = _step(
         "Profile transition — split to combined preserves deployment",
-        "New volume set and paired-env repoint round trip",
+        "Scenario K — the administration on demand, over the planted deployment",
     )
 
     # A transition deliberately CHANGES the topology, and health describes the topology — combined
@@ -107,6 +107,27 @@ def test_profile_transitions_preserve_state_volumes_sftp_and_inventory():
     # quiet in both directions.
     assert 'h["sftp"]=="listening"' in to_combined
     assert "down -v" not in to_split + to_combined
+
+
+def test_the_administration_on_demand_and_the_personal_profile_run_over_the_planted_deployment():
+    on_demand = _step("Scenario K — the administration on demand, over the planted deployment",
+                      "Scenario K2 — the personal profile, as a managing operator writes it")
+    personal = _step("Scenario K2 — the personal profile, as a managing operator writes it",
+                     "Scenario K3 — back to standard and combined, each undone as its marker says")
+    back = _step("Scenario K3 — back to standard and combined, each undone as its marker says",
+                 "New volume set and paired-env repoint round trip")
+    # On demand: the user surface at the web address, the administration's port published on 127.0.0.1 only and
+    # answering only while it runs, and both rows a release going back would read.
+    for said in ("ADMIN_SURFACE=on_demand", "docker port vault 8001/tcp", "admin start", "admin status",
+                 "admin stop", "answers_at", "admin-surface-on-demand", "admin-access-narrowed", "--admin-base"):
+        assert said in on_demand, said
+    # Personal: refused beside RUN_SFTP=1 with the running container untouched, then kept as written.
+    for said in ("DEPLOYMENT_PROFILE=personal", "RUN_SFTP=1", "running_before", "deployment-profile-personal"):
+        assert said in personal, said
+    # The way back: each row gone after its undo, the planted state and the volumes as they were.
+    for said in ("dockvault.py restart", "state-planted.json", "deployment_volumes", "docker port vault 8001/tcp"):
+        assert said in back, said
+    assert "down -v" not in on_demand + personal + back and " prune" not in on_demand + personal + back
 
 
 def test_new_volume_set_round_trip_keeps_both_sets_and_recovers_original():
