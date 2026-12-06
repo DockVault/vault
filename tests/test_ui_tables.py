@@ -45,8 +45,10 @@ def two_users(admin):
     alone. The page shows 50 accounts at a time, and sorted by name over every account the two would be pages apart
     on a stack with more than 50."""
     token = unique("")[1:9]
-    a = admin.create_user(username="aaa" + token, role="user")
+    # The last name made first: the default order (newest first) puts aaa first, so only a kept sort by name,
+    # descending, puts zzz first.
     z = admin.create_user(username="zzz" + token, role="user")
+    a = admin.create_user(username="aaa" + token, role="user")
     try:
         yield a, z, token
     finally:
