@@ -9,7 +9,11 @@ Prints two GitHub Actions outputs, each a JSON list of "X.Y" strings:
   published `:vX.Y` image.
 
 A line is supported while its `security_fixes_until` is unset (the newest line) or not yet past, in
-UTC. The newest line is the one with no date; it is released from `main`, not from a branch.
+UTC. The newest line is the one with no date; it is released from `main`, not from a branch. A line
+the next line follows under the rule that only the newest release is supported (the next line is
+NEWEST_ONLY_FROM, in .github/scripts/upgrade_matrix.py, or later) is not supported at all: it ended
+the day that line's first release shipped, its date, so it gets no branch, no checks and no scan,
+even on that day.
 
 Usage: supported_lines.py [--matrix docs/upgrade-matrix.json] [--today YYYY-MM-DD]
 """
@@ -17,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import importlib.util
 import json
 import sys
 from pathlib import Path
@@ -26,16 +31,33 @@ def _key(line: str) -> tuple[int, ...]:
     return tuple(int(part) for part in line.split("."))
 
 
+def _newest_only_from() -> str:
+    """The validator's NEWEST_ONLY_FROM, read from upgrade_matrix.py beside this file."""
+    path = Path(__file__).resolve().parent / "upgrade_matrix.py"
+    spec = importlib.util.spec_from_file_location("dockvault_upgrade_matrix_for_lines", path)
+    if spec is None or spec.loader is None:  # pragma: no cover - a broken checkout
+        raise ValueError(f"cannot load the upgrade-matrix validator at {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module.NEWEST_ONLY_FROM
+
+
 def supported(lines: dict, today: dt.date) -> tuple[list[str], list[str]]:
     """Return (maintenance, published) for the matrix's `lines` on `today`."""
     if not isinstance(lines, dict) or not lines:
         raise ValueError("the matrix has no `lines`")
+    newest_only = _key(_newest_only_from())
+    ordered = sorted(lines, key=_key)
     maintenance, published = [], []
     for line, entry in lines.items():
         until = (entry or {}).get("security_fixes_until")
         if until is None:
             published.append(line)
             continue
+        following = ordered[ordered.index(line) + 1:]
+        if following and _key(following[0]) >= newest_only:
+            continue                     # ended the day the next line shipped: never a maintenance line
         if dt.date.fromisoformat(until) >= today:
             published.append(line)
             maintenance.append(line)

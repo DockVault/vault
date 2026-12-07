@@ -224,12 +224,15 @@ def test_the_security_policy_states_the_lines_the_tags_and_the_support_rule():
     newest = max(lines, key=_line_key)
     older = sorted((line for line in lines if line != newest), key=_line_key, reverse=True)
     table = policy[policy.index("| Release line | Supported |"):].split("\n\n", 1)[0].splitlines()
-    # From 0.37 on (NEWEST_ONLY_FROM in .github/scripts/upgrade_matrix.py), the line just before the newest ended
-    # the day the newest shipped, and its row says so; the lines before it keep the day 0.36.0 gave them.
+    # From 0.37 on (NEWEST_ONLY_FROM in .github/scripts/upgrade_matrix.py), a line ended the day the next line
+    # shipped, and its row says so; the lines 0.36.0 followed keep the day it gave them.
+    ordered = sorted(lines, key=_line_key)
+
     def row(line):
         until = lines[line]["security_fixes_until"]
-        if _line_key(newest) >= (0, 37) and line == older[0]:
-            return f"| {line}.x | No. Ended on {until}, when {newest}.0 shipped. |"
+        following = ordered[ordered.index(line) + 1]
+        if _line_key(following) >= (0, 37):
+            return f"| {line}.x | No. Ended on {until}, when {following}.0 shipped. |"
         return f"| {line}.x | Yes, until {until} |"
     assert table == (["| Release line | Supported |", "|---|---|", f"| {newest}.x, the latest line | Yes |"]
                      + [row(line) for line in older]

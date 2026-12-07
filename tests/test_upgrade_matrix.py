@@ -1062,6 +1062,26 @@ def test_the_day_a_line_was_given_stays_valid_when_the_next_line_ships():
                   "so the promise of 30 days after it runs to 2027-03-03")
 
 
+@pytest.mark.parametrize("date, expected", [
+    ("2027-08-01", None),                                                       # the day 0.38.0 ships
+    ("2027-07-31", "so 0.37 is supported until 2027-08-01"),                    # a day early
+    ("2027-08-02", "so 0.37 ends on 2027-08-01"),                               # a day late
+    ("2027-08-31", "so 0.37 ends on 2027-08-01"),                               # the old 30 days
+])
+def test_every_line_after_0_37_ends_the_day_the_next_ships(date, expected):
+    # 0.37.0 ships on 2027-06-01 and 0.38.0 on 2027-08-01: 0.36 ends on the first day and 0.37 on the second, under
+    # the same rule. Mutation: the rule applied only to the line just after NEWEST_ONLY_FROM (`>=` made `==`):
+    # caught here.
+    data = _one_line({"0.33": _ENDS, "0.34": _ENDS, "0.35": _ENDS, "0.36": "2027-06-01", "0.37": date,
+                      "0.38": None}, newer={"0.37.0": "2027-06-01", "0.38.0": "2027-08-01"})
+    if expected is None:
+        um.validate_matrix(data, released_ceiling=None)
+    else:
+        _reject(data, f"lines[0.37].security_fixes_until is {date}, but from 0.37 on, until 1.0, only the newest "
+                      f"release is supported: a line ends the day the next minor release ships: 0.38.0 was "
+                      f"released on 2027-08-01, " + expected)
+
+
 def test_a_line_whose_six_months_ended_sooner_than_the_30_days_keeps_them():
     # 0.36.0 ships on 2027-05-01, so the 30 days run to 2027-05-31. 0.33's six months ended on 2027-05-09 and
     # 0.34's on 2027-05-17, before that, and those days stand; 0.35, the line just before 0.36, gets the 30.

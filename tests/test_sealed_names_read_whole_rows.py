@@ -1,11 +1,12 @@
 """A sealed name is read from a whole loaded row, never from a column query.
 
 A standard vault keeps its own name and description, its folders' names and its files' names, MIME types and
-checksums sealed at rest: the enc_* column holds the sealed value and the plain column is NULL. Only the ORM's
-load and refresh events open them, and those run when a whole row is loaded. A column query such as
-`db.query(Vault.id, Vault.name)` skips them and reads NULL. Written after a share list read its names that way
-and showed every share with no vault, folder or file name; the offline lanes could not see it, because their
-databases do not seal.
+checksums sealed at rest: the enc_* column holds the sealed value and the plain column is NULL. So do the files and
+folders a legal hold keeps, the old names it keeps, and an upload in progress. Notes and the snapshots of note links
+are sealed in place: the column itself holds the sealed text. Only the ORM's load and refresh events open them, and
+those run when a whole row is loaded. A column query such as `db.query(Vault.id, Vault.name)` skips them and reads
+NULL, or the sealed text. Written after a share list read its names that way and showed every share with no vault,
+folder or file name; the offline lanes could not see it, because their databases do not seal.
 
 Static on purpose: it reads the syntax tree of app/, so it costs nothing and needs no deployment. It looks only
 at what a query projects (the arguments of query, with_entities, add_columns, load_only, values and select),
@@ -30,8 +31,18 @@ SEALED = {
         "enc_mime": {"mime_type"},
         "enc_checksum": {"checksum_sha256"},
     },
+    "HeldFile": {
+        "enc_name": {"name", "original_name"},
+        "enc_mime": {"mime_type"},
+        "enc_checksum": {"checksum_sha256"},
+    },
+    "HeldFolder": {"enc_name": {"name"}},
+    "HeldNameHistory": {"enc_name": {"name"}},
+    "ChunkedUploadSession": {"enc_name": {"filename"}, "enc_mime": {"mime_type"}},
 }
-SEALED_FIELDS = {model: set().union(*by_col.values()) for model, by_col in SEALED.items()}
+# The fields sealed in place: the load event opens the column's own value.
+SEALED_IN_PLACE = {"Note": {"title", "body"}, "NoteLink": {"title_snapshot", "body_snapshot"}}
+SEALED_FIELDS = {**{model: set().union(*by_col.values()) for model, by_col in SEALED.items()}, **SEALED_IN_PLACE}
 
 PROJECTING = {"query", "with_entities", "add_columns", "load_only", "values", "select"}
 
@@ -68,7 +79,7 @@ def sealed_column_reads(source, filename="<source>"):
     return hits
 
 
-def test_the_sealed_columns_listed_here_are_every_sealed_column_of_the_three_models():
+def test_the_sealed_columns_listed_here_are_every_sealed_column_of_the_models():
     from app.core import models
 
     for name, by_col in SEALED.items():
@@ -80,6 +91,18 @@ def test_the_sealed_columns_listed_here_are_every_sealed_column_of_the_three_mod
         for fields in by_col.values():
             for field in fields:
                 assert field in table.columns, f"{name}.{field} is not a column"
+    for name, fields in SEALED_IN_PLACE.items():
+        for field in fields:
+            assert field in getattr(models, name).__table__.columns, f"{name}.{field} is not a column"
+
+
+def test_every_model_whose_load_event_opens_a_value_is_listed_here():
+    import re
+
+    listened = set(re.findall(r"_sa_event\.listen\((\w+), '(?:load|refresh)'",
+                              (APP / "core" / "models.py").read_text(encoding="utf-8")))
+    assert listened and listened == set(SEALED_FIELDS), (
+        f"the models a load event opens are {sorted(listened)}; this test lists {sorted(SEALED_FIELDS)}")
 
 
 def test_no_query_in_app_reads_a_sealed_name_as_a_column():
