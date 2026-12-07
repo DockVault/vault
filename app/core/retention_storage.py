@@ -130,7 +130,11 @@ def volume(path: str) -> Optional[dict]:
 def existing_install(db, st=None) -> Optional[bool]:
     """Whether the audit log holds rows from before this release first ran here (its genesis seal's time): the
     install was running before, and the page tells its administrators what changed. None while this process has not
-    read the chain through (audit_integrity.ChainState.view_read): not known yet."""
+    read the chain through (audit_integrity.ChainState.view_read): not known yet.
+
+    The oldest row is known only to its hour (the genesis seal's first_row_hour), so the genesis seal's time is cut
+    to its hour too before they are compared: a fresh install whose first row came at 09:59 and whose chain began
+    after 10:00 is not one that ran before."""
     from app.core import audit_archive as arc
     from app.core import audit_integrity as ai
     st = st or ai.state()
@@ -138,7 +142,9 @@ def existing_install(db, st=None) -> Optional[bool]:
     def told(view) -> bool:
         first = arc.first_start(view)
         oldest = view.first_hour() if view.position else None
-        return first is not None and oldest is not None and oldest < first - timedelta(hours=1)
+        if first is None or oldest is None:
+            return False
+        return oldest < first.replace(minute=0, second=0, microsecond=0) - timedelta(hours=1)
     try:
         return st.trusted(told)
     except ai.ViewUnread:
