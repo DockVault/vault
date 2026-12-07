@@ -253,17 +253,18 @@ def newest_below(matrix: dict) -> str:
 
 def with_the_release(matrix: dict) -> dict:
     """``matrix`` as the release commit makes it from this file: the releases below INTO, then INTO declared, no
-    earlier than any release below it, secure and not end-of-life, with the line before it ending 30 days after it
-    (the older lines keep their ends) and its own line the newest, and one edge into it, from the newest release below
-    it (SOURCE_FLOOR or later), with every condition."""
+    earlier than any release below it, secure and not end-of-life, with the line before it ending the day it ships
+    (until 1.0 only the newest release is supported; the older lines keep their ends) and its own line the
+    newest, and one edge into it, from the newest release below it (SOURCE_FLOOR or later), with every
+    condition."""
     data = before_the_release(matrix)
     newest = newest_below(matrix)
     released = max(entry["released"] for entry in data["versions"].values())
     data["versions"][INTO] = {"released": released, "notes": "The release.", "support": {"eol": False,
                                                                                        "secure": True}}
-    ends = (datetime.date.fromisoformat(released) + datetime.timedelta(days=30)).isoformat()
-    # The line before INTO's (the newest release's below it) ends 30 days after INTO, whatever the matrix said; an
-    # older line keeps its end (30 days after the minor release that followed it).
+    ends = datetime.date.fromisoformat(released).isoformat()
+    # The line before INTO's (the newest release's below it) ends the day INTO ships, whatever the matrix said; an
+    # older line keeps its end (30 days after 0.36.0, the minor release that followed it).
     before = ".".join(newest.split(".")[:2])
     data["lines"] = {**{line: {"security_fixes_until": ends if line == before
                                else entry.get("security_fixes_until") or ends}

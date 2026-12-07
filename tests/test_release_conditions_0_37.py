@@ -271,7 +271,7 @@ def test_a_release_made_again_from_a_matrix_that_declares_0_37_0_passes():
     data = rc.with_the_release(_matrix())
     data["versions"][rc.INTO]["released"] = "2026-12-31"
     line = ".".join(rc.newest_below(data).split(".")[:2])
-    data["lines"][line] = {"security_fixes_until": "2027-01-30"}
+    data["lines"][line] = {"security_fixes_until": "2026-12-31"}
     um.validate_matrix(data, released_ceiling=None)
     again = rc.with_the_release(data)
     um.validate_matrix(again, released_ceiling=None)

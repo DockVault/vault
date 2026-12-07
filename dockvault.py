@@ -5363,8 +5363,8 @@ def line_support_note(matrix, version, today=None):
         return ""
     if until is None:
         # The rule of .github/SECURITY.md, in the one sentence this tool prints of it.
-        return ("the newest line: security fixes continue, and once the next minor release ships it "
-                "has 30 more days to upgrade")
+        return ("the newest line: security fixes continue until the next minor release ships, and end "
+                "that day (until 1.0)")
     if until < (today or _today()):
         return "support ended on %s" % until
     return "supported until %s" % until

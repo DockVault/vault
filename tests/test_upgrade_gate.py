@@ -1568,8 +1568,8 @@ def test_the_newest_line_has_no_end_yet(tmp_path, monkeypatch, capsys):
     tool = _lines_deployment(tmp_path, monkeypatch, running="0.34.1")
     _list_only(tool)
     out = capsys.readouterr().out
-    assert ("release line    : 0.34 -- the newest line: security fixes continue, and once the next minor "
-            "release ships it has 30 more days to upgrade") in out
+    assert ("release line    : 0.34 -- the newest line: security fixes continue until the next minor release "
+            "ships, and end that day (until 1.0)") in out
     assert "newest on line" not in out, "it is the newest release of its line"
 
 

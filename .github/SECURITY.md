@@ -13,9 +13,9 @@ project — and of everyone who self-hosts it — seriously.
 | 0.33.x | Yes, until 2026-12-27 |
 | 0.32.x and earlier | No. Upgrade to the latest release. |
 
-From 0.36.0 on, only the latest release line receives security fixes: when the next minor release
-ships, the line before it has 30 more days to upgrade, and is end-of-life after that. The table
-gives that day. We made this change to keep security standards high: all our effort goes into the
+Until 1.0, only the newest release is supported: when a new release ships, earlier ones receive no
+more fixes from that day. Longer support periods start after 1.0. The table gives the day each line
+ends. We made this change to keep security standards high: all our effort goes into the
 next releases, with better security and more features.
 
 This replaces the six months of security fixes each line from 0.33 on was given before. 0.33.x,

@@ -844,9 +844,10 @@ line that is not says so.
 The matrix's end-of-life mark is not the end of security support. It marks the releases an install
 can no longer move to in place; an install on one can still upgrade to a supported release (see
 below). Which release lines are supported, and until when, is stated in
-[`.github/SECURITY.md`](.github/SECURITY.md); it calls a line end-of-life once its support ends. From
-0.36.0 on, only the newest line receives security fixes, and when the next minor release ships, the
-line before it has 30 more days to upgrade. The matrix states the same in its top-level `lines` map:
+[`.github/SECURITY.md`](.github/SECURITY.md); it calls a line end-of-life once its support ends. Until
+1.0, only the newest release is supported: when a new release ships, earlier ones receive no more
+fixes from that day. Longer support periods start after 1.0. The matrix states the same in its
+top-level `lines` map:
 each line from 0.33 on with the last day it is supported (`security_fixes_until`), null for the
 newest line, whose end is not known until the next minor release ships. The validator checks each
 date against that promise, and requires a mitigation on an advisory that leaves the newest release
