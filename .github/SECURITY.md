@@ -7,7 +7,8 @@ project — and of everyone who self-hosts it — seriously.
 
 | Release line | Supported |
 |---|---|
-| 0.36.x, the latest line | Yes |
+| 0.37.x, the latest line | Yes |
+| 0.36.x | No. Ended on 2026-12-07, when 0.37.0 shipped. |
 | 0.35.x | Yes, until 2026-12-27 |
 | 0.34.x | Yes, until 2026-12-27 |
 | 0.33.x | Yes, until 2026-12-27 |
@@ -21,10 +22,10 @@ next releases, with better security and more features.
 This replaces the six months of security fixes each line from 0.33 on was given before. 0.33.x,
 0.34.x and 0.35.x, which were supported side by side, all reach their end on 2026-12-27, 30 days
 after 0.36.0 shipped, instead of 2027-05-09 (0.33.x) and 2027-05-17 (0.34.x). An install on one of
-them should move to 0.36.x before that day; `dockvault.py update` plans the route, which runs
-through 0.35.2. 0.32.x and earlier receive no more security fixes and are end-of-life: from a 0.35.0
-checkout, `dockvault.py update` no longer moves to them; an install on one upgrades to a supported
-release.
+them should move to the latest line before that day; `dockvault.py update` plans the route, which
+runs through 0.35.2 and 0.36.1. 0.36.x ended on 2026-12-07, the day 0.37.0 shipped.
+0.32.x and earlier receive no more security fixes and are end-of-life: from a 0.35.0 checkout,
+`dockvault.py update` no longer moves to them; an install on one upgrades to a supported release.
 
 Security fixes ship as patch releases;
 [docs/guides/maintenance-releases.md](../docs/guides/maintenance-releases.md) describes how. Every

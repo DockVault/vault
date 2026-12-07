@@ -16,6 +16,9 @@
    "security_fixes_until": "2026-12-27"
   },
   "0.36": {
+   "security_fixes_until": "2026-12-07"
+  },
+  "0.37": {
    "security_fixes_until": null
   }
  },
@@ -4874,6 +4877,14 @@
     "eol": false,
     "secure": true
    }
+  },
+  "0.37.0": {
+   "released": "2026-12-07",
+   "notes": "The first release of the 0.37 line: the administration on demand and the personal deployment profile (both beta), per-person limits and extras, contacts and who can find whom, and a welcome tour. It publishes no advisory. Until 1.0, only the newest release is supported: 0.36.x is supported until 2026-12-07, the day this release ships, and 0.35.x, 0.34.x and 0.33.x until 2026-12-27 (.github/SECURITY.md). Upgrade from 0.36.1 (an older release goes through it); every condition of the edge is about going back.",
+   "support": {
+    "eol": false,
+    "secure": true
+   }
   }
  },
  "edges": [
@@ -5667,6 +5678,60 @@
    "kind": "direct",
    "reversible": true,
    "requires_backup": false
+  },
+  {
+   "from": "0.36.1",
+   "to": "0.37.0",
+   "kind": "direct",
+   "reversible": true,
+   "requires_backup": false,
+   "conditions": [
+    {
+     "id": "older-releases-refuse-0-37-data",
+     "summary": "From 0.37.0 the table data_requirements also records, for as long as each lasts, what 0.36.1 would open again: the administration on demand from the host (0.36.1 serves it at the web address); the personal deployment profile; temporary credentials of administrators made where administrator power did not apply (0.36.1 gives them that power); who may find, reach or share with whom narrowed (0.36.1 lets anyone find anyone by the start of a name and share with anyone); people's own choice of who may find or reach them; live links of people whose public links were taken away (0.36.1 answers them again); open invitations from the host that set a limit or withhold an extra (0.36.1 makes the account with the defaults); and where the administration answers from narrowed, in .env or in Settings (0.36.1 answers it from every network that reaches the web address). 0.36.1 refuses to start while one is recorded and says how to undo it with 0.37.0; python dockvault.py update refuses to go back unless --force-downgrade is given. People's own choice has no undo the operator can make: only ALLOW_START_ON_NEWER_DATA=true starts 0.36.1, which then ignores it. The check lists the records; python dockvault.py cases --action downgrade-blockers --target 0.36.1 lists them with how to undo each.",
+     "detect": "SELECT key, requires_at_least, reason, since FROM data_requirements WHERE key IN ('admin-surface-on-demand', 'deployment-profile-personal', 'credentials-without-administrator-power', 'discovery-and-reach-narrowed', 'people-privacy-choices', 'public-links-withheld-with-live-links', 'host-invitations-with-limits', 'admin-access-narrowed') ORDER BY key",
+     "blocks_rollback": true
+    },
+    {
+     "id": "zero-knowledge-extra-not-known",
+     "summary": "Going back: 0.36.1 knows no zero-knowledge extra, so people not given it (by the host's set-entitlements or an administrator's edit of the account, or by default: saved off in the settings, or off under the personal profile) may make zero-knowledge vaults there wherever the deployment offers them. The check counts them.",
+     "detect": "SELECT count(*) FROM users u WHERE COALESCE(u.zero_knowledge_entitled, CASE WHEN EXISTS (SELECT 1 FROM system_settings p WHERE p.key = 'deployment_profile' AND p.value->>'profile' = 'personal') THEN false ELSE COALESCE((SELECT g.value->>'default_zero_knowledge_entitled' FROM system_settings g WHERE g.key = 'global'), 'true') <> 'false' END) = false"
+    },
+    {
+     "id": "public-links-extra-not-known",
+     "summary": "Going back: 0.36.1 knows no public-links extra, so people not given it (by the host's set-entitlements or an administrator's edit of the account, or by default: saved off in the settings, or off under the personal profile) may make note, file and upload links there wherever the deployment offers them. The links they already own are a record that stops the rollback. The check counts them.",
+     "detect": "SELECT count(*) FROM users u WHERE COALESCE(u.public_links_entitled, CASE WHEN EXISTS (SELECT 1 FROM system_settings p WHERE p.key = 'deployment_profile' AND p.value->>'profile' = 'personal') THEN false ELSE COALESCE((SELECT g.value->>'default_public_links_entitled' FROM system_settings g WHERE g.key = 'global'), 'true') <> 'false' END) = false"
+    },
+    {
+     "id": "per-person-limits-not-applied",
+     "summary": "Going back: 0.36.1 applies none of a person's own vault or file-size limit, does not count what a person's vaults store against their storage limit, does not hold what others store into a vault to its owner's limits, and does not count upload links toward the vault limit; each person's storage limit still applies. The check counts the people with a limit of their own and says whether stored bytes count and whether the last start ran the personal profile, which sets both.",
+     "detect": "SELECT * FROM (SELECT (SELECT count(*) FROM users WHERE vault_limit IS NOT NULL OR file_size_limit_bytes IS NOT NULL) AS own_limits, COALESCE((SELECT value->>'storage_counts_stored_bytes' FROM system_settings WHERE key = 'global'), 'false') AS stored_bytes_counted, COALESCE((SELECT value->>'profile' FROM system_settings WHERE key = 'deployment_profile'), 'standard') AS profile) t WHERE own_limits > 0 OR stored_bytes_counted = 'true' OR profile = 'personal'"
+    },
+    {
+     "id": "locked-settings-not-held-before-0-37",
+     "summary": "Going back: SETTINGS_LOCKED_KEYS lines naming the account policy (access_policy, or one of its eight keys) or each person's default limits and extras (person_limits, or one of its six keys) are ignored by 0.36.x with a warning, so administrators can change those settings there; back on 0.37.0 the value saved there is kept, locked. dockvault.py reads .env for such lines."
+    },
+    {
+     "id": "file-and-upload-links-on-a-personal-deployment",
+     "summary": "Going back from a personal deployment (which its record refuses unless forced): 0.36.1 reads the stored switches of file and upload links, not the profile, so where a switch is saved off or never saved those links stop for everyone, people given public links included, until an administrator turns it on. The check shows the stored switches.",
+     "detect": "SELECT * FROM (SELECT COALESCE((SELECT value->>'public_file_links_enabled' FROM system_settings WHERE key = 'global'), 'unset') AS file_links, COALESCE((SELECT value->>'public_receivers_enabled' FROM system_settings WHERE key = 'global'), 'unset') AS upload_links, (SELECT value->>'profile' FROM system_settings WHERE key = 'deployment_profile') AS profile) t WHERE profile = 'personal' AND (file_links <> 'true' OR upload_links <> 'true')"
+    },
+    {
+     "id": "host-invitations-held-to-the-invitation-switch",
+     "summary": "Going back: 0.36.1 holds invitations made from the host to the administrators' invitation switch, so while it is saved off they cannot be accepted there. The check counts the open ones.",
+     "detect": "SELECT * FROM (SELECT (SELECT count(*) FROM account_invitations WHERE made_by_host AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > (now() AT TIME ZONE 'utc')) AS host_invitations, COALESCE((SELECT value->>'invite_enabled' FROM system_settings WHERE key = 'global'), 'true') AS invite_enabled) t WHERE host_invitations > 0 AND invite_enabled = 'false'"
+    },
+    {
+     "id": "zero-knowledge-force-applies-to-everyone",
+     "summary": "Going back: where new vaults must be zero-knowledge (the administrators' force, or the plan's), 0.37.0 asks it only of people with the zero-knowledge extra and 0.36.1 asks it of everyone: people without the extra, who make standard vaults on 0.37.0, must make zero-knowledge vaults there outside an exempt department. The check counts them where the force is saved; dockvault.py reads .env for the plan's.",
+     "detect": "SELECT count(*) FROM users u WHERE EXISTS (SELECT 1 FROM system_settings f WHERE f.key = 'global' AND f.value->>'force_zero_knowledge' = 'true') AND COALESCE(u.zero_knowledge_entitled, CASE WHEN EXISTS (SELECT 1 FROM system_settings p WHERE p.key = 'deployment_profile' AND p.value->>'profile' = 'personal') THEN false ELSE COALESCE((SELECT g.value->>'default_zero_knowledge_entitled' FROM system_settings g WHERE g.key = 'global'), 'true') <> 'false' END) = false"
+    },
+    {
+     "id": "invitations-with-a-drawn-username",
+     "summary": "Going back: an open invitation from the host whose username the host drew (user- and eight hex digits) is accepted on 0.36.1 with that username: the person cannot choose their own there. The check counts them.",
+     "detect": "SELECT count(*) FROM account_invitations WHERE username_drawn AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > (now() AT TIME ZONE 'utc')"
+    }
+   ]
   }
  ],
  "waivers": [
