@@ -410,10 +410,10 @@ def test_release_scans_before_auth_and_attests_one_push_bound_registry_digest():
     assert "${{ steps.release_vex.outputs.asset }}" in publish
 
     for action, sha in (
-        ("anchore/sbom-action", "e22c389904149dbc22b58101806040fa8d37a610"),
-        ("anchore/scan-action", "e1165082ffb1fe366ebaf02d8526e7c4989ea9d2"),
+        ("anchore/sbom-action", "dfcb83b97731532d72be422cbc51ee64adb6fd56"),
+        ("anchore/scan-action", "11983a512817154c80a9db660c1a184be7513ed6"),
         ("actions/attest", "1e69f48acb82d1966a394da916b4c1698aa569d6"),
-        ("docker/setup-qemu-action", "96fe6ef7f33517b61c61be40b68a1882f3264fb8"),
+        ("docker/setup-qemu-action", "99012661954931238ded8c8b007157a8430204e1"),
     ):
         assert f"{action}@{sha}" in publish
 
