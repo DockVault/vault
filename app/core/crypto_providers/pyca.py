@@ -61,6 +61,10 @@ class PycaKem(KemProvider):
         curve = self._curve(suite)
         if not isinstance(public, (bytes, bytearray)):
             raise NotAKey("a public key is bytes")
+        # The interface's public encoding is the uncompressed point alone. The library would also
+        # take the compressed form, which no runtime of the vault writes.
+        if len(public) != _POINT_BYTES[curve] or public[:1] != b"\x04":
+            raise NotAKey("not the suite's uncompressed point")
         try:
             return ec.EllipticCurvePublicKey.from_encoded_point(curve(), bytes(public))
         except ValueError as exc:

@@ -22,8 +22,9 @@ and accepted before it went through a provider. Section 9 says which server code
 ## 2. What a provider offers
 
 `interfaces.py` fixes the methods. Keys cross the interface as bytes, in the forms both runtimes export:
-a public key in the suite's public encoding (for P-384 the 97-byte uncompressed point), a secret key as
-PKCS#8 DER. PEM is what the protocols carry, and the `*_pem` methods convert it.
+a public key in the suite's public encoding (for P-384 the 97-byte uncompressed point, and no other
+form: a compressed point is refused as not a key), a secret key as PKCS#8 DER. PEM is what the
+protocols carry, and the `*_pem` methods convert it.
 
 - `KemProvider`, for `key` suites: `suites`, `keygen`, `encapsulate` (it returns the KEM output, then
   the shared secret, whatever order a library uses), `decapsulate`, `kem_output_length`,

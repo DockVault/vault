@@ -280,6 +280,17 @@ def test_the_kem_refuses_each_kind_of_wrong_key_with_its_own_error():
         kem.check_public(_flip(kat.P384_POINT))
     with pytest.raises(interfaces.NotAKey):
         kem.secret_from_pem(b"not a pem")
+    # A point crosses the interface uncompressed only, as interfaces.py says, though the library reads more.
+    compressed = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP384R1(), kat.P384_POINT).public_bytes(
+        serialization.Encoding.X962, serialization.PublicFormat.CompressedPoint)
+    secret = PycaKem().keygen(P384, seed=kat.P384_SCALAR)[1]
+    for wrong in (compressed, kat.P384_POINT[:-1], kat.P384_POINT + b"\x00", bytes([0x06]) + kat.P384_POINT[1:]):
+        with pytest.raises(interfaces.NotAKey):
+            kem.check_public(wrong)
+        with pytest.raises(interfaces.NotAKey):
+            kem.decapsulate(secret, wrong)
+        with pytest.raises(interfaces.NotAKey):
+            kem.encapsulate(wrong)
     p256 = ec.generate_private_key(ec.SECP256R1()).private_bytes(
         serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
     with pytest.raises(interfaces.OtherKeyType):
