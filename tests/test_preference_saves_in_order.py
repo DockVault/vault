@@ -7,14 +7,19 @@ the newer request first; one PUT is on its way at a time; changes made while it 
 value wins), and go as one PUT once it is answered or has failed; each change's promise, and its place among the
 saves a sign-out waits for, last until its own PUT is answered; a page that closes sends what waits at once,
 keepalive; a change waiting for one session is never sent with another's token; and a lone save is sent at once,
-as before. tests/test_ui_tables.py holds the sort kept across a reload in a real browser, on a running stack.
+as before. The vault list's order (key, direction, grouping) is saved the same way, and no other code of the page
+sends a PUT of the preferences. tests/test_ui_tables.py holds the sort kept across a reload in a real browser, on a
+running stack, and tests/test_ui_vault_sorting.py the vault list's order kept when the first save is answered late.
 """
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
+
+from _js_source import strip_comments
 
 pytestmark = pytest.mark.unit
 
@@ -65,10 +70,11 @@ const DESC = JSON.stringify({ users: { col: 'user', dir: 'desc' } });
 """
 
 
-def _run(script: str) -> dict:
+def _run(script: str, more: str = "") -> dict:
+    """``more``: further code of the page (and what it needs) put after the section, before the script."""
     node = shutil.which("node")
     assert node, "Node is required: the page's own code must not be skipped"
-    done = subprocess.run([node, "-"], input=HARNESS + _section() + "\n(async () => {\n" + script + "\n})();\n",
+    done = subprocess.run([node, "-"], input=HARNESS + _section() + more + "\n(async () => {\n" + script + "\n})();\n",
                           capture_output=True, text=True, encoding="utf-8", timeout=60, cwd=str(ROOT))
     assert done.returncode == 0, done.stdout + done.stderr
     return json.loads(done.stdout.strip().splitlines()[-1])
@@ -214,3 +220,102 @@ console.log(JSON.stringify({ now, answer, held: _preferenceSaves.size }));
                           "held": 1}
     assert out["answer"] == {"ok": True, "status": 200}
     assert out["held"] == 0
+
+
+# --------------------------------------------------------------------------- the vault list's order
+
+VAULT_ORDER_START = "// Persist to the account, and to localStorage as an immediate local fallback."
+VAULT_ORDER_END = "// Reflect state into the controls and wire them exactly once."
+
+
+def _vault_order_section() -> str:
+    """The vault list's save of its order (persistVaultOrderPrefs and what it calls of its own), verbatim."""
+    start = APP.index(VAULT_ORDER_START)
+    return APP[start:APP.index(VAULT_ORDER_END, start)]
+
+
+VAULT_ORDER = r"""
+const state = { vaultSort: 'name', vaultSortDir: 'asc', vaultFavGroup: 'first' };
+const stored = {};
+const localStorage = {
+    setItem(k, v) { stored[k] = String(v); },
+    getItem(k) { return k in stored ? stored[k] : null; },
+};
+// The page's apiRequest as far as a PUT goes, so that a section sending with it runs here as well: the session's
+// token and the body, sent at once.
+async function apiRequest(endpoint, options) {
+    return fetch(`${API_BASE}${endpoint}`, { method: options.method, body: options.body,
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${authToken}` } });
+}
+// Longer than any wait the page may put before it sends a save.
+const later = () => new Promise((resolve) => setTimeout(resolve, 300));
+"""
+
+
+def _vault_order(script: str) -> dict:
+    return _run(script, VAULT_ORDER + _vault_order_section())
+
+
+def _triple(sort, direction, group):
+    return {"vault_sort": sort, "vault_sort_dir": direction, "vault_fav_group": group}
+
+
+def test_two_choices_of_the_vault_lists_order_a_moment_apart_leave_the_later_one_on_the_account():
+    """Each choice sends the whole order (key, direction, grouping): sent side by side, the earlier could reach the
+    server last and bring the earlier direction back. The two go one after the other, whatever order the server
+    would take them in."""
+    out = _vault_order("""
+state.vaultSort = 'created';
+persistVaultOrderPrefs();                 // the first choice: the key
+await later();
+state.vaultSortDir = 'desc';
+persistVaultOrderPrefs();                 // a moment later the direction, before the first save is answered
+await later();
+const onTheirWay = pending.length;
+await newestFirst();
+console.log(JSON.stringify({ server, mostAtOnce, onTheirWay, stored,
+                             sent: requests.map((r) => ({ body: r.body, auth: r.auth, url: r.url })) }));
+""")
+    assert out["server"] == _triple("created", "desc", "first"), "the earlier choice reached the account last"
+    assert out["onTheirWay"] == 1 and out["mostAtOnce"] == 1
+    assert out["sent"] == [
+        {"body": _triple("created", "asc", "first"), "auth": "Bearer token-a", "url": "/api/users/me/preferences"},
+        {"body": _triple("created", "desc", "first"), "auth": "Bearer token-a", "url": "/api/users/me/preferences"},
+    ]
+    assert out["stored"] == {"vaultSort": "created", "vaultSortDir": "desc", "vaultFavGroup": "first"}, \
+        "this browser's own copy is written at once, as before"
+
+
+def test_a_choice_of_the_vault_lists_order_goes_at_once_and_one_made_as_the_page_closes_is_not_lost():
+    """A lone choice is sent at once, keepalive; one made while it is on its way waits, and goes at once, keepalive,
+    when the page closes: nothing waits on a timer that a closing page would never run."""
+    out = _vault_order("""
+state.vaultFavGroup = 'last';
+persistVaultOrderPrefs();
+const atOnce = requests.map((r) => ({ body: r.body, keepalive: r.keepalive }));
+state.vaultSort = 'size';
+persistVaultOrderPrefs();
+const beforeHide = requests.length;
+pageHides();
+console.log(JSON.stringify({ atOnce, beforeHide,
+                             afterHide: requests.map((r) => ({ body: r.body, keepalive: r.keepalive })) }));
+""")
+    assert out["atOnce"] == [{"body": _triple("name", "asc", "last"), "keepalive": True}]
+    assert out["beforeHide"] == 1
+    assert out["afterHide"] == [{"body": _triple("name", "asc", "last"), "keepalive": True},
+                                {"body": _triple("size", "asc", "last"), "keepalive": True}]
+
+
+def test_the_only_put_of_the_preferences_in_the_page_is_the_one_saveUserPreference_sends():
+    """Every save of a preference goes through saveUserPreference: a PUT sent from anywhere else would not wait for
+    the one on its way and could land after a later change. Read from the code, comments gone."""
+    puts = []
+    for path in sorted((ROOT / "static" / "js").glob("*.js")):
+        code = strip_comments(path.read_text(encoding="utf-8"))
+        for found in re.finditer(r"users/me/preferences", code):
+            statement = code[found.start():code.index(";", found.end())]
+            if "'PUT'" not in statement and '"PUT"' not in statement:
+                continue
+            enclosing = re.findall(r"function\s+([A-Za-z_$][\w$]*)\s*\(", code[:found.start()])
+            puts.append((path.name, enclosing[-1] if enclosing else None))
+    assert puts == [("app.js", "_putPreferences")], puts
