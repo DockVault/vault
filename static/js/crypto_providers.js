@@ -83,8 +83,7 @@ const CryptoProviders = (() => {
         'envelope.legacy': { suite: 'dv-envelope-legacy' },
         envelope: { suite: 'dv-envelope-v1' },
         'proof.registration': { suite: 'dv-proof-registration-v1' },
-        // The transcript is a digest of digests.
-        'proof.key-update': { suite: 'dv-proof-key-update-v1', unlisted: { hash: 'SHA-256' } },
+        'proof.key-update': { suite: 'dv-proof-key-update-v1' },
         'proof.key-change': { suite: 'dv-proof-key-change-v1' },
         'check.dek': { suite: 'dv-keycheck-dek-v1' },
         // The tag is a MAC over a digest of what the rotation installs.

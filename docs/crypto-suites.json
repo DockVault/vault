@@ -333,7 +333,7 @@
       "id": "0x0703", "name": "dv-proof-key-update-v1", "kind": "proof", "status": "preferred",
       "summary": "The proof of possession a replacement of the private-key envelope carries, in a domain of its own.",
       "key_suite": "dv-key-p384",
-      "components": [{"role": "kem", "alg": "ECDH P-384", "spec": "NIST SP 800-56A"}, {"role": "kdf", "alg": "HKDF-SHA256", "spec": "RFC 5869"}, {"role": "mac", "alg": "HMAC-SHA256", "spec": "RFC 2104"}],
+      "components": [{"role": "kem", "alg": "ECDH P-384", "spec": "NIST SP 800-56A"}, {"role": "kdf", "alg": "HKDF-SHA256", "spec": "RFC 5869"}, {"role": "mac", "alg": "HMAC-SHA256", "spec": "RFC 2104"}, {"role": "hash", "alg": "SHA-256", "spec": "FIPS 180-4"}],
       "params": {"hkdf_salt": "dv-ecc-update-pop-v1", "hkdf_info": "private-key-update-pop", "transcript_label": "dockvault-private-key-update-pop-v1"},
       "source": ["static/js/ecc_crypto.js", "app/services/ecc_update_pop.py"]
     },

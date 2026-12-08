@@ -220,10 +220,12 @@ loads the registry (`static/js/crypto_suites.js`), then the providers, then `sta
 use's suite if it is a `key` suite and its `key_suite` otherwise; `kdf`, `mac`, `aead`, `keyWrap` and
 `hash` take the algorithm of the suite's one component of that role. A reserved suite, a missing or
 doubled component, an unknown use and a page without the registry all fail closed with
-`CRYPTO_UNAVAILABLE`. Three uses run a SHA-256 their suite's entry does not list (the sealed proof
-key's point digest, the key-update transcript, the lineage digest); each says so in `USES` with its
-reason, and a test holds the list. The entries are not changed for it: a suite in use never changes
-meaning. Every suite the registry gives `static/js/ecc_crypto.js` as its source has a use, and no
+`CRYPTO_UNAVAILABLE`. Two uses run a SHA-256 their suite's entry does not list (the sealed proof key's
+point digest and the lineage digest); each says so in `USES` with its reason, a test holds the list,
+and an unlisted algorithm is only ever for a role its suite has no component of. Those entries are not
+changed for it: a suite in use never changes meaning. The key-update transcript's SHA-256 is a
+component of its suite, as the key-change transcript's is: that entry was completed before the
+registry first shipped. Every suite the registry gives `static/js/ecc_crypto.js` as its source has a use, and no
 other suite does. The module exports `USES`, so the table, each entry and each list of unlisted
 algorithms is frozen: nothing on the page can send a use to another suite.
 

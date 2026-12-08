@@ -46,7 +46,6 @@ REFUSED = "CRYPTO_UNAVAILABLE @ provider.selfTest"
 # The algorithms a use runs that its suite does not list, each with its reason in the module.
 UNLISTED = {
     "wrap.proofkey": {"hash": "SHA-256"},
-    "proof.key-update": {"hash": "SHA-256"},
     "check.lineage": {"hash": "SHA-256"},
 }
 
@@ -197,6 +196,25 @@ def test_each_use_resolves_to_its_suites_components(seen):
         assert uses[use] == expected, use
     assert seen["selection"]["unknown_use"] == "CRYPTO_UNAVAILABLE @ provider.use"
     assert seen["selection"]["kem_output_length"] == 97
+
+
+def test_an_unlisted_algorithm_is_only_for_a_role_its_suite_has_no_component_of(seen):
+    """An unlisted algorithm is read only where the suite lists nothing for its role. Beside a component of that
+    role it would never run, and the table would claim the suite leaves out what the registry names."""
+    for use, entry in seen["selection"]["table"].items():
+        roles = {c.role for c in crypto_suites.REGISTRY.by_name(entry["suite"]).components}
+        assert not roles & set(entry.get("unlisted", {})), (use, sorted(roles & set(entry["unlisted"])))
+
+
+def test_each_transcript_proof_takes_its_sha256_from_its_suite(seen):
+    """The key-update and the key-change proofs hash a transcript; their suites name that SHA-256, so neither
+    use falls back to an algorithm the table lists for it."""
+    table = seen["selection"]["table"]
+    for use in ("proof.key-update", "proof.key-change"):
+        assert "unlisted" not in table[use], use
+        suite = crypto_suites.REGISTRY.by_name(table[use]["suite"])
+        assert [(c.alg, c.spec) for c in suite.components if c.role == "hash"] == [("SHA-256", "FIPS 180-4")], use
+        assert seen["selection"]["uses"][use]["hash"] == "SHA-256", use
 
 
 def test_the_table_of_uses_cannot_be_changed_by_the_page(seen):
