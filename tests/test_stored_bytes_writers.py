@@ -89,6 +89,7 @@ QR_IN_MEMORY = "the second factor's QR code, drawn into a buffer in memory and s
 LOCK = "the head record's lock file: empty, it holds only the lock (its directory made through durable_write)"
 CONTROL = ("the administration on demand's requests and state, between the host command and the launcher: made afresh "
            "at every start of the launcher, never stored bytes")
+DECRYPTS = "not a file: a crypto provider's open(), which decrypts a ciphertext or a wrap held in memory"
 
 # (file, enclosing function) -> (the writing calls in it that hold no stored bytes, and why).
 NO_STORED_BYTES = {
@@ -111,6 +112,13 @@ NO_STORED_BYTES = {
     # start of the launcher, it holds requests, the launcher's state and a serving mark, none of which outlives it.
     ("app/core/admin_on_demand.py", "prepare_run_dir"): (["os.mkdir"], CONTROL),
     ("app/core/admin_on_demand.py", "write_whole"): (["os.open", "os.replace"], CONTROL),
+    # The crypto providers' open(suite, secret, info, aad, body): its second argument is not a mode.
+    ("app/core/crypto_providers/kem_dem.py", "KemDemWrap.open"): (["self.aead.open"], DECRYPTS),
+    ("app/core/crypto_providers/kem_dem.py", "KemDemWrap.self_test"): (["self.open"] * 3, DECRYPTS),
+    ("app/core/crypto_providers/provider_set.py", "CheckedAead.open"): (["p.open"], DECRYPTS),
+    ("app/core/crypto_providers/provider_set.py", "CheckedWrap.open"): (["p.open"], DECRYPTS),
+    ("app/core/crypto_providers/provider_set.py", "CheckedWrap.seal"): (["p.open"], DECRYPTS),
+    ("app/core/crypto_providers/pyca.py", "PycaAead.self_test"): (["self.open"] * 2, DECRYPTS),
 }
 
 # --------------------------------------------------------------------------- the scan
@@ -1106,4 +1114,4 @@ def test_each_synced_writer_is_synced_through_durable_write_where_its_entry_says
 def test_every_entry_says_why():
     for key, (calls, reason) in NO_STORED_BYTES.items():
         assert calls and reason in (HELPER, LOG, LIVENESS, WRITE_TEST, SCRATCH, RESUME_HINT, IN_MEMORY, NOT_A_FILE,
-                                    LOCK, QR_IN_MEMORY, CONTROL), key
+                                    LOCK, QR_IN_MEMORY, CONTROL, DECRYPTS), key
