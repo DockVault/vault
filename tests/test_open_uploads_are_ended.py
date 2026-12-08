@@ -3,9 +3,11 @@
 A resumable upload's session stays open until it is completed, cancelled or expired, and one person may hold only so
 many open at once. Sessions tests left open filled the suite administrator's share on a stack reused across runs, and
 a later test that opens several at once was refused with 429. So while a live test runs, the suite's clients write
-down each session they open (ApiClient._answered) and cross off each one they complete or cancel, and the autouse
-fixture in conftest.py cancels what is still open when the test ends. A test that opens several at once first asks
-whether there is room for them (upload_room_missing). These tests use fake clients; nothing here needs a stack.
+down each session they open (ApiClient._answered), one opened at an upload link the test made for the link's owner,
+and cross off each one they complete or cancel, and the autouse fixture in conftest.py cancels what is still open when
+the test ends: by the client that opened it, or by the suite's administrator when that client, of its account, can no
+longer reach it. A test that opens several at once first asks whether there is room for them (upload_room_missing).
+These tests use fake clients; nothing here needs a stack.
 """
 import json
 
@@ -35,10 +37,16 @@ class _Answer:
 @pytest.fixture(autouse=True)
 def _recording():
     """The record as a live test has it while it runs; put back as it was (off, in a unit test) afterwards."""
-    before = conftest._OPEN_UPLOADS["sessions"]
-    conftest._OPEN_UPLOADS["sessions"] = {}
+    before = {key: (dict(value) if isinstance(value, dict) else value)
+              for key, value in conftest._OPEN_UPLOADS.items()}
+    conftest._OPEN_UPLOADS.update(sessions={}, administrator=None)
+    conftest._OPEN_UPLOADS["links"].clear()
+    conftest._OPEN_UPLOADS["tokens"].clear()
     yield conftest._OPEN_UPLOADS["sessions"]
-    conftest._OPEN_UPLOADS["sessions"] = before
+    for key in ("links", "tokens"):
+        conftest._OPEN_UPLOADS[key].clear()
+        conftest._OPEN_UPLOADS[key].update(before.pop(key))
+    conftest._OPEN_UPLOADS.update(before)
 
 
 # ---- what is written down --------------------------------------------------------------------------------------------
@@ -120,15 +128,67 @@ def test_the_headers_that_unlock_a_vault_are_kept_to_reach_the_session_again(_re
     assert _recording["s-5"] == ("c", VAULT, {"X-Vault-Password": "pw", "x-vault-passcode": "code"})
 
 
+# ---- a session someone opens at an upload link ---------------------------------------------------------------------
+
+LINK, TOKEN, NEW_TOKEN = "44444444-4444-4444-8444-444444444444", "first-token", "second-token"
+
+
+def _link_made(owner, token=TOKEN):
+    conftest.note_upload_session(owner, "post", "/receivers", {}, _Answer(200, {
+        "id": LINK, "vault_id": VAULT, "token": token, "url_path": f"/u/{token}"}))
+
+
+def test_a_session_opened_at_a_link_the_test_made_is_written_down_for_the_links_owner_in_its_vault(client, _recording):
+    # Mutation: the session opened at a link not written down (the last branch of note_upload_session): caught here.
+    client.session = _Wire(_Answer(200, {"id": LINK, "vault_id": VAULT, "token": TOKEN, "url_path": f"/u/{TOKEN}"}))
+    client.post("/receivers", json={"tag_id": "a tag"})
+    anonymous = conftest.ApiClient("http://stack.invalid")
+    anonymous.session = _Wire(_Answer(200, {"session_id": "at-a-link"}), _Answer(200, {"received": 1}),
+                              _Answer(200, {"id": "a file"}))
+
+    anonymous.post(f"/receivers/{TOKEN}/upload-session", json={"filename": "a.bin", "total_size": 1})
+    assert _recording == {"at-a-link": (client, VAULT, {})}, "the owner, not the anonymous sender, can cancel it"
+    anonymous.put(f"/receivers/{TOKEN}/upload-session/at-a-link/chunks/0", data=b"x")
+    assert list(_recording) == ["at-a-link"], "a chunk ends no session"
+    anonymous.post(f"/receivers/{TOKEN}/upload-session/at-a-link/complete", json={})
+    assert _recording == {}
+
+
+def test_a_session_opened_at_a_links_new_address_is_written_down_too(client, _recording):
+    # Mutation: the replaced link's new token not noted: the session at the new address is lost, caught here.
+    client.session = _Wire(_Answer(200, {"id": LINK, "vault_id": VAULT, "token": TOKEN}),
+                           _Answer(200, {"ok": True, "id": LINK, "token": NEW_TOKEN, "url_path": f"/u/{NEW_TOKEN}"}))
+    client.post("/receivers", json={})
+    client.post(f"/receivers/{LINK}/replace-link")
+    conftest.note_upload_session("anonymous", "post", f"/receivers/{NEW_TOKEN}/upload-session", {},
+                                 _Answer(200, {"session_id": "at-the-new-address"}))
+    assert _recording == {"at-the-new-address": (client, VAULT, {})}
+
+
+@pytest.mark.parametrize("token,status", [("a-link-another-test-made", 200), (TOKEN, 429), (TOKEN, 404)])
+def test_a_session_at_a_link_the_test_did_not_make_or_one_refused_is_not_written_down(_recording, token, status):
+    _link_made("owner")
+    conftest.note_upload_session("anonymous", "post", f"/receivers/{token}/upload-session", {},
+                                 _Answer(status, {"session_id": "s"} if status == 200 else {"detail": "no"}))
+    assert _recording == {}
+
+
+def test_a_link_the_server_refused_to_make_is_not_noted(_recording):
+    conftest.note_upload_session("owner", "post", "/receivers", {}, _Answer(403, {"detail": "links are off"}))
+    assert conftest._OPEN_UPLOADS["links"] == {} and conftest._OPEN_UPLOADS["tokens"] == {}
+
+
 # ---- what is cancelled -----------------------------------------------------------------------------------------------
 
 class _Opener:
     """Answers the listing of a vault's sessions with ``listing`` (a status, or a list of the open session ids), and
-    each cancellation with the next of ``cancels``; an exception in either is raised instead. Keeps what it asked."""
+    each cancellation with the next of ``cancels``; an exception in either is raised instead. Signed in to
+    ``account`` (none: of an account the suite does not sign in as). Keeps what it asked."""
 
-    def __init__(self, listing=None, *cancels):
+    def __init__(self, listing=None, *cancels, account=None):
         self.listing = [] if listing is None else listing
         self.cancels = list(cancels)
+        self.user = {"id": account, "role": "user"} if account else None
         self.asked = []
 
     def get(self, path, **kw):
@@ -186,11 +246,56 @@ def test_a_session_in_a_vault_that_is_gone_is_gone_with_it(_recording):
     assert [verb for verb, _path, _headers in admin.asked] == ["get"]
 
 
-@pytest.mark.parametrize("status", [401, 403, 429])
-def test_a_session_its_opener_cannot_reach_is_told_not_failed(_recording, status):
-    _opened(_Opener(status), "out-of-reach")
-    errors, unreachable = conftest.end_open_uploads()
+@pytest.mark.parametrize("status", [403, 429])
+def test_a_session_out_of_its_openers_reach_is_told_not_failed(_recording, status):
+    administrator = _Opener(["out-of-reach"], account="administrator")
+    _opened(_Opener(status, account="someone"), "out-of-reach")
+    errors, unreachable = conftest.end_open_uploads(administrator)
     assert errors == [] and len(unreachable) == 1 and unreachable[0].startswith(f"out-of-reach: {status}")
+    assert administrator.asked == [], "another account's session is not the administrator's to cancel"
+
+
+def test_a_session_of_another_account_whose_client_is_signed_out_goes_with_that_account(_recording):
+    # Mutations: the 401 of another account's client told rather than passed over; or every client taken for one of
+    # the administrator's account (its session asked of the administrator): both caught here.
+    administrator = _Opener(["theirs"], account="administrator")
+    _opened(_Opener(401, account="someone"), "theirs")
+    assert conftest.end_open_uploads(administrator) == ([], [])
+    assert administrator.asked == []
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_a_session_a_client_of_the_administrators_account_can_no_longer_reach_is_cancelled_by_the_administrator(
+        _recording, status):
+    # Mutation: the fallback to the administrator left out: the session is told as out of reach and left open,
+    # caught here.
+    administrator = _Opener(["revoked", "other"], account="administrator")
+    gone = _Opener(status, account="administrator")      # signed out, or a credential of the account revoked
+    _opened(gone, "revoked", headers={"X-Vault-Password": "pw"})
+    assert conftest.end_open_uploads(administrator) == ([], [])
+    assert gone.asked == [("get", f"/vaults/{VAULT}/uploads", {"X-Vault-Password": "pw"})]
+    assert administrator.asked == [("get", f"/vaults/{VAULT}/uploads", {"X-Vault-Password": "pw"}),
+                                   ("delete", f"/vaults/{VAULT}/uploads/revoked", {"X-Vault-Password": "pw"})]
+
+
+@pytest.mark.parametrize("asked_of", ["itself", "the administrator as well"])
+def test_a_session_the_administrator_cannot_reach_either_is_told(_recording, asked_of):
+    administrator = _Opener(401, account="administrator")
+    opener = administrator if asked_of == "itself" else _Opener(403, account="administrator")
+    _opened(opener, "own")
+    errors, unreachable = conftest.end_open_uploads(administrator)
+    assert errors == [] and len(unreachable) == 1 and unreachable[0].startswith("own: 401"), unreachable
+    assert len(administrator.asked) == 1, "asked once, never of itself again"
+
+
+def test_a_session_opened_at_a_link_is_cancelled_by_the_links_owner_in_the_links_vault(_recording):
+    owner = _Opener(["at-a-link"], account="administrator")
+    _link_made(owner)
+    conftest.note_upload_session("anonymous", "post", f"/receivers/{TOKEN}/upload-session", {},
+                                 _Answer(200, {"session_id": "at-a-link"}))
+    assert conftest.end_open_uploads(owner) == ([], [])
+    assert owner.asked == [("get", f"/vaults/{VAULT}/uploads", {}),
+                           ("delete", f"/vaults/{VAULT}/uploads/at-a-link", {})]
 
 
 @pytest.mark.parametrize("listing,cancel", [(500, None), (ConnectionError("refused"), None),
@@ -257,6 +362,7 @@ def opens_then_breaks():
 
 
 def test_passes():
+    note_upload_session(CLIENT, "post", "/receivers", {{}}, Answer(200, {{"id": "l", "vault_id": "v", "token": "t"}}))
     opened("pass")
 
 
@@ -297,6 +403,95 @@ def test_the_teardown_cancels_on_every_way_a_live_test_can_end(pytester, tmp_pat
     cancelled = log.read_text(encoding="utf-8").split()
     assert cancelled == ["pass", "assertion", "exception", "skip", "fixture"], cancelled
     assert conftest._OPEN_UPLOADS["sessions"] is None, "a live test leaves nothing written down behind it"
+    # Mutation: the links a test made kept past its end (a client held from one test to the next): caught here.
+    assert conftest._OPEN_UPLOADS["links"] == {} and conftest._OPEN_UPLOADS["tokens"] == {}
+
+
+SIGNED_OUT = '''
+import conftest
+from conftest import _open_uploads_are_ended, note_upload_session  # noqa: F401
+
+LOG = {log!r}
+
+
+class Answer:
+    def __init__(self, status_code, body):
+        self.status_code = status_code
+        self.body = body
+        self.text = "signed out"
+
+    def json(self):
+        return self.body
+
+
+class Client:
+    def __init__(self, name, status):
+        self.name, self.status = name, status
+        self.user = {{"id": "administrator", "role": "admin"}}
+
+    def get(self, path, **kw):
+        return Answer(self.status, [{{"session_id": "left"}}])
+
+    def delete(self, path, **kw):
+        with open(LOG, "a", encoding="utf-8") as f:
+            f.write(self.name + " " + path + "\\n")
+        return Answer(200, {{}})
+
+
+conftest._OPEN_UPLOADS["administrator"] = Client("administrator", 200)
+
+
+def test_signs_out_after_opening():
+    note_upload_session(Client("signed-out", 401), "post", "/vaults/v/uploads", {{}},
+                        Answer(200, {{"session_id": "left"}}))
+'''
+
+
+def test_the_teardown_hands_a_session_its_signed_out_opener_left_to_the_administrator(pytester, tmp_path):
+    # Mutation: the teardown not given the administrator (end_open_uploads()): the session is only told, caught here.
+    log = tmp_path / "cancelled.txt"
+    pytester.makepyfile(test_signed_out=SIGNED_OUT.format(log=str(log)))
+
+    result = pytester.runpytest_inprocess(*_INNER_ARGS)
+
+    result.assert_outcomes(passed=1)
+    assert log.read_text(encoding="utf-8").split("\n") == ["administrator /vaults/v/uploads/left", ""]
+
+
+ADMINISTRATOR = '''
+import pytest
+
+import conftest
+from conftest import admin  # noqa: F401
+
+
+@pytest.fixture(scope="session")
+def admin_creds():
+    return {"username": "root", "password": "pw"}
+
+
+def test_the_suites_administrator_is_the_one_left_sessions_fall_back_to(admin):
+    assert conftest._OPEN_UPLOADS["administrator"] is admin
+'''
+
+
+class _SignsIn:
+    def login(self, username, password):
+        self.user = {"id": "administrator", "role": "admin"}
+
+
+def test_the_session_administrator_is_the_one_sessions_out_of_reach_fall_back_to(pytester, monkeypatch):
+    # Mutation: the admin fixture not handing its client over: the inner test fails, caught here.
+    monkeypatch.setitem(conftest._DEPLOYMENT_KIND, "kind", conftest.DEFAULT)
+    monkeypatch.setattr(conftest, "admin_client", _SignsIn)
+    monkeypatch.setattr(conftest, "made_accounts", lambda: None)
+    monkeypatch.setattr(conftest, "delete_accounts_of_ended_runs", lambda client, record: [])
+    monkeypatch.setattr(conftest, "delete_accounts_this_run_left", lambda client, record: [])
+    pytester.makepyfile(test_administrator=ADMINISTRATOR)
+
+    result = pytester.runpytest_inprocess(*_INNER_ARGS)
+
+    result.assert_outcomes(passed=1)
 
 
 STUCK = '''
