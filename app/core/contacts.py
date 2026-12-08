@@ -588,13 +588,15 @@ def bound_to_contacts(actor, pol: Policy) -> bool:
     return reachable_in_force(None, pol) == CONTACTS and not _acts_as_admin(actor)
 
 
-def emails_shown(db, viewer, member_ids, pol: Policy):
+def emails_shown(db, viewer, member_ids, pol: Policy, *, scope: Optional[str] = None):
     """Whose email addresses a vault's member list shows ``viewer`` (ids as strings), or None for everyone's: to an
     administrator acting with administrator power. Else ``viewer``'s own and their contacts' (a temporary credential
     has no contacts), and, under prefix with share_with_contacts_only off, every member whom anyone may find
-    (findable_by in force anyone): the others' are not found by an email address, under exact_username or off nobody's
-    is, and with share_with_contacts_only a member list must not hand a manager the addresses of people they never
-    made contact with. With nothing set, as always, everyone's."""
+    (findable_by in force anyone) and, under the directory_search_scope ``scope`` same_department, who shares a
+    department with ``viewer``, as the search finds them: the others' are not found by an email address, under
+    exact_username or off nobody's is, with share_with_contacts_only a member list must not hand a manager the
+    addresses of people they never made contact with, and outside the viewer's departments the search finds nobody
+    but their contacts. With nothing set, as always, everyone's."""
     from sqlalchemy import and_, func, or_
     from app.core.models import Contact, User
     if _acts_as_admin(viewer):
@@ -604,8 +606,10 @@ def emails_shown(db, viewer, member_ids, pol: Policy):
     if not ids:
         return shown
     if pol.discovery == PREFIX and not pol.contacts_only:
-        shown |= {str(r[0]) for r in db.query(User.id).filter(
-            User.id.in_(ids), func.coalesce(User.findable_by, pol.findable) == ANYONE).all()}
+        found = [User.id.in_(ids), func.coalesce(User.findable_by, pol.findable) == ANYONE]
+        if scope == "same_department":
+            found.append(same_department(viewer.id))
+        shown |= {str(r[0]) for r in db.query(User.id).filter(*found).all()}
     if not _is_temporary(viewer):
         rows = db.query(Contact.user_a_id, Contact.user_b_id).filter(or_(
             and_(Contact.user_a_id == viewer.id, Contact.user_b_id.in_(ids)),

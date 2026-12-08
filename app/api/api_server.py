@@ -24024,8 +24024,11 @@ async def list_vault_permissions(
             }
 
         # Under exact_username or off, or with share_with_contacts_only, the viewer sees the email addresses of their
-        # own contacts only (and their own); the others by username (app/core/contacts.py, emails_shown).
-        shown = contacts.emails_shown(db, current_user, [row.user_id for row in result], contacts.policy(db))
+        # own contacts only (and their own); the others by username (app/core/contacts.py, emails_shown). Under
+        # directory_search_scope same_department, a member outside the viewer's departments shows theirs only to a
+        # contact, as the search finds them.
+        shown = contacts.emails_shown(db, current_user, [row.user_id for row in result], contacts.policy(db),
+                                      scope=_directory_search_scope(db))
 
         permissions = []
         for row in result:
@@ -24210,8 +24213,10 @@ async def grant_vault_permission(
         if not _already_member:
             _fire_action_email(db, "vault_member_added", email=user.email, username=user.username)
 
+        # The answer names nobody: the caller sent the id, and a person's username is shown only where the caller may
+        # find them (granting an id is not finding its account), so the answer is the same whoever it names.
         return {
-            "message": f"Permission '{permission.level}' granted to user {user.username}",
+            "message": f"Permission '{permission.level}' granted.",
             "user_id": str(permission.user_id),
             "level": permission.level
         }
