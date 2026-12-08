@@ -185,7 +185,7 @@ ruff==0.17.6
     # via -r tests/requirements-test.txt
 sortedcontainers==2.4.0
     # via cyclonedx-python-lib
-sqlalchemy==2.0.52
+sqlalchemy==2.0.59
     # via -r tests/requirements-test.txt
 starlette==1.10.0
     # via

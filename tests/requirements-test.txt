@@ -22,7 +22,7 @@ pydantic==2.14.4
 pydantic-settings==2.16.4
 python-dotenv==1.2.4
 email-validator==2.4.0
-sqlalchemy==2.0.52
+sqlalchemy==2.0.59
 psycopg2-binary==2.9.13
 redis==8.2.0
 paramiko==5.1.0

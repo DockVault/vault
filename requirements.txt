@@ -23,7 +23,9 @@ python-dotenv==1.2.4
 email-validator==2.4.0
 
 # Database + cache
-sqlalchemy==2.0.52
+# 2.0.59 fixes GHSA-r8f3-r58r-x62g. Stay on 2.0: 2.1 makes psycopg (version 3) the default driver for
+# postgresql:// URLs, and this image installs psycopg2 only.
+sqlalchemy==2.0.59
 psycopg2-binary==2.9.13
 redis==8.2.0
 
