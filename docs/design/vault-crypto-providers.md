@@ -1,0 +1,178 @@
+# Crypto providers on the server
+
+Status: **in force**. `app/core/crypto_providers/` is loaded when the application starts. This document
+gives what a provider offers, how one is chosen for a suite, how it checks itself and how a second one
+checks it. The suites themselves are in the registry, whose rules are in
+`docs/design/vault-crypto-suite-registry.md`.
+
+## 1. What it is for
+
+A registry suite (`docs/crypto-suites.json`) names algorithms; a provider implements them over one
+library. Code that uses a suite asks the providers for it and calls what comes back, so:
+
+- the library behind a suite can change without the code that uses the suite changing;
+- a provider is checked against published known answers before anything uses it, and one that gives a
+  wrong answer is not used;
+- a second implementation can run beside the first and compare every answer it can compare.
+
+The providers implement exactly the algorithms the server uses today, the way it calls them today: P-384
+ECDH, HKDF-SHA256, HMAC-SHA256 and AES-256-GCM, over pyca's `cryptography`. Nothing a provider writes or
+accepts differs from what the code wrote and accepted before it went through a provider.
+
+## 2. What a provider offers
+
+`interfaces.py` fixes the methods. Keys cross the interface as bytes, in the forms both runtimes export:
+a public key in the suite's public encoding (for P-384 the 97-byte uncompressed point), a secret key as
+PKCS#8 DER. PEM is what the protocols carry, and the `*_pem` methods convert it.
+
+- `KemProvider`, for `key` suites: `suites`, `keygen`, `encapsulate` (it returns the KEM output, then
+  the shared secret, whatever order a library uses), `decapsulate`, `kem_output_length`,
+  `check_public`, `public_from_pem`, `public_to_pem`, `secret_from_pem`, `secret_to_pem`.
+- `WrapProvider`, for the wrap suites of one registry `body`: `suites`,
+  `seal(suite, recipient_public, info, aad, plaintext)`, `open(suite, recipient_secret, info, aad, body)`.
+- `KdfProvider`, for a suite's `kdf` component: `algorithms`, `derive`.
+- `MacProvider`, for a suite's `mac` component: `algorithms`, `compute`.
+- `AeadProvider`, for a suite's `aead` component: `algorithms`, `seal`, `open`.
+- `SignatureProvider` and `PasswordHashProvider`: the interface only. No server code signs, verifies or
+  hashes a password through a provider yet.
+
+Every provider also has `name`, `library()` (the library and its version) and `self_test()`.
+
+ECDH is a KEM here: the KEM output is the sender's one-time public point, and the shared secret is the
+x-coordinate the exchange yields. A wrap provider seals to a recipient's key whatever the registry
+`body` of its suite is:
+
+- `kem-dem` (`kem_dem.py`): a KEM, then HKDF under the suite's `hkdf_salt` and the caller's `info`, then
+  an AEAD with the caller's associated data. Its output is the KEM output, the 12-byte nonce, then
+  ciphertext and tag. It implements a wrap suite whose components are exactly a KEM, a KDF and an AEAD
+  its parts implement and whose params name an `hkdf_salt`; that is every version-2 wrap. The
+  first-generation wraps (AES key wrap, or no salt) are not that construction and are refused.
+- `hpke`: one HPKE base-mode seal (RFC 9180), where `aad` must be empty and the binding goes into
+  `info`. No build has one yet; a test seals and opens through the same interface with a test-only HPKE
+  provider, so the interface does not change when one is added.
+
+`seed` (to `keygen`) and `entropy` (to `encapsulate` and to a wrap's `seal`) fix what is otherwise
+random. They exist for known-answer tests: they are keyword-only, `None` by default, and section 7 says
+who may pass them.
+
+## 3. Errors
+
+Not about the caller's input (`ProviderError`, an `Exception` and not a `ValueError`):
+
+- `UnsupportedSuite`: no provider that passed its self-test implements the suite or algorithm, or the
+  suite is reserved. Refused, never done some other way.
+- `SelfTestFailed`: a provider gave a wrong answer to one of its known answers.
+- `ProviderMismatch`: two providers gave different answers. Neither is used.
+- `KeyAlgorithmUnsupported`: the library does not know the key's algorithm or curve at all.
+- `OpenFailed`: a ciphertext or a wrap did not authenticate. Nothing of its plaintext is returned.
+
+Refusing the caller's key material (`KeyRefused`, a `ValueError`):
+
+- `NotAKey`: the bytes are not a key in the expected encoding.
+- `OtherKeyType`: a key of another type; `elliptic_curve` says whether it is an elliptic-curve key on
+  another curve.
+
+Refusals of the caller's key material are `ValueError`s, as the library's own are, so code that
+already handles a library's refusal handles a provider's. The others are not: they are about the
+providers, not the input.
+
+## 4. Choosing a provider
+
+`provider_set.py` holds, for each family (KEM, wrap, KDF, MAC, AEAD), an ordered list of providers.
+For a suite, the first provider left in the list that implements it is the **primary**, and the next
+one, if there is one, the **shadow**:
+
+- `kem_for(suite)` takes a `key` suite, or the key type a wrap or proof suite names in `key_suite`;
+- `wrap_for(suite)` takes a provider whose `body` is the suite's `body` and that implements the suite;
+  a provider of another body is never chosen, even one that claims the suite;
+- `kdf_for`, `mac_for` and `aead_for` take the algorithm of the suite's one component of that role.
+
+A reserved suite is refused: nothing implements it. What comes back is bound to the suite or algorithm
+and takes the provider method's arguments less that one.
+
+`PROVIDERS` in `app/core/crypto_providers/__init__.py` is the set this build uses: one pyca provider in
+each family and no shadow.
+
+## 5. Self-tests
+
+Every provider checks itself when the set is built, which is when the package is imported: at
+application start. `known_answers.py` holds the values, each with its source:
+
+- P-384 ECDH: NIST CAVP, ECC CDH primitive test vectors, P-384, COUNT = 0 (key derivation from the
+  scalar, then the shared secret), plus a fresh pair that must agree with itself and a point off the
+  curve that must be refused;
+- HKDF-SHA256: RFC 5869, Test Case 1;
+- HMAC-SHA256: RFC 4231, Test Case 2;
+- AES-256-GCM: Test Case 14 of the GCM specification, plus a flipped tag that must be refused;
+- the kem-dem wrap: the frozen version-2 direct wrap of `tests/fixtures/crypto/direct-wrap-v2/`, opened
+  from its stored form, then a fresh seal that must open, and a flipped tag and other `info` that must
+  not.
+
+A provider that gives a wrong answer, or raises, is dropped, and from then on a suite or algorithm only
+it implemented is refused with `UnsupportedSuite`: the code that needs it fails closed and never falls
+back to something else. The server says at start which libraries passed, and names any provider it
+dropped:
+
+```
+[OK] Crypto providers passed their known-answer self-tests: pyca/cryptography 51.0.1
+```
+
+## 6. A second provider checks the first
+
+With a shadow, the set's `cross_check` says how often the shadow checks the primary: `always` (the
+default), `sample` (one operation in `sample_every`) or `off`. A check runs the operation on both and
+needs the same answer, or a refusal from both:
+
+- decapsulating, opening a wrap or a ciphertext, deriving a key, computing a MAC, reading or writing a
+  key: both run, and the answers must be equal;
+- encapsulating to a public key, or making a key pair: both must accept the public key. The
+  encapsulation itself runs on the primary alone, so **an encapsulation to someone else is checked by
+  one implementation only**: the randomness is fresh, so the two answers could not be compared;
+- sealing a wrap to one's own key (the caller passes `own_secret`): the shadow must open what the
+  primary sealed.
+
+A disagreement raises `ProviderMismatch` and counts it, and the set's `on_mismatch` is told the
+operation, the suite, the two providers and the count; never a key, a secret, a plaintext or either
+answer. By default that is an error line in the log. A report that fails does not hide the mismatch.
+
+No build has a shadow yet. A test adds a second pyca provider in each family and shows every check
+above stopping an operation that one of them answers differently.
+
+## 7. The known-answer hooks
+
+`seed` and `entropy` would make a key or a wrap predictable, so:
+
+- no server code outside `app/core/crypto_providers/` passes either;
+- inside it, a call passes one only when it hands on its own caller's `seed` or `entropy` (sliced, or
+  `None`), or inside a `self_test`;
+- every method that takes one takes it by keyword, with no value by default.
+
+`tests/test_crypto_provider_guards.py` reads the source and holds all three.
+
+## 8. The server opens no wrap
+
+The server holds no one's private key and never opens or seals a wrap to a person's key: that happens
+in the browser and in the desktop app. The kem-dem provider is a reference implementation of the
+version-2 wrap format, which its known answer and the tests check against every frozen wrap, and the
+shape a later wrap provider fits. No server module asks for a wrap provider, and a test fails if one
+does.
+
+## 9. Adding an algorithm or a suite
+
+A suite of an existing kind whose algorithms a provider already implements needs no provider change:
+it is chosen by its components and, for a wrap, its body. A new algorithm is a new provider, or a new
+entry in an existing provider's table, with its published known answer in `known_answers.py` and its
+self-test. No suite name is written outside the registry, its readers and views, and this package; a
+test fails if one is.
+
+## 10. Tests
+
+- `tests/test_crypto_providers.py`: every known answer is recomputed without the providers; the
+  providers this build uses pass; a provider that answers any of its known answers wrongly fails its
+  self-test, is dropped, and what only it implements is refused; the start-up line; the KEM reads,
+  writes and refuses keys, each wrong key with its own error; the kem-dem wrap writes and reads every
+  frozen version-2 wrap byte for byte and refuses a wrap that should not open; a wrap suite is sealed
+  only by a provider of its body; a shadow that disagrees stops each checked operation, always or one
+  in N, and the report carries no key material; this build has no shadow.
+- `tests/test_crypto_provider_guards.py`: no suite name outside the registry, its readers and views,
+  and the providers; the rules of section 7; no server module asks for a wrap provider.

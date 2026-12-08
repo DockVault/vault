@@ -32550,6 +32550,10 @@ async def lifespan(app: FastAPI):
     # Say so when requests that change zero-knowledge keys are accepted without a key proof.
     from app.services import zk_key_proof
     zk_key_proof.report_at_startup()
+    # Which crypto providers passed their known-answer self-tests (run when they were imported), and
+    # which failed and are not used.
+    from app.core import crypto_providers
+    crypto_providers.report_at_startup()
     # And when the encryption-key envelope is not held after an administrator changes an account.
     from app.core import envelope_hold
     envelope_hold.report_at_startup()

@@ -211,6 +211,11 @@ before any copy reaches a browser.
 Its behaviour is unchanged by being a view: the same constants, the same sets, the same answers from
 `classify()`, pinned by a test that lists them literally.
 
+**Providers.** On the server, a suite's algorithms are implemented by the providers in
+`app/core/crypto_providers/`, chosen by the suite's components and, for a wrap, its `body`;
+`docs/design/vault-crypto-providers.md` describes them. Apart from the registry, its readers and
+views, only the providers write a suite's name.
+
 ## 9. Changing the registry
 
 **Adding a suite** of an existing kind touches: the registry file, the copy inside
