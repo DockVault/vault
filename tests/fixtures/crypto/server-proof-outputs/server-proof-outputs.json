@@ -1,0 +1,972 @@
+{
+  "captured_from": {
+    "commit": "cd7e2c0d39992c98055eb2d7d856000034aad91a",
+    "modules": [
+      "app/services/ecc_pop.py",
+      "app/services/ecc_update_pop.py",
+      "app/services/zk_key_proof.py"
+    ],
+    "script": "tests/server_proof_outputs.py"
+  },
+  "description": "What the server's proof modules wrote and accepted when this file was captured, over fixed public test inputs: the challenges they make, the points, transcripts and MACs they compute, and how each accepts or refuses a proof or a key. Captured by tests/server_proof_outputs.py from the commit named here, before that code was changed; tests/test_server_proof_outputs.py holds the code to it.",
+  "format": "server-side proof outputs",
+  "notice": "PUBLIC TEST VECTOR - NOT A SECRET - NEVER USED BY A DEPLOYMENT",
+  "outputs": {
+    "key_change": {
+      "challenge": {
+        "nonce_b64": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+        "server_private_pem": "-----BEGIN PRIVATE KEY-----\nMIG2AgEAMBAGByqGSM49AgEGBSuBBAAiBIGeMIGbAgEBBDAAAAAAAAAAAAAAAAAA\nAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAF7AF+BXpxyhZANiAATarn7uWSWk\nup51uTAaHT4F59x26D5qltGB6Wfj4tA8wAKq6+i1zTjMgHO2ykHCYVpxjykdQ0EC\n7EYqK9tdbDCBLRnACdJggePf/1PGMRi7EP9Zq8DV46WpooYEeS0g5H8=\n-----END PRIVATE KEY-----\n",
+        "server_public_pem": "-----BEGIN PUBLIC KEY-----\nMHYwEAYHKoZIzj0CAQYFK4EEACIDYgAE2q5+7lklpLqedbkwGh0+Befcdug+apbR\ngeln4+LQPMACquvotc04zIBztspBwmFacY8pHUNBAuxGKivbXWwwgS0ZwAnSYIHj\n3/9TxjEYuxD/WavA1eOlqaKGBHktIOR/\n-----END PUBLIC KEY-----\n"
+      },
+      "client_mac_b64": {
+        "current-key": "DX8tpS5J0ka4/gk4yFOQwP50Wty0mUwWOTFoYyQlKos=",
+        "identity": "S4U1DwAFpuVS3LzgVpv92jVRLL1Ln4pk7f1ZlFuXlKA=",
+        "new-key": "bFI7RvxPntISaxJDmrOYeZBo6C7Uc3OkAiSl3QB/GyM="
+      },
+      "digest": "79d6d92ec2af519ee9925f8054917346eaa8a025a33f9c9fdd7154a65bbb659c",
+      "expected_mac": {
+        "current-key-empty": {
+          "message": null,
+          "raises": "ValueError"
+        },
+        "current-key-non-ascii": {
+          "message": null,
+          "raises": "ValueError"
+        },
+        "current-key-not-a-pem": {
+          "message": null,
+          "raises": "ValueError"
+        },
+        "current-key-p256": {
+          "message": "not a P-384 key",
+          "raises": "ValueError"
+        },
+        "current-key-p384": {
+          "ok": "4e47660d6253a8ee3d5bd10fb7d47906210fe59d3cdb3308af221701968c2e16"
+        },
+        "current-key-p384-compressed-point": {
+          "ok": "4e47660d6253a8ee3d5bd10fb7d47906210fe59d3cdb3308af221701968c2e16"
+        },
+        "current-key-p384-crlf": {
+          "ok": "4e47660d6253a8ee3d5bd10fb7d47906210fe59d3cdb3308af221701968c2e16"
+        },
+        "current-key-p384-other-key": {
+          "ok": "aaaed7dc8a55dc00f434ba43265684c9789a6d95d4646ea238ead311068e80fe"
+        },
+        "current-key-p384-space-around": {
+          "ok": "4e47660d6253a8ee3d5bd10fb7d47906210fe59d3cdb3308af221701968c2e16"
+        },
+        "current-key-p384-text-before": {
+          "ok": "4e47660d6253a8ee3d5bd10fb7d47906210fe59d3cdb3308af221701968c2e16"
+        },
+        "current-key-p521": {
+          "message": "not a P-384 key",
+          "raises": "ValueError"
+        },
+        "current-key-secp256k1": {
+          "message": "not a P-384 key",
+          "raises": "ValueError"
+        },
+        "current-key-truncated": {
+          "message": null,
+          "raises": "ValueError"
+        },
+        "current-key-unknown-algorithm": {
+          "message": null,
+          "raises": "Exception"
+        },
+        "current-key-unknown-curve": {
+          "message": null,
+          "raises": "Exception"
+        },
+        "current-key-x25519": {
+          "message": "not a P-384 key",
+          "raises": "ValueError"
+        },
+        "identity-empty": {
+          "message": null,
+          "raises": "ValueError"
+        },
+        "identity-non-ascii": {
+          "message": null,
+          "raises": "ValueError"
+        },
+        "identity-not-a-pem": {
+          "message": null,
+          "raises": "ValueError"
+        },
+        "identity-p256": {
+          "message": "not a P-384 key",
+          "raises": "ValueError"
+        },
+        "identity-p384": {
+          "ok": "4b85350f0005a6e552dcbce0569bfdda35512cbd4b9f8a64edfd59945b9794a0"
+        },
+        "identity-p384-compressed-point": {
+          "ok": "4b85350f0005a6e552dcbce0569bfdda35512cbd4b9f8a64edfd59945b9794a0"
+        },
+        "identity-p384-crlf": {
+          "ok": "4b85350f0005a6e552dcbce0569bfdda35512cbd4b9f8a64edfd59945b9794a0"
+        },
+        "identity-p384-other-key": {
+          "ok": "b90656e950c3b922a5e22da80db9d0357ca9b6eb702d29228b828211cddd3ae3"
+        },
+        "identity-p384-space-around": {
+          "ok": "4b85350f0005a6e552dcbce0569bfdda35512cbd4b9f8a64edfd59945b9794a0"
+        },
+        "identity-p384-text-before": {
+          "ok": "4b85350f0005a6e552dcbce0569bfdda35512cbd4b9f8a64edfd59945b9794a0"
+        },
+        "identity-p521": {
+          "message": "not a P-384 key",
+          "raises": "ValueError"
+        },
+        "identity-secp256k1": {
+          "message": "not a P-384 key",
+          "raises": "ValueError"
+        },
+        "identity-truncated": {
+          "message": null,
+          "raises": "ValueError"
+        },
+        "identity-unknown-algorithm": {
+          "message": null,
+          "raises": "Exception"
+        },
+        "identity-unknown-curve": {
+          "message": null,
+          "raises": "Exception"
+        },
+        "identity-x25519": {
+          "message": "not a P-384 key",
+          "raises": "ValueError"
+        },
+        "new-key-empty": {
+          "message": null,
+          "raises": "ValueError"
+        },
+        "new-key-non-ascii": {
+          "message": null,
+          "raises": "ValueError"
+        },
+        "new-key-not-a-pem": {
+          "message": null,
+          "raises": "ValueError"
+        },
+        "new-key-p256": {
+          "message": "not a P-384 key",
+          "raises": "ValueError"
+        },
+        "new-key-p384": {
+          "ok": "3c2840774e8bc59c3eb83196996b3f6994d113400c57ad1c552f563f9e68c72a"
+        },
+        "new-key-p384-compressed-point": {
+          "ok": "3c2840774e8bc59c3eb83196996b3f6994d113400c57ad1c552f563f9e68c72a"
+        },
+        "new-key-p384-crlf": {
+          "ok": "3c2840774e8bc59c3eb83196996b3f6994d113400c57ad1c552f563f9e68c72a"
+        },
+        "new-key-p384-other-key": {
+          "ok": "2837bf7e265c4bd08716cdc1d4f59897a92c24594df75db394c3499af1a5e8e5"
+        },
+        "new-key-p384-space-around": {
+          "ok": "3c2840774e8bc59c3eb83196996b3f6994d113400c57ad1c552f563f9e68c72a"
+        },
+        "new-key-p384-text-before": {
+          "ok": "3c2840774e8bc59c3eb83196996b3f6994d113400c57ad1c552f563f9e68c72a"
+        },
+        "new-key-p521": {
+          "message": "not a P-384 key",
+          "raises": "ValueError"
+        },
+        "new-key-secp256k1": {
+          "message": "not a P-384 key",
+          "raises": "ValueError"
+        },
+        "new-key-truncated": {
+          "message": null,
+          "raises": "ValueError"
+        },
+        "new-key-unknown-algorithm": {
+          "message": null,
+          "raises": "Exception"
+        },
+        "new-key-unknown-curve": {
+          "message": null,
+          "raises": "Exception"
+        },
+        "new-key-x25519": {
+          "message": "not a P-384 key",
+          "raises": "ValueError"
+        },
+        "server-key-not-a-pem": {
+          "message": null,
+          "raises": "ValueError"
+        },
+        "unknown-role-empty": {
+          "message": "unknown role",
+          "raises": "ValueError"
+        },
+        "unknown-role-non-ascii": {
+          "message": "unknown role",
+          "raises": "ValueError"
+        },
+        "unknown-role-not-a-pem": {
+          "message": "unknown role",
+          "raises": "ValueError"
+        },
+        "unknown-role-p256": {
+          "message": "unknown role",
+          "raises": "ValueError"
+        },
+        "unknown-role-p384": {
+          "message": "unknown role",
+          "raises": "ValueError"
+        },
+        "unknown-role-p384-compressed-point": {
+          "message": "unknown role",
+          "raises": "ValueError"
+        },
+        "unknown-role-p384-crlf": {
+          "message": "unknown role",
+          "raises": "ValueError"
+        },
+        "unknown-role-p384-other-key": {
+          "message": "unknown role",
+          "raises": "ValueError"
+        },
+        "unknown-role-p384-space-around": {
+          "message": "unknown role",
+          "raises": "ValueError"
+        },
+        "unknown-role-p384-text-before": {
+          "message": "unknown role",
+          "raises": "ValueError"
+        },
+        "unknown-role-p521": {
+          "message": "unknown role",
+          "raises": "ValueError"
+        },
+        "unknown-role-secp256k1": {
+          "message": "unknown role",
+          "raises": "ValueError"
+        },
+        "unknown-role-truncated": {
+          "message": "unknown role",
+          "raises": "ValueError"
+        },
+        "unknown-role-unknown-algorithm": {
+          "message": "unknown role",
+          "raises": "ValueError"
+        },
+        "unknown-role-unknown-curve": {
+          "message": "unknown role",
+          "raises": "ValueError"
+        },
+        "unknown-role-x25519": {
+          "message": "unknown role",
+          "raises": "ValueError"
+        }
+      },
+      "point_sha256": {
+        "empty": {
+          "message": "public key is not a PEM",
+          "raises": "MalformedProof"
+        },
+        "non-ascii": {
+          "message": "public key is not a PEM",
+          "raises": "MalformedProof"
+        },
+        "none": {
+          "ok": "0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        "not-a-pem": {
+          "message": "public key is not a PEM",
+          "raises": "MalformedProof"
+        },
+        "p256": {
+          "message": "public key is not a P-384 key",
+          "raises": "MalformedProof"
+        },
+        "p384": {
+          "ok": "97e53e3c3f1a0ca37459c319e7df92b0469abf7a6255c471cc7395abdb9bfb26"
+        },
+        "p384-compressed-point": {
+          "ok": "97e53e3c3f1a0ca37459c319e7df92b0469abf7a6255c471cc7395abdb9bfb26"
+        },
+        "p384-crlf": {
+          "ok": "97e53e3c3f1a0ca37459c319e7df92b0469abf7a6255c471cc7395abdb9bfb26"
+        },
+        "p384-other-key": {
+          "ok": "bf88ed6f53d6c1855294082f91934afac4eb1de67cf5a23eaebe4dd75fe3c835"
+        },
+        "p384-space-around": {
+          "ok": "97e53e3c3f1a0ca37459c319e7df92b0469abf7a6255c471cc7395abdb9bfb26"
+        },
+        "p384-text-before": {
+          "ok": "97e53e3c3f1a0ca37459c319e7df92b0469abf7a6255c471cc7395abdb9bfb26"
+        },
+        "p521": {
+          "message": "public key is not a P-384 key",
+          "raises": "MalformedProof"
+        },
+        "secp256k1": {
+          "message": "public key is not a P-384 key",
+          "raises": "MalformedProof"
+        },
+        "truncated": {
+          "message": "public key is not a PEM",
+          "raises": "MalformedProof"
+        },
+        "unknown-algorithm": {
+          "message": null,
+          "raises": "Exception"
+        },
+        "unknown-curve": {
+          "message": null,
+          "raises": "Exception"
+        },
+        "x25519": {
+          "message": "public key is not a P-384 key",
+          "raises": "MalformedProof"
+        }
+      },
+      "public_point": {
+        "empty": {
+          "message": "public key is not a PEM",
+          "raises": "MalformedProof"
+        },
+        "non-ascii": {
+          "message": "public key is not a PEM",
+          "raises": "MalformedProof"
+        },
+        "none": {
+          "message": "public key is not a PEM",
+          "raises": "MalformedProof"
+        },
+        "not-a-pem": {
+          "message": "public key is not a PEM",
+          "raises": "MalformedProof"
+        },
+        "number": {
+          "message": "public key is not a PEM",
+          "raises": "MalformedProof"
+        },
+        "p256": {
+          "message": "public key is not a P-384 key",
+          "raises": "MalformedProof"
+        },
+        "p384": {
+          "ok": "049f7b233e7a794c8ca19dc96715969dfca37f3dd717e7edfa51e97f5082005baa699a6af8ceb7913865ed0047ccf0cf650f4e60f7dc7ab7fbeee3951160d62e44e285b3a12bd88dc7f5e5aec213ab5df90c0562a8a617936e2dc8f669fc778a76"
+        },
+        "p384-compressed-point": {
+          "ok": "049f7b233e7a794c8ca19dc96715969dfca37f3dd717e7edfa51e97f5082005baa699a6af8ceb7913865ed0047ccf0cf650f4e60f7dc7ab7fbeee3951160d62e44e285b3a12bd88dc7f5e5aec213ab5df90c0562a8a617936e2dc8f669fc778a76"
+        },
+        "p384-crlf": {
+          "ok": "049f7b233e7a794c8ca19dc96715969dfca37f3dd717e7edfa51e97f5082005baa699a6af8ceb7913865ed0047ccf0cf650f4e60f7dc7ab7fbeee3951160d62e44e285b3a12bd88dc7f5e5aec213ab5df90c0562a8a617936e2dc8f669fc778a76"
+        },
+        "p384-other-key": {
+          "ok": "0454f58a20218ce2f8aff6c4624b08e662d72bbffdf94dcf6e4049664ea255a0b70664578393a22d80cda3284fce48e77c99d234cb12ce0c28427c0d635733d5e43e2aa98e3e81785694e0c9172b102dd3ea65d2574d71e97dcef60d5a3fab2337"
+        },
+        "p384-space-around": {
+          "ok": "049f7b233e7a794c8ca19dc96715969dfca37f3dd717e7edfa51e97f5082005baa699a6af8ceb7913865ed0047ccf0cf650f4e60f7dc7ab7fbeee3951160d62e44e285b3a12bd88dc7f5e5aec213ab5df90c0562a8a617936e2dc8f669fc778a76"
+        },
+        "p384-text-before": {
+          "ok": "049f7b233e7a794c8ca19dc96715969dfca37f3dd717e7edfa51e97f5082005baa699a6af8ceb7913865ed0047ccf0cf650f4e60f7dc7ab7fbeee3951160d62e44e285b3a12bd88dc7f5e5aec213ab5df90c0562a8a617936e2dc8f669fc778a76"
+        },
+        "p521": {
+          "message": "public key is not a P-384 key",
+          "raises": "MalformedProof"
+        },
+        "secp256k1": {
+          "message": "public key is not a P-384 key",
+          "raises": "MalformedProof"
+        },
+        "too-long": {
+          "message": "public key is not a PEM",
+          "raises": "MalformedProof"
+        },
+        "truncated": {
+          "message": "public key is not a PEM",
+          "raises": "MalformedProof"
+        },
+        "unknown-algorithm": {
+          "message": null,
+          "raises": "Exception"
+        },
+        "unknown-curve": {
+          "message": null,
+          "raises": "Exception"
+        },
+        "x25519": {
+          "message": "public key is not a P-384 key",
+          "raises": "MalformedProof"
+        }
+      },
+      "transcript": {
+        "bootstrap-direct": {
+          "ok": "f8a7507a973239a09d2d77d033bd7d2c26053d9a88e55cdc5e23cba204ea9e75"
+        },
+        "bootstrap-hierarchical": {
+          "ok": "b0d710ac165f948acc2336b8a6c598465f6fc90e7d926500b80eb9ae4a9a1ddc"
+        },
+        "create-direct": {
+          "ok": "d501af545492f824d81276897e0e9a9636d32c0dd9ef5d7261550c909552206e"
+        },
+        "create-hierarchical": {
+          "ok": "906cfec8f4d1e7ac071ea06f4f0478ce96828f31f3d035b9901449e1a696602f"
+        },
+        "identity-key-p256": {
+          "message": "public key is not a P-384 key",
+          "raises": "MalformedProof"
+        },
+        "index_key-direct": {
+          "ok": "126e9fda3f27a9d4dca5f9bf8fdd2b44265e20ac18d7e647645b98d55a7b1f2d"
+        },
+        "index_key-hierarchical": {
+          "ok": "0c9486f79367f8898d278614e6a8d2c54f58c8e8abf1152e543b338a88acd0aa"
+        },
+        "owner_reset-direct": {
+          "ok": "65547cf742050d1af2bcad0b6ad196157d0211c405128da62057e26ed3902f83"
+        },
+        "owner_reset-hierarchical": {
+          "ok": "0b25e9019c579c8e09fa89ed6494d3a59dd7abd0514007dffbad42890225f538"
+        },
+        "rekey-direct": {
+          "ok": "79d6d92ec2af519ee9925f8054917346eaa8a025a33f9c9fdd7154a65bbb659c"
+        },
+        "rekey-hierarchical": {
+          "ok": "277058b6f0d06bf245a82bf0cffe7f3c7fa57ed405d33502cedfb71358b44a0e"
+        },
+        "share-direct": {
+          "ok": "04f034e63423f3673844d8798ca849c4e53fb8fc32265db518a284ef33458e23"
+        },
+        "share-hierarchical": {
+          "ok": "8800bfa2c74a04a9953f4ea449ca6c2e47d8c18760a4907b31d6853fe21e0916"
+        }
+      },
+      "verify_role": {
+        "current-key-as-identity": {
+          "ok": false
+        },
+        "current-key-as-new-key": {
+          "ok": false
+        },
+        "current-key-flipped": {
+          "ok": false
+        },
+        "current-key-good": {
+          "ok": true
+        },
+        "current-key-other-digest": {
+          "ok": false
+        },
+        "empty-mac": {
+          "ok": false
+        },
+        "identity-as-current-key": {
+          "ok": false
+        },
+        "identity-as-new-key": {
+          "ok": false
+        },
+        "identity-flipped": {
+          "ok": false
+        },
+        "identity-good": {
+          "ok": true
+        },
+        "identity-other-digest": {
+          "ok": false
+        },
+        "key-empty": {
+          "ok": false
+        },
+        "key-non-ascii": {
+          "ok": false
+        },
+        "key-not-a-pem": {
+          "ok": false
+        },
+        "key-p256": {
+          "ok": false
+        },
+        "key-p384": {
+          "ok": true
+        },
+        "key-p384-compressed-point": {
+          "ok": true
+        },
+        "key-p384-crlf": {
+          "ok": true
+        },
+        "key-p384-other-key": {
+          "ok": false
+        },
+        "key-p384-space-around": {
+          "ok": true
+        },
+        "key-p384-text-before": {
+          "ok": true
+        },
+        "key-p521": {
+          "ok": false
+        },
+        "key-secp256k1": {
+          "ok": false
+        },
+        "key-truncated": {
+          "ok": false
+        },
+        "key-unknown-algorithm": {
+          "ok": false
+        },
+        "key-unknown-curve": {
+          "ok": false
+        },
+        "key-x25519": {
+          "ok": false
+        },
+        "missing-key": {
+          "ok": false
+        },
+        "missing-mac": {
+          "ok": false
+        },
+        "new-key-as-current-key": {
+          "ok": false
+        },
+        "new-key-as-identity": {
+          "ok": false
+        },
+        "new-key-flipped": {
+          "ok": false
+        },
+        "new-key-good": {
+          "ok": true
+        },
+        "new-key-other-digest": {
+          "ok": false
+        },
+        "server-key-not-a-pem": {
+          "ok": false
+        },
+        "server-key-other": {
+          "ok": false
+        }
+      }
+    },
+    "key_update": {
+      "challenge": {
+        "nonce_b64": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+        "server_private_pem": "-----BEGIN PRIVATE KEY-----\nMIG2AgEAMBAGByqGSM49AgEGBSuBBAAiBIGeMIGbAgEBBDAAAAAAAAAAAAAAAAAA\nAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAF7AF+BXpxyhZANiAATarn7uWSWk\nup51uTAaHT4F59x26D5qltGB6Wfj4tA8wAKq6+i1zTjMgHO2ykHCYVpxjykdQ0EC\n7EYqK9tdbDCBLRnACdJggePf/1PGMRi7EP9Zq8DV46WpooYEeS0g5H8=\n-----END PRIVATE KEY-----\n",
+        "server_public_pem": "-----BEGIN PUBLIC KEY-----\nMHYwEAYHKoZIzj0CAQYFK4EEACIDYgAE2q5+7lklpLqedbkwGh0+Befcdug+apbR\ngeln4+LQPMACquvotc04zIBztspBwmFacY8pHUNBAuxGKivbXWwwgS0ZwAnSYIHj\n3/9TxjEYuxD/WavA1eOlqaKGBHktIOR/\n-----END PUBLIC KEY-----\n"
+      },
+      "client_mac_b64": "VOTMGDFPJazOHf2/3I/DdnQp1tnu7zQRdcmOJRYRL3g=",
+      "expected_mac": {
+        "empty": {
+          "message": null,
+          "raises": "ValueError"
+        },
+        "non-ascii": {
+          "message": null,
+          "raises": "ValueError"
+        },
+        "not-a-pem": {
+          "message": null,
+          "raises": "ValueError"
+        },
+        "p256": {
+          "message": null,
+          "raises": "ValueError"
+        },
+        "p384": {
+          "ok": "54e4cc18314f25acce1dfdbfdc8fc3767429d6d9eeef341175c98e2516112f78"
+        },
+        "p384-compressed-point": {
+          "ok": "54e4cc18314f25acce1dfdbfdc8fc3767429d6d9eeef341175c98e2516112f78"
+        },
+        "p384-crlf": {
+          "ok": "54e4cc18314f25acce1dfdbfdc8fc3767429d6d9eeef341175c98e2516112f78"
+        },
+        "p384-other-key": {
+          "ok": "bd56395ce0b8fa7dfa549a6c387e448caf8142b4161999feb0109f747a43c89f"
+        },
+        "p384-space-around": {
+          "ok": "54e4cc18314f25acce1dfdbfdc8fc3767429d6d9eeef341175c98e2516112f78"
+        },
+        "p384-text-before": {
+          "ok": "54e4cc18314f25acce1dfdbfdc8fc3767429d6d9eeef341175c98e2516112f78"
+        },
+        "p521": {
+          "message": null,
+          "raises": "ValueError"
+        },
+        "secp256k1": {
+          "message": null,
+          "raises": "ValueError"
+        },
+        "truncated": {
+          "message": null,
+          "raises": "ValueError"
+        },
+        "unknown-algorithm": {
+          "message": null,
+          "raises": "Exception"
+        },
+        "unknown-curve": {
+          "message": null,
+          "raises": "Exception"
+        },
+        "x25519": {
+          "message": "registered key is not an EC public key",
+          "raises": "ValueError"
+        }
+      },
+      "public_point": {
+        "empty": {
+          "message": null,
+          "raises": "ValueError"
+        },
+        "non-ascii": {
+          "message": null,
+          "raises": "ValueError"
+        },
+        "not-a-pem": {
+          "message": null,
+          "raises": "ValueError"
+        },
+        "p256": {
+          "message": "registered key is not on P-384",
+          "raises": "ValueError"
+        },
+        "p384": {
+          "ok": "049f7b233e7a794c8ca19dc96715969dfca37f3dd717e7edfa51e97f5082005baa699a6af8ceb7913865ed0047ccf0cf650f4e60f7dc7ab7fbeee3951160d62e44e285b3a12bd88dc7f5e5aec213ab5df90c0562a8a617936e2dc8f669fc778a76"
+        },
+        "p384-compressed-point": {
+          "ok": "049f7b233e7a794c8ca19dc96715969dfca37f3dd717e7edfa51e97f5082005baa699a6af8ceb7913865ed0047ccf0cf650f4e60f7dc7ab7fbeee3951160d62e44e285b3a12bd88dc7f5e5aec213ab5df90c0562a8a617936e2dc8f669fc778a76"
+        },
+        "p384-crlf": {
+          "ok": "049f7b233e7a794c8ca19dc96715969dfca37f3dd717e7edfa51e97f5082005baa699a6af8ceb7913865ed0047ccf0cf650f4e60f7dc7ab7fbeee3951160d62e44e285b3a12bd88dc7f5e5aec213ab5df90c0562a8a617936e2dc8f669fc778a76"
+        },
+        "p384-other-key": {
+          "ok": "0454f58a20218ce2f8aff6c4624b08e662d72bbffdf94dcf6e4049664ea255a0b70664578393a22d80cda3284fce48e77c99d234cb12ce0c28427c0d635733d5e43e2aa98e3e81785694e0c9172b102dd3ea65d2574d71e97dcef60d5a3fab2337"
+        },
+        "p384-space-around": {
+          "ok": "049f7b233e7a794c8ca19dc96715969dfca37f3dd717e7edfa51e97f5082005baa699a6af8ceb7913865ed0047ccf0cf650f4e60f7dc7ab7fbeee3951160d62e44e285b3a12bd88dc7f5e5aec213ab5df90c0562a8a617936e2dc8f669fc778a76"
+        },
+        "p384-text-before": {
+          "ok": "049f7b233e7a794c8ca19dc96715969dfca37f3dd717e7edfa51e97f5082005baa699a6af8ceb7913865ed0047ccf0cf650f4e60f7dc7ab7fbeee3951160d62e44e285b3a12bd88dc7f5e5aec213ab5df90c0562a8a617936e2dc8f669fc778a76"
+        },
+        "p521": {
+          "message": "registered key is not on P-384",
+          "raises": "ValueError"
+        },
+        "secp256k1": {
+          "message": "registered key is not on P-384",
+          "raises": "ValueError"
+        },
+        "truncated": {
+          "message": null,
+          "raises": "ValueError"
+        },
+        "unknown-algorithm": {
+          "message": null,
+          "raises": "Exception"
+        },
+        "unknown-curve": {
+          "message": null,
+          "raises": "Exception"
+        },
+        "x25519": {
+          "message": "registered key is not an EC public key",
+          "raises": "ValueError"
+        }
+      },
+      "transcript": {
+        "empty": {
+          "message": null,
+          "raises": "ValueError"
+        },
+        "non-ascii": {
+          "message": null,
+          "raises": "ValueError"
+        },
+        "not-a-pem": {
+          "message": null,
+          "raises": "ValueError"
+        },
+        "p256": {
+          "message": "registered key is not on P-384",
+          "raises": "ValueError"
+        },
+        "p384": {
+          "ok": "aef93ebea63b158a5151ce693636dc4767c32380ddf59263426e484cab711938"
+        },
+        "p384-compressed-point": {
+          "ok": "aef93ebea63b158a5151ce693636dc4767c32380ddf59263426e484cab711938"
+        },
+        "p384-crlf": {
+          "ok": "aef93ebea63b158a5151ce693636dc4767c32380ddf59263426e484cab711938"
+        },
+        "p384-other-key": {
+          "ok": "bd6dc50e47981637eb8dd150a15805c4d9d01ec5345ebda9b239a9fc7dc89707"
+        },
+        "p384-space-around": {
+          "ok": "aef93ebea63b158a5151ce693636dc4767c32380ddf59263426e484cab711938"
+        },
+        "p384-text-before": {
+          "ok": "aef93ebea63b158a5151ce693636dc4767c32380ddf59263426e484cab711938"
+        },
+        "p521": {
+          "message": "registered key is not on P-384",
+          "raises": "ValueError"
+        },
+        "secp256k1": {
+          "message": "registered key is not on P-384",
+          "raises": "ValueError"
+        },
+        "truncated": {
+          "message": null,
+          "raises": "ValueError"
+        },
+        "unknown-algorithm": {
+          "message": null,
+          "raises": "Exception"
+        },
+        "unknown-curve": {
+          "message": null,
+          "raises": "Exception"
+        },
+        "x25519": {
+          "message": "registered key is not an EC public key",
+          "raises": "ValueError"
+        }
+      },
+      "transcript_upper_ids": {
+        "ok": "aef93ebea63b158a5151ce693636dc4767c32380ddf59263426e484cab711938"
+      },
+      "verify": {
+        "challenge-other": {
+          "ok": false
+        },
+        "envelope-other": {
+          "ok": false
+        },
+        "good": {
+          "ok": true
+        },
+        "key-empty": {
+          "ok": false
+        },
+        "key-non-ascii": {
+          "ok": false
+        },
+        "key-not-a-pem": {
+          "ok": false
+        },
+        "key-p256": {
+          "ok": false
+        },
+        "key-p384-compressed-point": {
+          "ok": true
+        },
+        "key-p384-crlf": {
+          "ok": true
+        },
+        "key-p384-other-key": {
+          "ok": false
+        },
+        "key-p384-space-around": {
+          "ok": true
+        },
+        "key-p384-text-before": {
+          "ok": true
+        },
+        "key-p521": {
+          "ok": false
+        },
+        "key-secp256k1": {
+          "ok": false
+        },
+        "key-truncated": {
+          "ok": false
+        },
+        "key-unknown-algorithm": {
+          "ok": false
+        },
+        "key-unknown-curve": {
+          "ok": false
+        },
+        "key-x25519": {
+          "ok": false
+        },
+        "mac-flipped": {
+          "ok": false
+        },
+        "mac-not-base64": {
+          "ok": false
+        },
+        "mac-zero": {
+          "ok": false
+        },
+        "nonce-other": {
+          "ok": false
+        },
+        "server-key-not-a-pem": {
+          "ok": false
+        },
+        "server-key-other": {
+          "ok": false
+        },
+        "user-other": {
+          "ok": false
+        }
+      }
+    },
+    "registration": {
+      "challenge": {
+        "nonce_b64": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+        "server_private_pem": "-----BEGIN PRIVATE KEY-----\nMIG2AgEAMBAGByqGSM49AgEGBSuBBAAiBIGeMIGbAgEBBDAAAAAAAAAAAAAAAAAA\nAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAF7AF+BXpxyhZANiAATarn7uWSWk\nup51uTAaHT4F59x26D5qltGB6Wfj4tA8wAKq6+i1zTjMgHO2ykHCYVpxjykdQ0EC\n7EYqK9tdbDCBLRnACdJggePf/1PGMRi7EP9Zq8DV46WpooYEeS0g5H8=\n-----END PRIVATE KEY-----\n",
+        "server_public_pem": "-----BEGIN PUBLIC KEY-----\nMHYwEAYHKoZIzj0CAQYFK4EEACIDYgAE2q5+7lklpLqedbkwGh0+Befcdug+apbR\ngeln4+LQPMACquvotc04zIBztspBwmFacY8pHUNBAuxGKivbXWwwgS0ZwAnSYIHj\n3/9TxjEYuxD/WavA1eOlqaKGBHktIOR/\n-----END PUBLIC KEY-----\n"
+      },
+      "client_mac_b64": "u31U8xRU6pJeQh04daLnZ90CPII81fD+3igirOHb3P8=",
+      "mac": {
+        "empty": {
+          "message": null,
+          "raises": "ValueError"
+        },
+        "non-ascii": {
+          "message": null,
+          "raises": "ValueError"
+        },
+        "not-a-pem": {
+          "message": null,
+          "raises": "ValueError"
+        },
+        "p256": {
+          "message": null,
+          "raises": "ValueError"
+        },
+        "p384": {
+          "ok": "bb7d54f31454ea925e421d3875a2e767dd023c823cd5f0fede2822ace1dbdcff"
+        },
+        "p384-compressed-point": {
+          "ok": "96069c12c43950dc0e2093085d5246574882498e539331954c795bc4c32ccec8"
+        },
+        "p384-crlf": {
+          "ok": "ff29c3c0af86d4366b81d1b90ad3404e2f549a695c0b6a8624294a0833887120"
+        },
+        "p384-other-key": {
+          "ok": "0576e08cef3a48b1f1af57d7af2b316b7daccdbe331291c12ab303765e075512"
+        },
+        "p384-space-around": {
+          "ok": "4d1666bc835873d843456105209454b42a15f7c005e3de1038c540b96be90802"
+        },
+        "p384-text-before": {
+          "ok": "eb4f9e216caeb0eb4d0d83f40a9f1711333b3f958d2732c9bc8a5311e61dd820"
+        },
+        "p521": {
+          "message": null,
+          "raises": "ValueError"
+        },
+        "secp256k1": {
+          "message": null,
+          "raises": "ValueError"
+        },
+        "truncated": {
+          "message": null,
+          "raises": "ValueError"
+        },
+        "unknown-algorithm": {
+          "message": null,
+          "raises": "Exception"
+        },
+        "unknown-curve": {
+          "message": null,
+          "raises": "Exception"
+        },
+        "x25519": {
+          "message": "public key is not an EC key",
+          "raises": "ValueError"
+        }
+      },
+      "verify": {
+        "key-empty": {
+          "ok": false
+        },
+        "key-non-ascii": {
+          "ok": false
+        },
+        "key-not-a-pem": {
+          "ok": false
+        },
+        "key-p256": {
+          "ok": false
+        },
+        "key-p384": {
+          "ok": true
+        },
+        "key-p384-compressed-point": {
+          "ok": true
+        },
+        "key-p384-crlf": {
+          "ok": true
+        },
+        "key-p384-other-key": {
+          "ok": false
+        },
+        "key-p384-space-around": {
+          "ok": true
+        },
+        "key-p384-text-before": {
+          "ok": true
+        },
+        "key-p521": {
+          "ok": false
+        },
+        "key-secp256k1": {
+          "ok": false
+        },
+        "key-truncated": {
+          "ok": false
+        },
+        "key-unknown-algorithm": {
+          "ok": false
+        },
+        "key-unknown-curve": {
+          "ok": false
+        },
+        "key-x25519": {
+          "ok": false
+        },
+        "mac-flipped": {
+          "ok": false
+        },
+        "mac-not-base64": {
+          "ok": false
+        },
+        "mac-short": {
+          "ok": false
+        },
+        "nonce-not-base64": {
+          "ok": false
+        },
+        "nonce-other": {
+          "ok": false
+        },
+        "proof-by-another-key": {
+          "ok": false
+        },
+        "server-key-not-a-pem": {
+          "ok": false
+        },
+        "server-key-other": {
+          "ok": false
+        }
+      }
+    }
+  },
+  "schema": "dockvault-crypto-vector-v1",
+  "test_only": true
+}
