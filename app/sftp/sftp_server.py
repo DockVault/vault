@@ -85,6 +85,7 @@ from app.core.temp_scope import is_scoped, effective_vault_caps, scope_ids
 from app.core.security import name_blind_index
 from app.core import upload_marker
 from app.core import file_expiry
+from app.core import admin_access
 from sqlalchemy import or_
 
 # Global registry of active transports: the session token's stored hash -> transport
@@ -1250,6 +1251,12 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
         # still record WHERE an out-of-scope SFTP act came from -- matching the IP the success-path
         # _audit already logs from self.server.client_address.
         user._client_ip = getattr(self.server, "client_address", None)
+        # From outside ADMIN_ALLOWED_NETWORKS / ADMIN_ALLOWED_HOSTS no administrator power applies, judged by the
+        # rule in force now, as at the web address: the account carries it as get_current_user's does, so it holds
+        # wherever the account goes (app/core/admin_access.py). Each operation is judged as a whole too
+        # (_MessageSFTPServer._process).
+        if admin_access.peer_refusal(user._client_ip) is not None:
+            user._admin_power_withheld = True
         return user
 
     def _has_cap(self, user, vault_id, cap: str) -> bool:
@@ -2401,11 +2408,17 @@ class _MessageSFTPServer(paramiko.SFTPServer):
     turns into its default word for that code ("Failure"). When an upload is refused in-stream for a
     reason the operator can act on (over the SFTP size limit, or a full staging buffer), the handle
     records a description via _set_status_desc; this override sends it in place of the default. Only
-    the tiny _send_status method is overridden, so it is robust across paramiko point releases.
+    small methods are overridden (_send_status, and _process and finish_subsystem, which each wrap
+    paramiko's own whole), so it is robust across paramiko point releases.
 
     Paramiko processes one request at a time per connection, so a description set inside a handle
     method is consumed by exactly the status that method's return produces; it is cleared on every
     send so it can never attach to an unrelated status.
+
+    Each request, and the cleanup when the session ends, runs judged by ADMIN_ALLOWED_NETWORKS /
+    ADMIN_ALLOWED_HOSTS as in force then, by the address the connection came from, as the web address
+    judges each request: from outside no administrator power applies to it, to any account it reads
+    (app/core/admin_access.py, judged_as).
     """
 
     def __init__(self, channel, name, server, sftp_si=SFTPServerInterface, *largs, **kwargs):
@@ -2424,6 +2437,18 @@ class _MessageSFTPServer(paramiko.SFTPServer):
         if desc is None and pending:
             desc = pending
         return super()._send_status(request_number, code, desc)
+
+    def _peer(self):
+        """The address the connection came from (SFTPServer.client_address), or None."""
+        return getattr(getattr(self.server, "server", None), "client_address", None)
+
+    def _process(self, *args, **kwargs):
+        with admin_access.judged_as(self._peer()):
+            return super()._process(*args, **kwargs)
+
+    def finish_subsystem(self, *args, **kwargs):
+        with admin_access.judged_as(self._peer()):
+            return super().finish_subsystem(*args, **kwargs)
 
 
 def _sftp_key_clear(ip: str, username: str) -> None:
