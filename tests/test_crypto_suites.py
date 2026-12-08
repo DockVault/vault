@@ -262,14 +262,15 @@ def test_a_key_given_twice_in_one_object_is_refused(tmp_path):
     text = REGISTRY_FILE.read_text(encoding="utf-8")
     doubled = text.replace('"schema_version": 1,', '"schema_version": 1, "schema_version": 1,', 1)
     assert doubled != text
-    with pytest.raises(RegistryError, match="appears twice in one object"):
+    # The whole message: the hook's own error is raised as it is, not wrapped in another.
+    with pytest.raises(RegistryError, match='^the key "schema_version" appears twice in one object$'):
         load_registry(_write(tmp_path, doubled.encode("utf-8")))
 
 
 def test_a_number_json_does_not_have_is_refused(tmp_path):
     text = REGISTRY_FILE.read_text(encoding="utf-8")
     bad = text.replace('"schema_version": 1,', '"schema_version": NaN,', 1)
-    with pytest.raises(RegistryError, match="NaN is not a JSON number"):
+    with pytest.raises(RegistryError, match="^NaN is not a JSON number$"):
         load_registry(_write(tmp_path, bad.encode("utf-8")))
 
 
@@ -281,6 +282,18 @@ def test_a_file_that_is_not_utf8_is_refused(tmp_path):
 def test_a_file_that_is_not_json_is_refused(tmp_path):
     with pytest.raises(RegistryError, match="not JSON"):
         load_registry(_write(tmp_path, b'{"schema_version": 1,'))
+
+
+@pytest.mark.parametrize("raw, words", [
+    (b"[" * 100000, "nests too deeply to be read"),
+    (b'{"schema_version": ' + b"9" * 5000 + b"}", "has a value that cannot be read"),
+], ids=["deep-nesting", "long-number"])
+def test_json_the_reader_cannot_turn_into_values_is_refused_as_a_registry_error(tmp_path, raw, words):
+    """Both are well under the size limit. Python's JSON reader stops on each with its own error (too deep, or
+    more digits than it converts); the registry reader says so as the one error it raises for a bad file."""
+    assert len(raw) < crypto_suites.MAX_FILE_BYTES
+    with pytest.raises(RegistryError, match=words):
+        load_registry(_write(tmp_path, raw))
 
 
 def test_an_oversized_file_is_refused_before_it_is_parsed(tmp_path):

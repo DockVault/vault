@@ -226,8 +226,15 @@ def load_registry(path) -> Registry:
         raise RegistryError("the registry is not UTF-8") from exc
     try:
         data = json.loads(text, object_pairs_hook=_no_duplicate_keys, parse_constant=_no_constants)
+    except RegistryError:
+        raise
     except json.JSONDecodeError as exc:
         raise RegistryError(f"the registry is not JSON: {exc}") from exc
+    except RecursionError as exc:
+        raise RegistryError("the registry nests too deeply to be read") from exc
+    except ValueError as exc:
+        # JSON with a number of more digits than Python turns into an int.
+        raise RegistryError(f"the registry has a value that cannot be read: {exc}") from exc
     return parse_registry(data)
 
 

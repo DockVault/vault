@@ -184,7 +184,9 @@ string, so those entries record its version and purpose bytes and say "DVZ2 head
 ## 8. Readers and views
 
 **`app/core/crypto_suites.py`** reads the file when it is imported. A file that breaks any rule raises
-`RegistryError`, and the import stops: there is no partial registry and no repaired one. Its path is
+`RegistryError`, and the import stops: there is no partial registry and no repaired one. JSON that
+Python's reader stops on with an error of its own (nesting too deep, a number of more digits than it
+converts) is also a `RegistryError`. Its path is
 fixed relative to the module (`docs/crypto-suites.json` beside `app/`, in a checkout and in the
 image); no setting changes it. It imports only the standard library. It offers exact lookups (`by_id`,
 `by_name`, `by_label`), `of_kind`, `preferred`, `labels` and a `canonical()` form of the whole view.
