@@ -17,6 +17,7 @@ import base64
 import json
 import os
 import random
+import re
 import shutil
 import socket
 import subprocess
@@ -672,6 +673,7 @@ class ApiClient:
                 return confirmed
             answering = False       # the password was refused: the request goes as it is, and its answer stands
         r = getattr(self.session, verb)(self._url(path), timeout=timeout, **kw)
+        note_upload_session(self, verb, path, kw, r)
         if answering and asks_for_the_mail_relay_step_up(r):
             return self._with_the_mail_relay_receipt(verb, path, timeout, kw) or r
         return r
@@ -3174,6 +3176,139 @@ def _registered_devices_are_removed():
     yield
     left = remove_registered_devices()
     assert not left, "devices this test registered could not be deleted: " + "; ".join(left)
+
+
+# ---------------------------------------------------------------------------
+# An upload session a live test opens and leaves open is cancelled when the test ends.
+# ---------------------------------------------------------------------------
+# A resumable upload's session (POST /vaults/{id}/uploads) stays open until it is completed, cancelled or
+# expired, and one person may hold OPEN_UPLOADS_PER_PERSON open sessions at once: past that, the server
+# answers 429. A test that opened one and neither completed nor cancelled it left it counted against its
+# account until it expired, and on a stack reused across runs the suite's administrator reached the bound
+# part-way through a run: a later test that opens several sessions at once got a 429 that had nothing to do
+# with what it tests. So while a live test runs, each session a client of the suite opens is written down
+# (ApiClient._answered calls note_upload_session), and crossed off when a client completes or cancels it.
+# When the test ends, each one still written down that is still open is cancelled by the client that opened
+# it (end_open_uploads): after a pass, a failed assertion, an exception or a skip alike. This runs after the
+# test's own fixtures are torn down (an autouse fixture is set up first, so it ends last), so a session in a
+# vault a fixture deleted is gone already, with its vault. A session its opener can no longer reach (401 or
+# 403: signed out, its credential revoked or its account deleted) or not reach now (429) is told as a
+# warning: it ends when it expires, or with its account. Any other answer is an error of the test's teardown.
+# A session opened outside a live test, as by a module- or session-scoped fixture before the test, is not
+# written down: ending it is that fixture's work.
+OPEN_UPLOADS_PER_PERSON = 25            # the server's bound on one person's open sessions (init_chunked_upload)
+OPEN_UPLOADS_PER_ACCOUNT = 100          # and on one account's, its temporary credentials' sessions included
+_UPLOAD_ROUTE = re.compile(r"/vaults/(?P<vault>[^/]+)/uploads(?:/(?P<session>[^/]+)(?P<complete>/complete)?)?")
+_VAULT_UNLOCKS = ("x-vault-password", "x-vault-passcode")      # sent again to reach a session in a locked vault
+_OPEN_UPLOADS = {"sessions": None}      # while a live test runs: session id -> (client, vault id, headers)
+
+
+def note_upload_session(client, verb, path, kw, answer):
+    """Write down the upload session ``client`` opened with this request, or cross off one a client completed or
+    cancelled; only while a live test runs, and only on a 200 (see "An upload session a live test opens")."""
+    sessions = _OPEN_UPLOADS["sessions"]
+    if sessions is None or getattr(answer, "status_code", None) != 200:
+        return
+    from urllib.parse import urlsplit
+    route = _UPLOAD_ROUTE.fullmatch(urlsplit(path).path)
+    if route is None:
+        return
+    if verb == "post" and route["session"] is None:
+        try:
+            session_id = answer.json().get("session_id")
+        except Exception:  # noqa: BLE001 -- an answer that names no session opened none
+            return
+        if session_id:
+            headers = {k: v for k, v in (kw.get("headers") or {}).items() if k.lower() in _VAULT_UNLOCKS}
+            sessions[str(session_id)] = (client, route["vault"], headers)
+    elif route["session"] is not None and (verb == "post" and route["complete"]
+                                           or verb == "delete" and not route["complete"]):
+        sessions.pop(route["session"], None)
+
+
+def end_open_uploads():
+    """Cancel each session written down that is still open, the newest first, and forget them all. Each opener is
+    asked once a vault which of its sessions there are still open. Returns (errors, unreachable): one line for each
+    session whose end went wrong, and one for each its opener could not reach."""
+    sessions = _OPEN_UPLOADS["sessions"] or {}
+    groups = {}
+    for session_id, (client, vault_id, headers) in reversed(list(sessions.items())):
+        key = (id(client), vault_id, tuple(sorted(headers.items())))
+        groups.setdefault(key, (client, vault_id, headers, []))[3].append(session_id)
+    sessions.clear()
+    errors, unreachable = [], []
+    for client, vault_id, headers, ids in groups.values():
+        try:
+            listed = client.get(f"/vaults/{vault_id}/uploads", headers=headers)
+            if listed.status_code == 404:
+                continue                                 # the vault is gone, and its sessions with it
+            if listed.status_code != 200:
+                lines = unreachable if listed.status_code in (401, 403, 429) else errors
+                lines.extend(f"{sid}: {listed.status_code} {listed.text[:200]}" for sid in ids)
+                continue
+            still_open = {str(s.get("session_id")) for s in listed.json()}
+        except Exception as exc:  # noqa: BLE001 -- reported below with the rest
+            errors.extend(f"{sid}: {type(exc).__name__}: {str(exc)[:200]}" for sid in ids)
+            continue
+        for sid in ids:
+            if sid not in still_open:
+                continue
+            try:
+                ended = client.delete(f"/vaults/{vault_id}/uploads/{sid}", headers=headers)
+            except Exception as exc:  # noqa: BLE001 -- reported below with the rest
+                errors.append(f"{sid}: {type(exc).__name__}: {str(exc)[:200]}")
+                continue
+            if ended.status_code not in (200, 204, 404):
+                lines = unreachable if ended.status_code in (401, 403, 429) else errors
+                lines.append(f"{sid}: {ended.status_code} {ended.text[:200]}")
+    return errors, unreachable
+
+
+def upload_room_missing(admin, needed):
+    """None when the administrator ``admin`` can open ``needed`` more upload sessions now; else a sentence that says
+    why not, for a test that opens several at once to fail with before it opens any.
+
+    A session an earlier test or run left open counts against OPEN_UPLOADS_PER_PERSON, and against
+    OPEN_UPLOADS_PER_ACCOUNT, until it expires. The sessions open on the whole deployment bound the
+    administrator's own: when they leave room for ``needed``, nothing more is asked. Otherwise the administrator's
+    own are counted in each vault it lists (a vault it cannot read now, a locked one, counts none)."""
+    deployment = admin.get("/api/maintenance/upload-sessions")
+    if deployment.status_code == 200 and deployment.json()["active_sessions"] + needed <= OPEN_UPLOADS_PER_PERSON:
+        return None
+    vaults = admin.get("/vaults")
+    vaults.raise_for_status()
+    own = account = 0
+    for vault in vaults.json():
+        listed = admin.get(f"/vaults/{vault['id']}/uploads")
+        if listed.status_code != 200:
+            continue
+        for session in listed.json():
+            account += 1
+            own += session.get("temp_credential_id") is None
+    if own + needed <= OPEN_UPLOADS_PER_PERSON and account + needed <= OPEN_UPLOADS_PER_ACCOUNT:
+        return None
+    return (f"this test opens {needed} upload sessions as the administrator, who may hold {OPEN_UPLOADS_PER_PERSON} "
+            f"open at once ({OPEN_UPLOADS_PER_ACCOUNT} on the account, its temporary credentials' included), and "
+            f"{own} are open already ({account} on the account): an earlier test or run left them open. Cancel them "
+            "(DELETE /vaults/{vault}/uploads/{session}), or wait until they expire")
+
+
+@pytest.fixture(autouse=True)
+def _open_uploads_are_ended(request):
+    if request.node.get_closest_marker("unit") is not None:
+        yield
+        return
+    _OPEN_UPLOADS["sessions"] = {}
+    try:
+        yield
+    finally:
+        try:
+            errors, unreachable = end_open_uploads()
+        finally:
+            _OPEN_UPLOADS["sessions"] = None
+    for line in unreachable:
+        _warn(f"an upload session this test opened is left open: its opener cannot reach it: {line}")
+    assert not errors, "upload sessions this test opened could not be cancelled: " + "; ".join(errors)
 
 
 # ---------------------------------------------------------------------------
