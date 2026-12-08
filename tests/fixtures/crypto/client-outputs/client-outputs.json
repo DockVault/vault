@@ -1,0 +1,828 @@
+{
+  "schema": "dockvault-crypto-vector-v1",
+  "test_only": true,
+  "notice": "PUBLIC TEST VECTOR - NOT A SECRET - NEVER USED BY A DEPLOYMENT",
+  "format": "browser crypto client outputs",
+  "description": "What static/js/ecc_crypto.js wrote and accepted when this file was captured, over fixed public test inputs, with its random source and key generation fixed by the harness alone: every writer's output and draws, every reader's answer for those frozen outputs, every refusal's code and guard, and the code each operation gives without usable platform crypto. Captured by tests/js/client_crypto_outputs.js from the commit named here, before that code was changed; tests/test_client_crypto_outputs.py holds the code to it.",
+  "captured_from": {
+    "commit": "641eeb5857865be81febf8cf8781e91fcdf799b9",
+    "module": "static/js/ecc_crypto.js",
+    "script": "tests/js/client_crypto_outputs.js"
+  },
+  "outputs": {
+    "writers": {
+      "generateKeypair": {
+        "output": {
+          "public": {
+            "type": "public",
+            "extractable": true,
+            "algorithm": {
+              "name": "ECDH",
+              "namedCurve": "P-384"
+            },
+            "usages": [],
+            "raw_b64": "BN4gvrOX/5y8hgSFdXTaJak5sSlKEMIEeLK7BpQPComW38EI3PYBOj6A245G8tR22CF3V5INFn9FupNlOW9sBsnfeAD8EVSGM/4t2mqLMyDsfWtWOAjiHNWZ7oKEdDHx/g=="
+          },
+          "private": {
+            "type": "private",
+            "extractable": true,
+            "algorithm": {
+              "name": "ECDH",
+              "namedCurve": "P-384"
+            },
+            "usages": [
+              "deriveKey",
+              "deriveBits"
+            ],
+            "agreed_sha256": "b594da8d899964ffc139f8529822b496a42fd560bf5d71d79fd3e2e0adc80336",
+            "pkcs8_sha256": "2de6df4f089d54001d48caf4100d9c3691861907f3afac37c71b9133d2dbd4a0"
+          }
+        },
+        "draws": [],
+        "ecdh_generated": 1,
+        "aes_generated": 0
+      },
+      "exportPublicKeyPEM": {
+        "output": {
+          "pem": "-----BEGIN PUBLIC KEY-----\nMHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEJMAvxAkwGlssdoIauAgEfbHzsWcZsQal\nxailSLffEpaxKr53zQkjIHIHr0azQ+Hy4hMQdPyznH4qWmBwHsc9MRCTfb4p1s+l\nXHgD6O61jfefhfxTTIHqK+xT9Zez++lO\n-----END PUBLIC KEY-----"
+        },
+        "draws": [],
+        "ecdh_generated": 0,
+        "aes_generated": 0
+      },
+      "exportPrivateKeyPEM": {
+        "output": {
+          "pem_sha256": "a0cf6df69112626588a9b48f334ce0680a9a224818b092ddabdd66abe2ad2a15",
+          "matches_input": true
+        },
+        "draws": [],
+        "ecdh_generated": 0,
+        "aes_generated": 0
+      },
+      "importPublicKeyPEM": {
+        "output": {
+          "key": {
+            "type": "public",
+            "extractable": true,
+            "algorithm": {
+              "name": "ECDH",
+              "namedCurve": "P-384"
+            },
+            "usages": [],
+            "raw_b64": "BCTAL8QJMBpbLHaCGrgIBH2x87FnGbEGpcWopUi33xKWsSq+d80JIyByB69Gs0Ph8uITEHT8s5x+KlpgcB7HPTEQk32+KdbPpVx4A+jutY33n4X8U0yB6ivsU/WXs/vpTg=="
+          }
+        },
+        "draws": [],
+        "ecdh_generated": 0,
+        "aes_generated": 0
+      },
+      "importPrivateKeyPEM": {
+        "output": {
+          "extractable": {
+            "type": "private",
+            "extractable": true,
+            "algorithm": {
+              "name": "ECDH",
+              "namedCurve": "P-384"
+            },
+            "usages": [
+              "deriveKey",
+              "deriveBits"
+            ],
+            "agreed_sha256": "da563892d789b0dde4bb66cfec2fecd231a281cafd4f95c087bfed38a01ecfcd",
+            "pkcs8_sha256": "fb605278bd6a1e1baca1bd47432aeae88005e17dfa90af678bbf400b81aecd9c"
+          },
+          "not_extractable": {
+            "type": "private",
+            "extractable": false,
+            "algorithm": {
+              "name": "ECDH",
+              "namedCurve": "P-384"
+            },
+            "usages": [
+              "deriveKey",
+              "deriveBits"
+            ],
+            "agreed_sha256": "da563892d789b0dde4bb66cfec2fecd231a281cafd4f95c087bfed38a01ecfcd"
+          }
+        },
+        "draws": [],
+        "ecdh_generated": 0,
+        "aes_generated": 0
+      },
+      "derivePublicKeyPEMFromPrivatePEM": {
+        "output": {
+          "pem": "-----BEGIN PUBLIC KEY-----\nMHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEJMAvxAkwGlssdoIauAgEfbHzsWcZsQal\nxailSLffEpaxKr53zQkjIHIHr0azQ+Hy4hMQdPyznH4qWmBwHsc9MRCTfb4p1s+l\nXHgD6O61jfefhfxTTIHqK+xT9Zez++lO\n-----END PUBLIC KEY-----"
+        },
+        "draws": [],
+        "ecdh_generated": 0,
+        "aes_generated": 0
+      },
+      "encryptPrivateKey": {
+        "output": {
+          "encrypted": "E5e3aN7fKWgJdSmvxvFPUv3XckwHJcJmIAREkQaTE5zwjC3dyk3JMKFU1K9ptwHyh3D+Z3egSCaGxo9crVfOwhOigvKmTuGpSkdK9Y0AHrYzOg+NQdaW4fYZ++eZz5gvAotpBpy5m5aEE7267kj8Fataj+f/ltVAT1mTxGZxABNS109QTkNXMPbo4vhp631ZEHyLfNTpec12G0Mb3wmcJuxzJ8srIf1CJ0DLDm76lzqfGP+YI07L3zPDI3YVGUAHKbGZ12frkmjU3S0jkouOdl6v9SsXgaErNWa/xYl/01bldkHyzrvFcs+qarS9oY+/l++Gw5taWu8prF3evV0RFtJEvo5KGHU6G/D22HDyCBC3uMlqppikgUQ9XZ0sY4PuCk1/BZ/FTdhvPR/QURO6ce/ts1nc6r1LMB18i7RFMdJlgI9l+FP6lW1JsAm2Og==",
+          "salt": "c0MBi5dpj078EJCVVutO4UNUZtkFzuaAxoEcK6f9JjQ=",
+          "iterations": 600000
+        },
+        "draws": [
+          32,
+          12
+        ],
+        "ecdh_generated": 0,
+        "aes_generated": 0
+      },
+      "encryptPrivateKeyV1": {
+        "output": {
+          "v": 1,
+          "kdf": "PBKDF2-SHA256",
+          "iter": 600000,
+          "cipher": "AES-256-GCM",
+          "salt": "nwDli7DoLh30iptGP27q1zBf+2q5Nh7cG7XoVrjztAA=",
+          "iv": "+w1BEO1uHhk8ogbG",
+          "ct": "yA+1Lrg8iiaFQkqgIIHXrYOWgDGi8/KRPrXSHrt/sb0PCnURP3QLu20YCr7wUMUUMHqUvDyXCXC8KOSu2nJG3//M92arzMjp496Xa6se4jobWfpcFDaclhDRiJzz7pKg8rUxO76K9d6xc2MpGMbSmXSpwpDr6H+yyO8QFRFCCf6pwCKoi9LGjrNQNE7rrsv0qQnWbbdurxMnXCUNG9TV4qSaukAyc+qlf49OkFSSdmJq6SKGOgRgRfZvLcgmXOzTm2XjLpLyA9ErQcvHeLP8bL513Op2rrvcdIhhNS5YgrwZw3AB/xMz/gCnnBtGXaHTwH/RQXVQzcKXpRMIHoz1VcifxccAqTxEKyLnOh60E97e51T6AeKd3Py/bKkbkheQpK2RELxWpD66fzRIKJ+0iMBqiQ+xyaVLtZiquHI/ZmKqyA=="
+        },
+        "draws": [
+          32,
+          12
+        ],
+        "ecdh_generated": 0,
+        "aes_generated": 0
+      },
+      "wrapVaultDEK": {
+        "output": {
+          "wrappedDEK": "41OKaiCukCcnPBr+pVVFjO1nNGbqaZ4K5i26T0WLAXRhjvcVnT4ZWg==",
+          "ephemeralPublicKey": "BPuEsAESSW4nTuiHR7M4deo2VlRR7fhP8tqNC0aZpbixC0/Glvtwo6hKhiiM+zJYjodqowsqKRDk9+z3mAZMXFCCQfRWURCzgV34pdQ22ChGI6wL2jCgEHHTMq/l3NJwKA=="
+        },
+        "draws": [],
+        "ecdh_generated": 1,
+        "aes_generated": 0
+      },
+      "wrapVaultDEKV2": {
+        "output": {
+          "wrappedDEK": "RFZaMgIBAABqBCHb/am0ua9ndCWTdBTEq2H8qAuKiSArVz6I2zBxiCbM1YNKugrC51XdtOpONMgjea08N/J8vt9Zc08=",
+          "ephemeralPublicKey": "BAatSC1GR0vMhl7qpqM6o4/SAgIf7sAZWHGDYbKaTXNW38EbJJBmiUPxaILdsLHy4ga1foKMJQ0BidTb5iKiwUcbonOTexxSu6sJRq9XeUkd6RYtG/qZOMJJrGSqHdCRIA=="
+        },
+        "draws": [
+          12
+        ],
+        "ecdh_generated": 1,
+        "aes_generated": 0
+      },
+      "wrapTeamDEKV2": {
+        "output": {
+          "wrappedDEK": "RFZaMgICAACUF5nsyUREKudBeMHsIc2e67PTFnNh5QzgpHudkMZSIy4k6dRBZ75IOJhnki0fHlv1EIWU8IkP1OIt3mU=",
+          "ephemeralPublicKey": "BOoQBwo4UZSv2sVKeu1n1gOoOPvf5uDNafstIOENGaxeF0qMFIMA4bZeVZs3+WaEIa0gCigG4i2QZE8EGojNrBzjN1uooU6Vg96UVRiFp6uMUa7XT8Xt2SKkAkz2hCrWpA=="
+        },
+        "draws": [
+          12
+        ],
+        "ecdh_generated": 1,
+        "aes_generated": 0
+      },
+      "wrapTeamPrivateKeyV2": {
+        "output": {
+          "wrappedKey": "RFZaMgIDAAA5HnPFZwvfYytv5IOqHOf8Cv5EzTo1gvFoH14coqTWUnt81WI3gvqZ/EJjhHnFubc+CbE798HBWhAAjEW8J54TVpUbClqi5lUTa4Gv1iUlJ0yGdhI8piLRTCEvngkaLRS3FbLS0Qs305aqgDopx0Ov6H/WIfTdiHFkas9ztQ7uCXghsxOfwIB2r2agFm90ppfipQ2mYzY9E2364WUDkyXeOUDsTcSZcdgNNaUvf9NpM800+Fo0LxT0+kC6MmQBl5+4Tij0cs1t8NmcEsR4jm4aP34PvQA=",
+          "ephemeralPublicKey": "BNs32bhv1JcuzWwct0RwPdMISxj5f4lNJE/jF/qU9Vi5UasL7ML2ZODEVPZJWivzFO9FhKNv9JxJu4MLpl8uaOO5caikpNvvnHvlcDOu0N+ZjtIQsqK8JxGoxzwiXRFw1g=="
+        },
+        "draws": [
+          12
+        ],
+        "ecdh_generated": 1,
+        "aes_generated": 0
+      },
+      "wrapPrivateKeyToPublic": {
+        "output": {
+          "wrappedKey": "HgvtHA5/cHSRIC/xvWCnX77lY2gdjXx4/AHBX97dISeuSev3IFhoEt4TrSqGohQytfxlryJdd4CSglQaZ4TWLgVpdnyGg0Z6mdwnKCcYfRjO3CZdFBVhQn8oWwxne38gjupkGY1usV2WP90wgSDWpwxv+J8hYfVBU1TVk4auM/m/IUiilX6O7qHbnUvZSgxvOLCm7OP5Ksv4epxMmWsc5qMLauOJVU2UKZe2D3y0sfXewbt+IVGd1FP5QuhhK+DdFe/UOM1w0Tq7mRchJcc+DyDiODOT",
+          "ephemeralPublicKey": "BOUQEm6cZfCCQQIajgR2NLUuDtAU7nBXUnIzRyRBzojsbKTArjo8wcaoMcMMFtLkn+ULDqEYxF4UmDvNdfcqXh7+KR7tdrvg61kY/mx7SUDmk6pj1UKsVOmPFdijitl+nw=="
+        },
+        "draws": [
+          12
+        ],
+        "ecdh_generated": 1,
+        "aes_generated": 0
+      },
+      "wrapNameIndexKeyV2": {
+        "output": {
+          "wrappedKey": "RFZaMgIFAADxdm+djEuQGk3gMo9VM3ssWhb4tqgHkwshGIF62lIv2+o7nD+CQ5FpqHB17at1UBbh2F8VesCYuU9GKXE=",
+          "ephemeralPublicKey": "BOeaQTB1yityZLx6a0U7NltpCc00WieiqrisMnfxM7W80K/0DUv5As+JuRIwC9VhNiHFidx5d5Kq4fLKH9Tq2ucGc+u08/EdAkM8NGagy4qw8L1VoQLVLVPh5GYOY4Pxww=="
+        },
+        "draws": [
+          12
+        ],
+        "ecdh_generated": 1,
+        "aes_generated": 0
+      },
+      "wrapLinkTokenV2": {
+        "output": {
+          "container": "RFZaMgIGAAAEqGbQaWX+kjEtCt/ZuPHNYU9Sr61PbEjMVgwXx3ndJfKT61aOEq1RVeSDw2+EFedwT+DV4jWcq44BNdnrQpBWhBUKyF19wT5dse/9hmOqrX/5WnHpSobF3J/1qSX1crBjeY6b+LSCGy7ySHhp8tyWAs49aFeUpA508FjWz0fI1oyCljkuopFkL5kfep0JElUewXi/vLB41Innk2HXtzis"
+        },
+        "draws": [
+          12
+        ],
+        "ecdh_generated": 1,
+        "aes_generated": 0
+      },
+      "computeRegistrationPoP": {
+        "output": {
+          "pop": "mnVwgnScNfHx9mJuMdj/DMUTBVtWZwHOxBESUTOi1l8="
+        },
+        "draws": [],
+        "ecdh_generated": 0,
+        "aes_generated": 0
+      },
+      "computeKeyUpdatePoP": {
+        "output": {
+          "pop": "YIcu9EeoD+7jxqO6lRWhrOIcGiGRK3ZbLdn5J7e8cc4="
+        },
+        "draws": [],
+        "ecdh_generated": 0,
+        "aes_generated": 0
+      },
+      "sealKeyProofKey": {
+        "output": {
+          "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMHYwEAYHKoZIzj0CAQYFK4EEACIDYgAE6lmUTgDuVnl3eqlLTh1DyrDluw5dOATT\nG9/ZqJ2D+zFnOxOxzAmI511hmDxzP/Wks8/f2qJGIXNNVigD4o9I3Sq2NCADPQ0I\nSf4C9xexoOddOuWUOnX3SEwcM5QtS3JT\n-----END PUBLIC KEY-----",
+          "sealedKey": "RFZaMgIHAABmAtA+GoxXhbU2gblY9DMs98QDcphnUmVT9892rjbUyKxmSKQl6xsRACHvYKKmXmKPdgfb7kdf+4M+4vEWezTOcuxOiUQEaMDi3GLrDsWjrP8bPre98w0z9pBs4lDCjHmEVp8jbsjA7B8SA6xtI5XN5QuAeUh54l2UxC8GtzdWTmH4W1EPnYWeyC38IpZfmfjSFP66CdPg/TmhvRNIbyYnI+jpV9uCuG0xhGoejBrMv2sZrinDTYpPpULYoWFNRwCpChv2bb1yJG8o/bGHqPrJuJXYHxk=",
+          "dekCheck": "H8rVql5HBacMFr+YS3VaxnWSKN5/56eTAFXZ6rb77fY=",
+          "privateKey": {
+            "type": "private",
+            "extractable": false,
+            "algorithm": {
+              "name": "ECDH",
+              "namedCurve": "P-384"
+            },
+            "usages": [
+              "deriveBits"
+            ],
+            "agreed_sha256": "2c483ab341180cdd111fceb999e4c77f513c95607a36e0b30ac092f86d66b14c"
+          }
+        },
+        "draws": [
+          12
+        ],
+        "ecdh_generated": 1,
+        "aes_generated": 0
+      },
+      "dekCheck": {
+        "output": {
+          "check": "H8rVql5HBacMFr+YS3VaxnWSKN5/56eTAFXZ6rb77fY="
+        },
+        "draws": [],
+        "ecdh_generated": 0,
+        "aes_generated": 0
+      },
+      "keyLineageTag": {
+        "output": {
+          "direct": "T0N9wmSjysbDNMSu1bTw4Lpc1qvwulq2J2k3XbJHgC0=",
+          "hierarchical": "NiQYlriyLNU3nDHrTNEFSdWKFvGCYzgpMawkHliUNLk=",
+          "verifies": true,
+          "verifies_flipped": false,
+          "verifies_other_dek": false
+        },
+        "draws": [],
+        "ecdh_generated": 0,
+        "aes_generated": 0
+      },
+      "keyProofTranscript": {
+        "output": {
+          "transcript_hex": "4b443ecb28b2a71ac9e98c230bd5213d3c8732ca2a3fba5564f7795f1ebf9058"
+        },
+        "draws": [],
+        "ecdh_generated": 0,
+        "aes_generated": 0
+      },
+      "computeKeyProof": {
+        "output": {
+          "rekey": "v1.a7d3c1e2-5b4f-4a69-8e7d-1c2b3a4f5e6d.sWQ-vu0jeEGdOvCce0vKoWGX6sK38_qoWtbErzriXeQ.OpfWDKhVaK1ri_CDSmW1KFa-uqq_HmUdSdxgUU_ABYw.R4F1Su5RecMQrZwDya7RMWbBk1TIA1QYGTis8IBXZcc",
+          "bootstrap": "v1.a7d3c1e2-5b4f-4a69-8e7d-1c2b3a4f5e6d.Ur-2OGWUQV9EnAeu0zjwi53X3lGsuVRaoeXf1quoaUo.-.ZjZFkHOjfp1fTjM3S43NEQa9AMAn5SOzwxwjr-hCc6M",
+          "identity_only": "v1.a7d3c1e2-5b4f-4a69-8e7d-1c2b3a4f5e6d.z9OtlzQDYJ_YFYUcJIXfhlnpvDgVmq-tTdGgY6hVfpA.-.-"
+        },
+        "draws": [],
+        "ecdh_generated": 0,
+        "aes_generated": 0
+      },
+      "compareTeamPrivateKeyToPublic": {
+        "output": {
+          "same": true,
+          "other": false,
+          "unreadable": null,
+          "matches_same": true,
+          "matches_other": false,
+          "matches_unreadable": false
+        },
+        "draws": [],
+        "ecdh_generated": 0,
+        "aes_generated": 0
+      },
+      "privateKeyMatchesRegisteredPublicKey": {
+        "output": {
+          "same": true,
+          "other": false,
+          "unreadable": false
+        },
+        "draws": [],
+        "ecdh_generated": 0,
+        "aes_generated": 0
+      },
+      "encryptFile": {
+        "output": {
+          "bytes": "iIX5h2H1aii6d3UzjmZUX9N1wjFbWT0zKgCPbXxoxiEGHez5sT0ncacw48byJuLx7o9ctZlh4Sg64GNgawwyX9+YbrTdqoR7kdVzZ2ebFRm1Qj3hIDiXqJZ1Izhfo5bl5Ii6NBmtopQKdduOSz0wtPQu+xrHGer4bs6KM2QiJtjayvwFH6qSi02JF+BwDKBtldwCn2nTKe3A90LifzQoKSoVWv8lH03Jtc5NAZMRY2NA9UlIH5/e437C4cvyA7nG1Vj6aEI/2asW6e3b5lX+Xlzmb6zP5w4jkEuVPBeWHbZQzErpXCQDins3vrf/T0xBP5xOtn+5LSzQAQLF7fAMDZsFBH5u6JcAU/XBQO7s1ZArMUvER5JEBsQIf8c8O+7O5Cu5aUi3gbif2b5ccj4ZLhCXa4tFr23hUbU1oHcNOV2bVF4jWfSF+Q=="
+        },
+        "draws": [
+          12
+        ],
+        "ecdh_generated": 0,
+        "aes_generated": 0
+      },
+      "encryptFileV2": {
+        "output": {
+          "bytes": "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",
+          "blobId": "ce40d21ed42d9d7684ac7410deaabc74"
+        },
+        "draws": [
+          16,
+          12,
+          12,
+          12
+        ],
+        "ecdh_generated": 0,
+        "aes_generated": 0
+      },
+      "encryptFileV2DefaultChunk": {
+        "output": {
+          "bytes": "RFZaMgIEAAAAEAAARhVTJljomiABmIaJOe2rhfqLuWxWzfuh9sPXyCOihcmkvxOiJyCiYM8N5A/U+cB+ytJcFfbSEd3xwe5vQPXWcNVn5L1Vt4oYL/oG9HfHlkeJpVTQmyJZMjOEuwTvvoeqDdJg3xzBFvBAO4AJmqlPho7/dBlqcOXtBCda2A7hrt7vh45AwtF2BQSn7A0cNAmyPZpUAVmIWIYzicK5XgKFrsXGn7fyV/RbpSfqamrhMX7uwzshouFclc0cwiDPP38009FWrWyh/9QomteZHuC0P+a8d+AIrtib0YLj2Sb8hXp2fmH82E17p789/8VtXI0zGr+YTxNRrRu5+LWj1YL2Rwj7nEozJiVThf2jqk3HGlAGrX2xopv78lJpf48737vmC4n36nqtxHwbD2JS5MBfB1oasRdIfhAyErt803utjrRABcW3/oLRmerDwyJWi5tPRV7XCy8y5oQ=",
+          "blobId": "4615532658e89a200198868939edab85"
+        },
+        "draws": [
+          16,
+          12
+        ],
+        "ecdh_generated": 0,
+        "aes_generated": 0
+      },
+      "encryptBlobV2": {
+        "output": {
+          "length": 8309,
+          "sha256": "ac313bb5127bb3ae6103b8d2fefb7e9819edb5e5fecabefb98744ea142f2fdc0",
+          "blobId": "8f3fe0e8bffbd3145bbab7e7c5b13702"
+        },
+        "draws": [
+          16,
+          12,
+          12,
+          12
+        ],
+        "ecdh_generated": 0,
+        "aes_generated": 0
+      },
+      "contentSession": {
+        "output": {
+          "blobId": "27f67d4c508c4fbfbd35d54e40b6ac71",
+          "chunkSize": 4096,
+          "totalChunks": 3,
+          "totalPlaintext": 8197,
+          "ciphertextLength": 8309,
+          "header": "RFZaMgIEAAAAABAAJ/Z9TFCMT7+9NdVOQLascQ==",
+          "frames": [
+            {
+              "length": 4124,
+              "frame_sha256": "b649d1d4b5c57a0138a8451ff9e6c622c055e44e7dcfbfc908843597f2c39258",
+              "mac": "8afc21d7f0dd50dcf2c3982186d337bd521aa7d99d165afee953fb80c56fb336",
+              "frame_mac": "8afc21d7f0dd50dcf2c3982186d337bd521aa7d99d165afee953fb80c56fb336"
+            },
+            {
+              "length": 4124,
+              "frame_sha256": "cad005cb0b67561bf1e4b2e68d4039694bc9faf1755c2b69300395cd9b04aa35",
+              "mac": "d8b75f914484a76a853a28b8b76e78ba9ca227fc92a47866d790788eafca909d",
+              "frame_mac": "d8b75f914484a76a853a28b8b76e78ba9ca227fc92a47866d790788eafca909d"
+            },
+            {
+              "length": 33,
+              "frame_sha256": "0859a954f6fc1bf7fc0ab889961aa6c1db7e5d52d1f1ec6465ec15cb5da9a07f",
+              "mac": "01f22a862c5dc2129e7ddfc4392f4f23ac05e3616dfbc4a65f88fc93f52e2a80",
+              "frame_mac": "01f22a862c5dc2129e7ddfc4392f4f23ac05e3616dfbc4a65f88fc93f52e2a80"
+            }
+          ],
+          "resumeState": {
+            "v": 1,
+            "blobId": "27f67d4c508c4fbfbd35d54e40b6ac71",
+            "chunkSize": 4096,
+            "totalPlaintext": 8197,
+            "totalChunks": 3
+          },
+          "resumed_frame_sha256": "950d15c22c16dc6344d3ef209ac344949418e826c7ce943a0d2964fa5370fd32",
+          "resumed_mac": "d8b75f914484a76a853a28b8b76e78ba9ca227fc92a47866d790788eafca909d",
+          "resumed_changed_frame": "CONTENT_INVALID @ resumeContentV2Encryption.frameChanged"
+        },
+        "draws": [
+          16,
+          12,
+          12,
+          12,
+          12
+        ],
+        "ecdh_generated": 0,
+        "aes_generated": 0
+      },
+      "encryptName": {
+        "output": {
+          "token": "zk2:hOhZ0wiyVaPzFFDmgKC4b0yI0PKmgTXVwHcHiR7tpyd7roTfBOM9hmgnmKwZYv8jICfM7t2hyNA="
+        },
+        "draws": [
+          12
+        ],
+        "ecdh_generated": 0,
+        "aes_generated": 0
+      },
+      "nameBlindIndex": {
+        "output": {
+          "index": "726ddced449734ed5bcca38cdff008094bddb51d9927effdbfc08462b6f6f776"
+        },
+        "draws": [],
+        "ecdh_generated": 0,
+        "aes_generated": 0
+      },
+      "nameBlindIndexCandidates": {
+        "output": {
+          "candidates": [
+            "726ddced449734ed5bcca38cdff008094bddb51d9927effdbfc08462b6f6f776",
+            "08c3753c4a5146c85b7bc9e1818ead12789657e0bc7292fe4f23b11c2d3562ce"
+          ]
+        },
+        "draws": [],
+        "ecdh_generated": 0,
+        "aes_generated": 0
+      },
+      "nameIndexKeyBlindIndex": {
+        "output": {
+          "index": "a6e2ea22fe60e3632fe2da5808237dc0107ecc7657a94f1d163b9588331a4ef6"
+        },
+        "draws": [],
+        "ecdh_generated": 0,
+        "aes_generated": 0
+      },
+      "calculateFingerprint": {
+        "output": {
+          "fingerprint": "5327906ccf082212"
+        },
+        "draws": [],
+        "ecdh_generated": 0,
+        "aes_generated": 0
+      },
+      "generateVaultDEK": {
+        "output": {
+          "key": {
+            "type": "secret",
+            "extractable": true,
+            "algorithm": {
+              "name": "AES-GCM",
+              "length": 256
+            },
+            "usages": [
+              "encrypt",
+              "decrypt"
+            ],
+            "raw_hex": "28839178feeea975b6de556dd7c3125619c4df3fcef5252d75f6790d33030d94"
+          }
+        },
+        "draws": [],
+        "ecdh_generated": 0,
+        "aes_generated": 1
+      }
+    },
+    "readers": {
+      "decryptPrivateKey": {
+        "output": {
+          "pem_sha256": "3b9f1997bd34a60ca6f27b67b02164fadef7b29d25fba62b91c62a241c7b4373"
+        },
+        "draws": [],
+        "ecdh_generated": 0,
+        "aes_generated": 0
+      },
+      "decryptPrivateEnvelope": {
+        "output": {
+          "legacy_sha256": "3b9f1997bd34a60ca6f27b67b02164fadef7b29d25fba62b91c62a241c7b4373",
+          "v1_sha256": "3b9f1997bd34a60ca6f27b67b02164fadef7b29d25fba62b91c62a241c7b4373",
+          "v1_text_sha256": "3b9f1997bd34a60ca6f27b67b02164fadef7b29d25fba62b91c62a241c7b4373"
+        },
+        "draws": [],
+        "ecdh_generated": 0,
+        "aes_generated": 0
+      },
+      "unwrapVaultDEK": {
+        "output": {
+          "legacy": {
+            "type": "secret",
+            "extractable": true,
+            "algorithm": {
+              "name": "AES-GCM",
+              "length": 256
+            },
+            "usages": [
+              "encrypt",
+              "decrypt"
+            ],
+            "raw_hex": "d0acc71a7ebc860faeec93a0231fe28635e3fe2b014944b42735807edba3ebde"
+          },
+          "v2_direct": {
+            "type": "secret",
+            "extractable": true,
+            "algorithm": {
+              "name": "AES-GCM",
+              "length": 256
+            },
+            "usages": [
+              "encrypt",
+              "decrypt"
+            ],
+            "raw_hex": "d0acc71a7ebc860faeec93a0231fe28635e3fe2b014944b42735807edba3ebde"
+          },
+          "v2_team": {
+            "type": "secret",
+            "extractable": true,
+            "algorithm": {
+              "name": "AES-GCM",
+              "length": 256
+            },
+            "usages": [
+              "encrypt",
+              "decrypt"
+            ],
+            "raw_hex": "d0acc71a7ebc860faeec93a0231fe28635e3fe2b014944b42735807edba3ebde"
+          }
+        },
+        "draws": [],
+        "ecdh_generated": 0,
+        "aes_generated": 0
+      },
+      "unwrapPrivateKeyFromWrapped": {
+        "output": {
+          "legacy_extractable": {
+            "type": "private",
+            "extractable": true,
+            "algorithm": {
+              "name": "ECDH",
+              "namedCurve": "P-384"
+            },
+            "usages": [
+              "deriveBits"
+            ],
+            "agreed_sha256": "2ad2634c3e9fd56a706d0ba05baea39feca467acf005b687d8c4a560505ccdd9",
+            "pkcs8_sha256": "50537b8d862360ba45b03d786169382b792a46e4b2d30f068638398654795804"
+          },
+          "legacy": {
+            "type": "private",
+            "extractable": false,
+            "algorithm": {
+              "name": "ECDH",
+              "namedCurve": "P-384"
+            },
+            "usages": [
+              "deriveBits"
+            ],
+            "agreed_sha256": "2ad2634c3e9fd56a706d0ba05baea39feca467acf005b687d8c4a560505ccdd9"
+          },
+          "v2": {
+            "type": "private",
+            "extractable": false,
+            "algorithm": {
+              "name": "ECDH",
+              "namedCurve": "P-384"
+            },
+            "usages": [
+              "deriveBits"
+            ],
+            "agreed_sha256": "2ad2634c3e9fd56a706d0ba05baea39feca467acf005b687d8c4a560505ccdd9"
+          },
+          "v2_checked": {
+            "privateKey": {
+              "type": "private",
+              "extractable": false,
+              "algorithm": {
+                "name": "ECDH",
+                "namedCurve": "P-384"
+              },
+              "usages": [
+                "deriveBits"
+              ],
+              "agreed_sha256": "2ad2634c3e9fd56a706d0ba05baea39feca467acf005b687d8c4a560505ccdd9"
+            },
+            "matchesPublic": true
+          },
+          "v2_checked_other_public": {
+            "privateKey": {
+              "type": "private",
+              "extractable": false,
+              "algorithm": {
+                "name": "ECDH",
+                "namedCurve": "P-384"
+              },
+              "usages": [
+                "deriveBits"
+              ],
+              "agreed_sha256": "2ad2634c3e9fd56a706d0ba05baea39feca467acf005b687d8c4a560505ccdd9"
+            },
+            "matchesPublic": false
+          },
+          "v2_checked_unreadable_public": {
+            "privateKey": {
+              "type": "private",
+              "extractable": false,
+              "algorithm": {
+                "name": "ECDH",
+                "namedCurve": "P-384"
+              },
+              "usages": [
+                "deriveBits"
+              ],
+              "agreed_sha256": "2ad2634c3e9fd56a706d0ba05baea39feca467acf005b687d8c4a560505ccdd9"
+            },
+            "matchesPublic": null
+          },
+          "legacy_checked": {
+            "privateKey": {
+              "type": "private",
+              "extractable": false,
+              "algorithm": {
+                "name": "ECDH",
+                "namedCurve": "P-384"
+              },
+              "usages": [
+                "deriveBits"
+              ],
+              "agreed_sha256": "2ad2634c3e9fd56a706d0ba05baea39feca467acf005b687d8c4a560505ccdd9"
+            },
+            "matchesPublic": true
+          }
+        },
+        "draws": [],
+        "ecdh_generated": 0,
+        "aes_generated": 0
+      },
+      "unwrapNameIndexKeyV2": {
+        "output": {
+          "key": {
+            "type": "secret",
+            "extractable": true,
+            "algorithm": {
+              "name": "AES-GCM",
+              "length": 256
+            },
+            "usages": [
+              "encrypt",
+              "decrypt"
+            ],
+            "raw_hex": "cd7e85d774f05763c661fff4197d4a50a4f5c57bc09b4aac1866be14a99878c2"
+          }
+        },
+        "draws": [],
+        "ecdh_generated": 0,
+        "aes_generated": 0
+      },
+      "unwrapLinkTokenV2": {
+        "output": {
+          "token": "dvl_test-only-link-token-0123456789"
+        },
+        "draws": [],
+        "ecdh_generated": 0,
+        "aes_generated": 0
+      },
+      "openKeyProofKey": {
+        "output": {
+          "key": {
+            "type": "private",
+            "extractable": false,
+            "algorithm": {
+              "name": "ECDH",
+              "namedCurve": "P-384"
+            },
+            "usages": [
+              "deriveBits"
+            ],
+            "agreed_sha256": "2c483ab341180cdd111fceb999e4c77f513c95607a36e0b30ac092f86d66b14c"
+          }
+        },
+        "draws": [],
+        "ecdh_generated": 0,
+        "aes_generated": 0
+      },
+      "decryptFile": {
+        "output": {
+          "legacy_sha256": "4520b70dc2a6bc3bed1a022836f2e3b10afc221a99518f8bf9a4627c199ca467",
+          "v2_sha256": "c0b3da121642ea84c778b625292416a8a1d533d5b0ef80121ddd1f69819f1c09",
+          "v2_default_chunk_sha256": "4520b70dc2a6bc3bed1a022836f2e3b10afc221a99518f8bf9a4627c199ca467"
+        },
+        "draws": [],
+        "ecdh_generated": 0,
+        "aes_generated": 0
+      },
+      "decryptFileV2": {
+        "output": {
+          "sha256": "c0b3da121642ea84c778b625292416a8a1d533d5b0ef80121ddd1f69819f1c09"
+        },
+        "draws": [],
+        "ecdh_generated": 0,
+        "aes_generated": 0
+      },
+      "decryptBlobV2": {
+        "output": {
+          "result": {
+            "totalPlaintext": 8197
+          },
+          "sha256": "c0b3da121642ea84c778b625292416a8a1d533d5b0ef80121ddd1f69819f1c09",
+          "writes": 3
+        },
+        "draws": [],
+        "ecdh_generated": 0,
+        "aes_generated": 0
+      },
+      "decryptStreamV2": {
+        "output": {
+          "result": {
+            "totalPlaintext": 8197
+          },
+          "sha256": "c0b3da121642ea84c778b625292416a8a1d533d5b0ef80121ddd1f69819f1c09",
+          "resumed_sha256": "bebb432d3582b04e4738f4ac0e4557711721401ac0ceabe91663fc98a1329da9",
+          "resume_offset": {
+            "offset": 4152,
+            "records": 3,
+            "done": false,
+            "totalPlaintext": 8197
+          }
+        },
+        "draws": [],
+        "ecdh_generated": 0,
+        "aes_generated": 0
+      },
+      "decryptName": {
+        "output": {
+          "v2": "Quarterly report (final).pdf",
+          "v1": "Quarterly report (final).pdf"
+        },
+        "draws": [],
+        "ecdh_generated": 0,
+        "aes_generated": 0
+      }
+    },
+    "refusals": {
+      "decryptPrivateKey_wrong_password": "AUTH_FAILED @ decryptPrivateKey",
+      "decryptPrivateEnvelope_legacy_wrong_password": "AUTH_FAILED @ decryptPrivateEnvelope",
+      "decryptPrivateEnvelope_v1_wrong_password": "AUTH_FAILED @ decryptPrivateEnvelope",
+      "decryptPrivateEnvelope_v1_tampered": "AUTH_FAILED @ decryptPrivateEnvelope",
+      "unwrapVaultDEK_legacy_wrong_key": "WRAP_FAILED @ unwrapKeyWithAESKW",
+      "unwrapVaultDEK_legacy_tampered": "WRAP_FAILED @ unwrapKeyWithAESKW",
+      "unwrapVaultDEK_legacy_off_curve": "WRAP_FAILED @ unwrapVaultDEK",
+      "unwrapVaultDEK_v2_wrong_key": "WRAP_FAILED @ unwrapVaultDEK.v2",
+      "unwrapVaultDEK_v2_wrong_epoch": "WRAP_FAILED @ unwrapVaultDEK.v2",
+      "unwrapVaultDEK_v2_tampered": "WRAP_FAILED @ unwrapVaultDEK.v2",
+      "unwrapVaultDEK_v2_off_curve": "WRAP_INVALID @ unwrapVaultDEK.v2.curve",
+      "unwrapVaultDEK_v2_team_wrong_key": "WRAP_FAILED @ unwrapTeamDEK.v2",
+      "unwrapVaultDEK_v2_team_off_curve": "WRAP_INVALID @ unwrapTeamDEK.v2.curve",
+      "unwrapPrivateKeyFromWrapped_legacy_wrong_key": "WRAP_FAILED @ unwrapPrivateKeyFromWrapped",
+      "unwrapPrivateKeyFromWrapped_legacy_off_curve": "WRAP_FAILED @ unwrapPrivateKeyFromWrapped",
+      "unwrapPrivateKeyFromWrapped_v2_wrong_context": "WRAP_FAILED @ unwrapTeamPriv.v2",
+      "unwrapPrivateKeyFromWrapped_v2_off_curve": "WRAP_INVALID @ unwrapTeamPriv.v2.curve",
+      "unwrapTeamPrivateKeyWithCheck_no_public": "INVALID_INPUT @ unwrapTeamPrivateKeyWithCheck.publicKey",
+      "unwrapNameIndexKeyV2_wrong_key": "WRAP_FAILED @ unwrapNameIndexKey",
+      "unwrapNameIndexKeyV2_off_curve": "WRAP_INVALID @ unwrapNameIndexKey.curve",
+      "unwrapLinkTokenV2_other_owner": "WRAP_FAILED @ unwrapLinkToken",
+      "unwrapLinkTokenV2_wrong_key": "WRAP_FAILED @ unwrapLinkToken",
+      "openKeyProofKey_other_dek": "WRAP_FAILED @ openKeyProofKey.auth",
+      "openKeyProofKey_other_public": "WRAP_FAILED @ openKeyProofKey.auth",
+      "openKeyProofKey_other_epoch": "WRAP_FAILED @ openKeyProofKey.auth",
+      "decryptFile_legacy_wrong_dek": "CONTENT_AUTH_FAILED @ decryptFile",
+      "decryptFile_v2_tampered": "CONTENT_AUTH_FAILED @ decryptFileV2.chunk",
+      "decryptFileV2_other_object": "CONTENT_AUTH_FAILED @ decryptFileV2.chunk",
+      "decryptFileV2_wrong_dek": "CONTENT_AUTH_FAILED @ decryptFileV2.chunk",
+      "decryptBlobV2_tampered": "CONTENT_AUTH_FAILED @ decryptBlobV2.chunk",
+      "decryptStreamV2_tampered": "CONTENT_AUTH_FAILED @ decryptStreamV2.chunk",
+      "decryptName_other_object": "CONTENT_AUTH_FAILED @ decryptName",
+      "decryptName_wrong_dek": "CONTENT_AUTH_FAILED @ decryptName",
+      "importPublicKeyPEM_garbage": "KEY_UNUSABLE @ importPublicKeyPEM",
+      "importPrivateKeyPEM_garbage": "KEY_UNUSABLE @ importPrivateKeyPEM",
+      "computeRegistrationPoP_bad_server_key": "KEY_UNUSABLE @ importPublicKeyPEM",
+      "computeKeyProof_no_identity": "INVALID_INPUT @ computeKeyProof.identity",
+      "encryptFileV2_not_an_aes_key": "INVALID_INPUT @ content.dekAlgorithm",
+      "wrapVaultDEKV2_private_as_public": "WRAP_FAILED @ wrapVaultDEKV2",
+      "sealKeyProofKey_bad_vault": "INVALID_INPUT @ keyProofKey.vault",
+      "dekCheck_bad_epoch": "INVALID_INPUT @ dekCheck.epoch"
+    },
+    "unavailable": {
+      "generateKeypair": "CRYPTO_UNAVAILABLE @ subtle",
+      "generateVaultDEK": "CRYPTO_UNAVAILABLE @ subtle",
+      "encryptPrivateKey": "CRYPTO_UNAVAILABLE @ getRandomValues",
+      "decryptPrivateEnvelope": "CRYPTO_UNAVAILABLE @ subtle",
+      "unwrapVaultDEK": "WRAP_INVALID @ unwrapVaultDEK.v2.curve",
+      "unwrapVaultDEK_legacy": "CRYPTO_UNAVAILABLE @ subtle",
+      "wrapVaultDEKV2": "CRYPTO_UNAVAILABLE @ subtle",
+      "encryptFileV2": "CRYPTO_UNAVAILABLE @ getRandomValues",
+      "decryptFileV2": "CRYPTO_UNAVAILABLE @ subtle",
+      "encryptName": "CRYPTO_UNAVAILABLE @ getRandomValues",
+      "nameBlindIndex": "CRYPTO_UNAVAILABLE @ subtle",
+      "calculateFingerprint": "CRYPTO_UNAVAILABLE @ subtle",
+      "importPublicKeyPEM": "CRYPTO_UNAVAILABLE @ subtle",
+      "dekCheck": "CRYPTO_UNAVAILABLE @ subtle",
+      "encryptName_without_random": "CRYPTO_UNAVAILABLE @ getRandomValues",
+      "wrapVaultDEKV2_without_random": "CRYPTO_UNAVAILABLE @ getRandomValues"
+    }
+  }
+}
