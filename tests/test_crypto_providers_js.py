@@ -199,6 +199,17 @@ def test_each_use_resolves_to_its_suites_components(seen):
     assert seen["selection"]["kem_output_length"] == 97
 
 
+def test_the_table_of_uses_cannot_be_changed_by_the_page(seen):
+    """The module exports its table of uses; an entry changed on the page would send a use to another suite."""
+    table = seen["selection"]["table"]
+    assert seen["selection"]["frozen"] == {
+        "table": True, "entries": True, "unlisted": True, "with_unlisted": len(UNLISTED),
+        "suite_after_assignment": table["wrap.direct"]["suite"],
+        "unlisted_after_assignment": UNLISTED["wrap.proofkey"]["hash"],
+        "added_refused": True,
+    }
+
+
 def test_every_suite_the_browser_module_implements_has_a_use_and_no_other_suite_does(seen):
     browser = {s.name for s in crypto_suites.REGISTRY.suites if "static/js/ecc_crypto.js" in s.source}
     used = {entry["suite"] for entry in seen["selection"]["table"].values()}

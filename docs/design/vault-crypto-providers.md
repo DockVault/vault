@@ -224,7 +224,8 @@ doubled component, an unknown use and a page without the registry all fail close
 key's point digest, the key-update transcript, the lineage digest); each says so in `USES` with its
 reason, and a test holds the list. The entries are not changed for it: a suite in use never changes
 meaning. Every suite the registry gives `static/js/ecc_crypto.js` as its source has a use, and no
-other suite does.
+other suite does. The module exports `USES`, so the table, each entry and each list of unlisted
+algorithms is frozen: nothing on the page can send a use to another suite.
 
 **Families.** One WebCrypto provider per family, each with `name`, `library()` and `selfTest()`:
 
@@ -282,10 +283,10 @@ that answer a question rather than read an input keep their answers when crypto 
 answer recomputed in Python, and equal to the server's copy where both hold one; every family passes
 on Node's WebCrypto, making no key and drawing nothing; seventeen wrong platforms, each a Proxy that
 changes one answer of the real one, each losing its family and no other; a page without crypto; every
-use against the registry; a reserved suite, a doubled or missing component and no registry; the keys
-that come back; the methods each family must offer; the client reaching the platform only through the
-providers; every call in the client naming a known use or passing on the one it was given, every use
-named somewhere, and no suite name in the client.
+use against the registry, and the table of uses that cannot be changed; a reserved suite, a doubled or
+missing component and no registry; the keys that come back; the methods each family must offer; the
+client reaching the platform only through the providers; every call in the client naming a known use
+or passing on the one it was given, every use named somewhere, and no suite name in the client.
 
 `tests/test_client_crypto_outputs.py`: what the client writes and accepts, refusals included, against
 the frozen file, with each intended change named. `tests/test_client_crypto_errors_v1.py`: ten readers

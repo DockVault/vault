@@ -10,7 +10,8 @@
 //   lies           for each way the platform can answer wrongly, which families pass, and what a use of the
 //                  family that failed answers, twice
 //   platform       a page without crypto, then with it again
-//   selection      what each use resolves to, family by family, and what an unknown use answers
+//   selection      what each use resolves to, family by family, what an unknown use answers, and whether the
+//                  table of uses can be changed
 //   registry       the same module over a registry with a suite reserved, a suite with two components of a
 //                  role, and no registry at all
 //   keys           the keys the providers return, as asked for
@@ -273,6 +274,32 @@ async function selection() {
         table: CryptoProviders.USES,
         unknown_use: await settle(() => set.aead('no such use')),
         kem_output_length: set.kem('wrap.direct').kemOutputLength(),
+        frozen: frozenUses(),
+    };
+}
+
+// Whether the exported table, its entries and their unlisted algorithms can be changed, tried on a copy
+// of the module so a change that takes cannot reach the other sections.
+function frozenUses() {
+    const table = CryptoProviders.USES;
+    const entries = Object.values(table);
+    const copy = loadWith(CryptoSuites).USES;
+    const attempt = (target, key, value) => {
+        try {
+            target[key] = value;
+        } catch (err) {
+            // A frozen object refuses the assignment; what is read back below says whether it took.
+        }
+        return target[key];
+    };
+    return {
+        table: Object.isFrozen(table),
+        entries: entries.every(entry => Object.isFrozen(entry)),
+        unlisted: entries.filter(entry => entry.unlisted).every(entry => Object.isFrozen(entry.unlisted)),
+        with_unlisted: entries.filter(entry => entry.unlisted).length,
+        suite_after_assignment: attempt(copy['wrap.direct'], 'suite', 'changed'),
+        unlisted_after_assignment: attempt(copy['wrap.proofkey'].unlisted, 'hash', 'changed'),
+        added_refused: attempt(copy['wrap.direct'], 'added', 'changed') === undefined,
     };
 }
 

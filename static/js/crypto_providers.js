@@ -91,6 +91,11 @@ const CryptoProviders = (() => {
         'check.lineage': { suite: 'dv-keycheck-lineage-v1', unlisted: { hash: 'SHA-256' } },
         fingerprint: { suite: 'dv-fingerprint-p384-raw-sha256' },
     });
+    // The table is exported, so each entry, and what it lists as unlisted, is as fixed as the table.
+    for (const entry of Object.values(USES)) {
+        if (entry.unlisted) Object.freeze(entry.unlisted);
+        Object.freeze(entry);
+    }
 
     const hex = value => {
         const out = new Uint8Array(value.length / 2);
