@@ -137,7 +137,8 @@ ALL_KNOWN_ALGOS = _VOCABULARY['ALL_KNOWN_ALGOS']
 # No two kinds may share a label; if they did, one filter would match another's rows -- the prune
 # would apply the wrong epoch floor to them, or sweep up index rows that have no epoch at all.
 assert not (DIRECT_DEK_ALGOS & TEAMPRIV_ALGOS), "a label cannot name both kinds of member-key wrap"
-assert not (NAME_INDEX_ALGOS & (DIRECT_DEK_ALGOS | TEAMPRIV_ALGOS)),     "a name-index label cannot name a member-key wrap"
+assert not (NAME_INDEX_ALGOS & (DIRECT_DEK_ALGOS | TEAMPRIV_ALGOS)), \
+    "a name-index label cannot name a member-key wrap"
 
 DIRECT_DEK_ALGO = _VOCABULARY['DIRECT_DEK_ALGO']
 TEAMPRIV_ALGO = _VOCABULARY['TEAMPRIV_ALGO']
