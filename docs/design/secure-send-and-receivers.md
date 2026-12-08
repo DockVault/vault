@@ -406,9 +406,12 @@ receiver_upload_sessions                          -- binds an anonymous session 
 ```
 
 Seeded defaults (only on a fresh deployment, mirroring `should_seed_default_note_link_tags`): **Drop
-box** (standard, 7-day link, 100 MB per file, 30-day retention, auto-enroll) and **Confidential inbox**
-(`kind_floor='confidential'`, password floor on the link, 24-hour link, 7-day retention, *not*
-auto-enrolled — an admin allowlists who may open one).
+vault** (standard, 7-day link that may be extended to 14 days, 100 MB per file, 30-day retention,
+auto-enroll) and **Confidential inbox** (`kind_floor='confidential'`, password floor on the link,
+24-hour link that may be extended to 48 hours, 7-day retention, *not* auto-enrolled — an admin
+allowlists who may open one). Every seeded link tag that expires its links, of either family, sets
+`max_ttl_hours` to twice `default_ttl_hours`, so a link's maker or an administrator can extend it;
+an existing deployment keeps the ceilings it saved.
 
 A pure `receiver_policy.resolve_receiver_policy(tag, overrides)` mirrors `resolve_link_policy`:
 tighten-only on every axis, and the resolved values are frozen onto the row.

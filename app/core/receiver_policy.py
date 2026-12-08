@@ -121,16 +121,22 @@ def validate_tag_fields(data: dict, *, partial: bool = False) -> None:
 # The seeded catalog: a fresh deployment gets these (inert until receivers are enabled). The
 # Confidential inbox forces the browser envelope via kind_floor; it is NOT auto-enrolled, so an admin
 # allowlists who may open one.
+#
+# Each lets an upload link live up to twice its default (Drop vault 7 days, at most 14; Confidential
+# inbox 1 day, at most 2): a new link still gets the default unless its maker picks longer, and the
+# link's maker or an administrator can extend it later up to that ceiling, counted from when the link
+# was made. The inbox keeps its password and its kept-for days. Seed-time only: an existing deployment
+# keeps the ceilings it saved, and an administrator raises one in the tag's form.
 DEFAULT_RECEIVER_TAGS = (
     {"name": "Drop vault", "description": "Open upload link — expires in 7 days, 100 MB per file, kept 30 days.",
      "border_color": "blue", "icon": "inbox", "min_token_len": 10,
-     "default_ttl_hours": 168, "max_ttl_hours": 168, "require_secret": "none",
+     "default_ttl_hours": 168, "max_ttl_hours": 336, "require_secret": "none",
      "kind_floor": "standard", "max_file_bytes_cap": 100 * 1024 * 1024,
      "retention_max_days": 30, "retention_default_days": 30, "auto_enroll_new_users": True},
     {"name": "Confidential inbox",
      "description": "Password-protected upload link, expires in 1 day, kept 7 days.",
      "border_color": "red", "icon": "lock", "min_token_len": 20,
-     "default_ttl_hours": 24, "max_ttl_hours": 24, "require_secret": "password",
+     "default_ttl_hours": 24, "max_ttl_hours": 48, "require_secret": "password",
      "password_min_len": 8, "password_require_alnum": True, "kind_floor": "confidential",
      "max_file_bytes_cap": 100 * 1024 * 1024, "retention_max_days": 7, "retention_default_days": 7,
      "auto_enroll_new_users": False},
