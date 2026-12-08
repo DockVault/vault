@@ -74,6 +74,8 @@
             linkedAt: null,
             // The band.
             band: null, bandSeq: 0, bandBusy: false, bandError: null, bandHeld: null, bandFrom: null, bandDirty: false,
+            // A read of the list the band asked for while new rows were held behind the pill (rereadForBand).
+            bandReread: false,
             now: null, nowError: false, nowSeq: 0,
             // Live.
             paused: false, pausedAt: null, kept: new Set(), keptOver: false, keptCount: null, readOnDue: false,
@@ -1514,6 +1516,7 @@
             renderListError();
             renderList();
             afterListRead(o, stillMatches);
+            rereadForBand();
         } catch (err) {
             if (seq !== S.listSeq || S.blocked) return;
             S.listError = err.message || 'unknown error';
@@ -2418,12 +2421,35 @@
         renderBand();
         renderPanelState();
         reconcileTotals();
-        // The list starts where the band does: when the server snapped the range's start differently
-        // from the page (a daylight-saving corner), read the list again from the server's start.
-        if (PRESETS.includes(S.range.kind) && data.range === S.range.kind && !S.f.time && S.listFromUsed) {
-            const want = rangeBounds().from;
-            if (want && Date.parse(want) !== Date.parse(S.listFromUsed)) reloadList({ keepDetail: true });
+        // The list starts where the band does: when the list was read from another start, read it again from the
+        // band's. While new rows wait behind the pill, that read waits too, so nothing moves under the reader and
+        // the pill keeps its count: it is made once the held rows go in (rereadForBand).
+        if (listStartMoved()) {
+            if (S.held.length || S.heldExtra) S.bandReread = true;
+            else reloadList({ keepDetail: true });
         }
+    }
+
+    // Whether the band's start for a preset is not where the list was read from: the range moved on to a new
+    // block (every hour for 24 hours, every six hours for 7 days, every day for 30 days) since the list was read,
+    // or the server snapped the start differently from the page (a daylight-saving corner).
+    function listStartMoved() {
+        const b = S.band;
+        if (!b || !PRESETS.includes(S.range.kind) || b.range !== S.range.kind || S.f.time || !S.listFromUsed) {
+            return false;
+        }
+        const want = rangeBounds().from;
+        return !!want && Date.parse(want) !== Date.parse(S.listFromUsed);
+    }
+
+    // The read of the list the band asked for while rows were held: made once no row is held any more (the pill,
+    // the detail closed, the rows going in by themselves, or another read of the list), if the list still starts
+    // elsewhere. The rows just put in keep their highlight through it.
+    function rereadForBand() {
+        if (!S.bandReread || S.held.length || S.heldExtra) return;
+        S.bandReread = false;
+        if (!listStartMoved()) return;
+        reloadList({ keepDetail: true }).then(() => { if (S.newMarks.size) paintNew(); });
     }
 
     function renderBandBusy() {
@@ -3617,7 +3643,7 @@
     }
 
     // The pill: go to page 1 (or the top of "All"), put the held rows in and highlight them. The detail
-    // stays open on its event.
+    // stays open on its event. A read of the list the band asked for meanwhile is made now.
     function takeHeld() {
         const list = $('act-list');
         if (list.getBoundingClientRect().top < 0) list.scrollIntoView({ block: 'start' });
@@ -3625,6 +3651,7 @@
         const rows = S.held;
         clearHeld();
         if (rows.length) insertRows(rows, { counted: true });
+        rereadForBand();
     }
 
     // Held rows go in by themselves once nothing holds them: the pointer and the keys have been still,
@@ -3646,6 +3673,7 @@
         S.held = [];
         renderPill();
         insertRows(rows, { counted: true });
+        rereadForBand();
     }
 
     // ---- the highlight on new rows ----
