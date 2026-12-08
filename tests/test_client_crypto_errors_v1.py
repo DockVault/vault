@@ -423,22 +423,38 @@ def test_the_authentication_path_does_not_absorb_other_failures() -> None:
   const kp = await lib.generateKeypair();
   const blob = JSON.stringify(
       await lib.encryptPrivateKey(await lib.exportPrivateKeyPEM(kp.privateKey), 'pw'));
-  const broken = new (require(%s))();
-  broken._subtle = () => new Proxy(webcrypto.subtle, {
+  const Lib = require(%s);
+  const unusableDecrypt = () => new Proxy(webcrypto.subtle, {
       get: (t, k) => k === 'decrypt'
           ? async () => { const err = new Error('no'); err.name = 'NotSupportedError'; throw err; }
           : (typeof t[k] === 'function' ? t[k].bind(t) : t[k]),
   });
+  // The decrypt fails only after the client has checked its crypto and found it working: the
+  // providers' self-tests run once, on first use, so this instance opens one envelope first.
+  const later = new Lib();
+  const warmed = (await later.decryptPrivateEnvelope(blob, 'pw')).startsWith('-----BEGIN');
+  later._subtle = unusableDecrypt;
+  // The decrypt fails from the start, so the client's check of its crypto finds it.
+  const fromStart = new Lib();
+  fromStart._subtle = unusableDecrypt;
+  let failedClosed = null;
+  try { await fromStart.decryptPrivateEnvelope(blob, 'pw'); } catch (e) { failedClosed = [e.code, e.operation]; }
   out(JSON.stringify({
+    warmed,
     genuine_wrong_passphrase: await codeOf(() => lib.decryptPrivateEnvelope(blob, 'WRONG')),
-    algorithm_unusable:       await codeOf(() => broken.decryptPrivateEnvelope(blob, 'pw')),
+    algorithm_unusable:       await codeOf(() => later.decryptPrivateEnvelope(blob, 'pw')),
+    unusable_from_the_start:  failedClosed,
   }));
 """ % json.dumps(str(CRYPTO_JS)))
+    assert out["warmed"] is True
     # Still one outcome for the case that genuinely is one outcome...
     assert out["genuine_wrong_passphrase"] == "AUTH_FAILED"
     # ...and emphatically not for the case that is not.
     assert out["algorithm_unusable"] != "AUTH_FAILED"
     assert out["algorithm_unusable"] == "CRYPTO_OPERATION_FAILED"
+    # A platform whose AES-GCM cannot decrypt at all fails the client's check of its crypto, and
+    # says so -- before the step whose failure would blame the passphrase.
+    assert out["unusable_from_the_start"] == ["CRYPTO_UNAVAILABLE", "provider.selfTest"]
 
 
 # ---------------------------------------------------------------------------------------------

@@ -499,22 +499,14 @@ class ECCCryptoLibrary {
             const salt = this._randomBytes((this.PBKDF2_SALT_LENGTH));
             
             // Derive AES key from password
-            const passwordKey = await this._deriveKeyFromPassword(password, salt);
+            const passwordKey = await this._deriveKeyFromPassword('envelope.legacy', password, salt);
             
             // Generate IV
             const iv = this._randomBytes((this.AES_IV_LENGTH));
             
             // Encrypt private key PEM
             const privateKeyBytes = new TextEncoder().encode(privateKeyPEM);
-            const encrypted = await this._subtle().encrypt(
-                {
-                    name: this.AES_ALGORITHM,
-                    iv: iv,
-                    tagLength: this.AES_TAG_LENGTH
-                },
-                passwordKey,
-                privateKeyBytes
-            );
+            const encrypted = await this._crypto().aead('envelope.legacy').seal(passwordKey, iv, privateKeyBytes);
             
             // Combine IV + ciphertext
             const combined = new Uint8Array(iv.length + encrypted.byteLength);
@@ -547,22 +539,14 @@ class ECCCryptoLibrary {
             const salt = this._base64ToArrayBuffer(saltBase64);
             
             // Derive AES key from password
-            const passwordKey = await this._deriveKeyFromPassword(password, salt, iterations);
+            const passwordKey = await this._deriveKeyFromPassword('envelope.legacy', password, salt, iterations);
             
             // Extract IV and ciphertext
             const iv = combined.slice(0, this.AES_IV_LENGTH);
             const ciphertext = combined.slice(this.AES_IV_LENGTH);
             
             // Decrypt
-            const decrypted = await this._subtle().decrypt(
-                {
-                    name: this.AES_ALGORITHM,
-                    iv: iv,
-                    tagLength: this.AES_TAG_LENGTH
-                },
-                passwordKey,
-                ciphertext
-            );
+            const decrypted = await this._crypto().aead('envelope.legacy').open(passwordKey, iv, ciphertext);
             
             const privateKeyPEM = new TextDecoder().decode(decrypted);
             
@@ -1582,17 +1566,9 @@ class ECCCryptoLibrary {
         const saltB64 = this._arrayBufferToBase64(salt);
         const iter = this.PBKDF2_ITERATIONS;
 
-        const key = await this._deriveKeyFromPassword(password, salt, iter);
-        const ct = await this._subtle().encrypt(
-            {
-                name: this.AES_ALGORITHM,
-                iv,
-                tagLength: this.AES_TAG_LENGTH,
-                additionalData: this._privEnvelopeAAD(iter, saltB64),
-            },
-            key,
-            new TextEncoder().encode(privateKeyPEM)
-        );
+        const key = await this._deriveKeyFromPassword('envelope', password, salt, iter);
+        const ct = await this._crypto().aead('envelope').seal(
+            key, iv, new TextEncoder().encode(privateKeyPEM), this._privEnvelopeAAD(iter, saltB64));
 
         return {
             v: this.PRIV_ENVELOPE_VERSION,
@@ -1614,15 +1590,14 @@ class ECCCryptoLibrary {
      */
     async decryptPrivateEnvelope(envelope, password) {
         const p = this.parsePrivateEnvelope(envelope);
-        const key = await this._deriveKeyFromPassword(password, p.salt, p.iter);
-        const params = { name: this.AES_ALGORITHM, iv: p.iv, tagLength: this.AES_TAG_LENGTH };
-        if (p.aad) params.additionalData = p.aad;
-        // Resolved BEFORE the try, so an unavailable platform cannot be caught below and reported
-        // as a bad passphrase.
-        const subtle = this._subtle();
+        const use = p.format === 'v1' ? 'envelope' : 'envelope.legacy';
+        const key = await this._deriveKeyFromPassword(use, password, p.salt, p.iter);
+        // Made ready BEFORE the try, so an unavailable platform or a provider that failed its
+        // self-test cannot be caught below and reported as a bad passphrase.
+        const aead = await this._crypto().aead(use).ready();
         let plain;
         try {
-            plain = await subtle.decrypt(params, key, p.ct);
+            plain = await aead.open(key, p.iv, p.ct, p.aad);
         } catch (e) {
             // Wrong passphrase and tampered ciphertext are one outcome and are reported
             // identically. Everything else is NOT: this is the single path whose wording blames
@@ -3610,32 +3585,16 @@ class ECCCryptoLibrary {
     // =========================================================================
     
     /**
-     * Derive AES key from password using PBKDF2.
+     * Derive an envelope's key from a password, with the envelopes' password derivation (PBKDF2),
+     * as a key for the AEAD of `use`'s envelope.
      * @private
      */
-    async _deriveKeyFromPassword(password, salt, iterations = null) {
+    async _deriveKeyFromPassword(use, password, salt, iterations = null) {
         const iters = iterations || this.PBKDF2_ITERATIONS;
-        
-        const passwordKey = await this._subtle().importKey(
-            'raw',
+        return await this._crypto().kdf('envelope.kdf').deriveKey(
             new TextEncoder().encode(password),
-            'PBKDF2',
-            false,
-            ['deriveKey']
-        );
-        
-        return await this._subtle().deriveKey(
-            {
-                name: 'PBKDF2',
-                salt: salt,
-                iterations: iters,
-                hash: this.PBKDF2_HASH
-            },
-            passwordKey,
-            {
-                name: this.AES_ALGORITHM,
-                length: this.AES_KEY_LENGTH
-            },
+            { salt: salt, iterations: iters },
+            this._crypto().aead(use).algorithm,
             false,
             ['encrypt', 'decrypt']
         );
