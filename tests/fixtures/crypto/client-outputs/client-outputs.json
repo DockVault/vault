@@ -523,6 +523,19 @@
             ],
             "raw_hex": "d0acc71a7ebc860faeec93a0231fe28635e3fe2b014944b42735807edba3ebde"
           },
+          "legacy_team": {
+            "type": "secret",
+            "extractable": true,
+            "algorithm": {
+              "name": "AES-GCM",
+              "length": 256
+            },
+            "usages": [
+              "encrypt",
+              "decrypt"
+            ],
+            "raw_hex": "d0acc71a7ebc860faeec93a0231fe28635e3fe2b014944b42735807edba3ebde"
+          },
           "v2_direct": {
             "type": "secret",
             "extractable": true,
@@ -771,6 +784,8 @@
       "unwrapVaultDEK_legacy_wrong_key": "WRAP_FAILED @ unwrapKeyWithAESKW",
       "unwrapVaultDEK_legacy_tampered": "WRAP_FAILED @ unwrapKeyWithAESKW",
       "unwrapVaultDEK_legacy_off_curve": "WRAP_FAILED @ unwrapVaultDEK",
+      "unwrapVaultDEK_legacy_team_wrong_key": "WRAP_FAILED @ unwrapKeyWithAESKW",
+      "unwrapVaultDEK_legacy_team_tampered": "WRAP_FAILED @ unwrapKeyWithAESKW",
       "unwrapVaultDEK_v2_wrong_key": "WRAP_FAILED @ unwrapVaultDEK.v2",
       "unwrapVaultDEK_v2_wrong_epoch": "WRAP_FAILED @ unwrapVaultDEK.v2",
       "unwrapVaultDEK_v2_tampered": "WRAP_FAILED @ unwrapVaultDEK.v2",

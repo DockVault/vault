@@ -479,6 +479,9 @@ function readers(m, w) {
         unwrapVaultDEK: async () => ({
             legacy: await secretOf(await lib().unwrapVaultDEK(
                 w.wrapVaultDEK.wrappedDEK, w.wrapVaultDEK.ephemeralPublicKey, m.alice.privateKey)),
+            // The legacy team wrap is the same bytes as the direct one; the caller says it reads a team wrap.
+            legacy_team: await secretOf(await lib().unwrapVaultDEK(
+                w.wrapVaultDEK.wrappedDEK, w.wrapVaultDEK.ephemeralPublicKey, m.alice.privateKey, teamCtx)),
             v2_direct: await secretOf(await lib().unwrapVaultDEK(
                 w.wrapVaultDEKV2.wrappedDEK, w.wrapVaultDEKV2.ephemeralPublicKey, m.alice.privateKey, directCtx)),
             v2_team: await secretOf(await lib().unwrapVaultDEK(
@@ -597,6 +600,10 @@ function refusals(m, w) {
             flipped(L.wrappedDEK, 5), L.ephemeralPublicKey, m.alice.privateKey),
         unwrapVaultDEK_legacy_off_curve: () => lib().unwrapVaultDEK(
             L.wrappedDEK, m.offCurve, m.alice.privateKey),
+        unwrapVaultDEK_legacy_team_wrong_key: () => lib().unwrapVaultDEK(
+            L.wrappedDEK, L.ephemeralPublicKey, m.team.privateKey, teamCtx),
+        unwrapVaultDEK_legacy_team_tampered: () => lib().unwrapVaultDEK(
+            flipped(L.wrappedDEK, 5), L.ephemeralPublicKey, m.alice.privateKey, teamCtx),
         unwrapVaultDEK_v2_wrong_key: () => lib().unwrapVaultDEK(
             D.wrappedDEK, D.ephemeralPublicKey, m.bob.privateKey, directCtx),
         unwrapVaultDEK_v2_wrong_epoch: () => lib().unwrapVaultDEK(

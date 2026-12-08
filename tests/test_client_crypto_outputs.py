@@ -16,6 +16,10 @@ is listed in ``INTENDED`` below, with what it was, what it is and why; the captu
 captured, and the test holds the old value to the file so the record cannot drift. Regenerate the file
 only for a change that is meant to change what the client writes or accepts:
 ``python tests/test_client_crypto_outputs.py --write``.
+
+A case added to the harness later is captured from the module at the commit the file names, run under
+the new harness, and its answers are added to the file; the rest of that run must equal the file, so the
+whole file still says what that one module did.
 """
 
 from __future__ import annotations
@@ -211,7 +215,7 @@ def test_the_captured_answers_are_the_inputs_and_not_only_some_output(frozen):
 
     unwrapped = readers["unwrapVaultDEK"]
     assert unwrapped["legacy"]["raw_hex"] == unwrapped["v2_direct"]["raw_hex"] == dek
-    assert unwrapped["v2_team"]["raw_hex"] == dek
+    assert unwrapped["legacy_team"]["raw_hex"] == unwrapped["v2_team"]["raw_hex"] == dek
     assert readers["unwrapNameIndexKeyV2"]["key"]["raw_hex"] == _fixed("name index key", 32).hex()
     assert readers["unwrapLinkTokenV2"]["token"] == LINK_TOKEN
     assert readers["decryptName"] == {"v2": NAME, "v1": NAME}
