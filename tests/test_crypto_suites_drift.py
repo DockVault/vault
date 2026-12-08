@@ -86,6 +86,7 @@ PINNED = {
     "0x0721": ("dv-fingerprint-p384-sha256", "fingerprint", None),
     "0x0722": ("dv-fingerprint-p384-raw-sha256", "fingerprint", None),
     "0x0723": ("dv-fingerprint-sha384", "fingerprint", None),
+    "0x0731": ("dv-pkce-s256", "pkce", "S256"),
     "0x0801": ("dv-seal-name-server-v1", "field-seal", None),
     "0x0802": ("dv-seal-note-v1", "field-seal", "nenc1:"),
     "0x0803": ("dv-seal-case-v1", "field-seal", "cenc1:"),
@@ -120,6 +121,12 @@ PINNED = {
     "0x0c04": ("dv-sig-composite-mldsa65-ecdsa-p384", "signature", None),
     "0x0c05": ("dv-sig-slhdsa-family", "signature", None),
     "0x0c06": ("dv-sig-fndsa-family", "signature", None),
+    "0x0c11": ("dv-passkey-es256", "passkey-signature", None),
+    "0x0c12": ("dv-passkey-rs256", "passkey-signature", None),
+    "0x0c13": ("dv-passkey-eddsa", "passkey-signature", None),
+    "0x0c21": ("dv-oidc-rs256", "oidc-signature", None),
+    "0x0c22": ("dv-oidc-ps256", "oidc-signature", None),
+    "0x0c23": ("dv-oidc-es256", "oidc-signature", None),
 }
 
 # The registry kinds key_wrap_algorithms serves, and the set of labels it accepts for each.

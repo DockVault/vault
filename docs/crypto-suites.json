@@ -30,7 +30,10 @@
     {"name": "otp", "single_writer": true, "summary": "A one-time code of an authenticator app."},
     {"name": "audit-chain", "single_writer": true, "summary": "The linked, keyed digests that make the audit log's history checkable."},
     {"name": "resume-mac", "single_writer": true, "summary": "A per-frame tag the browser keeps locally to resume an upload."},
-    {"name": "signature", "single_writer": false, "summary": "A digital signature."}
+    {"name": "signature", "single_writer": false, "summary": "A digital signature."},
+    {"name": "passkey-signature", "single_writer": false, "summary": "A signature a passkey makes when it is registered or signs someone in, which the vault verifies. The vault makes none."},
+    {"name": "oidc-signature", "single_writer": false, "summary": "A signature a single sign-on provider makes on an ID token or a logout token, which the vault verifies. The vault makes none."},
+    {"name": "pkce", "single_writer": true, "summary": "The PKCE method: how whoever finishes a sign-in proves it is whoever began it."}
   ],
   "suites": [
     {
@@ -359,6 +362,13 @@
       "components": [{"role": "hash", "alg": "SHA-384", "spec": "FIPS 180-4"}]
     },
     {
+      "id": "0x0731", "name": "dv-pkce-s256", "kind": "pkce", "status": "preferred",
+      "summary": "PKCE with the S256 method: the challenge is SHA-256 over the verifier, in base64url. The vault sends it to a single sign-on provider, and checks it when the desktop app finishes a sign-in. The plain method is never sent and never accepted.",
+      "label": "S256", "label_field": "code_challenge_method of an authorization request to a provider",
+      "components": [{"role": "hash", "alg": "SHA-256", "spec": "RFC 7636 section 4.2; FIPS 180-4"}],
+      "source": ["app/services/oidc_client.py", "app/core/sign_in_codes.py"]
+    },
+    {
       "id": "0x0801", "name": "dv-seal-name-server-v1", "kind": "field-seal", "status": "preferred",
       "summary": "A Standard vault's file or folder name, or MIME type: AES-256-GCM under a per-object key derived from the deployment key, bound to the field, the vault and the object.",
       "components": [{"role": "kdf", "alg": "HKDF-SHA256", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}],
@@ -398,7 +408,7 @@
     },
     {
       "id": "0x0811", "name": "dv-sealed-secret-fernet", "kind": "sealed-secret", "status": "preferred",
-      "summary": "A reversible secret sealed with Fernet under the deployment key: the mail relay password, the second-factor secret and the key canary.",
+      "summary": "A reversible secret sealed with Fernet under the deployment key: the mail relay password, the second-factor secret, the key canary, a single sign-on provider's client secret, and the ID token kept to end a person's session at the provider.",
       "components": [{"role": "aead", "alg": "Fernet (AES-128-CBC with HMAC-SHA256)", "spec": "Fernet specification"}],
       "source": ["app/core/security.py"]
     },
@@ -486,9 +496,9 @@
     },
     {
       "id": "0x0912", "name": "dv-digest-token-sha256", "kind": "digest", "status": "preferred",
-      "summary": "SHA-256 of a high-entropy bearer token, stored in its place for lookup: sessions, device secrets and link tokens.",
+      "summary": "SHA-256 of a high-entropy bearer token, stored in its place for lookup: sessions, device secrets, link tokens, and the one-time code and the browser tab's verifier that finish a single sign-on.",
       "components": [{"role": "hash", "alg": "SHA-256", "spec": "FIPS 180-4"}],
-      "source": ["app/core/session_hash_utils.py", "app/core/security.py", "app/core/notelink_token_migration.py"]
+      "source": ["app/core/session_hash_utils.py", "app/core/security.py", "app/core/notelink_token_migration.py", "app/core/sign_in_codes.py", "app/core/sso_state.py", "app/services/sso_sign_in.py", "app/api/sso_router.py", "static/js/sso.js"]
     },
     {
       "id": "0x0913", "name": "dv-digest-vault-password-sha256", "kind": "digest", "status": "preferred",
@@ -580,6 +590,48 @@
       "id": "0x0c06", "name": "dv-sig-fndsa-family", "kind": "signature", "status": "reserved",
       "summary": "Holds the FN-DSA family. A usable FN-DSA suite gets an entry of its own that names its parameter set. Nothing signs or verifies with this one.",
       "components": [{"role": "signature", "alg": "FN-DSA", "spec": "FIPS 206, not published"}]
+    },
+    {
+      "id": "0x0c11", "name": "dv-passkey-es256", "kind": "passkey-signature", "status": "preferred",
+      "summary": "A passkey that signs with ECDSA on P-256 and SHA-256, COSE algorithm ES256. Offered when a passkey is registered and accepted when it signs someone in, unless the passkey algorithm setting leaves it out.",
+      "components": [{"role": "signature", "alg": "ECDSA P-256 with SHA-256", "spec": "RFC 9053, COSE algorithm -7; FIPS 186-5"}, {"role": "hash", "alg": "SHA-256", "spec": "W3C Web Authentication Level 3: the client data and the relying party id"}],
+      "params": {"cose_name": "ES256"},
+      "source": ["app/services/webauthn_service.py", "app/core/webauthn_settings.py"]
+    },
+    {
+      "id": "0x0c12", "name": "dv-passkey-rs256", "kind": "passkey-signature", "status": "preferred",
+      "summary": "A passkey that signs with RSASSA-PKCS1-v1_5 and SHA-256, COSE algorithm RS256, with a key of at least 2048 bits. Offered when a passkey is registered and accepted when it signs someone in, unless the passkey algorithm setting leaves it out.",
+      "components": [{"role": "signature", "alg": "RSASSA-PKCS1-v1_5 with SHA-256", "spec": "RFC 8812, COSE algorithm -257; RFC 8017"}, {"role": "hash", "alg": "SHA-256", "spec": "W3C Web Authentication Level 3: the client data and the relying party id"}],
+      "params": {"cose_name": "RS256", "rsa_min_bits": 2048},
+      "source": ["app/services/webauthn_service.py", "app/core/webauthn_settings.py"]
+    },
+    {
+      "id": "0x0c13", "name": "dv-passkey-eddsa", "kind": "passkey-signature", "status": "preferred",
+      "summary": "A passkey that signs with Ed25519, COSE algorithm EdDSA. Ed448 is not accepted. Offered when a passkey is registered and accepted when it signs someone in, unless the passkey algorithm setting leaves it out.",
+      "components": [{"role": "signature", "alg": "Ed25519", "spec": "RFC 9053, COSE algorithm -8; RFC 8032"}, {"role": "hash", "alg": "SHA-256", "spec": "W3C Web Authentication Level 3: the client data and the relying party id"}],
+      "params": {"cose_name": "EdDSA"},
+      "source": ["app/services/webauthn_service.py", "app/core/webauthn_settings.py"]
+    },
+    {
+      "id": "0x0c21", "name": "dv-oidc-rs256", "kind": "oidc-signature", "status": "preferred",
+      "summary": "A provider's ID token or logout token signed with RSASSA-PKCS1-v1_5 and SHA-256, JOSE algorithm RS256, with a key of at least 2048 bits. Accepted from every provider; no setting turns it off.",
+      "components": [{"role": "signature", "alg": "RSASSA-PKCS1-v1_5 with SHA-256", "spec": "RFC 7518 section 3.3; RFC 8017"}, {"role": "hash", "alg": "SHA-256", "spec": "OpenID Connect Core 1.0: at_hash and c_hash"}],
+      "params": {"jose_alg": "RS256", "rsa_min_bits": 2048},
+      "source": ["app/services/oidc_client.py"]
+    },
+    {
+      "id": "0x0c22", "name": "dv-oidc-ps256", "kind": "oidc-signature", "status": "preferred",
+      "summary": "A provider's ID token or logout token signed with RSASSA-PSS, SHA-256 and MGF1 with SHA-256, JOSE algorithm PS256, with a key of at least 2048 bits. Accepted from every provider; no setting turns it off.",
+      "components": [{"role": "signature", "alg": "RSASSA-PSS with SHA-256", "spec": "RFC 7518 section 3.5; RFC 8017"}, {"role": "hash", "alg": "SHA-256", "spec": "OpenID Connect Core 1.0: at_hash and c_hash"}],
+      "params": {"jose_alg": "PS256", "rsa_min_bits": 2048},
+      "source": ["app/services/oidc_client.py"]
+    },
+    {
+      "id": "0x0c23", "name": "dv-oidc-es256", "kind": "oidc-signature", "status": "preferred",
+      "summary": "A provider's ID token or logout token signed with ECDSA on P-256 and SHA-256, JOSE algorithm ES256. Accepted from every provider; no setting turns it off.",
+      "components": [{"role": "signature", "alg": "ECDSA P-256 with SHA-256", "spec": "RFC 7518 section 3.4; FIPS 186-5"}, {"role": "hash", "alg": "SHA-256", "spec": "OpenID Connect Core 1.0: at_hash and c_hash"}],
+      "params": {"jose_alg": "ES256"},
+      "source": ["app/services/oidc_client.py"]
     }
   ]
 }

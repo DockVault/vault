@@ -26,6 +26,11 @@ and P-384 key type and its wraps, pure ML-KEM, HQC, post-quantum and classical s
 next private-key envelope, sealed-secret and fingerprint formats. Their names are fixed before any
 code depends on them, and the readers refuse to treat a reserved suite as usable.
 
+It also lists what the vault verifies but never makes: the algorithms a passkey may sign with and
+those a single sign-on provider may sign its tokens with, each in a kind of its own, and the PKCE
+method that ties the end of a sign-in to its start. A test holds each of those lists in the code to
+the registry, whichever side moves (section 10).
+
 The registry is data. A suite of a kind that already exists is added by changing the file, not a
 reader (section 9). A suite in use still needs its implementation: the registry describes what the
 code does; it does not make the code do it.
@@ -98,10 +103,11 @@ two different suites at once) sets `single_writer` to `false`.
   never removed: a suite no build writes any more stays, with its status changed. A test pins every
   shipped entry's id, name, kind and label (section 10).
 - **Ids** are grouped by kind for reading: `0x01xx` key types, `0x02xx` wraps, `0x03xx` content,
-  `0x04xx` names, `0x05xx` envelopes, `0x06xx` password hashes, `0x07xx` proofs, key checks and
-  fingerprints, `0x08xx` server seals, `0x09xx` keyed hashes and digests, `0x0axx` session tokens and
-  one-time codes, `0x0bxx` the audit chain and local tags, `0x0cxx` signatures. The grouping carries
-  no meaning and no reader relies on it. `0x0000` and `0xffff` are never ids.
+  `0x04xx` names, `0x05xx` envelopes, `0x06xx` password hashes, `0x07xx` proofs, key checks,
+  fingerprints and the PKCE method, `0x08xx` server seals, `0x09xx` keyed hashes and digests, `0x0axx`
+  session tokens and one-time codes, `0x0bxx` the audit chain and local tags, `0x0cxx` signatures,
+  those the vault only verifies included. The grouping carries no meaning and no reader relies on
+  it. `0x0000` and `0xffff` are never ids.
 - **Names** are ASCII and lowercase. **No name is a prefix or a suffix of another**, so a search for
   one name never finds another. That is why the first-generation team private-key wrap is
   `dv-wrap-teampriv-p384-gcm-v1` and not `dv-wrap-teampriv-p384-gcm`, which would be a prefix of the
@@ -126,6 +132,11 @@ A reserved suite has no label, no params and no source: nothing implements it, a
 those when it is written. A suite in use names its source. A suite in use cannot name a reserved
 `key_suite`: a wrap to a key type nobody can hold is not a wrap.
 
+For a kind the vault only verifies (`passkey-signature`, `oidc-signature`), "written" reads "offered
+or accepted": a `preferred` suite is offered and accepted by default, and a setting may narrow the
+list (the passkey algorithm setting does); an `allowed` one would be accepted only where a setting
+selects it.
+
 ## 6. Labels
 
 A label is the text that names a suite in the data it produces, stored or handed to a client and
@@ -139,6 +150,11 @@ version-1 envelope.
   kinds share one column, and the name-index wraps use the same vocabulary in another.
 - A label a build does not know stays visible. `key_wrap_algorithms.classify()` answers `None` for
   it, and a query over a kind's labels never sweeps it up.
+- **A name a protocol gives an algorithm is not a label.** A passkey names its algorithm by a COSE
+  number, a provider's token by a JOSE `alg`; the vault reads them and writes neither, and one name
+  can mean the same algorithm in two protocols (`ES256` is both). The suite records the name as a
+  param (`cose_name`, `jose_alg`), and a test holds the code's lists to those params. The PKCE method
+  `S256` is a label: the vault writes it into the authorization request it sends a provider.
 - A label may be the only place a suite's name lives. Since the key wrap labels became a view of
   the registry (section 8), the strings `ECDH-P384-AES-GCM-DIRECT-V2` and the others are written
   nowhere else in the source.
@@ -212,4 +228,5 @@ that needs any of those to differ is a new suite with a new id and name.
 | `tests/test_crypto_suites_js.py` | The browser reader refuses the same broken files with the same messages, stops loading when its copy is broken, and hands out a view nothing can change. |
 | `tests/test_crypto_suites_drift.py` | The browser's copy is the file byte for byte; the two readers' views are equal and are the file; `key_wrap_algorithms` knows exactly the registry's wrap labels; every string param is in a source the suite names; every shipped entry is pinned and unchanged. |
 | `tests/test_key_wrap_algorithms_registry_view.py` | Every constant and set of `key_wrap_algorithms`, and `classify()` over every label and a set of unknown values, pinned to the values the module had before it became a view. |
+| `tests/test_crypto_suites_sign_in.py` | The passkey algorithms of the settings, the service, the routes and the configuration default, the algorithms a provider may sign its tokens with, and the PKCE method the vault sends and checks are each exactly the registry's, whichever side moves; each suite's RSA key floor is the code's; a key of each listed passkey algorithm is registered and signs in. |
 | `tests/test_crypto_suites_new_entry.py` | A suite added to a copy of the registry, and a new kind, reach both readers and the key-wrap view with no code edit; a second writer for a kind is refused. |
