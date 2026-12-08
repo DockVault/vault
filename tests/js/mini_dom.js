@@ -157,6 +157,7 @@ class Document {
     querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
     getElementById(id) { return this.querySelector('#' + id); }
     addEventListener(t, f) { (this.listeners[t] = this.listeners[t] || []).push(f); }
+    removeEventListener(t, f) { this.listeners[t] = (this.listeners[t] || []).filter((x) => x !== f); }
 }
 
 // Installs window, document, localStorage and a saveUserPreference spy as globals; returns them.

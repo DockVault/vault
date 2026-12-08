@@ -29,8 +29,8 @@ ROOT = Path(__file__).resolve().parent.parent
 APP_JS = ROOT / "static" / "js" / "app.js"
 # Your account's two-factor section, as shipped; a name that is not in app.js is left out (and its test fails on what
 # the page does, not on a missing name).
-_SHIPPED = ("_el", "_sfError", "renderAccount2FA", "account2FASetup", "_account2FAPasskeys", "account2FADisable",
-            "renderEnrollmentWizard")
+_SHIPPED = ("_el", "_sfError", "_sfQrLarger", "renderAccount2FA", "account2FASetup", "_account2FAPasskeys",
+            "account2FADisable", "renderEnrollmentWizard")
 
 
 def _function(js, name):
@@ -305,3 +305,102 @@ out({ sent: sent.map((s) => [s.url, s.headers.Authorization, s.headers['X-Second
 """)
     assert got["sent"] == [[ENROLL_URL, "Bearer held-1", None]] and got["stepUps"] == 0, got
     assert "[object Object]" not in got["text"]
+
+
+QR_STEP = r"""
+const SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="100%" viewBox="0 0 37 37"></svg>';
+const keydown = (key) => {
+    const e = { key, prevented: false, stopped: false, preventDefault() { this.prevented = true; },
+                stopPropagation() { this.stopped = true; } };
+    (document.listeners.keydown || []).slice().forEach((f) => f(e));
+    return { prevented: e.prevented, stopped: e.stopped };
+};
+const large = () => document.querySelector('#sf-qr-large');
+"""
+
+
+def test_the_qr_code_is_a_button_that_shows_it_larger_and_gives_the_focus_back():
+    """The set-up's QR code is drawn as a button holding the image (its size is the stylesheet's, .sf-qr, pinned in
+    the browser). A press shows the code larger over the page, as a dialog with the same image and a Close button that
+    takes the focus; Escape puts it away and gives the focus back to the code, and so do a press on it and Close.
+    While it is open, Escape and Tab are its own: a dialog under it (Your account) does not close or take the focus."""
+    got = page_node(QR_STEP + r"""
+replies = [[200, Object.assign({}, ENROLL, { qr_svg: SVG })]];
+const box = document.createElement('div'); body.replaceChildren(box);
+renderEnrollmentWizard(box, { token: authToken, password: 'pw', onComplete: () => {} });
+await settle();
+const qr = box.querySelector('#sf-enroll-qr');
+const img = qr && qr.querySelector('img');
+const seen = { tag: qr && qr.localName, type: qr && qr.type, cls: qr && qr.className,
+               name: qr && qr.getAttribute('aria-label'), alt: img && img.alt,
+               src: img && String(img.src).slice(0, 26),
+               decoded: img && Buffer.from(String(img.src).split(',')[1], 'base64').toString('utf8'),
+               inlineSize: img && Object.keys(img.style).filter((k) => img.style[k]),
+               hint: box.querySelectorAll('.sf-qr-hint').map((p) => p.textContent) };
+qr.click();
+const shade = large();
+seen.opened = shade && { role: shade.getAttribute('role'), modal: shade.getAttribute('aria-modal'),
+    label: shade.getAttribute('aria-label'), same: shade.querySelector('img').src === img.src,
+    alt: shade.querySelector('img').alt, focus: document.activeElement.textContent,
+    onBody: shade.parentNode === document.body };
+seen.tab = keydown('Tab');
+seen.focusAfterTab = document.activeElement.textContent;
+seen.other = keydown('Enter');
+seen.escape = keydown('Escape');
+seen.closedByEscape = large() === null;
+seen.focusBack = document.activeElement === qr;
+seen.keysLeft = (document.listeners.keydown || []).length;
+qr.click();
+large().click();
+seen.closedByPress = large() === null && document.activeElement === qr;
+qr.click();
+large().querySelectorAll('button').find((b) => b.textContent === 'Close').click();
+seen.closedByClose = large() === null && document.activeElement === qr;
+seen.afterAll = keydown('Escape');
+out(seen);
+""")
+    assert got["tag"] == "button" and got["type"] == "button" and got["cls"] == "sf-qr", got
+    assert got["name"] == "Two-factor QR code: show it larger" and got["alt"] == "Two-factor QR code", got
+    assert got["src"] == "data:image/svg+xml;base64," and got["decoded"].startswith("<svg"), got
+    # No size of its own on the element: the stylesheet draws it (the old 180 px inline size is gone).
+    assert got["inlineSize"] == [], got
+    assert got["hint"] == ["Select the code to see it larger."], got
+    assert got["opened"] == {"role": "dialog", "modal": "true", "label": "Two-factor QR code, larger", "same": True,
+                             "alt": "Two-factor QR code", "focus": "Close", "onBody": True}, got
+    assert got["tab"] == {"prevented": True, "stopped": True} and got["focusAfterTab"] == "Close", got
+    assert got["other"] == {"prevented": False, "stopped": False}, got
+    assert got["escape"] == {"prevented": True, "stopped": True}, got
+    assert got["closedByEscape"] is True and got["focusBack"] is True and got["keysLeft"] == 0, got
+    assert got["closedByPress"] is True and got["closedByClose"] is True, got
+    # Put away, it holds no key any more: Escape reaches the dialog under it again.
+    assert got["afterAll"] == {"prevented": False, "stopped": False}, got
+
+
+def test_a_set_up_without_a_qr_code_draws_no_button_and_the_session_warning_keeps_its_keys():
+    """The server sends no QR code when it could not draw one (the key is then typed in): no button and no hint. And
+    while the session's stay-or-sign-out warning stands over the larger view, its keys are the warning's."""
+    got = page_node(QR_STEP + r"""
+const seen = {};
+replies = [[200, ENROLL]];
+let box = document.createElement('div'); body.replaceChildren(box);
+renderEnrollmentWizard(box, { token: authToken, password: 'pw', onComplete: () => {} });
+await settle();
+seen.none = { qr: box.querySelectorAll('#sf-enroll-qr').length, imgs: box.querySelectorAll('img').length,
+              hint: box.querySelectorAll('.sf-qr-hint').length,
+              secret: box.querySelector('#sf-enroll-secret').textContent };
+replies = [[200, Object.assign({}, ENROLL, { qr_svg: SVG })]];
+box = document.createElement('div'); body.replaceChildren(box);
+const warning = document.createElement('div'); warning.id = 'session-expiry-modal'; document.body.appendChild(warning);
+renderEnrollmentWizard(box, { token: authToken, password: 'pw', onComplete: () => {} });
+await settle();
+box.querySelector('#sf-enroll-qr').click();
+warning.classList.add('active');
+seen.warned = { escape: keydown('Escape'), tab: keydown('Tab'), open: large() !== null };
+warning.classList.remove('active');
+seen.after = { escape: keydown('Escape'), open: large() !== null };
+out(seen);
+""")
+    assert got["none"] == {"qr": 0, "imgs": 0, "hint": 0, "secret": "JBSWY3DPEHPK3PXP"}, got
+    assert got["warned"] == {"escape": {"prevented": False, "stopped": False},
+                             "tab": {"prevented": False, "stopped": False}, "open": True}, got
+    assert got["after"] == {"escape": {"prevented": True, "stopped": True}, "open": False}, got

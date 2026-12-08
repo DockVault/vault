@@ -2697,6 +2697,44 @@ function _sfError(node, msg) {
     node.style.display = 'block';
 }
 
+// The two-factor set-up's QR code, larger, over the page (the set-up draws it about 260 px wide): a press anywhere,
+// Close or Escape puts it away, and the focus goes back to the code it was opened from. The keys go to it alone while
+// it is open (a dialog under it, Your account, keeps its own Escape and Tab for later), but for the session's
+// stay-or-sign-out warning, the one dialog painted over it.
+function _sfQrLarger(src, from) {
+    const shade = _el('div', 'sf-qr-large');
+    shade.id = 'sf-qr-large';
+    shade.setAttribute('role', 'dialog');
+    shade.setAttribute('aria-modal', 'true');
+    shade.setAttribute('aria-label', 'Two-factor QR code, larger');
+    const img = _el('img'); img.alt = 'Two-factor QR code'; img.src = src;
+    const close = _el('button', 'btn btn-secondary', 'Close'); close.type = 'button';
+    shade.appendChild(img);
+    shade.appendChild(close);
+    let open = true;
+    const done = () => {
+        if (!open) return;
+        open = false;
+        document.removeEventListener('keydown', onKey, true);
+        shade.remove();
+        if (from && document.body.contains(from)) from.focus();
+    };
+    const onKey = (e) => {
+        if (e.key !== 'Escape' && e.key !== 'Tab') return;
+        const warning = document.getElementById('session-expiry-modal');
+        if (warning && warning.classList.contains('active')) return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.key === 'Escape') done();
+        else close.focus();
+    };
+    close.addEventListener('click', done);
+    shade.addEventListener('click', done);
+    document.addEventListener('keydown', onKey, true);
+    document.body.appendChild(shade);
+    close.focus();
+}
+
 // policyWhenShown: ask for the screen's policy when the tab is next shown, not now (a tab told of a sign-out).
 function _sfRestoreLoginForm(policyWhenShown) {
     // A second step given up (Back to sign in, a cancel, a pre-sign-in token that ran out) ends that sign-in.
@@ -3072,11 +3110,22 @@ function renderEnrollmentWizard(box, opts) {
         // the one the person reads (the step before it is on screen for a moment).
         if (opts.why) box.appendChild(_el('p', 'text-secondary text-sm mb-md sf-set-up-again', opts.why));
         if (d.qr_svg) {
-            // Server-rendered SVG shown as a CSP-safe data: image (img-src allows data:).
-            const img = _el('img', 'mb-sm'); img.alt = 'Two-factor QR code';
-            img.style.width = '180px'; img.style.height = '180px'; img.style.background = '#fff'; img.style.padding = '8px';
-            try { img.src = 'data:image/svg+xml;base64,' + btoa(unescape(encodeURIComponent(d.qr_svg))); } catch (_) {}
-            box.appendChild(img);
+            // Server-rendered SVG shown as a CSP-safe data: image (img-src allows data:). Drawn about 260 px wide on
+            // its white quiet zone, never wider than the dialog (components.css, .sf-qr): an address that names the
+            // vault and the account makes a dense code, which a phone reads badly when it is small. A press shows
+            // it larger, over the page.
+            let src = '';
+            try { src = 'data:image/svg+xml;base64,' + btoa(unescape(encodeURIComponent(d.qr_svg))); } catch (_) {}
+            if (src) {
+                const show = _el('button', 'sf-qr'); show.type = 'button'; show.id = 'sf-enroll-qr';
+                show.setAttribute('aria-label', 'Two-factor QR code: show it larger');
+                const img = _el('img'); img.alt = 'Two-factor QR code'; img.src = src;
+                show.appendChild(img);
+                show.addEventListener('click', () => _sfQrLarger(src, show));
+                box.appendChild(show);
+                const hint = 'Select the code to see it larger.';
+                box.appendChild(_el('p', 'text-secondary text-xs mb-sm sf-qr-hint', hint));
+            }
         }
         box.appendChild(_el('p', 'text-secondary text-sm', "Can't scan it? Enter this key manually:"));
         const sec = monoBlock(); sec.id = 'sf-enroll-secret'; sec.style.wordBreak = 'break-all'; sec.textContent = secret || '';

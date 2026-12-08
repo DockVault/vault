@@ -2318,6 +2318,21 @@ details summary:hover {
 }
 @media (prefers-reduced-motion: reduce) { .is-flashed { animation: none; outline: 3px solid var(--primary, var(--brand-secondary, #2563eb)); } }
 
+/* The two-factor set-up's QR code: drawn about 260 px wide (280 with its white quiet zone), never wider than the card
+   or dialog it is in, square in either skin and either theme; it is a button that shows the code larger, over the
+   page (.sf-qr-large: above every dialog, a lifted one too, and below the session's stay-or-sign-out warning). */
+.sf-qr { display: block; margin: 0 auto var(--space-xs); padding: 0; border: 0; background: none; cursor: zoom-in;
+         max-width: 100%; line-height: 0; }
+.sf-qr img { display: block; width: 280px; max-width: 100%; height: auto; aspect-ratio: 1 / 1; background: #fff;
+             padding: 10px; }
+.sf-qr:focus-visible { outline: 3px solid var(--primary, var(--brand-secondary, #2563eb)); outline-offset: 2px; }
+.sf-qr-hint { text-align: center; }
+.sf-qr-large { position: fixed; inset: 0; z-index: 10100; display: flex; flex-direction: column; align-items: center;
+               justify-content: center; gap: var(--space-md); padding: var(--space-md); background: rgba(0, 0, 0, .75);
+               cursor: zoom-out; }
+.sf-qr-large img { display: block; width: min(560px, 90vw, calc(90vh - 6rem)); height: auto; aspect-ratio: 1 / 1;
+                   background: #fff; padding: 16px; }
+
 /* Single sign-on: the provider buttons on the sign-in page (a long name wraps instead of being cut on a phone),
    the status beside a provider and what a save said in Settings, the Link buttons in Your account, and an identity's
    line there (a long address or name wraps instead of pushing the Unlink button off a phone's screen). */
