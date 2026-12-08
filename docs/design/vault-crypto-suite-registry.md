@@ -22,9 +22,11 @@ The registry gives every construction:
 - the **source** files that implement it.
 
 It also **reserves** ids and names for suites that no build implements yet: the hybrid ML-KEM-1024
-and P-384 key type and its wraps, pure ML-KEM, HQC, post-quantum and classical signatures, and the
-next private-key envelope, sealed-secret and fingerprint formats. Their names are fixed before any
-code depends on them, and the readers refuse to treat a reserved suite as usable.
+and P-384 key type and its wraps, pure ML-KEM, HQC, post-quantum and classical signatures, the
+next private-key envelope, sealed-secret and fingerprint formats, and the SHA-384 and SHA-512
+successors of the zero-knowledge name index, the Standard-vault content format and key seals, the
+stored password hash and the audit chain. Their names are fixed before any code depends on them, and
+the readers refuse to treat a reserved suite as usable.
 
 It also lists what the vault verifies but never makes: the algorithms a passkey may sign with and
 those a single sign-on provider may sign its tokens with, each in a kind of its own, and the PKCE
@@ -217,8 +219,9 @@ be switched on, a writer flag is a deployment decision, and no status makes a st
 unreadable. A suite that must stop being written becomes `deprecated` or `disabled`; it is never
 removed.
 
-**Never changed:** an id, a name, a kind, a label once written, a param of a suite in use. A suite
-that needs any of those to differ is a new suite with a new id and name.
+**Never changed:** an id, a name, a kind, a label once written, a param of a suite in use, and the
+algorithms of a reserved suite's components. A suite that needs any of those to differ is a new suite
+with a new id and name. A reserved suite's summary and specs may still be made more exact.
 
 ## 10. Tests
 
@@ -226,7 +229,7 @@ that needs any of those to differ is a new suite with a new id and name.
 |---|---|
 | `tests/test_crypto_suites.py` | The Python reader loads the shipped file, refuses a file that breaks any one rule, with a message that names the rule, refuses JSON with a repeated key, a non-number, bad bytes or an oversized file, and stops the import of a copy of the module given a broken file. |
 | `tests/test_crypto_suites_js.py` | The browser reader refuses the same broken files with the same messages, stops loading when its copy is broken, and hands out a view nothing can change. |
-| `tests/test_crypto_suites_drift.py` | The browser's copy is the file byte for byte; the two readers' views are equal and are the file; `key_wrap_algorithms` knows exactly the registry's wrap labels; every string param is in a source the suite names; every shipped entry is pinned and unchanged. |
+| `tests/test_crypto_suites_drift.py` | The browser's copy is the file byte for byte; the two readers' views are equal and are the file; `key_wrap_algorithms` knows exactly the registry's wrap labels; every string param is in a source the suite names; every shipped entry is pinned and unchanged; every reserved entry's algorithms are pinned and unchanged. |
 | `tests/test_key_wrap_algorithms_registry_view.py` | Every constant and set of `key_wrap_algorithms`, and `classify()` over every label and a set of unknown values, pinned to the values the module had before it became a view. |
 | `tests/test_crypto_suites_sign_in.py` | The passkey algorithms of the settings, the service, the routes and the configuration default, the algorithms a provider may sign its tokens with, and the PKCE method the vault sends and checks are each exactly the registry's, whichever side moves; each suite's RSA key floor is the code's; a key of each listed passkey algorithm is registered and signs in. |
 | `tests/test_crypto_suites_new_entry.py` | A suite added to a copy of the registry, and a new kind, reach both readers and the key-wrap view with no code edit; a second writer for a kind is refused. |

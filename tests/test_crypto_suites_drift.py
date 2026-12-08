@@ -8,10 +8,12 @@ writes. Each test here fails on a different way for them to drift apart:
   * the two readers build different views, or a view that is not the file;
   * a label key_wrap_algorithms knows is not in the registry, or is there under another kind;
   * a label, salt or info string the registry records is not in the source that writes it;
-  * an id, a name, a kind or a label that has shipped changes or disappears.
+  * an id, a name, a kind or a label that has shipped changes or disappears;
+  * a reserved entry comes to name other algorithms.
 
-The last is what "never reused, never changes meaning" means in practice: PINNED below lists every
-entry. Adding a suite adds a line there; changing a line there is a change of meaning, and it shows.
+The last two are what "never reused, never changes meaning" means in practice: PINNED below lists every
+entry, and RESERVED_ALGS the algorithms of every reserved one. Adding a suite adds a line there; changing
+a line there is a change of meaning, and it shows.
 """
 
 from __future__ import annotations
@@ -65,11 +67,13 @@ PINNED = {
     "0x0311": ("dv-content-server-fernet-stream", "content-server", None),
     "0x0312": ("dv-content-server-gcm-0x10", "content-server", None),
     "0x0313": ("dv-content-server-gcm-0x20", "content-server", None),
+    "0x0314": ("dv-content-server-gcm-sha384", "content-server", None),
     "0x0321": ("dv-content-staging-gcm-v1", "content-staging", None),
     "0x0401": ("dv-name-zk-gcm-v1", "name-zk", "zk1:"),
     "0x0402": ("dv-name-zk-gcm-v2", "name-zk", "zk2:"),
     "0x0411": ("dv-name-index-zk-dek-v1", "name-index-zk", None),
     "0x0412": ("dv-name-index-zk-idxkey-v1", "name-index-zk", None),
+    "0x0413": ("dv-name-index-zk-sha384-v2", "name-index-zk", None),
     "0x0501": ("dv-envelope-legacy", "envelope", None),
     "0x0502": ("dv-envelope-v1", "envelope", None),
     "0x0503": ("dv-envelope-v2", "envelope", None),
@@ -77,6 +81,7 @@ PINNED = {
     "0x0512": ("dv-envkdf-pbkdf2-sha512", "envelope-kdf", None),
     "0x0513": ("dv-envkdf-argon2id", "envelope-kdf", None),
     "0x0601": ("dv-pwhash-argon2id-v19", "password-hash", "$argon2id$v=19$"),
+    "0x0602": ("dv-pwhash-pbkdf2-sha512", "password-hash", None),
     "0x0701": ("dv-proof-key-change-v1", "proof", None),
     "0x0702": ("dv-proof-registration-v1", "proof", None),
     "0x0703": ("dv-proof-key-update-v1", "proof", None),
@@ -96,6 +101,8 @@ PINNED = {
     "0x0812": ("dv-sealed-secret-aes256gcm-v1", "sealed-secret", None),
     "0x0821": ("dv-vault-key-seal-password-v1", "vault-key-seal", "password"),
     "0x0822": ("dv-vault-key-seal-master-v1", "vault-key-seal", "master_key"),
+    "0x0823": ("dv-vault-key-seal-password-v2", "vault-key-seal", None),
+    "0x0824": ("dv-vault-key-seal-master-v2", "vault-key-seal", None),
     "0x0831": ("dv-config-seal-pbkdf2-fernet", "config-seal", None),
     "0x0901": ("dv-mac-name-index-server-v1", "keyed-hash", None),
     "0x0902": ("dv-mac-upload-marker-lock-v1", "keyed-hash", None),
@@ -114,6 +121,7 @@ PINNED = {
     "0x0a03": ("dv-jwt-hs512", "session-token", "HS512"),
     "0x0a11": ("dv-totp-sha1", "otp", None),
     "0x0b01": ("dv-audit-chain-v1", "audit-chain", None),
+    "0x0b02": ("dv-audit-chain-v2", "audit-chain", None),
     "0x0b11": ("dv-resume-frame-mac-v1", "resume-mac", None),
     "0x0c01": ("dv-sig-ecdsa-p384-sha384", "signature", None),
     "0x0c02": ("dv-sig-mldsa65", "signature", None),
@@ -127,6 +135,40 @@ PINNED = {
     "0x0c21": ("dv-oidc-rs256", "oidc-signature", None),
     "0x0c22": ("dv-oidc-ps256", "oidc-signature", None),
     "0x0c23": ("dv-oidc-es256", "oidc-signature", None),
+}
+
+# Every reserved entry: id -> the algorithms of its components, in order. A reserved entry holds its name for a
+# design whose algorithms are chosen; the suite that implements it keeps them, and other algorithms are another
+# entry. Add a line per reserved entry; never edit one.
+RESERVED_ALGS = {
+    "0x0102": ("MLKEM1024-P384",),
+    "0x0103": ("ML-KEM-768 with X25519",),
+    "0x0104": ("ML-KEM-768",),
+    "0x0105": ("ML-KEM-1024",),
+    "0x0106": ("HQC",),
+    "0x0204": ("MLKEM1024-P384", "HKDF-SHA384", "AES-256-GCM"),
+    "0x0213": ("MLKEM1024-P384", "HKDF-SHA384", "AES-256-GCM"),
+    "0x0223": ("MLKEM1024-P384", "HKDF-SHA384", "AES-256-GCM"),
+    "0x0232": ("MLKEM1024-P384", "HKDF-SHA384", "AES-256-GCM"),
+    "0x0242": ("MLKEM1024-P384", "HKDF-SHA384", "AES-256-GCM"),
+    "0x0314": ("HKDF-SHA384", "AES-256-GCM"),
+    "0x0413": ("HKDF-SHA384", "HMAC-SHA384"),
+    "0x0503": ("named by an envelope-kdf suite", "AES-256-GCM"),
+    "0x0512": ("PBKDF2-HMAC-SHA512",),
+    "0x0513": ("Argon2id",),
+    "0x0602": ("PBKDF2-HMAC-SHA512",),
+    "0x0704": ("MLKEM1024-P384", "HKDF-SHA384", "HMAC-SHA384"),
+    "0x0723": ("SHA-384",),
+    "0x0812": ("AES-256-GCM",),
+    "0x0823": ("PBKDF2-HMAC-SHA512", "AES-256-GCM"),
+    "0x0824": ("AES-256-GCM",),
+    "0x0b02": ("SHA-384", "HMAC-SHA384", "HKDF-SHA384"),
+    "0x0c01": ("ECDSA P-384 with SHA-384",),
+    "0x0c02": ("ML-DSA-65",),
+    "0x0c03": ("ML-DSA-87",),
+    "0x0c04": ("ML-DSA-65 with ECDSA P-384",),
+    "0x0c05": ("SLH-DSA",),
+    "0x0c06": ("FN-DSA",),
 }
 
 # The registry kinds key_wrap_algorithms serves, and the set of labels it accepts for each.
@@ -335,3 +377,17 @@ def test_the_pins_reuse_no_id_name_or_label():
     names = [p[0] for p in PINNED.values()]
     labels = [p[2] for p in PINNED.values() if p[2] is not None]
     assert len(set(names)) == len(names) and len(set(labels)) == len(labels)
+
+
+def test_no_reserved_entry_came_to_name_other_algorithms():
+    now = {s.id: tuple(c.alg for c in s.components) for s in crypto_suites.REGISTRY.suites}
+    for suite_id, algs in RESERVED_ALGS.items():
+        assert suite_id in now, f"{suite_id} was removed; an entry stays, with its status changed"
+        assert now[suite_id] == algs, (f"{suite_id} {PINNED[suite_id][0]} named {algs} and now names "
+                                       f"{now[suite_id]}: other algorithms are another entry")
+
+
+def test_every_reserved_entry_has_its_algorithms_pinned():
+    reserved = {s.id for s in crypto_suites.REGISTRY.suites if s.status == "reserved"}
+    unpinned = sorted(reserved - set(RESERVED_ALGS))
+    assert not unpinned, f"pin the algorithms of these reserved entries in RESERVED_ALGS: {unpinned}"

@@ -527,6 +527,11 @@ const CryptoSuites = (() => {
       "source": ["app/core/security.py"]
     },
     {
+      "id": "0x0314", "name": "dv-content-server-gcm-sha384", "kind": "content-server", "status": "reserved",
+      "summary": "Reserved for a Standard-vault content format whose per-file keys are derived with HKDF-SHA384, its records sealed with AES-256-GCM. Nothing reads or writes it.",
+      "components": [{"role": "kdf", "alg": "HKDF-SHA384", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}]
+    },
+    {
       "id": "0x0321", "name": "dv-content-staging-gcm-v1", "kind": "content-staging", "status": "preferred",
       "summary": "A staged upload chunk: AES-256-GCM records under a per-session key derived from the deployment key, each bound to the session, the chunk and the record.",
       "components": [{"role": "kdf", "alg": "HKDF-SHA256", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}],
@@ -562,6 +567,11 @@ const CryptoSuites = (() => {
       "components": [{"role": "kdf", "alg": "HKDF-SHA256", "spec": "RFC 5869"}, {"role": "mac", "alg": "HMAC-SHA256", "spec": "RFC 2104"}],
       "params": {"hkdf_salt": "dv-zk-name-bi-idxkey-v1"},
       "source": ["static/js/ecc_crypto.js"]
+    },
+    {
+      "id": "0x0413", "name": "dv-name-index-zk-sha384-v2", "kind": "name-index-zk", "status": "reserved",
+      "summary": "Reserved for the next keyed index of zero-knowledge names: HMAC-SHA384 under a key derived with HKDF-SHA384. Nothing reads or writes it.",
+      "components": [{"role": "kdf", "alg": "HKDF-SHA384", "spec": "RFC 5869"}, {"role": "mac", "alg": "HMAC-SHA384", "spec": "RFC 2104"}]
     },
     {
       "id": "0x0501", "name": "dv-envelope-legacy", "kind": "envelope", "status": "preferred",
@@ -607,6 +617,11 @@ const CryptoSuites = (() => {
       "components": [{"role": "password-hash", "alg": "Argon2id", "spec": "RFC 9106"}],
       "params": {"time_cost": 3, "memory_cost": 65536, "parallelism": 4, "hash_len": 32, "salt_len": 16},
       "source": ["app/core/security.py"]
+    },
+    {
+      "id": "0x0602", "name": "dv-pwhash-pbkdf2-sha512", "kind": "password-hash", "status": "reserved",
+      "summary": "Reserved for PBKDF2 with HMAC-SHA512 as a stored password hash, beside Argon2id. Nothing reads or writes it.",
+      "components": [{"role": "password-hash", "alg": "PBKDF2-HMAC-SHA512", "spec": "RFC 8018"}]
     },
     {
       "id": "0x0701", "name": "dv-proof-key-change-v1", "kind": "proof", "status": "preferred",
@@ -743,6 +758,16 @@ const CryptoSuites = (() => {
       "source": ["app/core/vault_key_utils.py"]
     },
     {
+      "id": "0x0823", "name": "dv-vault-key-seal-password-v2", "kind": "vault-key-seal", "status": "reserved",
+      "summary": "Reserved for a password-protected Standard vault's key sealed with AES-256-GCM under a key derived from the vault password with PBKDF2-HMAC-SHA512. Nothing reads or writes it.",
+      "components": [{"role": "kdf", "alg": "PBKDF2-HMAC-SHA512", "spec": "RFC 8018"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}]
+    },
+    {
+      "id": "0x0824", "name": "dv-vault-key-seal-master-v2", "kind": "vault-key-seal", "status": "reserved",
+      "summary": "Reserved for a Standard vault's key with no password, sealed with AES-256-GCM under the master key. Nothing reads or writes it.",
+      "components": [{"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}]
+    },
+    {
       "id": "0x0831", "name": "dv-config-seal-pbkdf2-fernet", "kind": "config-seal", "status": "preferred",
       "summary": "A value of the optional encrypted environment file, sealed with Fernet under a key derived from the master password and its salt.",
       "components": [{"role": "kdf", "alg": "PBKDF2-HMAC-SHA256", "spec": "RFC 8018"}, {"role": "aead", "alg": "Fernet (AES-128-CBC with HMAC-SHA256)", "spec": "Fernet specification"}],
@@ -863,6 +888,11 @@ const CryptoSuites = (() => {
       "components": [{"role": "hash", "alg": "SHA-256", "spec": "FIPS 180-4"}, {"role": "mac", "alg": "HMAC-SHA256", "spec": "RFC 2104"}, {"role": "kdf", "alg": "HKDF-SHA256", "spec": "RFC 5869"}],
       "params": {"format": 1, "key_salt": "dockvault-audit-chain-key-v1", "key_info": "audit-chain-v1"},
       "source": ["app/core/audit_chain_format.py"]
+    },
+    {
+      "id": "0x0b02", "name": "dv-audit-chain-v2", "kind": "audit-chain", "status": "reserved",
+      "summary": "Reserved for audit chain format 2: SHA-384 links over each record and the link before it, and an HMAC-SHA384 over each link, under a key derived with HKDF-SHA384. Nothing reads or writes it.",
+      "components": [{"role": "hash", "alg": "SHA-384", "spec": "FIPS 180-4"}, {"role": "mac", "alg": "HMAC-SHA384", "spec": "RFC 2104"}, {"role": "kdf", "alg": "HKDF-SHA384", "spec": "RFC 5869"}]
     },
     {
       "id": "0x0b11", "name": "dv-resume-frame-mac-v1", "kind": "resume-mac", "status": "preferred",
