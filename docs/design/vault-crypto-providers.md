@@ -15,9 +15,9 @@ library. Code that uses a suite asks the providers for it and calls what comes b
   wrong answer is not used;
 - a second implementation can run beside the first and compare every answer it can compare.
 
-The providers implement exactly the algorithms the server uses today, the way it calls them today: P-384
-ECDH, HKDF-SHA256, HMAC-SHA256 and AES-256-GCM, over pyca's `cryptography`. Nothing a provider writes or
-accepts differs from what the code wrote and accepted before it went through a provider.
+The providers implement P-384 ECDH, HKDF-SHA256, HMAC-SHA256 and AES-256-GCM over pyca's `cryptography`,
+the way the server calls them today. Nothing a provider writes or accepts differs from what the code wrote
+and accepted before it went through a provider. Section 9 says which server code goes through them.
 
 ## 2. What a provider offers
 
@@ -172,9 +172,12 @@ its own refusals of a key, with their messages, in the order it made them before
 are still SHA-256 from Python's standard library, and the comparison of two MACs is still
 `hmac.compare_digest`: neither is a suite component a provider implements.
 
-The rest of the server's cryptography does not go through a provider yet: the sealing of stored
-secrets and of challenges, server-side content encryption, session tokens, password hashing, field
-seals and keyed lookups. Its algorithms are not suites of the registry, or not of a kind it has.
+The rest of the server's cryptography does not go through a provider yet, although the registry
+names most of it: server-side content encryption and upload staging, field seals, sealed secrets,
+the vault-key and configuration seals, keyed hashes, digests, session tokens, password hashing,
+one-time codes, and the signatures checked for passkeys and single sign-on. Each of those still calls
+its library directly. Moving one is a change of its own, held to frozen outputs of that code the way
+`tests/test_server_proof_outputs.py` holds the proofs.
 
 A provider that fails its self-test at start does not stop the server: each proof that needs it
 refuses when it runs, with `UnsupportedSuite`, which the proof's check turns into a refusal.
