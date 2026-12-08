@@ -5,8 +5,8 @@ which rows an UPDATE changes, which rows a DELETE removes. A recording fake that
 results cannot fail when a filter is dropped from a query; this one can, because it evaluates the
 SQLAlchemy criteria the code under test builds against the rows it holds, the way the database would
 for the small set of expressions these paths use: comparisons, IS [NOT] NULL, IN (a list or a
-``select()``), AND, OR, true/false, with SQL's three-valued logic; and an UPDATE that counts a
-column up (``n = n + 1``, or ``n = coalesce(n, 0) + 1``).
+``select()``), AND, OR, true/false, with SQL's three-valued logic; ``lower()`` of a value; and an UPDATE that
+counts a column up (``n = n + 1``, or ``n = coalesce(n, 0) + 1``).
 
 Rows are plain objects (``types.SimpleNamespace`` is enough) filed under their model class::
 
@@ -137,6 +137,11 @@ class MemoryDB:
             # The first of its arguments that is not NULL, as in SQL.
             values = (self.value(arg, row) for arg in expr.clauses.clauses)
             return next((v for v in values if v is not None), None)
+        if isinstance(expr, functions.FunctionElement) and expr.name == "lower":
+            # Folded to lower case (NULL stays NULL), as in SQL: here Python's folding, the database's own there.
+            (arg,) = expr.clauses.clauses
+            folded = self.value(arg, row)
+            return None if folded is None else folded.lower()
         if isinstance(expr, ScalarSelect):
             expr = expr.element
         if isinstance(expr, Select):

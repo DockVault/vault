@@ -1236,7 +1236,7 @@ def test_a_chosen_username_is_refused_when_taken_or_for_an_invitation_that_names
     waiting = _invite(capsys, "--username", "dora", email="dora@example.com")
     assert _rows(w, "account_invitations", username="carol")[0]["username_drawn"] is None
     _accepting(monkeypatch, invitations_on=True)
-    # An account's username, compared byte for byte; another invitation still waiting holds its name too.
+    # An account's username, in any case; another invitation still waiting holds its name too.
     for chosen in ("bob", "dora"):
         with pytest.raises(api.HTTPException) as refused:
             _accept_as(w, drawn["token"], username=chosen)
@@ -1255,11 +1255,13 @@ def test_a_chosen_username_is_refused_when_taken_or_for_an_invitation_that_names
             api.InviteAccept(password=PASSWORD, username=bad)
         with pytest.raises(ValidationError):
             api.SignupRequest(username=bad, password=PASSWORD)
-    # Byte for byte, as sign-in compares: another case is another name.
+    # In any case: "Bob" would read as bob's, so it is taken too, and so is "DORA", the name of an invitation still
+    # waiting (sign-in still compares byte for byte: app/core/username_identity.py).
     with w.factory() as db:
         inv = db.query(m.AccountInvitation).filter(m.AccountInvitation.username == drawn["username"]).first()
         assert api._chosen_username_refusal(db, inv, "bob") == "username_taken"
-        assert api._chosen_username_refusal(db, inv, "Bob") is None
+        assert api._chosen_username_refusal(db, inv, "Bob") == "username_taken"
+        assert api._chosen_username_refusal(db, inv, "DORA") == "username_taken"
         assert api._chosen_username_refusal(db, inv, "fresh") is None
         # A name that is an account's address is refused as a taken one is, and counted as one (the form refuses
         # "@", so only a caller that skips it reaches this). Mutation: that refusal left out of the count, caught below.

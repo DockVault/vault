@@ -23,6 +23,12 @@ refused. Without the turn both counted the same free place, and the deployment h
   * two acceptances of invitations whose usernames the host drew, both choosing one name: one account is made, the
     other is told sign-up's words for the race; and the second, waiting for the first's name past its connection's
     lock timeout, is answered busy (503, with Retry-After), not 500; so is a sign-up that waits for that name;
+  * two paths that make one name in two cases at once, where the plan sets no limit: two sign-ups ("Bob", "bob"),
+    two acceptances that choose "Dora" and "dora", a sign-up and an administrator's create ("carol", "Carol"). The
+    first is held under the places' turn once it has judged its name; the second, whose write goes through (another
+    name, byte for byte), waits for the turn, finds the first's name under it, and is refused in the words of a name
+    taken at the same moment; two other names are both made, one after the other;
+  * what judging a username in any case costs with 10,000 accounts (reported, with its plan);
   * what counting the places costs with 500 and with 10,000 accounts and invitations, before and after the indexes
     the start makes for it (reported, with each plan).
 
@@ -153,8 +159,9 @@ def _places(url):
 
 # One path, through the real code, as a web worker or the host command runs it. Given a file and a hold, it is held
 # there until that file exists: "count:N" once the places are counted the N-th time, "turn:N" just before the places'
-# turn is asked for the N-th time, "zk:N" once the zero-knowledge vaults are counted the N-th time. It writes the file
-# named with ".held" added when it is held.
+# turn is asked for the N-th time, "zk:N" once the zero-knowledge vaults are counted the N-th time, "name:N" once the
+# username of the account it makes is judged under the places' turn the N-th time. It writes the file named with
+# ".held" added when it is held.
 _PATH = textwrap.dedent('''
     import asyncio, json, os, sys, time, uuid
     sys.path[:0] = [@ROOT@, @TESTS@]
@@ -216,6 +223,8 @@ _PATH = textwrap.dedent('''
             host_accounts.take_the_places_turn = at(int(n), host_accounts.take_the_places_turn, before=True)
         elif point == "zk":
             api._zk_vault_count = at(int(n), api._zk_vault_count)
+        elif point == "name":
+            host_accounts._name_kept = at(int(n), host_accounts._name_kept)
 
     def endpoint(f):
         while hasattr(f, "__wrapped__"):
@@ -740,6 +749,126 @@ def test_a_sign_up_that_waits_for_an_acceptances_username_past_its_lock_timeout_
         assert c.execute(text("SELECT details->>'reason' FROM audit_logs WHERE action = 'account_self_signup_failed'")
                          ).scalars().all() == ["busy"]
     engine.dispose()
+
+
+# --------------------------------------------------------------------------- one name in two cases at once
+
+def _signup_failures(url):
+    engine = create_engine(url)
+    try:
+        with engine.begin() as c:
+            return c.execute(text("SELECT details->>'reason' FROM audit_logs "
+                                  "WHERE action = 'account_self_signup_failed'")).scalars().all()
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.docker
+def test_two_sign_ups_for_one_name_in_two_cases_at_once_make_one_account(url, tmp_path):
+    """No limit on the accounts. "Bob" is held under the places' turn once its name is judged; "bob" writes its
+    account (another name, byte for byte: the unique index lets it through) and waits for the turn. Then "Bob"
+    commits; "bob" finds it under the turn and is told the words of a name taken at the same moment, nothing of it
+    written. Mutations: the judgment under the turn left out: both made; the turn not taken where the plan sets no
+    limit: "Bob" held no turn and both were made; each caught."""
+    _people(url, ("root", "ADMIN", True, False))
+    answers, took, waited = _at_once(url, tmp_path, dict(kind="signup", name="Bob", cap=-1, hold="name:1"),
+                                     dict(kind="signup", name="bob", cap=-1), PLACES)
+    assert took and waited, ("the first held the turn, and the second waited for it", took, waited, answers)
+    assert answers[0] == {"ok": True, "username": "Bob"}
+    assert answers[1] == {"ok": False, "status": 400, "detail": "That username or email is already in use.",
+                          "retry_after": None}
+    assert _usernames(url) == ["Bob", "root"]
+    assert _signup_failures(url) == ["race_conflict"]
+    shapes = _order_kept(tmp_path)
+    assert shapes and all(_ends_at_the_places_turn(shape) for shape in shapes), shapes
+
+
+@pytest.mark.docker
+def test_two_acceptances_that_choose_one_name_in_two_cases_at_once_make_one_account(url, tmp_path):
+    from app.api.api_server import CHOSEN_USERNAME_RACE_WORDS
+    storage = tmp_path / "storage"
+    storage.mkdir()
+    one, two = _two_invitations_with_drawn_names(url, storage)
+    answers, took, waited = _at_once(url, tmp_path,
+                                     dict(kind="accept", token=one, username="Dora", cap=-1, hold="name:1"),
+                                     dict(kind="accept", token=two, username="dora", cap=-1), PLACES)
+    assert took and waited, ("the first held the turn, and the second waited for it", took, waited, answers)
+    assert answers[0] == {"ok": True, "username": "Dora"}
+    assert answers[1] == {"ok": False, "status": 400, "detail": CHOSEN_USERNAME_RACE_WORDS, "retry_after": None}
+    assert _usernames(url) == ["Dora", "root"]
+    assert _accept_failures(url) == ["race_conflict"]
+    assert _places(url) == (2, 1), "the second's invitation is still waiting to be used"
+    shapes = _order_kept(tmp_path)
+    assert shapes and all(_ends_at_the_places_turn(shape) for shape in shapes), shapes
+
+
+@pytest.mark.docker
+def test_an_administrators_create_for_a_name_a_sign_up_holds_in_another_case_is_refused(url, tmp_path):
+    _people(url, ("root", "ADMIN", True, False))
+    answers, took, waited = _at_once(url, tmp_path, dict(kind="signup", name="carol", cap=-1, hold="name:1"),
+                                     dict(kind="create", name="Carol", cap=-1), PLACES)
+    assert took and waited, ("the first held the turn, and the second waited for it", took, waited, answers)
+    assert answers[0] == {"ok": True, "username": "carol"}
+    assert answers[1] == {"ok": False, "status": 400, "retry_after": None, "detail": (
+        "Username 'Carol' already exists as 'carol': two usernames may not differ only in upper and lower case")}
+    assert _usernames(url) == ["carol", "root"]
+    shapes = _order_kept(tmp_path)
+    assert shapes and all(_ends_at_the_places_turn(shape) for shape in shapes), shapes
+
+
+@pytest.mark.docker
+def test_the_control_two_sign_ups_for_two_names_at_once_are_both_made_one_after_the_other(url, tmp_path):
+    _people(url, ("root", "ADMIN", True, False))
+    answers, took, waited = _at_once(url, tmp_path, dict(kind="signup", name="erin", cap=-1, hold="name:1"),
+                                     dict(kind="signup", name="finn", cap=-1), PLACES)
+    assert took and waited, ("the first held the turn, and the second waited for it", took, waited, answers)
+    assert answers == [{"ok": True, "username": "erin"}, {"ok": True, "username": "finn"}]
+    assert _usernames(url) == ["erin", "finn", "root"]
+
+
+@pytest.mark.docker
+def test_what_judging_a_username_in_any_case_costs_with_ten_thousand_accounts(pg, capsys):
+    """Every account made judges its name under the places' turn, which the next one waits for. There is no index on
+    lower(username): the accounts are read whole. Reported, and held under the places' own budget."""
+    from app.core.username_identity import username_holder
+    url = _database(pg, tables=[m.User.__table__, m.AccountInvitation.__table__])
+    engine = create_engine(url)
+    vacuum = create_engine(url, isolation_level="AUTOCOMMIT")
+    statements = []
+
+    def seen(_conn, _cursor, statement, parameters, _context, _many):
+        statements.append((statement, parameters))
+    try:
+        _fill(engine, 10_000)
+        with vacuum.connect() as c:
+            c.execute(text("VACUUM ANALYZE users"))
+        db = sessionmaker(bind=engine)()
+        try:
+            for _ in range(5):
+                username_holder(db, "U5000")
+            times = []
+            for _ in range(60):
+                started = time.perf_counter()
+                held = username_holder(db, "U5000")
+                times.append((time.perf_counter() - started) * 1000)
+            event.listen(engine, "before_cursor_execute", seen)
+            username_holder(db, "U5000")
+            event.remove(engine, "before_cursor_execute", seen)
+            statement, parameters = statements[-1]
+            plan = [r[0] for r in db.connection().exec_driver_sql("EXPLAIN ANALYZE " + statement, parameters)]
+        finally:
+            db.close()
+    finally:
+        engine.dispose()
+        vacuum.dispose()
+    median = statistics.median(times)
+    scans = [line.strip().lstrip("-> ").split("  (")[0] for line in plan if "Scan" in line]
+    with capsys.disabled():
+        print()
+        print(f"username_holder, 10000 accounts, no index on lower(username): median {median:.3f} ms, slowest "
+              f"{max(times):.3f} ms; scans: {'; '.join(scans)}")
+    assert held == "u5000"
+    assert median < BUDGET_MS, median
 
 
 # --------------------------------------------------------------------------- what counting costs

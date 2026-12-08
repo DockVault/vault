@@ -658,7 +658,8 @@ def _create_account(db, row, answer: ProviderAnswer, policy: dict):
         raise Refusal(USERNAME_UNAVAILABLE, "race_conflict")
     grant_default_permissions_for_role(str(user.id), user.role, db, commit=False)
     identity = link_identity(db, row, user, answer, linked_by="jit")
-    # The place the account takes is taken by the caller, last, just before its commit (take_its_place).
+    # The place the account takes is taken by the caller, last, just before its commit (take_its_place), its username
+    # judged again there in any case.
     return Resolution(user, identity, created=True, linked_now=True, linked_by="jit")
 
 
@@ -706,8 +707,10 @@ def _admitted_address(db, answer: ProviderAnswer, policy: dict, account_policy: 
 
 def username_for(db, row, answer: ProviderAnswer) -> Optional[str]:
     """The username a new account gets: the provider's username claim when it passes the account rules, else the
-    verified address's local part, else the subject shortened; on a collision a numeric suffix (``-2``, ``-3``).
-    None when nothing usable comes out of that (the person is asked to be invited)."""
+    verified address's local part, else the subject shortened; on a collision a numeric suffix (``-2``, ``-3``). A
+    collision is in any case: "Bob" from the provider where "bob" has an account is "Bob-2"
+    (app/core/username_identity.py). None when nothing usable comes out of that (the person is asked to be
+    invited)."""
     candidates = []
     preferred = answer.claims.get(claim_name(row, "username", "preferred_username"))
     if isinstance(preferred, str):
@@ -744,8 +747,8 @@ def _username_base(raw) -> Optional[str]:
 
 def _username_taken(db, name: str) -> bool:
     from app.core.email_identity import email_in_use
-    from app.core.models import User
-    if db.query(User.id).filter(User.username == name).first() is not None:
+    from app.core.username_identity import username_in_use
+    if username_in_use(db, name):      # in any case: "Bob" is not made beside "bob"
         return True
     return email_in_use(db, name)      # a username that is someone's address would shadow them at the sign-in
 
@@ -906,6 +909,8 @@ def judge_invitation(db, row, answer: ProviderAnswer, invitation_id, *, lock: bo
         if why is not None:
             raise Refusal(chosen_username_reason(why), why)
         account_username = username
+    elif api._invitation_name_held(db, inv):            # its own name, an account's in another case
+        raise Refusal(INVITATION_UNUSABLE, "username_taken")
     if subject_owner(db, row, answer) is not None:
         raise Refusal(ALREADY_LINKED, "subject_linked_elsewhere")     # the same subject, pinned to another tenant
     policy = policy_of(row)
@@ -1018,13 +1023,26 @@ def take_its_place(db, found: Resolution) -> None:
     made uses the place its invitation held: refused only when the active accounts, this one counted, would be more
     than the plan allows (an invitation made when invitations held no place). Nothing for an account that was not
     made here. Raises :class:`Refusal`, with the transaction rolled back: ``BUSY`` (:data:`PLACES_BUSY`) when the
-    turn was held for longer than a sign-in waits, ``ACCOUNT_LIMIT`` when no place is left."""
+    turn was held for longer than a sign-in waits, ``ACCOUNT_LIMIT`` when no place is left.
+
+    Under the turn the account's username is judged again, in any case (app/core/username_identity.py): an account
+    made meanwhile may hold it in another case. Refused then as a name taken byte for byte is at the account's write:
+    ``USERNAME_UNAVAILABLE`` for an account made just in time (its next sign-in draws a free name: username_for),
+    ``USERNAME_TAKEN`` for a name the person chose, ``INVITATION_UNUSABLE`` for the invitation's own. The account
+    is not given another name under the turn: that would write its row after the places' turn, which the order of
+    the locks keeps last (app/services/sign_in.py)."""
     from fastapi import HTTPException
+    from app.core import host_accounts
     if not found.created:
         return
+    invited_as = found.invitation.username if found.invitation is not None else None
     try:
         _api()._enforce_user_cap(db, own="acceptance" if found.invitation is not None else "account", written=True,
-                                 signing_in=True)
+                                 signing_in=True, account=found.user)
+    except host_accounts.NameTaken as taken:
+        if invited_as is None:
+            raise Refusal(USERNAME_UNAVAILABLE, "race_conflict")
+        raise Refusal(USERNAME_TAKEN if taken.name != invited_as else INVITATION_UNUSABLE, "race_conflict")
     except HTTPException as refused:
         raise Refusal(BUSY, PLACES_BUSY) if refused.status_code == 503 else Refusal(ACCOUNT_LIMIT, "user_cap")
 
