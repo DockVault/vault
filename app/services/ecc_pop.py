@@ -17,33 +17,26 @@ challenge — it never touches a user private key or a vault DEK (the zero-knowl
 invariant), which is why it lives here and not in app/services/ecc_crypto_service.py.
 """
 import base64
-import hashlib
 import hmac
 import os
 
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+from app.core import crypto_providers
+from app.core.crypto_providers import OtherKeyType, uses
 
 # Must match static/js/ecc_crypto.js computeRegistrationPoP + the tests' Python mirror.
 _HKDF_SALT = b"dv-ecc-pop-v1"
 _HKDF_INFO = b"registration-pop"
-_CURVE = ec.SECP384R1()
+# The curve, the key derivation and the MAC are the registry suite's, through the crypto providers.
+_SUITE = uses.REGISTRATION_PROOF
 
 
 def generate_challenge():
     """A one-time challenge: (server ephemeral PRIVATE key PEM, ephemeral PUBLIC key PEM,
     nonce base64). The private PEM is stored server-side transiently and never leaves it."""
-    eph = ec.generate_private_key(_CURVE)
-    priv_pem = eph.private_bytes(
-        serialization.Encoding.PEM,
-        serialization.PrivateFormat.PKCS8,
-        serialization.NoEncryption(),
-    ).decode()
-    pub_pem = eph.public_key().public_bytes(
-        serialization.Encoding.PEM,
-        serialization.PublicFormat.SubjectPublicKeyInfo,
-    ).decode()
+    kem = crypto_providers.PROVIDERS.kem_for(_SUITE)
+    public, secret = kem.keygen()
+    priv_pem = kem.secret_to_pem(secret).decode()
+    pub_pem = kem.public_to_pem(public).decode()
     nonce_b64 = base64.b64encode(os.urandom(32)).decode()
     return priv_pem, pub_pem, nonce_b64
 
@@ -51,14 +44,19 @@ def generate_challenge():
 def _mac(server_priv_pem: str, user_public_pem: str, nonce_b64: str) -> bytes:
     """The expected HMAC: ECDH(server_ephemeral_private, user_public) -> HKDF -> HMAC over
     (nonce || user_public_pem). Raises on malformed key material (caller maps to a 400)."""
-    server_priv = serialization.load_pem_private_key(server_priv_pem.encode(), password=None)
-    user_pub = serialization.load_pem_public_key(user_public_pem.encode())
-    if not isinstance(user_pub, ec.EllipticCurvePublicKey):
-        raise ValueError("public key is not an EC key")
-    shared = server_priv.exchange(ec.ECDH(), user_pub)
-    mac_key = HKDF(algorithm=hashes.SHA256(), length=32, salt=_HKDF_SALT, info=_HKDF_INFO).derive(shared)
+    providers = crypto_providers.PROVIDERS
+    kem = providers.kem_for(_SUITE)
+    server_priv = kem.secret_from_pem(server_priv_pem.encode())
+    try:
+        user_pub = kem.public_from_pem(user_public_pem.encode())
+    except OtherKeyType as exc:
+        if not exc.elliptic_curve:
+            raise ValueError("public key is not an EC key") from exc
+        raise
+    shared = kem.decapsulate(server_priv, user_pub)
+    mac_key = providers.kdf_for(_SUITE).derive(shared, salt=_HKDF_SALT, info=_HKDF_INFO, length=32)
     msg = base64.b64decode(nonce_b64) + user_public_pem.encode()
-    return hmac.new(mac_key, msg, hashlib.sha256).digest()
+    return providers.mac_for(_SUITE).compute(mac_key, msg)
 
 
 def verify_pop(server_priv_pem: str, user_public_pem: str, nonce_b64: str, mac_b64: str) -> bool:
