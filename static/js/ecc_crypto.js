@@ -662,25 +662,20 @@ class ECCCryptoLibrary {
         const { vaultId, recipientUserId, dekEpoch } = context || {};
         const t = this._v2DirectTranscript(vaultId, recipientUserId, dekEpoch);
         try {
-            const ephemeral = await this._subtle().generateKey(
-                { name: 'ECDH', namedCurve: this.CURVE }, true, ['deriveBits']);
-            const shared = await this._subtle().deriveBits(
-                { name: 'ECDH', public: recipientPublicKey }, ephemeral.privateKey, 384);
+            const { kemOutput, shared } = await this._crypto().kem('wrap.direct').encapsulate(recipientPublicKey);
             const key = await this._deriveV2WrappingKey('wrap.direct', shared, t.info);
-            const raw = await this._subtle().exportKey('raw', vaultDEK);
+            const raw = await this._crypto().aead('name').exportRaw(vaultDEK);
             const nonce = this._randomBytes(12);
-            const ct = await this._subtle().encrypt(
-                { name: 'AES-GCM', iv: nonce, additionalData: t.aad, tagLength: 128 }, key, raw);
+            const ct = await this._crypto().aead('wrap.direct').seal(key, nonce, raw, t.aad);
             const out = this._concatBytes([t.header, nonce, new Uint8Array(ct)]);
             if (out.length !== this.V2_DIRECT_WRAP_BYTES) {
                 // Cannot happen with a 32-byte DEK; if it ever does, a wrap of the wrong length
                 // would be rejected by every reader, so fail here where the cause is visible.
                 this._fail(CRYPTO_ERROR_CODES.WRAP_FAILED, 'wrapVaultDEKV2.length');
             }
-            const ephRaw = await this._subtle().exportKey('raw', ephemeral.publicKey);
             return {
                 wrappedDEK: this._arrayBufferToBase64(out.buffer),
-                ephemeralPublicKey: this._arrayBufferToBase64(ephRaw),
+                ephemeralPublicKey: this._arrayBufferToBase64(kemOutput),
             };
         } catch (error) {
             throw _coerceCryptoError(error, CRYPTO_ERROR_CODES.WRAP_FAILED, 'wrapVaultDEKV2');
@@ -719,21 +714,18 @@ class ECCCryptoLibrary {
             this._fail(CRYPTO_ERROR_CODES.WRAP_INVALID, 'unwrapVaultDEK.v2.curve');
         }
         try {
-            const shared = await this._subtle().deriveBits(
-                { name: 'ECDH', public: ephemeralPublicKey }, userPrivateKey, 384);
+            const shared = await this._crypto().kem('wrap.direct').decapsulate(userPrivateKey, ephemeralPublicKey);
             const key = await this._deriveV2WrappingKey('wrap.direct', shared, t.info);
             const nonce = wrappedBytes.slice(8, 20);
             const body = wrappedBytes.slice(20);
-            const plain = await this._subtle().decrypt(
-                { name: 'AES-GCM', iv: nonce, additionalData: t.aad, tagLength: 128 }, key, body);
+            const plain = await this._crypto().aead('wrap.direct').open(key, nonce, body, t.aad);
             // AES-KW enforced a 32-byte result structurally; AES-GCM returns whatever it was
             // given. Without this check a writer bug or a hostile database row could hand back a
             // 16-byte "DEK" that importKey would accept as AES-128.
             if (plain.byteLength !== 32) {
                 this._fail(CRYPTO_ERROR_CODES.WRAP_INVALID, 'unwrapVaultDEK.v2.keylen');
             }
-            return this._subtle().importKey('raw', plain, { name: 'AES-GCM', length: 256 },
-                                            true, ['encrypt', 'decrypt']);
+            return this._crypto().aead('name').importRaw(plain, true, ['encrypt', 'decrypt']);
         } catch (error) {
             throw _coerceCryptoError(error, CRYPTO_ERROR_CODES.WRAP_FAILED, 'unwrapVaultDEK.v2');
         }
@@ -773,26 +765,21 @@ class ECCCryptoLibrary {
         const { vaultId, recipientUserId } = context || {};
         const t = this._v2IndexKeyTranscript(vaultId, recipientUserId);
         try {
-            const ephemeral = await this._subtle().generateKey(
-                { name: 'ECDH', namedCurve: this.CURVE }, true, ['deriveBits']);
-            const shared = await this._subtle().deriveBits(
-                { name: 'ECDH', public: recipientPublicKey }, ephemeral.privateKey, 384);
+            const { kemOutput, shared } = await this._crypto().kem('wrap.index').encapsulate(recipientPublicKey);
             const key = await this._deriveV2WrappingKey('wrap.index', shared, t.info);
-            const raw = await this._subtle().exportKey('raw', indexKey);
+            const raw = await this._crypto().aead('wrap.index').exportRaw(indexKey);
             if (raw.byteLength !== 32) {
                 this._fail(CRYPTO_ERROR_CODES.WRAP_FAILED, 'wrapNameIndexKeyV2.keylen');
             }
             const nonce = this._randomBytes(12);
-            const ct = await this._subtle().encrypt(
-                { name: 'AES-GCM', iv: nonce, additionalData: t.aad, tagLength: 128 }, key, raw);
+            const ct = await this._crypto().aead('wrap.index').seal(key, nonce, raw, t.aad);
             const out = this._concatBytes([t.header, nonce, new Uint8Array(ct)]);
             if (out.length !== this.V2_DIRECT_WRAP_BYTES) {
                 this._fail(CRYPTO_ERROR_CODES.WRAP_FAILED, 'wrapNameIndexKeyV2.length');
             }
-            const ephRaw = await this._subtle().exportKey('raw', ephemeral.publicKey);
             return {
                 wrappedKey: this._arrayBufferToBase64(out.buffer),
-                ephemeralPublicKey: this._arrayBufferToBase64(ephRaw),
+                ephemeralPublicKey: this._arrayBufferToBase64(kemOutput),
             };
         } catch (error) {
             throw _coerceCryptoError(error, CRYPTO_ERROR_CODES.WRAP_FAILED, 'wrapNameIndexKeyV2');
@@ -842,18 +829,15 @@ class ECCCryptoLibrary {
             this._fail(CRYPTO_ERROR_CODES.WRAP_INVALID, 'unwrapNameIndexKey.curve');
         }
         try {
-            const shared = await this._subtle().deriveBits(
-                { name: 'ECDH', public: ephemeralPublicKey }, userPrivateKey, 384);
+            const shared = await this._crypto().kem('wrap.index').decapsulate(userPrivateKey, ephemeralPublicKey);
             const key = await this._deriveV2WrappingKey('wrap.index', shared, t.info);
             const nonce = wrappedBytes.slice(8, 20);
             const body = wrappedBytes.slice(20);
-            const plain = await this._subtle().decrypt(
-                { name: 'AES-GCM', iv: nonce, additionalData: t.aad, tagLength: 128 }, key, body);
+            const plain = await this._crypto().aead('wrap.index').open(key, nonce, body, t.aad);
             if (plain.byteLength !== 32) {
                 this._fail(CRYPTO_ERROR_CODES.WRAP_INVALID, 'unwrapNameIndexKey.keylen');
             }
-            return this._subtle().importKey('raw', plain, { name: 'AES-GCM', length: 256 },
-                                            true, ['encrypt', 'decrypt']);
+            return this._crypto().aead('wrap.index').importRaw(plain, true, ['encrypt', 'decrypt']);
         } catch (error) {
             throw _coerceCryptoError(error, CRYPTO_ERROR_CODES.WRAP_FAILED, 'unwrapNameIndexKey');
         }
@@ -894,16 +878,12 @@ class ECCCryptoLibrary {
         const { linkId, ownerId } = context || {};
         const t = this._v2LinkTokenTranscript(linkId, ownerId);
         try {
-            const ephemeral = await this._subtle().generateKey(
-                { name: 'ECDH', namedCurve: this.CURVE }, true, ['deriveBits']);
-            const shared = await this._subtle().deriveBits(
-                { name: 'ECDH', public: ownerPublicKey }, ephemeral.privateKey, 384);
+            const { kemOutput, shared } = await this._crypto().kem('wrap.linktoken').encapsulate(ownerPublicKey);
             const key = await this._deriveV2WrappingKey('wrap.linktoken', shared, t.info);
             const nonce = this._randomBytes(12);
             const pt = new TextEncoder().encode(String(token));
-            const ct = await this._subtle().encrypt(
-                { name: 'AES-GCM', iv: nonce, additionalData: t.aad, tagLength: 128 }, key, pt);
-            const ephRaw = new Uint8Array(await this._subtle().exportKey('raw', ephemeral.publicKey));
+            const ct = await this._crypto().aead('wrap.linktoken').seal(key, nonce, pt, t.aad);
+            const ephRaw = new Uint8Array(kemOutput);
             if (ephRaw.length !== 97 || ephRaw[0] !== 0x04) {
                 this._fail(CRYPTO_ERROR_CODES.WRAP_FAILED, 'wrapLinkTokenV2.point');
             }
@@ -957,11 +937,9 @@ class ECCCryptoLibrary {
             this._fail(CRYPTO_ERROR_CODES.WRAP_INVALID, 'unwrapLinkToken.curve');
         }
         try {
-            const shared = await this._subtle().deriveBits(
-                { name: 'ECDH', public: ephemeralPublicKey }, userPrivateKey, 384);
+            const shared = await this._crypto().kem('wrap.linktoken').decapsulate(userPrivateKey, ephemeralPublicKey);
             const key = await this._deriveV2WrappingKey('wrap.linktoken', shared, t.info);
-            const plain = await this._subtle().decrypt(
-                { name: 'AES-GCM', iv: nonce, additionalData: t.aad, tagLength: 128 }, key, body);
+            const plain = await this._crypto().aead('wrap.linktoken').open(key, nonce, body, t.aad);
             return new TextDecoder().decode(plain);
         } catch (error) {
             throw _coerceCryptoError(error, CRYPTO_ERROR_CODES.WRAP_FAILED, 'unwrapLinkToken');
@@ -1206,7 +1184,7 @@ class ECCCryptoLibrary {
         const { vaultId, recipientUserId } = context || {};
         const t = this._v2TeamPrivTranscript(vaultId, recipientUserId);
         try {
-            const pkcs8 = await this._subtle().exportKey('pkcs8', teamPrivateKey);
+            const pkcs8 = await this._crypto().kem('key').privateToPkcs8(teamPrivateKey);
             const sealed = await this._v2SealBytes('wrap.teampriv', new Uint8Array(pkcs8), recipientPublicKey, t);
             if (sealed.bytes.length > this.V2_TEAMPRIV_MAX_BYTES) {
                 this._fail(CRYPTO_ERROR_CODES.WRAP_FAILED, 'wrapTeamPrivateKeyV2.length');
@@ -1226,24 +1204,19 @@ class ECCCryptoLibrary {
      * @private
      */
     async _v2SealBytes(use, plaintext, recipientPublicKey, t) {
-        const ephemeral = await this._subtle().generateKey(
-            { name: 'ECDH', namedCurve: this.CURVE }, true, ['deriveBits']);
-        const shared = await this._subtle().deriveBits(
-            { name: 'ECDH', public: recipientPublicKey }, ephemeral.privateKey, 384);
+        const { kemOutput, shared } = await this._crypto().kem(use).encapsulate(recipientPublicKey);
         const key = await this._deriveV2WrappingKey(use, shared, t.info);
         const nonce = this._randomBytes(12);
-        const ct = await this._subtle().encrypt(
-            { name: 'AES-GCM', iv: nonce, additionalData: t.aad, tagLength: 128 }, key, plaintext);
-        const ephRaw = await this._subtle().exportKey('raw', ephemeral.publicKey);
+        const ct = await this._crypto().aead(use).seal(key, nonce, plaintext, t.aad);
         return {
             bytes: this._concatBytes([t.header, nonce, new Uint8Array(ct)]),
-            ephemeralPublicKey: this._arrayBufferToBase64(ephRaw),
+            ephemeralPublicKey: this._arrayBufferToBase64(kemOutput),
         };
     }
 
-    /** @private */
+    /** @private The key it seals is a vault key. */
     async _v2SealToPublicKey(use, cryptoKey, recipientPublicKey, t, fixedLength) {
-        const raw = await this._subtle().exportKey('raw', cryptoKey);
+        const raw = await this._crypto().aead('name').exportRaw(cryptoKey);
         const sealed = await this._v2SealBytes(use, new Uint8Array(raw), recipientPublicKey, t);
         if (fixedLength && sealed.bytes.length !== this.V2_DIRECT_WRAP_BYTES) {
             this._fail(CRYPTO_ERROR_CODES.WRAP_FAILED, 'v2Seal.length');
@@ -1274,12 +1247,9 @@ class ECCCryptoLibrary {
             // On the right curve or not is a shape question, not an authentication one.
             this._fail(CRYPTO_ERROR_CODES.WRAP_INVALID, where + '.curve');
         }
-        const shared = await this._subtle().deriveBits(
-            { name: 'ECDH', public: ephemeralPublicKey }, privateKey, 384);
+        const shared = await this._crypto().kem(use).decapsulate(privateKey, ephemeralPublicKey);
         const key = await this._deriveV2WrappingKey(use, shared, t.info);
-        return this._subtle().decrypt(
-            { name: 'AES-GCM', iv: wrapBytes.slice(8, 20), additionalData: t.aad, tagLength: 128 },
-            key, wrapBytes.slice(20));
+        return this._crypto().aead(use).open(key, wrapBytes.slice(8, 20), wrapBytes.slice(20), t.aad);
     }
 
     /**
@@ -1301,8 +1271,7 @@ class ECCCryptoLibrary {
             if (plain.byteLength !== 32) {
                 this._fail(CRYPTO_ERROR_CODES.WRAP_INVALID, 'unwrapTeamDEK.v2.keylen');
             }
-            return this._subtle().importKey('raw', plain, { name: 'AES-GCM', length: 256 },
-                                            true, ['encrypt', 'decrypt']);
+            return this._crypto().aead('name').importRaw(plain, true, ['encrypt', 'decrypt']);
         } catch (error) {
             throw _coerceCryptoError(error, CRYPTO_ERROR_CODES.WRAP_FAILED, 'unwrapTeamDEK.v2');
         }
@@ -1336,8 +1305,7 @@ class ECCCryptoLibrary {
             // done with a key that will not leave the browser. That copy is a local in one
             // function and is never cached. Any new caller passing true needs the same
             // justification, in writing, at its own call site.
-            const key = await this._subtle().importKey(
-                'pkcs8', pkcs8, { name: 'ECDH', namedCurve: this.CURVE }, extractable, ['deriveBits']);
+            const key = await this._crypto().kem('key').privateFromPkcs8(pkcs8, extractable, ['deriveBits']);
             return this._withTeamKeyCheck(key, pkcs8, checkPublicKeyPem);
         } catch (error) {
             throw _coerceCryptoError(error, CRYPTO_ERROR_CODES.WRAP_FAILED, 'unwrapTeamPriv.v2');
@@ -1845,20 +1813,18 @@ class ECCCryptoLibrary {
             // the result damaged.
             this._fail(CRYPTO_ERROR_CODES.WRAP_INVALID, 'unwrapVaultDEK.length');
         }
+        // The legacy direct and team wraps are the same bytes; the caller says which this is.
+        const use = (context && context.teamMode) ? 'wrap.team.legacy' : 'wrap.direct.legacy';
         try {
             // Import ephemeral public key (X.962 point format).
             const ephemeralPublicKeyBytes = this._base64ToArrayBuffer(ephemeralPublicKeyBase64);
             const ephemeralPublicKey = await this._importRawPublicKey(ephemeralPublicKeyBytes);
 
-            // ECDH -> shared secret -> HKDF wrapping key -> AES-KW unwrap.
-            const sharedSecret = await this._subtle().deriveBits(
-                { name: 'ECDH', public: ephemeralPublicKey },
-                userPrivateKey,
-                384 // P-384 produces a 384-bit shared secret
-            );
-            const wrappingKey = await this._deriveWrappingKey(sharedSecret);
+            // Key agreement -> shared secret -> HKDF wrapping key -> AES-KW unwrap.
+            const sharedSecret = await this._crypto().kem(use).decapsulate(userPrivateKey, ephemeralPublicKey);
+            const wrappingKey = await this._deriveWrappingKey(use, sharedSecret);
             const wrappedDEKBytes = this._base64ToArrayBuffer(wrappedDEKBase64);
-            const vaultDEK = await this._unwrapKeyWithAESKW(wrappedDEKBytes, wrappingKey);
+            const vaultDEK = await this._unwrapKeyWithAESKW(use, wrappedDEKBytes, wrappingKey);
 
             return vaultDEK;
         } catch (error) {
@@ -1878,22 +1844,17 @@ class ECCCryptoLibrary {
      * @returns {Promise<{wrappedDEK: string, ephemeralPublicKey: string}>} base64
      */
     async wrapVaultDEK(vaultDEK, recipientPublicKey) {
-        const ephemeral = await this._subtle().generateKey(
-            { name: 'ECDH', namedCurve: this.CURVE },
-            true,                 // extractable: we export the ephemeral PUBLIC key
-            ['deriveBits']
-        );
-        const sharedSecret = await this._subtle().deriveBits(
-            { name: 'ECDH', public: recipientPublicKey },
-            ephemeral.privateKey,
-            384
-        );
-        const wrappingKey = await this._deriveWrappingKey(sharedSecret);
-        const wrapped = await this._subtle().wrapKey('raw', vaultDEK, wrappingKey, { name: 'AES-KW' });
-        const ephRaw = await this._subtle().exportKey('raw', ephemeral.publicKey); // uncompressed
+        // Writes the direct and the team legacy wrap alike, and is not told which: the two are
+        // the same bytes, so it names the direct one.
+        const use = 'wrap.direct.legacy';
+        // The KEM output is the ephemeral public point, uncompressed.
+        const { kemOutput, shared } = await this._crypto().kem(use).encapsulate(recipientPublicKey);
+        const wrappingKey = await this._deriveWrappingKey(use, shared);
+        // AES-KW (RFC 3394), which the server's aes_key_wrap reads.
+        const wrapped = await this._crypto().keyWrap(use).wrap(vaultDEK, wrappingKey);
         return {
             wrappedDEK: this._arrayBufferToBase64(wrapped),
-            ephemeralPublicKey: this._arrayBufferToBase64(ephRaw),
+            ephemeralPublicKey: this._arrayBufferToBase64(kemOutput),
         };
     }
 
@@ -2381,15 +2342,11 @@ class ECCCryptoLibrary {
 
     /** Derive an AES-GCM wrapping key for the team-private-key path (distinct info from the
      * DEK path's AES-KW key). @private */
-    async _deriveTeamPrivWrappingKey(sharedSecretBits) {
-        const sharedSecretKey = await this._subtle().importKey(
-            'raw', sharedSecretBits, 'HKDF', false, ['deriveKey']
-        );
-        return await this._subtle().deriveKey(
-            { name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(),
-              info: new TextEncoder().encode('team-privkey-wrapping-v1') },
-            sharedSecretKey,
-            { name: this.AES_ALGORITHM, length: this.AES_KEY_LENGTH },
+    async _deriveTeamPrivWrappingKey(use, sharedSecretBits) {
+        return await this._crypto().kdf(use).deriveKey(
+            sharedSecretBits,
+            { salt: new Uint8Array(), info: new TextEncoder().encode('team-privkey-wrapping-v1') },
+            this._crypto().aead(use).algorithm,
             false,
             ['encrypt', 'decrypt']
         );
@@ -2406,25 +2363,19 @@ class ECCCryptoLibrary {
      * @returns {Promise<{wrappedKey: string, ephemeralPublicKey: string}>} base64 (wrappedKey = iv||ct)
      */
     async wrapPrivateKeyToPublic(teamPrivateKey, recipientPublicKey) {
-        const ephemeral = await this._subtle().generateKey(
-            { name: 'ECDH', namedCurve: this.CURVE }, true, ['deriveBits']
-        );
-        const sharedSecret = await this._subtle().deriveBits(
-            { name: 'ECDH', public: recipientPublicKey }, ephemeral.privateKey, 384
-        );
-        const wrappingKey = await this._deriveTeamPrivWrappingKey(sharedSecret);
-        const pkcs8 = await this._subtle().exportKey('pkcs8', teamPrivateKey);
+        const use = 'wrap.teampriv.legacy';
+        // The KEM output is the ephemeral public point, uncompressed.
+        const { kemOutput, shared } = await this._crypto().kem(use).encapsulate(recipientPublicKey);
+        const wrappingKey = await this._deriveTeamPrivWrappingKey(use, shared);
+        const pkcs8 = await this._crypto().kem('key').privateToPkcs8(teamPrivateKey);
         const iv = this._randomBytes((this.AES_IV_LENGTH));
-        const ct = await this._subtle().encrypt(
-            { name: this.AES_ALGORITHM, iv, tagLength: this.AES_TAG_LENGTH }, wrappingKey, pkcs8
-        );
+        const ct = await this._crypto().aead(use).seal(wrappingKey, iv, pkcs8);
         const combined = new Uint8Array(iv.length + ct.byteLength);
         combined.set(iv, 0);
         combined.set(new Uint8Array(ct), iv.length);
-        const ephRaw = await this._subtle().exportKey('raw', ephemeral.publicKey); // uncompressed
         return {
             wrappedKey: this._arrayBufferToBase64(combined.buffer),
-            ephemeralPublicKey: this._arrayBufferToBase64(ephRaw),
+            ephemeralPublicKey: this._arrayBufferToBase64(kemOutput),
         };
     }
 
@@ -2499,25 +2450,20 @@ class ECCCryptoLibrary {
             return this._unwrapTeamPrivateKeyV2(wrapBytes, ephemeralPublicKeyBase64,
                                                 memberPrivateKey, context, extractable, checkPublicKeyPem);
         }
+        const use = 'wrap.teampriv.legacy';
         const ephemeralPublicKey = await this._importRawPublicKey(
             this._base64ToArrayBuffer(ephemeralPublicKeyBase64)
         );
-        const sharedSecret = await this._subtle().deriveBits(
-            { name: 'ECDH', public: ephemeralPublicKey }, memberPrivateKey, 384
-        );
-        const wrappingKey = await this._deriveTeamPrivWrappingKey(sharedSecret);
+        const sharedSecret = await this._crypto().kem(use).decapsulate(memberPrivateKey, ephemeralPublicKey);
+        const wrappingKey = await this._deriveTeamPrivWrappingKey(use, sharedSecret);
         const raw = new Uint8Array(this._base64ToArrayBuffer(wrappedKeyBase64));
         const iv = raw.slice(0, this.AES_IV_LENGTH);
         const ct = raw.slice(this.AES_IV_LENGTH);
-        const pkcs8 = await this._subtle().decrypt(
-            { name: this.AES_ALGORITHM, iv, tagLength: this.AES_TAG_LENGTH }, wrappingKey, ct
-        );
+        const pkcs8 = await this._crypto().aead(use).open(wrappingKey, iv, ct);
         // Least privilege: the team private key is only ever used to ECDH-unwrap the vault DEK
         // (deriveBits), never deriveKey — so import it with deriveBits only, not the identity
         // keypair's broader KEY_USAGES_PRIVATE.
-        const key = await this._subtle().importKey(
-            'pkcs8', pkcs8, { name: 'ECDH', namedCurve: this.CURVE }, extractable, ['deriveBits']
-        );
+        const key = await this._crypto().kem('key').privateFromPkcs8(pkcs8, extractable, ['deriveBits']);
         return this._withTeamKeyCheck(key, pkcs8, checkPublicKeyPem);
     }
 
@@ -3757,27 +3703,12 @@ class ECCCryptoLibrary {
      * Derive wrapping key from shared secret using HKDF.
      * @private
      */
-    async _deriveWrappingKey(sharedSecretBits) {
-        const sharedSecretKey = await this._subtle().importKey(
-            'raw',
-            sharedSecretBits,
-            'HKDF',
-            false,
-            ['deriveKey']
-        );
+    async _deriveWrappingKey(use, sharedSecretBits) {
         // Derive an AES-KW wrapping key (RFC 3394) so it matches server aes_key_wrap
-        return await this._subtle().deriveKey(
-            {
-                name: 'HKDF',
-                hash: 'SHA-256',
-                salt: new Uint8Array(),
-                info: this.HKDF_INFO
-            },
-            sharedSecretKey,
-            {
-                name: 'AES-KW',
-                length: this.AES_KEY_LENGTH
-            },
+        return await this._crypto().kdf(use).deriveKey(
+            sharedSecretBits,
+            { salt: new Uint8Array(), info: this.HKDF_INFO },
+            this._crypto().keyWrap(use).algorithm,
             false,
             ['wrapKey', 'unwrapKey']
         );
@@ -3787,7 +3718,7 @@ class ECCCryptoLibrary {
      * Unwrap key using AES-KW simulation (AES-GCM).
      * @private
      */
-    async _unwrapKeyWithAESKW(wrappedKeyBytes, wrappingKey) {
+    async _unwrapKeyWithAESKW(use, wrappedKeyBytes, wrappingKey) {
         try {
 
             // Ensure we have an ArrayBuffer
@@ -3801,13 +3732,11 @@ class ECCCryptoLibrary {
                 wrappedBuf = (new Uint8Array(wrappedKeyBytes)).buffer;
             }
 
-            // Use SubtleCrypto.unwrapKey to unwrap RFC 3394 (AES-KW) wrapped key
-            const unwrappedKey = await this._subtle().unwrapKey(
-                'raw', // format of the unwrapped key material
+            // Unwrap the RFC 3394 (AES-KW) wrapped key, made a vault key.
+            const unwrappedKey = await this._crypto().keyWrap(use).unwrap(
                 wrappedBuf, // wrapped key bytes (RFC3394)
                 wrappingKey, // the AES-KW CryptoKey derived via HKDF
-                { name: 'AES-KW' }, // wrapping algorithm
-                { name: this.AES_ALGORITHM, length: this.AES_KEY_LENGTH }, // result key algorithm (AES-GCM DEK)
+                this._crypto().aead('name').algorithm, // result key algorithm (AES-GCM DEK)
                 true, // extractable
                 ['encrypt', 'decrypt'] // usages
             );
