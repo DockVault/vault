@@ -4,9 +4,9 @@ A directory goes only when its name is a vault id in its canonical form, it is a
 the storage root (no link, no junction), the id is a deleted vault's in the retired-id ledger (kind 3), no vaults
 row has it, the deletion is more than an hour old, and the gate (VaultService._destroy_vault_dir: the legal holds
 first, kept when they cannot be asked) agrees. A UUID directory nothing explains is counted and said, never removed.
-A pass hands at most MAX_PER_PASS directories to the gate, and none once its time is up. On SQLite no trigger fills
-the ledger or the kept tables, so each test writes the rows the triggers would write; the trigger-fed ledger and a
-hold on PostgreSQL are in test_deleted_vault_dirs_pg.py.
+A pass removes at most MAX_PER_PASS directories (those the gate keeps do not count), and hands none to the gate once
+its time is up. On SQLite no trigger fills the ledger or the kept tables, so each test writes the rows the triggers
+would write; the trigger-fed ledger and a hold on PostgreSQL are in test_deleted_vault_dirs_pg.py.
 """
 import os
 import shutil
@@ -376,8 +376,7 @@ def test_a_removal_that_fails_is_counted_as_left(world, monkeypatch):
 
 # --------------------------------------------------------------------------- bounded
 
-def test_a_pass_hands_at_most_its_cap_to_the_gate_oldest_first_and_the_rest_drain_over_later_passes(world,
-                                                                                                    monkeypatch):
+def test_a_pass_removes_at_most_its_cap_oldest_first_and_the_rest_drain_over_later_passes(world, monkeypatch):
     monkeypatch.setattr(dvd, "MAX_PER_PASS", 2)
     made = [world.deleted(spent=LONG_AGO - timedelta(minutes=n)) for n in range(5)]
     oldest_first = [str(vid) for vid, _ in reversed(made)]
@@ -388,6 +387,52 @@ def test_a_pass_hands_at_most_its_cap_to_the_gate_oldest_first_and_the_rest_drai
     assert counts == [(2, 3), (2, 1), (1, 0)]
     assert world.asked == oldest_first
     assert list(world.root.iterdir()) == []
+
+
+def test_directories_the_gate_keeps_do_not_count_against_the_cap(world, monkeypatch):
+    """Kept directories first in the order (two held, one whose removal fails) never keep the others waiting: a pass
+    counts its removals against the cap, not what it asks the gate about."""
+    from app.services import vault_service
+    monkeypatch.setattr(dvd, "MAX_PER_PASS", 2)
+    held = [world.deleted(spent=LONG_AGO - timedelta(minutes=30 + n)) for n in range(2)]
+    stuck = world.deleted(spent=LONG_AGO - timedelta(minutes=20))
+    free = [world.deleted(spent=LONG_AGO - timedelta(minutes=n)) for n in range(2)]
+    db = world.make()
+    for vid, _path in held:
+        db.add(m.LegalHoldVault(case_id=uuid.uuid4(), vault_id=vid, placed_by_username="a"))
+    db.commit()
+    db.close()
+    real_rmtree = shutil.rmtree
+
+    def rmtree(path, *a, **k):
+        if Path(path) == stuck[1]:
+            raise PermissionError("in use")
+        return real_rmtree(path, *a, **k)
+
+    # The vault service's own name for the module, not the module: the fixture's clean-up uses shutil.rmtree too.
+    monkeypatch.setattr(vault_service, "shutil", SimpleNamespace(rmtree=rmtree))
+    done = world.sweep()
+    assert (done.dirs_removed, done.dirs_left, done.dirs_waiting) == (2, 3, 0)
+    assert world.asked == [str(vid) for vid, _ in reversed(held)] + [str(stuck[0])] + [
+        str(vid) for vid, _ in reversed(free)]
+    assert all(path.exists() for _, path in held + [stuck]) and not any(path.exists() for _, path in free)
+
+
+def test_the_pass_time_bounds_how_many_directories_it_asks_the_gate_about(world):
+    """With nothing removed, the cap never stops a pass; its time does."""
+    made = [world.deleted(spent=LONG_AGO - timedelta(minutes=n)) for n in range(5)]
+    db = world.make()
+    for vid, _path in made:
+        db.add(m.LegalHoldVault(case_id=uuid.uuid4(), vault_id=vid, placed_by_username="a"))
+    db.commit()
+    db.close()
+    p = retention.Pass(world.make, now=NOW, batch_rows=100, budget_seconds=60)
+    left = iter([True, True, True])
+    p.time_left = lambda: next(left, False)
+    done = dvd.sweep(p)
+    assert len(world.asked) == 3
+    assert (done.dirs_removed, done.dirs_left, done.dirs_waiting) == (0, 3, 2)
+    assert all(path.exists() for _, path in made)
 
 
 def test_the_default_cap_is_a_fixed_hundred():

@@ -23,8 +23,12 @@ A directory goes only when every one of these holds:
 A UUID directory with neither a vaults row nor a retired vault id (a deletion older than the ledger, a copy put
 there by hand, something nobody can explain) is counted, said and never removed.
 
-Bounded: a pass hands at most MAX_PER_PASS directories to the gate, and none once its time is up; the rest wait
-for the next pass. The removal is shutil.rmtree. On Linux (the image) it works through file descriptors
+Bounded: a pass removes at most MAX_PER_PASS directories, and hands none to the gate once its time is up; the rest
+wait for the next pass. Only removals count against the cap: a directory the gate keeps (a hold, a check that could
+not be made, a removal that failed) does not, so directories kept at the front of the order never keep the others
+waiting, and the pass's time bounds how many it asks about.
+
+The removal is shutil.rmtree. On Linux (the image) it works through file descriptors
 (shutil.rmtree.avoids_symlink_attacks): it refuses a link given to it and never follows one inside the tree. On
 Windows it refuses a link or a junction given to it, and removes one inside the tree without following it. This job
 never hands it a link, and checks each directory again just before it does.
@@ -46,7 +50,7 @@ from typing import Optional
 JOB = "deleted_vault_dirs"
 # How long after a vault's deletion its directory may go.
 GRACE = timedelta(hours=1)
-# The most directories one pass hands to the gate; the rest wait for later passes.
+# The most directories one pass removes (those the gate keeps do not count); the rest wait for later passes.
 MAX_PER_PASS = 100
 # Ids asked about in one statement.
 _CHUNK = 500
@@ -178,16 +182,15 @@ def sweep(p, *, root: Optional[Path] = None) -> Swept:
                 due.append((spent, name, vid))
         # Oldest deletion first. A retired id is never issued again, so what the ledger said stays true.
         due.sort()
-        handed = 0
         for _spent, name, vid in due:
-            if handed >= MAX_PER_PASS or not p.time_left():
+            # Removals count against the cap, not what the gate keeps; the pass's time bounds the asking.
+            if done.dirs_removed >= MAX_PER_PASS or not p.time_left():
                 done.dirs_waiting += 1
                 continue
             # The entry checked again just before: it may have changed since the scan.
             if canonical_id(name) != vid or not plain_directory(root, name):
                 continue
             size = _tree_bytes(root / name)
-            handed += 1
             with p.transaction() as db:
                 removed = _gate(db)._destroy_vault_dir(vid)
             if removed:

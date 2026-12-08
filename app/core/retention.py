@@ -634,8 +634,8 @@ def archive_audit_rows(p: Pass) -> JobResult:
 
 def sweep_deleted_vault_dirs(p: Pass) -> JobResult:
     """The directories deleted vaults left on the disk, an hour after the deletion, each through the gate that asks
-    the legal holds first (app/core/deleted_vault_dirs.py), at most MAX_PER_PASS a pass. Not stopped by the hold
-    switch, which is about records: a legal hold keeps a vault's directory through the gate."""
+    the legal holds first (app/core/deleted_vault_dirs.py), at most MAX_PER_PASS removed a pass. Not stopped by the
+    hold switch, which is about records: a legal hold keeps a vault's directory through the gate."""
     from app.core import deleted_vault_dirs
     return JobResult(deleted=deleted_vault_dirs.sweep(p).dirs_removed)
 
