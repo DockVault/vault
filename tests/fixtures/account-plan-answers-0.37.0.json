@@ -1,0 +1,420 @@
+{
+ "answers": [
+  {
+   "account": "ada",
+   "limits": {
+    "storage_bytes": 2147483648,
+    "vaults": 50,
+    "file_size_bytes": 10737418240
+   },
+   "exempt": false,
+   "use": {
+    "storage_bytes": 1073741824,
+    "vaults": 1,
+    "stored_bytes": 300
+   },
+   "own": {
+    "storage_bytes": 2147483648,
+    "vaults": null,
+    "file_size_bytes": null,
+    "zero_knowledge": null,
+    "public_links": null
+   },
+   "stored_bytes_counted": false,
+   "entitlements": {
+    "zero_knowledge": true,
+    "public_links": true
+   },
+   "entitled": {
+    "zero_knowledge": true,
+    "public_links": true
+   }
+  },
+  {
+   "account": "ada",
+   "limits": {
+    "storage_bytes": 2147483648,
+    "vaults": 50,
+    "file_size_bytes": 10737418240
+   },
+   "exempt": false,
+   "use": {
+    "storage_bytes": 1073741824,
+    "vaults": 1,
+    "stored_bytes": 300
+   },
+   "own": {
+    "storage_bytes": 2147483648,
+    "vaults": null,
+    "file_size_bytes": null,
+    "zero_knowledge": null,
+    "public_links": null
+   },
+   "stored_bytes_counted": true,
+   "entitlements": {
+    "zero_knowledge": true,
+    "public_links": true
+   },
+   "entitled": {
+    "zero_knowledge": true,
+    "public_links": true
+   }
+  },
+  {
+   "account": "ada",
+   "limits": {
+    "storage_bytes": null,
+    "vaults": null,
+    "file_size_bytes": 10737418240
+   },
+   "exempt": true,
+   "use": {
+    "storage_bytes": 1073741824,
+    "vaults": 1,
+    "stored_bytes": 300
+   },
+   "own": {
+    "storage_bytes": 2147483648,
+    "vaults": null,
+    "file_size_bytes": null,
+    "zero_knowledge": null,
+    "public_links": null
+   },
+   "stored_bytes_counted": false,
+   "entitlements": {
+    "zero_knowledge": true,
+    "public_links": true
+   },
+   "entitled": {
+    "zero_knowledge": true,
+    "public_links": true
+   }
+  },
+  {
+   "account": "ada",
+   "limits": {
+    "storage_bytes": null,
+    "vaults": null,
+    "file_size_bytes": 10737418240
+   },
+   "exempt": true,
+   "use": {
+    "storage_bytes": 1073741824,
+    "vaults": 1,
+    "stored_bytes": 300
+   },
+   "own": {
+    "storage_bytes": 2147483648,
+    "vaults": null,
+    "file_size_bytes": null,
+    "zero_knowledge": null,
+    "public_links": null
+   },
+   "stored_bytes_counted": true,
+   "entitlements": {
+    "zero_knowledge": true,
+    "public_links": true
+   },
+   "entitled": {
+    "zero_knowledge": true,
+    "public_links": true
+   }
+  },
+  {
+   "account": "bob",
+   "limits": {
+    "storage_bytes": 53687091200,
+    "vaults": 50,
+    "file_size_bytes": 10737418240
+   },
+   "exempt": false,
+   "use": {
+    "storage_bytes": 0,
+    "vaults": 1,
+    "stored_bytes": 700
+   },
+   "own": {
+    "storage_bytes": null,
+    "vaults": null,
+    "file_size_bytes": null,
+    "zero_knowledge": null,
+    "public_links": null
+   },
+   "stored_bytes_counted": false,
+   "entitlements": {
+    "zero_knowledge": true,
+    "public_links": true
+   },
+   "entitled": {
+    "zero_knowledge": true,
+    "public_links": true
+   }
+  },
+  {
+   "account": "bob",
+   "limits": {
+    "storage_bytes": 53687091200,
+    "vaults": 50,
+    "file_size_bytes": 10737418240
+   },
+   "exempt": false,
+   "use": {
+    "storage_bytes": 0,
+    "vaults": 1,
+    "stored_bytes": 700
+   },
+   "own": {
+    "storage_bytes": null,
+    "vaults": null,
+    "file_size_bytes": null,
+    "zero_knowledge": null,
+    "public_links": null
+   },
+   "stored_bytes_counted": true,
+   "entitlements": {
+    "zero_knowledge": true,
+    "public_links": true
+   },
+   "entitled": {
+    "zero_knowledge": true,
+    "public_links": true
+   }
+  },
+  {
+   "ok": true,
+   "account": "ada",
+   "limits": {
+    "storage_bytes": 2147483648,
+    "vaults": 50,
+    "file_size_bytes": 10737418240
+   },
+   "exempt": false,
+   "use": {
+    "storage_bytes": 1073741824,
+    "vaults": 1,
+    "stored_bytes": 300
+   },
+   "own": {
+    "storage_bytes": 2147483648,
+    "vaults": null,
+    "file_size_bytes": null,
+    "zero_knowledge": null,
+    "public_links": null
+   },
+   "stored_bytes_counted": false,
+   "entitlements": {
+    "zero_knowledge": true,
+    "public_links": true
+   },
+   "entitled": {
+    "zero_knowledge": true,
+    "public_links": true
+   }
+  },
+  {
+   "ok": true,
+   "account": "ada",
+   "limits": {
+    "storage_bytes": 2147483648,
+    "vaults": 50,
+    "file_size_bytes": 10737418240
+   },
+   "exempt": false,
+   "use": {
+    "storage_bytes": 1073741824,
+    "vaults": 1,
+    "stored_bytes": 300
+   },
+   "own": {
+    "storage_bytes": 2147483648,
+    "vaults": null,
+    "file_size_bytes": null,
+    "zero_knowledge": null,
+    "public_links": null
+   },
+   "stored_bytes_counted": true,
+   "entitlements": {
+    "zero_knowledge": true,
+    "public_links": true
+   },
+   "entitled": {
+    "zero_knowledge": true,
+    "public_links": true
+   }
+  },
+  {
+   "ok": true,
+   "account": "ada",
+   "limits": {
+    "storage_bytes": null,
+    "vaults": null,
+    "file_size_bytes": 10737418240
+   },
+   "exempt": true,
+   "use": {
+    "storage_bytes": 1073741824,
+    "vaults": 1,
+    "stored_bytes": 300
+   },
+   "own": {
+    "storage_bytes": 2147483648,
+    "vaults": null,
+    "file_size_bytes": null,
+    "zero_knowledge": null,
+    "public_links": null
+   },
+   "stored_bytes_counted": false,
+   "entitlements": {
+    "zero_knowledge": true,
+    "public_links": true
+   },
+   "entitled": {
+    "zero_knowledge": true,
+    "public_links": true
+   }
+  },
+  {
+   "ok": true,
+   "account": "ada",
+   "limits": {
+    "storage_bytes": null,
+    "vaults": null,
+    "file_size_bytes": 10737418240
+   },
+   "exempt": true,
+   "use": {
+    "storage_bytes": 1073741824,
+    "vaults": 1,
+    "stored_bytes": 300
+   },
+   "own": {
+    "storage_bytes": 2147483648,
+    "vaults": null,
+    "file_size_bytes": null,
+    "zero_knowledge": null,
+    "public_links": null
+   },
+   "stored_bytes_counted": true,
+   "entitlements": {
+    "zero_knowledge": true,
+    "public_links": true
+   },
+   "entitled": {
+    "zero_knowledge": true,
+    "public_links": true
+   }
+  },
+  {
+   "ok": true,
+   "account": "bob",
+   "limits": {
+    "storage_bytes": 53687091200,
+    "vaults": 50,
+    "file_size_bytes": 10737418240
+   },
+   "exempt": false,
+   "use": {
+    "storage_bytes": 0,
+    "vaults": 1,
+    "stored_bytes": 700
+   },
+   "own": {
+    "storage_bytes": null,
+    "vaults": null,
+    "file_size_bytes": null,
+    "zero_knowledge": null,
+    "public_links": null
+   },
+   "stored_bytes_counted": false,
+   "entitlements": {
+    "zero_knowledge": true,
+    "public_links": true
+   },
+   "entitled": {
+    "zero_knowledge": true,
+    "public_links": true
+   }
+  },
+  {
+   "ok": true,
+   "account": "bob",
+   "limits": {
+    "storage_bytes": 53687091200,
+    "vaults": 50,
+    "file_size_bytes": 10737418240
+   },
+   "exempt": false,
+   "use": {
+    "storage_bytes": 0,
+    "vaults": 1,
+    "stored_bytes": 700
+   },
+   "own": {
+    "storage_bytes": null,
+    "vaults": null,
+    "file_size_bytes": null,
+    "zero_knowledge": null,
+    "public_links": null
+   },
+   "stored_bytes_counted": true,
+   "entitlements": {
+    "zero_knowledge": true,
+    "public_links": true
+   },
+   "entitled": {
+    "zero_knowledge": true,
+    "public_links": true
+   }
+  }
+ ],
+ "where": {
+  "counted/combined-inside/ada/host": 9,
+  "counted/combined-inside/ada/own": 3,
+  "counted/combined-inside/ada/plan_of": 3,
+  "counted/combined-inside/bob/host": 11,
+  "counted/combined-inside/bob/own": 5,
+  "counted/combined-inside/bob/plan_of": 5,
+  "counted/combined-outside/ada/host": 9,
+  "counted/combined-outside/ada/own": 0,
+  "counted/combined-outside/ada/plan_of": 3,
+  "counted/combined-outside/bob/host": 11,
+  "counted/combined-outside/bob/own": 5,
+  "counted/combined-outside/bob/plan_of": 5,
+  "counted/on-demand-admin/ada/host": 7,
+  "counted/on-demand-admin/ada/own": 3,
+  "counted/on-demand-admin/ada/plan_of": 1,
+  "counted/on-demand-admin/bob/host": 11,
+  "counted/on-demand-admin/bob/own": 5,
+  "counted/on-demand-admin/bob/plan_of": 5,
+  "counted/on-demand-user/ada/host": 7,
+  "counted/on-demand-user/ada/own": 1,
+  "counted/on-demand-user/ada/plan_of": 1,
+  "counted/on-demand-user/bob/host": 11,
+  "counted/on-demand-user/bob/own": 5,
+  "counted/on-demand-user/bob/plan_of": 5,
+  "not-counted/combined-inside/ada/host": 8,
+  "not-counted/combined-inside/ada/own": 2,
+  "not-counted/combined-inside/ada/plan_of": 2,
+  "not-counted/combined-inside/bob/host": 10,
+  "not-counted/combined-inside/bob/own": 4,
+  "not-counted/combined-inside/bob/plan_of": 4,
+  "not-counted/combined-outside/ada/host": 8,
+  "not-counted/combined-outside/ada/own": 0,
+  "not-counted/combined-outside/ada/plan_of": 2,
+  "not-counted/combined-outside/bob/host": 10,
+  "not-counted/combined-outside/bob/own": 4,
+  "not-counted/combined-outside/bob/plan_of": 4,
+  "not-counted/on-demand-admin/ada/host": 6,
+  "not-counted/on-demand-admin/ada/own": 2,
+  "not-counted/on-demand-admin/ada/plan_of": 0,
+  "not-counted/on-demand-admin/bob/host": 10,
+  "not-counted/on-demand-admin/bob/own": 4,
+  "not-counted/on-demand-admin/bob/plan_of": 4,
+  "not-counted/on-demand-user/ada/host": 6,
+  "not-counted/on-demand-user/ada/own": 0,
+  "not-counted/on-demand-user/ada/plan_of": 0,
+  "not-counted/on-demand-user/bob/host": 10,
+  "not-counted/on-demand-user/bob/own": 4,
+  "not-counted/on-demand-user/bob/plan_of": 4
+ }
+}

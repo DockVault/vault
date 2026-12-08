@@ -143,7 +143,8 @@
         not_included: 'Not included in your plan',
     };
 
-    // The rows My plan shows, from GET /account/plan: [{ key, label, value, detail, meter: { now, most } | null }].
+    // What My plan shows, from GET /account/plan: { exempt, note (said above the rows, or ''), rows: [{ key, label,
+    // value, detail, meter: { now, most } | null }] }.
     function planRows(plan) {
         if (!plan || typeof plan !== 'object' || !plan.limits || !plan.use) return null;
         const limits = plan.limits;
@@ -154,8 +155,20 @@
         const stored = count(use.stored_bytes);
         const storageLimit = exempt ? null : count(limits.storage_bytes);
         const counted = plan.stored_bytes_counted === true;
+        // What the vaults may store, where the answer tells it apart (stored_bytes_limit): an administrator who makes
+        // vaults here with no storage limit (an on-demand deployment's administration), while their uploads are held
+        // to the account's storage limit. Absent or null: nothing more bounds them than the limit above.
+        const storedOnly = storageLimit === null ? count(plan.stored_bytes_limit) : null;
         const storage = { key: 'storage', label: 'Storage', meter: null, detail: '' };
-        if (storageLimit === null) {
+        if (storedOnly !== null) {
+            storage.value = (stored !== null ? bytes(stored) + ' of ' : 'Up to ') + bytes(storedOnly);
+            storage.detail = (allocated !== null ? bytes(allocated) + ' set aside for your vaults, ' : '')
+                + (stored !== null ? bytes(stored) + ' stored in them. ' : '')
+                + 'What your vaults store counts toward this limit: past it, new uploads stop, unless other people '
+                + 'gave your vaults room of their own. Deleting files makes room. The space you set aside for vaults '
+                + 'here has no limit.';
+            storage.meter = stored === null ? null : { now: Math.min(stored, storedOnly), most: storedOnly };
+        } else if (storageLimit === null) {
             storage.value = 'No limit';
             storage.detail = (allocated !== null ? bytes(allocated) + ' set aside for your vaults' : '')
                 + (stored !== null ? (allocated !== null ? ', ' : '') + bytes(stored) + ' stored in them' : '')
@@ -197,7 +210,13 @@
         rows.push({ key: 'public-links', label: 'Public links',
             value: EXTRA_WORDS[extraState(plan, 'public_links')],
             detail: 'Note, file and upload links for people without an account.', meter: null });
-        return { exempt, rows };
+        let note = '';
+        if (exempt) {
+            note = storedOnly === null ? 'As an administrator, no storage or vault limit applies to you.'
+                : 'As an administrator you make vaults here with no storage or vault limit, but what your vaults '
+                    + 'store is held to your storage limit.';
+        }
+        return { exempt, note, rows };
     }
 
     function drawPlan(body, plan) {
@@ -207,9 +226,7 @@
             return;
         }
         const out = [el('p', 'text-secondary text-sm', 'What your account may hold, and what it holds now.')];
-        if (shaped.exempt) {
-            out.push(el('p', 'account-page-note', 'As an administrator, no storage or vault limit applies to you.'));
-        }
+        if (shaped.note) out.push(el('p', 'account-page-note', shaped.note));
         const list = el('dl', 'plan-list');
         shaped.rows.forEach((row) => {
             const item = el('div', 'plan-row');

@@ -164,6 +164,49 @@ out({ exempt: exempt.exempt, exemptStorage: exempt.rows[0].value, exemptVaults: 
     assert got["none"] is None and got["nothing"] is None
 
 
+NO_LIMIT_NOTE = "As an administrator, no storage or vault limit applies to you."
+HELD_NOTE = ("As an administrator you make vaults here with no storage or vault limit, but what your vaults store is "
+             "held to your storage limit.")
+
+
+def test_an_administrator_who_makes_vaults_with_no_limit_is_told_the_limit_their_uploads_stop_at():
+    """GET /account/plan's stored_bytes_limit: on the administration of an on-demand deployment an administrator
+    makes vaults with no storage or vault limit, but with stored bytes counted what their vaults store is held to
+    their storage limit. The storage row says that limit, with a bar of what is stored, and the note above says
+    both. With no such limit (null), or an answer without the key, the plan reads as before."""
+    got = _node("""
+const told = plan({ exempt: true, stored_bytes_counted: true, stored_bytes_limit: 2 * GB,
+                    limits: { storage_bytes: null, vaults: null, file_size_bytes: 100 * MB },
+                    use: { storage_bytes: GB, vaults: 1, stored_bytes: 300 * MB } });
+const r = rows(told);
+const unknown = rows(Object.assign({}, told, { use: { storage_bytes: null, vaults: 1, stored_bytes: null } }));
+const none = P.planRows(plan({ exempt: true, stored_bytes_counted: true, stored_bytes_limit: null }));
+const before = P.planRows(plan({ exempt: true, stored_bytes_counted: true }));
+const held = P.planRows(plan({ stored_bytes_limit: null }));      // not exempt: the limit above is the one
+P.sessionKnown({ is_temp_session: false });
+answers = { 'GET /account/plan': told };
+await P.openMyPlan();
+out({ storage: [r.storage.value, r.storage.detail, r.storage.meter], vaults: [r.vaults.value, r.vaults.meter],
+      note: P.planRows(told).note, unknown: [unknown.storage.value, unknown.storage.meter],
+      none: [none.rows[0].value, none.rows[0].meter, none.note], before: [before.rows[0].value, before.note],
+      held: [held.rows[0].value, held.note], page: shown() });
+""")
+    assert got["storage"][0] == "300 MB of 2 GB" and got["storage"][2] == {"now": 300 * 1024 ** 2, "most": 2 * GB}
+    assert got["storage"][1] == (
+        "1 GB set aside for your vaults, 300 MB stored in them. What your vaults store counts toward this limit: past "
+        "it, new uploads stop, unless other people gave your vaults room of their own. Deleting files makes room. "
+        "The space you set aside for vaults here has no limit.")
+    assert got["vaults"] == ["1, no limit", None]
+    assert got["note"] == HELD_NOTE
+    assert got["unknown"] == ["Up to 2 GB", None]
+    assert got["none"] == ["No limit", None, NO_LIMIT_NOTE] and got["before"] == ["No limit", NO_LIMIT_NOTE]
+    assert got["held"] == ["512 MB of 2 GB", ""], "a person held to the limit above sees it as before, with no note"
+    page = got["page"]
+    assert page["rows"][0] == ["storage", "Storage", "300 MB of 2 GB"]
+    assert page["meters"] == [[str(300 * 1024 ** 2), str(2 * GB), "Storage: 300 MB of 2 GB"]]
+    assert HELD_NOTE in page["text"] and NO_LIMIT_NOTE not in page["text"]
+
+
 def test_offered_to_the_accounts_own_session_only_and_drawn_as_a_dialog():
     got = _node("""
 P.sessionKnown({ is_temp_session: true, is_scoped_temp: false });
