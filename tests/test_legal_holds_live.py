@@ -482,6 +482,12 @@ def test_the_host_confirms_a_hold_only_when_no_administrator_can(admin, admins, 
     (listed,) = [c for c in _host("list")["cases"] if c["id"] == case_id]
     assert listed["holds_to_confirm"] == 1 and listed["host_may_confirm"] is False
     assert bob["_username"] in listed["independent_confirmers"]
+    # The host's half below needs bob to be the only administrator who could confirm. Any other one, left on this
+    # stack by an earlier run or given an authenticator outside this test, is said here rather than as a refusal.
+    others = [name for name in listed["independent_confirmers"] if name != bob["_username"]]
+    assert others == [], (f"administrators this test did not make could confirm the hold: {others}. The host "
+                          "confirms only when no administrator can, so this stack answers otherwise than a fresh one: "
+                          "an earlier run left them on it, or they enrolled an authenticator")
     answer = _host("confirm-hold", "--case", case_id, "--confirm-case", reference)
     assert answer["ok"] is False and bob["_username"] in answer["error"] and "may not" in answer["error"]
     assert psql(f"SELECT coalesce(confirmed_by_username, '') FROM legal_hold_vaults WHERE case_id = '{case_id}'") == ""
