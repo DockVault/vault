@@ -22,14 +22,29 @@ Only the file BODY is untrusted and sanitized; the surrounding document (the ``<
 ``<style>`` block, including the Pygments stylesheet) is generated here and appended AFTER
 sanitization, so it is trusted by construction. The module depends only on ``nh3``, ``markdown``,
 ``Pygments`` and the standard library, so its unit tests run with no application or database imports.
+
+A render has a time limit (:func:`render_preview_document_within_limit`). Some files within the size cap take
+the parsers minutes (many links or images in one Markdown file, for one), and a thread cannot be stopped in
+Python: a few such previews held every worker thread. So the render runs in a process of its own, started from
+this file, which is killed at :data:`PREVIEW_RENDER_TIME_LIMIT_SECONDS`; the preview then answers as one that is
+not available. The process also ends itself a little after the limit, so none outlives a server that went away.
 """
 
 from __future__ import annotations
 
 import html as _html
+import json
+import logging
+import math
+import os
+import subprocess
+import sys
+import threading
 from typing import Optional, Tuple
 
 import nh3
+
+_log = logging.getLogger(__name__)
 
 # ------------------------------------------------------------------------------------------------
 # Allowlist (preview-specific -- distinct from the email allowlist)
@@ -268,3 +283,149 @@ def render_preview_document(
         extra_css = ""
         resolved = "text"
     return _build_document(body, extra_css, truncated=truncated), resolved
+
+
+# ------------------------------------------------------------------------------------------------
+# The time limit: each render in a process of its own, killed at the limit
+# ------------------------------------------------------------------------------------------------
+
+#: How long one preview render may take, in seconds, from starting its process to its answer. A plain Markdown
+#: file at the size cap renders in about a second; at the limit the render's process is killed and the preview
+#: answers :data:`PREVIEW_NOT_AVAILABLE`.
+PREVIEW_RENDER_TIME_LIMIT_SECONDS: float = 5.0
+
+#: What a preview that is not rendered answers, in the words of the other rendered previews that are not available.
+PREVIEW_NOT_AVAILABLE: str = "Rendered preview is not available for this file."
+
+#: How much longer than its time limit a render process lets itself run before it ends itself: by the wall clock,
+#: and where the system has resource limits by its CPU time too. The server kills it at the limit; this ends one
+#: whose server went away or stopped waiting.
+_OWN_LIMIT_GRACE_SECONDS: float = 5.0
+
+#: The exit code of a render process that ended itself at its own limit.
+_OWN_LIMIT_EXIT_CODE: int = 3
+
+#: The argument that starts this file as a render process.
+_RENDER_PROCESS_FLAG: str = "--render-one-preview"
+
+#: The environment variables a render process keeps: what an interpreter may need to start. The server's own
+#: environment carries its secrets (database and mail passwords, keys); a process that parses a file needs none.
+_RENDER_PROCESS_ENVIRONMENT: Tuple[str, ...] = ("PATH", "SYSTEMROOT", "LD_LIBRARY_PATH")
+
+_KINDS: Tuple[str, ...] = ("markdown", "html", "code", "text")
+
+
+class PreviewNotAvailable(Exception):
+    """The render did not finish within its time limit, or its process failed: the preview is not available."""
+
+    def __init__(self) -> None:
+        super().__init__(PREVIEW_NOT_AVAILABLE)
+
+
+def _render_process_command(time_limit: float) -> list:
+    """The interpreter that runs this server, isolated (``-I``: no ``PYTHON*`` variables, no user site, nothing of
+    the current directory on the path; ``-B``: no bytecode written), running this file as one render process that
+    ends itself ``_OWN_LIMIT_GRACE_SECONDS`` after ``time_limit``."""
+    own_limit = float(time_limit) + _OWN_LIMIT_GRACE_SECONDS
+    return [sys.executable, "-I", "-B", os.path.abspath(__file__), _RENDER_PROCESS_FLAG, repr(own_limit)]
+
+
+def _render_process_environment() -> dict:
+    return {name: os.environ[name] for name in _RENDER_PROCESS_ENVIRONMENT if name in os.environ}
+
+
+def _start_render_process(command: list) -> subprocess.Popen:
+    return subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            env=_render_process_environment())
+
+
+def _end(process: subprocess.Popen) -> None:
+    """Kill a render process and wait for it: its CPU work stops, and it is left neither running nor unreaped."""
+    process.kill()
+    process.communicate()
+
+
+def render_preview_document_within_limit(
+    text: str, filename: str, kind: Optional[str] = None, *, time_limit: Optional[float] = None
+) -> Tuple[str, str]:
+    """:func:`render_preview_document`, run in a process of its own that is killed at the time limit.
+
+    Returns what :func:`render_preview_document` returns for the same arguments, byte for byte. Raises
+    :class:`PreviewNotAvailable` when the render does not finish within ``time_limit`` seconds
+    (:data:`PREVIEW_RENDER_TIME_LIMIT_SECONDS` when not given), or when its process cannot start or fails; that
+    is logged once, without the file's content or its name. It holds the calling thread until the answer or the
+    limit, whichever is first, waiting on the process (not computing): an async caller runs it in a worker
+    thread, and that thread is free again at the limit.
+    """
+    limit = PREVIEW_RENDER_TIME_LIMIT_SECONDS if time_limit is None else float(time_limit)
+    text = text or ""
+    resolved = _detect_kind(filename or "", kind)
+    # One character past the cap is all the render process needs to truncate exactly as a render here would, and
+    # it keeps the rest of a larger file off the pipe.
+    request = json.dumps({"text": text[:MAX_PREVIEW_CHARS + 1], "filename": filename, "kind": kind})
+    try:
+        process = _start_render_process(_render_process_command(limit))
+    except (OSError, ValueError) as exc:
+        _log.warning("A preview render process could not start (%s): the %s preview was answered as not available",
+                     type(exc).__name__, resolved)
+        raise PreviewNotAvailable() from None
+    try:
+        output, _ = process.communicate(request.encode("ascii"), timeout=limit)
+    except subprocess.TimeoutExpired:
+        _end(process)
+        _log.warning("A preview render was stopped at its time limit of %g s (%s, %d characters): it was answered "
+                     "as not available", limit, resolved, len(text))
+        raise PreviewNotAvailable() from None
+    except BaseException:
+        _end(process)
+        raise
+    if process.returncode != 0:
+        _log.warning("A preview render process ended with exit code %s: the %s preview was answered as not "
+                     "available", process.returncode, resolved)
+        raise PreviewNotAvailable()
+    try:
+        answer = json.loads(output)
+        document, answered_kind = answer["html"], answer["kind"]
+        if not isinstance(document, str) or answered_kind not in _KINDS:
+            raise ValueError("an answer of the wrong shape")
+    except (ValueError, KeyError, TypeError) as exc:
+        _log.warning("A preview render process gave an answer that could not be read (%s): the %s preview was "
+                     "answered as not available", type(exc).__name__, resolved)
+        raise PreviewNotAvailable() from None
+    return document, answered_kind
+
+
+def _end_self_at(own_limit: float) -> threading.Timer:
+    """Make this render process end itself ``own_limit`` seconds from now: a timer by the wall clock, and where the
+    system has resource limits a limit on its CPU time too, which the kernel enforces even while one long parser
+    call holds the interpreter. Returns the timer, to be cancelled once the answer is written."""
+    timer = threading.Timer(own_limit, os._exit, args=(_OWN_LIMIT_EXIT_CODE,))
+    timer.daemon = True
+    timer.start()
+    try:
+        import resource
+    except ImportError:  # no resource limits here (Windows): the timer is the limit
+        return timer
+    seconds = max(1, math.ceil(own_limit))
+    try:
+        _soft, hard = resource.getrlimit(resource.RLIMIT_CPU)
+        if hard == resource.RLIM_INFINITY or hard > seconds:
+            resource.setrlimit(resource.RLIMIT_CPU, (seconds, seconds + 1))
+    except (ValueError, OSError):
+        pass
+    return timer
+
+
+def _render_one_preview(own_limit: float) -> int:
+    """A render process: one request in on stdin, its answer out on stdout, then exit."""
+    timer = _end_self_at(own_limit)
+    request = json.loads(sys.stdin.buffer.read())
+    document, resolved = render_preview_document(request["text"], request["filename"], request["kind"])
+    sys.stdout.buffer.write(json.dumps({"html": document, "kind": resolved}).encode("ascii"))
+    sys.stdout.buffer.flush()
+    timer.cancel()
+    return 0
+
+
+if __name__ == "__main__" and sys.argv[1:2] == [_RENDER_PROCESS_FLAG]:
+    sys.exit(_render_one_preview(float(sys.argv[2])))

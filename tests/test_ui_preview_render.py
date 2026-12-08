@@ -4,7 +4,9 @@
            endpoint + renderer are wired in the backend.
   * ui   — a real browser: a Markdown file gains a "Render" button; clicking it shows the rendered
            content in a FULLY SANDBOXED iframe (sandbox="" + srcdoc, no scripts, no external loads);
-           an embedded <script> never executes; toggling returns to the raw text.
+           an embedded <script> never executes; toggling returns to the raw text. A file the renderer
+           would take minutes over is stopped at the server's time limit: the page says the rendered
+           preview is not available and keeps the raw text.
 """
 from pathlib import Path
 
@@ -29,8 +31,8 @@ def test_preview_render_is_wired():
     assert "preview-render" in app
     assert "setAttribute('sandbox', '')" in app
     assert ".srcdoc = data.html" in app or "frame.srcdoc" in app
-    # backend: the endpoint + the renderer wiring.
-    assert "/preview-render" in api and "render_preview_document" in api
+    # backend: the endpoint + the renderer wiring (each render in a process of its own, killed at its time limit).
+    assert "/preview-render" in api and "render_preview_document_within_limit" in api
     assert "def sanitize_preview_html(" in core and "attribute_filter" in core
 
 
@@ -98,6 +100,29 @@ def test_markdown_render_toggle_is_sandboxed_and_script_free(page: Page, admin, 
         toggle.click()
         expect(pre).to_be_visible()
         expect(page.locator("#file-preview-modal iframe.preview-render-frame")).to_be_hidden()
+    finally:
+        admin.delete_vault(vid)
+
+
+@pytest.mark.ui
+def test_a_file_the_renderer_would_take_minutes_over_says_not_available_and_keeps_the_raw_text(
+        page: Page, admin, admin_creds):
+    """Many links on one line: the parser takes minutes. The server stops it at its time limit (5 s) and the page
+    says so, keeping the raw text and the toggle as they were."""
+    v = admin.create_vault(name=unique("prevslow"))
+    vid = v["id"]
+    try:
+        _login(page, admin_creds["username"], admin_creds["password"])
+        _open_text_preview(page, vid, unique("links") + ".md", b"[a](http://x) " * 40000)
+        pre = page.locator("#file-preview-modal .preview-text")
+        expect(pre).to_be_visible(timeout=8000)
+        toggle = page.locator("#file-preview-modal .preview-render-toolbar button")
+        toggle.click()
+        expect(page.locator("#toast-container .toast-error").last).to_contain_text(
+            "Rendered preview is not available for this file.", timeout=12000)
+        expect(toggle).to_have_text("Render")
+        expect(pre).to_be_visible()
+        expect(page.locator("#file-preview-modal iframe.preview-render-frame")).to_have_count(0)
     finally:
         admin.delete_vault(vid)
 

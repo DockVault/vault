@@ -28590,8 +28590,10 @@ async def preview_render_file(
         so it must not be a way around it. A share recipient uses /download (which burns the cap);
         preview-render is member-only, and a pure-share principal is denied by get_vault here.
       * it takes a transfer-admission slot so it sheds EXCESS load under pressure, and the CPU-bound
-        Markdown/Pygments render runs in a worker thread (asyncio.to_thread) so it never blocks the
-        event loop.
+        Markdown/Pygments render runs in a process of its own that is killed at its time limit; the
+        request waits for it in a worker thread (asyncio.to_thread), so it never blocks the event loop
+        and the thread is free again at the limit. A render stopped there answers 400, as a preview
+        that is not available.
       * it writes a content-access audit record, so a render is not a silent, unlogged disclosure.
 
     Refused (400) for zero-knowledge vaults: the server holds only ciphertext (the client renders raw
@@ -28600,7 +28602,7 @@ async def preview_render_file(
     (app/core/preview_render.py)."""
     import asyncio
 
-    from app.core.preview_render import render_preview_document
+    from app.core.preview_render import PreviewNotAvailable, render_preview_document_within_limit
 
     permission_service = PermissionService(db)
     vault_service = VaultService(db, permission_service)
@@ -28652,10 +28654,14 @@ async def preview_render_file(
 
         if kind not in ("markdown", "html", "code", "text", None):
             kind = None
-        # The render is pure CPU (no DB/session touch) -- run it in a worker thread so a crafted
-        # large input to the Markdown/Pygments parser cannot stall the event loop for other requests.
-        document, resolved_kind = await asyncio.to_thread(
-            render_preview_document, text, name or file_record.original_name or "file.txt", kind)
+        # The render is pure CPU (no DB/session touch) and runs in a process of its own, killed at its time
+        # limit: a crafted input to the Markdown/Pygments parser can neither stall the event loop nor hold a
+        # worker thread past the limit. This request waits for it in a worker thread.
+        try:
+            document, resolved_kind = await asyncio.to_thread(
+                render_preview_document_within_limit, text, name or file_record.original_name or "file.txt", kind)
+        except PreviewNotAvailable as not_rendered:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(not_rendered))
 
         # A render discloses the file's content, exactly like a download -- record it so content
         # access via this surface is not silently unlogged. Standard vault only (ZK refused above),

@@ -333,6 +333,19 @@ stalled clients disconnect, and a proxy with a response timeout in front of the 
 the exposure entirely. Bounding how long
 a slot may be held with no forward progress is the proper fix and is not in this change.
 
+**A rendered preview has a time limit of 5 seconds.** Rendering a Markdown, HTML or source file for
+the preview's Render view runs in a short-lived Python process of its own, started for that one
+render. A plain Markdown file at the renderer's 512 KiB cap renders in about a second, but some
+files within the cap took the parser far longer (many links on one line: above 90 seconds, measured
+with Markdown 3.10 and 3.11; one link per line or many images: 7 to 25 seconds with 3.10, above 90
+with 3.11), and a render in a thread of the server cannot be stopped: a few of them held every
+worker thread. The process is killed at the limit, the worker is free again, and the preview answers `400`
+"Rendered preview is not available for this file." (the raw text stays on the page); the server's
+log says so once, without the file's content or name. A render process gets none of the server's
+environment, and ends itself 5 seconds after its limit should the server go away. A vault's previews
+hold a transfer slot while they render, so at most `MAX_CONCURRENT_TRANSFERS` of these processes run
+at once for them; a compliance case's previews run on the synchronous routes.
+
 ## Request bodies
 
 The web framework reads a JSON body whole and parses it on the event loop, and reads a multipart
