@@ -6384,9 +6384,7 @@ async def _accept_invite(token: str, payload, request: Request, db: Session):
                                                 pol.get("signup_email_domains")):
                 _audit_accept_failure(db, prefix, client_ip, reason="email_domain")
                 raise HTTPException(status_code=400, detail="That email domain is not permitted.")
-            if email_in_use(db, body_email):
-                _audit_accept_failure(db, prefix, client_ip, reason="email_in_use")
-                raise HTTPException(status_code=400, detail="That email address is already in use.")
+            # Whether the typed address is taken is judged at (f2), after the username.
         acct_email = body_email
 
     # (d2) The username: the invitation's, or for one whose username the host drew, the one the person chose. The
@@ -6414,6 +6412,17 @@ async def _accept_invite(token: str, payload, request: Request, db: Session):
     if email_in_use(db, account_username):
         _audit_accept_failure(db, prefix, client_ip, reason="username_email_conflict")
         raise HTTPException(status_code=409, detail="This invitation cannot be completed.")
+    # (f2) The invitation's own username, taken since it was made (a sign-up may take it), answered as the flush below
+    # would answer it; then the address the person typed. The username first: an invitation whose username is taken
+    # is answered the same whatever address is typed, so trying one address after another tells nobody which of them
+    # has an account. (A chosen username was judged at (d2).)
+    if account_username == inv.username and \
+            db.query(User.id).filter(User.username == account_username).first() is not None:
+        _audit_accept_failure(db, prefix, client_ip, reason="username_taken")
+        raise HTTPException(status_code=409, detail="This invitation cannot be completed.")
+    if not inv.email and acct_email and email_in_use(db, acct_email):
+        _audit_accept_failure(db, prefix, client_ip, reason="email_in_use")
+        raise HTTPException(status_code=400, detail="That email address is already in use.")
     try:
         role = RoleEnum(inv.role)
     except ValueError:
@@ -8664,18 +8673,7 @@ async def _self_signup(payload: SignupRequest, request: Request, db: Session):
                                             pol.get("signup_email_domains")):
             _audit_signup_failure(db, uname, client_ip, reason="email_domain")
             raise HTTPException(status_code=400, detail="This email provider is not allowed to sign up.")
-        # An already-registered address, OR one reserved by a live invitation, cannot self-sign-up.
-        # BOTH return the SAME generic message as the domain gate above — on this anonymous surface a
-        # distinct "already in use" would confirm whether a given address holds an account (an
-        # enumeration oracle), and rejecting an invited address stops a squatter from claiming the
-        # identity an admin reserved for someone else (the invitee's later accept would 409). Distinct
-        # audit reasons keep operator visibility; the HTTP response is uniform.
-        if email_in_use(db, body_email):
-            _audit_signup_failure(db, uname, client_ip, reason="email_in_use")
-            raise HTTPException(status_code=400, detail="This email provider is not allowed to sign up.")
-        if _email_has_pending_invite(db, body_email):
-            _audit_signup_failure(db, uname, client_ip, reason="email_invited")
-            raise HTTPException(status_code=400, detail="This email provider is not allowed to sign up.")
+        # Whether the address is taken is judged at (g), after the username.
 
     # (e) Plan cap. _enforce_user_cap's message names the exact user count and plan cap — fine for an
     # authenticated admin, but on this PUBLIC surface it would hand anonymous visitors a recon oracle.
@@ -8697,6 +8695,22 @@ async def _self_signup(payload: SignupRequest, request: Request, db: Session):
     if email_in_use(db, uname):
         _audit_signup_failure(db, uname, client_ip, reason="username_email_conflict")
         raise HTTPException(status_code=400, detail="That username is already taken.")
+
+    # (g) The address, judged only once the username is free: a username that is taken is answered so whatever the
+    # address, so a taken username tried with one address after another tells nobody which of them has an account.
+    # An already-registered address, OR one reserved by a live invitation, cannot self-sign-up.
+    # BOTH return the SAME generic message as the domain gate above — on this anonymous surface a
+    # distinct "already in use" would confirm whether a given address holds an account (an
+    # enumeration oracle), and rejecting an invited address stops a squatter from claiming the
+    # identity an admin reserved for someone else (the invitee's later accept would 409). Distinct
+    # audit reasons keep operator visibility; the HTTP response is uniform.
+    if body_email:
+        if email_in_use(db, body_email):
+            _audit_signup_failure(db, uname, client_ip, reason="email_in_use")
+            raise HTTPException(status_code=400, detail="This email provider is not allowed to sign up.")
+        if _email_has_pending_invite(db, body_email):
+            _audit_signup_failure(db, uname, client_ip, reason="email_invited")
+            raise HTTPException(status_code=400, detail="This email provider is not allowed to sign up.")
 
     user = User(username=uname, email=body_email,
                 password_hash=hash_password(payload.password),
