@@ -511,8 +511,9 @@ def test_the_free_space_text_says_what_the_floor_and_the_tool_do():
             "and the local trial) shows the volume's Size and Available, and Available must be more than the floor "
             "its Size gives.") in text
     source = (ROOT / "dockvault.py").read_text(encoding="utf-8")
-    assert source.count('"exec", "-T", "vault", "df", "-kP", "/app/storage"') == 1
-    assert source.count('"exec", "-T", "vault-api", "df", "-kP", "/app/storage"') == 1
+    # The tool reads the volume where the text says, in both containers; its own read runs the image's Python.
+    assert source.count('"exec", "-T", "vault", *VOLUME_SPACE_READ, "/app/storage"') == 1
+    assert source.count('"exec", "-T", "vault-api", *VOLUME_SPACE_READ, "/app/storage"') == 1
     secure = (ROOT / "deploy" / "docker-compose.secure.yml").read_text(encoding="utf-8")
     trial = (ROOT / "deploy" / "docker-compose.yml").read_text(encoding="utf-8")
     assert "container_name: vault\n" in secure and "container_name: vault-api\n" in secure

@@ -4222,15 +4222,17 @@ def test_stored_bytes_is_unknown_when_the_database_cannot_answer(tmp_path, monke
     assert tool._stored_bytes() is None
 
 
-def test_volume_capacity_parses_df_output(tmp_path, monkeypatch):
-    df = ("Filesystem     1024-blocks    Used Available Capacity Mounted on\n"
-          "/dev/sda1          1048576  262144    786432      25% /app/storage\n")
+def test_volume_capacity_reads_the_counts_the_container_prints(tmp_path, monkeypatch):
+    """The 1024-blocks, Used and Available counts of `df -kP`, which the container's Python prints in that order
+    (tests/test_dockvault_container_reads.py holds the read to what df printed)."""
     tool = dv.DockVault(dv.Palette(False), root=str(tmp_path))
-    monkeypatch.setattr(tool, "_run_dc", lambda *a, **k: _Proc(0, stdout=df))
+    monkeypatch.setattr(tool, "_run_dc", lambda *a, **k: _Proc(0, stdout="1048576 262144 786432\n"))
     assert tool._volume_capacity() == (262144 * 1024, 786432 * 1024, 1048576 * 1024)
 
 
-@pytest.mark.parametrize("stdout", ["", "Filesystem 1024-blocks Used Available Capacity Mounted on\n", "garbage\nrow\n"])
+@pytest.mark.parametrize("stdout", ["", "Filesystem 1024-blocks Used Available Capacity Mounted on\n", "garbage\nrow\n",
+                                    "Filesystem 1024-blocks Used Available Capacity Mounted on\n"
+                                    "/dev/sda1 1048576 262144 786432 25% /app/storage\n"])
 def test_volume_capacity_is_unknown_on_unusable_output(tmp_path, monkeypatch, stdout):
     tool = dv.DockVault(dv.Palette(False), root=str(tmp_path))
     monkeypatch.setattr(tool, "_run_dc", lambda *a, **k: _Proc(0, stdout=stdout))

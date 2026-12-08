@@ -5940,6 +5940,29 @@ def second_factor_text(account):
     return "set up (%s)" % " and ".join(held) if held else "not set up"
 
 
+# --- reads inside the web container: its own Python, never a shell tool ------------------------------------
+# Each read runs the image's Python with its code given inline, so a running image older than this tool answers as a
+# new one does (no module has to be in it), and the image needs no shell, `cat` or `df` for it. Each takes the path
+# it reads as its one argument.
+FILE_READ = ("python", "-B", "-c", "import sys;sys.stdout.buffer.write(open(sys.argv[1],'rb').read())")
+# The 1024-blocks, Used and Available counts `df -kP` prints, from os.statvfs the way the image's df (busybox)
+# computes them: a count of fragments times the fragment size, rounded to the nearest KiB.
+VOLUME_SPACE_READ = ("python", "-B", "-c",
+                     "import os,sys;s=os.statvfs(sys.argv[1]);f=s.f_frsize or s.f_bsize;"
+                     "print(*((n*f+512)//1024 for n in (s.f_blocks,s.f_blocks-s.f_bfree,s.f_bavail)))")
+
+
+def parse_volume_space(text):
+    """(used, available, total) bytes from what VOLUME_SPACE_READ printed: the 1024-blocks, Used and Available counts
+    of `df -kP`, in that order, on its last line. None when that line is not three counts. Pure."""
+    lines = [line for line in (text or "").splitlines() if line.strip()]
+    counts = lines[-1].split() if lines else []
+    if len(counts) != 3 or not all(re.fullmatch(r"[0-9]+", count) for count in counts):
+        return None
+    total, used, available = (int(count) * 1024 for count in counts)
+    return (used, available, total)
+
+
 # --- web TLS: the key exchange the vault's own HTTPS negotiates --------------------------------------------
 WEB_TLS_PROBE = ("python", "-B", "-m", "app.core.tls_probe")
 
@@ -10132,7 +10155,7 @@ class DockVault:
         """
         service = self._web_service(profiles or self._load_env().get("COMPOSE_PROFILES", "combined"))
         try:
-            out = subprocess.run(["docker", "exec", service, "cat", "/app/VERSION"],
+            out = subprocess.run(["docker", "exec", service, *FILE_READ, "/app/VERSION"],
                                  capture_output=True, text=True, timeout=30)
         except (OSError, subprocess.SubprocessError):
             out = None
@@ -10877,26 +10900,17 @@ class DockVault:
         """(used, available, total) bytes of the filesystem holding the storage volume, or None.
 
         Read from INSIDE the app container so it reports the volume the vault actually writes to,
-        whatever the host path or driver is. Best-effort: purely informational."""
+        whatever the host path or driver is, by the image's own Python (VOLUME_SPACE_READ). Best-effort:
+        purely informational."""
         try:
-            r = self._run_dc("exec", "-T", "vault", "df", "-kP", "/app/storage", timeout=60)
+            r = self._run_dc("exec", "-T", "vault", *VOLUME_SPACE_READ, "/app/storage", timeout=60)
             if getattr(r, "returncode", 1) != 0:
-                r = self._run_dc("exec", "-T", "vault-api", "df", "-kP", "/app/storage", timeout=60)
+                r = self._run_dc("exec", "-T", "vault-api", *VOLUME_SPACE_READ, "/app/storage", timeout=60)
         except (OSError, subprocess.SubprocessError):
             return None
         if getattr(r, "returncode", 1) != 0:
             return None
-        lines = [ln for ln in (r.stdout or "").splitlines() if ln.strip()]
-        if len(lines) < 2:
-            return None
-        parts = lines[-1].split()
-        if len(parts) < 4:
-            return None
-        try:  # df -kP columns: Filesystem 1024-blocks Used Available Capacity Mounted
-            total, used, avail = (int(parts[1]) * 1024, int(parts[2]) * 1024, int(parts[3]) * 1024)
-        except ValueError:
-            return None
-        return (used, avail, total)
+        return parse_volume_space(r.stdout)
 
     def storage(self, args=None):
         """Show what this deployment stores and set MAX_STORAGE_GB — the hard ceiling an
