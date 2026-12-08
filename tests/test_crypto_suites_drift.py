@@ -9,14 +9,14 @@ writes. Each test here fails on a different way for them to drift apart:
   * a label key_wrap_algorithms knows is not in the registry, or is there under another kind;
   * a label, salt or info string the registry records is not in the source that writes it;
   * an id, a name, a kind or a label that has shipped changes or disappears;
-  * a suite in use comes to have another key type, other components or other params, a whole number
-    among them, or goes back to reserved;
+  * a suite in use comes to have another key type, other components, other params (a whole number
+    among them) or another body, or goes back to reserved;
   * a reserved entry comes to name other algorithms.
 
 The last three are what "never reused, never changes meaning" means in practice: PINNED below lists every
-entry, IN_USE the key type, components and params of every suite in use, and RESERVED_ALGS the algorithms
-of every reserved one. Adding a suite adds a line there; changing a line there is a change of meaning, and
-it shows.
+entry, IN_USE the key type, components and params of every suite in use, BODIES how each wrap in use to a
+key is sealed, and RESERVED_ALGS the algorithms of every reserved one. Adding a suite adds a line there;
+changing a line there is a change of meaning, and it shows.
 """
 
 from __future__ import annotations
@@ -306,6 +306,22 @@ IN_USE = {
     "0x0c23": (None, (("signature", "ECDSA P-256 with SHA-256"), ("hash", "SHA-256")), {"jose_alg": "ES256"}),
 }
 
+# Every suite that names a body: id -> how its wraps are sealed to the recipient's key. The body picks the code that
+# seals and opens a wrap, so a suite in use keeps it: a wrap written one way read the other is not that wrap. The
+# version-1 and version-2 wraps were all a key agreement followed by the vault's own key derivation and cipher before
+# the field existed. Add a line when a suite with a body comes into use; never edit one.
+BODIES = {
+    "0x0201": "kem-dem",
+    "0x0202": "kem-dem",
+    "0x0203": "kem-dem",
+    "0x0211": "kem-dem",
+    "0x0212": "kem-dem",
+    "0x0221": "kem-dem",
+    "0x0222": "kem-dem",
+    "0x0231": "kem-dem",
+    "0x0241": "kem-dem",
+}
+
 # The registry kinds key_wrap_algorithms serves, and the set of labels it accepts for each.
 WRAP_VIEW = {
     "wrap-direct": ("DIRECT_DEK_ALGOS", "DIRECT_DEK_ALGO"),
@@ -347,7 +363,7 @@ def test_the_two_readers_build_the_same_view(browser_view):
 
 def _as_the_file_says(suite: dict) -> dict:
     """A suite as a reader's view holds it: every field, the optional ones at their defaults."""
-    full = {"label": None, "label_field": None, "key_suite": None, "params": {}, "source": []}
+    full = {"label": None, "label_field": None, "key_suite": None, "body": None, "params": {}, "source": []}
     full.update(suite)
     return full
 
@@ -544,6 +560,23 @@ def test_no_suite_in_use_came_to_mean_something_else():
             changed.append(f"{suite_id} {suite.name} was {pinned} and is now {_meaning(suite)}")
     assert not changed, "a suite in use keeps its key type, components and params; another is another entry:\n" + (
         "\n".join(changed))
+
+
+def test_every_body_is_pinned_and_none_changed():
+    now = {s.id: s.body for s in crypto_suites.REGISTRY.suites if s.body is not None}
+    for suite_id, body in BODIES.items():
+        assert suite_id in now, f"{suite_id} {PINNED[suite_id][0]} was sealed by {body!r} and now names no body"
+        assert now[suite_id] == body, (f"{suite_id} {PINNED[suite_id][0]} changed its body from {body!r} to "
+                                       f"{now[suite_id]!r}")
+    unpinned = sorted(set(now) - set(BODIES))
+    assert not unpinned, f"pin the body of these suites in BODIES: {unpinned}"
+
+
+def test_every_wrap_in_use_to_a_key_names_its_body_and_nothing_else_does():
+    """A wrap to a recipient's key is opened by the code its body picks; a suite of any other shape has none."""
+    for s in crypto_suites.REGISTRY.suites:
+        wraps_to_a_key = s.usable and s.kind.startswith("wrap-") and s.key_suite is not None
+        assert (s.body is not None) == wraps_to_a_key, (s.name, s.kind, s.key_suite, s.body)
 
 
 def test_every_suite_in_use_has_its_meaning_pinned():

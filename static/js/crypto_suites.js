@@ -24,7 +24,9 @@ const CryptoSuites = (() => {
     const TOP_FIELDS = ['schema_version', 'about', 'kinds', 'suites'];
     const KIND_FIELDS = ['name', 'single_writer', 'summary'];
     const SUITE_REQUIRED = ['id', 'name', 'kind', 'status', 'summary', 'components'];
-    const SUITE_OPTIONAL = ['label', 'label_field', 'key_suite', 'params', 'source'];
+    // How a wrap suite seals to its recipient's key (the Python reader says more).
+    const BODIES = Object.freeze(['hpke', 'kem-dem']);
+    const SUITE_OPTIONAL = ['label', 'label_field', 'key_suite', 'body', 'params', 'source'];
     const COMPONENT_REQUIRED = ['role', 'alg'];
     const COMPONENT_FIELDS = ['role', 'alg', 'spec'];
     const MAX_NAME_LENGTH = 64;
@@ -126,6 +128,15 @@ const CryptoSuites = (() => {
         let keySuite = has(obj, 'key_suite') ? obj.key_suite : null;
         if (keySuite !== null) keySuite = text(keySuite, `${where}.key_suite`);
 
+        let body = has(obj, 'body') ? obj.body : null;
+        if (body !== null) {
+            body = text(body, `${where}.body`);
+            if (!BODIES.includes(body)) fail(`${where}: the body ${q(body)} is not one of ${BODIES.join(', ')}`);
+            if (keySuite === null) {
+                fail(`${where}: a body without a key_suite (a body seals to a recipient's key)`);
+            }
+        }
+
         const params = has(obj, 'params') ? obj.params : {};
         if (!isObject(params)) fail(`${where}.params must be an object`);
         for (const [key, value] of Object.entries(params)) {
@@ -150,6 +161,7 @@ const CryptoSuites = (() => {
             // A reserved suite holds a name and an id; it says nothing an implementation could act on.
             if (label !== null) fail(`${where}: a reserved suite has no label (nothing writes it)`);
             if (paramCount) fail(`${where}: a reserved suite has no params (its design fixes them)`);
+            if (body !== null) fail(`${where}: a reserved suite has no body (its design chooses it)`);
             if (source.length) fail(`${where}: a reserved suite has no source (nothing implements it)`);
         } else if (!source.length) {
             fail(`${where}: a suite in use names the source that implements it`);
@@ -159,7 +171,7 @@ const CryptoSuites = (() => {
             id, name, kind, status,
             summary: text(obj.summary, `${where}.summary`),
             components: parsedComponents,
-            label, label_field: labelField, key_suite: keySuite,
+            label, label_field: labelField, key_suite: keySuite, body,
             params: Object.freeze(Object.assign({}, params)),
             source: Object.freeze(source.slice()),
             number: parseInt(id.slice(2), 16),
@@ -194,7 +206,7 @@ const CryptoSuites = (() => {
     function canonicalSuite(s) {
         return {
             id: s.id, name: s.name, kind: s.kind, status: s.status, summary: s.summary,
-            label: s.label, label_field: s.label_field, key_suite: s.key_suite,
+            label: s.label, label_field: s.label_field, key_suite: s.key_suite, body: s.body,
             components: s.components.map(canonicalComponent),
             params: Object.assign({}, s.params),
             source: s.source.slice(),
@@ -383,7 +395,7 @@ const CryptoSuites = (() => {
       "id": "0x0201", "name": "dv-wrap-direct-default-label", "kind": "wrap-direct", "status": "legacy-read-only",
       "summary": "The column's default label, which direct wraps written before the label was set explicitly carry. It names only the kind of wrap: a reader tells the wrap's format from its length.",
       "label": "ECDH-AES-256-GCM", "label_field": "vault_member_keys.wrapping_algorithm",
-      "key_suite": "dv-key-p384",
+      "key_suite": "dv-key-p384", "body": "kem-dem",
       "components": [{"role": "kem", "alg": "ECDH P-384", "spec": "NIST SP 800-56A"}],
       "source": ["app/core/models.py"]
     },
@@ -391,7 +403,7 @@ const CryptoSuites = (() => {
       "id": "0x0202", "name": "dv-wrap-direct-p384-aeskw-v1", "kind": "wrap-direct", "status": "legacy-read-only",
       "summary": "The first-generation direct wrap: ECDH with the member's key, HKDF with an empty salt, then AES key wrap. It binds the recipient's key and nothing else.",
       "label": "ECDH-P384-AES-KW", "label_field": "vault_member_keys.wrapping_algorithm",
-      "key_suite": "dv-key-p384",
+      "key_suite": "dv-key-p384", "body": "kem-dem",
       "components": [{"role": "kem", "alg": "ECDH P-384", "spec": "NIST SP 800-56A"}, {"role": "kdf", "alg": "HKDF-SHA256", "spec": "RFC 5869"}, {"role": "key-wrap", "alg": "AES-256 key wrap", "spec": "RFC 3394"}],
       "params": {"hkdf_info": "vault-key-wrapping", "length": 40},
       "source": ["static/js/ecc_crypto.js"]
@@ -400,7 +412,7 @@ const CryptoSuites = (() => {
       "id": "0x0203", "name": "dv-wrap-direct-p384-gcm-v2", "kind": "wrap-direct", "status": "preferred",
       "summary": "The version-2 direct wrap: a DVZ2 header, ECDH with the member's key, HKDF over the vault, the member and the key epoch, then AES-256-GCM with the header and context as associated data.",
       "label": "ECDH-P384-AES-GCM-DIRECT-V2", "label_field": "vault_member_keys.wrapping_algorithm",
-      "key_suite": "dv-key-p384",
+      "key_suite": "dv-key-p384", "body": "kem-dem",
       "components": [{"role": "kem", "alg": "ECDH P-384", "spec": "NIST SP 800-56A"}, {"role": "kdf", "alg": "HKDF-SHA256", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}],
       "params": {"version": 2, "purpose": 1, "hkdf_salt": "dockvault-zk-envelope-v2-salt-01", "hkdf_info": "dockvault-zk-dek-direct-v2", "length": 68},
       "source": ["static/js/ecc_crypto.js"]
@@ -414,7 +426,7 @@ const CryptoSuites = (() => {
     {
       "id": "0x0211", "name": "dv-wrap-team-p384-aeskw-v1", "kind": "wrap-team", "status": "legacy-read-only",
       "summary": "The first-generation team data-key wrap, made by the same function as the first-generation direct wrap.",
-      "key_suite": "dv-key-p384",
+      "key_suite": "dv-key-p384", "body": "kem-dem",
       "components": [{"role": "kem", "alg": "ECDH P-384", "spec": "NIST SP 800-56A"}, {"role": "kdf", "alg": "HKDF-SHA256", "spec": "RFC 5869"}, {"role": "key-wrap", "alg": "AES-256 key wrap", "spec": "RFC 3394"}],
       "params": {"hkdf_info": "vault-key-wrapping", "length": 40},
       "source": ["static/js/ecc_crypto.js"]
@@ -422,7 +434,7 @@ const CryptoSuites = (() => {
     {
       "id": "0x0212", "name": "dv-wrap-team-p384-gcm-v2", "kind": "wrap-team", "status": "preferred",
       "summary": "The version-2 team data-key wrap: a DVZ2 header, ECDH with the team public key, HKDF over the vault and the key epoch, then AES-256-GCM.",
-      "key_suite": "dv-key-p384",
+      "key_suite": "dv-key-p384", "body": "kem-dem",
       "components": [{"role": "kem", "alg": "ECDH P-384", "spec": "NIST SP 800-56A"}, {"role": "kdf", "alg": "HKDF-SHA256", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}],
       "params": {"version": 2, "purpose": 2, "hkdf_salt": "dockvault-zk-envelope-v2-salt-01", "hkdf_info": "dockvault-zk-dek-team-v2", "length": 68},
       "source": ["static/js/ecc_crypto.js"]
@@ -437,7 +449,7 @@ const CryptoSuites = (() => {
       "id": "0x0221", "name": "dv-wrap-teampriv-p384-gcm-v1", "kind": "wrap-teampriv", "status": "legacy-read-only",
       "summary": "The first-generation team private-key wrap: ECDH with the member's key, HKDF with an empty salt, then AES-256-GCM with no associated data.",
       "label": "ECDH-P384-AES-GCM-TEAMPRIV", "label_field": "vault_member_keys.wrapping_algorithm",
-      "key_suite": "dv-key-p384",
+      "key_suite": "dv-key-p384", "body": "kem-dem",
       "components": [{"role": "kem", "alg": "ECDH P-384", "spec": "NIST SP 800-56A"}, {"role": "kdf", "alg": "HKDF-SHA256", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}],
       "params": {"hkdf_info": "team-privkey-wrapping-v1"},
       "source": ["static/js/ecc_crypto.js"]
@@ -446,7 +458,7 @@ const CryptoSuites = (() => {
       "id": "0x0222", "name": "dv-wrap-teampriv-p384-gcm-v2", "kind": "wrap-teampriv", "status": "preferred",
       "summary": "The version-2 team private-key wrap: a DVZ2 header, ECDH with the member's key, HKDF over the vault and the member, then AES-256-GCM.",
       "label": "ECDH-P384-AES-GCM-TEAMPRIV-V2", "label_field": "vault_member_keys.wrapping_algorithm",
-      "key_suite": "dv-key-p384",
+      "key_suite": "dv-key-p384", "body": "kem-dem",
       "components": [{"role": "kem", "alg": "ECDH P-384", "spec": "NIST SP 800-56A"}, {"role": "kdf", "alg": "HKDF-SHA256", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}],
       "params": {"version": 2, "purpose": 3, "hkdf_salt": "dockvault-zk-envelope-v2-salt-01", "hkdf_info": "dockvault-zk-teampriv-v2"},
       "source": ["static/js/ecc_crypto.js"]
@@ -461,7 +473,7 @@ const CryptoSuites = (() => {
       "id": "0x0231", "name": "dv-wrap-index-p384-gcm-v2", "kind": "wrap-index", "status": "preferred",
       "summary": "The name-index key wrapped to a member: a DVZ2 header, ECDH with the member's key, HKDF over the vault and the member, then AES-256-GCM. It has no epoch.",
       "label": "ECDH-P384-AES-GCM-NAMEIDX-V2", "label_field": "vault_member_index_keys.wrapping_algorithm",
-      "key_suite": "dv-key-p384",
+      "key_suite": "dv-key-p384", "body": "kem-dem",
       "components": [{"role": "kem", "alg": "ECDH P-384", "spec": "NIST SP 800-56A"}, {"role": "kdf", "alg": "HKDF-SHA256", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}],
       "params": {"version": 2, "purpose": 5, "hkdf_salt": "dockvault-zk-envelope-v2-salt-01", "hkdf_info": "dockvault-zk-name-index-key-v2", "length": 68},
       "source": ["static/js/ecc_crypto.js"]
@@ -475,7 +487,7 @@ const CryptoSuites = (() => {
     {
       "id": "0x0241", "name": "dv-wrap-linktoken-p384-gcm-v2", "kind": "wrap-linktoken", "status": "preferred",
       "summary": "A link's address token wrapped to its owner's key, so the owner's browser can show the link again: a DVZ2 header, the ephemeral public key, ECDH, HKDF over the link and the owner, then AES-256-GCM.",
-      "key_suite": "dv-key-p384",
+      "key_suite": "dv-key-p384", "body": "kem-dem",
       "components": [{"role": "kem", "alg": "ECDH P-384", "spec": "NIST SP 800-56A"}, {"role": "kdf", "alg": "HKDF-SHA256", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}],
       "params": {"version": 2, "purpose": 6, "hkdf_salt": "dockvault-zk-envelope-v2-salt-01", "hkdf_info": "dockvault-zk-link-token-v2"},
       "source": ["static/js/ecc_crypto.js"]

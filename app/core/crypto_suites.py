@@ -45,13 +45,18 @@ STATUSES = (
     "reserved",
 )
 
+# How a wrap suite seals to its recipient's key: "hpke" is one HPKE base-mode seal (RFC 9180);
+# "kem-dem" is a key encapsulation, then the vault's own key derivation and cipher. It picks the code
+# that seals and opens the suite's wraps.
+BODIES = ("hpke", "kem-dem")
+
 # The file is small, and a file many times larger than any honest registry is not one.
 MAX_FILE_BYTES = 1024 * 1024
 
 _TOP_FIELDS = {"schema_version", "about", "kinds", "suites"}
 _KIND_FIELDS = {"name", "single_writer", "summary"}
 _SUITE_REQUIRED = ("id", "name", "kind", "status", "summary", "components")
-_SUITE_OPTIONAL = ("label", "label_field", "key_suite", "params", "source")
+_SUITE_OPTIONAL = ("label", "label_field", "key_suite", "body", "params", "source")
 _SUITE_FIELDS = set(_SUITE_REQUIRED) | set(_SUITE_OPTIONAL)
 _COMPONENT_REQUIRED = ("role", "alg")
 _COMPONENT_FIELDS = {"role", "alg", "spec"}
@@ -90,6 +95,7 @@ class Suite:
     label: Optional[str] = None
     label_field: Optional[str] = None
     key_suite: Optional[str] = None
+    body: Optional[str] = None
     params: Mapping[str, object] = MappingProxyType({})
     source: Tuple[str, ...] = ()
 
@@ -190,6 +196,7 @@ def _canonical_suite(s: Suite) -> dict:
         "label": s.label,
         "label_field": s.label_field,
         "key_suite": s.key_suite,
+        "body": s.body,
         "components": [_canonical_component(c) for c in s.components],
         "params": dict(s.params),
         "source": list(s.source),
@@ -327,6 +334,14 @@ def _parse_suite(obj, index: int, kinds) -> Suite:
     if key_suite is not None:
         key_suite = _text(key_suite, f"{where}.key_suite")
 
+    body = obj.get("body")
+    if body is not None:
+        body = _text(body, f"{where}.body")
+        if body not in BODIES:
+            raise RegistryError(f"{where}: the body {_q(body)} is not one of {', '.join(BODIES)}")
+        if key_suite is None:
+            raise RegistryError(f"{where}: a body without a key_suite (a body seals to a recipient's key)")
+
     params = obj.get("params", {})
     if not isinstance(params, dict):
         raise RegistryError(f"{where}.params must be an object")
@@ -352,6 +367,8 @@ def _parse_suite(obj, index: int, kinds) -> Suite:
             raise RegistryError(f"{where}: a reserved suite has no label (nothing writes it)")
         if params:
             raise RegistryError(f"{where}: a reserved suite has no params (its design fixes them)")
+        if body is not None:
+            raise RegistryError(f"{where}: a reserved suite has no body (its design chooses it)")
         if source:
             raise RegistryError(f"{where}: a reserved suite has no source (nothing implements it)")
     elif not source:
@@ -361,7 +378,7 @@ def _parse_suite(obj, index: int, kinds) -> Suite:
         id=suite_id, name=name, kind=kind, status=status,
         summary=_text(obj["summary"], f"{where}.summary"),
         components=parsed_components, label=label, label_field=label_field, key_suite=key_suite,
-        params=MappingProxyType(dict(params)), source=tuple(source),
+        body=body, params=MappingProxyType(dict(params)), source=tuple(source),
     )
 
 

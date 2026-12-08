@@ -74,7 +74,7 @@ def test_reserved_suites_are_never_usable_and_carry_nothing_to_act_on():
     assert reserved, "the registry reserves the hybrid and signature suites"
     for s in reserved:
         assert not s.usable
-        assert s.label is None and not s.params and not s.source, s.name
+        assert s.label is None and not s.params and not s.source and s.body is None, s.name
     for s in crypto_suites.REGISTRY.suites:
         if s.status != "reserved":
             assert s.usable, s.name
@@ -147,6 +147,10 @@ def _bad_key_suite_not_key(d):
     _suite(d, "dv-wrap-direct-p384-gcm-v2")["key_suite"] = "dv-wrap-direct-p384-aeskw-v1"
 def _bad_key_suite_reserved(d):
     _suite(d, "dv-wrap-direct-p384-gcm-v2")["key_suite"] = "dv-key-mlkem1024-p384-cg"
+def _bad_body_unknown(d): _suite(d, "dv-wrap-direct-p384-gcm-v2")["body"] = "kem"
+def _bad_body_not_text(d): _suite(d, "dv-wrap-direct-p384-gcm-v2")["body"] = ["kem-dem"]
+def _bad_body_without_key_suite(d): _suite(d, "dv-wrap-proofkey-gcm-v2")["body"] = "kem-dem"
+def _bad_reserved_body(d): _suite(d, "dv-wrap-direct-mlkem1024-p384-v3")["body"] = "hpke"
 def _bad_two_writers(d): _suite(d, "dv-wrap-direct-p384-aeskw-v1")["status"] = "preferred"
 def _bad_order(d): d["suites"][0], d["suites"][1] = d["suites"][1], d["suites"][0]
 
@@ -211,6 +215,10 @@ BROKEN = {
     "key_suite_unknown": (_bad_key_suite_unknown, """key_suite "dv-key-nothing" is not a suite of kind 'key'"""),
     "key_suite_not_key": (_bad_key_suite_not_key, "is not a suite of kind 'key'"),
     "key_suite_reserved": (_bad_key_suite_reserved, 'is in use but its key type "dv-key-mlkem1024-p384-cg" is reserved'),
+    "body_unknown": (_bad_body_unknown, 'the body "kem" is not one of hpke, kem-dem'),
+    "body_not_text": (_bad_body_not_text, ".body must be a non-empty string"),
+    "body_without_key_suite": (_bad_body_without_key_suite, "a body without a key_suite"),
+    "reserved_body": (_bad_reserved_body, "a reserved suite has no body"),
     "two_writers": (_bad_two_writers, 'the kind "wrap-direct" has one writer'),
     "order": (_bad_order, "suites must be listed in the order of their ids"),
 }

@@ -96,6 +96,7 @@ two different suites at once) sets `single_writer` to `false`.
 | `label` | no | The text the vault writes into the suite's data to name it (section 6). |
 | `label_field` | with `label` | Where that text is written. |
 | `key_suite` | no | For a wrap or a proof: the name of the `key` suite the recipient or prover holds. |
+| `body` | for a wrap in use that names a `key_suite` | How the wrap is sealed to the recipient's key: `hpke` is one HPKE base-mode seal (RFC 9180), `kem-dem` a key encapsulation followed by the vault's own key derivation and cipher. It picks the code that seals and opens the suite's wraps. Every wrap of the version-1 and version-2 families is `kem-dem`. |
 | `params` | no | Labels and numbers the construction uses (section 7). |
 | `source` | not when reserved | Repository paths of the files that implement it (section 7). |
 
@@ -131,8 +132,8 @@ two different suites at once) sets `single_writer` to `false`.
 | `experimental` | behind an opt-in | behind an opt-in. |
 | `reserved` | no | no. |
 
-A reserved suite has no label, no params and no source: nothing implements it, and its design fixes
-those when it is written. A suite in use names its source. A suite in use cannot name a reserved
+A reserved suite has no label, no params, no body and no source: nothing implements it, and its design
+fixes those when it is written. A suite in use names its source. A suite in use cannot name a reserved
 `key_suite`: a wrap to a key type nobody can hold is not a wrap.
 
 For a kind the vault only verifies (`passkey-signature`, `oidc-signature`), "written" reads "offered
@@ -226,8 +227,8 @@ be switched on, a writer flag is a deployment decision, and no status makes a st
 unreadable. A suite that must stop being written becomes `deprecated` or `disabled`; it is never
 removed.
 
-**Never changed:** an id, a name, a kind, a label once written; the params, the key type and the role
-and algorithm of each component of a suite in use; and the algorithms of a reserved suite's
+**Never changed:** an id, a name, a kind, a label once written; the params, the key type, the body and
+the role and algorithm of each component of a suite in use; and the algorithms of a reserved suite's
 components. A suite that needs any of those to differ is a new suite with a new id and name. A suite
 in use never goes back to `reserved`, which would leave its stored objects with no reader. A suite's
 summary and its components' specs may still be made more exact.
@@ -238,7 +239,7 @@ summary and its components' specs may still be made more exact.
 |---|---|
 | `tests/test_crypto_suites.py` | The Python reader loads the shipped file, refuses a file that breaks any one rule, with a message that names the rule, refuses JSON with a repeated key, a non-number, bad bytes or an oversized file, and stops the import of a copy of the module given a broken file. |
 | `tests/test_crypto_suites_js.py` | The browser reader refuses the same broken files with the same messages, stops loading when its copy is broken, and hands out a view nothing can change. |
-| `tests/test_crypto_suites_drift.py` | The browser's copy is the file byte for byte; the two readers' views are equal and are the file; `key_wrap_algorithms` knows exactly the registry's wrap labels; every string param is in a source the suite names; every shipped entry is pinned and unchanged; every suite in use has its key type, components and params pinned and unchanged, and stays in use; every reserved entry's algorithms are pinned and unchanged. |
+| `tests/test_crypto_suites_drift.py` | The browser's copy is the file byte for byte; the two readers' views are equal and are the file; `key_wrap_algorithms` knows exactly the registry's wrap labels; every string param is in a source the suite names; every shipped entry is pinned and unchanged; every suite in use has its key type, components and params pinned and unchanged, and stays in use; every wrap in use to a key, and nothing else, names a body, pinned and unchanged; every reserved entry's algorithms are pinned and unchanged. |
 | `tests/test_key_wrap_algorithms_registry_view.py` | Every constant and set of `key_wrap_algorithms`, and `classify()` over every label and a set of unknown values, pinned to the values the module had before it became a view. |
 | `tests/test_crypto_suites_sign_in.py` | The passkey algorithms of the settings, the service, the routes and the configuration default, the algorithms a provider may sign its tokens with, and the PKCE method the vault sends and checks are each exactly the registry's, whichever side moves; each suite's RSA key floor is the code's; a key of each listed passkey algorithm is registered and signs in. |
 | `tests/test_crypto_suites_new_entry.py` | A suite added to a copy of the registry, and a new kind, reach both readers and the key-wrap view with no code edit: a wrap of each of the three kinds the view serves is accepted as that kind and no other, and moving a kind's writer to it moves that kind's written label alone; a second writer for a kind is refused. |
