@@ -23,6 +23,9 @@ import asyncio
 import gc
 import io
 import re
+import subprocess
+import sys
+import textwrap
 import threading
 import time
 import tokenize
@@ -302,3 +305,49 @@ def test_a_thread_blocked_outside_python_is_reported_as_still_running(quick_stop
     for t in _started_since(before):
         t.join(5)
     assert _started_since(before) == [], "the worker did not end once its wait returned"
+
+
+# The one that cannot be ended must still not hold the run: a process whose run timed out with a thread left blocked
+# outside Python ends when its main thread does, as a test process at the end of a run does.
+_LEFT_RUNNING = """
+import importlib.util
+import sys
+import threading
+
+spec = importlib.util.spec_from_file_location("_async_run", sys.argv[1])
+helper = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(helper)
+helper.CANCEL_GRACE = helper.STOP_GRACE = 0.2
+never = threading.Event()
+
+
+async def blocked():
+    never.wait()                                    # holds its loop's thread outside Python: nothing can stop it
+
+
+for run in (lambda: helper.run_coroutine(blocked(), timeout=0.3),
+            lambda: helper.call_with_a_running_loop_in_a_worker(never.wait, timeout=0.3)):
+    try:
+        run()
+    except TimeoutError as exc:
+        print("said:", exc)
+    else:
+        sys.exit("a run that never ends returned")
+print("left running:", sum(t.is_alive() for t in threading.enumerate() if t.name.startswith("test-")))
+"""
+
+
+def test_a_thread_left_running_never_holds_the_process_at_its_exit(tmp_path):
+    # Mutation: either helper's thread made a non-daemon one: the process waits for it at its exit, forever, and the
+    # run below is ended by its timeout: caught here.
+    script = tmp_path / "left_running.py"
+    script.write_text(textwrap.dedent(_LEFT_RUNNING), encoding="utf-8")
+    started = time.monotonic()
+    done = subprocess.run([sys.executable, "-I", str(script), str(HELPER)], capture_output=True, text=True,
+                          timeout=30)
+    took = time.monotonic() - started
+    assert done.returncode == 0, done.stderr
+    said = [line for line in done.stdout.splitlines() if line.startswith("said:")]
+    assert len(said) == 2 and all("could not be stopped" in line and "still running" in line for line in said), said
+    assert "left running: 2" in done.stdout, done.stdout
+    assert took < 25, f"the process took {took:.1f} s to end"
