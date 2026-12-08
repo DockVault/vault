@@ -59,7 +59,10 @@ const {{ webcrypto }} = require('crypto');
 global.window = {{ crypto: webcrypto, URL: {{ createObjectURL: () => 'blob:x', revokeObjectURL() {{}} }} }};
 global.atob = s => Buffer.from(s, 'base64').toString('binary');
 global.btoa = s => Buffer.from(s, 'binary').toString('base64');
-console.error = () => {{}};
+// What the page writes to the console, a value that is not a string by its kind.
+const logged = [];
+const kindOf = x => typeof x === 'string' ? x : '<' + (x && x.constructor ? x.constructor.name : typeof x) + '>';
+console.error = (...a) => {{ logged.push(a.map(kindOf)); }};
 const ECCCryptoLibrary = require({crypto});
 const lib = new ECCCryptoLibrary();
 const eccLib = () => lib;
@@ -104,9 +107,12 @@ const bodyOf = (bytes) => {{
         cancel() {{ released = true; }},
     }});
 }};
-let served = null;
-const fetch = async () => new Response(bodyOf(served), {{ headers: {{
-    'Content-Length': String(served.length), 'Content-Type': 'application/octet-stream' }} }});
+let served = null, unreachable = false;
+const fetch = async () => {{
+    if (unreachable) throw new TypeError('Failed to fetch');
+    return new Response(bodyOf(served), {{ headers: {{
+        'Content-Length': String(served.length), 'Content-Type': 'application/octet-stream' }} }});
+}};
 {seam}
 {functions}
 (async () => {{
@@ -114,14 +120,14 @@ const fetch = async () => new Response(bodyOf(served), {{ headers: {{
   const dek = await lib.generateVaultDEK();
   resolved = {{ dek, context: CTX }};
   const run = async (bytes, sink, size) => {{
-    said.length = 0; saved = 0; sinks = 0; sinkEnd = null;
+    said.length = 0; saved = 0; sinks = 0; sinkEnd = null; logged.length = 0;
     for (const k of Object.keys(watched)) watched[k] = 0;
     served = bytes; state.downloadSink = sink;
     state.currentFiles = [{{ id: 'f', size: size === undefined ? bytes.length : size }}];
     await _downloadFile('f', 'f.bin');
     await new Promise(r => setTimeout(r, 0));
     return {{ said: said.slice(), saved, sinks, sinkEnd, pulled, total, released,
-             readers: Object.assign({{}}, watched) }};
+             readers: Object.assign({{}}, watched), logged: logged.slice() }};
   }};
   const later = new Uint8Array(Buffer.from({later}, 'base64'));
   const plain = new Uint8Array(9000).map((_, i) => (i * 7) & 0xff);
@@ -136,6 +142,8 @@ const fetch = async () => new Response(bodyOf(served), {{ headers: {{
     buffered_later: await run(later.subarray(0, 2048), 'buffered'),
     streaming_v2: await run(v2, 'streaming'),
     buffered_v2: await run(small, 'buffered'),
+    unreachable: await (async () => {{ unreachable = true; try {{ return await run(small, 'buffered'); }}
+                                      finally {{ unreachable = false; }} }})(),
     blob_later: await blobCode(later),
     blob_later_readers: Object.assign({{}}, watched),
     unsupported: safeMessageForCode('CONTENT_UNSUPPORTED', 'unlock'),
@@ -180,6 +188,17 @@ def test_a_later_file_read_whole_ends_in_the_update_sentence_without_being_fetch
     assert r["saved"] == 0
     assert r["readers"]["decryptStreamV2"] == 0 and r["readers"]["decryptFile"] == 0, r
     assert r["released"] and r["pulled"] < r["total"], "the whole file was fetched to be refused"
+
+
+def test_a_failed_download_logs_a_coded_error_by_its_code_alone(downloads) -> None:
+    """A coded crypto failure keeps its cause off the console, as every crypto path does: the download's own
+    catch logs the code, not the error that carries it."""
+    logged = downloads["streaming_later"]["logged"]
+    failed = [entry for entry in logged if entry[0] == "Download failed:"]
+    assert failed == [["Download failed:", "CONTENT_UNSUPPORTED"]], logged
+    assert not [part for entry in logged for part in entry if part.startswith("<")], logged
+    # The control: an error that is not a coded crypto failure is still logged whole, and the harness sees it.
+    assert downloads["unreachable"]["logged"] == [["Download failed:", "<TypeError>"]], downloads["unreachable"]
 
 
 def test_a_later_blob_never_reaches_the_version_two_reader(downloads) -> None:
@@ -345,3 +364,48 @@ def test_opening_a_newer_key_check_says_update_and_offers_no_reset(key_checks) -
     damaged = rekey[rekey.index("const damaged = "):]
     damaged = damaged[:damaged.index(";")]
     assert "zk-key-proof-material-newer" not in damaged, "a newer key check would be offered a reset"
+
+
+# ---------------------------------------------------------------------------------------------
+# The key details: a newer key check is shown without the warning
+# ---------------------------------------------------------------------------------------------
+
+KEY_DETAILS = """
+const ZkKeyChecks = require({checks});
+const isZkVault = v => !!v && v.type === 'zero_knowledge', zkKeyUnlocked = () => true;
+const parseServerTime = () => null;
+const zkIsCurrentVaultOwner = () => true, zkOwnerResetFromDetails = () => {{}};
+// Just enough of the DOM for the details card: elements that keep their children, class and text.
+const element = tag => ({{ tag, id: '', className: '', textContent: '', hidden: false, type: '', dataset: {{}},
+    children: [], append(...c) {{ this.children.push(...c); }}, appendChild(c) {{ this.children.push(c); return c; }},
+    replaceChildren() {{ this.children = []; }}, addEventListener() {{}} }});
+const card = element('div'), body = element('div');
+const byId = {{ 'vault-key-details-card': card, 'vault-key-details': body }};
+const document = {{ createElement: element, getElementById: id => byId[id] || null }};
+const find = (node, id) => node.id === id ? node
+    : node.children.reduce((hit, child) => hit || find(child, id), null);
+{functions}
+const shown = seal => {{
+  zkRenderKeyDetails({{ id: 'V', type: 'zero_knowledge' }},
+                     {{ epoch: 2, mode: 'direct', write: {{ verdict: ZkKeyChecks.WRITE_OK }}, seal,
+                        lineage: ZkKeyChecks.LINEAGE_FIRST }});
+  const row = find(body, 'vault-key-seal'), reset = find(body, 'vault-key-reset-btn');
+  return {{ text: row.textContent, cls: row.className, reset: reset.className }};
+}};
+console.log(JSON.stringify({{ ok: shown('ok'), newer: shown('newer'), failed: shown('failed') }}));
+"""
+
+
+def test_a_key_check_a_newer_version_wrote_is_shown_without_the_warning() -> None:
+    """The key details colour a key check that fails as a warning and offer the reset as the danger it then is.
+    A check a newer version wrote is intact, so it is shown as the one that opens is: plainly."""
+    js = APP_JS.read_text(encoding="utf-8")
+    functions = "\n".join(_fn(js, head) for head in ("function zkKeyTrouble(", "function zkRenderKeyDetails("))
+    out = _run(KEY_DETAILS.format(checks=json.dumps(str(ROOT / "static" / "js" / "zk_key_checks.js")),
+                                  functions=functions))
+    newer = out["newer"]
+    assert "newer version" in newer["text"].lower() and "reload the page" in newer["text"].lower(), newer
+    assert "text-warning" not in newer["cls"] and newer["cls"] == out["ok"]["cls"], out
+    assert "btn-danger" not in newer["reset"], newer
+    # The control: a key check that does not open is still shown as a warning, with the reset as a danger.
+    assert out["failed"]["cls"] == "text-warning" and "btn-danger" in out["failed"]["reset"], out["failed"]
