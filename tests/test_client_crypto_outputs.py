@@ -11,13 +11,16 @@ answered at the commit it names, before its code was changed:
 * the code and guard of every refusal the harness provokes;
 * the code each operation answers with when the platform has no usable crypto.
 
-Any later version of the module must give the same answers byte for byte. Regenerate the file only for
-a change that is meant to change what the client writes or accepts:
+Any later version of the module must give the same answers byte for byte. An answer changed on purpose
+is listed in ``INTENDED`` below, with what it was, what it is and why; the captured file stays as it was
+captured, and the test holds the old value to the file so the record cannot drift. Regenerate the file
+only for a change that is meant to change what the client writes or accepts:
 ``python tests/test_client_crypto_outputs.py --write``.
 """
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import re
@@ -41,6 +44,16 @@ MODULE = ROOT / "static" / "js" / "ecc_crypto.js"
 SCHEMA = "dockvault-crypto-vector-v1"
 NOTICE = "PUBLIC TEST VECTOR - NOT A SECRET - NEVER USED BY A DEPLOYMENT"
 SECTIONS = ("writers", "readers", "refusals", "unavailable")
+
+# Answers changed on purpose since the file was captured: "section.name": (was, is, why).
+INTENDED = {
+    "unavailable.unwrapVaultDEK": (
+        "WRAP_INVALID @ unwrapVaultDEK.v2.curve",
+        "CRYPTO_UNAVAILABLE @ subtle",
+        "the reader checked the wrap's ephemeral point with a catch that called every failure a malformed "
+        "point; without platform crypto the client has learned nothing about the point, and now says so",
+    ),
+}
 
 # Public methods that never reach a primitive: they parse, or refuse on a header alone.
 NO_PRIMITIVE = {"parsePrivateEnvelope", "parseRecoveryKitFile", "refuseNewerContent"}
@@ -132,10 +145,35 @@ def test_the_file_says_where_its_outputs_came_from(frozen):
     assert source["script"] == "tests/js/client_crypto_outputs.js"
 
 
+def _expected(frozen: dict, section: str):
+    expected = copy.deepcopy(frozen["outputs"][section])
+    for where, (was, is_, _why) in INTENDED.items():
+        head, _, path = where.partition(".")
+        if head != section:
+            continue
+        *parents, leaf = path.split(".")
+        node = expected
+        for key in parents:
+            node = node[key]
+        assert node[leaf] == was, f"{where}: the captured file does not hold what INTENDED says it was"
+        node[leaf] = is_
+    return expected
+
+
 @pytest.mark.parametrize("section", SECTIONS)
 def test_the_client_answers_as_it_did_when_captured(frozen, now, section):
-    found = _differences(frozen["outputs"][section], now[section], section)
+    found = _differences(_expected(frozen, section), now[section], section)
     assert not found, "the browser crypto client no longer writes or accepts what it did:\n" + "\n".join(found[:40])
+
+
+def test_each_intended_change_names_an_answer_the_file_holds(frozen):
+    """A change listed under a section that does not exist would never be compared."""
+    assert INTENDED, "an empty list needs no test"
+    for where, (was, is_, why) in INTENDED.items():
+        assert where.partition(".")[0] in SECTIONS, where
+        assert was != is_ and why, where
+    for section in SECTIONS:
+        _expected(frozen, section)
 
 
 def test_every_public_operation_that_reaches_a_primitive_is_captured():

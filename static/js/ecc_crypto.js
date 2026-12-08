@@ -90,6 +90,16 @@ function _coerceCryptoError(err, code, operation) {
 }
 
 /**
+ * Whether an error says the platform's crypto, or a provider of it, is not there. A catch that
+ * turns every failure of a step into one verdict on the input lets this one through first: a
+ * client that cannot run its crypto has learned nothing about the input, and saying the input is
+ * malformed, tampered with or the wrong key would send the user to the wrong fix.
+ */
+function _isUnavailable(err) {
+    return !!(err && err.isCryptoError === true && err.code === CRYPTO_ERROR_CODES.CRYPTO_UNAVAILABLE);
+}
+
+/**
  * The crypto providers (static/js/crypto_providers.js). This module asks them for a provider for each
  * use and calls what comes back; it does not call the platform's crypto itself. The page loads them
  * before this script, and a CommonJS load finds them beside it. Without them every operation fails
@@ -695,6 +705,7 @@ class ECCCryptoLibrary {
         try {
             ephemeralPublicKey = await this._importRawPublicKey(ephBytes.buffer);
         } catch (error) {
+            if (_isUnavailable(error)) throw error;
             this._fail(CRYPTO_ERROR_CODES.WRAP_INVALID, 'unwrapVaultDEK.v2.curve');
         }
         try {
@@ -810,6 +821,7 @@ class ECCCryptoLibrary {
         try {
             ephemeralPublicKey = await this._importRawPublicKey(ephBytes.buffer);
         } catch (error) {
+            if (_isUnavailable(error)) throw error;
             this._fail(CRYPTO_ERROR_CODES.WRAP_INVALID, 'unwrapNameIndexKey.curve');
         }
         try {
@@ -918,6 +930,7 @@ class ECCCryptoLibrary {
         try {
             ephemeralPublicKey = await this._importRawPublicKey(epk.buffer);
         } catch (error) {
+            if (_isUnavailable(error)) throw error;
             this._fail(CRYPTO_ERROR_CODES.WRAP_INVALID, 'unwrapLinkToken.curve');
         }
         try {
@@ -1228,6 +1241,7 @@ class ECCCryptoLibrary {
         try {
             ephemeralPublicKey = await this._importRawPublicKey(ephBytes.buffer);
         } catch (error) {
+            if (_isUnavailable(error)) throw error;
             // On the right curve or not is a shape question, not an authentication one.
             this._fail(CRYPTO_ERROR_CODES.WRAP_INVALID, where + '.curve');
         }
@@ -2082,6 +2096,7 @@ class ECCCryptoLibrary {
         try {
             point = await this._rawPointFromPublicPEM(publicKeyPem);
         } catch (error) {
+            if (_isUnavailable(error)) throw error;
             this._fail(CRYPTO_ERROR_CODES.WRAP_INVALID, W + '.publicKey', error);
         }
         const t = await this._v2KeyProofKeyTranscript(vaultId, dekEpoch, point);
@@ -2093,6 +2108,7 @@ class ECCCryptoLibrary {
         try {
             pkcs8 = new Uint8Array(await aead.open(key, bytes.slice(8, 20), bytes.slice(20), t.aad));
         } catch (error) {
+            if (_isUnavailable(error)) throw error;
             this._fail(CRYPTO_ERROR_CODES.WRAP_FAILED, W + '.auth', error);
         }
         try {
@@ -2100,6 +2116,7 @@ class ECCCryptoLibrary {
             try {
                 recovered = await this._rawPointFromPkcs8(pkcs8);
             } catch (error) {
+                if (_isUnavailable(error)) throw error;
                 this._fail(CRYPTO_ERROR_CODES.WRAP_INVALID, W + '.key', error);
             }
             if (!this._bytesEqual(recovered, point)) {
@@ -2164,6 +2181,7 @@ class ECCCryptoLibrary {
         try {
             verifierPoint = await this._rawPointFromPublicPEM(f.nextVerifierPem);
         } catch (error) {
+            if (_isUnavailable(error)) throw error;
             this._fail(BAD, 'keyLineageTag.verifier', error);
         }
         const key = await this._hkdf32('check.lineage', raw, this.V2_HKDF_SALT,
@@ -2977,6 +2995,7 @@ class ECCCryptoLibrary {
                 plain = await aead.open(key, bytes.slice(start, start + 12), bytes.slice(start + 12, end),
                     t.aadFor(i, isFinal, { totalChunks: n, totalPlaintext }));
             } catch (e) {
+                if (_isUnavailable(e)) throw e;
                 this._fail(CRYPTO_ERROR_CODES.CONTENT_AUTH_FAILED, W + '.chunk', e);
             }
             const p = new Uint8Array(plain);
@@ -3044,6 +3063,7 @@ class ECCCryptoLibrary {
                     plain = await aead.open(key, record.subarray(0, 12), record.subarray(12),
                         t.aadFor(i, isFinal, { totalChunks: n, totalPlaintext }));
                 } catch (e) {
+                    if (_isUnavailable(e)) throw e;
                     this._fail(CRYPTO_ERROR_CODES.CONTENT_AUTH_FAILED, W + '.chunk', e);
                 }
                 const p = new Uint8Array(plain);
@@ -3285,6 +3305,7 @@ class ECCCryptoLibrary {
                         plain = await aead.open(key, record.subarray(0, 12), record.subarray(12),
                             t.aadFor(i, isFinal, { totalChunks: n, totalPlaintext }));
                     } catch (e) {
+                        if (_isUnavailable(e)) throw e;
                         this._fail(CRYPTO_ERROR_CODES.CONTENT_AUTH_FAILED, W + '.chunk', e);
                     }
                     const p = new Uint8Array(plain);
