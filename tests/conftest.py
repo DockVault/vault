@@ -2050,6 +2050,8 @@ ADMINISTRATION_PAGES = {
     "tests/test_ui_upload_links.py::test_receivers_toggle_and_cap_persist": "Settings, Upload links",
     "tests/test_ui_upload_links.py::test_receiver_tag_editor_persists_with_mb_conversion": "Settings, Upload links",
     "tests/test_ui_upload_links.py::test_admin_receivers_oversight_present": "Settings, Upload links",
+    "tests/test_ui_extend_expiry.py::test_an_administrator_extends_a_persons_upload_link_from_the_settings_list":
+        "Settings, Upload links",
     "tests/test_ui_vault_password_remember.py::test_org_floor_card_round_trips": "Settings, Vault passwords",
     "tests/test_ui_vault_size.py::test_settings_quota_display_is_honest": "Settings, Storage",
     "tests/test_ui_public_file_links.py": "Settings, Public file links",

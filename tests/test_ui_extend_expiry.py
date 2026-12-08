@@ -1,10 +1,11 @@
 """Extending an expiry from the web app: a shared-by-me card and a drop-vault card offer Extend, the dialog
 suggests a week later, a date past the type's ceiling is refused with the server's words, and a date within it
-moves the expiry shown on the card."""
+moves the expiry shown on the card. The administrators' list of upload links offers it too, on anyone's link."""
 import pytest
 from playwright.sync_api import Page, expect
 
-from conftest import unique
+from _settings_ui import open_settings, open_settings_page
+from conftest import ApiClient, unique
 
 pytestmark = pytest.mark.ui
 
@@ -221,3 +222,50 @@ def test_extend_opened_from_the_public_links_list_is_on_top_and_closes_alone(pag
     page.click("#extend-expiry-save")
     expect(page.locator("#extend-expiry-modal.active")).to_have_count(0, timeout=10000)
     expect(manage).to_be_visible()
+
+
+def test_an_administrator_extends_a_persons_upload_link_from_the_settings_list(page: Page, admin, admin_creds,
+                                                                              features_on):
+    """Settings, Upload Links, the list of everyone's links: Extend on a person's link whose type leaves room, none on
+    one already at its type's longest lifetime; from the list the link is extended, and a date past the type's longest
+    lifetime is refused with the server's words."""
+    tags = [admin.post("/receiver-tags", json={"name": unique(name), "min_token_len": 6, "require_secret": "none",
+                                               "max_total_bytes_cap": 100 * _MB, "auto_enroll_new_users": True,
+                                               "default_ttl_hours": default, "max_ttl_hours": longest}).json()
+            for name, default, longest in (("aroom", 24, 72), ("afull", 48, 48))]
+    owner = admin.create_user(role="user")
+    co = ApiClient(); co.login(owner["_username"], owner["_password"])
+    made = []
+    try:
+        for tag, label in zip(tags, ("Roomy", "Full")):
+            r = co.post("/receivers", json={"tag_id": tag["id"], "max_total_bytes": 10 * _MB, "label": unique(label)})
+            assert r.status_code in (200, 201), r.text
+            made.append(r.json())
+        roomy, full = made
+        _login(page, admin_creds["username"], admin_creds["password"])
+        open_settings(page)
+        open_settings_page(page, "uploadlinks")
+        rows = page.locator("#rc-admin-links table.data-table tbody tr")
+        roomy_row, full_row = rows.filter(has_text=roomy["label"]), rows.filter(has_text=full["label"])
+        expect(roomy_row).to_have_count(1, timeout=15000)
+        expect(full_row).to_have_count(1)
+        expect(full_row.locator("button.link-extend")).to_have_count(0)
+        roomy_row.locator("button.link-extend").click()
+        modal = page.locator("#extend-expiry-modal.active")
+        expect(modal).to_be_visible()
+        expect(page.locator("#extend-expiry-title")).to_have_text("Extend the upload link of " + owner["_username"])
+        page.fill("#extend-expiry-until", _local_input(page, days=400))
+        page.click("#extend-expiry-save")
+        expect(page.locator("#extend-expiry-error")).to_contain_text("no later than")
+        expect(modal).to_be_visible()
+        page.fill("#extend-expiry-until", _local_input(page, days=2))
+        page.click("#extend-expiry-save")
+        expect(modal).to_be_hidden(timeout=10000)
+        expect(page.locator("#toast-container")).to_contain_text("Extended to")
+        listed = {r["id"]: r for r in admin.get("/admin/receivers").json()["receivers"]}
+        assert listed[roomy["id"]]["expires_at"] != roomy["expires_at"]
+        assert listed[full["id"]]["expires_at"] == full["expires_at"]
+    finally:
+        for r in made:
+            admin.post(f"/admin/receivers/{r['id']}/revoke")
+        admin.delete_user(owner["id"])

@@ -349,6 +349,10 @@ def test_an_administrator_who_extends_a_users_public_or_upload_link_gets_only_th
                        json={"expires_at": _iso(_parse(rec.json()["expires_at"]) + timedelta(hours=1))})
         assert r.status_code == 200, r.text
         assert set(r.json()) == {"id", "expires_at", "ceiling"}, r.json()
+        # Past the type's longest lifetime (three days from its making): refused for an administrator too.
+        over = admin.post(f"/receivers/{rec.json()['id']}/extend",
+                          json={"expires_at": _iso(datetime.utcnow() + timedelta(days=5))})
+        assert over.status_code == 400 and "no later than" in over.text, over.text
         fid = co.post(f"/vaults/{v['id']}/files", files=[("files", ("a.txt", b"x", "text/plain"))]).json()["files"][0]["id"]
         ltag = admin.post("/note-link-tags", json={"name": unique("lt"), "auto_enroll_new_users": True,
                                                    "allowed_targets": ["file", "folder", "note"],
@@ -362,6 +366,9 @@ def test_an_administrator_who_extends_a_users_public_or_upload_link_gets_only_th
                        json={"expires_at": _iso(_parse(link.json()["expires_at"]) + timedelta(hours=1))})
         assert r.status_code == 200, r.text
         assert set(r.json()) == {"id", "expires_at", "ceiling"}, r.json()
+        over = admin.post(f"/public-links/{link.json()['id']}/extend",
+                          json={"expires_at": _iso(datetime.utcnow() + timedelta(days=5))})
+        assert over.status_code == 400 and "no later than" in over.text, over.text
     finally:
         co.delete_vault(v["id"])
         admin.delete_user(owner["id"])
