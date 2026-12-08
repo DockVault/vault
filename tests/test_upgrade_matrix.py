@@ -1130,6 +1130,39 @@ def test_the_matrix_about_states_the_promise_the_validator_checks():
     assert "six months" not in about
 
 
+def test_the_matrix_about_says_the_host_tool_reads_end_of_life_from_its_own_checkout():
+    """dockvault.py hides and refuses the releases its own checkout's copy marks end-of-life (is_eol on the local
+    matrix), so a release marked later is refused only from a checkout that carries the mark: the releases before
+    0.33.0 from a 0.35.0 checkout on, as .github/SECURITY.md and the README say."""
+    data = um.load_matrix(MATRIX_PATH)
+    assert ("The host tool reads `eol` from its own checkout's copy of this file: it hides the releases that copy "
+            "marks EOL and refuses to upgrade or downgrade to one, so the releases before 0.33.0, marked EOL in "
+            "0.35.0, are refused from a 0.35.0 checkout on;") in data["about"]
+    older = [v for v in data["versions"] if um._sort_key(v) < um._sort_key("0.33.0")]
+    assert older and all(data["versions"][v]["support"]["eol"] is True for v in older)
+
+
+def test_no_text_says_0_35_0_reads_allowed_hosts_entries_as_host_names_only():
+    """0.35.0's Host check compares each ALLOWED_HOSTS entry, as written, with the host name a request gives, but its
+    link builder takes a full entry (https://name:port) as written: a text about going back to it names the Host
+    check."""
+    data = um.load_matrix(MATRIX_PATH)
+
+    def texts(node):
+        if isinstance(node, dict):
+            for value in node.values():
+                yield from texts(value)
+        elif isinstance(node, list):
+            for value in node:
+                yield from texts(value)
+        elif isinstance(node, str):
+            yield node
+
+    assert not [text for text in texts(data) if "as host names only" in text]
+    assert ("but the Host check of 0.35.0 compares each ALLOWED_HOSTS entry, as written, with the host name a "
+            "request gives: first add the bare name of each full address") in data["versions"]["0.35.1"]["notes"]
+
+
 def _left_unfixed_on_the_older_line(published="2027-01-11", mitigation=None):
     """The advisory fixed only on the 0.34 line, leaving 0.33.2, the newest 0.33, affected."""
     data = _lines(**{"0.33": "2027-06-10", "0.34": None})
