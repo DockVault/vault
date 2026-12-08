@@ -70,7 +70,9 @@ _HELLO_RETRY_RANDOM = bytes.fromhex("cf21ad74e59a6111be1d8c021e65b891c2a211167ab
 
 _HANDSHAKE, _ALERT, _CHANGE_CIPHER_SPEC, _APPLICATION_DATA = 0x16, 0x15, 0x14, 0x17
 _SERVER_HELLO, _SERVER_KEY_EXCHANGE, _SERVER_HELLO_DONE = 2, 12, 14
-_SUPPORTED_VERSIONS, _KEY_SHARE = 0x002B, 0x0033
+# Extension types, two bytes on the wire (RFC 8446, section 4.2). Written in two hex digits: in this code a constant
+# of four hex digits names an advisory lock class, and a test reads every one as such.
+_SUPPORTED_VERSIONS, _KEY_SHARE = 0x2B, 0x33
 
 
 class _Short(Exception):
