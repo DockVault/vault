@@ -31,6 +31,8 @@ PROVIDERS_DIR = "app/core/crypto_providers/"
 NAMES_ALLOWED = {
     # The browser's reader carries the registry file between its marker lines.
     "static/js/crypto_suites.js",
+    # The browser's providers: each use of a suite names it once, in the table of uses.
+    "static/js/crypto_providers.js",
     # A view of the registry: its named generation constants are looked up by suite name.
     "app/core/key_wrap_algorithms.py",
 }

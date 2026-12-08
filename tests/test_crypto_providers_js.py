@@ -1,0 +1,281 @@
+"""The browser's crypto providers (``static/js/crypto_providers.js``).
+
+``tests/js/crypto_providers.js`` runs the module under Node's WebCrypto and prints what it saw. These
+tests hold it to the rules of ``docs/design/vault-crypto-providers.md`` section 12:
+
+* every known answer is the published one, recomputed here without the module;
+* each family checks itself against them, with no key generated and no randomness drawn;
+* a platform that answers any of them wrongly, or lacks an algorithm, loses that family and only that
+  family, for good, and its uses fail closed with CRYPTO_UNAVAILABLE;
+* a page without crypto gets the accessor's own error, and nothing is dropped for it;
+* each use resolves to its suite's components, through the registry, and a reserved suite resolves to
+  nothing;
+* the keys that come back are what the caller asked for.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+from cryptography.hazmat.primitives.keywrap import aes_key_unwrap, aes_key_wrap
+
+from app.core import crypto_suites
+from app.core.crypto_providers import known_answers as server
+
+pytestmark = pytest.mark.unit
+
+ROOT = Path(__file__).resolve().parents[1]
+HARNESS = ROOT / "tests" / "js" / "crypto_providers.js"
+MODULE = ROOT / "static" / "js" / "crypto_providers.js"
+INDEX = ROOT / "static" / "index.html"
+FAMILIES = ("kem", "kdf", "mac", "aead", "key-wrap", "hash")
+REFUSED = "CRYPTO_UNAVAILABLE @ provider.selfTest"
+
+# The algorithms a use runs that its suite does not list, each with its reason in the module.
+UNLISTED = {
+    "wrap.proofkey": {"hash": "SHA-256"},
+    "proof.key-update": {"hash": "SHA-256"},
+    "check.lineage": {"hash": "SHA-256"},
+}
+
+
+@pytest.fixture(scope="module")
+def seen() -> dict:
+    node = shutil.which("node")
+    assert node, "Node is required: the browser's providers cannot be skipped into passing"
+    completed = subprocess.run([node, str(HARNESS)], capture_output=True, text=True, encoding="utf-8",
+                               timeout=300, cwd=ROOT)
+    assert completed.returncode == 0, completed.stderr[-4000:]
+    return json.loads(completed.stdout)
+
+
+def _h(value: str) -> bytes:
+    return bytes.fromhex(value)
+
+
+def test_the_known_answers_are_the_published_ones(seen):
+    k = seen["known_answers"]
+
+    p384 = k["p384"]
+    own = ec.derive_private_key(int(p384["scalar"], 16), ec.SECP384R1())
+    point = own.public_key().public_numbers()
+    assert _h(p384["point"]) == b"\x04" + point.x.to_bytes(48, "big") + point.y.to_bytes(48, "big")
+    peer = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP384R1(), _h(p384["peerPoint"]))
+    assert own.exchange(ec.ECDH(), peer) == _h(p384["shared"])
+
+    h = k["hkdfSha256"]
+    okm = HKDF(hashes.SHA256(), 42, _h(h["salt"]), _h(h["info"])).derive(_h(h["ikm"]))
+    assert okm == _h(h["okm"])
+
+    p = k["pbkdf2Sha256"]
+    assert hashlib.pbkdf2_hmac("sha256", p["password"].encode(), p["salt"].encode(), p["iterations"], 64) == _h(
+        p["dk"])
+
+    m = k["hmacSha256"]
+    assert hmac.new(m["key"].encode(), m["message"].encode(), hashlib.sha256).digest() == _h(m["tag"])
+
+    g = k["aes256Gcm"]
+    assert AESGCM(_h(g["key"])).encrypt(_h(g["nonce"]), _h(g["plaintext"]), None) == _h(g["sealed"])
+
+    w = k["aes256KeyWrap"]
+    assert aes_key_wrap(_h(w["kek"]), _h(w["keyData"])) == _h(w["wrapped"])
+    assert aes_key_unwrap(_h(w["kek"]), _h(w["wrapped"])) == _h(w["keyData"])
+
+    s = k["sha256"]
+    assert hashlib.sha256(s["message"].encode()).digest() == _h(s["digest"])
+
+
+def test_the_answers_the_server_also_checks_are_the_same_values(seen):
+    """Two copies of one published vector: they must not drift apart."""
+    k = seen["known_answers"]
+    assert _h(k["p384"]["peerPoint"]) == server.P384_PEER_POINT
+    assert _h(k["p384"]["scalar"]) == server.P384_SCALAR
+    assert _h(k["p384"]["point"]) == server.P384_POINT
+    assert _h(k["p384"]["shared"]) == server.P384_SHARED
+    assert _h(k["hkdfSha256"]["ikm"]) == server.HKDF_SHA256_IKM
+    assert _h(k["hkdfSha256"]["okm"]) == server.HKDF_SHA256_OKM
+    assert k["hmacSha256"]["tag"] == server.HMAC_SHA256_TAG.hex()
+    assert _h(k["aes256Gcm"]["sealed"]) == server.AES_256_GCM_SEALED
+
+
+def test_every_family_passes_on_this_platform(seen):
+    assert {r["family"]: r["result"] for r in seen["report"]} == {f: "passed" for f in FAMILIES}
+    assert {r["family"]: r["name"] for r in seen["report"]} == {
+        "kem": "webcrypto-ecdh", "kdf": "webcrypto-kdf", "mac": "webcrypto-hmac", "aead": "webcrypto-aead",
+        "key-wrap": "webcrypto-aes-kw", "hash": "webcrypto-sha"}
+
+
+def test_the_self_tests_make_no_key_and_draw_no_randomness(seen):
+    """A page that fixes its random source in a test sees the same draws with the providers as without."""
+    effects = seen["effects"]
+    assert effects["generateKey"] == 0
+    assert effects["getRandomValues"] == 0
+    assert effects["report"] == {f: "passed" for f in FAMILIES}
+    # Every family checked itself, and did so once: a later report asks nothing of the platform.
+    assert set(effects["calls"]) >= {"digest", "sign", "deriveBits", "deriveKey", "encrypt", "decrypt", "wrapKey",
+                                     "unwrapKey"}
+    assert effects["calls_on_a_later_report"] == 0
+
+
+@pytest.mark.parametrize("lie", [
+    "digest gives another hash",
+    "HMAC gives another tag",
+    "HKDF gives other bits",
+    "HKDF gives another key",
+    "PBKDF2 gives other bits",
+    "PBKDF2 gives another key",
+    "ECDH gives another secret",
+    "a point off the curve is accepted",
+    "a private key gives another public key",
+    "SPKI carries another key",
+    "AES-GCM seals to other bytes",
+    "AES-GCM opens a changed tag",
+    "AES-GCM refuses a changed tag with another error",
+    "AES key wrap wraps to other bytes",
+    "AES key wrap opens a changed wrap",
+    "HKDF is not there",
+    "AES key wrap is not there",
+])
+def test_a_platform_that_answers_wrongly_loses_that_family_and_only_that_one(seen, lie):
+    result = seen["lies"][lie]
+    family = result["family"]
+    assert result["families"] == {f: ("failed" if f == family else "passed") for f in FAMILIES}
+    # Fails closed, every time, and never falls back to anything: no second provider exists.
+    assert result["refused"] == result["refused_again"] == result["ready"] == REFUSED
+    assert result["others"] == {f: "accepted" for f in FAMILIES if f != family}
+
+
+def test_every_family_has_a_wrong_answer_its_self_test_catches(seen):
+    assert {result["family"] for result in seen["lies"].values()} == set(FAMILIES)
+    assert len(seen["lies"]) == 17
+
+
+def test_without_platform_crypto_the_page_gets_the_accessors_error_and_nothing_is_dropped(seen):
+    p = seen["platform"]
+    assert p["without"] == "CRYPTO_UNAVAILABLE @ subtle"
+    assert p["the_accessors_own_error"] is True
+    assert p["report_without"] == {f: "unavailable" for f in FAMILIES}
+    assert p["with"] == "accepted"
+    assert p["report_with"] == {f: "passed" for f in FAMILIES}
+    assert p["without_again"] == "CRYPTO_UNAVAILABLE @ subtle"
+
+
+def test_each_use_resolves_to_its_suites_components(seen):
+    table = seen["selection"]["table"]
+    uses = seen["selection"]["uses"]
+    assert set(uses) == set(table)
+    unlisted = {use: entry["unlisted"] for use, entry in table.items() if "unlisted" in entry}
+    assert unlisted == UNLISTED
+    for use, entry in table.items():
+        suite = crypto_suites.REGISTRY.by_name(entry["suite"])
+        expected = {}
+        for family in FAMILIES:
+            if family == "kem":
+                key = suite if suite.kind == "key" else (
+                    crypto_suites.REGISTRY.by_name(suite.key_suite) if suite.key_suite else None)
+                expected[family] = key.name if key else "CRYPTO_UNAVAILABLE @ provider.keySuite"
+                continue
+            algs = [c.alg for c in suite.components if c.role == family]
+            if len(algs) == 1:
+                expected[family] = algs[0]
+            elif not algs and family in UNLISTED.get(use, {}):
+                expected[family] = UNLISTED[use][family]
+            else:
+                expected[family] = "CRYPTO_UNAVAILABLE @ provider.component"
+        assert uses[use] == expected, use
+    assert seen["selection"]["unknown_use"] == "CRYPTO_UNAVAILABLE @ provider.use"
+    assert seen["selection"]["kem_output_length"] == 97
+
+
+def test_every_suite_the_browser_module_implements_has_a_use_and_no_other_suite_does(seen):
+    browser = {s.name for s in crypto_suites.REGISTRY.suites if "static/js/ecc_crypto.js" in s.source}
+    used = {entry["suite"] for entry in seen["selection"]["table"].values()}
+    assert used == browser
+    assert all(crypto_suites.REGISTRY.by_name(name).status != "reserved" for name in used)
+
+
+def test_the_registry_decides_and_a_reserved_suite_resolves_to_nothing(seen):
+    r = seen["registry"]
+    reserved = "CRYPTO_UNAVAILABLE @ provider.reserved"
+    assert r["reserved_suite"] == {"aead": reserved, "kem": reserved, "kdf": reserved, "other_use": "AES-256-GCM"}
+    assert r["reserved_key_suite"] == {"kem_of_a_wrap": reserved, "kem_of_the_key": reserved,
+                                       "aead_of_a_wrap": "AES-256-GCM"}
+    component = "CRYPTO_UNAVAILABLE @ provider.component"
+    assert r["two_components"] == {"aead": component, "kdf": "HKDF-SHA256"}
+    assert r["no_component"] == {"aead": component, "hash": component}
+    assert r["no_registry"] == "CRYPTO_UNAVAILABLE @ provider.registry"
+
+
+def _key(type_, extractable, algorithm, usages):
+    return {"type": type_, "extractable": extractable, "algorithm": algorithm, "usages": usages}
+
+
+def test_the_keys_that_come_back_are_what_the_caller_asked_for(seen):
+    gcm = {"name": "AES-GCM", "length": 256}
+    ecdh = {"name": "ECDH", "namedCurve": "P-384"}
+    hmac_ = {"name": "HMAC", "length": 256, "hash": "SHA-256"}
+    k = seen["keys"]
+    assert k["aead_import_secret"] == _key("secret", False, gcm, ["decrypt"])
+    assert k["aead_import_two"] == _key("secret", True, gcm, ["encrypt", "decrypt"])
+    assert k["aead_import_two_reversed"] == _key("secret", True, gcm, ["decrypt", "encrypt"])
+    assert k["aead_generate"] == _key("secret", True, gcm, ["encrypt", "decrypt"])
+    assert k["hkdf_to_aead"] == _key("secret", False, gcm, ["encrypt"])
+    assert k["hkdf_to_key_wrap"] == _key("secret", False, {"name": "AES-KW", "length": 256}, ["unwrapKey"])
+    assert k["hkdf_to_mac"] == _key("secret", False, hmac_, ["sign"])
+    assert k["pbkdf2_to_aead"] == _key("secret", False, gcm, ["encrypt", "decrypt"])
+    assert k["mac_import"] == _key("secret", False, hmac_, ["sign"])
+    assert k["kem_generate_private"] == _key("private", True, ecdh, ["deriveKey", "deriveBits"])
+    assert k["kem_generate_public"] == _key("public", True, ecdh, [])
+    assert k["kem_private_not_extractable"] == _key("private", False, ecdh, ["deriveBits"])
+    assert k["kem_private_extractable"] == _key("private", True, ecdh, ["deriveKey", "deriveBits"])
+    for name in ("kem_public_raw", "kem_public_spki", "kem_public_of_private"):
+        assert k[name] == _key("public", True, ecdh, []), name
+    assert k["kem_encapsulate"] == {"kem_output_length": 97, "kem_output_is_bytes": True, "shared_length": 48,
+                                    "agrees": True}
+    assert k["key_unwrap"] == _key("secret", True, gcm, ["encrypt", "decrypt"])
+
+
+def test_a_provider_offers_every_method_of_its_family(seen):
+    i = seen["interfaces"]
+    assert i["lacking_a_method"] == "uncoded TypeError: webcrypto-hmac has no compute"
+    assert i["without_a_family"] == "CRYPTO_UNAVAILABLE @ provider.hash"
+    assert i["without_a_family_report"] == {f: "passed" for f in FAMILIES if f != "hash"}
+    assert i["no_accessor"] == "uncoded TypeError: a provider set needs a subtle accessor"
+    assert set(i["interfaces"]) == set(FAMILIES)
+    for family, provider in i["webcrypto"].items():
+        assert provider["family"] == family
+        assert provider["library"] == ["WebCrypto", "platform"]
+    assert i["webcrypto"]["kem"]["claims"] == ["dv-key-p384"]
+
+
+def test_the_module_reaches_the_platform_only_through_its_accessor():
+    source = MODULE.read_text(encoding="utf-8")
+    assert "Math.random" not in source
+    assert "getRandomValues" not in source
+    assert "window" not in source
+    assert not re.search(r"\bcrypto\.subtle\b", source)
+    assert "globalThis" not in source
+
+
+def test_each_suite_is_named_once_in_the_module(seen):
+    source = MODULE.read_text(encoding="utf-8")
+    for entry in seen["selection"]["table"].values():
+        assert len(re.findall(r"'" + re.escape(entry["suite"]) + r"'", source)) == 1, entry["suite"]
+
+
+def test_the_page_loads_the_registry_and_the_providers_before_the_crypto_module():
+    index = INDEX.read_text(encoding="utf-8")
+    tags = re.findall(r'<script src="/static/js/(crypto_suites|crypto_providers|ecc_crypto)\.js\?v=\d{8}[a-z]">'
+                      r"</script>", index)
+    assert tags == ["crypto_suites", "crypto_providers", "ecc_crypto"]

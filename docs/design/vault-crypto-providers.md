@@ -3,7 +3,7 @@
 Status: **in force**. `app/core/crypto_providers/` is loaded when the application starts. This document
 gives what a provider offers, how one is chosen for a suite, how it checks itself and how a second one
 checks it. The suites themselves are in the registry, whose rules are in
-`docs/design/vault-crypto-suite-registry.md`.
+`docs/design/vault-crypto-suite-registry.md`. Section 12 gives the browser's providers.
 
 ## 1. What it is for
 
@@ -208,3 +208,51 @@ test fails if one is.
 - `tests/test_server_proof_outputs.py`: what the three modules write and accept, refusals and their
   messages included, is what they wrote and accepted before they went through the providers
   (`tests/fixtures/crypto/server-proof-outputs/`).
+
+## 12. The browser's providers
+
+`static/js/crypto_providers.js` is the browser's counterpart of `app/core/crypto_providers/`. The page
+loads the registry (`static/js/crypto_suites.js`), then the providers, then `static/js/ecc_crypto.js`.
+
+**Uses.** `USES` names, once, the suite of each place the browser uses cryptography: `wrap.direct`,
+`content`, `check.lineage` and so on. A use is resolved through the registry: `kem(use)` takes the
+use's suite if it is a `key` suite and its `key_suite` otherwise; `kdf`, `mac`, `aead`, `keyWrap` and
+`hash` take the algorithm of the suite's one component of that role. A reserved suite, a missing or
+doubled component, an unknown use and a page without the registry all fail closed with
+`CRYPTO_UNAVAILABLE`. Three uses run a SHA-256 their suite's entry does not list (the sealed proof
+key's point digest, the key-update transcript, the lineage digest); each says so in `USES` with its
+reason, and a test holds the list. The entries are not changed for it: a suite in use never changes
+meaning. Every suite the registry gives `static/js/ecc_crypto.js` as its source has a use, and no
+other suite does.
+
+**Families.** One WebCrypto provider per family, each with `name`, `library()` and `selfTest()`:
+
+- `kem`: `generate`, `encapsulate` (a one-time key pair, the exchange, and its public point as the KEM
+  output), `decapsulate` (which takes the KEM output already read in, so a caller can tell a point that
+  is not a key from an exchange that later fails), `kemOutputLength`, and the reading and writing of
+  keys: raw points, SPKI, PKCS#8, and the public key of a private one;
+- `kdf`: `derive` to bytes and `deriveKey` to a key, for HKDF-SHA256 and PBKDF2-HMAC-SHA256;
+- `mac`: `importRaw`, `compute`; `aead`: `generate`, `importRaw`, `exportRaw`, `seal`, `open`;
+  `key-wrap`: `wrap`, `unwrap`; `hash`: `digest`.
+
+Keys cross this interface as the platform's key handles, never as bytes, and every handle keeps the
+extractability and usages its caller asked for. Nothing here is random by choice: the page's one
+random source stays the crypto module's own gate, and there is no hook to pass one in.
+
+**Self-tests.** A family checks itself the first time it is used, against published answers:
+NIST CAVP P-384 COUNT = 0 (the public point of the scalar, the shared secret, the PKCS#8 and SPKI round
+trips, a point off the curve refused), RFC 5869 Test Case 1 (as bytes and as a key), RFC 7914's
+PBKDF2-HMAC-SHA256 vector (as bytes and as a key), RFC 4231 Test Case 2, GCM Test Case 14 (sealed,
+opened, a changed tag refused as an authentication failure), RFC 3394 section 4.6 (wrapped, unwrapped,
+a changed wrap refused) and SHA-256 of "abc". The checks generate no key and draw no randomness. A
+family that answers any of them wrongly, or throws, is dropped for the life of the page: every use of
+it fails with `CRYPTO_UNAVAILABLE @ provider.selfTest`, and nothing falls back to anything. A page with
+no crypto at all is not a failed check: the use gets the accessor's own error, `CRYPTO_UNAVAILABLE @
+subtle`, and the check runs again when crypto is there.
+
+**Tests.** `tests/test_crypto_providers_js.py`, through `tests/js/crypto_providers.js`: every known
+answer recomputed in Python, and equal to the server's copy where both hold one; every family passes
+on Node's WebCrypto, making no key and drawing nothing; seventeen wrong platforms, each a Proxy that
+changes one answer of the real one, each losing its family and no other; a page without crypto; every
+use against the registry; a reserved suite, a doubled or missing component and no registry; the keys
+that come back; the methods each family must offer.

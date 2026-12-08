@@ -1,0 +1,426 @@
+#!/usr/bin/env node
+'use strict';
+
+// Harness for the browser's crypto providers (static/js/crypto_providers.js). It prints one JSON
+// object; tests/test_crypto_providers_js.py reads it.
+//
+//   known_answers  the values the providers check themselves against, as the module holds them
+//   report         each family's self-test on this platform
+//   effects        what the self-tests asked of the platform beyond the checks: key generation, randomness
+//   lies           for each way the platform can answer wrongly, which families pass, and what a use of the
+//                  family that failed answers, twice
+//   platform       a page without crypto, then with it again
+//   selection      what each use resolves to, family by family, and what an unknown use answers
+//   registry       the same module over a registry with a suite reserved, a suite with two components of a
+//                  role, and no registry at all
+//   keys           the keys the providers return, as asked for
+//   interfaces     a provider that lacks a method, and a set that lacks a family
+//
+// The platform is Node's WebCrypto. A wrong platform is the real one behind a Proxy that changes one
+// answer; the module's code is never changed.
+
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+const { webcrypto } = require('crypto');
+
+const MODULE = path.resolve(__dirname, '../../static/js/crypto_providers.js');
+const SUITES = path.resolve(__dirname, '../../static/js/crypto_suites.js');
+const CryptoProviders = require(MODULE);
+const CryptoSuites = require(SUITES);
+const real = webcrypto.subtle;
+const K = CryptoProviders.KNOWN_ANSWERS;
+
+const hex = value => Uint8Array.from(Buffer.from(value, 'hex'));
+const toHex = buf => Buffer.from(new Uint8Array(buf)).toString('hex');
+const flip = buf => {
+    const out = new Uint8Array(buf.slice(0));
+    out[out.length - 1] ^= 0x01;
+    return out.buffer;
+};
+const b64url = bytes => Buffer.from(bytes).toString('base64url');
+
+function refusal(err) {
+    if (err && err.code && err.operation) return `${err.code} @ ${err.operation}`;
+    return `uncoded ${err && err.name}: ${err && err.message}`;
+}
+
+async function settle(fn) {
+    try {
+        await fn();
+        return 'accepted';
+    } catch (err) {
+        return refusal(err);
+    }
+}
+
+function describe(key) {
+    const a = key.algorithm;
+    const algorithm = { name: a.name };
+    if (a.namedCurve) algorithm.namedCurve = a.namedCurve;
+    if (a.length) algorithm.length = a.length;
+    if (a.hash) algorithm.hash = a.hash.name;
+    return { type: key.type, extractable: key.extractable, algorithm, usages: Array.from(key.usages) };
+}
+
+// The real platform with one answer changed.
+function lying(change) {
+    return new Proxy(real, {
+        get(target, prop) {
+            const value = target[prop];
+            if (typeof value !== 'function') return value;
+            const fn = value.bind(target);
+            return change[prop] ? (...args) => change[prop](fn, ...args) : fn;
+        },
+    });
+}
+
+const peer = hex(K.p384.peerPoint);
+const peerJwk = { x: b64url(peer.subarray(1, 49)), y: b64url(peer.subarray(49, 97)) };
+const named = params => (typeof params === 'string' ? params : params.name);
+const notSupported = () => {
+    const err = new Error('not supported here');
+    err.name = 'NotSupportedError';
+    throw err;
+};
+// The platform's answer for one algorithm, with its last byte changed; others as they are.
+const flipWhen = name => async (f, p, key, len) => (named(p) === name ? flip(await f(p, key, len)) : f(p, key, len));
+// A key derived for one algorithm with one parameter changed; others as they are.
+const changeWhen = (name, change) => (f, p, ...rest) =>
+    f(named(p) === name ? Object.assign({}, p, change) : p, ...rest);
+// An import of one algorithm refused as unsupported; others as they are.
+const missing = name => (f, fmt, data, alg, ...rest) =>
+    (named(alg) === name ? notSupported() : f(fmt, data, alg, ...rest));
+
+// Each way the platform answers wrongly, and the family that must notice.
+const LIES = {
+    'digest gives another hash': {
+        family: 'hash', change: { digest: async (f, alg, data) => flip(await f(alg, data)) } },
+    'HMAC gives another tag': {
+        family: 'mac', change: { sign: async (f, alg, key, data) => flip(await f(alg, key, data)) } },
+    'HKDF gives other bits': {
+        family: 'kdf',
+        change: { deriveBits: flipWhen('HKDF') } },
+    'HKDF gives another key': {
+        family: 'kdf',
+        change: { deriveKey: changeWhen('HKDF', { info: new Uint8Array(1) }) } },
+    'PBKDF2 gives other bits': {
+        family: 'kdf',
+        change: { deriveBits: flipWhen('PBKDF2') } },
+    'PBKDF2 gives another key': {
+        family: 'kdf',
+        change: { deriveKey: changeWhen('PBKDF2', { iterations: 2 }) } },
+    'ECDH gives another secret': {
+        family: 'kem',
+        change: { deriveBits: flipWhen('ECDH') } },
+    'a point off the curve is accepted': {
+        family: 'kem',
+        change: { importKey: (f, fmt, data, alg, ext, uses) => {
+            const go = () => f(fmt, data, alg, ext, uses);
+            if (fmt !== 'raw' || named(alg) !== 'ECDH') return go();
+            return go().catch(() => f(fmt, peer, alg, ext, uses));
+        } } },
+    'a private key gives another public key': {
+        family: 'kem',
+        change: { exportKey: async (f, fmt, key) => (fmt === 'jwk'
+            ? Object.assign(await f(fmt, key), peerJwk) : f(fmt, key)) } },
+    'SPKI carries another key': {
+        family: 'kem',
+        change: { exportKey: async (f, fmt, key) => {
+            if (fmt !== 'spki') return f(fmt, key);
+            return f('spki', await real.importKey('raw', peer, { name: 'ECDH', namedCurve: 'P-384' }, true, []));
+        } } },
+    'AES-GCM seals to other bytes': {
+        family: 'aead', change: { encrypt: async (f, p, key, data) => flip(await f(p, key, data)) } },
+    'AES-GCM opens a changed tag': {
+        family: 'aead', change: { decrypt: (f, p, key, data) => f(p, key, data).catch(() => new ArrayBuffer(16)) } },
+    'AES-GCM refuses a changed tag with another error': {
+        family: 'aead',
+        change: { decrypt: (f, p, key, data) => f(p, key, data).catch(() => { throw new TypeError('x'); }) } },
+    'AES key wrap wraps to other bytes': {
+        family: 'key-wrap', change: { wrapKey: async (f, ...args) => flip(await f(...args)) } },
+    'AES key wrap opens a changed wrap': {
+        family: 'key-wrap',
+        change: { unwrapKey: (f, ...args) => f(...args).catch(() => real.importKey(
+            'raw', hex(K.aes256KeyWrap.keyData), { name: 'AES-GCM' }, true, ['encrypt', 'decrypt'])) } },
+    'HKDF is not there': {
+        family: 'kdf', change: { importKey: missing('HKDF') } },
+    'AES key wrap is not there': {
+        family: 'key-wrap', change: { importKey: missing('AES-KW') } },
+};
+
+// One operation of each family through a use, with inputs the real platform accepts.
+async function useOf(set, family) {
+    const raw = new Uint8Array(32).fill(7);
+    if (family === 'kem') return set.kem('key').publicFromRaw(peer);
+    if (family === 'kdf') return set.kdf('content').derive(raw, { salt: raw, info: raw }, 32);
+    if (family === 'mac') return set.mac('check.dek').importRaw(raw);
+    if (family === 'aead') return set.aead('name').importRaw(raw, true, ['encrypt']);
+    if (family === 'hash') return set.hash('fingerprint').digest(raw);
+    const kek = await real.importKey('raw', raw, { name: 'AES-KW' }, false, ['wrapKey']);
+    const key = await real.importKey('raw', raw, { name: 'AES-GCM' }, true, ['encrypt']);
+    return set.keyWrap('wrap.direct.legacy').wrap(key, kek);
+}
+const FAMILIES = ['kem', 'kdf', 'mac', 'aead', 'key-wrap', 'hash'];
+
+function results(report) {
+    const out = {};
+    for (const r of report) out[r.family] = r.result;
+    return out;
+}
+
+async function lies() {
+    const out = {};
+    for (const [name, lie] of Object.entries(LIES)) {
+        const set = CryptoProviders.createSet({ subtle: () => lying(lie.change) });
+        const families = results(await set.report());
+        const others = {};
+        for (const family of FAMILIES) {
+            if (family !== lie.family) others[family] = await settle(() => useOf(set, family));
+        }
+        out[name] = {
+            family: lie.family,
+            families,
+            refused: await settle(() => useOf(set, lie.family)),
+            refused_again: await settle(() => useOf(set, lie.family)),
+            ready: await settle(() => set[lie.family === 'key-wrap' ? 'keyWrap' : lie.family](
+                { kem: 'key', kdf: 'content', mac: 'check.dek', aead: 'name', 'key-wrap': 'wrap.direct.legacy',
+                  hash: 'fingerprint' }[lie.family]).ready()),
+            others,
+        };
+    }
+    return out;
+}
+
+async function effects() {
+    const seen = { generateKey: 0, getRandomValues: 0, calls: {} };
+    const counting = new Proxy(real, {
+        get(target, prop) {
+            const value = target[prop];
+            if (typeof value !== 'function') return value;
+            return (...args) => {
+                seen.calls[prop] = (seen.calls[prop] || 0) + 1;
+                if (prop === 'generateKey') seen.generateKey += 1;
+                return value.apply(target, args);
+            };
+        },
+    });
+    const original = webcrypto.getRandomValues;
+    globalThis.crypto.getRandomValues = function (view) {
+        seen.getRandomValues += 1;
+        return original.call(webcrypto, view);
+    };
+    try {
+        const set = CryptoProviders.createSet({ subtle: () => counting });
+        seen.report = results(await set.report());
+        seen.again = results(await set.report());
+        const before = Object.values(seen.calls).reduce((a, b) => a + b, 0);
+        await set.report();
+        seen.calls_on_a_later_report = Object.values(seen.calls).reduce((a, b) => a + b, 0) - before;
+    } finally {
+        globalThis.crypto.getRandomValues = original;
+    }
+    return seen;
+}
+
+async function platform() {
+    let present = false;
+    const gone = { code: 'CRYPTO_UNAVAILABLE', operation: 'subtle', name: 'CryptoError' };
+    let thrown = null;
+    const set = CryptoProviders.createSet({
+        subtle: () => {
+            if (!present) {
+                thrown = gone;
+                throw gone;
+            }
+            return real;
+        },
+    });
+    const out = {};
+    let caught = null;
+    try {
+        await useOf(set, 'aead');
+    } catch (err) {
+        caught = err;
+    }
+    out.without = refusal(caught);
+    out.the_accessors_own_error = caught === thrown && thrown === gone;
+    out.report_without = results(await set.report());
+    present = true;
+    out.with = await settle(() => useOf(set, 'aead'));
+    out.report_with = results(await set.report());
+    present = false;
+    out.without_again = await settle(() => useOf(set, 'aead'));
+    return out;
+}
+
+async function selection() {
+    const set = CryptoProviders.createSet({ subtle: () => real });
+    const uses = {};
+    const methods = { kem: 'kem', kdf: 'kdf', mac: 'mac', aead: 'aead', 'key-wrap': 'keyWrap', hash: 'hash' };
+    for (const use of Object.keys(CryptoProviders.USES)) {
+        uses[use] = {};
+        for (const [family, method] of Object.entries(methods)) {
+            try {
+                uses[use][family] = set[method](use).algorithm;
+            } catch (err) {
+                uses[use][family] = refusal(err);
+            }
+        }
+    }
+    return {
+        uses,
+        table: CryptoProviders.USES,
+        unknown_use: await settle(() => set.aead('no such use')),
+        kem_output_length: set.kem('wrap.direct').kemOutputLength(),
+    };
+}
+
+// The module evaluated as a page would, with `CryptoSuites` set to what the case gives.
+function loadWith(suites) {
+    const sandbox = { CryptoSuites: suites, TextEncoder, btoa, console };
+    if (suites === undefined) delete sandbox.CryptoSuites;
+    const source = fs.readFileSync(MODULE, 'utf8') + '\nthis.loaded = CryptoProviders;\n';
+    vm.runInNewContext(source, sandbox, { filename: 'crypto_providers.js' });
+    return sandbox.loaded;
+}
+
+function tweaked(tweak) {
+    const registry = CryptoSuites.registry;
+    const t = suite => tweak(Object.assign({}, suite));
+    return { registry: { byName: n => t(registry.byName(n)), ofKind: k => Array.from(registry.ofKind(k), t) } };
+}
+
+async function registryCases() {
+    const out = {};
+    const pick = (set, method, use) => {
+        try {
+            return set[method](use).algorithm;
+        } catch (err) {
+            return refusal(err);
+        }
+    };
+    const reserve = name => tweaked(s => (s.name === name
+        ? Object.assign(s, { status: 'reserved', usable: false }) : s));
+    const v2 = CryptoProviders.USES['wrap.direct'].suite;
+    const key = CryptoProviders.USES.key.suite;
+
+    let P = loadWith(reserve(v2));
+    let set = P.createSet({ subtle: () => real });
+    out.reserved_suite = {
+        aead: pick(set, 'aead', 'wrap.direct'), kem: pick(set, 'kem', 'wrap.direct'),
+        kdf: pick(set, 'kdf', 'wrap.direct'), other_use: pick(set, 'aead', 'wrap.team'),
+    };
+
+    P = loadWith(reserve(key));
+    set = P.createSet({ subtle: () => real });
+    out.reserved_key_suite = {
+        kem_of_a_wrap: pick(set, 'kem', 'wrap.direct'), kem_of_the_key: pick(set, 'kem', 'key'),
+        aead_of_a_wrap: pick(set, 'aead', 'wrap.direct'),
+    };
+
+    P = loadWith(tweaked(s => (s.name === v2
+        ? Object.assign(s, { components: s.components.concat([{ role: 'aead', alg: 'AES-256-GCM' }]) }) : s)));
+    set = P.createSet({ subtle: () => real });
+    out.two_components = { aead: pick(set, 'aead', 'wrap.direct'), kdf: pick(set, 'kdf', 'wrap.direct') };
+
+    P = loadWith(tweaked(s => (s.name === v2
+        ? Object.assign(s, { components: s.components.filter(c => c.role !== 'aead') }) : s)));
+    set = P.createSet({ subtle: () => real });
+    out.no_component = { aead: pick(set, 'aead', 'wrap.direct'), hash: pick(set, 'hash', 'wrap.direct') };
+
+    P = loadWith(undefined);
+    out.no_registry = await settle(() => P.createSet({ subtle: () => real }));
+    return out;
+}
+
+async function keys() {
+    const set = CryptoProviders.createSet({ subtle: () => real });
+    const raw = new Uint8Array(32).fill(9);
+    const params = { salt: raw, info: raw };
+    const pbkdf2 = { salt: raw, iterations: 2 };
+    const out = {};
+    const aead = set.aead('name');
+    out.aead_import_secret = describe(await aead.importRaw(raw, false, ['decrypt']));
+    out.aead_import_two = describe(await aead.importRaw(raw, true, ['encrypt', 'decrypt']));
+    out.aead_import_two_reversed = describe(await aead.importRaw(raw, true, ['decrypt', 'encrypt']));
+    out.aead_generate = describe(await aead.generate(true, ['encrypt', 'decrypt']));
+    const hkdf = set.kdf('content');
+    out.hkdf_to_aead = describe(await hkdf.deriveKey(raw, params, 'AES-256-GCM', false, ['encrypt']));
+    out.hkdf_to_key_wrap = describe(await hkdf.deriveKey(raw, params, 'AES-256 key wrap', false, ['unwrapKey']));
+    out.hkdf_to_mac = describe(await hkdf.deriveKey(raw, params, 'HMAC-SHA256', false, ['sign']));
+    out.pbkdf2_to_aead = describe(await set.kdf('envelope').deriveKey(raw, pbkdf2, 'AES-256-GCM', false,
+        ['encrypt', 'decrypt']));
+    out.mac_import = describe(await set.mac('check.dek').importRaw(raw));
+    const kem = set.kem('key');
+    const pair = await kem.generate(true, ['deriveKey', 'deriveBits']);
+    out.kem_generate_private = describe(pair.privateKey);
+    out.kem_generate_public = describe(pair.publicKey);
+    const pkcs8 = await kem.privateToPkcs8(pair.privateKey);
+    out.kem_private_not_extractable = describe(await kem.privateFromPkcs8(pkcs8, false, ['deriveBits']));
+    out.kem_private_extractable = describe(await kem.privateFromPkcs8(pkcs8, true, ['deriveKey', 'deriveBits']));
+    out.kem_public_raw = describe(await kem.publicFromRaw(peer));
+    out.kem_public_spki = describe(await kem.publicFromSpki(await kem.publicToSpki(pair.publicKey)));
+    out.kem_public_of_private = describe(await kem.publicOfPrivate(pair.privateKey));
+    const enc = await kem.encapsulate(pair.publicKey);
+    out.kem_encapsulate = {
+        kem_output_length: enc.kemOutput.length, kem_output_is_bytes: enc.kemOutput instanceof Uint8Array,
+        shared_length: enc.shared.byteLength,
+        agrees: toHex(enc.shared)
+            === toHex(await kem.decapsulate(pair.privateKey, await kem.publicFromRaw(enc.kemOutput))),
+    };
+    const wrap = set.keyWrap('wrap.direct.legacy');
+    const kek = await hkdf.deriveKey(raw, params, 'AES-256 key wrap', false, ['wrapKey', 'unwrapKey']);
+    const dek = await aead.importRaw(raw, true, ['encrypt', 'decrypt']);
+    out.key_unwrap = describe(await wrap.unwrap(await wrap.wrap(dek, kek), kek, 'AES-256-GCM', true,
+        ['encrypt', 'decrypt']));
+    return out;
+}
+
+async function interfaces() {
+    const out = {};
+    const providers = CryptoProviders.webCrypto(() => real);
+    const lacking = Object.assign({}, providers, { mac: Object.assign({}, providers.mac, { compute: undefined }) });
+    out.lacking_a_method = await settle(() => CryptoProviders.createSet({ subtle: () => real, providers: lacking }));
+    const without = Object.assign({}, providers);
+    delete without.hash;
+    const set = CryptoProviders.createSet({ subtle: () => real, providers: without });
+    out.without_a_family = await settle(() => set.hash('fingerprint').digest(new Uint8Array(1)));
+    out.without_a_family_report = results(await set.report());
+    out.no_accessor = await settle(() => CryptoProviders.createSet({}));
+    out.interfaces = CryptoProviders.INTERFACES;
+    out.webcrypto = {};
+    for (const [family, p] of Object.entries(providers)) {
+        out.webcrypto[family] = { name: p.name, family: p.family, library: p.library(),
+            claims: (p.suites || p.algorithms)() };
+    }
+    return out;
+}
+
+// A section that throws is recorded as what it threw, so one broken section fails its own tests only.
+async function section(fn) {
+    try {
+        return await fn();
+    } catch (err) {
+        return { threw: refusal(err) };
+    }
+}
+
+(async () => {
+    const set = CryptoProviders.createSet({ subtle: () => real });
+    const out = {
+        known_answers: K,
+        report: await section(() => set.report()),
+        effects: await section(effects),
+        lies: await section(lies),
+        platform: await section(platform),
+        selection: await section(selection),
+        registry: await section(registryCases),
+        keys: await section(keys),
+        interfaces: await section(interfaces),
+    };
+    process.stdout.write(JSON.stringify(out));
+})().catch(err => {
+    process.stderr.write(String(err && err.stack || err));
+    process.exit(1);
+});
