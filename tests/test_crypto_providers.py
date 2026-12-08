@@ -3,14 +3,15 @@
 ``app/core/crypto_providers/`` is where the server's suite code reaches a crypto library. These tests
 hold that:
 
-  * every provider passes its own known answers, and a provider that answers wrongly fails them;
+  * every provider passes its own known answers, and a provider that answers any one of them wrongly
+    fails them;
   * a provider that fails is dropped, and what only it implemented is refused;
   * the kem-dem wrap reproduces every frozen version-2 wrap byte for byte, and refuses a wrap that
     should not open;
   * a wrap suite is sealed by the provider of the registry ``body`` it names, so an HPKE body fits the
     same interface;
-  * a second provider that disagrees with the first stops the operation, always or one in N, and the
-    report of it carries no key material.
+  * a second provider that disagrees with the first stops every operation the set checks, always or one
+    in N, and the report of it carries no key material.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -118,29 +120,73 @@ def _keygen_other_point(pair):
     return _flip(pair[0]), pair[1]
 
 
+def _encapsulate_other_secret(pair):
+    return pair[0], _flip(pair[1])
+
+
+# Each case answers one check of a self-test wrongly and passes every other, so each check is needed.
 SELF_TEST_BREAKERS = {
     "kem-keygen": lambda: _corrupt(PycaKem(), "keygen", _keygen_other_point),
     "kem-decapsulate": lambda: _corrupt(PycaKem(), "decapsulate", _flip),
+    "kem-public-pem": lambda: _corrupt(PycaKem(), "public_from_pem", _flip),
+    "kem-private-pem": lambda: _corrupt(PycaKem(), "secret_from_pem", _flip),
+    "kem-encapsulate": lambda: _corrupt(PycaKem(), "encapsulate", _encapsulate_other_secret),
     "kem-check-public": lambda: _accepting_kem(),
     "kdf-derive": lambda: _corrupt(PycaKdf(), "derive", _flip),
     "mac-compute": lambda: _corrupt(PycaMac(), "compute", _flip),
     "aead-seal": lambda: _corrupt(PycaAead(), "seal", _flip),
-    "aead-open": lambda: _lenient_aead(),
+    "aead-open": lambda: _corrupt(PycaAead(), "open", _flip),
+    "aead-open-any-tag": lambda: _lenient_aead(),
     "wrap-open": lambda: _corrupt(KemDemWrap(PycaKem(), PycaKdf(), PycaAead()), "open", _flip),
+    "wrap-seal": lambda: _wrap_sealing_another_plaintext(),
+    "wrap-any-tag": lambda: _wrap_opening_any_last_tag_byte(),
+    "wrap-any-info": lambda: _wrap_ignoring_info(),
+    "wrap-part": lambda: KemDemWrap(_accepting_kem(), PycaKdf(), PycaAead()),
 }
 
 
 def _accepting_kem():
+    """A KEM that accepts any bytes as a public key. Nothing the kem-dem wrap does asks it."""
     kem = PycaKem()
     kem.check_public = lambda *a, **k: None
     return kem
 
 
 def _lenient_aead():
-    """An AEAD that opens a ciphertext whatever its tag."""
+    """An AEAD that opens a ciphertext whatever its tag. Its known answer's plaintext is zeros, so only the
+    changed tag shows it."""
     aead = PycaAead()
     aead.open = lambda alg, key, nonce, ciphertext, aad: bytes(len(ciphertext) - 16)
     return aead
+
+
+def _wrap_sealing_another_plaintext():
+    wrap = KemDemWrap(PycaKem(), PycaKdf(), PycaAead())
+    seal = wrap.seal
+    wrap.seal = lambda suite, public, info, aad, plaintext, **k: seal(suite, public, info, aad, _flip(plaintext), **k)
+    return wrap
+
+
+def _wrap_opening_any_last_tag_byte():
+    """A wrap that opens a body whose last byte was changed, and refuses everything else as it should."""
+    wrap = KemDemWrap(PycaKem(), PycaKdf(), PycaAead())
+    opened = wrap.open
+
+    def open_(suite, secret, info, aad, body):
+        try:
+            return opened(suite, secret, info, aad, body)
+        except interfaces.OpenFailed:
+            return opened(suite, secret, info, aad, _flip(body))
+    wrap.open = open_
+    return wrap
+
+
+def _wrap_ignoring_info():
+    """A wrap whose key does not depend on the caller's ``info``."""
+    wrap = KemDemWrap(PycaKem(), PycaKdf(), PycaAead())
+    key = wrap._key
+    wrap._key = lambda kdf_alg, salt, shared, info: key(kdf_alg, salt, shared, kat.KEM_DEM_INFO)
+    return wrap
 
 
 @pytest.mark.parametrize("case", sorted(SELF_TEST_BREAKERS))
@@ -524,28 +570,66 @@ def test_both_refusing_is_agreement_and_one_refusing_is_a_mismatch():
     assert recorder.events[0]["operation"] == "encapsulate"
 
 
+def _flipping(method):
+    return lambda shadow: _corrupt(shadow, method, _flip)
+
+
+def _refusing_every_public_key(shadow):
+    def refuse(*a, **k):
+        raise interfaces.NotAKey("refused")
+    shadow.check_public = refuse
+
+
+_KAT_SECRET = PycaKem().keygen(P384, seed=kat.P384_SCALAR)[1]
+_KAT_SECRET_PEM = PycaKem().secret_to_pem(P384, _KAT_SECRET)
+
+# Each operation the set checks: (bind, call, how the shadow is made to disagree). The wrap's seal and open
+# are checked in the test after this one.
 SHADOW_BREAKS = {
-    "derive": (lambda p: p.kdf_for(DIRECT_V2), "derive", lambda b: b.derive(b"ikm", salt=b"s", info=b"i", length=32)),
-    "compute": (lambda p: p.mac_for(REG.by_name("dv-proof-registration-v1")), "compute",
-                lambda b: b.compute(b"key", b"message")),
-    "seal": (lambda p: p.aead_for(DIRECT_V2), "seal", lambda b: b.seal(bytes(32), bytes(12), b"p", b"a")),
-    "open": (lambda p: p.aead_for(DIRECT_V2), "open",
-             lambda b: b.open(bytes(32), bytes(12), AESGCM(bytes(32)).encrypt(bytes(12), b"p", b"a"), b"a")),
-    "public_from_pem": (lambda p: p.kem_for(P384), "public_from_pem",
-                        lambda b: b.public_from_pem(server_proof_outputs.public_keys()["p384"].encode())),
+    "derive": (lambda p: p.kdf_for(DIRECT_V2), lambda b: b.derive(b"ikm", salt=b"s", info=b"i", length=32),
+               _flipping("derive")),
+    "compute": (lambda p: p.mac_for(REG.by_name("dv-proof-registration-v1")),
+                lambda b: b.compute(b"key", b"message"), _flipping("compute")),
+    "seal": (lambda p: p.aead_for(DIRECT_V2), lambda b: b.seal(bytes(32), bytes(12), b"p", b"a"), _flipping("seal")),
+    "open": (lambda p: p.aead_for(DIRECT_V2),
+             lambda b: b.open(bytes(32), bytes(12), AESGCM(bytes(32)).encrypt(bytes(12), b"p", b"a"), b"a"),
+             _flipping("open")),
+    "keygen": (lambda p: p.kem_for(P384), lambda b: b.keygen(), _refusing_every_public_key),
+    "encapsulate": (lambda p: p.kem_for(P384), lambda b: b.encapsulate(kat.P384_POINT), _refusing_every_public_key),
+    "decapsulate": (lambda p: p.kem_for(P384), lambda b: b.decapsulate(_KAT_SECRET, kat.P384_PEER_POINT),
+                    _flipping("decapsulate")),
+    "check_public": (lambda p: p.kem_for(P384), lambda b: b.check_public(kat.P384_POINT) is None,
+                     _refusing_every_public_key),
+    "public_from_pem": (lambda p: p.kem_for(P384),
+                        lambda b: b.public_from_pem(server_proof_outputs.public_keys()["p384"].encode()),
+                        _flipping("public_from_pem")),
+    "public_to_pem": (lambda p: p.kem_for(P384), lambda b: b.public_to_pem(kat.P384_POINT),
+                      _flipping("public_to_pem")),
+    "secret_from_pem": (lambda p: p.kem_for(P384), lambda b: b.secret_from_pem(_KAT_SECRET_PEM),
+                        _flipping("secret_from_pem")),
+    "secret_to_pem": (lambda p: p.kem_for(P384), lambda b: b.secret_to_pem(_KAT_SECRET),
+                      _flipping("secret_to_pem")),
 }
 
 
 @pytest.mark.parametrize("case", sorted(SHADOW_BREAKS))
 def test_every_checked_operation_stops_on_a_disagreement(case):
     providers, recorder = _shadowed()
-    bind, method, call = SHADOW_BREAKS[case]
+    bind, call, disagree = SHADOW_BREAKS[case]
     bound = bind(providers)
     assert call(bound)
-    _corrupt(_shadow(bound), method, _flip)
+    assert recorder.events == []
+    disagree(_shadow(bound))
     with pytest.raises(interfaces.ProviderMismatch):
         call(bound)
-    assert [e["operation"] for e in recorder.events] == [method]
+    assert [e["operation"] for e in recorder.events] == [case]
+
+
+def test_every_operation_the_set_checks_has_a_disagreement_case():
+    """An operation added to the set's checks without a case here would be checked by nothing."""
+    source = (ROOT / "app" / "core" / "crypto_providers" / "provider_set.py").read_text(encoding="utf-8")
+    checked = set(re.findall(r'_agree\("(\w+)"', source))
+    assert checked == set(SHADOW_BREAKS)
 
 
 def test_a_wrap_is_checked_on_open_and_on_a_seal_to_ones_own_key():
