@@ -220,6 +220,45 @@ def test_the_team_key_ceiling_still_refuses_what_is_not_a_later_version() -> Non
     }
 
 
+def test_a_team_key_above_the_ceiling_is_judged_from_its_first_characters_alone() -> None:
+    """The ceiling is there so that a hostile server cannot make the page decode as much as it likes. Telling a
+    later version from damage above it must not undo that: only the first 12 base64 characters (9 bytes, enough
+    for the 8-byte header) are decoded, whatever the payload's length. Every decode the library makes is counted
+    by the length of the base64 it was given."""
+    later = _b64(_blob(12000, 0x03, 0x03, b"\x00\x51"))
+    oversized_v2 = _b64(_blob(12000, 0x02, 0x03, b"\x00\x00"))
+    below = _b64(_blob(1900, 0x03, 0x03, b"\x00\x51"))
+    out = _node("""
+  const ctx = { vaultId: '%s', recipientUserId: '%s' };
+  const decoded = [];
+  const decode = lib._base64ToArrayBuffer.bind(lib);
+  lib._base64ToArrayBuffer = b64 => { decoded.push(String(b64).length); return decode(b64); };
+  const run = async fn => {
+    decoded.length = 0;
+    const code = await codeOp(fn);
+    return { code, decoded: decoded.slice() };
+  };
+  const plain = b => run(() => lib.unwrapPrivateKeyFromWrapped(b, eph, kp.privateKey, false, ctx));
+  const checked = b => run(() => lib.unwrapTeamPrivateKeyWithCheck(b, eph, kp.privateKey, ctx, 'pem'));
+  out(JSON.stringify({
+    later_plain: await plain(%s),
+    later_checked: await checked(%s),
+    oversized_v2: await plain(%s),
+    below_the_ceiling: await plain(%s),
+  }));
+""" % (VAULT, MEMBER, json.dumps(later), json.dumps(later), json.dumps(oversized_v2), json.dumps(below)))
+    newer = "WRAP_UNSUPPORTED @ unwrapPrivateKeyFromWrapped.newer"
+    for case, code in (("later_plain", newer), ("later_checked", newer),
+                       ("oversized_v2", "WRAP_INVALID @ unwrapPrivateKeyFromWrapped.size")):
+        r = out[case]
+        assert r["code"] == code, (case, r)
+        # One decode, of the head: at most 12 characters, and enough of them for the 8-byte header.
+        assert len(r["decoded"]) == 1 and 11 <= r["decoded"][0] <= 12, (case, r)
+    # The control: below the ceiling the whole payload is decoded, and the count sees it.
+    assert out["below_the_ceiling"]["code"] == "WRAP_UNSUPPORTED @ unwrapPrivateKeyFromWrapped.v2.version"
+    assert out["below_the_ceiling"]["decoded"][0] == len(below), out["below_the_ceiling"]
+
+
 # ---------------------------------------------------------------------------------------------
 # The name-index key, the link-token copy and the sealed proof key
 # ---------------------------------------------------------------------------------------------
