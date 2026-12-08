@@ -72,7 +72,8 @@ _SHIPPED = ("_el", "_showReasonNote", "_showLoginError", "_signInOriginElsewhere
             "_initSsoSignIn", "_ssoStartHandOut", "_takeSsoFinishing", "_ssoReloadedNote", "_ssoOnSignInScreen",
             "_ssoSignInBackToASignedInPage", "_ssoResume")
 _STATE = ("_hashForSignIn", "_passwordStage", "_replacing", "_pageGoing")
-_CONSTANTS = ("SSO_BACK_SIGNED_OUT", "SSO_BACK_NOT_CHECKED", "_SSO_BACK_OF_A_SESSION", "SSO_FINISHING_KEY")
+_CONSTANTS = ("SSO_BACK_SIGNED_OUT", "SSO_BACK_NOT_CHECKED", "_SSO_BACK_OF_A_SESSION", "SSO_FINISHING_KEY",
+              "SSO_BUTTONS_IN_VIEW")
 
 
 def _function(js, name):
@@ -240,6 +241,77 @@ out({ kids, heading: heading && heading.textContent, buttons, shown,
     assert rule and "border-top: 1px solid var(--surface-3)" in rule.group(1), rule
     for skin in ("theme.css", "ui-v2.css"):
         assert "--surface-3:" in (ROOT / "static" / "css" / skin).read_text(encoding="utf-8"), skin
+
+
+FIVE = TWO + [{"id": f"{n}{n}{n}{n}{n}{n}{n}{n}-{n}{n}{n}{n}-4{n}{n}{n}-8{n}{n}{n}-{n * 12}", "label": label,
+               "kind": "oidc", "icon": "generic", "order": int(n)}
+              for n, label in (("3", "Partners"), ("4", "Suppliers"), ("5", "Auditors"))]
+
+
+@pytest.mark.parametrize("count, password, in_view, waiting", [
+    (1, "visible", ["Company sign-in"], None),
+    (2, "visible", ["Company sign-in", "Contractors"], None),
+    (3, "visible", ["Company sign-in", "Contractors"], ["Partners"]),
+    (5, "visible", ["Company sign-in", "Contractors"], ["Partners", "Suppliers", "Auditors"]),
+    (5, "link", ["Company sign-in", "Contractors", "Partners", "Suppliers", "Auditors"], None),
+])
+def test_more_than_two_providers_wait_behind_more_ways_to_sign_in_unless_the_page_leads_with_them(
+        count, password, in_view, waiting):
+    """The sign-in page shows two provider buttons at once, in the administrator's order; any more wait behind "More
+    ways to sign in", a button that shows and hides them in the box after it and says which it does (aria-expanded,
+    aria-controls). A page that leads with the providers (the password form behind its link) shows them all."""
+    got = _node(r"""
+_initSsoSignIn({ methods: { password: PASSWORD, providers: PROVIDERS } });
+const toggle = ssoBox.children.find((c) => c.classList.contains('sso-sign-in-more-toggle')) || null;
+const rest = document.getElementById('sso-sign-in-more');
+const state = () => ({ expanded: toggle.getAttribute('aria-expanded'), hidden: rest.hidden });
+const result = {
+    kids: ssoBox.children.map((c) => c.localName + (c.id ? '#' + c.id : '')),
+    inView: ssoBox.children.filter((c) => c.classList.contains('sso-sign-in-btn')).map((b) => b.textContent),
+    waiting: rest ? rest.children.map((b) => b.textContent) : null,
+    toggle: toggle && { text: toggle.textContent, type: toggle.type, controls: toggle.getAttribute('aria-controls'),
+                        provider: toggle.classList.contains('sso-sign-in-btn') },
+};
+if (toggle) {
+    result.closed = state();
+    toggle.click();
+    result.opened = state();
+    toggle.click();
+    result.closedAgain = state();
+}
+out(result);
+""".replace("PROVIDERS", json.dumps(FIVE[:count])).replace("PASSWORD", json.dumps(password)))
+    assert got["inView"] == in_view, got
+    assert got["waiting"] == waiting, got
+    if waiting is None:
+        assert got["toggle"] is None and got["kids"] == ["p#sso-sign-in-heading"] + ["button"] * len(in_view), got
+        return
+    assert got["kids"] == ["p#sso-sign-in-heading", "button", "button", "button", "div#sso-sign-in-more"], got
+    assert got["toggle"] == {"text": "More ways to sign in", "type": "button", "controls": "sso-sign-in-more",
+                             "provider": False}, got
+    assert got["closed"] == {"expanded": "false", "hidden": True}, got
+    assert got["opened"] == {"expanded": "true", "hidden": False}, got
+    assert got["closedAgain"] == got["closed"], got
+
+
+def test_a_provider_behind_more_ways_to_sign_in_starts_as_any_other():
+    """A provider shown from behind "More ways to sign in" starts its own sign-in; while the page leaves, every button
+    of the box waits (the other providers and the one that opened them), and a start that fails gives them back."""
+    got = _node(r"""
+_initSsoSignIn({ methods: { password: 'visible', providers: PROVIDERS } });
+const third = PROVIDERS[2];
+answers['POST /api/auth/sso/' + third.id + '/start'] = { status: 503, json: { detail: 'Partners is not answering.' } };
+ssoBox.children.find((c) => c.classList.contains('sso-sign-in-more-toggle')).click();
+const button = document.getElementById('sso-sign-in-more').children[0];
+button.click();
+const waiting = ssoBox.querySelectorAll('button').map((b) => !!b.disabled);
+await settle();
+out({ name: button.textContent, starts: sent.filter((s) => s.url.endsWith('/start')).map((s) => s.url), waiting,
+      after: ssoBox.querySelectorAll('button').map((b) => !!b.disabled), note: note() });
+""".replace("PROVIDERS", json.dumps(FIVE)))
+    assert got["name"] == "Partners" and got["starts"] == [f"/api/auth/sso/{FIVE[2]['id']}/start"], got
+    assert got["waiting"] == [True] * 6 and got["after"] == [False] * 6, got
+    assert got["note"] == {"text": "Partners is not answering.", "shown": True}, got
 
 
 def _start_body(loaded_with: str, *, set_after_drawing: bool = False, hand_out: bool = False) -> dict:

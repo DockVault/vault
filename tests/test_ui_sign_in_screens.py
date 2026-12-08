@@ -8,6 +8,10 @@ to the provider (its button, or a link handed out) the screen says where the pag
 screen says the sign-in is being finished, from the first paint until the server has answered. The form comes back
 only when the sign-in ends here (refused, or a step that is typed in), with why.
 
+With passkeys and several providers on, the page stays short: the sign-in and the passkey's buttons share a row where
+both fit, two providers are in view side by side and any more wait behind "More ways to sign in", every way in is
+reached by the keyboard in the order it is shown, and nothing is wider than the form at any width.
+
 Lanes:
   * unit -- what the browser lane rests on and can be read from the files: the stylesheets' rules, and the first
             paint's decision (static/js/auth-boot.js, run in Node).
@@ -511,3 +515,135 @@ def test_a_page_that_cannot_finish_a_providers_answer_is_never_left_holding(page
     expect(page.locator("#username")).to_be_visible()
     expect(page.locator("#sign-in-hold")).to_be_hidden()
     assert any(f["hold"] for f in _frames(page)), "the screen was not held before the page's scripts ran"
+
+
+# --------------------------------------------------------------------------- ui lane: every way in, on one short page
+
+_NAMES = ["Company sign-in", "Contractors", "Northwind Traders Single Sign-On", "Suppliers", "Auditors"]
+
+
+def _every_way_in(count: int = 5, password: str = "visible") -> dict:
+    """A policy with the password form, passkeys, the reset link and `count` providers, in the administrator's order."""
+    return {"signup_enabled": False, "password_reset_enabled": True, "login_identifier": "username",
+            "email_requirement": "optional", "password_policy": {},
+            "methods": {"password": password, "passkeys": True, "origin": None,
+                        "providers": [{"id": f"{n + 1}" * 8 + "-1111-4111-8111-111111111111", "label": _NAMES[n],
+                                       "kind": "oidc", "icon": "generic", "order": n + 1} for n in range(count)]}}
+
+
+def _open_every_way_in(page: Page, skin: str, viewport: dict, count: int = 5):
+    page.route("**/auth/policy", lambda route: route.fulfill(status=200, json=_every_way_in(count)))
+    _open(page, skin, viewport)
+    expect(page.locator("#passkey-sign-in-btn")).to_be_visible(timeout=8000)
+    expect(page.locator("#sso-sign-in .sso-sign-in-btn").first).to_be_visible(timeout=8000)
+
+
+# Where each part is, and how wide the sign-in and the passkey's buttons would be on a row of their own words.
+_PLACES = r"""() => {
+  const box = (el) => { const r = el.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; };
+  const words = (el) => { const c = el.cloneNode(true); c.removeAttribute('id');
+      c.style.cssText = 'display:inline-flex;'
+      + 'position:absolute;visibility:hidden;width:max-content;min-width:0;flex:none;white-space:nowrap';
+      el.parentNode.appendChild(c); const w = c.getBoundingClientRect().width; c.remove(); return w; };
+  const submit = document.getElementById('login-submit'), passkey = document.getElementById('passkey-sign-in-btn');
+  const row = submit.parentNode;
+  return { form: box(document.getElementById('login-form')), submit: box(submit), passkey: box(passkey),
+           gap: parseFloat(getComputedStyle(row).columnGap) || 0, need: words(submit) + words(passkey),
+           providers: [...document.querySelectorAll('#sso-sign-in .sso-sign-in-btn')]
+               .filter((b) => b.getClientRects().length).map((b) => ({ text: b.textContent, ...box(b) })) };
+}"""
+
+
+def _inside(part: dict, form: dict, what: str):
+    assert part["x"] >= form["x"] - 1 and part["x"] + part["w"] <= form["x"] + form["w"] + 1, (what, part, form)
+
+
+def _rows_fill_the_form(parts: list, form: dict):
+    """Each row of buttons, one or two, runs from the form's left edge to its right."""
+    rows = {}
+    for part in parts:
+        rows.setdefault(round(part["y"]), []).append(part)
+    for row in rows.values():
+        left, right = min(p["x"] for p in row), max(p["x"] + p["w"] for p in row)
+        assert abs(left - form["x"]) <= 1 and abs(right - form["x"] - form["w"]) <= 1, (row, form)
+
+
+@pytest.mark.ui
+@pytest.mark.parametrize("skin", ["v1", "v2"])
+@pytest.mark.parametrize("width", ["desktop", "phone", "narrow"])
+def test_the_sign_in_and_the_passkey_share_a_row_and_the_providers_sit_two_to_a_row(page: Page, skin, width):
+    """With passkeys and five providers on: the sign-in and the passkey's buttons share a row wherever both fit
+    (always on a computer's screen), else each takes a row of its own as wide as the form; two providers are in view,
+    side by side on a computer's screen, and the other three wait behind "More ways to sign in", which shows them.
+    Nothing is wider than the form, at any width."""
+    _open_every_way_in(page, skin, WIDTHS[width])
+    places = page.evaluate(_PLACES)
+    form, submit, passkey = places["form"], places["submit"], places["passkey"]
+    for name in ("submit", "passkey"):
+        _inside(places[name], form, name)
+    if places["need"] + places["gap"] <= form["w"]:
+        assert abs(submit["y"] - passkey["y"]) <= 1, places
+    else:
+        assert passkey["y"] >= submit["y"] + submit["h"] - 1, places
+        assert submit["w"] >= form["w"] - 1 and passkey["w"] >= form["w"] - 1, places
+    if width == "desktop":
+        assert abs(submit["y"] - passkey["y"]) <= 1, places
+    _rows_fill_the_form([submit, passkey], form)
+    in_view = places["providers"]
+    assert [p["text"] for p in in_view] == _NAMES[:2], in_view
+    for p in in_view:
+        _inside(p, form, p["text"])
+    if width == "desktop":
+        assert abs(in_view[0]["y"] - in_view[1]["y"]) <= 1, in_view
+    _rows_fill_the_form(in_view, form)
+    _no_wider_than_the_page(page)
+    toggle = page.get_by_role("button", name="More ways to sign in")
+    expect(toggle).to_have_attribute("aria-expanded", "false")
+    for name in _NAMES[2:]:
+        expect(page.get_by_role("button", name=name)).to_be_hidden()
+    toggle.click()
+    expect(toggle).to_have_attribute("aria-expanded", "true")
+    shown = page.evaluate(_PLACES)["providers"]
+    assert [p["text"] for p in shown] == _NAMES, shown
+    for p in shown:
+        _inside(p, form, p["text"])
+    if width == "desktop":
+        # A long name takes a row of its own rather than squeezing beside another: every name is on one line.
+        assert max(p["h"] for p in shown) - min(p["h"] for p in shown) <= 1, shown
+    _rows_fill_the_form(shown, form)
+    _no_wider_than_the_page(page)
+
+
+@pytest.mark.ui
+@pytest.mark.parametrize("skin", ["v1", "v2"])
+@pytest.mark.parametrize("width", ["desktop", "phone"])
+def test_every_way_in_is_reached_by_the_keyboard_in_the_order_it_is_shown(page: Page, skin, width):
+    """Tab goes through every way in, in the order the page shows them: the name, the password, the sign-in, the
+    passkey, the two providers in view, then "More ways to sign in"; Enter there shows the other providers, next in
+    Tab's order, and Enter again puts them away. Nothing of the sign-in form is sent meanwhile."""
+    sent = []
+    page.on("request", lambda request: sent.append(request.url) if request.method == "POST" else None)
+    _open_every_way_in(page, skin, WIDTHS[width])
+    where = "() => { const a = document.activeElement; return a.id || a.textContent.trim(); }"
+
+    def tabs(count: int) -> list:
+        seen = []
+        for _ in range(count):
+            page.keyboard.press("Tab")
+            seen.append(page.evaluate(where))
+        return seen
+
+    page.locator("#username").focus()
+    assert tabs(7) == ["password", "login-submit", "passkey-sign-in-btn", *_NAMES[:2], "More ways to sign in",
+                       "show-forgot-link"]
+    page.keyboard.press("Shift+Tab")
+    page.keyboard.press("Enter")
+    toggle = page.get_by_role("button", name="More ways to sign in")
+    expect(toggle).to_have_attribute("aria-expanded", "true")
+    expect(toggle).to_be_focused()
+    assert tabs(4) == [*_NAMES[2:], "show-forgot-link"]
+    toggle.focus()
+    page.keyboard.press("Enter")
+    expect(toggle).to_have_attribute("aria-expanded", "false")
+    expect(page.get_by_role("button", name=_NAMES[2])).to_be_hidden()
+    assert sent == [], sent

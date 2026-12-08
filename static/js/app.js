@@ -2273,6 +2273,10 @@ function _ssoProviderLabel(policy, providerId) {
     return found && typeof found.label === 'string' ? found.label : '';
 }
 
+// How many provider buttons the sign-in page shows at once (two to a row): any more wait behind "More ways to sign
+// in". A page that leads with the providers (the password form behind its link) shows them all.
+const SSO_BUTTONS_IN_VIEW = 2;
+
 // Single sign-on at sign-in (static/js/sso.js makes the tab's proof and leaves for the provider). The buttons are
 // the providers /auth/policy lists (methods.providers), in the administrator's order. A sign-in that came back from
 // a provider is a sign-in under way on this page until the app is shown or it ends, as a passkey's is.
@@ -2286,7 +2290,8 @@ function _initSsoSignIn(policy) {
     Sso.renderButtons(elsewhere ? [] : providers, (message, button) => {
         _signInHoldEnd(button);
         _showLoginError(message);
-    }, { returnTo: _ssoReturnTo, onLeave: (provider) => _signInHold('out', provider && provider.label) });
+    }, { returnTo: _ssoReturnTo, onLeave: (provider) => _signInHold('out', provider && provider.label),
+        firstShown: policy && policy.methods && policy.methods.password === 'link' ? 0 : SSO_BUTTONS_IN_VIEW });
     const kinds = [];
     if (policy && policy.methods && policy.methods.passkeys) kinds.push('a passkey');
     if (providers.length) kinds.push("your organisation's sign-in");

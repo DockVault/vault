@@ -347,7 +347,7 @@ code { background: var(--surface-2); color: var(--text-primary); border-radius: 
     color: var(--text-tertiary);
 }
 #login-form { text-align: left; }
-#login-form button[type="submit"] { margin-top: var(--space-sm); }
+#login-form .login-actions { margin-top: var(--space-sm); }
 
 /* ----------------------------------------------------------------------------
    9. Profile dropdown, theme toggle, pickers, interface switcher

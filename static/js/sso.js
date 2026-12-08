@@ -167,7 +167,8 @@
     // group for a screen reader (the box's aria-labelledby). `onError(message, button)` shows what a start that failed
     // said (the button pressed is enabled again). `options.returnTo()`, asked at the click, names the app's view the
     // provider's answer brings the page back to; `options.onLeave(provider)`, told at the click, says the page is
-    // leaving for the provider.
+    // leaving for the provider. `options.firstShown`: how many buttons are in view at once, in the order given; the
+    // others wait behind "More ways to sign in", which shows and hides them (all are in view when it is absent).
     function renderButtons(providers, onError, options) {
         const box = document.getElementById('sso-sign-in');
         if (!box) return;
@@ -179,8 +180,11 @@
             heading.id = 'sso-sign-in-heading';
             box.appendChild(heading);
         }
-        list.forEach((provider) => {
-            const button = _el('button', 'btn btn-secondary btn-block mt-sm sso-sign-in-btn',
+        const asked = options && options.firstShown;
+        const first = Number.isInteger(asked) && asked > 0 ? asked : 0;
+        const more = first && list.length > first ? _moreWays() : null;
+        list.forEach((provider, i) => {
+            const button = _el('button', 'btn btn-secondary btn-block sso-sign-in-btn',
                 typeof provider.label === 'string' && provider.label ? provider.label : 'Single sign-on');
             button.type = 'button';
             button.dataset.provider = provider.id;
@@ -198,8 +202,26 @@
                     if (typeof onError === 'function') onError((e && e.message) || GENERIC, button);
                 }
             });
-            box.appendChild(button);
+            (more && i >= first ? more.rest : box).appendChild(button);
         });
+        if (more) { box.appendChild(more.toggle); box.appendChild(more.rest); }
+    }
+
+    // "More ways to sign in": a button that shows and hides the provider buttons that are not in view at once, in
+    // the box that follows it (aria-expanded says which, aria-controls names the box).
+    function _moreWays() {
+        const rest = document.createElement('div');
+        rest.id = 'sso-sign-in-more';
+        rest.hidden = true;
+        const toggle = _el('button', 'btn btn-link btn-sm btn-block sso-sign-in-more-toggle', 'More ways to sign in');
+        toggle.type = 'button';
+        toggle.setAttribute('aria-expanded', 'false');
+        toggle.setAttribute('aria-controls', rest.id);
+        toggle.addEventListener('click', () => {
+            rest.hidden = !rest.hidden;
+            toggle.setAttribute('aria-expanded', rest.hidden ? 'false' : 'true');
+        });
+        return { toggle, rest };
     }
 
     // ---------------------------------------------------------------- flows of a signed-in person
