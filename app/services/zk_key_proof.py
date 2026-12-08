@@ -34,12 +34,13 @@ import struct
 from dataclasses import dataclass
 from typing import Optional
 
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+from app.core import crypto_providers
+from app.core.crypto_providers import OtherKeyType, uses
 
 PROOF_LABEL = b"dockvault-zk-key-proof-v1"
 PROOF_SALT = b"dv-zk-key-proof-v1"
+# The curve, the key derivation and the MAC are the registry suite's, through the crypto providers.
+_SUITE = uses.KEY_CHANGE_PROOF
 HEADER_NAME = "X-ZK-Key-Proof"
 HEADER_VERSION = "v1"
 
@@ -183,13 +184,10 @@ def generate_challenge():
     The private half never leaves the server and is stored sealed for as long as the challenge lives.
     It is not a user key and never a DEK.
     """
-    key = ec.generate_private_key(ec.SECP384R1())
-    private_pem = key.private_bytes(
-        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
-    ).decode()
-    public_pem = key.public_key().public_bytes(
-        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
-    ).decode()
+    kem = crypto_providers.PROVIDERS.kem_for(_SUITE)
+    public, secret = kem.keygen()
+    private_pem = kem.secret_to_pem(secret).decode()
+    public_pem = kem.public_to_pem(public).decode()
     return private_pem, public_pem, base64.b64encode(os.urandom(32)).decode()
 
 
@@ -204,12 +202,16 @@ def public_point(public_key_pem) -> bytes:
     if not isinstance(public_key_pem, str) or not public_key_pem.strip() or len(public_key_pem) > _MAX_PEM_CHARS:
         raise MalformedProof("public key is not a PEM")
     try:
-        key = serialization.load_pem_public_key(public_key_pem.strip().encode("ascii"))
-    except (ValueError, TypeError, UnicodeEncodeError) as exc:
+        pem = public_key_pem.strip().encode("ascii")
+    except UnicodeEncodeError as exc:
         raise MalformedProof("public key is not a PEM") from exc
-    if not isinstance(key, ec.EllipticCurvePublicKey) or not isinstance(key.curve, ec.SECP384R1):
-        raise MalformedProof("public key is not a P-384 key")
-    return key.public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+    kem = crypto_providers.PROVIDERS.kem_for(_SUITE)
+    try:
+        return kem.public_from_pem(pem)
+    except OtherKeyType as exc:
+        raise MalformedProof("public key is not a P-384 key") from exc
+    except (ValueError, TypeError) as exc:
+        raise MalformedProof("public key is not a PEM") from exc
 
 
 def point_sha256(public_key_pem: Optional[str]) -> bytes:
@@ -340,18 +342,21 @@ def transcript(*, op: str, challenge_id: str, nonce_b64: str, user_id: str, vaul
 def _role_key(role: str, server_private_pem: str, public_key_pem: str) -> bytes:
     if role not in ROLES:
         raise ValueError("unknown role")
-    server = serialization.load_pem_private_key(server_private_pem.encode("ascii"), password=None)
-    peer = serialization.load_pem_public_key(public_key_pem.strip().encode("ascii"))
-    if not isinstance(peer, ec.EllipticCurvePublicKey) or not isinstance(peer.curve, ec.SECP384R1):
-        raise ValueError("not a P-384 key")
-    shared = server.exchange(ec.ECDH(), peer)
-    return HKDF(algorithm=hashes.SHA256(), length=32, salt=PROOF_SALT,
-                info=role.encode("ascii")).derive(shared)
+    providers = crypto_providers.PROVIDERS
+    kem = providers.kem_for(_SUITE)
+    server = kem.secret_from_pem(server_private_pem.encode("ascii"))
+    try:
+        peer = kem.public_from_pem(public_key_pem.strip().encode("ascii"))
+    except OtherKeyType as exc:
+        raise ValueError("not a P-384 key") from exc
+    shared = kem.decapsulate(server, peer)
+    return providers.kdf_for(_SUITE).derive(shared, salt=PROOF_SALT, info=role.encode("ascii"), length=32)
 
 
 def expected_mac(role: str, server_private_pem: str, public_key_pem: str, digest: bytes) -> bytes:
     """The MAC a holder of `public_key_pem`'s private key computes for this transcript."""
-    return hmac.new(_role_key(role, server_private_pem, public_key_pem), digest, hashlib.sha256).digest()
+    key = _role_key(role, server_private_pem, public_key_pem)
+    return crypto_providers.PROVIDERS.mac_for(_SUITE).compute(key, digest)
 
 
 def verify_role(role: str, server_private_pem: str, public_key_pem: str, digest: bytes,

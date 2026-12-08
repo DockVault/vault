@@ -157,7 +157,29 @@ version-2 wrap format, which its known answer and the tests check against every 
 shape a later wrap provider fits. No server module asks for a wrap provider, and a test fails if one
 does.
 
-## 9. Adding an algorithm or a suite
+## 9. What goes through the providers
+
+The three proofs of possession the server checks go through the providers, each for its own suite,
+which `app/core/crypto_providers/uses.py` names:
+
+- registering a public key (`app/services/ecc_pop.py`, `dv-proof-registration-v1`);
+- replacing the stored private-key envelope (`app/services/ecc_update_pop.py`, `dv-proof-key-update-v1`);
+- a change to a zero-knowledge vault's keys (`app/services/zk_key_proof.py`, `dv-proof-key-change-v1`).
+
+Each makes its one-time key pair, reads the public key it is given, runs the key exchange, derives the
+MAC key and computes the MAC through the providers, and imports no crypto library itself. Each keeps
+its own refusals of a key, with their messages, in the order it made them before. The transcripts
+are still SHA-256 from Python's standard library, and the comparison of two MACs is still
+`hmac.compare_digest`: neither is a suite component a provider implements.
+
+The rest of the server's cryptography does not go through a provider yet: the sealing of stored
+secrets and of challenges, server-side content encryption, session tokens, password hashing, field
+seals and keyed lookups. Its algorithms are not suites of the registry, or not of a kind it has.
+
+A provider that fails its self-test at start does not stop the server: each proof that needs it
+refuses when it runs, with `UnsupportedSuite`, which the proof's check turns into a refusal.
+
+## 10. Adding an algorithm or a suite
 
 A suite of an existing kind whose algorithms a provider already implements needs no provider change:
 it is chosen by its components and, for a wrap, its body. A new algorithm is a new provider, or a new
@@ -165,7 +187,7 @@ entry in an existing provider's table, with its published known answer in `known
 self-test. No suite name is written outside the registry, its readers and views, and this package; a
 test fails if one is.
 
-## 10. Tests
+## 11. Tests
 
 - `tests/test_crypto_providers.py`: every known answer is recomputed without the providers; the
   providers this build uses pass; a provider that answers any of its known answers wrongly fails its
@@ -176,3 +198,10 @@ test fails if one is.
   in N, and the report carries no key material; this build has no shadow.
 - `tests/test_crypto_provider_guards.py`: no suite name outside the registry, its readers and views,
   and the providers; the rules of section 7; no server module asks for a wrap provider.
+- `tests/test_crypto_provider_uses.py`: each module of section 9 imports no crypto library and asks
+  the providers for its own suite and no other; a second provider that disagrees on the key exchange,
+  the derivation or the MAC stops its proof; with a provider dropped at start it makes no challenge
+  and accepts no proof.
+- `tests/test_server_proof_outputs.py`: what the three modules write and accept, refusals and their
+  messages included, is what they wrote and accepted before they went through the providers
+  (`tests/fixtures/crypto/server-proof-outputs/`).

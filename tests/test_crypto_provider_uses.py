@@ -88,7 +88,32 @@ class KeyUpdate:
         return self.module().verify_pop(SERVER, CLIENT, *self.args, FROZEN["key_update"]["client_mac_b64"])
 
 
-ROUTED = {"ecc_pop": Registration(), "ecc_update_pop": KeyUpdate()}
+class KeyChange:
+    """``zk_key_proof``: a change to a zero-knowledge vault's keys, in the identity role."""
+
+    path = "app/services/zk_key_proof.py"
+    suite = "KEY_CHANGE_PROOF"
+    families = {"kem", "kdf", "mac"}
+    digest = bytes.fromhex(FROZEN["key_change"]["digest"])
+
+    @staticmethod
+    def module():
+        from app.services import zk_key_proof
+        return zk_key_proof
+
+    def challenge(self):
+        return self.module().generate_challenge()
+
+    def expected(self):
+        return self.module().expected_mac("identity", SERVER, CLIENT, self.digest)
+
+    def verify(self):
+        # The client's MAC over the captured transcript, as captured.
+        mac = base64.b64decode(FROZEN["key_change"]["client_mac_b64"]["identity"])
+        return self.module().verify_role("identity", SERVER, CLIENT, self.digest, mac)
+
+
+ROUTED = {"ecc_pop": Registration(), "ecc_update_pop": KeyUpdate(), "zk_key_proof": KeyChange()}
 
 
 def _imports(path: str):

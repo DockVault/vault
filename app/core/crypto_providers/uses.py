@@ -12,3 +12,5 @@ from app.core.crypto_suites import REGISTRY
 REGISTRATION_PROOF = REGISTRY.by_name("dv-proof-registration-v1")
 # The proof that the holder of the registered key replaces the stored private-key envelope (ecc_update_pop).
 KEY_UPDATE_PROOF = REGISTRY.by_name("dv-proof-key-update-v1")
+# The proof of holding the keys a change to a zero-knowledge vault's keys names (zk_key_proof).
+KEY_CHANGE_PROOF = REGISTRY.by_name("dv-proof-key-change-v1")
