@@ -50,12 +50,16 @@ def test_claims_list_creator_or_admin_only(admin, temp_user, temp_user_client):
         share = _make_share(temp_user_client, own, tag, admin.user["id"])   # where named: its maker's contact
         u2 = admin.create_user(role="user")
         c2 = ApiClient(); c2.login(u2["_username"], u2["_password"])
-        assert c2.get(f"/shares/{share['id']}/claims").status_code == 403   # not creator/admin
         listed = admin.get(f"/shares/{share['id']}/claims")
         if personal():
-            # A share is managed at the web address alone, where an administrator acts as a person.
-            assert listed.status_code == 403 and "Only the share's creator or an admin" in listed.text, listed.text
+            # A share is managed at the web address alone, where an administrator acts as a person: anyone but its
+            # creator is answered as for a share that is not there, as extending it answers them.
+            assert c2.get(f"/shares/{share['id']}/claims").status_code == 404
+            assert listed.status_code == 404 and "Share not found." in listed.text, listed.text
+            extended = admin.post(f"/shares/{share['id']}/extend", json={"expires_at": "2099-01-01T00:00:00Z"})
+            assert extended.status_code == 404, extended.text
         else:
+            assert c2.get(f"/shares/{share['id']}/claims").status_code == 403   # not creator/admin
             assert listed.status_code == 200, listed.text  # admin can
         assert temp_user_client.get(f"/shares/{share['id']}/claims").status_code == 200  # creator can
     finally:

@@ -539,10 +539,15 @@ def audited_case(db, user_id):
             .order_by(ComplianceCase.requested_at).first())
 
 
-def auditor_refusal(db, user) -> Optional[str]:
-    """AN_AUDITOR for ``user`` when they are a case's auditor, else None."""
-    case = audited_case(db, user.id)
-    return None if case is None else AN_AUDITOR.format(name=user.username, case=_case_name(case))
+def case_refusal(db, user, vault_ids) -> Optional[str]:
+    """The sentence for ``user`` when a compliance case keeps the account (:func:`case_in_the_way`, ``vault_ids``:
+    the vaults they own), else None: the host's delete-person and an administrator's deletion in the app refuse
+    with it."""
+    in_the_way = case_in_the_way(db, user.id, vault_ids)
+    if in_the_way is None:
+        return None
+    sentence, case = in_the_way
+    return sentence.format(name=user.username, case=_case_name(case), status=case.status)
 
 
 def case_in_the_way(db, user_id, vault_ids) -> Optional[tuple]:
@@ -610,11 +615,10 @@ def delete_person(db, api, user) -> dict:
             hold_refusals.record(db, HOST, hold_refusals.VAULT, keeping, vault_id=vault_id)
             raise Refused(hold_refusals.vault_text(keeping).replace(" Your administrator can tell you more.", "")
                           + NOTHING_DELETED)
-    in_the_way = case_in_the_way(db, user.id, owned)
-    if in_the_way is not None:
-        sentence, case = in_the_way
+    why = case_refusal(db, user, owned)
+    if why is not None:
         db.rollback()
-        raise Refused(sentence.format(name=name, case=_case_name(case), status=case.status))
+        raise Refused(why)
 
     # Vault rows first (a rotation holding one goes on to write key rows, which lock the users they name), then the
     # account's turn at its sessions, then the last-administrator check, which locks every administrator's row.

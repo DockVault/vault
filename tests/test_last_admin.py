@@ -267,6 +267,9 @@ class _Rows:
     def all(self):
         return []
 
+    def __iter__(self):                   # a query read by iterating it, as all() reads it
+        return iter(self.all())
+
     def count(self):
         return 0
 

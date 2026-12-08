@@ -15511,13 +15511,18 @@ async def delete_user(
         hold_refusals.record(db, current_user, hold_refusals.ACCOUNT, keeping, target=user)
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=hold_refusals.account_text(keeping))
 
-    # A case's auditor keeps their account with the records of its cases, closed or not: the database refuses the
-    # delete (compliance_cases.auditor_id, ON DELETE RESTRICT), which would surface as an opaque 500. A plain read,
-    # before any row is locked below; the host's delete-person gives the same answer.
-    from app.core.host_accounts import auditor_refusal
-    audited = auditor_refusal(db, user)
-    if audited is not None:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=audited)
+    # A compliance case keeps the account, as it does for the host's delete-person, in the same sentences: the person
+    # is a case's auditor, closed or not (the database would refuse the delete, compliance_cases.auditor_id ON DELETE
+    # RESTRICT, as an opaque 500), or an open case is about the person or a vault they own (nothing in the database
+    # refuses that one: compliance_case_people.user_id has no key, and the case would go on naming an account that
+    # is gone). Plain reads, before any row is locked below, under the turn of holds and deletions taken above: a
+    # case is opened, and a hold placed, in that turn taken exclusively, so none naming the account commits between
+    # this check and the delete, and one that committed before the turn was granted is read here.
+    from app.core.host_accounts import case_refusal
+    owned_ids = [vid for (vid,) in db.query(Vault.id).filter(Vault.owner_id == user.id).order_by(Vault.id).all()]
+    kept_by_a_case = case_refusal(db, user, owned_ids)
+    if kept_by_a_case is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=kept_by_a_case)
 
     # Their zero-knowledge key rows go with the account, so the vaults whose current key they were given
     # record, before the delete and in its transaction, that they owe a rotation. This locks those vault
@@ -20659,13 +20664,19 @@ async def list_my_shares(
 
 def _load_manageable_share(db: Session, share_id, current_user: User) -> Share:
     """Fetch a share the caller may MANAGE (revoke / kick): the creator or a global admin. A temp
-    session can never manage a share. Raises the mapped HTTPException on any failure (fail-closed)."""
+    session can never manage a share. Raises the mapped HTTPException on any failure (fail-closed).
+    On a personal deployment nobody but its creator manages a share where administrator power does not apply
+    (an administrator acts as a person at the web address): anyone else is answered as for a share that is not
+    there, 404, as extending it answers them (extend_share), and never told that an administrator could."""
     if getattr(current_user, "_is_temp_session", False):
         raise HTTPException(status_code=403, detail="A temporary session cannot manage shares.")
     share = db.query(Share).filter(Share.id == share_id).first()
     if not share:
         raise HTTPException(status_code=404, detail="Share not found.")
     if share.creator_id != current_user.id and not acts_as_admin(current_user):
+        from app.core import deployment_profile
+        if deployment_profile.is_personal():
+            raise HTTPException(status_code=404, detail="Share not found.")
         raise HTTPException(status_code=403, detail="Only the share's creator or an admin can manage it.")
     return share
 
