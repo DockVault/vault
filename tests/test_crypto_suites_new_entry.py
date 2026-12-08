@@ -2,7 +2,8 @@
 
 Each test here builds a copy of the parts that read the registry -- app/core/crypto_suites.py,
 app/core/key_wrap_algorithms.py and static/js/crypto_suites.js -- beside a registry with an entry no
-build has: a new direct wrap, a new kind, a change of writer. The code files of the copy are the
+build has: a new wrap of each kind the key-wrap view serves (direct, team-private and name-index), a
+new kind, a change of writer for each of those three kinds. The code files of the copy are the
 repository's, byte for byte (checked), and only the data differs: docs/crypto-suites.json, and the
 same text between the marker lines of the browser script, where its copy of the file lives. If either
 reader or the key-wrap view needed an edit to see the new entry, these tests fail.
@@ -40,6 +41,21 @@ DUMMY_WRAP = {
     "params": {"hkdf_info": "dummy-direct-v9"},
     "source": ["app/core/crypto_suites.py"],
 }
+# The three kinds the key-wrap view serves: what classify() calls each, where its written label sits in the
+# probe's "written" list, and a wrap of that kind no build has. Each kind is read from the registry the same
+# way, so each is held to it the same way: a set or a written label typed out by hand fails here.
+WRAP_KINDS = {
+    "wrap-direct": ("direct", 0, DUMMY_WRAP),
+    "wrap-teampriv": ("teampriv", 1, dict(
+        DUMMY_WRAP, id="0x0224", name="dv-wrap-teampriv-dummy-v9", kind="wrap-teampriv",
+        summary="A team private-key wrap no build has, added only by a test.",
+        label="DUMMY-P384-AES-GCM-TEAMPRIV-V9", params={"hkdf_info": "dummy-teampriv-v9"})),
+    "wrap-index": ("name_index", 2, dict(
+        DUMMY_WRAP, id="0x0233", name="dv-wrap-index-dummy-v9", kind="wrap-index",
+        summary="A name-index key wrap no build has, added only by a test.",
+        label="DUMMY-P384-AES-GCM-NAMEIDX-V9", label_field="vault_member_index_keys.wrapping_algorithm",
+        params={"hkdf_info": "dummy-name-index-v9"})),
+}
 DUMMY_KIND = {"name": "dummy-kind", "single_writer": True, "summary": "A kind no build has."}
 DUMMY_RESERVED = {
     "id": "0x7f01", "name": "dv-dummy-reserved", "kind": "dummy-kind", "status": "reserved",
@@ -52,13 +68,15 @@ import json, sys
 sys.path.insert(0, sys.argv[1])
 from app.core import crypto_suites, key_wrap_algorithms as k
 r = crypto_suites.REGISTRY
+probe = sys.argv[2]
 print(json.dumps({
     "canonical": r.canonical(),
-    "direct": sorted(k.DIRECT_DEK_ALGOS),
+    "sets": {"direct": sorted(k.DIRECT_DEK_ALGOS), "teampriv": sorted(k.TEAMPRIV_ALGOS),
+             "name_index": sorted(k.NAME_INDEX_ALGOS)},
     "all": sorted(k.ALL_KNOWN_ALGOS),
     "written": [k.DIRECT_DEK_ALGO, k.TEAMPRIV_ALGO, k.NAME_INDEX_ALGO],
-    "classify": {label: k.classify(label) for label in sorted(k.ALL_KNOWN_ALGOS) + [sys.argv[2]]},
-    "is_direct": k.is_direct_dek(sys.argv[2]),
+    "classify": {label: k.classify(label) for label in sorted(k.ALL_KNOWN_ALGOS) + [probe]},
+    "is": {"direct": k.is_direct_dek(probe), "teampriv": k.is_teampriv(probe), "name_index": k.is_name_index(probe)},
 }))
 """
 
@@ -136,24 +154,31 @@ def test_the_shipped_registry_through_the_copy_answers_as_the_repository_does(tm
     from app.core import crypto_suites, key_wrap_algorithms as k
     view = _python_view(_build(tmp_path, _shipped()))
     assert view["canonical"] == crypto_suites.REGISTRY.canonical()
-    assert view["direct"] == sorted(k.DIRECT_DEK_ALGOS)
+    assert view["sets"] == {"direct": sorted(k.DIRECT_DEK_ALGOS), "teampriv": sorted(k.TEAMPRIV_ALGOS),
+                            "name_index": sorted(k.NAME_INDEX_ALGOS)}
+    assert view["all"] == sorted(k.ALL_KNOWN_ALGOS)
     assert view["written"] == [k.DIRECT_DEK_ALGO, k.TEAMPRIV_ALGO, k.NAME_INDEX_ALGO]
-    assert view["classify"][DUMMY_LABEL] is None and view["is_direct"] is False
+    assert view["classify"][DUMMY_LABEL] is None and not any(view["is"].values())
     assert _browser_view(tmp_path) == view["canonical"]
 
 
-def test_a_new_direct_wrap_reaches_both_readers_and_the_key_wrap_view(tmp_path):
+@pytest.mark.parametrize("kind", sorted(WRAP_KINDS))
+def test_a_new_wrap_reaches_both_readers_and_the_key_wrap_view(tmp_path, kind):
+    answer, _at, suite = WRAP_KINDS[kind]
+    label = suite["label"]
     data = _shipped()
-    _place(data, DUMMY_WRAP)
+    _place(data, suite)
     tree = _build(tmp_path, data)
-    view = _python_view(tree)
+    view = _python_view(tree, label)
 
     names = [s["name"] for s in view["canonical"]["suites"]]
-    assert DUMMY_WRAP["name"] in names
-    assert DUMMY_LABEL in view["canonical"]["derived"]["wrap-direct"]["labels"]
-    # The key-wrap view accepts it as a direct wrap, as every generation is accepted...
-    assert DUMMY_LABEL in view["direct"] and DUMMY_LABEL in view["all"]
-    assert view["classify"][DUMMY_LABEL] == "direct" and view["is_direct"] is True
+    assert suite["name"] in names
+    assert label in view["canonical"]["derived"][kind]["labels"]
+    # The key-wrap view accepts it as a wrap of its kind, as every generation is accepted, and as no other...
+    assert label in view["sets"][answer] and label in view["all"]
+    assert [other for other, labels in view["sets"].items() if label in labels] == [answer]
+    assert view["classify"][label] == answer
+    assert view["is"] == {name: name == answer for name in view["is"]}
     # ...and still writes what it wrote: an allowed suite is not the writer.
     from app.core import key_wrap_algorithms as k
     assert view["written"] == [k.DIRECT_DEK_ALGO, k.TEAMPRIV_ALGO, k.NAME_INDEX_ALGO]
@@ -173,21 +198,25 @@ def test_a_new_kind_and_a_suite_reserved_in_it_reach_both_readers(tmp_path):
     assert _browser_view(tree) == view["canonical"]
 
 
-def test_moving_the_writer_to_the_new_suite_moves_the_written_label(tmp_path):
+@pytest.mark.parametrize("kind", sorted(WRAP_KINDS))
+def test_moving_the_writer_to_the_new_suite_moves_the_written_label(tmp_path, kind):
     """Which label a new row carries is the registry's choice: the view follows the preferred suite."""
+    answer, at, suite = WRAP_KINDS[kind]
+    from app.core import key_wrap_algorithms as k
+    before = [k.DIRECT_DEK_ALGO, k.TEAMPRIV_ALGO, k.NAME_INDEX_ALGO]
     data = _shipped()
     for s in data["suites"]:
-        if s["kind"] == "wrap-direct" and s["status"] == "preferred":
+        if s["kind"] == kind and s["status"] == "preferred":
             s["status"] = "legacy-read-only"
-    _place(data, dict(DUMMY_WRAP, status="preferred"))
+    _place(data, dict(suite, status="preferred"))
     tree = _build(tmp_path, data)
-    view = _python_view(tree)
-    assert view["written"][0] == DUMMY_LABEL
-    from app.core import key_wrap_algorithms as k
-    assert view["written"][1:] == [k.TEAMPRIV_ALGO, k.NAME_INDEX_ALGO]
+    view = _python_view(tree, suite["label"])
+    # This kind's written label moved to the new suite's, and no other kind's did.
+    assert view["written"] == before[:at] + [suite["label"]] + before[at + 1:]
     # The label it replaced is still accepted: a row written before the change keeps reading.
-    assert k.DIRECT_DEK_ALGO in view["direct"]
-    assert _browser_view(tree)["derived"]["wrap-direct"]["preferred"] == [DUMMY_WRAP["name"]]
+    assert before[at] in view["sets"][answer] and view["classify"][before[at]] == answer
+    assert view["classify"][suite["label"]] == answer
+    assert _browser_view(tree)["derived"][kind]["preferred"] == [suite["name"]]
 
 
 def test_a_second_writer_for_a_kind_stops_both_readers(tmp_path):
