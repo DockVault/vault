@@ -10,3 +10,5 @@ from app.core.crypto_suites import REGISTRY
 
 # The proof a client gives that it holds the private key of the public key it registers (ecc_pop).
 REGISTRATION_PROOF = REGISTRY.by_name("dv-proof-registration-v1")
+# The proof that the holder of the registered key replaces the stored private-key envelope (ecc_update_pop).
+KEY_UPDATE_PROOF = REGISTRY.by_name("dv-proof-key-update-v1")

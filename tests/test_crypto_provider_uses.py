@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import ast
 import base64
+import json
 from pathlib import Path
 
 import pytest
@@ -35,6 +36,7 @@ SERVER = outputs._private_pem(outputs._p384(outputs.SERVER_SCALAR))
 SERVER_PUBLIC = outputs._public_pem(outputs._p384(outputs.SERVER_SCALAR).public_key())
 CLIENT = outputs._public_pem(outputs._p384(outputs.CLIENT_SCALAR).public_key())
 NONCE_B64 = base64.b64encode(outputs.NONCE).decode("ascii")
+FROZEN = json.loads(outputs.FIXTURE.read_text(encoding="utf-8"))["outputs"]
 
 
 class Registration:
@@ -61,7 +63,32 @@ class Registration:
         return self.module().verify_pop(SERVER, CLIENT, NONCE_B64, base64.b64encode(mac).decode("ascii"))
 
 
-ROUTED = {"ecc_pop": Registration()}
+class KeyUpdate:
+    """``ecc_update_pop``: replacing the stored private-key envelope."""
+
+    path = "app/services/ecc_update_pop.py"
+    suite = "KEY_UPDATE_PROOF"
+    families = {"kem", "kdf", "mac"}
+    args = (outputs.CHALLENGE_ID, NONCE_B64, outputs.USER_ID, outputs.ENVELOPE)
+
+    @staticmethod
+    def module():
+        from app.services import ecc_update_pop
+        return ecc_update_pop
+
+    def challenge(self):
+        return self.module().generate_challenge()
+
+    def expected(self):
+        challenge_id, nonce_b64, user_id, envelope = self.args
+        return self.module().expected_mac(SERVER, CLIENT, challenge_id, nonce_b64, user_id, envelope)
+
+    def verify(self):
+        # The client's MAC over these inputs, as captured.
+        return self.module().verify_pop(SERVER, CLIENT, *self.args, FROZEN["key_update"]["client_mac_b64"])
+
+
+ROUTED = {"ecc_pop": Registration(), "ecc_update_pop": KeyUpdate()}
 
 
 def _imports(path: str):
