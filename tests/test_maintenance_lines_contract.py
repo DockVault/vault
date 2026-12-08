@@ -82,6 +82,24 @@ def test_a_line_the_next_release_ends_is_never_a_maintenance_line(today, mainten
     assert SUPPORTED.supported(NEWEST_ONLY, dt.date.fromisoformat(today)) == (maintenance, published)
 
 
+# The rule holds for every line after the first one under it, not only for the line 0.37 follows: once 0.38.0
+# ships, 0.37 ends that day, dated that day, and is in neither list, even on that day. 0.38.0's release day is not
+# known yet; the one here is made up, and the clock is given.
+AFTER_0_37 = {**NEWEST_ONLY, "0.37": {"security_fixes_until": "2026-12-20"}, "0.38": {"security_fixes_until": None}}
+
+
+@pytest.mark.parametrize("today,maintenance,published", [
+    ("2026-12-20", ["0.33", "0.34", "0.35"], ["0.33", "0.34", "0.35", "0.38"]),   # 0.38.0's release day itself
+    ("2026-12-28", [], ["0.38"]),
+])
+def test_a_line_after_0_37_ends_the_day_the_next_one_ships(today, maintenance, published):
+    # Mutation: the comparison with the following line made `==` NEWEST_ONLY_FROM: 0.37, followed by 0.38, is
+    # listed on 0.38.0's release day, as 0.36 was the day 0.37.0 shipped before that rule: caught here.
+    got_maintenance, got_published = SUPPORTED.supported(AFTER_0_37, dt.date.fromisoformat(today))
+    assert "0.37" not in got_maintenance and "0.37" not in got_published
+    assert (got_maintenance, got_published) == (maintenance, published)
+
+
 def test_the_rule_starts_where_the_matrix_validator_says():
     um_spec = importlib.util.spec_from_file_location("um_for_lines", ROOT / ".github" / "scripts" / "upgrade_matrix.py")
     um = importlib.util.module_from_spec(um_spec)
