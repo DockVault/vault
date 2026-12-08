@@ -32700,8 +32700,8 @@ def uvicorn_options(*, host: str, port: int) -> dict:
         # off here in the server config.
         server_header=False,
         # One parser decides the client address: app.core.net_utils, from TRUSTED_PROXIES. uvicorn's
-        # own proxy-header handling trusts X-Forwarded-For from 127.0.0.1 by default and rewrites the
-        # peer before the app sees it, so a loopback peer's header would be believed even with no
+        # own proxy-header handling trusts X-Forwarded-For from 127.0.0.1 and ::1 by default and rewrites
+        # the peer before the app sees it, so a loopback peer's header would be believed even with no
         # trusted proxy configured.
         proxy_headers=False,
         # A WebSocket message is at most a few KiB, with per-message compression off: uvicorn's
