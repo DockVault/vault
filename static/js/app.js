@@ -9638,9 +9638,17 @@ async function togglePermission(userId, group, grant, cb) {
 
 // Where a person's limits and extras, and accounts, come from the host (DEPLOYMENT_PROFILE=personal, which GET
 // /settings reports as deployment_profile): the edit dialog sets none of them, and no account is made here (the
-// server refuses both: LIMITS_FROM_HOST, ACCOUNTS_FROM_HOST).
+// server refuses both: LIMITS_FROM_HOST, ACCOUNTS_FROM_HOST). The dialog's line saying who sets them follows it.
 function limitsFromHost() {
     return !!(currentSettings && currentSettings.deployment_profile === 'personal');
+}
+
+// Whether the edit dialog sets a person's limits here: known once the settings are read, as accountsMadeHere (a
+// server that does not report a profile sets them, as every release before the profile did). While the settings are
+// not read, or cannot be, the dialog offers no limit and its save sends none.
+function limitsSetHere() {
+    const known = !!currentSettings && Object.keys(currentSettings).length > 0;
+    return known && currentSettings.deployment_profile !== 'personal';
 }
 
 // Whether accounts are made in the app here: known once the settings are read (a server that does not report a
@@ -9686,11 +9694,13 @@ function renderUserQuotaField(user) {
     const gb = document.getElementById('edit-user-quota-gb');
     const help = document.getElementById('edit-user-quota-help');
     if (!mode || !gb) return;
-    // Where limits are set from the host the control is not offered, and a line says who sets them.
+    // The control is offered only where limits are set here; where they are set from the host a line says who sets
+    // them; while the settings are unknown neither shows.
     const fromHost = limitsFromHost();
+    const setHere = limitsSetHere();
     const group = document.getElementById('edit-user-storage-quota');
     const note = document.getElementById('edit-user-limits-from-host');
-    if (group) group.hidden = fromHost;
+    if (group) group.hidden = !setHere;
     if (note) note.hidden = !fromHost;
     const dialog = document.getElementById('edit-user-modal');
     if (dialog) {
@@ -9719,7 +9729,7 @@ function renderUserQuotaField(user) {
         if (mode.value === 'custom' && !gb.value) gb.value = '';
     };
 
-    if (help && !fromHost) {
+    if (help && setHere) {
         help.textContent = 'Loading storage usage…';
         apiRequest(`/users/${user.id}/storage`, { silent: true })
             .then(s => {
@@ -9733,6 +9743,28 @@ function renderUserQuotaField(user) {
             })
             .catch(() => { help.textContent = ''; });
     }
+}
+
+// The edit dialog's storage quota, put in ``changes`` (its save's body) as storage_quota_gb: 'inherit' clears the
+// override (null), 'unlimited' exempts the account, a number sets an exact budget. A blank custom box is treated as
+// 'inherit' rather than 0, which would otherwise strand the account at no storage. Sent only when the administrator
+// changed it (left as loaded, it stays as it is), and only where limits are set here (limitsSetHere): where they are
+// set from the host the server refuses a save that names one, and while the settings are unknown none is sent.
+function addQuotaChange(changes) {
+    const quotaSelect = document.getElementById('edit-user-quota-mode') || {};
+    const quotaBox = document.getElementById('edit-user-quota-gb') || {};
+    const quotaMode = quotaSelect.value;
+    let storageQuotaGb = null;
+    if (quotaMode === 'unlimited') {
+        storageQuotaGb = 'unlimited';
+    } else if (quotaMode === 'custom') {
+        const raw = quotaBox.value;
+        storageQuotaGb = (raw === '' || raw === undefined || raw === null) ? null : Number(raw);
+    }
+    const quotaChanged = quotaMode !== (quotaSelect.dataset || {}).loaded
+        || (quotaMode === 'custom' && quotaBox.value !== (quotaBox.dataset || {}).loaded);
+    if (quotaChanged && limitsSetHere()) changes.storage_quota_gb = storageQuotaGb;
+    return changes;
 }
 
 // Lock user
@@ -27396,29 +27428,12 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (!ok) return;
             }
 
-            // Storage quota: 'inherit' clears the override (null), 'unlimited' exempts the
-            // account, a number sets an exact budget. A blank custom box is treated as
-            // 'inherit' rather than 0, which would otherwise strand the account at no storage.
-            const quotaSelect = document.getElementById('edit-user-quota-mode') || {};
-            const quotaBox = document.getElementById('edit-user-quota-gb') || {};
-            const quotaMode = quotaSelect.value;
-            let storageQuotaGb = null;
-            if (quotaMode === 'unlimited') {
-                storageQuotaGb = 'unlimited';
-            } else if (quotaMode === 'custom') {
-                const raw = quotaBox.value;
-                storageQuotaGb = (raw === '' || raw === undefined || raw === null) ? null : Number(raw);
-            }
-            // The quota is sent only when the administrator changed it: left as loaded, it stays as it is (where a
-            // person's limits are set from the host, the server refuses a save that names one).
-            const quotaChanged = quotaMode !== (quotaSelect.dataset || {}).loaded
-                || (quotaMode === 'custom' && quotaBox.value !== (quotaBox.dataset || {}).loaded);
             // Clearing the box CLEARS the address, so send an explicit null rather
             // than "". The backend distinguishes an omitted field (leave alone) from
             // an explicit null (clear); "" is neither, and fails validation.
             const changes = { email: email.trim() ? email.trim() : null, role, is_active: isActive };
-            // Where limits are set from the host none is ever sent: the rest of the dialog still saves.
-            if (quotaChanged && !limitsFromHost()) changes.storage_quota_gb = storageQuotaGb;
+            // The storage quota, only where limits are set here: the rest of the dialog saves anyway.
+            addQuotaChange(changes);
 
             try {
                 const r = await apiRequest(`/users/${userId}`, {

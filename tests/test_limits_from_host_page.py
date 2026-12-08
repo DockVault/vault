@@ -5,7 +5,8 @@ LIMITS_FROM_HOST) and any account made in the app (POST /users: ACCOUNTS_FROM_HO
 /settings' ``deployment_profile``: the edit dialog offers no storage quota control there and says the managing
 operator sets a person's limits; its save never sends one, so its other changes (email, role, active) still save; and
 "Create User" is not offered (hidden until the settings are known; a server that reports no profile makes accounts,
-as every release before it did). The page's functions run in Node on tests/js/mini_dom.js.
+as every release before it did). While the settings cannot be read, the dialog offers no limit either and its save
+sends none, as "Create User" is hidden. The page's functions run in Node on tests/js/mini_dom.js.
 """
 import json
 import os
@@ -57,8 +58,8 @@ const out = (v) => console.log(JSON.stringify(v));
 def _node(body: str):
     node = shutil.which("node")
     assert node, "Node is required: the page's own code must not be skipped"
-    code = PRELUDE + "".join(_function(n) for n in ("limitsFromHost", "accountsMadeHere", "settingsKnown",
-                                                     "renderUserQuotaField"))
+    code = PRELUDE + "".join(_function(n) for n in ("limitsFromHost", "limitsSetHere", "accountsMadeHere",
+                                                     "settingsKnown", "renderUserQuotaField", "addQuotaChange"))
     done = subprocess.run([node, "-"], input=code + "\n(async () => {\n" + body + "\n})().catch((e) => { "
                           "console.error(e && e.stack || e); process.exit(1); });",
                           capture_output=True, text=True, encoding="utf-8", timeout=60, cwd=str(ROOT),
@@ -102,6 +103,26 @@ out(said);
     assert got == [False, False, True, True, False]
 
 
+@pytest.mark.parametrize("before", ["{}", "null"])
+def test_while_the_settings_cannot_be_read_the_dialog_offers_no_limit_and_sends_none(before):
+    """GET /settings fails (here: answers nothing arranged, so the read throws): the dialog cannot tell whether the
+    host sets a person's limits, so it offers no control, reads no storage usage, says nothing of who sets them, and
+    its save sends no limit, even one set in the control; the rest of the dialog saves as usual."""
+    got = _node("""
+currentSettings = %s;
+await settingsKnown();
+renderUserQuotaField({ id: 'u1', storage_quota_bytes: 2 * 1024 ** 3 });
+await new Promise((r) => setTimeout(r, 0));
+const shown = { group: group.hidden, note: note.hidden, asked: asked.slice(),
+                described: modal.getAttribute('aria-describedby') };
+mode.value = 'unlimited';
+out({ shown, changes: addQuotaChange({ email: null, role: 'user', is_active: true }) });
+""" % before)
+    assert got["shown"] == {"group": True, "note": True, "asked": ["/settings"], "described": None}, \
+        "no control, no line, and no storage read while the settings are unknown"
+    assert got["changes"] == {"email": None, "role": "user", "is_active": True}, "no limit is sent"
+
+
 def test_the_dialog_reads_the_settings_when_the_page_has_none():
     got = _node("""
 answers = { '/settings': { deployment_profile: 'personal' } };
@@ -114,8 +135,25 @@ out({ first, again: asked.length, personal: limitsFromHost() });
 
 
 def test_the_save_never_sends_a_limit_where_the_host_sets_them_and_the_rest_still_saves():
-    assert "if (quotaChanged && !limitsFromHost()) changes.storage_quota_gb = storageQuotaGb;" in APP
-    assert "const changes = { email: email.trim() ? email.trim() : null, role, is_active: isActive };" in APP
+    got = _node("""
+const saved = {};
+const user = { id: 'u1', storage_quota_bytes: null };
+for (const profile of ['standard', 'personal']) {
+    currentSettings = { deployment_profile: profile };
+    answers = { '/users/u1/storage': { allocated_bytes: 0, effective_quota_bytes: null } };
+    renderUserQuotaField(user);
+    const asLoaded = addQuotaChange({ role: 'user' });
+    mode.value = 'custom'; gb.value = '6';
+    saved[profile] = { asLoaded, changed: addQuotaChange({ role: 'user' }) };
+}
+out(saved);
+""")
+    assert got["standard"] == {"asLoaded": {"role": "user"}, "changed": {"role": "user", "storage_quota_gb": 6}}
+    assert got["personal"] == {"asLoaded": {"role": "user"}, "changed": {"role": "user"}}, \
+        "no limit is sent where the host sets them, even one changed in the dialog"
+    save = APP[APP.index("const changes = { email: email.trim() ? email.trim() : null, role, is_active: isActive };"):]
+    assert "addQuotaChange(changes);" in save[:400] and save.index("addQuotaChange(changes);") < \
+        save.index("JSON.stringify(changes)")
     opens = _function("showEditUserModal")
     assert "await settingsKnown();" in opens and opens.index("await settingsKnown();") < \
         opens.index("renderUserQuotaField(user);")
