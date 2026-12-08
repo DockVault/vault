@@ -102,6 +102,31 @@ def test_text_from_the_container_cannot_act_on_the_terminal():
     assert ESC not in said and chr(7) not in said
 
 
+def _hostile(field):
+    """Visible text naming the field, around a window-title set, a screen clear and an 8-bit control sequence."""
+    return "seen-{1}{0}]0;owned{2}{0}[2J{3}31m-{1}".format(ESC, field, chr(7), chr(0x9B))
+
+
+# Every field of the probe's answer that a sentence prints, each in an answer that reaches that sentence.
+@pytest.mark.parametrize("field, answer", [
+    ("error", {"ok": False, "error": _hostile("error")}),
+    ("answer", {"ok": True, "answer": _hostile("answer"), "serves_tls": None}),
+    ("group", dict(HYBRID, group=_hostile("group"))),
+    ("tls_version", dict(HYBRID, tls_version=_hostile("tls_version"))),
+    ("client_openssl", dict(HYBRID, client_openssl=_hostile("client_openssl"))),
+    ("group", dict(HYBRID, hybrid=False, group=_hostile("group"))),
+    ("tls_version", dict(HYBRID, hybrid=False, tls_version=_hostile("tls_version"))),
+    ("client_openssl", dict(HYBRID, hybrid=False, client_openssl=_hostile("client_openssl"))),
+], ids=["error", "answer", "group", "tls_version", "client_openssl", "classical-group", "classical-tls_version",
+        "classical-client_openssl"])
+def test_no_field_from_the_container_reaches_the_terminal_with_its_controls(field, answer):
+    said = _said(answer)
+    # The field is printed (so this case reaches its sentence), and nothing but its visible text is.
+    assert "seen-%s" % field in said, said
+    assert not [ch for ch in said if not (ch.isprintable() or ch == " ")], repr(said)
+    assert "owned" not in said and "[2J" not in said, repr(said)
+
+
 @pytest.fixture
 def app(monkeypatch):
     monkeypatch.setattr(dv, "docker_available", lambda: (True, ""))
