@@ -29,6 +29,7 @@ secret-in-path or secret-in-query route to SECRET_PATH_ROUTES and every surface 
 """
 import logging
 import re
+from urllib.parse import quote, unquote
 
 # One secret-carrying route per entry: (prefix before the secret, what may follow it). The secret is
 # the single path segment after the prefix. `follow` constrains the next part when the same prefix
@@ -116,6 +117,15 @@ def redact_access_path(full_path: str) -> str:
     return path + "?" + query_names(query)
 
 
+def as_routed(target: str) -> str:
+    """A request target uvicorn hands its access and WebSocket lines, with the path written as the
+    application routes it: decoded, then quoted again. uvicorn writes the path as the client sent it, and
+    the path is decoded before routing, so /%70/<token> opens /p/<token> while the routes above would not
+    see it in the line. The query is left as it came."""
+    path, sep, query = target.partition("?")
+    return quote(unquote(path)) + sep + query
+
+
 def access_target(path: str, query: str = "") -> str:
     """The request target the in-app access line prints for ``path`` and its raw ``query``: as
     redact_access_path prints it, the same as uvicorn's line."""
@@ -171,14 +181,14 @@ def redact_secret_urls_in_text(text: str) -> str:
 
 class AccessLogRedactFilter(logging.Filter):
     """Scrub URL-borne secrets and every query value out of uvicorn's access log. The request target is
-    rewritten through redact_access_path on EVERY line: a hand-kept list of trigger substrings here once
-    let the note, file and upload link tokens through, because it named only the invite, share and reset
-    routes. The regexes are cheap next to the request itself. Never raises, never drops a line."""
+    rewritten through as_routed and redact_access_path on EVERY line: a hand-kept list of trigger substrings
+    here once let the note, file and upload link tokens through, because it named only the invite, share and
+    reset routes. The regexes are cheap next to the request itself. Never raises, never drops a line."""
     def filter(self, record):  # noqa: A003
         try:
             args = record.args
             if isinstance(args, tuple) and len(args) >= 3 and isinstance(args[2], str):
-                redacted = redact_access_path(args[2])
+                redacted = redact_access_path(as_routed(args[2]))
                 if redacted != args[2]:
                     lst = list(args)
                     lst[2] = redacted
@@ -197,7 +207,7 @@ class WebSocketLogRedactFilter(logging.Filter):
             args = record.args
             if (isinstance(args, tuple) and len(args) >= 2 and isinstance(args[1], str)
                     and _WEBSOCKET_LINE in str(record.msg)):
-                redacted = redact_access_path(args[1])
+                redacted = redact_access_path(as_routed(args[1]))
                 if redacted != args[1]:
                     lst = list(args)
                     lst[1] = redacted
