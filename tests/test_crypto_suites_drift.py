@@ -9,11 +9,14 @@ writes. Each test here fails on a different way for them to drift apart:
   * a label key_wrap_algorithms knows is not in the registry, or is there under another kind;
   * a label, salt or info string the registry records is not in the source that writes it;
   * an id, a name, a kind or a label that has shipped changes or disappears;
+  * a suite in use comes to have another key type, other components or other params, a whole number
+    among them, or goes back to reserved;
   * a reserved entry comes to name other algorithms.
 
-The last two are what "never reused, never changes meaning" means in practice: PINNED below lists every
-entry, and RESERVED_ALGS the algorithms of every reserved one. Adding a suite adds a line there; changing
-a line there is a change of meaning, and it shows.
+The last three are what "never reused, never changes meaning" means in practice: PINNED below lists every
+entry, IN_USE the key type, components and params of every suite in use, and RESERVED_ALGS the algorithms
+of every reserved one. Adding a suite adds a line there; changing a line there is a change of meaning, and
+it shows.
 """
 
 from __future__ import annotations
@@ -169,6 +172,138 @@ RESERVED_ALGS = {
     "0x0c04": ("ML-DSA-65 with ECDSA P-384",),
     "0x0c05": ("SLH-DSA",),
     "0x0c06": ("FN-DSA",),
+}
+
+# Every suite in use: id -> (its key type, the role and algorithm of each of its components in order, its params).
+# What a stored object or a message of a suite in use means is fixed when the suite ships: another salt, info
+# string, length, iteration count, algorithm or key type is another entry, or that object reads as something it
+# is not. A string param could already not leave the source that writes it, but it could move to another string
+# the same source also writes, and a whole number was not held at all. A component's spec and the summary are
+# references and prose, and may be made more exact. Add a line when a suite comes into use; never edit one.
+IN_USE = {
+    "0x0101": (None, (("kem", "ECDH P-384"),), {"curve": "P-384"}),
+    "0x0201": ("dv-key-p384", (("kem", "ECDH P-384"),), {}),
+    "0x0202": ("dv-key-p384", (("kem", "ECDH P-384"), ("kdf", "HKDF-SHA256"), ("key-wrap", "AES-256 key wrap")),
+               {"hkdf_info": "vault-key-wrapping", "length": 40}),
+    "0x0203": ("dv-key-p384", (("kem", "ECDH P-384"), ("kdf", "HKDF-SHA256"), ("aead", "AES-256-GCM")),
+               {"version": 2, "purpose": 1, "hkdf_salt": "dockvault-zk-envelope-v2-salt-01",
+                "hkdf_info": "dockvault-zk-dek-direct-v2", "length": 68}),
+    "0x0211": ("dv-key-p384", (("kem", "ECDH P-384"), ("kdf", "HKDF-SHA256"), ("key-wrap", "AES-256 key wrap")),
+               {"hkdf_info": "vault-key-wrapping", "length": 40}),
+    "0x0212": ("dv-key-p384", (("kem", "ECDH P-384"), ("kdf", "HKDF-SHA256"), ("aead", "AES-256-GCM")),
+               {"version": 2, "purpose": 2, "hkdf_salt": "dockvault-zk-envelope-v2-salt-01",
+                "hkdf_info": "dockvault-zk-dek-team-v2", "length": 68}),
+    "0x0221": ("dv-key-p384", (("kem", "ECDH P-384"), ("kdf", "HKDF-SHA256"), ("aead", "AES-256-GCM")),
+               {"hkdf_info": "team-privkey-wrapping-v1"}),
+    "0x0222": ("dv-key-p384", (("kem", "ECDH P-384"), ("kdf", "HKDF-SHA256"), ("aead", "AES-256-GCM")),
+               {"version": 2, "purpose": 3, "hkdf_salt": "dockvault-zk-envelope-v2-salt-01",
+                "hkdf_info": "dockvault-zk-teampriv-v2"}),
+    "0x0231": ("dv-key-p384", (("kem", "ECDH P-384"), ("kdf", "HKDF-SHA256"), ("aead", "AES-256-GCM")),
+               {"version": 2, "purpose": 5, "hkdf_salt": "dockvault-zk-envelope-v2-salt-01",
+                "hkdf_info": "dockvault-zk-name-index-key-v2", "length": 68}),
+    "0x0241": ("dv-key-p384", (("kem", "ECDH P-384"), ("kdf", "HKDF-SHA256"), ("aead", "AES-256-GCM")),
+               {"version": 2, "purpose": 6, "hkdf_salt": "dockvault-zk-envelope-v2-salt-01",
+                "hkdf_info": "dockvault-zk-link-token-v2"}),
+    "0x0251": (None, (("kdf", "HKDF-SHA256"), ("aead", "AES-256-GCM")),
+               {"version": 2, "purpose": 7, "hkdf_salt": "dockvault-zk-envelope-v2-salt-01",
+                "hkdf_info": "dockvault-zk-key-proof-key-v2"}),
+    "0x0301": (None, (("aead", "AES-256-GCM"),), {}),
+    "0x0302": (None, (("kdf", "HKDF-SHA256"), ("aead", "AES-256-GCM")),
+               {"version": 2, "purpose": 4, "hkdf_salt": "dockvault-zk-envelope-v2-salt-01",
+                "hkdf_info": "dockvault-zk-content-v2", "header_length": 28}),
+    "0x0311": (None, (("aead", "Fernet (AES-128-CBC with HMAC-SHA256)"),), {}),
+    "0x0312": (None, (("kdf", "HKDF-SHA256"), ("aead", "AES-256-GCM")),
+               {"magic": "DockVault", "version": 16, "root_salt": "dockvault-gcm-chunk-stream-key-v1",
+                "root_info": "at-rest-content", "subkey_salt": "dockvault-gcm-chunk-subkey-v1",
+                "aad_domain": "dockvault-chunk-aad-v1"}),
+    "0x0313": (None, (("kdf", "HKDF-SHA256"), ("aead", "AES-256-GCM")),
+               {"magic": "DockVault", "version": 32, "root_salt": "dockvault-gcm-chunk-stream-key-v1",
+                "root_info": "at-rest-content", "subkey_salt": "dockvault-gcm-chunk-subkey-v1",
+                "aad_domain": "dockvault-chunk-aad-v2", "terminal_domain": "dockvault-terminal-aad-v2"}),
+    "0x0321": (None, (("kdf", "HKDF-SHA256"), ("aead", "AES-256-GCM")),
+               {"magic": "DVUPLD1\x00", "hkdf_salt": "dockvault-upload-stage-v1",
+                "aad_prefix": "dockvault-upload-stage:"}),
+    "0x0401": (None, (("aead", "AES-256-GCM"),), {"aad_prefix": "dv-zk-name-v1|"}),
+    "0x0402": (None, (("aead", "AES-256-GCM"),), {"aad_prefix": "dv-zk-name-v2|"}),
+    "0x0411": (None, (("kdf", "HKDF-SHA256"), ("mac", "HMAC-SHA256")), {"hkdf_salt": "dv-zk-name-bi-v1"}),
+    "0x0412": (None, (("kdf", "HKDF-SHA256"), ("mac", "HMAC-SHA256")), {"hkdf_salt": "dv-zk-name-bi-idxkey-v1"}),
+    "0x0501": (None, (("kdf", "PBKDF2-HMAC-SHA256"), ("aead", "AES-256-GCM")), {"iterations": 600000}),
+    "0x0502": (None, (("kdf", "PBKDF2-HMAC-SHA256"), ("aead", "AES-256-GCM")),
+               {"version": 1, "aad_label": "dockvault-private-key-envelope-v1", "cipher": "AES-256-GCM"}),
+    "0x0511": (None, (("kdf", "PBKDF2-HMAC-SHA256"),), {"iterations": 600000}),
+    "0x0601": (None, (("password-hash", "Argon2id"),),
+               {"time_cost": 3, "memory_cost": 65536, "parallelism": 4, "hash_len": 32, "salt_len": 16}),
+    "0x0701": ("dv-key-p384", (("kem", "ECDH P-384"), ("kdf", "HKDF-SHA256"), ("mac", "HMAC-SHA256"),
+                               ("hash", "SHA-256")),
+               {"hkdf_salt": "dv-zk-key-proof-v1", "transcript_label": "dockvault-zk-key-proof-v1"}),
+    "0x0702": ("dv-key-p384", (("kem", "ECDH P-384"), ("kdf", "HKDF-SHA256"), ("mac", "HMAC-SHA256")),
+               {"hkdf_salt": "dv-ecc-pop-v1", "hkdf_info": "registration-pop"}),
+    "0x0703": ("dv-key-p384", (("kem", "ECDH P-384"), ("kdf", "HKDF-SHA256"), ("mac", "HMAC-SHA256")),
+               {"hkdf_salt": "dv-ecc-update-pop-v1", "hkdf_info": "private-key-update-pop",
+                "transcript_label": "dockvault-private-key-update-pop-v1"}),
+    "0x0711": (None, (("kdf", "HKDF-SHA256"), ("mac", "HMAC-SHA256")),
+               {"hkdf_salt": "dockvault-zk-envelope-v2-salt-01", "label": "dockvault-zk-dek-check-v1"}),
+    "0x0712": (None, (("kdf", "HKDF-SHA256"), ("mac", "HMAC-SHA256")),
+               {"hkdf_salt": "dockvault-zk-envelope-v2-salt-01", "label": "dockvault-zk-key-lineage-v1"}),
+    "0x0721": ("dv-key-p384", (("hash", "SHA-256"),), {}),
+    "0x0722": ("dv-key-p384", (("hash", "SHA-256"),), {}),
+    "0x0731": (None, (("hash", "SHA-256"),), {}),
+    "0x0801": (None, (("kdf", "HKDF-SHA256"), ("aead", "AES-256-GCM")),
+               {"root_salt": "dockvault-name-enc-key-v1", "root_info": "filename-mime",
+                "object_salt": "dockvault-name-obj-v1", "aad_prefix": "dockvault-field:"}),
+    "0x0802": (None, (("kdf", "HKDF-SHA256"), ("aead", "AES-256-GCM")),
+               {"root_salt": "dockvault-note-enc-key-v1", "root_info": "note-title-body",
+                "object_salt": "dockvault-note-obj-v1", "aad_prefix": "dockvault-note-field:"}),
+    "0x0803": (None, (("kdf", "HKDF-SHA256"), ("aead", "AES-256-GCM")),
+               {"root_salt": "dockvault-case-enc-key-v1", "root_info": "compliance-case-text",
+                "object_salt": "dockvault-case-obj-v1", "aad_prefix": "dockvault-case-field:"}),
+    "0x0804": (None, (("kdf", "HKDF-SHA256"), ("aead", "AES-256-GCM")),
+               {"hkdf_salt": "dockvault-erase-name-v1", "hkdf_info": "erase-name",
+                "aad_label": "dvaudit-erase-name-v1\x00"}),
+    "0x0805": (None, (("kdf", "HKDF-SHA256"), ("aead", "AES-256-GCM")),
+               {"hkdf_salt": "dockvault-upload-marker-v1", "aad_prefix": "dockvault-upload-marker-aad:"}),
+    "0x0811": (None, (("aead", "Fernet (AES-128-CBC with HMAC-SHA256)"),), {}),
+    "0x0821": (None, (("kdf", "PBKDF2-HMAC-SHA256"), ("aead", "Fernet (AES-128-CBC with HMAC-SHA256)")),
+               {"iterations": 600000}),
+    "0x0822": (None, (("aead", "Fernet (AES-128-CBC with HMAC-SHA256)"),), {}),
+    "0x0831": (None, (("kdf", "PBKDF2-HMAC-SHA256"), ("aead", "Fernet (AES-128-CBC with HMAC-SHA256)")),
+               {"iterations": 600000}),
+    "0x0901": (None, (("kdf", "HKDF-SHA256"), ("mac", "HMAC-SHA256")),
+               {"root_salt": "dockvault-name-bi-key-v1", "root_info": "filename-blind-index",
+                "vault_salt": "dockvault-name-bi-vault-v1"}),
+    "0x0902": (None, (("kdf", "HKDF-SHA256"), ("mac", "HMAC-SHA256")), {"hkdf_salt": "dockvault-upload-marker-bi-v1"}),
+    "0x0903": (None, (("kdf", "HKDF-SHA256"), ("mac", "HMAC-SHA256")), {"hkdf_salt": "dockvault-content-mac-v1"}),
+    "0x0904": (None, (("mac", "HMAC-SHA256"),), {"key_label": "|sign-in-name-key"}),
+    "0x0905": (None, (("mac", "HMAC-SHA256"),),
+               {"key_label": "dockvault audit fingerprint key",
+                "derived_key_label": "dockvault audit fingerprint key, derived from the encryption key",
+                "key_id_label": "dockvault audit fingerprint key id"}),
+    "0x0906": (None, (("mac", "HMAC-SHA256"),), {}),
+    "0x0907": (None, (("kdf", "HKDF-SHA256"), ("mac", "HMAC-SHA256")),
+               {"hkdf_salt": "dockvault-vault-unlock-receipt-v1", "hkdf_info": "vault-unlock-receipt",
+                "mac_label": "dvunlock-receipt-v1\x00"}),
+    "0x0911": (None, (("hash", "SHA-256"),), {}),
+    "0x0912": (None, (("hash", "SHA-256"),), {}),
+    "0x0913": (None, (("hash", "SHA-256"),), {}),
+    "0x0914": (None, (("hash", "SHA-256"),), {}),
+    "0x0915": (None, (("hash", "SHA-256"),), {"label": "dvaudit-erase-subject-v1\x00"}),
+    "0x0a01": (None, (("mac", "HMAC-SHA256"),), {}),
+    "0x0a02": (None, (("mac", "HMAC-SHA384"),), {}),
+    "0x0a03": (None, (("mac", "HMAC-SHA512"),), {}),
+    "0x0a11": (None, (("mac", "HMAC-SHA1"),), {"digits": 6, "period": 30}),
+    "0x0b01": (None, (("hash", "SHA-256"), ("mac", "HMAC-SHA256"), ("kdf", "HKDF-SHA256")),
+               {"format": 1, "key_salt": "dockvault-audit-chain-key-v1", "key_info": "audit-chain-v1"}),
+    "0x0b11": (None, (("kdf", "HKDF-SHA256"), ("mac", "HMAC-SHA256")),
+               {"hkdf_salt": "dockvault-zk-envelope-v2-salt-01", "hkdf_info": "dockvault-zk-resume-frame-mac-v1"}),
+    "0x0c11": (None, (("signature", "ECDSA P-256 with SHA-256"), ("hash", "SHA-256")), {"cose_name": "ES256"}),
+    "0x0c12": (None, (("signature", "RSASSA-PKCS1-v1_5 with SHA-256"), ("hash", "SHA-256")),
+               {"cose_name": "RS256", "rsa_min_bits": 2048}),
+    "0x0c13": (None, (("signature", "Ed25519"), ("hash", "SHA-256")), {"cose_name": "EdDSA"}),
+    "0x0c21": (None, (("signature", "RSASSA-PKCS1-v1_5 with SHA-256"), ("hash", "SHA-256")),
+               {"jose_alg": "RS256", "rsa_min_bits": 2048}),
+    "0x0c22": (None, (("signature", "RSASSA-PSS with SHA-256"), ("hash", "SHA-256")),
+               {"jose_alg": "PS256", "rsa_min_bits": 2048}),
+    "0x0c23": (None, (("signature", "ECDSA P-256 with SHA-256"), ("hash", "SHA-256")), {"jose_alg": "ES256"}),
 }
 
 # The registry kinds key_wrap_algorithms serves, and the set of labels it accepts for each.
@@ -391,3 +526,27 @@ def test_every_reserved_entry_has_its_algorithms_pinned():
     reserved = {s.id for s in crypto_suites.REGISTRY.suites if s.status == "reserved"}
     unpinned = sorted(reserved - set(RESERVED_ALGS))
     assert not unpinned, f"pin the algorithms of these reserved entries in RESERVED_ALGS: {unpinned}"
+
+
+def _meaning(suite) -> tuple:
+    return (suite.key_suite, tuple((c.role, c.alg) for c in suite.components), dict(suite.params))
+
+
+def test_no_suite_in_use_came_to_mean_something_else():
+    now = {s.id: s for s in crypto_suites.REGISTRY.suites}
+    changed = []
+    for suite_id, pinned in IN_USE.items():
+        assert suite_id in now, f"{suite_id} was removed; an entry stays, with its status changed"
+        suite = now[suite_id]
+        # A suite in use has stored objects or messages behind it; reserved means nothing reads them.
+        assert suite.usable, f"{suite_id} {suite.name} was in use and is now reserved: nothing would read its data"
+        if _meaning(suite) != pinned:
+            changed.append(f"{suite_id} {suite.name} was {pinned} and is now {_meaning(suite)}")
+    assert not changed, "a suite in use keeps its key type, components and params; another is another entry:\n" + (
+        "\n".join(changed))
+
+
+def test_every_suite_in_use_has_its_meaning_pinned():
+    in_use = {s.id for s in crypto_suites.REGISTRY.suites if s.usable}
+    unpinned = sorted(in_use - set(IN_USE))
+    assert not unpinned, f"pin the key type, components and params of these suites in IN_USE: {unpinned}"

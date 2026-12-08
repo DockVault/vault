@@ -103,7 +103,8 @@ two different suites at once) sets `single_writer` to `false`.
 
 - **Never reused, never changed.** An id and a name, once shipped, keep their meaning. An entry is
   never removed: a suite no build writes any more stays, with its status changed. A test pins every
-  shipped entry's id, name, kind and label (section 10).
+  shipped entry's id, name, kind and label, and every suite in use's key type, components and params
+  (section 10).
 - **Ids** are grouped by kind for reading: `0x01xx` key types, `0x02xx` wraps, `0x03xx` content,
   `0x04xx` names, `0x05xx` envelopes, `0x06xx` password hashes, `0x07xx` proofs, key checks,
   fingerprints and the PKCE method, `0x08xx` server seals, `0x09xx` keyed hashes and digests, `0x0axx`
@@ -171,7 +172,10 @@ lowercase words; values are non-empty strings or whole numbers.
 `source` lists the files that implement the suite. A test reads the string literals of those files
 (comments and docstrings left out) and fails when a string param is not among them, so the registry
 cannot go on describing a derivation label the code no longer uses. Whole numbers are not checked
-that way.
+against the code that way. That check alone would also let a string param move to another string
+the same file writes, such as one wrap's info string to another wrap's. So every param of a suite in
+use, whole numbers included, is also pinned to the value it shipped with (section 9), and a change to
+any of them fails a test.
 
 The `DVZ2` magic of the version-2 zero-knowledge family is built from bytes rather than written as a
 string, so those entries record its version and purpose bytes and say "DVZ2 header" in the summary;
@@ -207,8 +211,9 @@ Its behaviour is unchanged by being a view: the same constants, the same sets, t
 ## 9. Changing the registry
 
 **Adding a suite** of an existing kind touches: the registry file, the copy inside
-`static/js/crypto_suites.js`, the pin list of the drift test, and the code that implements the suite,
-if it is not reserved. Neither reader changes, and no view changes: a test adds a suite to a copy of
+`static/js/crypto_suites.js`, the pin lists of the drift test (a suite in use is pinned in `PINNED`
+and `IN_USE`, a reserved one in `PINNED` and `RESERVED_ALGS`), and the code that implements the
+suite, if it is not reserved. Neither reader changes, and no view changes: a test adds a suite to a copy of
 the registry and shows both readers and the key-wrap view take it with no code edit.
 
 **Adding a kind** is a line in `kinds`. A view that serves the kind is code.
@@ -219,9 +224,11 @@ be switched on, a writer flag is a deployment decision, and no status makes a st
 unreadable. A suite that must stop being written becomes `deprecated` or `disabled`; it is never
 removed.
 
-**Never changed:** an id, a name, a kind, a label once written, a param of a suite in use, and the
-algorithms of a reserved suite's components. A suite that needs any of those to differ is a new suite
-with a new id and name. A reserved suite's summary and specs may still be made more exact.
+**Never changed:** an id, a name, a kind, a label once written; the params, the key type and the role
+and algorithm of each component of a suite in use; and the algorithms of a reserved suite's
+components. A suite that needs any of those to differ is a new suite with a new id and name. A suite
+in use never goes back to `reserved`, which would leave its stored objects with no reader. A suite's
+summary and its components' specs may still be made more exact.
 
 ## 10. Tests
 
@@ -229,7 +236,7 @@ with a new id and name. A reserved suite's summary and specs may still be made m
 |---|---|
 | `tests/test_crypto_suites.py` | The Python reader loads the shipped file, refuses a file that breaks any one rule, with a message that names the rule, refuses JSON with a repeated key, a non-number, bad bytes or an oversized file, and stops the import of a copy of the module given a broken file. |
 | `tests/test_crypto_suites_js.py` | The browser reader refuses the same broken files with the same messages, stops loading when its copy is broken, and hands out a view nothing can change. |
-| `tests/test_crypto_suites_drift.py` | The browser's copy is the file byte for byte; the two readers' views are equal and are the file; `key_wrap_algorithms` knows exactly the registry's wrap labels; every string param is in a source the suite names; every shipped entry is pinned and unchanged; every reserved entry's algorithms are pinned and unchanged. |
+| `tests/test_crypto_suites_drift.py` | The browser's copy is the file byte for byte; the two readers' views are equal and are the file; `key_wrap_algorithms` knows exactly the registry's wrap labels; every string param is in a source the suite names; every shipped entry is pinned and unchanged; every suite in use has its key type, components and params pinned and unchanged, and stays in use; every reserved entry's algorithms are pinned and unchanged. |
 | `tests/test_key_wrap_algorithms_registry_view.py` | Every constant and set of `key_wrap_algorithms`, and `classify()` over every label and a set of unknown values, pinned to the values the module had before it became a view. |
 | `tests/test_crypto_suites_sign_in.py` | The passkey algorithms of the settings, the service, the routes and the configuration default, the algorithms a provider may sign its tokens with, and the PKCE method the vault sends and checks are each exactly the registry's, whichever side moves; each suite's RSA key floor is the code's; a key of each listed passkey algorithm is registered and signs in. |
 | `tests/test_crypto_suites_new_entry.py` | A suite added to a copy of the registry, and a new kind, reach both readers and the key-wrap view with no code edit: a wrap of each of the three kinds the view serves is accepted as that kind and no other, and moving a kind's writer to it moves that kind's written label alone; a second writer for a kind is refused. |
