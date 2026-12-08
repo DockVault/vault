@@ -1142,7 +1142,7 @@ class ECCCryptoLibrary {
         if (alg.name !== this.AES_ALGORITHM) {
             this._fail(CRYPTO_ERROR_CODES.INVALID_INPUT, 'content.dekAlgorithm');
         }
-        const raw = await this._subtle().exportKey('raw', dekCryptoKey);
+        const raw = await this._crypto().aead('name').exportRaw(dekCryptoKey);
         if (raw.byteLength !== 32) {
             this._fail(CRYPTO_ERROR_CODES.INVALID_INPUT, 'content.dekLength');
         }
@@ -2482,15 +2482,7 @@ class ECCCryptoLibrary {
         try {
             const iv = this._randomBytes((this.AES_IV_LENGTH));
             
-            const encrypted = await this._subtle().encrypt(
-                {
-                    name: this.AES_ALGORITHM,
-                    iv: iv,
-                    tagLength: this.AES_TAG_LENGTH
-                },
-                vaultDEK,
-                fileContent
-            );
+            const encrypted = await this._crypto().aead('content.legacy').seal(vaultDEK, iv, fileContent);
             
             // Combine IV + ciphertext
             const combined = new Uint8Array(iv.length + encrypted.byteLength);
@@ -2629,16 +2621,10 @@ class ECCCryptoLibrary {
     async _sealV2Frame(key, t, totals, n, i, read) {
         const isFinal = (i === n - 1);
         const nonce = this._randomBytes(12);
-        const sealed = await this._subtle().encrypt(
-            {
-                name: this.AES_ALGORITHM,
-                iv: nonce,
-                additionalData: t.aadFor(i, isFinal, totals),
-                tagLength: this.AES_TAG_LENGTH,
-            },
-            key,
-            await read(),
-        );
+        // Made ready before the plaintext is read, as the platform was asked for before.
+        const aead = await this._crypto().aead('content').ready();
+        const aad = t.aadFor(i, isFinal, totals);
+        const sealed = await aead.seal(key, nonce, await read(), aad);
         return { nonce, sealed: new Uint8Array(sealed) };
     }
 
@@ -2842,7 +2828,7 @@ class ECCCryptoLibrary {
         const read = async (i) => new Uint8Array(await blob
             .slice(i * chunkSize, Math.min((i + 1) * chunkSize, total)).arrayBuffer());
         const mac = async (i, plain) => {
-            const signed = await this._subtle().sign('HMAC', macKey, this._concatBytes([
+            const signed = await this._crypto().mac('content.frame-mac').compute(macKey, this._concatBytes([
                 this._v2U64(i, W + '.macIndex', CRYPTO_ERROR_CODES.INVALID_INPUT), plain]));
             return this._hex(new Uint8Array(signed));
         };
@@ -2894,17 +2880,16 @@ class ECCCryptoLibrary {
         if (alg.name !== this.AES_ALGORITHM) {
             this._fail(CRYPTO_ERROR_CODES.INVALID_INPUT, 'content.dekAlgorithm');
         }
-        const raw = await this._subtle().exportKey('raw', dekCryptoKey);
+        const raw = await this._crypto().aead('name').exportRaw(dekCryptoKey);
         if (raw.byteLength !== 32) {
             this._fail(CRYPTO_ERROR_CODES.INVALID_INPUT, 'content.dekLength');
         }
-        const base = await this._subtle().importKey('raw', raw, 'HKDF', false, ['deriveKey']);
         const info = this._concatBytes([
             new TextEncoder().encode(this.V2_INFO_RESUME_FRAME_MAC), new Uint8Array([0]), contentInfo]);
-        return this._subtle().deriveKey(
-            { name: 'HKDF', hash: 'SHA-256', salt: this.V2_HKDF_SALT, info },
-            base,
-            { name: 'HMAC', hash: 'SHA-256', length: 256 },
+        return this._crypto().kdf('content.frame-mac').deriveKey(
+            raw,
+            { salt: this.V2_HKDF_SALT, info },
+            this._crypto().mac('content.frame-mac').algorithm,
             false,
             ['sign']
         );
@@ -3003,6 +2988,8 @@ class ECCCryptoLibrary {
 
         // Once per file. Deriving per chunk would be correct and ruinous.
         const key = await this._deriveV2ContentKey(vaultDEK, t.info);
+        // Made ready outside the chunk's try: a provider that is not there is not a damaged chunk.
+        const aead = await this._crypto().aead('content').ready();
 
         const out = new Uint8Array(totalPlaintext);
         let written = 0;
@@ -3012,16 +2999,8 @@ class ECCCryptoLibrary {
             const isFinal = (i === n - 1);
             let plain;
             try {
-                plain = await this._subtle().decrypt(
-                    {
-                        name: this.AES_ALGORITHM,
-                        iv: bytes.slice(start, start + 12),
-                        additionalData: t.aadFor(i, isFinal,
-                            { totalChunks: n, totalPlaintext }),
-                    },
-                    key,
-                    bytes.slice(start + 12, end),
-                );
+                plain = await aead.open(key, bytes.slice(start, start + 12), bytes.slice(start + 12, end),
+                    t.aadFor(i, isFinal, { totalChunks: n, totalPlaintext }));
             } catch (e) {
                 this._fail(CRYPTO_ERROR_CODES.CONTENT_AUTH_FAILED, W + '.chunk', e);
             }
@@ -3077,6 +3056,8 @@ class ECCCryptoLibrary {
             this._v2ContentHeaderMatches(header, t, H, W);
 
             const key = await this._deriveV2ContentKey(vaultDEK, t.info);
+            // Made ready outside the record's try: a provider that is not there is not a damaged record.
+            const aead = await this._crypto().aead('content').ready();
 
             for (let i = 0; i < n; i++) {
                 const start = H + i * S;
@@ -3085,16 +3066,8 @@ class ECCCryptoLibrary {
                 const record = new Uint8Array(await blob.slice(start, end).arrayBuffer());
                 let plain;
                 try {
-                    plain = await this._subtle().decrypt(
-                        {
-                            name: this.AES_ALGORITHM,
-                            iv: record.subarray(0, 12),
-                            additionalData: t.aadFor(i, isFinal,
-                                { totalChunks: n, totalPlaintext }),
-                        },
-                        key,
-                        record.subarray(12),
-                    );
+                    plain = await aead.open(key, record.subarray(0, 12), record.subarray(12),
+                        t.aadFor(i, isFinal, { totalChunks: n, totalPlaintext }));
                 } catch (e) {
                     this._fail(CRYPTO_ERROR_CODES.CONTENT_AUTH_FAILED, W + '.chunk', e);
                 }
@@ -3322,6 +3295,8 @@ class ECCCryptoLibrary {
                 this._v2ContentHeaderMatches(header, t, H, W);
 
                 const key = await this._deriveV2ContentKey(vaultDEK, t.info);
+                // Made ready outside the record's try: a provider that is not there is not a damaged record.
+                const aead = await this._crypto().aead('content').ready();
 
                 if (startRecord > n) {
                     this._fail(CRYPTO_ERROR_CODES.INVALID_INPUT, W + '.startRecord');
@@ -3332,16 +3307,8 @@ class ECCCryptoLibrary {
                     const record = await take(isFinal ? last : S);
                     let plain;
                     try {
-                        plain = await this._subtle().decrypt(
-                            {
-                                name: this.AES_ALGORITHM,
-                                iv: record.subarray(0, 12),
-                                additionalData: t.aadFor(i, isFinal,
-                                    { totalChunks: n, totalPlaintext }),
-                            },
-                            key,
-                            record.subarray(12),
-                        );
+                        plain = await aead.open(key, record.subarray(0, 12), record.subarray(12),
+                            t.aadFor(i, isFinal, { totalChunks: n, totalPlaintext }));
                     } catch (e) {
                         this._fail(CRYPTO_ERROR_CODES.CONTENT_AUTH_FAILED, W + '.chunk', e);
                     }
@@ -3421,15 +3388,7 @@ class ECCCryptoLibrary {
             const iv = data.slice(0, this.AES_IV_LENGTH);
             const ciphertext = data.slice(this.AES_IV_LENGTH);
             
-            const decrypted = await this._subtle().decrypt(
-                {
-                    name: this.AES_ALGORITHM,
-                    iv: iv,
-                    tagLength: this.AES_TAG_LENGTH
-                },
-                vaultDEK,
-                ciphertext
-            );
+            const decrypted = await this._crypto().aead('content.legacy').open(vaultDEK, iv, ciphertext);
             
             return decrypted;
         } catch (error) {
@@ -3486,11 +3445,8 @@ class ECCCryptoLibrary {
         }
         const aad = this._zkNameAadV2(vaultId, field, epoch, objId);
         const iv = this._randomBytes((this.AES_IV_LENGTH));
-        const ct = await this._subtle().encrypt(
-            { name: this.AES_ALGORITHM, iv, tagLength: this.AES_TAG_LENGTH, additionalData: aad },
-            vaultDEK,
-            new TextEncoder().encode(String(plaintext)),
-        );
+        const ct = await this._crypto().aead('name').seal(
+            vaultDEK, iv, new TextEncoder().encode(String(plaintext)), aad);
         const combined = new Uint8Array(iv.length + ct.byteLength);
         combined.set(iv, 0);
         combined.set(new Uint8Array(ct), iv.length);
@@ -3503,22 +3459,20 @@ class ECCCryptoLibrary {
      */
     async decryptName(token, vaultDEK, vaultId, field, epoch, objId) {
         const t = String(token);
-        let b64, aad;
+        let b64, aad, use;
         if (t.startsWith(this.ZK_NAME_PREFIX_V2)) {
             b64 = t.slice(this.ZK_NAME_PREFIX_V2.length);
             aad = this._zkNameAadV2(vaultId, field, epoch, objId);
+            use = 'name';
         } else {
             b64 = t.startsWith(this.ZK_NAME_PREFIX) ? t.slice(this.ZK_NAME_PREFIX.length) : t;
             aad = this._zkNameAad(vaultId, field, epoch);  // legacy v1 (obj id not bound)
+            use = 'name.legacy';
         }
         const data = new Uint8Array(this._base64ToArrayBuffer(b64));
         const iv = data.slice(0, this.AES_IV_LENGTH);
         const ct = data.slice(this.AES_IV_LENGTH);
-        const pt = await this._subtle().decrypt(
-            { name: this.AES_ALGORITHM, iv, tagLength: this.AES_TAG_LENGTH, additionalData: aad },
-            vaultDEK,
-            ct,
-        );
+        const pt = await this._crypto().aead(use).open(vaultDEK, iv, ct, aad);
         return new TextDecoder().decode(pt);
     }
 
@@ -3530,17 +3484,11 @@ class ECCCryptoLibrary {
      * @returns {Promise<string>} hex
      */
     async nameBlindIndex(name, vaultDEK, vaultId, epoch) {
-        const raw = await this._subtle().exportKey('raw', vaultDEK);
-        const hkdf = await this._subtle().importKey('raw', raw, 'HKDF', false, ['deriveBits']);
-        const biKeyBits = await this._subtle().deriveBits(
-            { name: 'HKDF', hash: 'SHA-256',
-              salt: new TextEncoder().encode('dv-zk-name-bi-v1'),
-              info: new TextEncoder().encode(`${vaultId}|${epoch}`) },
-            hkdf, 256,
-        );
-        const hmacKey = await this._subtle().importKey(
-            'raw', biKeyBits, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-        const sig = await this._subtle().sign('HMAC', hmacKey, new TextEncoder().encode(String(name)));
+        const use = 'name-index.dek';
+        const raw = await this._crypto().aead('name').exportRaw(vaultDEK);
+        const biKeyBits = await this._hkdf32(use, raw,
+            new TextEncoder().encode('dv-zk-name-bi-v1'), new TextEncoder().encode(`${vaultId}|${epoch}`));
+        const sig = await this._hmacSha256(use, biKeyBits, new TextEncoder().encode(String(name)));
         return Array.from(new Uint8Array(sig)).map(b => b.toString(16).padStart(2, '0')).join('');
     }
 
@@ -3608,17 +3556,11 @@ class ECCCryptoLibrary {
      * @returns {Promise<string>} hex
      */
     async nameIndexKeyBlindIndex(name, indexKey, vaultId) {
-        const raw = await this._subtle().exportKey('raw', indexKey);
-        const hkdf = await this._subtle().importKey('raw', raw, 'HKDF', false, ['deriveBits']);
-        const biKeyBits = await this._subtle().deriveBits(
-            { name: 'HKDF', hash: 'SHA-256',
-              salt: new TextEncoder().encode('dv-zk-name-bi-idxkey-v1'),
-              info: new TextEncoder().encode(`${vaultId}`) },
-            hkdf, 256,
-        );
-        const hmacKey = await this._subtle().importKey(
-            'raw', biKeyBits, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-        const sig = await this._subtle().sign('HMAC', hmacKey, new TextEncoder().encode(String(name)));
+        const use = 'name-index.index-key';
+        const raw = await this._crypto().aead('wrap.index').exportRaw(indexKey);
+        const biKeyBits = await this._hkdf32(use, raw,
+            new TextEncoder().encode('dv-zk-name-bi-idxkey-v1'), new TextEncoder().encode(`${vaultId}`));
+        const sig = await this._hmacSha256(use, biKeyBits, new TextEncoder().encode(String(name)));
         return Array.from(new Uint8Array(sig)).map(b => b.toString(16).padStart(2, '0')).join('');
     }
 
