@@ -129,6 +129,29 @@ def test_a_tls12_exchange_without_a_named_group_has_no_group():
     assert answer["tls_version"] == "TLSv1.2" and answer["group"] is None and answer["group_id"] is None
 
 
+def _server_key_exchange(body):
+    message = bytes([tls_probe._SERVER_KEY_EXCHANGE]) + len(body).to_bytes(3, "big") + body
+    return b"\x16\x03\x03" + len(message).to_bytes(2, "big") + message
+
+
+@pytest.mark.parametrize("body", [
+    # Finite-field Diffie-Hellman: the two-byte length of the prime p comes first, then p, g and the server's value.
+    (256).to_bytes(2, "big") + b"\xe7" * 256 + b"\x00\x01\x02" + (256).to_bytes(2, "big") + b"\x5a" * 256,
+    # ECDHE over a curve given by its parameters rather than its name: curve_type 1 (explicit prime) and 2
+    # (explicit characteristic-2), each followed by bytes a named group's code point would sit in.
+    b"\x01\x00\x17" + b"\x20" + b"\x11" * 32,
+    b"\x02\x00\x1d" + b"\x11" * 16,
+], ids=["ffdhe", "explicit-prime", "explicit-char2"])
+def test_a_tls12_key_exchange_with_explicit_parameters_names_no_group(body):
+    hello = _server_hello(0x001D, version=0x0303)
+    answer = tls_probe.read_server_flight(hello + _server_key_exchange(body))
+    assert answer["tls_version"] == "TLSv1.2" and answer["group"] is None and answer["group_id"] is None, answer
+    assert answer["hybrid"] is False
+    # The control: curve_type 3 (named_curve) is followed by the group it names.
+    named = tls_probe.read_server_flight(hello + _server_key_exchange(b"\x03\x00\x18" + b"\x41" + b"\x04" * 65))
+    assert (named["group"], named["group_id"]) == ("secp384r1", 0x0018), named
+
+
 # --- live, on this machine's loopback --------------------------------------------------------------------
 
 def _context(curve=None):
@@ -205,6 +228,17 @@ def test_the_program_reports_a_tls_server_and_its_group():
     report = json.loads(ran.stdout.strip().splitlines()[-1])
     assert ran.returncode == 0 and report["ok"] is True and report["serves_tls"] is True
     assert report["group"] == "secp384r1" and report["hybrid"] is False
+
+
+def test_the_program_counts_a_server_that_ends_the_handshake_with_an_alert_as_serving_tls():
+    # A fatal handshake_failure alert (40), as a TLS server sends when it has no group in common with the client:
+    # the port speaks TLS, though no key exchange was agreed.
+    with _Server(reply=b"\x15\x03\x03\x00\x02\x02\x28") as server:
+        ran = subprocess.run([sys.executable, "-B", "-m", "app.core.tls_probe", "--port", str(server.port)],
+                             cwd=ROOT, capture_output=True, text=True, timeout=60)
+    report = json.loads(ran.stdout.strip().splitlines()[-1])
+    assert ran.returncode == 0 and report["ok"] is True
+    assert report["answer"] == "alert" and report["alert"] == 40 and report["serves_tls"] is True, report
 
 
 def test_the_program_says_when_nothing_listens():
