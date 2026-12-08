@@ -367,8 +367,12 @@ def peer_refusal(address) -> Optional[str]:
     """Why a connection from ``address`` that names no host may not have the administration (NETWORK or HOST), or
     None when it may: an SFTP session's, which the gate never sees, judged by the rule in force now exactly as the
     gate judges a request from that address. It names no host, so where host names are listed it is outside, as a
-    request without a Host header is. Never raises: a connection that cannot be judged is outside."""
+    request without a Host header is. A process that has not started its runtime starts it first (until then the
+    lists read empty, which allows any). Never raises: a connection that cannot be judged is outside."""
     try:
+        from app.core import config
+        if not config.runtime_is_initialized():
+            config.initialize_runtime(interactive=False)
         return refusal(rule(), address, "")
     except Exception:  # noqa: BLE001 -- fail closed: no administrator power for it
         return NETWORK
