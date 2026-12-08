@@ -38,6 +38,7 @@ pytestmark = pytest.mark.unit
 ROOT = Path(__file__).resolve().parents[1]
 HARNESS = ROOT / "tests" / "js" / "crypto_providers.js"
 MODULE = ROOT / "static" / "js" / "crypto_providers.js"
+CLIENT = ROOT / "static" / "js" / "ecc_crypto.js"
 INDEX = ROOT / "static" / "index.html"
 FAMILIES = ("kem", "kdf", "mac", "aead", "key-wrap", "hash")
 REFUSED = "CRYPTO_UNAVAILABLE @ provider.selfTest"
@@ -272,6 +273,57 @@ def test_each_suite_is_named_once_in_the_module(seen):
     source = MODULE.read_text(encoding="utf-8")
     for entry in seen["selection"]["table"].values():
         assert len(re.findall(r"'" + re.escape(entry["suite"]) + r"'", source)) == 1, entry["suite"]
+
+
+_PLATFORM_CALLS = ("encrypt", "decrypt", "sign", "verify", "digest", "generateKey", "deriveKey", "deriveBits",
+                   "importKey", "exportKey", "wrapKey", "unwrapKey")
+
+# The client's helpers that take the use they serve as their first argument.
+_USE_FIRST = ("_sha256", "_hkdf32", "_hmacSha256", "_deriveV2WrappingKey", "_v2SealBytes", "_v2SealToPublicKey",
+              "_v2Open", "_deriveWrappingKey", "_deriveTeamPrivWrappingKey", "_deriveKeyFromPassword",
+              "_unwrapKeyWithAESKW")
+
+
+def test_the_client_reaches_the_platform_crypto_only_through_the_providers():
+    """The client hands its accessor to the providers and calls nothing on the platform itself, so every
+    primitive it runs is one a provider checked against the published answers before first use."""
+    source = CLIENT.read_text(encoding="utf-8")
+    assert re.findall(r"\bthis\._subtle\(\)", source) == ["this._subtle()"]
+    assert "subtle: () => this._subtle()," in source
+    assert not re.search(r"\b_?subtle\(\)\s*\.", source)
+    assert not re.search(r"\bsubtle\s*\.\s*(?:" + "|".join(_PLATFORM_CALLS) + r")\b", source)
+
+
+def test_the_client_names_a_use_at_every_call_and_every_use_is_named(seen):
+    """Each call into the providers, and each helper that passes a use on, names a use the providers know or
+    passes on the one it was given; and every use in the table is one the client names somewhere, so the
+    table holds no use nobody runs. The client names uses, never suites: the table turns one into the other."""
+    source = CLIENT.read_text(encoding="utf-8")
+    uses = set(seen["selection"]["uses"])
+    sites = re.compile(
+        r"this\._crypto\(\)\.(?:kem|kdf|mac|aead|keyWrap|hash)\((?P<call>[^)]*)\)"
+        r"|this\.(?:" + "|".join(_USE_FIRST) + r")\((?P<helper>[^,)]*)"
+        r"|\b(?:const )?use = (?P<chosen>[^;]*);")
+    named, passed_on, calls = set(), 0, 0
+    for site in sites.finditer(source):
+        calls += 1
+        arg = (site.group("call") or site.group("helper") or site.group("chosen") or "").strip()
+        literals = re.findall(r"'([^']*)'", arg)
+        if site.group("chosen") is not None:
+            chosen = [name for name in literals if name in uses]
+            assert chosen, site.group(0)
+            # A literal that is not a use must be one the choice compares against, never one it picks.
+            assert all(f"=== '{name}'" in arg for name in literals if name not in uses), site.group(0)
+            named.update(chosen)
+        elif arg == "use":
+            passed_on += 1
+        else:
+            assert len(literals) == 1 and arg == f"'{literals[0]}'" and literals[0] in uses, site.group(0)
+            named.add(literals[0])
+    assert calls > 100 and passed_on > 20
+    assert named == uses
+    for suite in crypto_suites.REGISTRY.suites:
+        assert suite.name not in source, suite.name
 
 
 def test_the_page_loads_the_registry_and_the_providers_before_the_crypto_module():

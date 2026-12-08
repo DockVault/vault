@@ -250,9 +250,44 @@ it fails with `CRYPTO_UNAVAILABLE @ provider.selfTest`, and nothing falls back t
 no crypto at all is not a failed check: the use gets the accessor's own error, `CRYPTO_UNAVAILABLE @
 subtle`, and the check runs again when crypto is there.
 
+**The client.** `static/js/ecc_crypto.js` makes its set of providers on first use, hands it its own
+accessor to the platform, and calls nothing on the platform itself. Every step names the use it
+serves. Where one function reads two formats, it picks the use from the format it read: a legacy team
+wrap opens under `wrap.team.legacy` and a direct one under `wrap.direct.legacy`, a version-1 name under
+`name.legacy`, an envelope under `envelope` or `envelope.legacy`. The vault key is at once a wrap's
+payload and the key of names and content; it is made, written out and read in through `aead('name')`.
+The name-index key goes through `aead('wrap.index')`, and a team private key's PKCS#8 through
+`kem('key')`. What the client writes and accepts did not change: `tests/test_client_crypto_outputs.py`
+holds it byte for byte against what the client wrote and accepted before
+(`tests/fixtures/crypto/client-outputs/`), in both directions. For the writing direction the harness
+fixes the randomness inside the test; the client has no such hook.
+
+**Missing crypto is not a verdict on the input.** A step whose catch turned every failure into one
+verdict on its input (a malformed point, a wrap that does not authenticate, a damaged record) now
+lets `CRYPTO_UNAVAILABLE` through first. A client that cannot run its crypto has learned nothing
+about the input, and calling it malformed or tampered with would send the user to a backup for no
+reason. A reader also readies the family it authenticates with before the step that judges, so a
+family that failed its self-test is reported as that and not as a bad record. One answer the frozen
+file holds changes for this, and the test that compares the outputs names it with its reason: opening
+a direct version-2 wrap on a page without crypto used to report `WRAP_INVALID` at the point check and
+now reports `CRYPTO_UNAVAILABLE @ subtle`. Likewise, a platform whose AES-GCM decryption fails from
+the start now loses that family at its self-test, so opening an envelope there reports
+`CRYPTO_UNAVAILABLE @ provider.selfTest` where it used to report a failed operation. Three functions
+that answer a question rather than read an input keep their answers when crypto is missing:
+`privateKeyMatchesRegisteredPublicKey` and `verifyKeyLineageTag` answer false and
+`compareTeamPrivateKeyToPublic` answers null, as they did before.
+
 **Tests.** `tests/test_crypto_providers_js.py`, through `tests/js/crypto_providers.js`: every known
 answer recomputed in Python, and equal to the server's copy where both hold one; every family passes
 on Node's WebCrypto, making no key and drawing nothing; seventeen wrong platforms, each a Proxy that
 changes one answer of the real one, each losing its family and no other; a page without crypto; every
 use against the registry; a reserved suite, a doubled or missing component and no registry; the keys
-that come back; the methods each family must offer.
+that come back; the methods each family must offer; the client reaching the platform only through the
+providers; every call in the client naming a known use or passing on the one it was given, every use
+named somewhere, and no suite name in the client.
+
+`tests/test_client_crypto_outputs.py`: what the client writes and accepts, refusals included, against
+the frozen file, with each intended change named. `tests/test_client_crypto_errors_v1.py`: ten readers
+on a page without crypto, on one whose key agreement is broken, and on one that loses its crypto in the
+middle of a read, each saying crypto is unavailable and none judging its input; and every catch in the
+client that judges its input letting `CRYPTO_UNAVAILABLE` through.
