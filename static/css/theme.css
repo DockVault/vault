@@ -317,6 +317,22 @@ html[data-reset] #login-screen.active { display: none !important; }
 html[data-reset] #boot-screen { display: none !important; }
 html[data-reset] #reset-screen { display: flex !important; }
 
+/* A sign-in through the organisation's sign-in, under way (auth-boot.js sets data-sign-in-hold pre-paint for a
+   provider's answer or a hand-out link; app.js keeps it while the page leaves for the provider or turns its answer
+   into the session): the sign-in screen says so and shows none of its forms, so the password form never seems to
+   ask for anything meanwhile. 'back' comes back from the provider, 'out' leaves for it. */
+#sign-in-hold { display: none; }
+html[data-sign-in-hold] #sign-in-hold { display: block; }
+html[data-sign-in-hold] #login-form,
+html[data-sign-in-hold] #login-error,
+html[data-sign-in-hold] #login-second-factor,
+html[data-sign-in-hold] #forgot-toggle,
+html[data-sign-in-hold] #forgot-form,
+html[data-sign-in-hold] #signup-toggle,
+html[data-sign-in-hold] #signup-form { display: none !important; }
+html[data-sign-in-hold="back"] .sign-in-hold-out,
+html[data-sign-in-hold="out"] .sign-in-hold-back { display: none; }
+
 /* ============================================================================
    CONTINUED IN NEXT MESSAGE...
    ============================================================================ */

@@ -3,11 +3,18 @@
 The two-factor set-up's QR code is drawn about 260 px wide on its white quiet zone (it was 180 px, and the newer skin
 drew it 36 px tall at sign-in), never wider than the card, square, with a larger view a press away.
 
+A sign-in through the organisation's sign-in never shows the username and password form while it goes on: on the way
+to the provider (its button, or a link handed out) the screen says where the page is going, and back from it the
+screen says the sign-in is being finished, from the first paint until the server has answered. The form comes back
+only when the sign-in ends here (refused, or a step that is typed in), with why.
+
 Lanes:
-  * unit -- what the browser lane rests on and can be read from the files: the stylesheets' rules.
+  * unit -- what the browser lane rests on and can be read from the files: the stylesheets' rules, and the first
+            paint's decision (static/js/auth-boot.js, run in Node).
   * ui   -- the page in Chromium, both skins, desktop and phone width. The server's answers for the sign-in are stood in
             for (the server's side has its own tests), so these need the page and nothing of an account.
 """
+import json
 import re
 from pathlib import Path
 
@@ -169,3 +176,338 @@ def test_a_press_on_the_qr_code_shows_it_larger_and_escape_gives_the_focus_back(
     large.click(position={"x": 5, "y": 5})
     expect(large).to_have_count(0)
     expect(page.locator("#sf-enroll-code")).to_be_visible()
+
+
+# --------------------------------------------------------------------------- unit lane: the sign-in under way
+
+AUTH_BOOT = STATIC / "js" / "auth-boot.js"
+PROVIDER = "11111111-1111-4111-8111-111111111111"
+
+_BOOT = r"""
+const fs = require('fs');
+const vm = require('vm');
+const src = fs.readFileSync(PATH, 'utf8');
+const out = {};
+for (const [name, c] of Object.entries(CASES)) {
+  const attrs = {};
+  const session = Object.assign({}, c.session || {});
+  const local = Object.assign({}, c.local || {});
+  const store = (s) => ({ getItem: (k) => (Object.prototype.hasOwnProperty.call(s, k) ? s[k] : null) });
+  const sandbox = {
+    document: { addEventListener: () => {}, documentElement: { setAttribute: (k, v) => { attrs[k] = v; } } },
+    location: { search: c.search || '', hash: c.hash || '' },
+    localStorage: store(local), sessionStorage: store(session),
+    performance: { getEntriesByType: () => [{ type: c.nav || 'navigate' }] },
+    Date,
+  };
+  vm.runInNewContext(src, sandbox, { filename: 'auth-boot.js' });
+  out[name] = attrs;
+}
+process.stdout.write(JSON.stringify(out));
+"""
+
+
+def _flow(**more) -> str:
+    import time
+    flow = {"purpose": "sign_in", "verifier": "v" * 43, "at": int(time.time() * 1000), "provider": PROVIDER}
+    flow.update(more)
+    return json.dumps(flow)
+
+
+@pytest.mark.unit
+def test_before_the_first_paint_the_screen_holds_only_for_a_sign_in_that_goes_on_from_this_page():
+    """auth-boot.js marks the page before the first paint (data-sign-in-hold) for a provider's answer to a sign-in this
+    tab started, and for a hand-out link opened with no session stored; for nothing else, so the screen is never held
+    where app.js would not go on (it also takes the mark away then)."""
+    import shutil
+    import subprocess
+    import time
+    stale = int(time.time() * 1000) - 16 * 60 * 1000
+    cases = {
+        "back": {"hash": "#sso=code-1", "session": {"dv_sso_flow": _flow()}},
+        "back to a view": {"hash": "#sso=code-1&return_to=profile", "session": {"dv_sso_flow": _flow()}},
+        "back, a session stored": {"hash": "#sso=code-1", "session": {"dv_sso_flow": _flow()},
+                                   "local": {"authToken": "t"}},
+        "no flow in this tab": {"hash": "#sso=code-1"},
+        "a link's flow": {"hash": "#sso=code-1", "session": {"dv_sso_flow": _flow(purpose="link")}},
+        "an old flow": {"hash": "#sso=code-1", "session": {"dv_sso_flow": _flow(at=stale)}},
+        "not a flow": {"hash": "#sso=code-1", "session": {"dv_sso_flow": "{"}},
+        "by Back": {"hash": "#sso=code-1", "session": {"dv_sso_flow": _flow()}, "nav": "back_forward"},
+        "a refusal": {"hash": "#sso-error=no_account", "session": {"dv_sso_flow": _flow()}},
+        "a link": {"hash": "#sso-linked=code-1", "session": {"dv_sso_flow": _flow()}},
+        "hand-out": {"search": f"?sso={PROVIDER}"},
+        "hand-out, a session stored": {"search": f"?sso={PROVIDER}", "session": {"authToken": "t"}},
+        "hand-out, not an id": {"search": "?sso=Contoso"},
+        "an invitation": {"search": f"?invite=abc&sso={PROVIDER}", "hash": "#sso=code-1",
+                          "session": {"dv_sso_flow": _flow()}},
+        "a reset": {"search": "?reset=abc", "hash": "#sso=code-1", "session": {"dv_sso_flow": _flow()}},
+        "plain": {},
+    }
+    node = shutil.which("node")
+    assert node, "Node is required"
+    script = (_BOOT.replace("PATH", json.dumps(str(AUTH_BOOT))).replace("CASES", json.dumps(cases)))
+    done = subprocess.run([node, "-"], input=script, capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert done.returncode == 0, done.stdout + done.stderr
+    got = json.loads(done.stdout)
+    holds = {name: attrs.get("data-sign-in-hold") for name, attrs in got.items()}
+    assert holds == {
+        "back": "back", "back to a view": "back", "back, a session stored": "back", "no flow in this tab": None,
+        "a link's flow": None, "an old flow": None, "not a flow": None, "by Back": None, "a refusal": None,
+        "a link": None, "hand-out": "out", "hand-out, a session stored": None, "hand-out, not an id": None,
+        "an invitation": None, "a reset": None, "plain": None,
+    }, holds
+    # The screens chosen before stay as they were.
+    assert got["back, a session stored"]["data-auth"] == "pending"
+    assert got["an invitation"] == {"data-invite": "1"} and got["a reset"] == {"data-reset": "1"}
+
+
+@pytest.mark.unit
+def test_the_hold_shows_in_place_of_every_form_of_the_sign_in_screen():
+    css = _css("theme.css")
+    assert re.search(r"(?:^|\n)#sign-in-hold \{ display: none; \}", css)
+    assert "html[data-sign-in-hold] #sign-in-hold { display: block; }" in css
+    hidden = re.search(r"((?:html\[data-sign-in-hold\] #[a-z-]+,\s*)+html\[data-sign-in-hold\] #[a-z-]+)"
+                       r" \{ display: none !important; \}", css)
+    assert hidden, "the forms are not hidden under the hold"
+    ids = set(re.findall(r"#([a-z-]+)", hidden.group(1)))
+    assert ids == {"login-form", "login-error", "login-second-factor", "forgot-toggle", "forgot-form",
+                   "signup-toggle", "signup-form"}, ids
+    html = (STATIC / "index.html").read_text(encoding="utf-8")
+    box = re.search(r'<div id="sign-in-hold"[^>]*>', html).group(0)
+    assert 'role="status"' in box and 'aria-live="polite"' in box and 'tabindex="-1"' in box, box
+
+
+# --------------------------------------------------------------------------- ui lane: the sign-in under way
+
+# Every frame the page paints, from the first: whether the password form, the username field and the hold are seen.
+# Kept in the page, and also told to the test as it changes (window.__report, when the test exposes it): a page on its
+# way to another address cannot be asked anything until that address answers.
+_WATCH = r"""
+(() => {
+  window.__frames = [];
+  let last = '';
+  const seen = (id) => { const el = document.getElementById(id); return !!el && el.getClientRects().length > 0; };
+  const look = () => {
+    const hold = document.getElementById('sign-in-hold');
+    const frame = { form: seen('login-form'), user: seen('username'), password: seen('password'),
+                    hold: seen('sign-in-hold'), text: hold ? hold.innerText.replace(/\s+/g, ' ').trim() : '' };
+    window.__frames.push(frame);
+    const said = JSON.stringify(frame);
+    if (typeof window.__report === 'function' && said !== last) { last = said; window.__report(frame); }
+    requestAnimationFrame(look);
+  };
+  requestAnimationFrame(look);
+})();
+"""
+
+# The tab's flow for a sign-in it started at the provider (static/js/sso.js keeps it), as the page left it.
+_FLOW_KEPT = r"""
+(() => { try {
+  if (location.hash.indexOf('#sso=') === 0) sessionStorage.setItem('dv_sso_flow', JSON.stringify(
+    { purpose: 'sign_in', verifier: 'v'.repeat(43), at: Date.now(), provider: 'PROVIDER', label: 'Contoso' }));
+} catch (e) {} })();
+""".replace("PROVIDER", PROVIDER)
+
+POLICY = {"signup_enabled": False, "password_reset_enabled": False, "login_identifier": "username",
+          "email_requirement": "optional", "password_policy": {},
+          "methods": {"password": "visible", "passkeys": False, "origin": None,
+                      "providers": [{"id": PROVIDER, "label": "Contoso", "kind": "oidc", "icon": "generic",
+                                     "order": 1}]}}
+
+
+def _watch(page: Page, skin: str, viewport: dict):
+    page.set_viewport_size(viewport)
+    page.add_init_script(f"try {{ localStorage.setItem('ui', '{skin}'); }} catch (e) {{}}")
+    page.add_init_script(_WATCH)
+
+
+def _frames(page: Page) -> list:
+    return page.evaluate("() => window.__frames.splice(0)")
+
+
+def _until(page: Page, held: list, what: str, timeout_ms: int = 15000):
+    """Waits until a request the test holds has arrived."""
+    waited = 0
+    while not held and waited < timeout_ms:
+        page.wait_for_timeout(50)
+        waited += 50
+    assert held, f"{what} was never asked for"
+
+
+def _never_the_form(frames: list):
+    assert frames, "no frame was painted"
+    shown = [f for f in frames if f["form"] or f["user"] or f["password"]]
+    assert not shown, f"the password form was on screen in {len(shown)} of {len(frames)} frames"
+
+
+@pytest.mark.ui
+@pytest.mark.parametrize("skin", ["v1", "v2"])
+@pytest.mark.parametrize("width", ["desktop", "phone"])
+def test_a_providers_answer_never_shows_the_password_form_while_it_is_finished(page: Page, skin, width):
+    """The provider sends the browser back with a sign-in's code. From the first paint (before the page's scripts have
+    run, here held back on purpose) until the server answers, the screen says the sign-in is going on and the
+    password form is never on screen; a refusal then shows the form, with why."""
+    _watch(page, skin, WIDTHS[width])
+    page.add_init_script(_FLOW_KEPT)
+    scripts, finish = [], []
+    page.route(re.compile(r".*/static/js/app\.js.*"), lambda route: scripts.append(route))
+    page.route("**/auth/finish", lambda route: finish.append(route))
+    page.goto("/#sso=code-1", wait_until="commit")
+    _until(page, scripts, "app.js")
+    page.wait_for_function("() => window.__frames.some((f) => f.hold)", timeout=15000)
+    page.wait_for_timeout(300)
+    before = _frames(page)                                 # painted before app.js has run
+    _never_the_form(before)
+    assert before[-1]["hold"] and before[-1]["text"] == "Signing you in…", before[-1]
+    scripts[0].continue_()
+    _until(page, finish, "the finish")
+    page.wait_for_timeout(300)
+    during = _frames(page)
+    _never_the_form(during)
+    assert during[-1]["hold"] and during[-1]["text"] == "Signing you in with Contoso…", during[-1]
+    assert page.evaluate("() => location.hash") == ""      # the code has left the address
+    _no_wider_than_the_page(page)
+    finish[0].fulfill(status=400, json={"detail": "That sign-in has expired. Start again."})
+    expect(page.locator("#login-error")).to_have_text("That sign-in has expired. Start again.")
+    expect(page.locator("#username")).to_be_visible()
+    expect(page.locator("#sign-in-hold")).to_be_hidden()
+
+
+@pytest.mark.ui
+@pytest.mark.parametrize("skin", ["v1", "v2"])
+@pytest.mark.parametrize("step", ["code", "password"])
+def test_a_providers_answer_that_asks_a_second_step_goes_from_the_hold_to_that_step(page: Page, skin, step):
+    """A provider's sign-in that still asks for a step goes from the hold straight to that step, with the keyboard's
+    place in the step's field: the code of the second factor, or the password where the vault asks for it too."""
+    _watch(page, skin, DESKTOP)
+    page.add_init_script(_FLOW_KEPT)
+    answer = {"second_factor_required": True, "pre_auth_token": "held-sign-in"}
+    answer.update({"methods": ["totp", "recovery"]} if step == "code" else {"stage": "password", "username": "ada"})
+    page.route("**/auth/finish", lambda route: route.fulfill(status=200, json=answer))
+    page.goto("/#sso=code-1")
+    field = page.locator("#sf-code-input" if step == "code" else "#password")
+    expect(field).to_be_visible(timeout=15000)
+    page.wait_for_timeout(200)
+    frames = _frames(page)
+    if step == "code":
+        _never_the_form(frames)
+    else:
+        # The form is the step here: never on screen while the screen still said the sign-in was going on.
+        assert not [f for f in frames if f["hold"] and (f["form"] or f["password"])], frames
+    expect(page.locator("#sign-in-hold")).to_be_hidden()
+    expect(field).to_be_focused()
+
+
+@pytest.mark.ui
+@pytest.mark.parametrize("skin", ["v1", "v2"])
+@pytest.mark.parametrize("answer", ["leaves", "refused"])
+def test_a_press_on_a_provider_says_where_the_page_is_going_until_it_goes(page: Page, skin, answer):
+    """The way out: from the press until the provider's page replaces this one, the screen says where it is going
+    (the form is out of sight, and the keyboard's place is on that sentence). A start that fails shows the form
+    again, with why, and the keyboard's place back on the button."""
+    _watch(page, skin, PHONE)
+    told = []
+    page.expose_function("__report", lambda frame: told.append(frame))
+    page.route("**/auth/policy", lambda route: route.fulfill(status=200, json=POLICY))
+    start, provider = [], []
+    page.route(f"**/auth/sso/{PROVIDER}/start", lambda route: start.append(route))
+    page.route("**/provider-stand-in/**", lambda route: provider.append(route))
+    _open(page, skin, PHONE)
+    button = page.get_by_role("button", name="Contoso")
+    expect(button).to_be_visible()
+    button.focus()
+    page.keyboard.press("Enter")
+    _until(page, start, "the start")
+    _frames(page)
+    page.wait_for_timeout(300)
+    expect(page.locator("#sign-in-hold")).to_have_text("Taking you to Contoso…")
+    expect(page.locator("#sign-in-hold")).to_be_focused()
+    _never_the_form(_frames(page))
+    if answer == "refused":
+        start[0].fulfill(status=503, json={"detail": "Contoso is not answering. Try again in a moment."})
+        expect(page.locator("#login-error")).to_have_text("Contoso is not answering. Try again in a moment.")
+        expect(page.locator("#sign-in-hold")).to_be_hidden()
+        expect(button).to_be_enabled()
+        expect(button).to_be_focused()
+        return
+    origin = page.evaluate("() => location.origin")
+    start[0].fulfill(status=200, json={"authorization_url": origin + "/provider-stand-in/authorize?state=s"})
+    pressed = len(told)
+    _until(page, provider, "the provider's page")
+    page.wait_for_timeout(300)
+    # Still this page, on its way to the provider: told by the page itself (it cannot be asked meanwhile).
+    assert told[-1]["hold"] and told[-1]["text"] == "Taking you to Contoso…", told[-1]
+    _never_the_form(told[pressed - 1:])
+    provider[0].fulfill(status=200, content_type="text/html", body="<title>Provider</title><p>Provider</p>")
+    page.wait_for_url("**/provider-stand-in/**")
+
+
+@pytest.mark.ui
+@pytest.mark.parametrize("skin", ["v1", "v2"])
+def test_a_hand_out_link_never_shows_the_password_form_on_its_way_to_the_provider(page: Page, skin):
+    _watch(page, skin, DESKTOP)
+    page.route("**/auth/policy", lambda route: route.fulfill(status=200, json=POLICY))
+    start = []
+    page.route(f"**/auth/sso/{PROVIDER}/start", lambda route: start.append(route))
+    page.goto(f"/?sso={PROVIDER}")
+    _until(page, start, "the start")
+    page.wait_for_timeout(300)
+    frames = _frames(page)
+    _never_the_form(frames)
+    assert frames[-1]["text"] == "Taking you to Contoso…", frames[-1]
+    assert page.evaluate("() => location.search") == ""   # the link's parameter has left the address
+    start[0].fulfill(status=409, json={"detail": "Signing in through Contoso is turned off."})
+    expect(page.locator("#login-error")).to_have_text("Signing in through Contoso is turned off.")
+    expect(page.locator("#username")).to_be_visible()
+
+
+@pytest.mark.ui
+def test_a_reload_while_a_providers_answer_is_finished_shows_the_form_and_says_why(page: Page):
+    """A reload while the server turns the provider's answer into the session: the code has left the address and the
+    tab's proof is spent, so this sign-in cannot be finished. The new page shows the form, and says why."""
+    _watch(page, "v2", DESKTOP)
+    page.add_init_script(_FLOW_KEPT)
+    finish = []
+    page.route("**/auth/finish", lambda route: finish.append(route))
+    page.goto("/#sso=code-1")
+    _until(page, finish, "the finish")
+    page.reload()
+    expect(page.locator("#login-error")).to_have_text(
+        "The page was reloaded before your sign-in with Contoso finished. Start again.", timeout=15000)
+    expect(page.locator("#username")).to_be_visible()
+    expect(page.locator("#sign-in-hold")).to_be_hidden()
+    # Said once: the next load is an ordinary one.
+    page.reload()
+    page.wait_for_function("() => document.documentElement.hasAttribute('data-sign-in-ready')", timeout=30000)
+    expect(page.locator("#login-error")).to_be_hidden()
+
+
+@pytest.mark.ui
+@pytest.mark.parametrize("skin", ["v1", "v2"])
+def test_a_providers_answer_goes_from_the_hold_to_the_app_without_the_password_form(page: Page, skin):
+    """The answer is a session: the page opens the app, and the password form was never on screen on the way. The
+    hold is over with the app shown (a sign-in screen shown later on this page, at a sign-out, has its form)."""
+    _watch(page, skin, DESKTOP)
+    page.add_init_script(_FLOW_KEPT)
+    page.route("**/auth/finish", lambda route: route.fulfill(status=200, json={"access_token": "stand.in.token"}))
+    page.route("**/users/me", lambda route: route.fulfill(status=200, json={
+        "id": "u-1", "username": "alice", "role": "user", "is_active": True}))
+    page.goto("/#sso=code-1")
+    page.wait_for_function("() => document.getElementById('dashboard-screen').classList.contains('active')",
+                           timeout=15000)
+    _never_the_form(_frames(page))
+    assert page.evaluate("() => document.documentElement.hasAttribute('data-sign-in-hold')") is False
+
+
+@pytest.mark.ui
+def test_a_page_that_cannot_finish_a_providers_answer_is_never_left_holding(page: Page):
+    """The screen was held before the first paint, and the page then cannot go on (here the single sign-on script did
+    not load): the screen is as it always is, never a sentence about a sign-in that nothing finishes."""
+    _watch(page, "v2", DESKTOP)
+    page.add_init_script(_FLOW_KEPT)
+    page.route(re.compile(r".*/static/js/sso\.js.*"), lambda route: route.fulfill(status=404, body=""))
+    page.goto("/#sso=code-1")
+    page.wait_for_function("() => document.documentElement.hasAttribute('data-sign-in-ready')", timeout=30000)
+    expect(page.locator("#username")).to_be_visible()
+    expect(page.locator("#sign-in-hold")).to_be_hidden()
+    assert any(f["hold"] for f in _frames(page)), "the screen was not held before the page's scripts ran"

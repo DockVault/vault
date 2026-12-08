@@ -2333,6 +2333,12 @@ details summary:hover {
 .sf-qr-large img { display: block; width: min(560px, 90vw, calc(90vh - 6rem)); height: auto; aspect-ratio: 1 / 1;
                    background: #fff; padding: 16px; }
 
+/* What the sign-in screen shows while a sign-in through the organisation's sign-in is under way (index.html
+   #sign-in-hold; theme.css shows it in place of the forms). A provider's long name wraps. */
+.sign-in-hold { padding: var(--space-md) 0 var(--space-lg); text-align: center; }
+.sign-in-hold .loading-spinner { margin: 0 auto var(--space-md); }
+.sign-in-hold-text { margin: 0; font-weight: 500; overflow-wrap: anywhere; }
+
 /* Single sign-on: the provider buttons on the sign-in page (a long name wraps instead of being cut on a phone),
    the status beside a provider and what a save said in Settings, the Link buttons in Your account, and an identity's
    line there (a long address or name wraps instead of pushing the Unlink button off a phone's screen). */

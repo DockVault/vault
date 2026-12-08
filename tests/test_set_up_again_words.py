@@ -71,7 +71,7 @@ def sign_in_node(scenario: str):
     node = shutil.which("node")
     assert node, "Node is required: the page's own code must not be skipped"
     js = APP_JS.read_text(encoding="utf-8")
-    script = (PRELUDE + _words(js) + _function(js, "beginSecondFactor")
+    script = (PRELUDE + _words(js) + _function(js, "_signInHoldEnd") + _function(js, "beginSecondFactor")
               + "\n(async () => {\n" + scenario + "\n})().catch((e) => { console.error(e); process.exit(1); });\n")
     done = subprocess.run([node, "-"], input=script, capture_output=True, text=True, encoding="utf-8", timeout=60,
                           cwd=str(ROOT))

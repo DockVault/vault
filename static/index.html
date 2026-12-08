@@ -118,7 +118,17 @@
                         <h1 class="text-3xl font-bold" data-brand-name style="line-height:48px; margin:0;">DockVault</h1>
                     </div>
                     <p class="text-secondary mb-lg" data-brand-tagline>Secure File Transfer Platform</p>
-                    
+
+                    <!-- A sign-in through the organisation's sign-in, under way: shown instead of the forms below from
+                         the first paint (auth-boot.js), while the page leaves for the provider or turns its answer into
+                         the session, until the sign-in ends here (app.js). -->
+                    <div id="sign-in-hold" class="sign-in-hold" role="status" aria-live="polite" tabindex="-1">
+                        <div class="loading-spinner" aria-hidden="true"></div>
+                        <p id="sign-in-hold-text" class="sign-in-hold-text"><span
+                            class="sign-in-hold-back">Signing you in&hellip;</span><span
+                            class="sign-in-hold-out">Taking you to your organisation's sign-in&hellip;</span></p>
+                    </div>
+
                     <form id="login-form" method="post">
                         <div class="form-group">
                             <label for="username" id="username-label">Username</label>
