@@ -63,6 +63,14 @@ updates:
         update-types:
           - "patch"
           - "minor"
+    # SQLAlchemy stays on 2.0 for now: 2.1 makes psycopg (version 3) the default driver for
+    # postgresql:// URLs, and the image installs psycopg2 only. The move to 2.1 waits for a planned
+    # change of the database driver and goes in with it. This rule leaves every 2.0 release open;
+    # tests/test_supply_chain_contract.py holds it.
+    ignore:
+      - dependency-name: "sqlalchemy"
+        versions:
+          - ">=2.1"
 
   # Base image (the `FROM python:...` line in the Dockerfile). No `ignore` rule here on purpose:
   # a Python major-version bump SHOULD keep being proposed. Note it can only ever be merged

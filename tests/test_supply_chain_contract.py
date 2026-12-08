@@ -769,6 +769,32 @@ def test_dependabot_covers_every_dependency_location():
     assert 'package-ecosystem: "github-actions"\n    directory: "/"' in _DEPENDABOT
 
 
+def test_dependabot_holds_sqlalchemy_on_2_0_until_the_database_driver_moves():
+    """SQLAlchemy 2.1 makes psycopg (version 3) the default driver for postgresql:// URLs, and the image installs
+    psycopg2 only: the pip entry for the default branch ignores every SQLAlchemy release from 2.1 on, and none
+    below it, so 2.0 releases still come through."""
+    import yaml
+    from packaging.specifiers import SpecifierSet
+
+    pip = [entry for entry in yaml.safe_load(_DEPENDABOT)["updates"]
+           if entry["package-ecosystem"] == "pip" and "target-branch" not in entry]
+    assert len(pip) == 1
+    rules = [rule for rule in pip[0].get("ignore", []) if rule["dependency-name"].lower() == "sqlalchemy"]
+    assert len(rules) == 1, rules
+    assert "update-types" not in rules[0]
+    ignored = [SpecifierSet(versions) for versions in rules[0]["versions"]]
+
+    def held(version):
+        return any(version in versions for versions in ignored)
+
+    assert [v for v in ("2.1.0", "2.1.10", "2.2.0", "3.0.0") if not held(v)] == []
+    assert [v for v in ("2.0.52", "2.0.59", "2.0.100") if held(v)] == []
+    assert "The move to 2.1 waits for a planned\n    # change of the database driver" in _DEPENDABOT
+    for name in ("requirements.txt", "requirements.lock", "tests/requirements-test.txt"):
+        pin = re.search(r"^sqlalchemy==(\S+)", (_ROOT / name).read_text(encoding="utf-8"), re.M)
+        assert pin and pin.group(1).startswith("2.0."), name
+
+
 def test_every_non_pr_tests_run_applies_the_release_scan_policy():
     """A release candidate's Tests run must fail on a finding the publish-time scan would refuse.
 
