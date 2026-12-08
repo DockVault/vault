@@ -8,6 +8,10 @@ the loop again; a step that uses the session and is handed to run_to_end keeps a
 the request handles the error. Only the slowest of these (a resumable upload's completion, a copy to another
 vault) shows on a running stack, where tests/test_upload_completion_answers_others_live.py measures them, so
 this reads the source for all of them.
+
+The removal of a deleted vault's directory goes through every file of the vault, so it is handed to
+off_loop.run_removal_to_end, the lane for such removals, after the request's read transaction has ended;
+tests/test_vault_deletion_off_the_loop.py drives the endpoint.
 """
 import ast
 from pathlib import Path
@@ -20,7 +24,7 @@ ROOT = Path(__file__).resolve().parent.parent
 API = "app/api/api_server.py"
 CHUNKS = "app/core/upload_chunk_crypto.py"
 
-PLAIN, ON_SESSION = "run_to_end", "run_to_end_on_session"
+PLAIN, ON_SESSION, REMOVAL = "run_to_end", "run_to_end_on_session", "run_removal_to_end"
 
 # (file, the async function, the step as it is written there, what it is handed to)
 STEPS = [
@@ -39,6 +43,7 @@ STEPS = [
     (API, "move_file_endpoint", "_move_and_record", ON_SESSION),
     (API, "copy_folder_endpoint", "_copy_folder_and_record", ON_SESSION),
     (CHUNKS, "seal_stream_to_file", "durable_write.sync_file", PLAIN),
+    (API, "delete_vault", "removal", REMOVAL),
 ]
 
 
@@ -95,11 +100,30 @@ def called_on_the_loop(node, step):
 def test_each_step_is_handed_off_the_loop_and_never_run_on_it(path, function, step, helper):
     node = _async_function((ROOT / path).read_text(encoding="utf-8"), function)
     assert handed(node, step, helper), f"{function}: {step} is not handed to off_loop.{helper}"
-    other = PLAIN if helper == ON_SESSION else ON_SESSION
-    assert not [c for c in _off_loop_calls(node, other) if step in map(ast.unparse, c.args[:2])], (
-        f"{function}: {step} is handed to off_loop.{other}, not off_loop.{helper}")
+    for other in {PLAIN, ON_SESSION, REMOVAL} - {helper}:
+        assert not [c for c in _off_loop_calls(node, other) if step in map(ast.unparse, c.args[:2])], (
+            f"{function}: {step} is handed to off_loop.{other}, not off_loop.{helper}")
     assert len(called_on_the_loop(node, step)) == ON_THE_LOOP.get((function, step), 0), (
         f"{function}: {step} is called on the event loop")
+
+
+def test_a_vaults_deletion_hands_its_directorys_removal_off_the_loop_holding_no_transaction():
+    """The endpoint deletes the rows, asks the gate on the loop and hands only what the gate gave back to the lane:
+    none of the service's calls that remove the directory where they are called runs in it, and the request's read
+    transaction ends before the wait."""
+    node = _async_function((ROOT / API).read_text(encoding="utf-8"), "delete_vault")
+    calls = [ast.unparse(c.func) for c in _on_the_loop(node) if isinstance(c, ast.Call)]
+    assert "vault_service.delete_vault_rows" in calls and "vault_service.vault_dir_removal" in calls
+    for removes in ("vault_service.delete_vault", "vault_service._destroy_vault_dir", "vault_service.remove_vault_dir",
+                    "removal", "shutil.rmtree"):
+        assert removes not in calls, f"delete_vault: {removes} runs on the event loop"
+    gate = [n for n in ast.walk(node) if isinstance(n, ast.Assign) and ast.unparse(n.value).startswith(
+        "vault_service.vault_dir_removal(")]
+    assert len(gate) == 1 and ast.unparse(gate[0].targets[0]) == "removal"
+    statements = [n for n in ast.walk(node) if isinstance(n, ast.stmt)]
+    ended = [n.lineno for n in statements if ast.unparse(n) == "db.rollback()" and n.lineno > gate[0].lineno]
+    waits = [c.lineno for c in handed(node, "removal", REMOVAL)]
+    assert ended and waits and min(ended) < min(waits), "the read transaction does not end before the wait"
 
 
 def test_a_move_runs_on_the_loop_only_within_one_vault():

@@ -293,8 +293,8 @@ DELETE_VAULT = inspect.unwrap(S.delete_vault)
 
 @pytest.fixture
 def route(world, monkeypatch):
-    """The vault delete route with the vault service standing in: get_vault returns the vault, and delete_vault
-    records the call (and does what ``then`` says)."""
+    """The vault delete route with the vault service standing in: get_vault returns the vault, and delete_vault_rows
+    records the call (and does what ``then`` says); the directory's gate keeps it (nothing on the disk here)."""
     state = SimpleNamespace(deleted=[], then=None)
 
     class _Service:
@@ -304,10 +304,13 @@ def route(world, monkeypatch):
         def get_vault(self, vault_id, user, password, require_password=False):
             return world.db.get(m.Vault, vault_id)
 
-        def delete_vault(self, vault_id, user):
+        def delete_vault_rows(self, vault_id, user):
             if state.then is not None:
                 state.then()
             state.deleted.append(vault_id)
+
+        def vault_dir_removal(self, vault_id):
+            return None
 
     monkeypatch.setattr(S, "VaultService", _Service)
     monkeypatch.setattr(S, "get_client_ip", lambda request: "10.0.0.9")
@@ -376,7 +379,7 @@ def test_the_route_asks_after_the_owner_check_and_before_the_service_deletes():
     source = inspect.getsource(S.delete_vault)
     asked = source.index("hold_refusals.vault_keeping(db, vault_id)")
     assert source.index("Only the vault owner or an admin can delete this vault") < asked
-    assert asked < source.index("vault_service.delete_vault(vault_id, current_user)")
+    assert asked < source.index("vault_service.delete_vault_rows(vault_id, current_user)")
     assert source.count("hold_refusals.is_trigger_refusal(e)") == 1
 
 

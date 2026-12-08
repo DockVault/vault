@@ -687,8 +687,8 @@ def test_delete_person_of_someone_with_nothing_answers_zero(world, capsys):
 
 def test_a_directory_that_could_not_be_removed_is_said_and_recorded(world, capsys, monkeypatch):
     """The rows are gone once the transaction commits; a vault's directory is removed after it, and one that could
-    not be is in the answer and in the account's record (nothing removes it later). A vault that never had a
-    directory left nothing behind."""
+    not be is in the answer and in the account's record (the pruner removes it later: test_deleted_vault_dirs.py). A
+    vault that never had a directory left nothing behind."""
     from app.services import vault_service
     p = _two_people(world)
     _vault(world, p.alice, "Never used")                   # no directory at all

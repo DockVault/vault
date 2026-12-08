@@ -48,6 +48,13 @@ holds its thread for as long as its work runs (a folder copy for minutes), and H
 without a slot (a chunk's sync, a direct upload's chunk write, the brand image), which is short. At a fixed 32,
 a raised ceiling let admitted copies and completions take every thread, and every chunk sync then waited behind
 them.
+
+``run_removal_to_end`` is ``run_to_end`` in a lane of its own, for the removal of a whole directory: a deleted
+vault's, which the route that deletes the vault waits for. Such a removal goes through every file of the vault and
+can take long; in the pool above, a few deletions of large vaults at once would take the threads that the short
+work there needs. The lane has REMOVAL_WORKERS threads, so a few removals run at once and more wait their turn
+there, off the loop. What it runs uses no database: the legal holds are asked first, on the loop
+(VaultService.vault_dir_removal).
 """
 import asyncio
 import concurrent.futures
@@ -63,10 +70,13 @@ from app.core.transfer_admission import admitted_at_most
 HEADROOM = 12
 # The least the pool has, as it always had: 20 transfers and 12 more at the default ceiling of 16.
 MIN_WORKERS = 32
+# The threads of the lane for removals of whole directories (run_removal_to_end).
+REMOVAL_WORKERS = 4
 
 _pool = None
 _pool_size = None
 _pool_lock = threading.Lock()
+_removal_pool = None
 
 
 def workers(max_concurrent_transfers) -> int:
@@ -94,11 +104,30 @@ def pool_size() -> int:
     return _pool_size
 
 
+def _removal_executor():
+    """The lane for removals of whole directories, made at its first use."""
+    global _removal_pool
+    if _removal_pool is None:
+        with _pool_lock:
+            if _removal_pool is None:
+                _removal_pool = concurrent.futures.ThreadPoolExecutor(max_workers=REMOVAL_WORKERS,
+                                                                      thread_name_prefix="removals")
+    return _removal_pool
+
+
 async def run_to_end(fn, /, *args, **kwargs):
     """Run ``fn(*args, **kwargs)`` in this module's thread pool and return its result; see the module."""
+    return await _to_end(_executor(), fn, *args, **kwargs)
+
+
+async def run_removal_to_end(fn, /, *args, **kwargs):
+    """``run_to_end``, in the lane for removals of whole directories rather than the pool; see the module."""
+    return await _to_end(_removal_executor(), fn, *args, **kwargs)
+
+
+async def _to_end(executor, fn, /, *args, **kwargs):
     loop = asyncio.get_running_loop()
-    future = loop.run_in_executor(_executor(), functools.partial(contextvars.copy_context().run, fn, *args,
-                                                                 **kwargs))
+    future = loop.run_in_executor(executor, functools.partial(contextvars.copy_context().run, fn, *args, **kwargs))
     cancelled = None
     # Shielded from the cancellation the web framework asks for, which it would otherwise ask again at every
     # pause until the request ended. A cancellation of the task itself still arrives, once: it is kept, and
