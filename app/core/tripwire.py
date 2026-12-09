@@ -55,7 +55,9 @@ from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Tup
 RESPONSE_HIT = "tripwire_response_hit"
 DECOY_PRESENTED = "tripwire_decoy_presented"
 SELF_TEST = "tripwire_self_test"
-ACTIONS = (RESPONSE_HIT, DECOY_PRESENTED, SELF_TEST)
+# A server process whose heartbeat went missing (app/core/tripwire_heartbeat.py).
+HEARTBEAT_MISSING = "tripwire_heartbeat_missing"
+ACTIONS = (RESPONSE_HIT, DECOY_PRESENTED, SELF_TEST, HEARTBEAT_MISSING)
 
 # The locked email every active administrator is sent (app/core/email_actions.py).
 EMAIL_ACTION = "tripwire_alert"

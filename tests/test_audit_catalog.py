@@ -73,7 +73,8 @@ COMPUTED = {
     # A detection writes its detector's action, one of app/core/tripwire.py's ACTIONS (register refuses any other).
     ("app/core/tripwire.py", "_write_audit_row", "detector.action"): ("tripwire_response_hit",
                                                                       "tripwire_decoy_presented",
-                                                                      "tripwire_self_test"),
+                                                                      "tripwire_self_test",
+                                                                      "tripwire_heartbeat_missing"),
 }
 
 

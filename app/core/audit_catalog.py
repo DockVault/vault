@@ -449,6 +449,9 @@ ACTIONS: Tuple[AuditAction, ...] = (
     AuditAction("tripwire_response_hit", "security", "Decoy value found in a response", "warning", automatic=True),
     AuditAction("tripwire_decoy_presented", "security", "Decoy value sent in a request", "warning", automatic=True),
     AuditAction("tripwire_self_test", "security", "Detection test run", "info", automatic=True),
+    # A server process whose heartbeat went missing, so what its detectors notice may not be seen
+    # (app/core/tripwire_heartbeat.py): which process, as an event's name.
+    AuditAction("tripwire_heartbeat_missing", "security", "Detection heartbeat missing", "warning", automatic=True),
     # An administrator's change of a detector's mode to block, which this release does not offer: refused, nothing
     # changed (app/core/tripwire.py). The setting, the value asked for and the refusal.
     AuditAction("tripwire_mode_refused", "security", "Detector set to block refused", "notice"),

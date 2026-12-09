@@ -297,6 +297,7 @@ In memory only with the shipped compose files. Every key below expires on its ow
 | `sso:logout_jti:<hash>` | That a provider's back-channel logout token was taken: a hash of the provider and the token's id. | The token's remaining life. |
 | `sso:logged-out:<hash>` | When a provider logged out a session or a person: a time, under a hash of the provider and the session id or subject. A sign-in under way that began before that time is refused. | 20 minutes. |
 | `sso:logged-out-since` | From when the notes above are whole: one time, written when the cache is first used for single sign-on after it was emptied. Nothing about a person. | No expiry. It goes when the cache is emptied (a restart of the Redis container). |
+| `tripwire:heartbeat:<role>:<process>` **New in 0.38.0** | That a server process of the vault (role `web` or `sftp`) still runs its detection: the time of its last heartbeat, under a random id of the process or of its container's start. Nothing about a person. | 70 minutes after its last write; each process writes it every hour. |
 
 Messages published between processes (the Activity page's live signal, which carries only an event's
 id and category, and security alerts) are not stored.
@@ -877,9 +878,10 @@ Detection:
   opens. Any other field, and a value that holds what looks like a token, an environment variable's value or more
   than a short line, is dropped, and the number dropped is kept instead (`evidence_refused`).
 - The audit log records a detection as `tripwire_response_hit` (a decoy's value in a response),
-  `tripwire_decoy_presented` (a decoy's value sent in a request) or `tripwire_self_test` (a test of the
-  detectors), all security, written by the server with no account acting: the detector (`detector`, `severity`)
-  and the fields above, the client address in its column under the recording level for IP addresses.
+  `tripwire_decoy_presented` (a decoy's value sent in a request), `tripwire_self_test` (a test of the
+  detectors) or `tripwire_heartbeat_missing` (a server process's heartbeat missing, below), all security,
+  written by the server with no account acting: the detector (`detector`, `severity`) and the fields above, the
+  client address in its column under the recording level for IP addresses.
 - `security_alerts`: an alert per detection, its event type `tripwire_` and the detector's id, with the client
   address in its column and the same fields in its details. A repeat from the same address within five minutes
   is counted on the alert already open. Resolved, it is kept as any other alert.
@@ -893,3 +895,8 @@ Detection:
   `tripwire_mode_refused` (security): the administrator, the setting, the value asked for and the refusal.
 - Emails (see [Email](#email)): "What the detectors do", to every active administrator, when a detector's mode
   changes: which one, from what to what, when and by whom. It cannot be switched off.
+- Each server process of the vault, the web server and the SFTP server, writes a heartbeat to the cache every hour
+  (`tripwire:heartbeat:<role>:<process>`, see [Cache](#cache-redis)). When the web server finds its own, or the SFTP
+  server's in the same container, missing for longer than one lives, `/health` reports `degraded` and one detection
+  goes out as above, from the detector `heartbeat`: the audit log records it as `tripwire_heartbeat_missing`
+  (security), naming the process as an event (`web_heartbeat_missing` or `sftp_heartbeat_missing`) and nothing else.

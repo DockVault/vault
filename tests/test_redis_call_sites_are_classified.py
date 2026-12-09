@@ -111,6 +111,10 @@ _REGISTRY = {
         "_sftp_key_clear": ("D", 1),
         "listen_for_terminations": ("E", 4),     # the termination listener's own client, off-loop thread
     },
+    "core/tripwire_heartbeat.py": {              # the detection heartbeat: written on a thread of its own, skipped
+        "beat": ("D", 1),                        # while the breaker is open; read off the loop, by /health on its
+        "read": ("E", 1),                        # probe's short-timeout client only once the probe answered
+    },
 }
 
 

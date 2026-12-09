@@ -343,3 +343,9 @@ def redis_probe_ping(timeout: float) -> None:
             retry=Retry(NoBackoff(), 0),
         )
     _redis_probe_client.ping()
+
+
+def redis_probe_client():
+    """The client redis_probe_ping pings on, None until its first call: for a reading that goes with that ping and must
+    not linger either (/health's reading of the detection heartbeats, app/core/tripwire_heartbeat.py)."""
+    return _redis_probe_client
