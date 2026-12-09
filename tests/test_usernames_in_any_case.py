@@ -120,12 +120,39 @@ def test_the_hosts_invitation_for_another_case_is_refused(w, capsys):
     assert _rows(w, "account_invitations") == []
 
 
+@pytest.mark.parametrize("name", ["DORA", "Dora", "dora"])
+def test_the_hosts_invitation_for_another_case_of_a_waiting_invitations_name_is_refused(w, capsys, name):
+    """An administrator's invitation for "dora" waits: the host's for the same name in any case is refused as for a
+    name taken, and nothing is made. Mutation: the host's look at the invitations waiting byte for byte again: the
+    invitation for "DORA" made beside the one for "dora"; caught."""
+    assert _invite(w, "dora")["username"] == "dora"
+    answer, code, _err = _host_invite(capsys, "--username", name)
+    assert code != 0 and answer["ok"] is False, answer
+    assert answer["error"] == host_accounts.NAME_TAKEN.format(name=name) + host_accounts.NOTHING_MADE
+    assert [r["username"] for r in _rows(w, "account_invitations")] == ["dora"]
+
+
 def test_a_chosen_username_in_another_case_is_refused_at_the_acceptance(w, capsys):
     made, code, _err = _host_invite(capsys)
     assert code == 0, made
     assert _refused(lambda: _accept_choosing(w, made["token"], "Bob")) == (400, TAKEN)
     assert _audit_reasons(w, "account_invitation_accept_failed") == ["username_taken"]
     assert _accept_choosing(w, made["token"], "Bobby") == {"ok": True, "username": "Bobby"}
+
+
+@pytest.mark.parametrize("name", ["DORA", "Dora", "dora"])
+def test_a_chosen_username_another_invitation_waits_with_in_any_case_is_refused_at_the_acceptance(w, capsys, name):
+    """An administrator's invitation for "dora" waits; the host's (its name drawn) is accepted choosing the same name
+    in any case: refused as a taken name, nothing made, and both invitations still wait. Mutation: the acceptance's
+    look at the other invitations waiting byte for byte again: the account "DORA" made; caught."""
+    assert _invite(w, "dora")["username"] == "dora"
+    made, code, _err = _host_invite(capsys)
+    assert code == 0, made
+    assert _refused(lambda: _accept_choosing(w, made["token"], name)) == (400, TAKEN)
+    assert _audit_reasons(w, "account_invitation_accept_failed") == ["username_taken"]
+    assert _names(w) == ["bob", "root"]
+    assert [r["accepted_at"] for r in _rows(w, "account_invitations")] == [None, None]
+    assert _accept_choosing(w, made["token"], "dorothy") == {"ok": True, "username": "dorothy"}
 
 
 @pytest.mark.parametrize("through", ["form", "provider"])
