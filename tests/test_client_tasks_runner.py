@@ -344,7 +344,14 @@ module.exports = async ({ ClientTasks, server }) => {
         pem: (ctx) => ctx.call('PUT', '/test/items/1', { wrap: '-----BEGIN PRIVATE KEY-----' }),
         bytes: (ctx) => ctx.call('PUT', '/test/items/1', { wrap: new Uint8Array([1, 2]) }),
         text: (ctx) => ctx.call('PUT', '/test/items/1', 'raw text'),
-        declared: (ctx) => ctx.call('PUT', '/test/items/1?x=1', { form: 'new', wrapped: 'b64' }),
+        camelCase: (ctx) => ctx.call('PUT', '/test/items/1', { seedPhrase: 'x' }),
+        jwk: (ctx) => ctx.call('PUT', '/test/items/1', { key: { kty: 'EC', crv: 'P-384', x: 'a', y: 'b', d: 'c' } }),
+        query: (ctx) => ctx.call('PUT', '/test/items/1?passphrase=hunter2', { form: 'new' }),
+        cursor: (ctx) => ctx.progress({ cursor: { at: 1, private_key: 'x' }, itemsDone: 1 }),
+        cursorPem: (ctx) => ctx.progress({ cursor: '-----BEGIN PRIVATE KEY-----', itemsDone: 1 }),
+        metadata: (ctx) => ctx.call('PUT', '/test/items/1', { is_private: true, plaintext_size: 4, plaintextLength: 4,
+                                                             key: { kty: 'EC', crv: 'P-384', x: 'a', y: 'b' } }),
+        declared: (ctx) => ctx.call('PUT', '/test/items/1', { form: 'new', wrapped: 'b64' }),
     };
     const seen = {};
     for (const [name, run] of Object.entries(tries)) {
@@ -362,12 +369,19 @@ module.exports = async ({ ClientTasks, server }) => {
         assert seen[name]["paths"] == ["GET /client-tasks/mine", "POST /client-tasks/u1/lease",
                                        "POST /client-tasks/u1/progress"], name
         assert seen[name]["last"] == {"lease": "L1", "state": "failed", "error_code": "route.undeclared"}, name
-    for name in ("passphrase", "privateKey", "plaintext", "pem", "bytes", "text"):
+    assert seen["query"]["last"]["error_code"] == "route.undeclared"
+    assert len(seen["query"]["paths"]) == 3
+    for name in ("passphrase", "privateKey", "plaintext", "pem", "bytes", "text", "camelCase", "jwk"):
         assert seen[name]["paths"] == ["GET /client-tasks/mine", "POST /client-tasks/u1/lease",
                                        "POST /client-tasks/u1/progress"], name
         assert seen[name]["last"]["error_code"] == "body.refused", name
-    assert seen["declared"]["paths"][2] == "PUT /test/items/1?x=1"
-    assert seen["declared"]["last"] == {"lease": "L1", "state": "done"}
+    for name in ("cursor", "cursorPem"):
+        assert seen[name]["paths"] == ["GET /client-tasks/mine", "POST /client-tasks/u1/lease",
+                                       "POST /client-tasks/u1/progress"], name
+        assert seen[name]["last"] == {"lease": "L1", "state": "failed", "error_code": "cursor.refused"}, name
+    for name in ("metadata", "declared"):
+        assert seen[name]["paths"][2] == "PUT /test/items/1", name
+        assert seen[name]["last"] == {"lease": "L1", "state": "done"}, name
 
 
 def _handler_functions(text):

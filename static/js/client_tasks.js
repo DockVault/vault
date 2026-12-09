@@ -27,8 +27,11 @@
  * - writes each item through ctx.item(): the write, then its read-back, and only when the read-back holds is the old
  *   form given up and the progress reported. A read-back that does not hold stops the task with the code
  *   "readback.failed", the old form kept;
- * - lets the handler call only its declared routes (ctx.call), never with key material, a passphrase or a
- *   plaintext in the body;
+ * - lets the handler call only its declared routes (ctx.call), with no query string, and refuses a body or a
+ *   cursor (ctx.progress, ctx.item) that holds PEM text or a private JWK, or a field whose name says it holds a
+ *   password or a passphrase, a secret, a seed, a plaintext, a private key or key material. That is a tripwire on
+ *   names and forms, not a proof: a handler must still send only what its step needs, and never key material under
+ *   another name;
  * - stops quietly, with nothing reported, when the lease is lost or held by another app (409 lease_lost or
  *   lease_held), and when the vault's team generation moved on (409 generation_old): the next sign-in takes it again;
  * - reports "done" when the handler returns; the server decides whether it is, and a "done" it does not bear out
@@ -50,9 +53,15 @@ const ClientTasks = (() => {
     const ROUTE = /^(GET|POST|PUT|PATCH|DELETE) (\/[A-Za-z0-9_./{}-]*)$/;
     const ERROR_CODE = /^[a-z0-9][a-z0-9_.-]{0,63}$/;
     const LEASE_SECONDS = 120;
-    // Body keys that name what a step must never send: a passphrase or a password, a private key or a secret, a
-    // plaintext, a seed.
-    const FORBIDDEN_KEY = /pass(word|phrase)|private|secret|plain|seed|^pem$|key_?material/i;
+    // What a field's name must not say it holds, read word by word ("wrapPassphrase", "private_key"): a word that
+    // contains one of the first, or is one of the second, or a private key or key material in two words. A last word
+    // that names a size or a count ("plaintext_size") names metadata, which may go.
+    const FORBIDDEN_IN_WORD = ['password', 'passwd', 'passphrase', 'secret', 'plaintext', 'privatekey', 'keymaterial'];
+    const FORBIDDEN_WORD = ['seed', 'pem', 'plain', 'mnemonic'];
+    const FORBIDDEN_PAIR = [['private', 'key'], ['key', 'material']];
+    const METADATA_WORD = ['size', 'length', 'len', 'count'];
+    // The members of a JWK that hold its private part.
+    const JWK_PRIVATE = ['d', 'p', 'q', 'dp', 'dq', 'qi', 'k', 'oth'];
 
     const HANDLERS = [
 // @@ begin client task handlers
@@ -94,8 +103,25 @@ const ClientTasks = (() => {
         return byIdent;
     }
 
-    // A body a step may send: a plain JSON object or list whose keys name nothing it must never send, and no PEM
-    // text. Bare text or bytes are refused: they could be a plaintext.
+    function nameProblem(name) {
+        const words = String(name).replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase().split(/[^a-z0-9]+/)
+            .filter(Boolean);
+        const metadata = words.length > 1 && METADATA_WORD.includes(words[words.length - 1]);
+        for (let i = 0; i < words.length; i++) {
+            if (metadata && i === words.length - 1) continue;
+            const w = words[i];
+            if (FORBIDDEN_IN_WORD.some((f) => w.includes(f)) || FORBIDDEN_WORD.includes(w)) {
+                if (!metadata) return true;
+            }
+            if (FORBIDDEN_PAIR.some(([a, b]) => w === a && words[i + 1] === b)
+                && !(metadata && i + 1 === words.length - 1)) return true;
+        }
+        return false;
+    }
+
+    // A body a step may send: a plain JSON object or list whose keys name nothing it must never send, no PEM text
+    // and no private JWK. Bare text or bytes are refused: they could be a plaintext. A cursor is read the same way,
+    // from below its top (it may be a bare number or text).
     function bodyProblem(value, depth) {
         if (depth === 0 && (typeof value !== 'object' || value === null)) return 'not an object or a list';
         if (depth > 32) return 'too deep';
@@ -111,8 +137,10 @@ const ClientTasks = (() => {
         }
         const proto = Object.getPrototypeOf(value);
         if (proto !== Object.prototype && proto !== null) return 'not plain data';
+        const own = (k) => Object.prototype.hasOwnProperty.call(value, k);
+        if (own('kty') && JWK_PRIVATE.some(own)) return 'a private JWK';
         for (const key of Object.keys(value)) {
-            if (FORBIDDEN_KEY.test(key)) return `the field ${key}`;
+            if (nameProblem(key)) return `the field ${key}`;
             const problem = bodyProblem(value[key], depth + 1);
             if (problem) return problem;
         }
@@ -328,8 +356,9 @@ const ClientTasks = (() => {
 
             async function call(method, path, body) {
                 await live();
-                const allowed = typeof path === 'string' && handler.patterns.some(
-                    (p) => p.method === method && p.path.test(path.split('?')[0]));
+                // No query string: no declared route has one, and what it carries lands in access logs.
+                const allowed = typeof path === 'string' && !/[?#]/.test(path) && handler.patterns.some(
+                    (p) => p.method === method && p.path.test(path));
                 if (!allowed) throw codeError('route.undeclared');
                 if (body !== undefined && bodyProblem(body, 0)) throw codeError('body.refused');
                 const answer = await env.request(method, path, body);
@@ -340,6 +369,7 @@ const ClientTasks = (() => {
             async function progress(fields) {
                 await live();
                 const f = fields || {};
+                if (f.cursor != null && bodyProblem(f.cursor, 1)) throw codeError('cursor.refused');
                 const answer = await report({ state: 'running', cursor: f.cursor, items_done: f.itemsDone,
                     items_total: f.itemsTotal });
                 const t = answer.task || {};
