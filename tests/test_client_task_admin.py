@@ -335,6 +335,33 @@ def test_the_counts_are_the_servers_and_what_the_apps_reported_is_only_a_hint(wo
     assert admin["counts"]["done"] == 2 and admin["counts"]["pending"] == 1
 
 
+def test_a_done_check_that_cannot_answer_counts_the_unit_not_done(world, page, tasks, monkeypatch):
+    made, _done = tasks
+
+    def cannot_answer(db, user_id=None, vault_id=None):
+        raise RuntimeError("the check cannot answer")
+
+    broken = ct.ClientTask(**{**made["admin"].__dict__, "derive_done": cannot_answer})
+    monkeypatch.setattr(ct, "CATALOG", (broken, made["consent"], made["vault"]))
+    bob = _person(world, "bob")
+    _unit(world, broken, user_id=bob, state="done")
+    with world.factory() as s:
+        [entry] = [t for t in cta.overview(s)["tasks"] if t["key"] == "test.admin"]
+    assert (entry["counts"]["done"], entry["counts"]["pending"], entry["reported"]["done"]) == (0, 1, 1)
+
+
+def test_a_person_who_never_signed_in_is_listed_as_inactive(world, page, tasks):
+    made, _done = tasks
+    now = datetime.utcnow()
+    never, lately = _person(world, "never"), _person(world, "lately")
+    _signed_in(world, lately, now)
+    _unit(world, made["admin"], user_id=never)
+    _unit(world, made["admin"], user_id=lately)
+    with world.factory() as s:
+        listed = cta.overview(s, inactive_days=30, now=now)["inactive"]["people"]
+    assert [(p["user_id"], p["last_sign_in"], p["units_waiting"]) for p in listed] == [(str(never), None, 1)]
+
+
 def test_with_no_task_in_the_catalog_the_page_is_empty(world, page, monkeypatch):
     monkeypatch.setattr(ct, "CATALOG", ())
     status, data, _raw, _h = _call("GET", "/admin/client-tasks", receipt=_receipt(world, page.admin))
@@ -405,6 +432,30 @@ def test_starting_an_administrators_task_in_a_mode_it_allows_with_its_audit_row(
         status, data, _raw, _h = _act(world, page, "/admin/client-tasks/start", body)
         assert (status, data["code"]) == (want, code), body
     assert len(_units(world)) == 2 and len(_audit(world, "client_task_started")) == 1
+
+
+def test_an_administrator_starts_a_unit_only_for_an_active_person_in_the_vault_chosen(world, page, tasks,
+                                                                                       monkeypatch):
+    made, done = tasks
+    in_vault = _task("test.in-vault", ct.ADMIN, ct.SCOPE_USER_IN_VAULT, ct.BLOCKING, done)
+    monkeypatch.setattr(ct, "CATALOG", ct.CATALOG + (in_vault,))
+    bob, carol, gone = (_person(world, n) for n in ("bob", "carol", "gone"))
+    vault = _vault(world, bob, "b")
+    users = world.md.tables["users"]
+    with world.engine.begin() as c:
+        c.execute(users.update().where(users.c.id == gone).values(is_active=False))
+    refusals = [
+        ({"key": "test.in-vault", "version": 1, "units": [{"user_id": str(carol), "vault_id": str(vault)}]}, 400,
+         "not_member"),
+        ({"key": "test.admin", "version": 1, "units": [{"user_id": str(gone)}]}, 404, "no_person"),
+    ]
+    for body, want, code in refusals:
+        status, data, _raw, _h = _act(world, page, "/admin/client-tasks/start", body)
+        assert (status, data["code"]) == (want, code), body
+    assert _units(world) == {} and _audit(world, "client_task_started") == []
+    body = {"key": "test.in-vault", "version": 1, "units": [{"user_id": str(bob), "vault_id": str(vault)}]}
+    status, data, _raw, _h = _act(world, page, "/admin/client-tasks/start", body)
+    assert status == 200 and len(data["started"]) == 1
 
 
 def test_the_mode_of_units_not_finished_changes_within_what_the_task_allows(world, page, tasks):

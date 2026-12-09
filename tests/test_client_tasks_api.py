@@ -242,6 +242,22 @@ def test_a_unit_in_a_vault_leaves_the_list_and_its_turn_when_the_vault_is_no_lon
     assert refused.value.status_code == 404
 
 
+def test_a_member_of_a_vault_switched_off_no_longer_lists_or_runs_its_units(world, catalog, clock):
+    tasks, _ = catalog
+    ada, bob = _person(world, "ada"), _person(world, "bob")
+    vault = _vault(world, bob, "b")
+    _member(world, vault, ada)
+    pid = _start(world, tasks["in-vault"], user_id=ada, vault_id=vault)
+    assert [t["id"] for t in _mine(world, ada)] == [str(pid)]
+    vaults = world.md.tables["vaults"]
+    with world.engine.begin() as c:
+        c.execute(vaults.update().where(vaults.c.id == vault).values(is_active=False))
+    assert _mine(world, ada) == []
+    with pytest.raises(HTTPException) as refused:
+        _lease(world, ada, pid)
+    assert refused.value.status_code == 404
+
+
 def test_a_finished_unit_stays_listed_for_a_day_and_a_task_this_server_does_not_know_is_not_listed(
         world, catalog, clock):
     tasks, stored = catalog

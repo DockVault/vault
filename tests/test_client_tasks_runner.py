@@ -604,6 +604,24 @@ module.exports = async ({ ClientTasks, server }) => {
     assert (task["status"], task["lastErrorCode"]) == ("failed", "write.timeout")
 
 
+def test_a_sign_out_forgets_that_the_person_could_not_unlock(tmp_path):
+    out = _node(tmp_path, """
+module.exports = async ({ ClientTasks, server }) => {
+    const runner = ClientTasks.createRunner({ handlers: [handler] });
+    await runner.at('sign-in', { request: server({ tasks: [%s] }).request, unlocked: false });
+    const held = runner.state().tasks[0].blocks;
+    await runner.cannotMeet('u1');
+    const answered = runner.state().tasks[0].blocks;
+    runner.clear();
+    await runner.at('sign-in', { request: server({ tasks: [%s] }).request, unlocked: false });
+    return { held, answered, again: runner.state().tasks[0] };
+};
+""" % (_task(mode="blocking", needs=["unlocked-key"]), _task(mode="blocking", needs=["unlocked-key"])))
+    r = out["result"]
+    assert (r["held"], r["answered"]) == (True, False)
+    assert (r["again"]["status"], r["again"]["blocks"], r["again"]["dropped"]) == ("waiting", True, None)
+
+
 def test_a_failure_is_reported_with_its_code_and_a_bad_code_as_the_handlers(tmp_path):
     out = _node(tmp_path, """
 module.exports = async ({ ClientTasks, server }) => {
