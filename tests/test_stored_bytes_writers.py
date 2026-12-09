@@ -89,6 +89,8 @@ QR_IN_MEMORY = "the second factor's QR code, drawn into a buffer in memory and s
 LOCK = "the head record's lock file: empty, it holds only the lock (its directory made through durable_write)"
 CONTROL = ("the administration on demand's requests and state, between the host command and the launcher: made afresh "
            "at every start of the launcher, never stored bytes")
+RENDER_PROCESS = ("a rendered preview's own process: it reads the file's text from a pipe and answers on another, "
+                  "writes no bytecode (-B), and writes no file")
 
 # (file, enclosing function) -> (the writing calls in it that hold no stored bytes, and why).
 NO_STORED_BYTES = {
@@ -111,6 +113,7 @@ NO_STORED_BYTES = {
     # start of the launcher, it holds requests, the launcher's state and a serving mark, none of which outlives it.
     ("app/core/admin_on_demand.py", "prepare_run_dir"): (["os.mkdir"], CONTROL),
     ("app/core/admin_on_demand.py", "write_whole"): (["os.open", "os.replace"], CONTROL),
+    ("app/core/preview_render.py", "_start_render_process"): (["subprocess.Popen"], RENDER_PROCESS),
 }
 
 # --------------------------------------------------------------------------- the scan
@@ -1106,4 +1109,4 @@ def test_each_synced_writer_is_synced_through_durable_write_where_its_entry_says
 def test_every_entry_says_why():
     for key, (calls, reason) in NO_STORED_BYTES.items():
         assert calls and reason in (HELPER, LOG, LIVENESS, WRITE_TEST, SCRATCH, RESUME_HINT, IN_MEMORY, NOT_A_FILE,
-                                    LOCK, QR_IN_MEMORY, CONTROL), key
+                                    LOCK, QR_IN_MEMORY, CONTROL, RENDER_PROCESS), key
