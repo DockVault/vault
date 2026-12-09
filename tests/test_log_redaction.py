@@ -12,7 +12,7 @@ import pytest
 
 from app.core.log_redaction import (
     redact_log_path, redact_access_path, redact_secret_urls_in_text, AccessLogRedactFilter,
-    INVITE_QUERY_RE,
+    INVITE_QUERY_RE, WebSocketLogRedactFilter,
 )
 
 pytestmark = pytest.mark.unit
@@ -124,6 +124,60 @@ def test_every_secret_route_is_masked_on_every_surface(target, expected):
     assert TOKEN not in rec.getMessage()
     line = f'[web] 2026-09-26T01:00:00Z 203.0.113.9:5123 - "GET {target} HTTP/1.1" 200'
     assert TOKEN not in redact_secret_urls_in_text(line)             # a line read back from the log
+
+
+def _escaped(target: str) -> str:
+    """``target`` with every letter around the token written as an escape (/p/ as /%70/): uvicorn decodes
+    the path before the application routes it, so such a request opens the same route."""
+    return TOKEN.join("".join(f"%{ord(c):02X}" if c.isalpha() else c for c in part)
+                      for part in target.split(TOKEN))
+
+
+@pytest.mark.parametrize("sent, expected",
+                         [(_escaped(target), expected) for target, expected in SECRET_TARGETS]
+                         + [(f"/p%2F{TOKEN}", "/p/<redacted>"),
+                            (f"/shares/{TOKEN}%2Fclaim", "/shares/<redacted>/claim")])
+def test_a_route_written_with_escapes_is_masked_too(sent, expected):
+    # uvicorn writes the request target to its lines as the client sent it, escapes and all.
+    assert TOKEN in sent and sent not in (expected, expected.replace("<redacted>", TOKEN))
+    rec = _access_record(sent)
+    assert AccessLogRedactFilter().filter(rec) is True
+    assert rec.args[2] == expected
+    assert TOKEN not in rec.getMessage()
+    ws = logging.LogRecord("uvicorn.error", logging.INFO, "", 0, '%s - "WebSocket %s" [accepted]',
+                           ("203.0.113.9:5123", sent), None)
+    assert WebSocketLogRedactFilter().filter(ws) is True
+    assert ws.args[1] == expected
+    assert TOKEN not in ws.getMessage()
+
+
+# A line break sent as an escape: decoded, it would end the line and start one the client wrote.
+_FORGED = '127.0.0.1 - "GET /forged HTTP/1.1" 200'
+_FORGED_SENT = "127.0.0.1%20-%20%22GET%20/forged%20HTTP/1.1%22%20200"
+
+
+@pytest.mark.parametrize("sent, expected", [
+    (f"/vaults/abc%0D%0A{_FORGED_SENT}", f"/vaults/abc%0D%0A{_FORGED_SENT}"),
+    (f"/vaults/abc%0d%0a{_FORGED_SENT}", f"/vaults/abc%0D%0A{_FORGED_SENT}"),
+    (f"/vaults/abc%0A{_FORGED_SENT}?q=1", f"/vaults/abc%0A{_FORGED_SENT}?q"),
+    (f"/p/{TOKEN}%0D%0A{_FORGED_SENT}", "/p/<redacted>/forged%20HTTP/1.1%22%20200"),
+])
+def test_a_line_break_written_as_an_escape_stays_escaped_in_the_line(sent, expected):
+    # The path is decoded to be masked as the application routes it; it must be quoted again before it is
+    # written, or the escaped line break reaches the log as a real one and the rest reads as a second line.
+    rec = _access_record(sent)
+    assert AccessLogRedactFilter().filter(rec) is True
+    assert rec.args[2] == expected
+    line = rec.getMessage()
+    assert "\r" not in line and "\n" not in line and _FORGED not in line
+    assert TOKEN not in line
+    ws = logging.LogRecord("uvicorn.error", logging.INFO, "", 0, '%s - "WebSocket %s" [accepted]',
+                           ("203.0.113.9:5123", sent), None)
+    assert WebSocketLogRedactFilter().filter(ws) is True
+    assert ws.args[1] == expected
+    line = ws.getMessage()
+    assert "\r" not in line and "\n" not in line and _FORGED not in line
+    assert TOKEN not in line
 
 
 @pytest.mark.parametrize("target", READABLE_TARGETS)

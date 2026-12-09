@@ -7,6 +7,7 @@ the host command serves the admin surface. The setting is checked at start, and 
 serving ends every session.
 """
 import ast
+import asyncio
 import json
 import os
 import subprocess
@@ -230,12 +231,24 @@ def _call(app, method, path, body=b"{}"):
                  "raw_path": path.encode(), "query_string": b"", "root_path": "",
                  "headers": [(b"host", b"testserver"), (b"content-type", b"application/json")],
                  "client": ("127.0.0.1", 1234), "server": ("testserver", 80), "scheme": "http"}
+        answered = asyncio.Event()
+        handed = False
 
         async def receive():
-            return {"type": "http.request", "body": body, "more_body": False}
+            # The body once, then nothing until the client leaves, as a server does: a file response
+            # waits on receive() for that disconnect while it streams, so a receive() that answered at
+            # once every time would keep the file from ever being sent.
+            nonlocal handed
+            if not handed:
+                handed = True
+                return {"type": "http.request", "body": body, "more_body": False}
+            await answered.wait()
+            return {"type": "http.disconnect"}
 
         async def send(message):
             sent.append(message)
+            if message["type"] == "http.response.body" and not message.get("more_body", False):
+                answered.set()
 
         await app(scope, receive, send)
 

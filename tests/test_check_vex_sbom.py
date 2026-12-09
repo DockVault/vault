@@ -245,7 +245,7 @@ def test_the_image_scan_checks_the_vex_against_the_image_before_scanning():
     built = names.index("Build the image (amd64, local)")
 
     assert built < names.index(sbom["name"]) < names.index(check["name"]) < steps.index(grype)
-    assert sbom["uses"] == ("anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610")
+    assert sbom["uses"] == ("anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56")
     assert sbom["with"]["image"] == grype["with"]["image"] == "ghcr.io/dockvault/vault:v0.0.0-amd64"
     assert sbom["with"]["format"] == "spdx-json"
     assert sbom["with"]["syft-version"] == "v1.44.0"

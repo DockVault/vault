@@ -5,6 +5,7 @@ administration route, the answer a deployment without that route gives: 404 like
 405 or redirect the remaining routes make. Inside the rule nothing changes, and with both lists empty nothing changes
 at all. One Activity row per source in a window records an attempt.
 """
+import asyncio
 import json
 import uuid
 from pathlib import Path
@@ -49,12 +50,24 @@ def _call(method, path, *, client=INSIDE, host="testserver", headers=()):
                  "raw_path": path.encode(), "query_string": b"", "root_path": "",
                  "headers": [(b"host", host.encode()), (b"content-type", b"application/json"), *headers],
                  "client": (client, 40000), "server": ("testserver", 80), "scheme": "http"}
+        answered = asyncio.Event()
+        handed = False
 
         async def receive():
-            return {"type": "http.request", "body": b"{}", "more_body": False}
+            # The body once, then nothing until the client leaves, as a server does: a file response
+            # waits on receive() for that disconnect while it streams, and a second http.request there
+            # is refused by the middleware in between.
+            nonlocal handed
+            if not handed:
+                handed = True
+                return {"type": "http.request", "body": b"{}", "more_body": False}
+            await answered.wait()
+            return {"type": "http.disconnect"}
 
         async def send(message):
             sent.append(message)
+            if message["type"] == "http.response.body" and not message.get("more_body", False):
+                answered.set()
 
         await api.app(scope, receive, send)
 

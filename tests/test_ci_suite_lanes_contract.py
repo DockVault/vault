@@ -43,7 +43,7 @@ _SHARDS = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(_SHARDS)
 _SHARD_COUNT, _SECONDS = _SHARDS.load(_ROOT / ".github" / "suite-shards.json")
 
-_UPLOAD = "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a"
+_UPLOAD = "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9"
 _OFFLINE = "unit and not docker"
 # GitHub starts a step's script with these options on a Linux runner.
 _BASH = ["bash", "--noprofile", "--norc", "-eo", "pipefail"]
