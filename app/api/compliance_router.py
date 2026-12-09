@@ -1366,7 +1366,8 @@ def case_file_preview(case_id: uuid.UUID, file_id: uuid.UUID, request: Request, 
                       current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """Markdown, HTML or source of a file of the case, rendered and sanitised for the sandboxed preview
     (app/core/preview_render.py, as the vault's own preview). Recorded as a view. A render that does not finish
-    within its time limit is stopped and answers 400, as the vault's own preview that is not available."""
+    within its time limit is stopped, and one that finds no place among the renders that run at once in time is
+    not started; either answers 400, as the vault's own preview that is not available."""
     from fastapi.responses import JSONResponse
     from app.core import case_access
     from app.core.preview_render import PreviewNotAvailable, render_preview_document_within_limit

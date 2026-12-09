@@ -328,6 +328,31 @@ def test_the_preview_renders_an_ordinary_file_as_before_and_answers_a_slow_one_n
     assert _rows(db, "case_access_refused", "failure") == []
 
 
+def test_the_preview_answers_not_available_when_no_render_place_frees_in_time(db, people, storage, monkeypatch):
+    """At most one render runs per CPU the server may use (app/core/preview_render.py); one that finds no place within
+    its wait limit is not started and answers 400, as a rendered preview that is not available."""
+    import threading
+    import time
+
+    from app.core import preview_render as pr
+    places = threading.BoundedSemaphore(1)
+    monkeypatch.setattr(pr, "_places", places)
+    monkeypatch.setattr(pr, "PREVIEW_RENDER_WAIT_LIMIT_SECONDS", 0.5)
+    plain = _file(db, storage, people.v1, name="notes.md", content=b"# Notes\n\n*one*\n")
+    case = _case(db, people, _vaults(people.v1))
+    assert places.acquire(timeout=0)                              # every place is taken
+    try:
+        began = time.monotonic()
+        _, err = _call(cr.case_file_preview, case.id, plain.id, _request(), kind=None, x_case_unlock=None,
+                       current_user=people.uma, db=db)
+        took = time.monotonic() - began
+    finally:
+        places.release()
+    assert 0.45 <= took < 0.5 + 2.0, took
+    assert err.status_code == 400 and err.detail == "Rendered preview is not available for this file."
+    assert _rows(db, "case_access_refused", "failure") == []
+
+
 # --------------------------------------------------------------------------- unlocking a password vault
 
 @pytest.fixture

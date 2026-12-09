@@ -28,6 +28,9 @@ the parsers minutes (many links or images in one Markdown file, for one), and a 
 Python: a few such previews held every worker thread. So the render runs in a process of its own, started from
 this file, which is killed at :data:`PREVIEW_RENDER_TIME_LIMIT_SECONDS`; the preview then answers as one that is
 not available. The process also ends itself a little after the limit, so none outlives a server that went away.
+At most one render runs for each CPU the server may use (:func:`render_places`), so a render's time limit measures
+its own work, not its share of CPUs that many renders compete for; more renders wait for a place, at most
+:data:`PREVIEW_RENDER_WAIT_LIMIT_SECONDS`, and then answer the same.
 """
 
 from __future__ import annotations
@@ -294,8 +297,17 @@ def render_preview_document(
 #: answers :data:`PREVIEW_NOT_AVAILABLE`.
 PREVIEW_RENDER_TIME_LIMIT_SECONDS: float = 5.0
 
+#: How long a render waits, in seconds, for a place among the renders that run at once (one for each CPU the server
+#: may use, :func:`render_places`) before the preview answers :data:`PREVIEW_NOT_AVAILABLE`. The wait does not count
+#: against the render's time limit, which starts with its process: a request waits at most this and the time limit.
+PREVIEW_RENDER_WAIT_LIMIT_SECONDS: float = 5.0
+
 #: What a preview that is not rendered answers, in the words of the other rendered previews that are not available.
 PREVIEW_NOT_AVAILABLE: str = "Rendered preview is not available for this file."
+
+#: Where the system shows this process's control group, whose ``cpu.max`` (or ``cpu/cpu.cfs_quota_us`` and
+#: ``cpu/cpu.cfs_period_us`` in the first version) holds a container's CPU quota.
+_CGROUP_ROOT: str = "/sys/fs/cgroup"
 
 #: How much longer than its time limit a render process lets itself run before it ends itself: by the wall clock,
 #: and where the system has resource limits by its CPU time too. The server kills it at the limit; this ends one
@@ -345,24 +357,91 @@ def _end(process: subprocess.Popen) -> None:
     process.communicate()
 
 
+def _cgroup_cpu_quota(root: str) -> Optional[int]:
+    """The CPU quota of the control group under ``root``, in whole CPUs rounded up, or None when it has none or
+    it cannot be read. A container started with a CPU limit (``cpus: 2.0`` in the compose files) has one; the
+    interpreter's CPU count does not see it and counts every CPU of the host."""
+    try:
+        with open(os.path.join(root, "cpu.max"), encoding="ascii") as limits:
+            quota, period = limits.read().split()[:2]
+        if quota == "max":
+            return None
+        quota_us, period_us = int(quota), int(period)
+    except (OSError, ValueError):
+        try:
+            with open(os.path.join(root, "cpu", "cpu.cfs_quota_us"), encoding="ascii") as quota_file:
+                quota_us = int(quota_file.read())
+            with open(os.path.join(root, "cpu", "cpu.cfs_period_us"), encoding="ascii") as period_file:
+                period_us = int(period_file.read())
+        except (OSError, ValueError):
+            return None
+    if quota_us <= 0 or period_us <= 0:
+        return None
+    return max(1, math.ceil(quota_us / period_us))
+
+
+def render_places(cgroup_root: Optional[str] = None) -> int:
+    """How many renders run at once: one for each CPU this server may use, by its CPU affinity and, in a container
+    with a CPU limit, by that limit. Each render then has a CPU to itself, so its time limit measures its own work:
+    with more render processes than CPUs they shared them, and ordinary files that render well within the limit
+    alone passed it. More renders wait for a place, at most :data:`PREVIEW_RENDER_WAIT_LIMIT_SECONDS`."""
+    count_cpus = getattr(os, "process_cpu_count", os.cpu_count)
+    count = count_cpus() or 1
+    quota = _cgroup_cpu_quota(_CGROUP_ROOT if cgroup_root is None else cgroup_root)
+    if quota is not None:
+        count = min(count, quota)
+    return max(1, count)
+
+
+#: The places among the renders that run at once (:func:`render_places`), made at the first render.
+_places: Optional[threading.BoundedSemaphore] = None
+_places_lock = threading.Lock()
+
+
+def _render_places() -> threading.BoundedSemaphore:
+    global _places
+    if _places is None:
+        with _places_lock:
+            if _places is None:
+                _places = threading.BoundedSemaphore(render_places())
+    return _places
+
+
 def render_preview_document_within_limit(
-    text: str, filename: str, kind: Optional[str] = None, *, time_limit: Optional[float] = None
+    text: str, filename: str, kind: Optional[str] = None, *, time_limit: Optional[float] = None,
+    wait_limit: Optional[float] = None,
 ) -> Tuple[str, str]:
     """:func:`render_preview_document`, run in a process of its own that is killed at the time limit.
 
     Returns what :func:`render_preview_document` returns for the same arguments, byte for byte. Raises
     :class:`PreviewNotAvailable` when the render does not finish within ``time_limit`` seconds
-    (:data:`PREVIEW_RENDER_TIME_LIMIT_SECONDS` when not given), or when its process cannot start or fails; that
-    is logged once, without the file's content or its name. It holds the calling thread until the answer or the
-    limit, whichever is first, waiting on the process (not computing): an async caller runs it in a worker
-    thread, and that thread is free again at the limit.
+    (:data:`PREVIEW_RENDER_TIME_LIMIT_SECONDS` when not given), when it finds no place among the renders that run
+    at once within ``wait_limit`` seconds (:data:`PREVIEW_RENDER_WAIT_LIMIT_SECONDS` when not given), or when its
+    process cannot start or fails; that is logged once, without the file's content or its name. It holds the calling
+    thread until the answer or the limits, whichever is first, waiting (not computing): an async caller runs it in a
+    worker thread, and that thread is free again within the wait limit and the time limit.
     """
     limit = PREVIEW_RENDER_TIME_LIMIT_SECONDS if time_limit is None else float(time_limit)
+    wait = PREVIEW_RENDER_WAIT_LIMIT_SECONDS if wait_limit is None else float(wait_limit)
     text = text or ""
     resolved = _detect_kind(filename or "", kind)
     # One character past the cap is all the render process needs to truncate exactly as a render here would, and
     # it keeps the rest of a larger file off the pipe.
     request = json.dumps({"text": text[:MAX_PREVIEW_CHARS + 1], "filename": filename, "kind": kind})
+    places = _render_places()
+    if not places.acquire(timeout=wait):
+        _log.warning("A preview render found no free place within %g s: the %s preview was answered as not "
+                     "available", wait, resolved)
+        raise PreviewNotAvailable()
+    try:
+        return _render_in_a_process_of_its_own(request, limit, resolved, len(text))
+    finally:
+        places.release()
+
+
+def _render_in_a_process_of_its_own(request: str, limit: float, resolved: str, characters: int) -> Tuple[str, str]:
+    """One render in a process of its own, killed at ``limit``; the process is ended and waited for before this
+    returns or raises, so the caller's place is free only once its process is gone."""
     try:
         process = _start_render_process(_render_process_command(limit))
     except (OSError, ValueError) as exc:
@@ -374,7 +453,7 @@ def render_preview_document_within_limit(
     except subprocess.TimeoutExpired:
         _end(process)
         _log.warning("A preview render was stopped at its time limit of %g s (%s, %d characters): it was answered "
-                     "as not available", limit, resolved, len(text))
+                     "as not available", limit, resolved, characters)
         raise PreviewNotAvailable() from None
     except BaseException:
         _end(process)

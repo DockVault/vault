@@ -80,6 +80,19 @@ def _stop_left_over(started):
             process.communicate()
 
 
+def _set_places(monkeypatch, count):
+    """Renders run ``count`` at once for this test, whatever the host's CPUs."""
+    places = threading.BoundedSemaphore(count)
+    monkeypatch.setattr(pr, "_places", places)
+    return places
+
+
+def _assert_place_given_back(places):
+    """The one place of ``places`` is free again: the render gave it back however it ended."""
+    assert places.acquire(timeout=0), "the render kept its place"
+    places.release()
+
+
 # --------------------------------------------------------------------------- what an ordinary file renders to
 
 def test_the_fixture_holds_ten_ordinary_markdown_files_each_once():
@@ -148,6 +161,7 @@ def test_a_slow_markdown_file_answers_not_available_at_the_limit_and_says_so_onc
 
 
 def test_the_render_process_is_killed_at_the_limit_not_left_to_run(monkeypatch):
+    places = _set_places(monkeypatch, 1)
     started = _record_processes(monkeypatch)
     outcome = {}
 
@@ -169,6 +183,7 @@ def test_the_render_process_is_killed_at_the_limit_not_left_to_run(monkeypatch):
     finally:
         _stop_left_over(started)
         worker.join(10)
+    _assert_place_given_back(places)
 
 
 def test_an_error_while_waiting_ends_the_render_process(monkeypatch):
@@ -192,6 +207,7 @@ def test_an_error_while_waiting_ends_the_render_process(monkeypatch):
         return process
 
     monkeypatch.setattr(pr, "_start_render_process", start)
+    places = _set_places(monkeypatch, 1)
     try:
         with pytest.raises(Interrupted):
             pr.render_preview_document_within_limit(SLOW, "slow.md", time_limit=30)
@@ -199,6 +215,7 @@ def test_an_error_while_waiting_ends_the_render_process(monkeypatch):
         assert process.returncode is not None and not _still_running(process)
     finally:
         _stop_left_over(started)
+    _assert_place_given_back(places)
 
 
 def test_a_render_process_left_alone_ends_itself_after_its_own_limit(monkeypatch):
@@ -231,16 +248,201 @@ def test_a_render_process_gets_none_of_the_servers_environment(monkeypatch):
     ([sys.executable, "-I", "-c", "import sys; sys.exit(1)"], "exit code 1"),
     ([sys.executable, "-I", "-c", "print('not an answer')"], "could not be read"),
     ([sys.executable, "-I", "-c", "print('{\"html\": 1, \"kind\": \"markdown\"}')"], "could not be read"),
+    ([sys.executable, "-I", "-c", "print('{\"html\": \"<p>x</p>\", \"kind\": \"script\"}')"], "could not be read"),
     ([str(Path(sys.executable).parent / "no-such-interpreter")], "could not start"),
-], ids=["exit-code", "not-json", "wrong-shape", "cannot-start"])
+], ids=["exit-code", "not-json", "wrong-shape", "unknown-kind", "cannot-start"])
 def test_a_render_process_that_fails_answers_not_available_once_logged(monkeypatch, caplog, command, said):
     monkeypatch.setattr(pr, "_render_process_command", lambda time_limit: command)
+    places = _set_places(monkeypatch, 1)
     caplog.set_level(logging.DEBUG, logger=pr.__name__)
     with pytest.raises(pr.PreviewNotAvailable):
         pr.render_preview_document_within_limit("# secret heading", "secret-name.md", time_limit=30)
     messages = [record.getMessage() for record in caplog.records if record.name == pr.__name__]
     assert len(messages) == 1 and said in messages[0], messages
     assert "secret" not in messages[0], messages
+    _assert_place_given_back(places)
+
+
+def test_a_render_process_is_sent_the_file_up_to_one_character_past_the_cap_and_no_more(monkeypatch):
+    """The process truncates the text itself, so it needs no more than one character past the cap to truncate as a
+    render here would; the rest of a larger file (the routes read up to 2 MiB) stays off the pipe."""
+    reports_length = ("import json, sys; text = json.loads(sys.stdin.buffer.read())['text']; "
+                      "sys.stdout.write(json.dumps({'html': str(len(text)), 'kind': 'text'}))")
+    monkeypatch.setattr(pr, "_render_process_command", lambda time_limit: [sys.executable, "-I", "-c", reports_length])
+    places = _set_places(monkeypatch, 1)
+    big = "x" * (4 * pr.MAX_PREVIEW_CHARS)
+    assert pr.render_preview_document_within_limit(big, "big.txt", time_limit=30) == (
+        str(pr.MAX_PREVIEW_CHARS + 1), "text")
+    assert pr.render_preview_document_within_limit("small", "small.txt", time_limit=30) == ("5", "text")
+    _assert_place_given_back(places)
+
+
+# --------------------------------------------------------------------------- renders that run at once
+
+def test_no_more_render_processes_run_at_once_than_there_are_places(monkeypatch):
+    """With more render processes than CPUs they shared them, and an ordinary file that renders well within the limit
+    alone passed it; so at most one render runs per place (one per CPU the server may use), and more wait."""
+    _set_places(monkeypatch, 2)
+    started, others_running = [], []
+    real = pr._start_render_process
+    lock = threading.Lock()
+
+    def start(command):
+        with lock:
+            # A process's returncode is set once it is ended and waited for, before its render gives its place back.
+            others_running.append(sum(1 for process in started if process.returncode is None))
+            process = real(command)
+            started.append(process)
+        return process
+
+    monkeypatch.setattr(pr, "_start_render_process", start)
+    answers = []
+
+    def call():
+        try:
+            pr.render_preview_document_within_limit(SLOW, "slow.md", time_limit=1.0)
+        except pr.PreviewNotAvailable as exc:
+            answers.append(exc)
+
+    workers = [threading.Thread(target=call, daemon=True) for _ in range(4)]
+    try:
+        for worker in workers:
+            worker.start()
+        deadline = time.monotonic() + 2 * (1.0 + MARGIN) + MARGIN
+        for worker in workers:
+            worker.join(max(0.0, deadline - time.monotonic()))
+        assert not any(worker.is_alive() for worker in workers), "a render was still held"
+        assert len(answers) == 4 and len(started) == 4, (answers, started)
+        assert max(others_running) <= 1, f"render processes ran at once beyond the places: {others_running}"
+        assert not any(_still_running(process) for process in started)
+    finally:
+        _stop_left_over(started)
+        for worker in workers:
+            worker.join(10)
+
+
+def test_a_render_that_waited_for_a_place_still_has_its_whole_time_limit(monkeypatch):
+    """The time limit starts with the render's own process: a wait for a place does not use it up, so an ordinary
+    file behind a slow one renders as before."""
+    places = _set_places(monkeypatch, 1)
+    started = _record_processes(monkeypatch)
+    case = next(case for case in ORDINARY if case["name"] == "readme.md")
+    outcome = {}
+
+    def slow():
+        try:
+            pr.render_preview_document_within_limit(SLOW, "slow.md", time_limit=2.0)
+        except pr.PreviewNotAvailable as exc:
+            outcome["slow"] = exc
+
+    holder = threading.Thread(target=slow, daemon=True)
+    try:
+        holder.start()
+        deadline = time.monotonic() + 30
+        while not started and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert started, "the slow render did not start"
+        began = time.monotonic()
+        document, kind = pr.render_preview_document_within_limit(case["markdown"], case["name"], time_limit=2.0)
+        took = time.monotonic() - began
+        holder.join(2.0 + MARGIN)
+        assert not holder.is_alive()
+    finally:
+        _stop_left_over(started)
+        holder.join(10)
+    assert isinstance(outcome.get("slow"), pr.PreviewNotAvailable)
+    assert kind == "markdown" and document.encode("utf-8") == case["document"].encode("utf-8")
+    assert took >= 1.5, f"the ordinary render did not wait for the slow one's place ({took} s)"
+    assert len(started) == 2 and not any(_still_running(process) for process in started)
+    _assert_place_given_back(places)
+
+
+def test_a_render_that_finds_no_place_within_the_wait_limit_answers_not_available_without_a_process(
+        monkeypatch, caplog):
+    places = _set_places(monkeypatch, 1)
+    started = _record_processes(monkeypatch)
+    caplog.set_level(logging.DEBUG, logger=pr.__name__)
+    assert pr.PREVIEW_RENDER_WAIT_LIMIT_SECONDS == 5.0
+    assert places.acquire(timeout=0)                              # every place is taken
+    outcome = {}
+
+    def call():
+        began = time.monotonic()
+        try:
+            pr.render_preview_document_within_limit("# secret heading", "secret-name.md", wait_limit=0.5)
+        except pr.PreviewNotAvailable as exc:
+            outcome["answer"] = exc
+        outcome["took"] = time.monotonic() - began
+
+    worker = threading.Thread(target=call, daemon=True)
+    try:
+        worker.start()
+        worker.join(0.5 + MARGIN)
+        assert not worker.is_alive(), "the render waited for a place past its wait limit"
+    finally:
+        places.release()
+        worker.join(10)
+        _stop_left_over(started)
+    assert isinstance(outcome.get("answer"), pr.PreviewNotAvailable)
+    assert str(outcome["answer"]) == "Rendered preview is not available for this file."
+    assert 0.45 <= outcome["took"] < 0.5 + MARGIN, outcome["took"]
+    assert started == [], "a render process was started without a place"
+    messages = [record.getMessage() for record in caplog.records if record.name == pr.__name__]
+    assert len(messages) == 1 and "no free place within 0.5 s" in messages[0], messages
+    assert "secret" not in messages[0], messages
+    _assert_place_given_back(places)
+
+
+def test_an_ordinary_render_gives_its_place_back(monkeypatch):
+    places = _set_places(monkeypatch, 1)
+    case = next(case for case in ORDINARY if case["name"] == "table.md")
+    for _ in range(2):
+        document, _kind = pr.render_preview_document_within_limit(case["markdown"], case["name"], wait_limit=0)
+        assert document.encode("utf-8") == case["document"].encode("utf-8")
+    _assert_place_given_back(places)
+
+
+def test_the_places_are_made_once_at_the_first_render_from_the_cpus_the_server_may_use(monkeypatch):
+    monkeypatch.setattr(pr, "_places", None)
+    monkeypatch.setattr(pr, "render_places", lambda cgroup_root=None: 3)
+    places = pr._render_places()
+    assert pr._render_places() is places
+    assert all(places.acquire(timeout=0) for _ in range(3)) and not places.acquire(timeout=0)
+    for _ in range(3):
+        places.release()
+
+
+@pytest.mark.parametrize("files, quota", [
+    ({"cpu.max": "200000 100000\n"}, 2),                          # cpus: 2.0, as in the compose files
+    ({"cpu.max": "150000 100000\n"}, 2),                          # a part of a CPU counts as one
+    ({"cpu.max": "50000 100000\n"}, 1),
+    ({"cpu.max": "max 100000\n"}, None),                          # no limit
+    ({"cpu.max": "not a limit\n"}, None),
+    ({"cpu/cpu.cfs_quota_us": "300000\n", "cpu/cpu.cfs_period_us": "100000\n"}, 3),     # the first version
+    ({"cpu/cpu.cfs_quota_us": "-1\n", "cpu/cpu.cfs_period_us": "100000\n"}, None),
+    ({}, None),                                                   # no control group shown (not Linux)
+], ids=["two", "one-and-a-half", "half", "no-limit", "unreadable", "v1-three", "v1-no-limit", "none"])
+def test_a_containers_cpu_limit_is_read_from_its_control_group(tmp_path, files, quota):
+    for name, content in files.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(content, encoding="ascii")
+    assert pr._cgroup_cpu_quota(str(tmp_path)) == quota
+
+
+def test_renders_run_at_once_one_for_each_cpu_the_server_may_use(tmp_path, monkeypatch):
+    """The interpreter counts the host's CPUs (or those of its affinity); a container's CPU limit is lower."""
+    monkeypatch.setattr(os, "process_cpu_count", lambda: 12, raising=False)
+    limit = tmp_path / "cpu.max"
+    limit.write_text("200000 100000\n", encoding="ascii")
+    assert pr.render_places(str(tmp_path)) == 2
+    limit.write_text("max 100000\n", encoding="ascii")
+    assert pr.render_places(str(tmp_path)) == 12
+    limit.write_text("2400000 100000\n", encoding="ascii")
+    assert pr.render_places(str(tmp_path)) == 12                  # a limit above the CPUs it may use
+    monkeypatch.setattr(os, "process_cpu_count", lambda: None, raising=False)
+    monkeypatch.setattr(os, "cpu_count", lambda: None)
+    limit.write_text("max 100000\n", encoding="ascii")
+    assert pr.render_places(str(tmp_path)) == 1                   # nothing known: one at a time
 
 
 # --------------------------------------------------------------------------- the vault's route
@@ -339,6 +541,26 @@ def test_the_vaults_route_answers_a_slow_file_400_not_available_and_frees_its_sl
     assert audited == [], "nothing was shown, so no content access is recorded"
     assert stats["in_flight"] == 0, "its transfer slot was not given back"
     assert ticks >= 20, f"the event loop was held while the render ran ({ticks} ticks)"
+
+
+def test_the_vaults_route_answers_400_not_available_when_no_render_place_frees_in_time(monkeypatch):
+    from fastapi import HTTPException
+    places = _set_places(monkeypatch, 1)
+    started = _record_processes(monkeypatch)
+    monkeypatch.setattr(pr, "PREVIEW_RENDER_WAIT_LIMIT_SECONDS", 0.5)
+    case = next(case for case in ORDINARY if case["name"] == "readme.md")
+    assert places.acquire(timeout=0)                              # every place is taken
+    try:
+        answer, audited, stats, ticks, took = _vault_preview(monkeypatch, case["markdown"].encode("utf-8"),
+                                                               case["name"])
+    finally:
+        places.release()
+        _stop_left_over(started)
+    assert isinstance(answer, HTTPException), answer
+    assert answer.status_code == 400 and answer.detail == "Rendered preview is not available for this file."
+    assert took < 0.5 + MARGIN, took
+    assert started == [] and audited == [] and stats["in_flight"] == 0
+    assert ticks >= 10, f"the event loop was held while the render waited ({ticks} ticks)"
 
 
 def test_the_vaults_route_answers_an_ordinary_file_with_the_document_it_answered_before(monkeypatch):

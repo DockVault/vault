@@ -342,9 +342,15 @@ with 3.11), and a render in a thread of the server cannot be stopped: a few of t
 worker thread. The process is killed at the limit, the worker is free again, and the preview answers `400`
 "Rendered preview is not available for this file." (the raw text stays on the page); the server's
 log says so once, without the file's content or name. A render process gets none of the server's
-environment, and ends itself 5 seconds after its limit should the server go away. A vault's previews
-hold a transfer slot while they render, so at most `MAX_CONCURRENT_TRANSFERS` of these processes run
-at once for them; a compliance case's previews run on the synchronous routes.
+environment, and ends itself 5 seconds after its limit should the server go away.
+
+At most one render runs for each CPU the server may use: its CPU affinity, and in a container with a
+CPU limit that limit (`cpus: 2.0` in the compose files: two renders at once), in each server process.
+More renders than CPUs shared them, so ordinary files that render well within the limit alone passed
+it once a few ran together (measured on two CPUs: of 16 previews of a 128 KiB file at once, 7 were
+answered; with one render per CPU, 14). A render beyond that waits for a place, at most 5 seconds, and
+then answers the same `400`; its time limit starts with its own process, so a preview request waits at
+most 10 seconds in all. A vault's previews also hold a transfer slot while they wait and render.
 
 ## Request bodies
 
