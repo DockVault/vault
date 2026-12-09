@@ -14,12 +14,14 @@ check and the delete:
     has committed, and then finds no account to name as its auditor. Without the turn the case committed in between,
     and the delete met the auditor's key (500).
 
-And the other way round: a case asked for (app/core/cases.py request_case), or a hold placed (app/core/legal_holds.py
-place_hold_only), after its checks found the people it names and before it has the turn, while the deletion of one
-of them holds the turn. The step waits for the deletion to commit, then reads those people again and is refused,
-with nothing written: a person named, as one that does not exist (404); its auditor, as one whose right is not in
-force (403); a placer, as one who may not place a hold (403). Without the reading again, the case was written naming
-the person who was gone, or met the auditor's key as an error (a 500).
+And the other way round: a case asked for (app/core/cases.py request_case), a hold placed, confirmed or its release
+undone (app/core/legal_holds.py place_hold_only, confirm, undo_release), after its checks found the people it names
+and before it has the turn, while the deletion of one of them holds the turn. The step waits for the deletion to
+commit, then reads those people again and is refused, with nothing written: a person named, as one that does not
+exist (404); its auditor, as one whose right is not in force (403); a placer, as one who may not place a hold (403);
+whoever confirms or undoes, as one who may not act (403). Without the reading again, the case was written naming the
+person who was gone, or met the auditor's key, or the step's own (the confirmer, the audit row), as an error (a
+500).
 
 The deletions run as processes of their own, as web workers would; the steps run here.
 tests/test_deleting_a_case_auditor.py, tests/test_cases.py and tests/test_legal_holds.py cover the rest offline.
@@ -35,7 +37,7 @@ import textwrap
 import threading
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -88,6 +90,7 @@ def pg_url():
         else:
             pytest.skip("throwaway postgres never accepted a connection: %r" % last)
         m.Base.metadata.create_all(engine)
+        m.KeptBase.metadata.create_all(engine)      # the kept rows an undo of a release sets the purge time of
         engine.dispose()
         yield url
     finally:
@@ -461,3 +464,90 @@ def test_a_step_that_waits_for_the_deletion_of_someone_it_does_not_name_is_made(
     _waited_for_and_deleted(state)
     assert outcome == "made", outcome
     assert _cases_naming(pg_url, ids["cy"]) == 1 and _cases_naming(pg_url, ids["olga"]) == 1
+
+
+def _a_hold(url, ids, *, released: bool):
+    """A hold-only case ann placed on olga's vault at NOW, as the placing writes it: unconfirmed, or with
+    ``released`` confirmed by root and released a day later, its purge ten days after that. Its id."""
+    db = sessionmaker(bind=create_engine(url))()
+    try:
+        case = m.ComplianceCase(id=uuid.uuid4(), number="C-2026-1%03d" % secrets.randbelow(1000), status="hold_only",
+                                purpose="litigation_hold", legal_basis="legal_obligation", justification_enc="sealed",
+                                owner_note_enc="sealed", auditor_id=ids["ann"], auditor_username="ann",
+                                requested_at=NOW, hold_requested=True, access_days=0, created_at=NOW, updated_at=NOW)
+        db.add(case)
+        db.flush()
+        db.add(m.ComplianceCaseVault(case_id=case.id, vault_id=ids["vault"], vault_type_at_approval="standard",
+                                     owner_id_at_approval=ids["olga"], notice_written_at=NOW))
+        hold = m.LegalHoldVault(case_id=case.id, vault_id=ids["vault"], placed_by=ids["ann"], placed_by_username="ann",
+                                placed_at=NOW, confirm_by_deadline=NOW + timedelta(days=5))
+        if released:
+            hold.confirmed_at, hold.confirmed_by, hold.confirmed_by_username = NOW, ids["root"], "root"
+            hold.released_at, hold.released_by_username = NOW + timedelta(days=1), "ann"
+            hold.purge_after = NOW + timedelta(days=11)
+        db.add(hold)
+        db.commit()
+        return case.id
+    finally:
+        db.get_bind().dispose()
+        db.close()
+
+
+def _hold_as_it_is(url, case_id):
+    """(confirmed_by, released_at is set) of the case's hold, and the (action, user) of each audit row of a hold step
+    under the case."""
+    engine = create_engine(url)
+    try:
+        with engine.begin() as c:
+            confirmed_by, released = c.execute(text(
+                "SELECT confirmed_by, released_at IS NOT NULL FROM legal_hold_vaults WHERE case_id = :c"),
+                {"c": case_id}).one()
+            rows = c.execute(text("SELECT action, user_id FROM audit_logs WHERE case_id = :c AND action LIKE 'hold%' "
+                                  "ORDER BY action"), {"c": case_id}).all()
+        return confirmed_by, released, [tuple(r) for r in rows]
+    finally:
+        engine.dispose()
+
+
+def _hold_step(how):
+    """The step that names the administrator who takes it: confirming the case's hold, or undoing its release."""
+    if how == "confirm":
+        return lambda db, case_id, by: legal_holds.confirm(db, db.get(m.ComplianceCase, case_id),
+                                                            by=db.get(m.User, by), now=NOW + timedelta(hours=1))
+    return lambda db, case_id, by: legal_holds.undo_release(db, db.get(m.ComplianceCase, case_id),
+                                                             by=db.get(m.User, by), now=NOW + timedelta(days=2))
+
+
+@pytest.mark.docker
+@pytest.mark.parametrize("how", ["confirm", "undo"])
+def test_a_hold_step_whose_administrator_is_deleted_is_refused_once_it_has_its_turn(pg_url, tmp_path, monkeypatch,
+                                                                                     quiet, how):
+    """bea, an administrator, confirms ann's hold (or undoes its release); root deletes bea's account after the
+    step's checks found it, and the step waits for the deletion's turn. Mutation: the reading again in the turn taken
+    out of confirm (undo_release): the database's key refused the confirmation naming bea (the audit row naming her)
+    as an error (IntegrityError, a 500), caught."""
+    monkeypatch.setattr(legal_holds, "utcnow", lambda: NOW + timedelta(days=2))
+    ids = _step_people(pg_url)
+    case_id = _a_hold(pg_url, ids, released=how == "undo")
+    state = _deleted_while_the_step_waits(monkeypatch, pg_url, tmp_path, ids["bea"], ids["root"])
+    outcome = _take(pg_url, lambda db: _hold_step(how)(db, case_id, ids["bea"]))
+    _waited_for_and_deleted(state)
+    assert outcome == ("not_able", 403), outcome
+    assert _hold_as_it_is(pg_url, case_id) == (ids["root"] if how == "undo" else None, how == "undo", [])
+
+
+@pytest.mark.docker
+@pytest.mark.parametrize("how", ["confirm", "undo"])
+def test_a_hold_step_that_waits_for_the_deletion_of_someone_else_is_made(pg_url, tmp_path, monkeypatch, quiet, how):
+    """The control, on the same path: cy's account is deleted while bea's step waits for the turn; bea confirms the
+    hold (or undoes its release)."""
+    monkeypatch.setattr(legal_holds, "utcnow", lambda: NOW + timedelta(days=2))
+    ids = _step_people(pg_url)
+    case_id = _a_hold(pg_url, ids, released=how == "undo")
+    state = _deleted_while_the_step_waits(monkeypatch, pg_url, tmp_path, ids["cy"], ids["root"])
+    outcome = _take(pg_url, lambda db: _hold_step(how)(db, case_id, ids["bea"]))
+    _waited_for_and_deleted(state)
+    assert outcome == "made", outcome
+    action = "hold_confirmed" if how == "confirm" else "hold_release_undone"
+    assert _hold_as_it_is(pg_url, case_id) == (ids["bea"] if how == "confirm" else ids["root"], False,
+                                               [(action, ids["bea"])])

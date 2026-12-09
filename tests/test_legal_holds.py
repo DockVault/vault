@@ -220,9 +220,9 @@ def test_only_an_administrator_or_a_live_auditor_may_place_one(db, people, monke
     assert case.auditor_id == uma.id and case.grant_id == grant.id
 
 
-def _deleted_while_the_placing_waits_for_its_turn(monkeypatch, *who):
+def _deleted_while_the_step_waits_for_its_turn(monkeypatch, *who):
     """The turn of holds and deletions, granted only once a deletion of ``who`` that held it has committed: each
-    account is gone when the placing has the turn, after its checks found it.
+    account is gone when the step (a placing, a confirmation, an undo) has the turn, after its checks found it.
     tests/test_deleting_an_account_in_a_case_pg.py runs the real deletion and the wait on PostgreSQL."""
     real = holds.take_turn
 
@@ -240,7 +240,7 @@ def test_a_placer_whose_account_was_deleted_while_the_placing_waited_for_its_tur
     an account that was gone, and the database's key refused it as an error (a 500).
 
     Mutations: the reading again taken out, or moved before the turn: the case was written, caught."""
-    _deleted_while_the_placing_waits_for_its_turn(monkeypatch, people.ada)
+    _deleted_while_the_step_waits_for_its_turn(monkeypatch, people.ada)
     refused = _refused(holds.place_hold_only, db, people.ada, [people.v1.id], now=NOW, **TEXT)
     assert (refused.reason, refused.code) == (holds.NOT_ALLOWED, 403)
     db.rollback()
@@ -249,7 +249,7 @@ def test_a_placer_whose_account_was_deleted_while_the_placing_waited_for_its_tur
 
 def test_another_account_deleted_while_the_placing_waited_leaves_it_as_it_was(db, people, monkeypatch):
     """The control: bob's account deleted meanwhile; ada places the hold."""
-    _deleted_while_the_placing_waits_for_its_turn(monkeypatch, people.bob)
+    _deleted_while_the_step_waits_for_its_turn(monkeypatch, people.bob)
     case = _place(db, people.ada, [people.v1])
     assert case.auditor_id == people.ada.id and db.query(m.LegalHoldVault).count() == 1
 
@@ -573,6 +573,33 @@ def test_a_confirmation_takes_the_turn_of_holds_and_deletions_before_it_writes(d
     assert holds.standing(db, case.id)[0].confirmed_at is None
     (refused,) = [r for r in _rows(db, "hold_confirmed") if r.status == "failure"]
     assert refused.details["reason"] == holds.DELETION_RUNNING and refused.username == "operator@host"
+
+
+def test_a_confirmer_whose_account_was_deleted_while_the_confirmation_waited_for_its_turn_is_refused(
+        db, people, monkeypatch):
+    """The confirmation names its confirmer (confirmed_by, and the audit row): an administrator's account deleted
+    while the confirmation waited for the turn is refused as one who may not act, and nothing is confirmed. Before,
+    the holds were confirmed by an account that was gone, and the database's key refused that as an error (a 500).
+
+    Mutations: the reading again taken out, or moved before the turn: the holds were confirmed, caught."""
+    case = _place(db, people.ada, [people.v1, people.v2])
+    _deleted_while_the_step_waits_for_its_turn(monkeypatch, people.bob)
+    refused = _refused(holds.confirm, db, case, by=people.bob, now=NOW)
+    assert (refused.reason, refused.code) == ("not_able", 403)
+    assert holds.text(refused.reason) == "only an active administrator who is not locked can do this"
+    db.rollback()
+    assert [h.confirmed_at for h in holds.standing(db, case.id)] == [None, None]
+    assert _rows(db, "hold_confirmed") == []
+
+
+def test_another_account_deleted_while_the_confirmation_waited_leaves_it_as_it_was(db, people, monkeypatch):
+    """The control: carl's account deleted meanwhile; bob confirms the holds."""
+    carl = _user(db, "carl")
+    case = _place(db, people.ada, [people.v1, people.v2])
+    _deleted_while_the_step_waits_for_its_turn(monkeypatch, carl)
+    assert holds.confirm(db, case, by=people.bob, now=NOW) == 2
+    db.commit()
+    assert [h.confirmed_by for h in holds.standing(db, case.id)] == [people.bob.id, people.bob.id]
 
 
 def test_run_as_a_program_the_tool_looks_its_case_steps_up_in_the_module_they_register_in():
@@ -1042,6 +1069,45 @@ def test_an_undo_locks_the_vaults_then_reads_the_purge_time_again(db, people, mo
     assert locked == [[str(people.v1.id)]]
     db.rollback()
     assert holds.standing(db, case.id) == []
+
+
+def _released(db, people):
+    """ada's hold on olga's first vault, confirmed by bob at NOW and released by ada a day later; the release's
+    time."""
+    case = _place(db, people.ada, [people.v1])
+    holds.confirm(db, case, by=people.bob, now=NOW)
+    released = NOW + timedelta(days=1)
+    holds.release(db, case, by=people.ada, reason="r", now=released)
+    db.commit()
+    return case, released
+
+
+def test_whoever_undoes_a_release_deleted_while_the_undo_waited_for_its_turn_is_refused(db, people, monkeypatch,
+                                                                                        clock_after_placing):
+    """The undo names whoever undoes it in its audit row: an administrator's account deleted while the undo waited
+    for the turn is refused as one who may not act, and the hold stays released. Before, the hold stood again on an
+    undo by an account that was gone, and the database's key refused its audit row as an error (a 500).
+
+    Mutations: the reading again taken out, or moved before the turn: the hold stood again, caught."""
+    case, released = _released(db, people)
+    _deleted_while_the_step_waits_for_its_turn(monkeypatch, people.bob)
+    refused = _refused(holds.undo_release, db, case, by=people.bob, now=released + timedelta(days=6))
+    assert (refused.reason, refused.code) == ("not_able", 403)
+    db.rollback()
+    assert holds.standing(db, case.id) == [] and _rows(db, "hold_release_undone") == []
+    assert holds.last_release(db, case.id)[0].purge_after is not None
+
+
+def test_another_account_deleted_while_the_undo_waited_leaves_it_as_it_was(db, people, monkeypatch,
+                                                                           clock_after_placing):
+    """The control: carl's account deleted meanwhile; bob undoes the release."""
+    carl = _user(db, "carl")
+    case, released = _released(db, people)
+    _deleted_while_the_step_waits_for_its_turn(monkeypatch, carl)
+    assert holds.undo_release(db, case, by=people.bob, now=released + timedelta(days=6)) == 1
+    db.commit()
+    (row,) = holds.standing(db, case.id)
+    assert row.confirmed_by == people.bob.id and row.purge_after is None
 
 
 def test_a_lapse_is_not_undone(db, people):

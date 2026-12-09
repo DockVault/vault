@@ -763,6 +763,11 @@ def confirm(db, case, *, by=None, now: Optional[datetime] = None) -> int:
     keeps the turn too long."""
     now = now or utcnow()
     take_turn(db, shared=False)
+    # The confirmer's account, deleted while the step waited for the turn, is refused here as one who may not act
+    # (decider_refusal's words), rather than met by the database as an error: confirmed_by and the audit row name it
+    # (accounts_gone).
+    if by is not None and accounts_gone(db, [by.id]):
+        raise HoldRefused("not_able", code=403)
     name = by.username if by is not None else HOST_OPERATOR
     count = 0
     confirmed = []
@@ -931,6 +936,10 @@ def undo_release(db, case, *, by, now: Optional[datetime] = None) -> int:
     restored over kept rows a purge has already taken."""
     now = now or utcnow()
     take_turn(db, shared=False)
+    # Whoever undoes it, their account deleted while the step waited for the turn, is refused here as one who may not
+    # act, as at a confirmation: the audit row names them.
+    if accounts_gone(db, [by.id]):
+        raise HoldRefused("not_able", code=403)
     holds = last_release(db, case.id)
     _lock_vaults(db, [h.vault_id for h in holds])
     at = max(now, utcnow())
