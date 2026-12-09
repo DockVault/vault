@@ -517,6 +517,24 @@ def test_a_page_that_cannot_finish_a_providers_answer_is_never_left_holding(page
     assert any(f["hold"] for f in _frames(page)), "the screen was not held before the page's scripts ran"
 
 
+@pytest.mark.ui
+def test_a_hand_out_link_the_page_cannot_follow_is_never_left_holding(page: Page):
+    """A link an organisation hands out holds the screen before the first paint, and the single sign-on script then did
+    not load, so nothing can start the provider: the screen is as it always is, with the form, and no sign-in was
+    started."""
+    _watch(page, "v2", DESKTOP)
+    page.route(re.compile(r".*/static/js/sso\.js.*"), lambda route: route.fulfill(status=404, body=""))
+    start = []
+    page.route("**/auth/sso/*/start", lambda route: start.append(route))
+    page.goto(f"/?sso={PROVIDER}")
+    page.wait_for_function("() => document.documentElement.hasAttribute('data-sign-in-ready')", timeout=30000)
+    expect(page.locator("#username")).to_be_visible()
+    expect(page.locator("#sign-in-hold")).to_be_hidden()
+    assert page.evaluate("() => document.documentElement.hasAttribute('data-sign-in-hold')") is False
+    assert any(f["hold"] for f in _frames(page)), "the screen was not held before the page's scripts ran"
+    assert start == []
+
+
 # --------------------------------------------------------------------------- ui lane: every way in, on one short page
 
 _NAMES = ["Company sign-in", "Contractors", "Northwind Traders Single Sign-On", "Suppliers", "Auditors"]
