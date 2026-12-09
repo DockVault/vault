@@ -55,6 +55,33 @@ Treat `.env` and the backups as the most sensitive things you hold.
   [Sign-in](#sign-in-passkeys-and-single-sign-on).
 - **Keep the images current** with `dockvault.py update`, and read the upgrade notes of each release.
 
+## Post-quantum HTTPS
+
+**What the vault does itself.** Where the vault serves HTTPS itself (`API_USE_HTTPS=true`, which
+`deploy/docker-compose.secure.yml` sets), the image's OpenSSL (3.5 or later) agrees each connection's keys with
+the hybrid post-quantum exchange `X25519MLKEM768` (ML-KEM-768 with X25519) whenever the browser offers it; current
+Chrome, Edge and Firefox offer it first. There is nothing to set. A client without it still connects, with a
+classical exchange.
+
+**Behind a reverse proxy, the proxy decides.** The browser agrees its keys with the proxy, not with the vault, so
+the proxy must offer `X25519MLKEM768` itself. A proxy built on OpenSSL 3.5 or later, or on Go 1.24 or later (Caddy
+2.10 and later), offers it unless its configuration names the groups itself: a list of curves or groups that
+names only classical ones, such as an nginx `ssl_ecdh_curve` line, turns it off.
+
+**How to check.** While the deployment runs, `python dockvault.py status` asks the vault's own HTTPS port (the
+address `WEB_BIND` and `WEB_HOST_PORT` publish) with a client that offers `X25519MLKEM768` and nothing else, and
+prints an `HTTPS key exchange:` line: the exchange it agreed, or that the port refused it and chose a classical
+group when asked again. It checks the vault, never the proxy; where the vault serves plain HTTP behind a proxy, the
+line says it could not check. To check the address people use (the proxy's), run OpenSSL 3.5 or later from any
+machine:
+
+```bash
+openssl s_client -connect vault.example.com:443 -groups X25519MLKEM768 </dev/null
+```
+
+It connects only if the server agrees `X25519MLKEM768`, and fails with a handshake failure otherwise. A browser
+tells you too: in Chrome's developer tools, the Security panel names the key exchange of the page's connection.
+
 ## Sign-in: passkeys and single sign-on
 
 Both are set under Settings, Sign-in methods. Each change there is saved on its own and asks for the
