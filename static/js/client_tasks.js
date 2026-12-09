@@ -168,7 +168,8 @@ const ClientTasks = (() => {
         const code = answer && answer.status === 409 && answer.data && answer.data.code;
         if (code === 'lease_lost' || code === 'lease_held') return 'elsewhere';
         if (code === 'generation_old' || code === 'generation_unknown') return 'generation-old';
-        if (code === 'finished') return 'done';
+        // Finished meanwhile: as the server says it finished (an administrator may have cancelled it).
+        if (code === 'finished') return FINISHED.includes(answer.data.state) ? answer.data.state : 'done';
         return 'stopped';
     }
 

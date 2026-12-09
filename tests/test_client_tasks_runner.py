@@ -650,6 +650,23 @@ module.exports = async ({ ClientTasks, server }) => {
     assert (r["again"]["status"], r["again"]["blocks"], r["again"]["dropped"]) == ("waiting", True, None)
 
 
+def test_a_unit_finished_meanwhile_shows_as_the_server_says_it_finished(tmp_path):
+    out = _node(tmp_path, """
+module.exports = async ({ ClientTasks, server }) => {
+    const runner = ClientTasks.createRunner({ handlers: [handler] });
+    const seen = [];
+    for (const data of [{ code: 'finished', state: 'cancelled' }, { code: 'finished', state: 'skipped' },
+                        { code: 'finished' }]) {
+        const s = server({ tasks: [%s], lease: () => ({ status: 409, data }) });
+        await runner.at('sign-in', { request: s.request });
+        seen.push(runner.state().tasks[0].status);
+    }
+    return seen;
+};
+""" % _task())
+    assert out["result"] == ["cancelled", "skipped", "done"]
+
+
 def test_a_failure_is_reported_with_its_code_and_a_bad_code_as_the_handlers(tmp_path):
     out = _node(tmp_path, """
 module.exports = async ({ ClientTasks, server }) => {
