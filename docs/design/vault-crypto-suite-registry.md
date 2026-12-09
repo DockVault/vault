@@ -216,6 +216,13 @@ Its behaviour is unchanged by being a view: the same constants, the same sets, t
 `docs/design/vault-crypto-providers.md` describes them. Apart from the registry, its readers and
 views, only the providers write a suite's name.
 
+**Stores.** `app/core/crypto_stores.py` lists, as data, every column that holds a wrapped key or a key
+envelope, with the registry kinds it holds and how it tells its suite: by a label beside the value, or
+by the value's own header (its version and purpose bytes, or its version member). Code that must reach
+every stored wrap, such as a count by suite, reads that list instead of knowing the tables. Columns
+that look like stores and are not, such as sealed secrets and sealed text, are listed beside it with
+the kind of what they hold.
+
 ## 9. Changing the registry
 
 **Adding a suite** of an existing kind touches: the registry file, the copy inside
@@ -224,7 +231,8 @@ and `IN_USE`, a reserved one in `PINNED` and `RESERVED_ALGS`), and the code that
 suite, if it is not reserved. Neither reader changes, and no view changes: a test adds a suite to a copy of
 the registry and shows both readers and the key-wrap view take it with no code edit.
 
-**Adding a kind** is a line in `kinds`. A view that serves the kind is code.
+**Adding a kind** is a line in `kinds`. A view that serves the kind is code. A kind that protects a
+key, and any new column that stores one, also needs its entry in `app/core/crypto_stores.py`.
 
 **Changing a status** is a change to the file, held to the same bar as any release change, and it
 follows the order that keeps stored data readable: a reader ships one release before any writer can
@@ -248,3 +256,4 @@ summary and its components' specs may still be made more exact.
 | `tests/test_key_wrap_algorithms_registry_view.py` | Every constant and set of `key_wrap_algorithms`, and `classify()` over every label and a set of unknown values, pinned to the values the module had before it became a view. |
 | `tests/test_crypto_suites_sign_in.py` | The passkey algorithms of the settings, the service, the routes and the configuration default, the algorithms a provider may sign its tokens with, and the PKCE method the vault sends and checks are each exactly the registry's, whichever side moves; each suite's RSA key floor is the code's; a key of each listed passkey algorithm is registered and signs in. |
 | `tests/test_crypto_suites_new_entry.py` | A suite added to a copy of the registry, and a new kind, reach both readers and the key-wrap view with no code edit: a wrap of each of the three kinds the view serves is accepted as that kind and no other, and moving a kind's writer to it moves that kind's written label alone; a second writer for a kind is refused. |
+| `tests/test_crypto_stores.py` | Every model column a rule marks by its name as one that may hold wrapped material is a store in `crypto_stores`, a store's label column, or named as not a store; every kind named is a registry kind, and every kind that protects a key has a store; every label the code writes into a store is a registry label of one of its kinds; each header store's purpose byte is its kind's, and the server checks that byte where it checks one. |
