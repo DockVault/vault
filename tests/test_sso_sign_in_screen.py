@@ -68,10 +68,12 @@ SSO_JS = ROOT / "static" / "js" / "sso.js"
 # The sign-in screen's single sign-on, as shipped; a name that is not in app.js is left out (and its test fails on
 # what the page does, not on a missing name).
 _SHIPPED = ("_el", "_showReasonNote", "_showLoginError", "_signInOriginElsewhere", "_addressFixable", "_noteSignInOrigin",
-            "_ssoReturnTo", "_initSsoSignIn", "_ssoStartHandOut", "_ssoOnSignInScreen", "_ssoSignInBackToASignedInPage",
-            "_ssoResume")
-_STATE = ("_hashForSignIn", "_passwordStage")
-_CONSTANTS = ("SSO_BACK_SIGNED_OUT", "SSO_BACK_NOT_CHECKED", "_SSO_BACK_OF_A_SESSION")
+            "_ssoReturnTo", "_signInHold", "_signInHoldEnd", "_ssoSignInCameBack", "_ssoProviderLabel",
+            "_initSsoSignIn", "_ssoStartHandOut", "_takeSsoFinishing", "_ssoReloadedNote", "_ssoOnSignInScreen",
+            "_ssoSignInBackToASignedInPage", "_ssoResume")
+_STATE = ("_hashForSignIn", "_passwordStage", "_replacing", "_pageGoing")
+_CONSTANTS = ("SSO_BACK_SIGNED_OUT", "SSO_BACK_NOT_CHECKED", "_SSO_BACK_OF_A_SESSION", "SSO_FINISHING_KEY",
+              "SSO_BUTTONS_IN_VIEW")
 
 
 def _function(js, name):
@@ -239,6 +241,77 @@ out({ kids, heading: heading && heading.textContent, buttons, shown,
     assert rule and "border-top: 1px solid var(--surface-3)" in rule.group(1), rule
     for skin in ("theme.css", "ui-v2.css"):
         assert "--surface-3:" in (ROOT / "static" / "css" / skin).read_text(encoding="utf-8"), skin
+
+
+FIVE = TWO + [{"id": f"{n}{n}{n}{n}{n}{n}{n}{n}-{n}{n}{n}{n}-4{n}{n}{n}-8{n}{n}{n}-{n * 12}", "label": label,
+               "kind": "oidc", "icon": "generic", "order": int(n)}
+              for n, label in (("3", "Partners"), ("4", "Suppliers"), ("5", "Auditors"))]
+
+
+@pytest.mark.parametrize("count, password, in_view, waiting", [
+    (1, "visible", ["Company sign-in"], None),
+    (2, "visible", ["Company sign-in", "Contractors"], None),
+    (3, "visible", ["Company sign-in", "Contractors"], ["Partners"]),
+    (5, "visible", ["Company sign-in", "Contractors"], ["Partners", "Suppliers", "Auditors"]),
+    (5, "link", ["Company sign-in", "Contractors", "Partners", "Suppliers", "Auditors"], None),
+])
+def test_more_than_two_providers_wait_behind_more_ways_to_sign_in_unless_the_page_leads_with_them(
+        count, password, in_view, waiting):
+    """The sign-in page shows two provider buttons at once, in the administrator's order; any more wait behind "More
+    ways to sign in", a button that shows and hides them in the box after it and says which it does (aria-expanded,
+    aria-controls). A page that leads with the providers (the password form behind its link) shows them all."""
+    got = _node(r"""
+_initSsoSignIn({ methods: { password: PASSWORD, providers: PROVIDERS } });
+const toggle = ssoBox.children.find((c) => c.classList.contains('sso-sign-in-more-toggle')) || null;
+const rest = document.getElementById('sso-sign-in-more');
+const state = () => ({ expanded: toggle.getAttribute('aria-expanded'), hidden: rest.hidden });
+const result = {
+    kids: ssoBox.children.map((c) => c.localName + (c.id ? '#' + c.id : '')),
+    inView: ssoBox.children.filter((c) => c.classList.contains('sso-sign-in-btn')).map((b) => b.textContent),
+    waiting: rest ? rest.children.map((b) => b.textContent) : null,
+    toggle: toggle && { text: toggle.textContent, type: toggle.type, controls: toggle.getAttribute('aria-controls'),
+                        provider: toggle.classList.contains('sso-sign-in-btn') },
+};
+if (toggle) {
+    result.closed = state();
+    toggle.click();
+    result.opened = state();
+    toggle.click();
+    result.closedAgain = state();
+}
+out(result);
+""".replace("PROVIDERS", json.dumps(FIVE[:count])).replace("PASSWORD", json.dumps(password)))
+    assert got["inView"] == in_view, got
+    assert got["waiting"] == waiting, got
+    if waiting is None:
+        assert got["toggle"] is None and got["kids"] == ["p#sso-sign-in-heading"] + ["button"] * len(in_view), got
+        return
+    assert got["kids"] == ["p#sso-sign-in-heading", "button", "button", "button", "div#sso-sign-in-more"], got
+    assert got["toggle"] == {"text": "More ways to sign in", "type": "button", "controls": "sso-sign-in-more",
+                             "provider": False}, got
+    assert got["closed"] == {"expanded": "false", "hidden": True}, got
+    assert got["opened"] == {"expanded": "true", "hidden": False}, got
+    assert got["closedAgain"] == got["closed"], got
+
+
+def test_a_provider_behind_more_ways_to_sign_in_starts_as_any_other():
+    """A provider shown from behind "More ways to sign in" starts its own sign-in; while the page leaves, every button
+    of the box waits (the other providers and the one that opened them), and a start that fails gives them back."""
+    got = _node(r"""
+_initSsoSignIn({ methods: { password: 'visible', providers: PROVIDERS } });
+const third = PROVIDERS[2];
+answers['POST /api/auth/sso/' + third.id + '/start'] = { status: 503, json: { detail: 'Partners is not answering.' } };
+ssoBox.children.find((c) => c.classList.contains('sso-sign-in-more-toggle')).click();
+const button = document.getElementById('sso-sign-in-more').children[0];
+button.click();
+const waiting = ssoBox.querySelectorAll('button').map((b) => !!b.disabled);
+await settle();
+out({ name: button.textContent, starts: sent.filter((s) => s.url.endsWith('/start')).map((s) => s.url), waiting,
+      after: ssoBox.querySelectorAll('button').map((b) => !!b.disabled), note: note() });
+""".replace("PROVIDERS", json.dumps(FIVE)))
+    assert got["name"] == "Partners" and got["starts"] == [f"/api/auth/sso/{FIVE[2]['id']}/start"], got
+    assert got["waiting"] == [True] * 6 and got["after"] == [False] * 6, got
+    assert got["note"] == {"text": "Partners is not answering.", "shown": True}, got
 
 
 def _start_body(loaded_with: str, *, set_after_drawing: bool = False, hand_out: bool = False) -> dict:
@@ -466,3 +539,198 @@ out({ elsewhere, same: { text: originNote.textContent, hidden: originNote.hidden
                  f"opened it at {here['origin']}.")
     assert got["elsewhere"] == {"text": said, "hidden": False, "link": THERE + "/"}
     assert got["same"] == {"text": "", "hidden": True}
+
+
+# --------------------------------------------------------------------------- the screen while a sign-in goes on
+
+# The sign-in screen's hold (index.html #sign-in-hold) inside the screen, with the form, as the page has them.
+_HOLD = r"""
+const loginScreen = document.createElement('div'); loginScreen.id = 'login-screen';
+document.body.appendChild(loginScreen);
+const holdBox = document.createElement('div'); holdBox.id = 'sign-in-hold'; loginScreen.appendChild(holdBox);
+const holdText = document.createElement('p'); holdText.id = 'sign-in-hold-text'; holdBox.appendChild(holdText);
+loginScreen.appendChild(form);
+const root = document.documentElement;
+const held = () => ({ kind: root.getAttribute('data-sign-in-hold'), text: holdText.textContent });
+// What the screen showed while the server had not answered yet: the hold, and the tab's note of a sign-in finishing.
+const during = [];
+const realFetch = global.fetch;
+global.fetch = async (url, options) => {
+    during.push(Object.assign({ url, finishing: store.dv_sso_finishing ? JSON.parse(store.dv_sso_finishing) : null },
+                              held()));
+    if (THROWS && url === '/api/auth/finish') throw new TypeError('Failed to fetch');
+    return realFetch(url, options);
+};
+"""
+
+
+def _held(scenario: str, *, throws: bool = False, reasons=None) -> dict:
+    return _node(_HOLD.replace("THROWS", "true" if throws else "false") + scenario, reasons)
+
+
+_STARTED = r"""
+answers['POST /api/auth/sso/p-1/start'] = { status: 200, json: { authorization_url: 'https://idp.example.org/a' } };
+await window.Sso.startSignIn('p-1', { label: 'Contoso' });
+const flow = JSON.parse(store.dv_sso_flow);
+during.length = 0;
+"""
+
+
+@pytest.mark.parametrize("answer", ["refused", "unreachable"])
+def test_a_providers_answer_is_finished_under_the_hold_and_a_refusal_shows_the_form_with_why(answer):
+    """The provider sent the browser back with a sign-in's code: the screen says the sign-in is going on, with the
+    provider's name the flow kept (never sent to the server), until the server answers. Refused, or not reached, the
+    screen is as it was, with what went wrong; the tab's note of a sign-in finishing is gone."""
+    got = _held(_STARTED + r"""
+answers['POST /api/auth/finish'] = { status: 400, json: { detail: 'That sign-in has expired. Start again.' } };
+root.setAttribute('data-sign-in-hold', 'back');           // as auth-boot.js leaves it, before the first paint
+await _ssoOnSignInScreen(arrive('#sso=code-1'));
+const start = sent.find((s) => s.url === '/api/auth/sso/p-1/start');
+out({ flow, startBody: start.body, during: during.filter((d) => d.url === '/api/auth/finish'), after: held(),
+      note: note(), finishing: store.dv_sso_finishing || null, passkey });
+""", throws=answer == "unreachable")
+    assert got["flow"]["label"] == "Contoso" and set(got["startBody"]) == {"verifier_hash"}, got
+    [during] = got["during"]
+    assert during["kind"] == "back" and during["text"] == "Signing you in with Contoso…", during
+    assert during["finishing"]["label"] == "Contoso" and isinstance(during["finishing"]["at"], (int, float)), during
+    assert got["after"]["kind"] is None, got
+    said = ("That sign-in has expired. Start again." if answer == "refused"
+            else "This sign-in could not be finished. Start again.")
+    assert got["note"] == {"text": said, "shown": True}, got
+    assert got["finishing"] is None and got["passkey"][-1] == "go", got
+
+
+@pytest.mark.parametrize("then, kept", [
+    ("step", False),            # the password or the second factor: the page shows that step
+    ("fell", False),            # signed in, but the session could not be opened: the screen as it was
+    ("app", True),              # the app is shown (showScreen ends it with the screen)
+    ("new page", True),         # a page that ended a session: a new page opens it, and this one goes as it is
+])
+def test_what_follows_a_providers_answer_ends_the_hold_or_keeps_it_while_the_page_goes(then, kept):
+    got = _held(_STARTED + r"""
+answers['POST /api/auth/finish'] = { status: 200, json: { access_token: 'new-token' } };
+_passkeySignInAnswer = async () => {
+    if (THEN === 'app') authToken = 'new-token';
+    if (THEN === 'new page') { authToken = null; _replacing = true; }
+};
+root.setAttribute('data-sign-in-hold', 'back');
+await _ssoOnSignInScreen(arrive('#sso=code-1'));
+out({ after: held(), note: note(), finishing: store.dv_sso_finishing || null });
+""".replace("THEN", json.dumps(then)))
+    assert (got["after"]["kind"] == "back") is kept, got
+    assert got["note"] == {"text": "", "shown": False} and got["finishing"] is None, got
+
+
+@pytest.mark.parametrize("fragment", ["#sso-error=no_account", "#sso-linked=abc", "#sso=abc"])
+def test_anything_but_a_sign_in_this_tab_started_shows_the_screen_with_its_note(fragment):
+    """auth-boot.js holds the screen only for a sign-in's code with this tab's flow; whatever else came back is said
+    on the screen as it is (here a refusal, a link of a session, and a code with no flow in this tab)."""
+    got = _held(r"""
+answers['GET /api/auth/sso/reasons'] = { status: 200, json: { reasons: REASONS } };
+root.setAttribute('data-sign-in-hold', 'back');
+await _ssoOnSignInScreen(arrive(FRAGMENT));
+out({ after: held(), note: note(), posts: sent.filter((s) => s.method === 'POST').length });
+""".replace("FRAGMENT", json.dumps(fragment)), reasons=_server_reasons())
+    assert got["after"]["kind"] is None and got["note"]["shown"] is True and got["posts"] == 0, got
+
+
+@pytest.mark.parametrize("answer", ["leaves", "refused"])
+def test_a_hand_out_link_says_where_it_is_taking_the_person_until_the_page_goes(answer):
+    """A hand-out link (/?sso=<provider>): the screen says it is taking the person to the provider, named as the
+    policy lists it once it is read, and the flow keeps that name for the way back. The page then goes with the
+    screen as it is; a start the server refuses shows the form again, with why."""
+    got = _held(r"""
+const first = PROVIDERS[0].id;
+answers['GET /api/auth/policy'] = { status: 200, json: { methods: { providers: PROVIDERS } } };
+answers['POST /api/auth/sso/' + first + '/start'] = REFUSED
+    ? { status: 409, json: { detail: 'Signing in through Company sign-in is turned off.' } }
+    : { status: 200, json: { authorization_url: 'https://idp.example.org/a' } };
+_ssoStartHandOut(first);
+const first_seen = held();
+await settle();
+const start = sent.find((s) => s.method === 'POST');
+out({ first_seen, during: during.filter((d) => d.url.endsWith('/start')), body: start.body, after: held(), left,
+      note: note(), label: store.dv_sso_flow ? JSON.parse(store.dv_sso_flow).label : null });
+""".replace("PROVIDERS", json.dumps(TWO)).replace("REFUSED", "true" if answer == "refused" else "false"))
+    assert got["first_seen"] == {"kind": "out", "text": "Taking you to your organisation's sign-in…"}, got
+    [during] = got["during"]
+    assert during["kind"] == "out" and during["text"] == "Taking you to Company sign-in…", during
+    assert "label" not in got["body"], got                      # the name stays in the tab
+    if answer == "leaves":
+        assert got["left"] == ["https://idp.example.org/a"] and got["after"]["kind"] == "out", got
+        assert got["label"] == "Company sign-in" and got["note"]["shown"] is False, got
+    else:
+        assert got["left"] == [] and got["after"]["kind"] is None, got
+        assert got["note"] == {"text": "Signing in through Company sign-in is turned off.", "shown": True}, got
+
+
+@pytest.mark.parametrize("answer", ["leaves", "refused"])
+def test_a_providers_button_says_where_it_is_taking_the_person_and_a_refusal_gives_the_button_back(answer):
+    """A press on a provider's button: the form goes out of sight with the button, so the screen says where the page
+    is going and the keyboard's place moves to that sentence. The page then goes as it is; a start that fails shows
+    the form again with why, the buttons usable and the keyboard's place back on the button pressed."""
+    got = _held(r"""
+const first = PROVIDERS[0].id;
+answers['POST /api/auth/sso/' + first + '/start'] = REFUSED
+    ? { status: 503, json: { detail: 'Company sign-in is not answering. Try again in a moment.' } }
+    : { status: 200, json: { authorization_url: 'https://idp.example.org/a' } };
+_initSsoSignIn({ methods: { providers: PROVIDERS } });
+const button = ssoBox.querySelectorAll('button')[0];
+button.focus();
+button.click();
+const focusAtPress = document.activeElement === holdBox;
+await settle();
+out({ during: during.filter((d) => d.url.endsWith('/start')), focusAtPress, after: held(), left, note: note(),
+      focusAfter: document.activeElement === button ? 'button' : document.activeElement === holdBox ? 'hold' : 'other',
+      disabled: ssoBox.querySelectorAll('button').map((b) => !!b.disabled),
+      label: store.dv_sso_flow ? JSON.parse(store.dv_sso_flow).label : null });
+""".replace("PROVIDERS", json.dumps(TWO)).replace("REFUSED", "true" if answer == "refused" else "false"))
+    [during] = got["during"]
+    assert during["kind"] == "out" and during["text"] == "Taking you to Company sign-in…", during
+    assert got["focusAtPress"] is True, got
+    if answer == "leaves":
+        assert got["left"] == ["https://idp.example.org/a"] and got["after"]["kind"] == "out", got
+        assert got["label"] == "Company sign-in" and got["focusAfter"] == "hold", got
+    else:
+        assert got["after"]["kind"] is None and got["focusAfter"] == "button", got
+        assert got["disabled"] == [False, False], got
+        assert got["note"] == {"text": "Company sign-in is not answering. Try again in a moment.", "shown": True}
+
+
+def test_a_page_reloaded_while_a_providers_answer_was_finishing_says_why_it_shows_the_form():
+    """The note a sign-in finishing leaves in the tab is read once as a page loads, and only a recent one counts; the
+    sentence names the provider when the flow knew it."""
+    got = _node(r"""
+store.dv_sso_finishing = JSON.stringify({ at: Date.now() - 5000, label: 'Contoso' });
+const recent = _takeSsoFinishing();
+const again = _takeSsoFinishing();
+store.dv_sso_finishing = JSON.stringify({ at: Date.now() - 11 * 60 * 1000, label: 'Contoso' });
+const old = _takeSsoFinishing();
+store.dv_sso_finishing = 'not json';
+const broken = _takeSsoFinishing();
+out({ recent, again, old, broken, left: store.dv_sso_finishing || null,
+      named: _ssoReloadedNote(recent), unnamed: _ssoReloadedNote({ label: '' }) });
+""")
+    assert got["recent"] == {"label": "Contoso"} and got["again"] is None, got
+    assert got["old"] is None and got["broken"] is None and got["left"] is None, got
+    assert got["named"] == "The page was reloaded before your sign-in with Contoso finished. Start again."
+    assert got["unnamed"] == ("The page was reloaded before your sign-in through your organisation finished. "
+                              "Start again.")
+    js = APP_JS.read_text(encoding="utf-8")
+    # Said on the sign-in screen of a reload only, with nothing else from a provider to act on.
+    assert ("if (ssoCutOff && navType === 'reload' && !ssoBack && !handOut) "
+            "_showReasonNote(_ssoReloadedNote(ssoCutOff));") in js
+
+
+def test_a_providers_answer_stopped_by_the_page_going_leaves_the_hold_and_the_note_for_the_next_page():
+    """A reload (or any leaving) stops the request that finishes the sign-in, and its failure reaches the page as it
+    goes: the screen it no longer shows is left as it was (the form would flash), and the tab's note stays for the
+    page that follows, which says what happened."""
+    got = _held(_STARTED + r"""
+_pageGoing = true;                                         // pagehide: the page is going
+root.setAttribute('data-sign-in-hold', 'back');
+await _ssoOnSignInScreen(arrive('#sso=code-1'));
+out({ after: held(), note: note(), finishing: store.dv_sso_finishing ? JSON.parse(store.dv_sso_finishing) : null });
+""", throws=True)
+    assert got["after"]["kind"] == "back" and got["note"] == {"text": "", "shown": False}, got
+    assert got["finishing"]["label"] == "Contoso", got

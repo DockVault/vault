@@ -1204,6 +1204,8 @@ function showScreen(screenId) {
         _appShown = true;
         _signingIn = false;
     }
+    // A sign-in through a provider that was under way on the sign-in screen is over once another screen shows.
+    if (screenId !== 'login-screen') _signInHoldEnd();
     document.querySelectorAll('.screen').forEach(screen => {
         screen.classList.remove('active');
     });
@@ -2224,6 +2226,57 @@ function _ssoReturnTo() {
     return allowed.includes(_hashForSignIn) ? _hashForSignIn : '';
 }
 
+// A sign-in through the organisation's sign-in, under way on the sign-in screen: <html data-sign-in-hold>, with which
+// theme.css shows #sign-in-hold in place of the screen's forms. auth-boot.js sets it before the first paint for a
+// provider's answer or a hand-out link, and a provider's button sets it as the page leaves. 'out' while the page leaves
+// for the provider, 'back' while the provider's answer is turned into the session; `label` is the provider's name as
+// its button shows it. It ends (_signInHoldEnd) when the sign-in ends on this page: refused, at a step the page asks
+// for (the password, the second factor), or with the app shown. It stays while the page goes: to the provider, or to
+// a new page that opens the session.
+function _signInHold(kind, label) {
+    const out = kind === 'out';
+    const name = typeof label === 'string' ? label.trim().slice(0, 100) : '';
+    const box = document.getElementById('sign-in-hold');
+    const screen = document.getElementById('login-screen');
+    const active = document.activeElement;
+    const moved = !!(box && screen && active && active !== box && screen.contains(active));
+    document.documentElement.setAttribute('data-sign-in-hold', out ? 'out' : 'back');
+    const text = document.getElementById('sign-in-hold-text');
+    if (text) {
+        text.textContent = out
+            ? (name ? `Taking you to ${name}…` : 'Taking you to your organisation\'s sign-in…')
+            : (name ? `Signing you in with ${name}…` : 'Signing you in…');
+    }
+    // The button that started it is out of sight now: the keyboard's place goes to what the screen says instead.
+    if (moved) box.focus();
+}
+
+// The sign-in under way ended on this page: the sign-in screen as it was. `then`: where the keyboard's place goes when
+// it was on what the screen said (the button of a sign-in that could not start).
+function _signInHoldEnd(then) {
+    const root = document.documentElement;
+    if (!root.hasAttribute('data-sign-in-hold')) return;
+    root.removeAttribute('data-sign-in-hold');
+    const box = document.getElementById('sign-in-hold');
+    if (then && box && document.activeElement === box && typeof then.focus === 'function') then.focus();
+}
+
+// A provider's answer to a sign-in this tab started: the one the sign-in screen finishes (_ssoOnSignInScreen).
+function _ssoSignInCameBack(back) {
+    return !!back && back.kind === 'sso' && !!back.flow && back.flow.purpose === 'sign_in';
+}
+
+// The name of a provider /auth/policy lists, as its button shows it; '' when it lists none by that id.
+function _ssoProviderLabel(policy, providerId) {
+    const list = (policy && policy.methods && Array.isArray(policy.methods.providers)) ? policy.methods.providers : [];
+    const found = list.find((p) => p && p.id === providerId);
+    return found && typeof found.label === 'string' ? found.label : '';
+}
+
+// How many provider buttons the sign-in page shows at once (two to a row): any more wait behind "More ways to sign
+// in". A page that leads with the providers (the password form behind its link) shows them all.
+const SSO_BUTTONS_IN_VIEW = 2;
+
 // Single sign-on at sign-in (static/js/sso.js makes the tab's proof and leaves for the provider). The buttons are
 // the providers /auth/policy lists (methods.providers), in the administrator's order. A sign-in that came back from
 // a provider is a sign-in under way on this page until the app is shown or it ends, as a passkey's is.
@@ -2233,7 +2286,12 @@ function _initSsoSignIn(policy) {
     // A page opened at another address than the configured one offers no button: the provider sends the browser
     // back to the configured address, to a page that did not start the sign-in. The note says where to go.
     const elsewhere = _signInOriginElsewhere(policy);
-    Sso.renderButtons(elsewhere ? [] : providers, (message) => { _showLoginError(message); }, { returnTo: _ssoReturnTo });
+    // A press says where the page is going until it goes; a start that fails shows the screen again, with why.
+    Sso.renderButtons(elsewhere ? [] : providers, (message, button) => {
+        _signInHoldEnd(button);
+        _showLoginError(message);
+    }, { returnTo: _ssoReturnTo, onLeave: (provider) => _signInHold('out', provider && provider.label),
+        firstShown: policy && policy.methods && policy.methods.password === 'link' ? 0 : SSO_BUTTONS_IN_VIEW });
     const kinds = [];
     if (policy && policy.methods && policy.methods.passkeys) kinds.push('a passkey');
     if (providers.length) kinds.push("your organisation's sign-in");
@@ -2245,12 +2303,18 @@ function _initSsoSignIn(policy) {
 }
 
 // A link an organisation hands out (/?sso=<provider>) starts that provider at once from the sign-in screen: the
-// server says whether the provider can serve a sign-in, and its refusal is shown like any other.
+// server says whether the provider can serve a sign-in, and its refusal is shown like any other. The screen says
+// where the page is going (from the first paint: auth-boot.js) until it goes, and shows its forms only on a refusal.
 function _ssoStartHandOut(providerId) {
-    if (!window.Sso) return;
-    const start = () => Sso.startSignIn(providerId, { returnTo: _ssoReturnTo() }).catch((e) => {
-        _showLoginError((e && e.message) || 'This sign-in could not be started.');
-    });
+    if (!window.Sso) { _signInHoldEnd(); return; }
+    _signInHold('out');
+    const start = (label) => {
+        _signInHold('out', label);
+        return Sso.startSignIn(providerId, { returnTo: _ssoReturnTo(), label }).catch((e) => {
+            _signInHoldEnd();
+            _showLoginError((e && e.message) || 'This sign-in could not be started.');
+        });
+    };
     // Opened at another address than the configured one, the link is followed there first: a sign-in started here
     // would come back to a page that did not start it. The provider's id is one the page already checked.
     fetch(`${API_BASE}/auth/policy`, { headers: { Accept: 'application/json' } })
@@ -2258,8 +2322,8 @@ function _ssoStartHandOut(providerId) {
         .then((policy) => {
             const elsewhere = _signInOriginElsewhere(policy);
             if (elsewhere) location.replace(`${elsewhere}/?sso=${encodeURIComponent(providerId)}`);
-            else start();
-        }, start);
+            else start(_ssoProviderLabel(policy, providerId));
+        }, () => start(''));
 }
 
 // A link, a test or a confirmation came back to a page with no session: the provider's answer is claimed only by the
@@ -2272,10 +2336,42 @@ const SSO_BACK_NOT_CHECKED = 'The page could not check your session as it came b
     + 'sign-in, so nothing was linked, tested or confirmed. Sign in and start again.';
 const _SSO_BACK_OF_A_SESSION = ['sso-linked', 'sso-test', 'sso-stepup'];
 
+// A provider's answer being turned into the session is noted for this tab while it is under way (_ssoOnSignInScreen):
+// a page reloaded meanwhile cannot finish it (the code has left the address, and the tab's proof is spent), and its
+// sign-in screen says why it shows the form. Read, and forgotten, as the page loads.
+const SSO_FINISHING_KEY = 'dv_sso_finishing';
+
+// The page is going (pagehide: a reload, an address typed): a request it had under way is stopped with it, and what
+// would be shown about that is never seen; the page that follows says it (SSO_FINISHING_KEY).
+let _pageGoing = false;
+window.addEventListener('pagehide', () => { _pageGoing = true; });
+window.addEventListener('pageshow', () => { _pageGoing = false; });
+
+function _takeSsoFinishing() {
+    let noted = null;
+    try {
+        const raw = sessionStorage.getItem(SSO_FINISHING_KEY);
+        sessionStorage.removeItem(SSO_FINISHING_KEY);
+        noted = raw ? JSON.parse(raw) : null;
+    } catch (_) { noted = null; }
+    if (!noted || typeof noted !== 'object' || typeof noted.at !== 'number' || Date.now() - noted.at > 10 * 60 * 1000) {
+        return null;
+    }
+    return { label: typeof noted.label === 'string' ? noted.label.trim().slice(0, 100) : '' };
+}
+
+function _ssoReloadedNote(noted) {
+    return noted && noted.label
+        ? `The page was reloaded before your sign-in with ${noted.label} finished. Start again.`
+        : 'The page was reloaded before your sign-in through your organisation finished. Start again.';
+}
+
 // The page came back from a provider to the sign-in screen: a refusal is said in the server's words for its
 // reason; a sign-in's code is turned into the session (or the step that still follows) with this tab's verifier.
+// Meanwhile the screen says so (_signInHold), and shows the form only when the sign-in ends here.
 async function _ssoOnSignInScreen(back) {
     if (!back || !window.Sso) return;
+    if (!_ssoSignInCameBack(back)) _signInHoldEnd();
     if (back.kind === 'sso-error') { _showReasonNote(await Sso.reasonText(back.value)); return; }
     // A link, a test or a confirmation belongs to a page that is signed in.
     if (_SSO_BACK_OF_A_SESSION.includes(back.kind)) { _showReasonNote(SSO_BACK_SIGNED_OUT); return; }
@@ -2284,10 +2380,13 @@ async function _ssoOnSignInScreen(back) {
         _showReasonNote('That sign-in did not come back to the tab that started it. Start again.');
         return;
     }
+    const label = typeof back.flow.label === 'string' ? back.flow.label : '';
+    _signInHold('back', label);
     _stopPasskeyOffer();
     _passkeyHoldsPage();
     let said = '';
     let wentOn = false;
+    try { sessionStorage.setItem(SSO_FINISHING_KEY, JSON.stringify({ at: Date.now(), label })); } catch (_) {}
     try {
         const resp = await fetch(`${API_BASE}/auth/finish`, {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -2297,17 +2396,24 @@ async function _ssoOnSignInScreen(back) {
         if (!resp.ok) {
             const detail = data && data.detail;
             said = typeof detail === 'string' ? detail : (detail && detail.message) || 'This sign-in could not be finished. Start again.';
+            _signInHoldEnd();
             _showLoginError(said);
             return;
         }
         if (back.returnTo) _hashForSignIn = '#' + back.returnTo;
         wentOn = true;
         await _passkeySignInAnswer(data, 'provider');
+        // A step the page asks for (the password, the second factor) shows itself, and a session that could not be
+        // opened shows the screen with what it said. The app, or a page about to open the session, is shown from here.
+        if (!authToken && !_replacing) _signInHoldEnd();
     } catch (_) {
         wentOn = false;
+        if (_pageGoing) return;
         said = 'This sign-in could not be finished. Start again.';
+        _signInHoldEnd();
         _showLoginError(said);
     } finally {
+        if (!_pageGoing) { try { sessionStorage.removeItem(SSO_FINISHING_KEY); } catch (_) {} }
         if (!wentOn) _passkeyLetsGo(said);
     }
 }
@@ -2609,6 +2715,7 @@ async function _signInStepAnswer(data) {
 }
 
 function _beginPasswordStage(data, how) {
+    _signInHoldEnd();               // a provider's sign-in that came back asks for the form from here
     _passwordStage = { token: data.pre_auth_token, username: data.username || '' };
     _showLocalSignIn(true);         // the password is typed in the form, wherever it was
     const local = document.getElementById('local-sign-in-toggle');
@@ -2697,6 +2804,44 @@ function _sfError(node, msg) {
     node.style.display = 'block';
 }
 
+// The two-factor set-up's QR code, larger, over the page (the set-up draws it about 260 px wide): a press anywhere,
+// Close or Escape puts it away, and the focus goes back to the code it was opened from. The keys go to it alone while
+// it is open (a dialog under it, Your account, keeps its own Escape and Tab for later), but for the session's
+// stay-or-sign-out warning, the one dialog painted over it.
+function _sfQrLarger(src, from) {
+    const shade = _el('div', 'sf-qr-large');
+    shade.id = 'sf-qr-large';
+    shade.setAttribute('role', 'dialog');
+    shade.setAttribute('aria-modal', 'true');
+    shade.setAttribute('aria-label', 'Two-factor QR code, larger');
+    const img = _el('img'); img.alt = 'Two-factor QR code'; img.src = src;
+    const close = _el('button', 'btn btn-secondary', 'Close'); close.type = 'button';
+    shade.appendChild(img);
+    shade.appendChild(close);
+    let open = true;
+    const done = () => {
+        if (!open) return;
+        open = false;
+        document.removeEventListener('keydown', onKey, true);
+        shade.remove();
+        if (from && document.body.contains(from)) from.focus();
+    };
+    const onKey = (e) => {
+        if (e.key !== 'Escape' && e.key !== 'Tab') return;
+        const warning = document.getElementById('session-expiry-modal');
+        if (warning && warning.classList.contains('active')) return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.key === 'Escape') done();
+        else close.focus();
+    };
+    close.addEventListener('click', done);
+    shade.addEventListener('click', done);
+    document.addEventListener('keydown', onKey, true);
+    document.body.appendChild(shade);
+    close.focus();
+}
+
 // policyWhenShown: ask for the screen's policy when the tab is next shown, not now (a tab told of a sign-out).
 function _sfRestoreLoginForm(policyWhenShown) {
     // A second step given up (Back to sign in, a cancel, a pre-sign-in token that ran out) ends that sign-in.
@@ -2738,6 +2883,7 @@ const _SET_UP_AGAIN = {
 
 // Entry point from the login handler when /auth/login returns second_factor_required.
 function beginSecondFactor(data) {
+    _signInHoldEnd();               // a provider's sign-in that came back asks for its second step from here
     const form = document.getElementById('login-form');
     // Capture the just-entered password BEFORE clearing the form: the forced-enrollment path re-proves
     // it to the enroll endpoint (the account's first-enrollment gate). Used once, then dropped.
@@ -3072,11 +3218,22 @@ function renderEnrollmentWizard(box, opts) {
         // the one the person reads (the step before it is on screen for a moment).
         if (opts.why) box.appendChild(_el('p', 'text-secondary text-sm mb-md sf-set-up-again', opts.why));
         if (d.qr_svg) {
-            // Server-rendered SVG shown as a CSP-safe data: image (img-src allows data:).
-            const img = _el('img', 'mb-sm'); img.alt = 'Two-factor QR code';
-            img.style.width = '180px'; img.style.height = '180px'; img.style.background = '#fff'; img.style.padding = '8px';
-            try { img.src = 'data:image/svg+xml;base64,' + btoa(unescape(encodeURIComponent(d.qr_svg))); } catch (_) {}
-            box.appendChild(img);
+            // Server-rendered SVG shown as a CSP-safe data: image (img-src allows data:). Drawn about 260 px wide on
+            // its white quiet zone, never wider than the dialog (components.css, .sf-qr): an address that names the
+            // vault and the account makes a dense code, which a phone reads badly when it is small. A press shows
+            // it larger, over the page.
+            let src = '';
+            try { src = 'data:image/svg+xml;base64,' + btoa(unescape(encodeURIComponent(d.qr_svg))); } catch (_) {}
+            if (src) {
+                const show = _el('button', 'sf-qr'); show.type = 'button'; show.id = 'sf-enroll-qr';
+                show.setAttribute('aria-label', 'Two-factor QR code: show it larger');
+                const img = _el('img'); img.alt = 'Two-factor QR code'; img.src = src;
+                show.appendChild(img);
+                show.addEventListener('click', () => _sfQrLarger(src, show));
+                box.appendChild(show);
+                const hint = 'Select the code to see it larger.';
+                box.appendChild(_el('p', 'text-secondary text-xs mb-sm sf-qr-hint', hint));
+            }
         }
         box.appendChild(_el('p', 'text-secondary text-sm', "Can't scan it? Enter this key manually:"));
         const sec = monoBlock(); sec.id = 'sf-enroll-secret'; sec.style.wordBreak = 'break-all'; sec.textContent = secret || '';
@@ -26872,6 +27029,9 @@ document.addEventListener('DOMContentLoaded', () => {
     // Whether this tab's session ended on the page this one replaces (_replacePageAfterSignOut), and why: taken
     // first, so the invitation and reset pages below delete it too.
     const signedOutNote = _takeSignedOutNote();
+    // A provider's answer that a reload cut off on the page this one replaces (_ssoOnSignInScreen): read and forgotten
+    // on every load, said only on the sign-in screen of a reload.
+    const ssoCutOff = _takeSsoFinishing();
 
     // A hash this load did not bring of its own: the page reached by Back or Forward (an entry of an earlier page,
     // perhaps of an earlier person's session), or the page that replaces a signed-out one. It is never opened.
@@ -26943,6 +27103,11 @@ document.addEventListener('DOMContentLoaded', () => {
         if (hasSession || ssoBack || !/^[0-9a-f-]{36}$/.test(handOut)) handOut = null;
     }
 
+    // The sign-in screen says what a sign-in through a provider is doing, in place of its forms, from the first paint
+    // (auth-boot.js), when one goes on from here: a provider's answer to a sign-in this tab started, or a link handed
+    // out. Anything else, and the screen is as it always is.
+    if (!handOut && !_ssoSignInCameBack(ssoBack)) _signInHoldEnd();
+
     if (hasSession) {
         // The pre-paint splash (auth-boot.js) is up. VERIFY the cached token with the
         // server before revealing anything, so an expired token routes to login
@@ -26952,6 +27117,8 @@ document.addEventListener('DOMContentLoaded', () => {
         // No session — release the boot splash (if any) and show login.
         document.documentElement.removeAttribute('data-auth');
         showScreen('login-screen');
+        // A reload cut off a provider's answer being turned into the session: it cannot be finished now.
+        if (ssoCutOff && navType === 'reload' && !ssoBack && !handOut) _showReasonNote(_ssoReloadedNote(ssoCutOff));
         _ssoOnSignInScreen(ssoBack);
         if (handOut) _ssoStartHandOut(handOut);
     }

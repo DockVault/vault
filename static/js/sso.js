@@ -137,11 +137,13 @@
 
     // Start a sign-in at a provider from the sign-in screen. `invitation` is the token of an invitation being
     // accepted through the provider: the flow notes that there is one (never the token), so that a page the provider
-    // sends back signed in as someone else can say the invitation was not accepted.
+    // sends back signed in as someone else can say the invitation was not accepted. `label`, the provider's name as
+    // its button shows it, is kept with the flow (never sent), for the screen to name while it finishes the sign-in.
     async function startSignIn(providerId, options) {
         const opts = options || {};
+        const label = typeof opts.label === 'string' ? opts.label.trim().slice(0, 100) : '';
         const hash = await begin('sign_in', Object.assign({ provider: providerId },
-            opts.invitation ? { invitation: true } : {}));
+            opts.invitation ? { invitation: true } : {}, label ? { label } : {}));
         const body = { verifier_hash: hash };
         if (opts.invitation) body.invitation = opts.invitation;
         // The username chosen for an invitation that names none (the server judges it, as at a password acceptance).
@@ -162,8 +164,11 @@
 
     // The provider buttons, from /auth/policy's methods.providers: [{id, label, kind, icon, order}], in the order
     // given, under a heading that says what they do (a button carries the provider's name alone) and names the
-    // group for a screen reader (the box's aria-labelledby). `onError(message)` shows what a start that failed said.
-    // `options.returnTo()`, asked at the click, names the app's view the provider's answer brings the page back to.
+    // group for a screen reader (the box's aria-labelledby). `onError(message, button)` shows what a start that failed
+    // said (the button pressed is enabled again). `options.returnTo()`, asked at the click, names the app's view the
+    // provider's answer brings the page back to; `options.onLeave(provider)`, told at the click, says the page is
+    // leaving for the provider. `options.firstShown`: how many buttons are in view at once, in the order given; the
+    // others wait behind "More ways to sign in", which shows and hides them (all are in view when it is absent).
     function renderButtons(providers, onError, options) {
         const box = document.getElementById('sso-sign-in');
         if (!box) return;
@@ -175,25 +180,48 @@
             heading.id = 'sso-sign-in-heading';
             box.appendChild(heading);
         }
-        list.forEach((provider) => {
-            const button = _el('button', 'btn btn-secondary btn-block mt-sm sso-sign-in-btn',
+        const asked = options && options.firstShown;
+        const first = Number.isInteger(asked) && asked > 0 ? asked : 0;
+        const more = first && list.length > first ? _moreWays() : null;
+        list.forEach((provider, i) => {
+            const button = _el('button', 'btn btn-secondary btn-block sso-sign-in-btn',
                 typeof provider.label === 'string' && provider.label ? provider.label : 'Single sign-on');
             button.type = 'button';
             button.dataset.provider = provider.id;
             if (typeof provider.icon === 'string' && /^[a-z]{1,20}$/.test(provider.icon)) button.dataset.icon = provider.icon;
             button.addEventListener('click', async () => {
+                // Told first, while the keyboard's place is still on the button pressed (a disabled button loses it).
+                try { if (options && typeof options.onLeave === 'function') options.onLeave(provider); } catch (_) {}
                 box.querySelectorAll('button').forEach((b) => { b.disabled = true; });
                 try {
                     const returnTo = (options && typeof options.returnTo === 'function') ? options.returnTo() : '';
-                    await startSignIn(provider.id, { returnTo });
+                    await startSignIn(provider.id, { returnTo, label: provider.label });
                 }
                 catch (e) {
                     box.querySelectorAll('button').forEach((b) => { b.disabled = false; });
-                    if (typeof onError === 'function') onError((e && e.message) || GENERIC);
+                    if (typeof onError === 'function') onError((e && e.message) || GENERIC, button);
                 }
             });
-            box.appendChild(button);
+            (more && i >= first ? more.rest : box).appendChild(button);
         });
+        if (more) { box.appendChild(more.toggle); box.appendChild(more.rest); }
+    }
+
+    // "More ways to sign in": a button that shows and hides the provider buttons that are not in view at once, in
+    // the box that follows it (aria-expanded says which, aria-controls names the box).
+    function _moreWays() {
+        const rest = document.createElement('div');
+        rest.id = 'sso-sign-in-more';
+        rest.hidden = true;
+        const toggle = _el('button', 'btn btn-link btn-sm btn-block sso-sign-in-more-toggle', 'More ways to sign in');
+        toggle.type = 'button';
+        toggle.setAttribute('aria-expanded', 'false');
+        toggle.setAttribute('aria-controls', rest.id);
+        toggle.addEventListener('click', () => {
+            rest.hidden = !rest.hidden;
+            toggle.setAttribute('aria-expanded', rest.hidden ? 'false' : 'true');
+        });
+        return { toggle, rest };
     }
 
     // ---------------------------------------------------------------- flows of a signed-in person

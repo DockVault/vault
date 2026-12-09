@@ -2318,6 +2318,27 @@ details summary:hover {
 }
 @media (prefers-reduced-motion: reduce) { .is-flashed { animation: none; outline: 3px solid var(--primary, var(--brand-secondary, #2563eb)); } }
 
+/* The two-factor set-up's QR code: drawn about 260 px wide (280 with its white quiet zone), never wider than the card
+   or dialog it is in, square in either skin and either theme; it is a button that shows the code larger, over the
+   page (.sf-qr-large: above every dialog, a lifted one too, and below the session's stay-or-sign-out warning). */
+.sf-qr { display: block; margin: 0 auto var(--space-xs); padding: 0; border: 0; background: none; cursor: zoom-in;
+         max-width: 100%; line-height: 0; }
+.sf-qr img { display: block; width: 280px; max-width: 100%; height: auto; aspect-ratio: 1 / 1; background: #fff;
+             padding: 10px; }
+.sf-qr:focus-visible { outline: 3px solid var(--primary, var(--brand-secondary, #2563eb)); outline-offset: 2px; }
+.sf-qr-hint { text-align: center; }
+.sf-qr-large { position: fixed; inset: 0; z-index: 10100; display: flex; flex-direction: column; align-items: center;
+               justify-content: center; gap: var(--space-md); padding: var(--space-md); background: rgba(0, 0, 0, .75);
+               cursor: zoom-out; }
+.sf-qr-large img { display: block; width: min(560px, 90vw, calc(90vh - 6rem)); height: auto; aspect-ratio: 1 / 1;
+                   background: #fff; padding: 16px; }
+
+/* What the sign-in screen shows while a sign-in through the organisation's sign-in is under way (index.html
+   #sign-in-hold; theme.css shows it in place of the forms). A provider's long name wraps. */
+.sign-in-hold { padding: var(--space-md) 0 var(--space-lg); text-align: center; }
+.sign-in-hold .loading-spinner { margin: 0 auto var(--space-md); }
+.sign-in-hold-text { margin: 0; font-weight: 500; overflow-wrap: anywhere; }
+
 /* Single sign-on: the provider buttons on the sign-in page (a long name wraps instead of being cut on a phone),
    the status beside a provider and what a save said in Settings, the Link buttons in Your account, and an identity's
    line there (a long address or name wraps instead of pushing the Unlink button off a phone's screen). */
@@ -2325,6 +2346,18 @@ details summary:hover {
 /* The heading over the provider buttons, between two hairlines: it sets them apart from the password form. */
 .sso-sign-in-heading { display: flex; align-items: center; gap: var(--space-sm); margin-bottom: 0; text-align: center; }
 .sso-sign-in-heading::before, .sso-sign-in-heading::after { content: ''; flex: 1; border-top: 1px solid var(--surface-3); }
+/* The sign-in page kept short. The sign-in and the passkey's buttons share a row, and the provider buttons sit two to
+   a row; a button that does not fit beside another (a long name, a phone) takes a row of its own, never wider than
+   the form, its words wrapping. "More ways to sign in" opens the providers not in view at once (sso.js). */
+.login-actions { display: flex; flex-wrap: wrap; gap: var(--space-sm); }
+#login-form .login-actions > .btn { flex: 1 1 0; min-width: fit-content; white-space: normal; }
+#sso-sign-in, #sso-sign-in-more { display: flex; flex-wrap: wrap; gap: var(--space-sm); }
+#sso-sign-in > .sso-sign-in-heading, #sso-sign-in > .sso-sign-in-more-toggle, #sso-sign-in-more { flex: 0 0 100%; }
+#sso-sign-in .sso-sign-in-btn { flex: 1 1 calc(50% - var(--space-sm)); min-width: fit-content; white-space: normal; }
+/* "More ways to sign in" reads as the links under the form do. */
+#sso-sign-in > .sso-sign-in-more-toggle { padding: var(--space-xs) 0; background: none; color: var(--brand-secondary);
+                                          font-size: 0.9em; }
+#sso-sign-in > .sso-sign-in-more-toggle:hover { color: var(--brand-accent); }
 .sso-provider-status, .sso-said { margin-left: var(--space-sm); }
 .sso-unsaved { font-weight: normal; }
 .identity-link { margin-right: var(--space-sm); }

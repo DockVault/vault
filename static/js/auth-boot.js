@@ -71,3 +71,35 @@
         if (t) document.documentElement.setAttribute('data-auth', 'pending');
     } catch (e) { /* storage blocked -> treat as logged out (login screen shows) */ }
 })();
+
+// A sign-in through the organisation's sign-in that goes on from this page: the provider's answer to a sign-in this
+// tab started (#sso=<code>, with the tab's flow that static/js/sso.js keeps), or a link an organisation hands out
+// (/?sso=<provider>) opened with no session stored. <html data-sign-in-hold> ('back' or 'out') makes the sign-in
+// screen say so in place of its forms from the first paint (theme.css): the password form was on screen for a second
+// or two before, and read as a request for a password. app.js keeps it while the sign-in goes on and takes it away
+// when the sign-in ends on this page; it acts on what Back or Forward brings, and on the links' own screens, never.
+(function () {
+    'use strict';
+    try {
+        var search = String(location.search || '');
+        if (/[?&](invite|reset)=/.test(search)) return;
+        try {
+            var nav = performance.getEntriesByType('navigation')[0];
+            if (nav && nav.type === 'back_forward') return;
+        } catch (e) { /* no timing to read: a load as any other */ }
+        var hold = '';
+        if (/^#sso=[A-Za-z0-9._~-]{1,200}(?:&return_to=[A-Za-z0-9_-]{1,40})?$/.test(String(location.hash || ''))) {
+            // Only a sign-in this tab began (sso.js's flow, as recall() takes it) is finished here.
+            var flow = JSON.parse(sessionStorage.getItem('dv_sso_flow') || 'null');
+            if (flow && flow.purpose === 'sign_in' && typeof flow.verifier === 'string' && typeof flow.at === 'number'
+                    && Date.now() - flow.at <= 15 * 60 * 1000) {
+                hold = 'back';
+            }
+        } else {
+            var handOut = search.match(/[?&]sso=([^&#]*)/);
+            var stored = localStorage.getItem('authToken') || sessionStorage.getItem('authToken');
+            if (handOut && /^[0-9a-f-]{36}$/.test(handOut[1]) && !stored) hold = 'out';
+        }
+        if (hold) document.documentElement.setAttribute('data-sign-in-hold', hold);
+    } catch (e) { /* storage blocked or a flow that is not ours: the sign-in screen as it is */ }
+})();

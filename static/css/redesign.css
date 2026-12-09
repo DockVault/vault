@@ -440,7 +440,7 @@ label.checkbox-label,
 #login-screen .card { max-width: 420px; width: 100%; background: var(--surface-0); border: 1px solid var(--surface-3); border-radius: var(--radius-xl); box-shadow: var(--shadow-xl); }
 #login-screen .card-body { padding: var(--space-2xl); }
 #login-screen h1 { font-size: 1.6rem; }
-#login-form button[type="submit"] { margin-top: var(--space-xs); }
+#login-form .login-actions { margin-top: var(--space-xs); }
 
 /* ----------------------------------------------------------------------------
    16. Motion — staggered dashboard reveal + reduced-motion

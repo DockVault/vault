@@ -340,13 +340,14 @@ code { background: var(--surface-2); color: var(--text-primary); border-radius: 
 }
 #login-screen .card-body { padding: var(--space-xl); }
 #login-screen h1 { font-size: 1.15rem; letter-spacing: -0.01em; }
-#login-screen img { height: 36px !important; }
+/* The brand's logo only: an image the sign-in's own steps draw (the two-factor set-up's QR code) keeps its size. */
+#login-screen img[data-brand-logo] { height: 36px !important; }
 #login-screen p.text-secondary {
     font-size: .6875rem; text-transform: uppercase; letter-spacing: .14em;
     color: var(--text-tertiary);
 }
 #login-form { text-align: left; }
-#login-form button[type="submit"] { margin-top: var(--space-sm); }
+#login-form .login-actions { margin-top: var(--space-sm); }
 
 /* ----------------------------------------------------------------------------
    9. Profile dropdown, theme toggle, pickers, interface switcher

@@ -99,6 +99,38 @@ def test_the_sign_in_screen_has_no_serious_finding(page: Page, skin):
 
 
 @pytest.mark.parametrize("skin", ["v1", "v2"])
+@pytest.mark.parametrize("state", ["put away", "shown", "leaving", "finishing"])
+def test_the_sign_in_screen_with_every_way_in_has_no_serious_finding(page: Page, skin, state):
+    """The sign-in screen with passkeys and five providers on: the providers that wait behind "More ways to sign in"
+    put away and shown, and the sentence that stands in for the forms while the page leaves for a provider or
+    finishes a provider's answer. The server's answers are stood in for (no account is needed)."""
+    from test_ui_sign_in_screens import _FLOW_KEPT, _every_way_in
+    held = []
+    page.route("**/auth/policy", lambda route: route.fulfill(status=200, json=_every_way_in()))
+    page.route("**/auth/sso/*/start", lambda route: held.append(route))
+    page.route("**/auth/finish", lambda route: held.append(route))
+    page.set_viewport_size({"width": DESKTOP[0], "height": DESKTOP[1]})
+    page.add_init_script(f"try {{ localStorage.setItem('ui', '{skin}'); }} catch (e) {{}}")
+    if state == "finishing":
+        page.add_init_script(_FLOW_KEPT)
+        page.goto("/#sso=code-1")
+        expect(page.locator("#sign-in-hold")).to_be_visible(timeout=15000)
+    else:
+        page.goto("/")
+        toggle = page.get_by_role("button", name="More ways to sign in")
+        expect(toggle).to_be_visible(timeout=15000)
+        expect(page.locator("#passkey-sign-in-btn")).to_be_visible()
+        if state == "shown":
+            toggle.click()
+            expect(toggle).to_have_attribute("aria-expanded", "true")
+        if state == "leaving":
+            page.locator("#sso-sign-in .sso-sign-in-btn").first.click()
+            expect(page.locator("#sign-in-hold")).to_be_visible()
+    found = _findings(page, f"sign-in, every way in, {state}")
+    assert found == [], _said(found)
+
+
+@pytest.mark.parametrize("skin", ["v1", "v2"])
 def test_every_main_screen_has_no_serious_finding(page: Page, an_admin, skin):
     a, v = an_admin
     _login(page, a, skin, DESKTOP)

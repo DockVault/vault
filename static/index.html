@@ -118,7 +118,17 @@
                         <h1 class="text-3xl font-bold" data-brand-name style="line-height:48px; margin:0;">DockVault</h1>
                     </div>
                     <p class="text-secondary mb-lg" data-brand-tagline>Secure File Transfer Platform</p>
-                    
+
+                    <!-- A sign-in through the organisation's sign-in, under way: shown instead of the forms below from
+                         the first paint (auth-boot.js), while the page leaves for the provider or turns its answer into
+                         the session, until the sign-in ends here (app.js). -->
+                    <div id="sign-in-hold" class="sign-in-hold" role="status" aria-live="polite" tabindex="-1">
+                        <div class="loading-spinner" aria-hidden="true"></div>
+                        <p id="sign-in-hold-text" class="sign-in-hold-text"><span
+                            class="sign-in-hold-back">Signing you in&hellip;</span><span
+                            class="sign-in-hold-out">Taking you to your organisation's sign-in&hellip;</span></p>
+                    </div>
+
                     <form id="login-form" method="post">
                         <div class="form-group">
                             <label for="username" id="username-label">Username</label>
@@ -130,13 +140,21 @@
                             <input type="password" id="password" name="password" class="form-control" required autocomplete="current-password">
                         </div>
                         
-                        <!-- Says the page is still loading until it can sign in: app.js names it Sign in once every
-                             script has run. A sign-in sent before then is held by auth-boot.js, the note below says
-                             so, and it is sent once, as soon as the page is ready. -->
-                        <button type="submit" id="login-submit" class="btn btn-primary btn-block" aria-describedby="login-loading-note"><svg class="icon" aria-hidden="true"><use href="#i-login"/></svg> <span id="login-submit-label">Loading&hellip;</span></button>
+                        <!-- The sign-in and the passkey's buttons share a row where both fit (components.css). -->
+                        <div class="login-actions">
+                            <!-- Says the page is still loading until it can sign in: app.js names it Sign in once
+                                 every script has run. A sign-in sent before then is held by auth-boot.js, the note
+                                 below says so, and it is sent once, as soon as the page is ready. -->
+                            <button type="submit" id="login-submit" class="btn btn-primary btn-block"
+                                    aria-describedby="login-loading-note"><svg class="icon"
+                                    aria-hidden="true"><use href="#i-login"/></svg> <span
+                                    id="login-submit-label">Loading&hellip;</span></button>
+                            <!-- Shown by app.js when the vault offers passkeys (/auth/policy) and this browser can
+                                 use them. -->
+                            <button type="button" id="passkey-sign-in-btn" class="btn btn-secondary btn-block"
+                                    style="display: none;">Sign in with a passkey</button>
+                        </div>
                         <div id="login-loading-note" class="text-secondary" role="status" aria-live="polite" style="font-size: 0.9em;"></div>
-                        <!-- Shown by app.js when the vault offers passkeys (/auth/policy) and this browser can use them. -->
-                        <button type="button" id="passkey-sign-in-btn" class="btn btn-secondary btn-block mt-sm" style="display: none;">Sign in with a passkey</button>
                         <p id="login-origin-note" class="text-secondary text-sm mt-sm" role="note" hidden></p>
                         <!-- One button for each single sign-on provider the vault offers (/auth/policy), added by sso.js
                              under a heading that names the group. -->
