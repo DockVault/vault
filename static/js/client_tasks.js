@@ -597,10 +597,13 @@ const ClientTasks = (() => {
         return Object.freeze({ handlerFor, listed, at, state, subscribe, clear, answer, cannotMeet, retry });
     }
 
-    // The page's own requests: the session's token, the server's answer read as JSON when it is, nothing logged.
+    // The page's own requests: the session's token (a function gives the one in force at each request, so a renewal
+    // does not stop a run), the server's answer read as JSON when it is, nothing logged.
     function browserRequest(base, token) {
         return async (method, path, body) => {
-            const init = { method, headers: { Authorization: `Bearer ${token}` }, credentials: 'same-origin' };
+            const current = typeof token === 'function' ? token() : token;
+            if (!current) return { status: 401, data: null };
+            const init = { method, headers: { Authorization: `Bearer ${current}` }, credentials: 'same-origin' };
             if (body !== undefined) {
                 init.headers['Content-Type'] = 'application/json';
                 init.body = JSON.stringify(body);

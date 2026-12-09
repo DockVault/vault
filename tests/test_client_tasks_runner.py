@@ -717,12 +717,56 @@ module.exports = async ({ ClientTasks, server }) => {
         assert (case["task"]["status"], case["task"]["attempts"], case["task"]["mode"]) == ("failed", 3, "background")
 
 
+def test_a_token_renewal_keeps_a_run_going_with_the_new_token_and_a_new_session_stops_it(tmp_path):
+    hook = _handler_functions(APP.read_text(encoding="utf-8"))["clientTasksAt"]
+    out = _node(tmp_path, """
+let authToken = 'tok';
+let clientTasksSession = 0;
+let isScopedTemp = false;
+let sessionAccess = null;
+const API_BASE = 'https://vault.test';
+function zkKeyUnlocked() { return false; }
+let given = [];
+const ClientTasks = { at: (moment, options) => { given.push(options); } };
+function clientTasksAt(moment) %s
+module.exports = async (api) => {
+    clientTasksAt('sign-in');
+    const first = given[0];
+    const seen = { start: first.live() };
+    authToken = 'tok2';                                         // the session renewed its token
+    seen.renewed = [first.live(), first.token()];
+    clientTasksAt('unlock');
+    seen.unlock = [first.live(), given[1].live()];
+    clientTasksAt('sign-in');                                   // a new session
+    seen.newSession = [first.live(), given[2].live()];
+    authToken = null;
+    seen.signedOut = given[2].live();
+    const sent = [];
+    global.fetch = async (url, init) => { sent.push(init.headers.Authorization);
+        return { status: 200, json: async () => ({ tasks: [] }) }; };
+    let token = 'a';
+    await api.ClientTasks.at('sign-in', { base: '', token: () => token, live: () => true });
+    token = 'b';
+    await api.ClientTasks.at('unlock', { base: '', token: () => token, live: () => true });
+    seen.sent = sent;
+    return seen;
+};
+""" % hook)
+    r = out["result"]
+    assert r["start"] is True and r["renewed"] == [True, "tok2"] and r["unlock"] == [True, True]
+    assert r["newSession"] == [False, True] and r["signedOut"] is False
+    assert r["sent"] == ["Bearer a", "Bearer b"]
+    logout = APP.read_text(encoding="utf-8").split("ClientTasks.clear(); } catch (_) {} }", 1)[1]
+    assert logout.lstrip().startswith("clientTasksSession += 1;")
+
+
 def test_the_apps_hook_sends_one_get_lets_a_404_go_unseen_and_never_holds_the_sign_in_up(tmp_path):
     # The app's own function, lifted from app.js as it is, with the page's globals it reads stood in.
     hook = _handler_functions(APP.read_text(encoding="utf-8"))["clientTasksAt"]
     out = _node(tmp_path, """
 let ClientTasks;
 let authToken = 'tok';
+let clientTasksSession = 0;
 let isScopedTemp = false;
 let sessionAccess = null;
 const API_BASE = 'https://vault.test';

@@ -4026,6 +4026,7 @@ function logout(how, reason) {
     if (window.AccountPages) AccountPages.sessionKnown(null);   // and the person's own pages, emptied
     // What this page knew of the changes this person's browser makes to their stored data, and what shows them.
     if (typeof ClientTasks !== 'undefined') { try { ClientTasks.clear(); } catch (_) {} }
+    clientTasksSession += 1;
     if (typeof ClientTaskAdmin !== 'undefined') { try { ClientTaskAdmin.close(); } catch (_) {} }
     zkResetKeys();  // drop the in-memory ECC private key + per-vault DEKs
     // An unlock of the account key (or its setup, change, recovery export or restore) still running belongs to this
@@ -10865,12 +10866,19 @@ async function openAppTarget(target) {
 // each sign-in and unlock: one request for the list, and with nothing listed nothing more, nothing shown and nothing
 // logged, a failed or refused request alike. Nothing of the sign-in or the unlock waits for it. A temporary
 // credential runs none.
+// Each sign-in and sign-out moves this on: a run of client tasks goes on only within the session it began in. A
+// renewal of the session's token is not a new session, so it does not stop a run, whose requests send the token in
+// force.
+let clientTasksSession = 0;
+
 function clientTasksAt(moment) {
     if (typeof ClientTasks === 'undefined' || !authToken || isScopedTemp) return;
     if (sessionAccess && sessionAccess.is_temp_session) return;
-    const token = authToken;
+    if (moment === 'sign-in') clientTasksSession += 1;
+    const session = clientTasksSession;
     try {
-        ClientTasks.at(moment, { base: API_BASE, token, live: () => authToken === token, unlocked: zkKeyUnlocked });
+        ClientTasks.at(moment, { base: API_BASE, token: () => authToken,
+            live: () => !!authToken && clientTasksSession === session, unlocked: zkKeyUnlocked });
     } catch (_) { /* never the sign-in's or the unlock's failure */ }
 }
 
