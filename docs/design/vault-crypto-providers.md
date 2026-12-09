@@ -179,9 +179,14 @@ its own refusals of a key, with their messages, in the order it made them before
 are still SHA-256 from Python's standard library, and the comparison of two MACs is still
 `hmac.compare_digest`: neither is a suite component a provider implements.
 
+A sealed secret of the AES-256-GCM format (`dv-sealed-secret-aes256gcm-v1`,
+`docs/design/vault-sealed-secret-v1.md`) is opened through the providers' AEAD for that suite, which
+`uses.py` names. Its key is still derived with HKDF from the library directly: the suite lists no `kdf`
+component, and records the derivation in its params.
+
 The rest of the server's cryptography does not go through a provider yet, although the registry
-names most of it: server-side content encryption and upload staging, field seals, sealed secrets,
-the vault-key and configuration seals, keyed hashes, digests, session tokens, password hashing,
+names most of it: server-side content encryption and upload staging, field seals, Fernet sealed
+secrets, the vault-key and configuration seals, keyed hashes, digests, session tokens, password hashing,
 one-time codes, and the signatures checked for passkeys and single sign-on. Each of those still calls
 its library directly. Moving one is a change of its own, held to frozen outputs of that code the way
 `tests/test_server_proof_outputs.py` holds the proofs.

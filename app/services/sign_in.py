@@ -550,9 +550,9 @@ def provider_session_of(pending: Optional[PendingLogin]) -> dict:
     if pending is not None and getattr(pending, "_provider_id", None) and getattr(pending, "id", None) is not None:
         try:
             from app.core import sso_state
-            from app.core.security import decrypt_secret
+            from app.core.security import SecretPurpose, decrypt_secret
             staged = sso_state.read_logout_hint(str(pending.id))
-            fields["provider_logout_hint"] = decrypt_secret(staged) if staged else None
+            fields["provider_logout_hint"] = decrypt_secret(staged, SecretPurpose.SSO_ID_TOKEN) if staged else None
         except Exception:  # noqa: BLE001 -- the hint is a convenience for the provider's logout, never a refusal
             fields["provider_logout_hint"] = None
     return fields

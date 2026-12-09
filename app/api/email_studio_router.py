@@ -31,7 +31,7 @@ from app.core.models import EmailAction, EmailProfile, EmailResource, EmailTempl
 from app.core import email_sanitize, email_send, fixed_step_up, mail_relay
 from app.core.mail_relay import REFUSED_ACTION as RELAY_CHANGE_REFUSED
 from app.core.email_actions import LOCKED, SPEC_BY_KEY
-from app.core.security import decrypt_secret, encrypt_secret
+from app.core.security import encrypt_secret
 from app.core.rate_limiter import rate_limiter as _rate_limiter, RateLimiterUnavailable, retry_after_seconds
 from app.services.audit_logger import AuditLogger
 
@@ -394,7 +394,7 @@ async def test_profile(payload: ProfileTestIn, request: Request,
         if p is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Profile not found.")
         cfg = {"smtp_server": p.smtp_server, "smtp_port": p.smtp_port,
-               "smtp_username": p.smtp_username or "", "smtp_password": decrypt_secret(p.smtp_password),
+               "smtp_username": p.smtp_username or "", **email_send.opened_relay_password(p.smtp_password),
                "from_email": p.from_email, "from_name": p.from_name or "",
                "smtp_allow_insecure_tls": bool(p.smtp_allow_insecure_tls)}
         stored = mail_relay.of_profile(p)
@@ -414,6 +414,7 @@ async def test_profile(payload: ProfileTestIn, request: Request,
     password_kept = mail_relay.keeps_profile_password(payload.smtp_password)
     if not password_kept:
         cfg["smtp_password"] = payload.smtp_password
+        cfg.pop(email_send.PASSWORD_REFUSED, None)   # the password given here replaces one that did not open
 
     # Never pair the STORED (write-only) SMTP password with a target the caller changed, or with the certificate
     # check the caller turned off: the stored password, which no route returns, would go to a server of the
@@ -1018,7 +1019,7 @@ class SendIn(BaseModel):
 
 def _profile_cfg(p: EmailProfile) -> dict:
     return {"smtp_server": p.smtp_server, "smtp_port": p.smtp_port,
-            "smtp_username": p.smtp_username or "", "smtp_password": decrypt_secret(p.smtp_password),
+            "smtp_username": p.smtp_username or "", **email_send.opened_relay_password(p.smtp_password),
             "from_email": p.from_email, "from_name": p.from_name or "",
             "smtp_allow_insecure_tls": bool(p.smtp_allow_insecure_tls)}
 

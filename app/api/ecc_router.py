@@ -20,7 +20,7 @@ from app.core import contacts
 from app.core.database import get_db
 from app.core.models import User, Vault, UserKeyPair, VaultMemberKey, VaultMemberIndexKey, ZKShareInvite, ECCRegistrationChallenge, ECCKeyUpdateChallenge, vault_members
 from app.core.models import VaultKeyProof, ZkKeyProofChallenge
-from app.core.security import decrypt_secret_strict, encrypt_secret
+from app.core.security import SecretPurpose, decrypt_secret_strict, encrypt_secret
 from app.services import ecc_pop, ecc_update_pop
 from app.services import zk_key_proof
 from app.core import fixed_step_up
@@ -499,11 +499,12 @@ async def register_challenge(
     return {"challenge_id": str(ch.id), "server_ephemeral_public_key": pub_pem, "nonce": nonce_b64}
 
 
-def _unseal_pop_challenge_key(sealed) -> Optional[str]:
+def _unseal_pop_challenge_key(sealed, purpose: SecretPurpose) -> Optional[str]:
     """The one-time key of a registration or envelope-replacement challenge, or None when the row does not
-    hold a key this deployment sealed (see register_challenge)."""
+    hold a key this deployment sealed for ``purpose`` (see register_challenge): the key of one kind of challenge
+    does not open as the other's."""
     try:
-        return decrypt_secret_strict(sealed)
+        return decrypt_secret_strict(sealed, purpose)
     except (ValueError, TypeError):
         return None
 
@@ -532,7 +533,7 @@ def _verify_registration_pop(db: Session, user: User, request: "KeypairRegisterR
     db.commit()
     if created_at is None or (datetime.utcnow() - created_at) > timedelta(seconds=_POP_CHALLENGE_TTL_SECONDS):
         raise HTTPException(status_code=400, detail="Proof-of-possession challenge has expired; request a new one.")
-    server_priv = _unseal_pop_challenge_key(sealed)
+    server_priv = _unseal_pop_challenge_key(sealed, SecretPurpose.REGISTRATION_CHALLENGE_KEY)
     if server_priv is None:
         # Not a key this server sealed: written in the clear by an older release (a challenge issued
         # before an upgrade) or by someone who can write the table. The client asks for a new one.
@@ -994,7 +995,7 @@ async def update_private_key(
     created_at, sealed, nonce = ch.created_at, ch.server_private_key, ch.nonce
     db.delete(ch)
     db.commit()
-    server_priv = _unseal_pop_challenge_key(sealed)
+    server_priv = _unseal_pop_challenge_key(sealed, SecretPurpose.KEY_UPDATE_CHALLENGE_KEY)
     if server_priv is None:
         # Not a key this server sealed (an older release's challenge, or a row someone wrote): refused like
         # a challenge that does not exist, and the client asks for a new one.
@@ -1600,7 +1601,7 @@ def _challenge_verifier(vault: Vault, row: Optional[VaultKeyProof]) -> Optional[
 def _unseal_challenge_key(sealed: str) -> str:
     """The server's one-time key of a challenge row. Only a value this deployment sealed opens, so a row
     whose key was written in the clear -- by anyone who can write the table -- cannot be answered."""
-    return decrypt_secret_strict(sealed)
+    return decrypt_secret_strict(sealed, SecretPurpose.KEY_PROOF_CHALLENGE_KEY)
 
 
 @router.post("/vaults/{vault_id}/key-proof/challenge")

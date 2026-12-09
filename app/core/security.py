@@ -3,7 +3,9 @@ Security utilities for password hashing, encryption, and credential generation.
 Implements industry-standard security practices.
 """
 import bisect
+import enum
 import os
+import re
 import secrets
 import hashlib
 import hmac
@@ -54,27 +56,162 @@ def encrypt_secret(plaintext: str) -> str:
     return _fernet().encrypt(plaintext.encode("utf-8")).decode("ascii")
 
 
-def decrypt_secret(stored: str) -> str:
-    """Decrypt a value written by encrypt_secret. Back-compat: a value that is not a valid Fernet
-    token (a LEGACY plaintext credential written before at-rest encryption) is returned unchanged, so
+# --- Sealed secrets under AES-256-GCM (docs/design/vault-sealed-secret-v1.md) ---------------------------------
+# A second format for what encrypt_secret seals: "dvss1:k<key version>:" then base64url (no padding) of
+# nonce || ciphertext || tag, under a key derived for each key version from the deployment key, with the header
+# and the purpose of the place it is stored as associated data. This build reads it beside Fernet and never
+# writes it: encrypt_secret keeps writing Fernet until every release a deployment may roll back to reads it.
+
+
+class SecretPurpose(str, enum.Enum):
+    """The one table of the places that keep a sealed secret (section 2 of the format). Each reader names the
+    purpose of the place it reads; a value sealed for another purpose does not open there."""
+
+    MAIL_RELAY_PASSWORD = "mail-relay-password"
+    SECOND_FACTOR_SEED = "second-factor-seed"
+    KEY_CANARY = "key-canary"
+    SSO_CLIENT_SECRET = "sso-client-secret"
+    SSO_ID_TOKEN = "sso-id-token"
+    REGISTRATION_CHALLENGE_KEY = "registration-challenge-key"
+    KEY_UPDATE_CHALLENGE_KEY = "key-update-challenge-key"
+    KEY_PROOF_CHALLENGE_KEY = "key-proof-challenge-key"
+
+
+class SealedSecretRefused(ValueError):
+    """A value of the AES-256-GCM sealed-secret format that this build does not open. ``step`` names the step of
+    the format's reading order that refused it. A refusal is never answered with the stored text."""
+
+    def __init__(self, step: str, message: str):
+        super().__init__(message)
+        self.step = step
+
+
+class SealedSecretUnsupported(SealedSecretRefused):
+    """Sealed in a format version this build does not know, or under a key version it does not hold: written by a
+    newer release, or the key it names is missing. Update DockVault, or restore that key."""
+
+
+class SealedSecretInvalid(SealedSecretRefused):
+    """Of format version 1, under a key version this build holds, and it does not open: malformed, longer than the
+    format allows, changed, sealed for another purpose, or sealed under another key with the same version."""
+
+
+_SEALED_SECRET_LABEL = "dvss1:"
+_SEALED_SECRET_FAMILY = re.compile(r"dvss[0-9]+:")         # ASCII digits only: \d would take other scripts' digits
+_SEALED_SECRET_KEY_VERSION = re.compile(r"k([1-9][0-9]{0,4}):")
+_SEALED_SECRET_BODY = re.compile(r"[A-Za-z0-9_-]+")
+_SEALED_SECRET_MAX_KEY_VERSION = 65535
+# The key of each key version: HKDF-SHA256 over the deployment key's text, with a salt and an info no other key
+# uses. The registry records this derivation in the suite's params.
+_SEALED_SECRET_KDF = "HKDF-SHA256"
+_SEALED_SECRET_HKDF_SALT = b"dockvault-sealed-secret-v1"
+_SEALED_SECRET_HKDF_INFO_PREFIX = b"dockvault-sealed-secret-key:"
+_SEALED_SECRET_NONCE = 12
+_SEALED_SECRET_TAG = 16
+_SEALED_SECRET_MAX_PLAINTEXT = 65536
+_SEALED_SECRET_MIN_BODY = _SEALED_SECRET_NONCE + 1 + _SEALED_SECRET_TAG
+_SEALED_SECRET_MAX_BODY = _SEALED_SECRET_NONCE + _SEALED_SECRET_MAX_PLAINTEXT + _SEALED_SECRET_TAG
+# The longest header and the body of the largest plaintext, as base64url without padding.
+_SEALED_SECRET_MAX_CHARS = (len(f"{_SEALED_SECRET_LABEL}k{_SEALED_SECRET_MAX_KEY_VERSION}:")
+                            + -(-4 * _SEALED_SECRET_MAX_BODY // 3))
+
+
+def is_sealed_secret(value) -> bool:
+    """Whether ``value`` is of the AES-256-GCM sealed-secret family: it begins with "dvss", ASCII digits and a
+    colon. Such a value is read as that format to the end, and never as a Fernet token or as plaintext."""
+    return isinstance(value, str) and _SEALED_SECRET_FAMILY.match(value) is not None
+
+
+def _secret_purpose(purpose) -> "SecretPurpose":
+    if not isinstance(purpose, SecretPurpose):
+        raise TypeError("a sealed secret is read for one of the purposes of SecretPurpose")
+    return purpose
+
+
+def _sealed_secret_keys() -> dict:
+    """The deployment key of each key version this build holds: version 1 is ENCRYPTION_KEY, as configured."""
+    return {1: _runtime_settings().encryption_key}
+
+
+def _sealed_secret_key(key_text: str, key_version: int) -> bytes:
+    return HKDF(
+        algorithm=hashes.SHA256(), length=32, salt=_SEALED_SECRET_HKDF_SALT,
+        info=_SEALED_SECRET_HKDF_INFO_PREFIX + str(key_version).encode("ascii"),
+    ).derive(key_text.encode("utf-8"))
+
+
+def _open_sealed_secret(value: str, purpose: "SecretPurpose") -> str:
+    """Open a value of the sealed-secret family for ``purpose``, in the format's reading order. Raises
+    SealedSecretUnsupported or SealedSecretInvalid; never answers with the stored text."""
+    family = _SEALED_SECRET_FAMILY.match(value)
+    if family.group(0) != _SEALED_SECRET_LABEL:
+        raise SealedSecretUnsupported("format-version", "sealed in a format version this build does not read")
+    if len(value) > _SEALED_SECRET_MAX_CHARS:
+        raise SealedSecretInvalid("too-long", "longer than a sealed secret can be")
+    rest = value[family.end():]
+    field = _SEALED_SECRET_KEY_VERSION.match(rest)
+    if field is None or int(field.group(1)) > _SEALED_SECRET_MAX_KEY_VERSION:
+        raise SealedSecretInvalid("key-version-field", "the key-version field is not written as the format writes it")
+    key_version = int(field.group(1))
+    keys = _sealed_secret_keys()
+    if key_version not in keys:
+        raise SealedSecretUnsupported("key-version", "sealed under a key version this build does not hold")
+    body = rest[field.end():]
+    if not _SEALED_SECRET_BODY.fullmatch(body) or len(body) % 4 == 1:
+        raise SealedSecretInvalid("body-encoding", "the body is not base64url without padding")
+    raw = base64.urlsafe_b64decode(body + "=" * (-len(body) % 4))
+    if base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii") != body:
+        raise SealedSecretInvalid("body-encoding", "the body is not written in its one canonical form")
+    if not _SEALED_SECRET_MIN_BODY <= len(raw) <= _SEALED_SECRET_MAX_BODY:
+        raise SealedSecretInvalid("body-length", "the body is shorter or longer than the format allows")
+    from app.core import crypto_providers
+    from app.core.crypto_providers import OpenFailed, uses
+    header = value[:family.end() + field.end()]
+    try:
+        data = crypto_providers.PROVIDERS.aead_for(uses.SEALED_SECRET).open(
+            _sealed_secret_key(keys[key_version], key_version), raw[:_SEALED_SECRET_NONCE],
+            raw[_SEALED_SECRET_NONCE:], (header + purpose.value).encode("ascii"))
+    except OpenFailed:
+        raise SealedSecretInvalid("authentication", "does not open under its key version for this purpose") from None
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise SealedSecretInvalid("text", "opens to bytes that are not UTF-8 text") from None
+
+
+def decrypt_secret(stored: str, purpose: SecretPurpose) -> str:
+    """Decrypt a value written by encrypt_secret, for the ``purpose`` of the place it was read from.
+
+    A value of the AES-256-GCM sealed-secret format opens as that format says, or raises SealedSecretUnsupported
+    or SealedSecretInvalid: it is never used as the secret itself. Back-compat: a value that is neither that nor a
+    valid Fernet token (a LEGACY plaintext credential written before at-rest encryption) is returned unchanged, so
     existing profiles keep working and are transparently re-encrypted the next time they are saved."""
+    purpose = _secret_purpose(purpose)
     if not stored:
         return ""
+    if is_sealed_secret(stored):
+        return _open_sealed_secret(stored, purpose)
     try:
         return _fernet().decrypt(stored.encode("ascii")).decode("utf-8")
     except (InvalidToken, ValueError, UnicodeDecodeError):
         return stored  # legacy plaintext (pre-encryption) — used as-is until re-saved
 
 
-def decrypt_secret_strict(stored: str) -> str:
-    """Decrypt a value written by encrypt_secret, and ONLY such a value.
+def decrypt_secret_strict(stored: str, purpose: SecretPurpose) -> str:
+    """Decrypt a value written by encrypt_secret, and ONLY such a value, for the ``purpose`` of the place it was
+    read from.
 
     decrypt_secret hands a value that is not a Fernet token back unchanged, which is right for a stored
     credential written before at-rest encryption and wrong for anything a verifier then relies on: there
     a planted plaintext value would be used as if this server had sealed it. This variant raises
-    ValueError for an empty value, a value that is not a Fernet token, and one sealed under another key."""
+    ValueError for an empty value, a value that is not a Fernet token, and one sealed under another key. A value
+    of the AES-256-GCM sealed-secret format opens as that format says, or raises SealedSecretUnsupported or
+    SealedSecretInvalid, both ValueError."""
+    purpose = _secret_purpose(purpose)
     if not stored or not isinstance(stored, str):
         raise ValueError("no sealed value")
+    if is_sealed_secret(stored):
+        return _open_sealed_secret(stored, purpose)
     try:
         return _fernet().decrypt(stored.encode("ascii")).decode("utf-8")
     except (InvalidToken, ValueError, UnicodeDecodeError) as exc:

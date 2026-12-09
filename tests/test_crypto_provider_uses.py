@@ -115,6 +115,10 @@ class KeyChange:
 
 ROUTED = {"ecc_pop": Registration(), "ecc_update_pop": KeyUpdate(), "zk_key_proof": KeyChange()}
 
+# Uses that are not a proof of possession, each with the test file that holds it to its suite: the reader of the
+# AES-256-GCM sealed secrets (app/core/security.py) opens through the providers' AEAD for its suite alone.
+OTHER_USES = {"SEALED_SECRET": "tests/test_sealed_secret_reader.py"}
+
 
 def _imports(path: str):
     tree = ast.parse((ROOT / path).read_text(encoding="utf-8"))
@@ -133,7 +137,8 @@ def test_a_routed_module_imports_no_crypto_library(name):
 
 def test_every_use_is_a_suite_in_use_the_providers_implement():
     named = {k: v for k, v in vars(uses).items() if isinstance(v, cp.crypto_suites.Suite)}
-    assert set(named) == {case.suite for case in ROUTED.values()}
+    assert set(named) == {case.suite for case in ROUTED.values()} | set(OTHER_USES)
+    assert all((ROOT / path).is_file() for path in OTHER_USES.values())
     for suite in named.values():
         assert suite.usable and suite.status != "reserved"
         roles = {c.role for c in suite.components}

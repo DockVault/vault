@@ -1,11 +1,12 @@
 # Sealed secret under AES-256-GCM, version 1
 
-Status: **frozen for implementation**. This document defines the format of registry suite `0x0812`,
+Status: **frozen; read, not written**. This document defines the format of registry suite `0x0812`,
 `dv-sealed-secret-aes256gcm-v1`: how the server will seal a short reversible secret at rest under AES-256-GCM.
-It is written before any code reads or writes the format, so the text layout, the key derivation, the
-associated data, the sizes and the reading order are fixed before anything depends on them. No build reads or
-writes it yet, and the suite stays `reserved` in `docs/crypto-suites.json` until a build carries the reader
-(section 12).
+It was written before any code read or wrote the format, so the text layout, the key derivation, the
+associated data, the sizes and the reading order were fixed before anything depended on them. The reader is
+`decrypt_secret` and `decrypt_secret_strict` in `app/core/security.py`, beside Fernet; no build writes the
+format yet, and `encrypt_secret` still writes Fernet (section 9). The suite is `allowed` in
+`docs/crypto-suites.json` (section 12).
 
 Frozen vectors are in `tests/fixtures/crypto/sealed-secret-v1/`, made by the test-only reference in
 `tests/sealed_secret_reference.py`; `tests/test_sealed_secret_v1.py` holds this document, the reference and the
@@ -51,8 +52,8 @@ A mail profile's SMTP password.
 - Stored in `email_profiles.smtp_password`. Also read from the earlier mail settings (the `smtp_password`
   member of the `global` settings row) when they are imported into the first mail profile.
 - Sealed by `create_profile` and `update_profile` in `app/api/email_studio_router.py`.
-- Opened by `test_profile` and `_profile_cfg` in `app/api/email_studio_router.py`, and by `_profile_to_cfg` and
-  `_legacy_cfg` in `app/core/email_send.py`.
+- Opened by `opened_relay_password` in `app/core/email_send.py`, for `test_profile` and `_profile_cfg` in
+  `app/api/email_studio_router.py` and `_profile_to_cfg` and `_legacy_cfg` in `app/core/email_send.py`.
 
 ### 2.2 `second-factor-seed`
 
@@ -118,8 +119,10 @@ Two challenge keys are opened by one helper today. With this format the helper i
 purposes it opens, so a registration challenge's key does not open as a key-update challenge's.
 
 A new place that keeps a sealed secret adds a section here and a purpose to the table of the reader, in the
-same change. A purpose is lowercase ASCII letters and digits in words joined by single hyphens, at most 64
-characters, and is never reused for another kind of secret.
+same change. The table is `SecretPurpose` in `app/core/security.py`; `decrypt_secret` and
+`decrypt_secret_strict` take one of its members and refuse anything else. A purpose is lowercase ASCII letters
+and digits in words joined by single hyphens, at most 64 characters, and is never reused for another kind of
+secret.
 
 Out of scope: `encrypt_string` and `decrypt_string` in `app/core/security.py` (Fernet, called by nothing),
 the Standard vault key seals (`0x0821`, `0x0822`), the encrypted environment file (`0x0831`) and the sealed
@@ -264,6 +267,25 @@ Both must be refusals that a caller of `decrypt_secret_strict` already treats as
 caller does with a refusal is the reader's change to make; none may use the stored text as the secret. The
 key canary in particular must answer an unsupported value with "update", not with "wrong key".
 
+In `app/core/security.py` the two refusals are `SealedSecretUnsupported` and `SealedSecretInvalid`, both
+subclasses of `SealedSecretRefused`, a `ValueError`; each carries the name of its step. Both readers raise
+them, `decrypt_secret` included. What each caller does with one:
+
+- **Mail relay password.** The send configuration carries no password and says why; a send through it is
+  refused as a configuration error before anything connects, with "update DockVault, or enter the password
+  again" for unsupported and "enter the password again" for invalid. A test send with a newly typed password
+  uses that one. Earlier mail settings whose password does not open are not imported into a first profile.
+- **Second-factor seed.** Confirming the enrolment answers that it is corrupt; a code checked against it does
+  not match.
+- **Key canary.** Unsupported stops the start with `EncryptionKeyCanaryUnsupported`, which says to update
+  DockVault or restore the key and does not say the key is wrong. Invalid stops it with
+  `EncryptionKeyMismatch`, as a Fernet token that does not open does.
+- **Sign-in provider's client secret.** The provider's configuration is refused, as for any secret that does
+  not open.
+- **ID token.** It is treated as absent: no hint is carried on, and signing out does not send the browser to
+  the provider's logout.
+- **Challenge keys.** The challenge cannot be answered, as for a key this deployment did not seal.
+
 ## 9. Writing
 
 No build writes this format. When a writer comes, it:
@@ -307,9 +329,9 @@ plaintext, so rolling back past a key change says what is wrong.
 
 ## 12. Registry entry
 
-The entry stays `reserved`, with its one `aead` component, AES-256-GCM, until a build carries the reader. The
-change that adds the reader moves it to `allowed` (read by every build from then on, written only where a
-switch selects it), with its label, params and source filled in, for example:
+The entry was `reserved`, with its one `aead` component, AES-256-GCM, until a build carried the reader. The
+change that added the reader moved it to `allowed` (read by every build from then on, written only where a
+switch selects it), with its label, params and source filled in:
 
 ```json
 {
@@ -333,7 +355,9 @@ switch selects it), with its label, params and source filled in, for example:
 - The label `dvss1:` names no other suite and is the start of no other label.
 - **Open question: a `kdf` component.** The key derivation could be a second component, `kdf` HKDF-SHA256 (RFC
   5869), as the field seals list theirs. The registry's rules fix the component algorithms of a reserved suite,
-  so adding one is a decision of its own. Until it is decided, the derivation is recorded in `params` as above.
+  so adding one is a decision of its own. Until it is decided, the derivation is recorded in `params` as above,
+  and the reader derives the key with HKDF from the library directly; AES-256-GCM goes through the providers'
+  AEAD for this suite.
 - Every string param must be a string the reader's source writes, as the registry's rules require.
 
 ## 13. Example

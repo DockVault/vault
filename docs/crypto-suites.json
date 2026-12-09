@@ -423,14 +423,17 @@
     },
     {
       "id": "0x0811", "name": "dv-sealed-secret-fernet", "kind": "sealed-secret", "status": "preferred",
-      "summary": "A reversible secret sealed with Fernet under the deployment key: the mail relay password, the second-factor secret, the key canary, a single sign-on provider's client secret, and the ID token kept to end a person's session at the provider.",
+      "summary": "A reversible secret sealed with Fernet under the deployment key: the mail relay password, the second-factor secret, the key canary, a single sign-on provider's client secret, the ID token kept to end a person's session at the provider, and the one-time private keys of the key registration, key update and key proof challenges.",
       "components": [{"role": "aead", "alg": "Fernet (AES-128-CBC with HMAC-SHA256)", "spec": "Fernet specification"}],
       "source": ["app/core/security.py"]
     },
     {
-      "id": "0x0812", "name": "dv-sealed-secret-aes256gcm-v1", "kind": "sealed-secret", "status": "reserved",
-      "summary": "Reserved for a sealed secret under AES-256-GCM, whose format carries a key-version field. Nothing reads or writes it.",
-      "components": [{"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}]
+      "id": "0x0812", "name": "dv-sealed-secret-aes256gcm-v1", "kind": "sealed-secret", "status": "allowed",
+      "summary": "A reversible secret sealed with AES-256-GCM under a key derived for each key version from the deployment key, bound to its header and to the purpose of the place it is kept. Every build reads it beside Fernet; no build writes it yet.",
+      "label": "dvss1:", "label_field": "the sealed-secret columns and stores, as a prefix of the value",
+      "components": [{"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}],
+      "params": {"kdf": "HKDF-SHA256", "hkdf_salt": "dockvault-sealed-secret-v1", "hkdf_info_prefix": "dockvault-sealed-secret-key:", "max_plaintext_bytes": 65536},
+      "source": ["app/core/security.py"]
     },
     {
       "id": "0x0821", "name": "dv-vault-key-seal-password-v1", "kind": "vault-key-seal", "status": "preferred",

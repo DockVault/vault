@@ -14,3 +14,5 @@ REGISTRATION_PROOF = REGISTRY.by_name("dv-proof-registration-v1")
 KEY_UPDATE_PROOF = REGISTRY.by_name("dv-proof-key-update-v1")
 # The proof of holding the keys a change to a zero-knowledge vault's keys names (zk_key_proof).
 KEY_CHANGE_PROOF = REGISTRY.by_name("dv-proof-key-change-v1")
+# A short reversible secret the server seals at rest under AES-256-GCM (security.decrypt_secret reads it).
+SEALED_SECRET = REGISTRY.by_name("dv-sealed-secret-aes256gcm-v1")

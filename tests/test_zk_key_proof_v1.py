@@ -459,15 +459,16 @@ def test_the_strict_decrypt_opens_only_what_this_deployment_sealed(fernet_key):
     pem = "-----BEGIN PRIVATE KEY-----\nMIG2...\n-----END PRIVATE KEY-----\n"
     sealed = security.encrypt_secret(pem)
     assert "BEGIN" not in sealed
-    assert security.decrypt_secret_strict(sealed) == pem
+    proof = security.SecretPurpose.KEY_PROOF_CHALLENGE_KEY
+    assert security.decrypt_secret_strict(sealed, proof) == pem
     for planted in (pem, "", None, "not-a-token", "gAAAAAB" + "A" * 80):
         with pytest.raises(ValueError):
-            security.decrypt_secret_strict(planted)
+            security.decrypt_secret_strict(planted, proof)
     other = Fernet(Fernet.generate_key()).encrypt(pem.encode()).decode()
     with pytest.raises(ValueError):
-        security.decrypt_secret_strict(other)
+        security.decrypt_secret_strict(other, proof)
     # The lenient decrypt keeps its back-compat behaviour for stored credentials.
-    assert security.decrypt_secret(pem) == pem
+    assert security.decrypt_secret(pem, proof) == pem
 
 
 # ----------------------------------------------------------------------------- the browser module

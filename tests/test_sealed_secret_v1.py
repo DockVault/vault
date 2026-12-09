@@ -475,17 +475,15 @@ def test_the_registry_entry_is_the_documents_and_its_label_is_free():
         assert not other.label.startswith(ref.LABEL) and not ref.LABEL.startswith(other.label), other.name
 
 
-def test_nothing_in_the_application_reads_or_writes_the_format_while_the_suite_is_reserved():
-    """The registry holds the id and name of a suite no reader and no writer implements. Until the reader lands
-    (and moves the suite to allowed in the same change), no shipped file names the label or the key's salt."""
+def test_the_reader_moved_the_suite_to_allowed_and_alone_names_the_format():
+    """The reader landed in app/core/security.py and moved the suite to allowed in the same change. No other
+    shipped file names the format's family or its key's salt, apart from the browser's copy of the registry."""
     suite = REGISTRY.by_id(ref.SUITE_ID)
-    if suite.status != "reserved":
-        pytest.skip("the reader has landed; its own tests hold it to this document")
-    assert suite.label is None and not suite.params and not suite.source
-    assert "stays `reserved` in `docs/crypto-suites.json` until a build carries the reader" in \
-        " ".join(_doc().split())
+    assert suite.status == "allowed" and suite.label == ref.LABEL and suite.source == (SECURITY_MODULE,)
+    assert "The suite is `allowed` in `docs/crypto-suites.json`" in " ".join(_doc().split())
     named = re.compile(r"dvss[0-9]|" + re.escape(ref.HKDF_SALT.decode("ascii")))
     shipped = [*(ROOT / "app").rglob("*.py"), *(ROOT / "static").rglob("*.js"), ROOT / "dockvault.py"]
     assert len(shipped) > 100
-    for path in shipped:
-        assert not named.search(path.read_text(encoding="utf-8", errors="replace")), path.relative_to(ROOT)
+    naming = {path.relative_to(ROOT).as_posix() for path in shipped
+              if named.search(path.read_text(encoding="utf-8", errors="replace"))}
+    assert naming == {SECURITY_MODULE, "static/js/crypto_suites.js"}

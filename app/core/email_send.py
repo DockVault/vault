@@ -66,16 +66,44 @@ def certificate_not_verified(exc: "ssl.SSLCertVerificationError", host: str, por
         "certificate comes from an authority the vault trusts.")
 
 
+# Where a send configuration says why its stored password was not opened. A stored mail relay password this build
+# cannot open (sealed by a newer release, under a key this server does not hold, or changed) is never sent as the
+# password and never used as if it were the password itself: the configuration carries the reason instead, and a
+# send through it is refused as a configuration error before anything is connected.
+PASSWORD_REFUSED = "smtp_password_refused"
+_PASSWORD_UNSUPPORTED = ("The stored SMTP password was saved by a newer release of DockVault, or under a key this "
+                         "server does not hold. Update DockVault, or enter the password again.")
+_PASSWORD_INVALID = "The stored SMTP password cannot be opened. Enter the password again."
+
+
+def opened_relay_password(stored) -> dict:
+    """The send configuration's password fields for a stored mail relay password: ``{"smtp_password": <opened>}``,
+    or an empty password with the reason it was not opened under PASSWORD_REFUSED. decrypt_secret returns a
+    legacy plaintext value unchanged."""
+    from app.core.security import (SealedSecretRefused, SealedSecretUnsupported, SecretPurpose,
+                                   decrypt_secret)
+    try:
+        return {"smtp_password": decrypt_secret(stored or "", SecretPurpose.MAIL_RELAY_PASSWORD)}
+    except SealedSecretUnsupported:
+        return {"smtp_password": "", PASSWORD_REFUSED: _PASSWORD_UNSUPPORTED}
+    except SealedSecretRefused:
+        return {"smtp_password": "", PASSWORD_REFUSED: _PASSWORD_INVALID}
+
+
+def _refuse_unopened_password(cfg: dict) -> None:
+    refused = cfg.get(PASSWORD_REFUSED)
+    if refused:
+        raise EmailSendError("config", refused)
+
+
 def _profile_to_cfg(p) -> dict:
     # DECRYPT the at-rest password so system mail (and any resolve_default_config caller) authenticates
-    # with the real secret, not the stored Fernet token. decrypt_secret returns a legacy plaintext
-    # value unchanged. Also carry the per-profile insecure-TLS opt-out.
-    from app.core.security import decrypt_secret
+    # with the real secret, not the stored Fernet token. Also carry the per-profile insecure-TLS opt-out.
     return {
         "smtp_server": p.smtp_server or "",
         "smtp_port": p.smtp_port or 587,
         "smtp_username": p.smtp_username or "",
-        "smtp_password": decrypt_secret(p.smtp_password or ""),
+        **opened_relay_password(p.smtp_password),
         "from_email": p.from_email or "",
         "from_name": p.from_name or "",
         "smtp_allow_insecure_tls": bool(getattr(p, "smtp_allow_insecure_tls", False)),
@@ -84,13 +112,12 @@ def _profile_to_cfg(p) -> dict:
 
 def _legacy_cfg(db: Session) -> dict:
     from app.core import settings_store
-    from app.core.security import decrypt_secret
     cfg = settings_store.global_settings(db)
     return {
         "smtp_server": cfg.get("smtp_server") or "",
         "smtp_port": cfg.get("smtp_port") or 587,
         "smtp_username": cfg.get("smtp_username") or "",
-        "smtp_password": decrypt_secret(cfg.get("smtp_password") or ""),
+        **opened_relay_password(cfg.get("smtp_password")),
         "from_email": cfg.get("from_email") or "",
         "from_name": cfg.get("from_name") or "",
     }
@@ -130,6 +157,10 @@ def seed_default_profile(db: Session) -> bool:
         return False
     legacy = _legacy_cfg(db)
     if not ((legacy.get("smtp_server") or "").strip() and (legacy.get("from_email") or "").strip()):
+        return False
+    if legacy.get(PASSWORD_REFUSED):
+        # A password this build cannot open is not imported: the earlier settings keep it, and system mail
+        # through them is refused with the reason until it is entered again.
         return False
     try:
         port = int(legacy.get("smtp_port") or 587)
@@ -199,6 +230,7 @@ def smtp_send(cfg: dict, msg: EmailMessage) -> None:
     from_email = (cfg.get("from_email") or "").strip()
     if not host or not from_email:
         raise EmailSendError("config", "SMTP is not configured")
+    _refuse_unopened_password(cfg)
     try:
         port = int(cfg.get("smtp_port") or 587)
     except (TypeError, ValueError):
@@ -260,6 +292,7 @@ def smtp_send_batch(cfg: dict, messages: list) -> list:
     from_email = (cfg.get("from_email") or "").strip()
     if not host or not from_email:
         raise EmailSendError("config", "SMTP is not configured")
+    _refuse_unopened_password(cfg)
     try:
         port = int(cfg.get("smtp_port") or 587)
     except (TypeError, ValueError):

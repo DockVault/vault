@@ -29,7 +29,8 @@ class Sessions(Resolving):
         from app.core.models import SsoSession
         self.db.tables.setdefault(SsoSession, [])
         monkeypatch.setattr(security, "encrypt_secret", lambda value: "enc:" + value)
-        monkeypatch.setattr(security, "decrypt_secret", lambda value: value[4:] if value.startswith("enc:") else "s3cret")
+        monkeypatch.setattr(security, "decrypt_secret",
+                            lambda value, purpose: value[4:] if value.startswith("enc:") else "s3cret")
         self.revoked = []
         real = S._revoke_sessions
 

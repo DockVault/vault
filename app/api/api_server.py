@@ -12725,7 +12725,7 @@ async def confirm_totp(
     them ONCE. The enrollment stays 'unconfirmed' until acknowledge — the codes are not optional.
     Reachable with a normal session OR a forced-enrollment pre-auth token."""
     from app.core import second_factor as sf
-    from app.core.security import decrypt_secret
+    from app.core.security import SecretPurpose, decrypt_secret
     from app.core.models import SecondFactorEnrollment, SecondFactorRecoveryCode
     from datetime import datetime, timezone
 
@@ -12740,7 +12740,7 @@ async def confirm_totp(
     if not enr or not enr.secret_enc:
         raise HTTPException(status_code=400, detail="Start TOTP enrollment first.")
     try:
-        seed = decrypt_secret(enr.secret_enc)
+        seed = decrypt_secret(enr.secret_enc, SecretPurpose.SECOND_FACTOR_SEED)
     except Exception:      # noqa: BLE001
         raise HTTPException(status_code=400, detail="Enrollment is corrupt; start again.")
     step = sf.matching_totp_step(seed, body.code)
@@ -31928,15 +31928,15 @@ def _verify_encryption_key_canary():
     stops); any ambiguous condition is logged and boot continues (the migrations are loss-safe on their
     own). The first boot of this version SEEDS the canary under the current key, so an upgrade never
     refuses -- only a later key change does. Logic lives in app.core.key_canary so it is testable."""
-    from app.core.key_canary import EncryptionKeyMismatch, verify_or_seed_key_canary
+    from app.core.key_canary import EncryptionKeyCanaryUnsupported, EncryptionKeyMismatch, verify_or_seed_key_canary
     try:
         from app.core.database import get_db_context
         with get_db_context() as db:
             status = verify_or_seed_key_canary(db)
         if status not in ("ok", "seeded"):
             print(f"⚠ encryption-key canary check inconclusive: {status}")
-    except EncryptionKeyMismatch:
-        raise                              # fatal on purpose -- do not run migrations under a wrong key
+    except (EncryptionKeyMismatch, EncryptionKeyCanaryUnsupported):
+        raise                              # fatal on purpose -- do not run migrations under a key not proven
     except Exception as e:  # noqa: BLE001 — never brick boot on an unexpected canary-check error
         print(f"⚠ encryption-key canary check skipped: {e}")
 
