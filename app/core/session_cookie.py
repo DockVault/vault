@@ -30,6 +30,12 @@ without Clear-Site-Data); the page then takes the renewed session or signs the t
 
 Signing out ends the session on the server (POST /auth/sign-out, POST /api/logout), so a copy of the cookie stops
 working as well, and the answer removes the cookie from the browser.
+
+A sign-in from the page replaces the cookie the browser held, and with it the only copy of the earlier session's
+token the browser had: no tab of that session could sign it out any more (the sign-out is sent with the cookie,
+which now names the new session, and is refused). So the sign-in ends that earlier session on the server, whoever's
+it was, as a sign-out of it would (on_session_replaced, set by the API server). A renewal replaces the cookie too,
+and ends the session it renews itself.
 """
 from __future__ import annotations
 
@@ -40,7 +46,7 @@ import json
 import sys
 import threading
 import time
-from typing import Iterable, Mapping, Optional, Tuple, Union
+from typing import Callable, Iterable, Mapping, Optional, Tuple, Union
 
 from fastapi import HTTPException, Request, status
 from fastapi.responses import JSONResponse
@@ -300,6 +306,31 @@ def socket_token(websocket: HTTPConnection, named: Optional[str]) -> Optional[st
     return token
 
 
+# Ends the session a browser's cookie named before a sign-in set another one: called with the request, the
+# cookie's earlier token and the plain session token of the new session. The API server sets it (it keeps the
+# sessions); while it is None nothing is ended.
+_end_replaced_session: Optional[Callable[[Request, str, str], None]] = None
+
+
+def on_session_replaced(end: Optional[Callable[[Request, str, str], None]]) -> None:
+    """Set what ends the session a sign-in's cookie replaces (see the module's notes)."""
+    global _end_replaced_session
+    _end_replaced_session = end
+
+
+def _end_the_session_replaced(request: Request, new_session_token: str) -> None:
+    """End the session the request's cookie named before this sign-in, unless it is the new one. A failure is
+    reported and the sign-in goes on: the earlier session then stays until it runs out, as before."""
+    end = _end_replaced_session
+    previous = cookie_token(request)
+    if end is None or not previous or not is_cookie_token(previous):
+        return
+    try:
+        end(request, previous, new_session_token)
+    except Exception as exc:  # noqa: BLE001
+        print(f"Could not end the session a sign-in replaced: {type(exc).__name__}", file=sys.stderr, flush=True)
+
+
 def session_answer(request: Request, body: dict, access_token: str, status_code: int = 200,
                    drop: Iterable[str] = ("access_token", "token_type"),
                    cookie: Optional[bool] = None) -> Union[dict, JSONResponse]:
@@ -307,7 +338,9 @@ def session_answer(request: Request, body: dict, access_token: str, status_code:
     the cookie (signed again with COOKIE_CLAIM; the token made for the body is never sent), as a response of
     `status_code` that sets the cookie; to any other client, the token in the body as before, as the route's own
     answer (a dict, given the route's status and response model as it was). `cookie` decides instead of the
-    request's X-Requested-With when given (a renewal goes where the session it renews was)."""
+    request's X-Requested-With when given (a renewal goes where the session it renews was). A sign-in (`cookie`
+    not given) that sets the cookie ends the session the browser's cookie held before it (_end_the_session_replaced);
+    a renewal ends the session it renews itself."""
     if not (wants_cookie(request) if cookie is None else cookie):
         return {**body, "access_token": access_token, "token_type": "bearer"}
     from app.core.security import verify_access_token
@@ -321,4 +354,6 @@ def session_answer(request: Request, body: dict, access_token: str, status_code:
     content["session"] = marker_for(claims)
     response = JSONResponse(status_code=status_code, content=content)
     set_session_cookie(response, request, for_the_cookie(claims), claims)
+    if cookie is None:
+        _end_the_session_replaced(request, claims["session_token"])
     return response

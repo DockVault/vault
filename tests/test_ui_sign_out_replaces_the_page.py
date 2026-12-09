@@ -12,6 +12,7 @@ On a page that ended a session, a two-factor sign-in still reaches the dashboard
 and saves nothing; a name another page gave the tab says nothing of its own and drops no session; an address the
 load did not bring opens nothing for the next person, while a copied link still opens after the sign-in.
 """
+import base64
 import json
 import time
 from urllib.parse import urlsplit
@@ -22,7 +23,7 @@ from playwright.sync_api import Page, expect
 from _account_change_helpers import psql
 from _settings_ui import open_drawer
 from _sf_helpers import enroll_totp, enrolled_admin, put_settings_allowing_longer_sessions, step_up_receipt, totp
-from conftest import ApiClient, BASE_URL, unique
+from conftest import ApiClient, BASE_URL, page_sign_in, unique
 
 pytestmark = pytest.mark.ui
 
@@ -706,14 +707,26 @@ def _watch_sign_in_on_new_documents(page: Page) -> list:
     return seen
 
 
+def _marker_never_opened(user):
+    """A session marker as the page keeps one ("session.<claims>.<id>"), for `user`, of a session the server never
+    opened: its claims say it is live for an hour, and the browser holds no cookie for it."""
+    now = int(time.time())
+    sid = "0" * 32
+    shown = {"sub": user["id"], "username": user["_username"], "is_temporary": False, "iat": now, "exp": now + 3600,
+             "sid": sid}
+    body = base64.urlsafe_b64encode(json.dumps(shown, separators=(",", ":")).encode()).rstrip(b"=").decode()
+    return f"session.{body}.{sid}"
+
+
 def _end_a_session_before_the_app_is_shown(page: Page, user):
-    """A stored session the server refuses (a token it never issued): the page ends it as it starts, before the app
-    is shown, and keeps its sign-in screen."""
+    """A stored session the server refuses (the marker of a session it never opened, with no cookie for it): the page
+    ends it as it starts, before the app is shown, and keeps its sign-in screen."""
     page.goto("/")
     expect(page.locator("#login-screen")).to_be_visible(timeout=15000)
-    page.evaluate("""(u) => { localStorage.setItem('authToken', 'x.y.z');
-                               localStorage.setItem('currentUser', JSON.stringify(u)); }""",
-                  {"id": user["id"], "username": user["_username"], "role": user.get("role", "user")})
+    page.evaluate("""([m, u]) => { localStorage.setItem('authToken', m);
+                                    localStorage.setItem('currentUser', JSON.stringify(u)); }""",
+                  [_marker_never_opened(user),
+                   {"id": user["id"], "username": user["_username"], "role": user.get("role", "user")}])
     page.reload()
     expect(page.locator("#login-screen")).to_be_visible(timeout=15000)
     page.wait_for_function("() => _pageEnded === true", timeout=15000)
@@ -1371,12 +1384,11 @@ def test_a_reset_or_invitation_page_brought_back_from_the_cache_is_loaded_again_
 def test_a_session_stored_without_its_account_opens_the_app(page: Page, ana):
     """The browser holds a session's token but not the account stored beside it (as a two-factor sign-in on an ended
     page can leave it): the page asks for the account itself and opens the app."""
-    client = ApiClient(BASE_URL)
-    client.login(ana["_username"], ana["_password"])
     page.goto("/")
     expect(page.locator("#login-screen")).to_be_visible(timeout=15000)
-    page.evaluate("(t) => { localStorage.setItem('authToken', t); localStorage.removeItem('currentUser'); }",
-                  client.token)
+    # A session of the page's own (its cookie in this browser, its marker stored), without the account beside it.
+    marker = page_sign_in(page, ana)["session"]
+    page.evaluate("(t) => { localStorage.setItem('authToken', t); localStorage.removeItem('currentUser'); }", marker)
     page.reload()
     expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
     assert page.evaluate("() => currentUser && currentUser.username") == ana["_username"]

@@ -39,6 +39,13 @@ def test_the_link_to_your_account_opens_it_and_each_key_says_who_added_it(page: 
         modal.locator(".ssh-key-public").fill(_pubkey())
         modal.locator("#us-ssh-add").scroll_into_view_if_needed()
         modal.locator("#us-ssh-add").click()
+        # Adding your own key asks for your password again (bob has no second factor: the password is all).
+        step_up = page.locator("#stepup-modal.active")
+        expect(step_up).to_be_visible(timeout=10000)
+        expect(step_up.locator("#stepup-code-input")).to_be_hidden()
+        step_up.locator("#stepup-password-input").fill(bob["_password"])
+        step_up.get_by_role("button", name="Confirm").click()
+        expect(page.locator("#stepup-modal.active")).to_have_count(0, timeout=10000)
         own = modal.locator(".ssh-key-item").filter(has_text="laptop")
         expect(own.locator(".ssh-key-by")).to_have_text("Added by you", timeout=10000)
     finally:

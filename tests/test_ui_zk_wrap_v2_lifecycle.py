@@ -148,7 +148,7 @@ def _read_a_file(page, vault_id: str, file_id: str) -> bytes:
     plain = page.evaluate(
         """async ({ vaultId, id }) => {
             const r = await fetch(`${API_BASE}/vaults/${vaultId}/files/${id}/download`,
-                { headers: { 'Authorization': 'Bearer ' + authToken } });
+                { headers: authHeaders(authToken) });
             const kv = zkFileKeyVersion(id);
             const out = await zkMaybeDecryptBlob(await r.blob(), state.currentVault, kv, id);
             return Array.from(new Uint8Array(await out.arrayBuffer()));

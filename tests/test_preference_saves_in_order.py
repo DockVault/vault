@@ -35,6 +35,13 @@ def _section() -> str:
     return APP[start:APP.index(END, start) + len(END)]
 
 
+def _auth_headers() -> str:
+    """The page's authHeaders, verbatim: the section sends its session with it (a Bearer header for a token, as these
+    tests use; the session named for a marker, whose token is in the cookie)."""
+    start = APP.index("function authHeaders(token) {")
+    return APP[start:APP.index("\n}\n", start) + 3]
+
+
 HARNESS = r"""
 const API_BASE = '/api';
 let authToken = 'token-a';
@@ -74,7 +81,8 @@ def _run(script: str, more: str = "") -> dict:
     """``more``: further code of the page (and what it needs) put after the section, before the script."""
     node = shutil.which("node")
     assert node, "Node is required: the page's own code must not be skipped"
-    done = subprocess.run([node, "-"], input=HARNESS + _section() + more + "\n(async () => {\n" + script + "\n})();\n",
+    page = HARNESS + _auth_headers() + _section() + more
+    done = subprocess.run([node, "-"], input=page + "\n(async () => {\n" + script + "\n})();\n",
                           capture_output=True, text=True, encoding="utf-8", timeout=60, cwd=str(ROOT))
     assert done.returncode == 0, done.stdout + done.stderr
     return json.loads(done.stdout.strip().splitlines()[-1])

@@ -18,14 +18,15 @@ COMPLIANCE_STEPS = ("Propose an auditor grant", "Approve or turn down an auditor
 # One row for each fixed step-up the server lists (app/core/fixed_step_up.py, describe()): the compliance steps and
 # the others. Counted from the list itself, so a step-up added later needs no change here.
 FIXED_ROWS = len(FIXED_STEP_UP_ACTIONS)
-# Five of the others, each with what the list says it asks for.
+# Six of the others, each with what the list says it asks for.
 OTHER_STEPS = (("Extend a share or a link by more than a week", "Your second factor, when you have one"),
                ("Let a sign-in last longer", "Always: your password, and your second factor when you have one"),
                ("Change how people sign in", "Always: your password, and your second factor when you have one"),
                ("Change or test the mail server settings",
                 "Always: your password, and your second factor when you have one"),
                ("Change where the administration can be reached from",
-                "Always: your password, and your second factor when you have one"))
+                "Always: your password, and your second factor when you have one"),
+               ("Add an SSH key to your account", "Always: your password, and your second factor when you have one"))
 
 
 def _open_security(page: Page, admin_creds, width=1440, height=900):

@@ -106,9 +106,17 @@ def test_temp_admin_cannot_plant_ssh_key_on_own_account(temp_admin_client):
 def test_interactive_admin_not_blocked_by_ssh_temp_gate(admin):
     # Guard: the temp write-gate must NOT block an interactive admin. A malformed key then fails
     # validation (400/422) — proving the request passed the gate rather than being 403'd by it.
-    own_id = admin.get("/users/me").json()["id"]
-    r = admin.post(f"/users/{own_id}/ssh-keys", json={"name": "x", "public_key": "ssh-ed25519 not-a-real-key x"})
-    assert r.status_code != 403, r.text
+    # An administrator of its own: adding your own key asks for your password again (ApiClient confirms it),
+    # and the run's administrator spends its step-ups (ten in five minutes) elsewhere.
+    other = admin.create_user(role="admin")
+    try:
+        interactive = ApiClient(BASE_URL)
+        interactive.login(other["_username"], other["_password"])
+        r = interactive.post(f"/users/{other['id']}/ssh-keys",
+                             json={"name": "x", "public_key": "ssh-ed25519 not-a-real-key x"})
+        assert r.status_code in (400, 422), r.text
+    finally:
+        admin.delete_user(other["id"])
 
 
 def test_temp_admin_cannot_mint_credentials_for_user(temp_admin_client, temp_user):
