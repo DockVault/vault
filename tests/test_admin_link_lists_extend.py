@@ -8,9 +8,10 @@ maker's own lists do:
     its expiry, or no ceiling at all), and only while the link could still be extended (active; an upload link also
     when its maker paused it); never on a link already at its ceiling, one that never expires, or one revoked,
     expired or used up;
-  * it opens the same dialog, titled for whose link it is, that offers no date past the ceiling, and sends the same
-    request as the maker's own Extend; a date past the ceiling is refused in the server's words and the dialog stays;
-    a date within it closes the dialog and the list is asked for again.
+  * it opens the same dialog, titled for whose link it is, told the link's expiry as it is now (said, and a week past
+    it suggested), that offers no date past the ceiling, and sends the same request as the maker's own Extend; a
+    date past the ceiling is refused in the server's words and the dialog stays; a date within it closes the dialog
+    and the list is asked for again.
 
 The page's own functions run in Node on the small document of tests/js/mini_dom.js, against a stand-in for the
 server that refuses past the ceiling as the server does (the server's side: tests/test_extend_expiry_rules.py,
@@ -176,7 +177,8 @@ const ceiling = NOW + 14 * DAY;
 const seen = {};
 for (const [kind, k] of Object.entries(KINDS)) {
     const id = kind + '-1';
-    let expiry = iso(NOW + DAY);
+    const firstExpiry = iso(NOW + DAY);
+    let expiry = firstExpiry;
     // As the server answers an administrator: past the ceiling refused in words; within it, the id, the expiry and
     // the ceiling; the list as it is now.
     server = (method, path, body) => {
@@ -196,7 +198,8 @@ for (const [kind, k] of Object.entries(KINDS)) {
         }
         return new Error('Not arranged: ' + method + ' ' + path);
     };
-    k.render([row({ id, extend_ceiling: iso(ceiling) }), row({ id: kind + '-2', owner: null, owner_id: null })]);
+    k.render([row({ id, expires_at: firstExpiry, extend_ceiling: iso(ceiling) }),
+              row({ id: kind + '-2', owner: null, owner_id: null })]);
     opened.length = 0; asked.length = 0; toasts.length = 0; closed = 0;
     const s = {};
     // Whose link it is, in the title; no owner named: "this".
@@ -210,6 +213,14 @@ for (const [kind, k] of Object.entries(KINDS)) {
     s.says_ceiling = current.indexOf('Its type allows no later than') !== -1;
     s.max_is_ceiling = until.max === _toLocalInputValue(new Date(ceiling));
     s.suggested_within = _fromLocalInputValue(until.value).getTime() <= ceiling;
+    // The dialog is told the link's expiry as it is now: it says it, and suggests a week past it (within the
+    // ceiling here), not a week from now.
+    s.current = current;
+    s.current_expected = 'Expires now: ' + formatServerTime(firstExpiry) + '. Its type allows no later than '
+        + formatServerTime(iso(ceiling)) + '.';
+    s.suggested = until.value;
+    s.a_week_past_the_expiry = _toLocalInputValue(new Date(parseServerTime(firstExpiry).getTime() + 7 * DAY));
+    s.a_week_from_now = _toLocalInputValue(new Date(NOW + 7 * DAY));
     // A day past the ceiling: sent, refused in the server's words, the dialog stays and the list is not asked again.
     until.value = _toLocalInputValue(new Date(ceiling + DAY));
     saveButton.click();
@@ -236,6 +247,10 @@ out(seen);
         assert s["title"] == f"Extend the {what} of mia", (kind, s)
         assert s["title_without_owner"] == f"Extend this {what}", (kind, s)
         assert s["says_ceiling"] and s["max_is_ceiling"] and s["suggested_within"], (kind, s)
+        # The link's current expiry reaches the dialog: said, and a week past it suggested.
+        assert s["current"] == s["current_expected"], (kind, s)
+        assert s["current"].startswith("Expires now: "), (kind, s)
+        assert s["suggested"] == s["a_week_past_the_expiry"] != s["a_week_from_now"], (kind, s)
         # The maker's own request: the same path, the picked date; refused past the ceiling, nothing redrawn.
         refused = s["refused"]
         assert refused["error"] == f"This {what}'s type allows an expiry no later than 22 Dec, 10:00 UTC.", (kind, s)
