@@ -714,7 +714,9 @@ def _emails(w, viewer, *, temp=False):
             user._is_temp_session = True
         answer = run_coroutine(_raw(api.list_vault_permissions)(request=_req(), vault_id=w.V, current_user=user,
                                                                 db=db))
-    return {row["username"]: row["email"] for row in json.loads(answer.body)}
+    # Keyed by whose row it is (a row may carry no username: tests/test_vault_members_shown_as_found.py).
+    name = {str(getattr(w, who)): who for who in ("olga", "max", "ann", "ben", "cat", "root")}
+    return {name[str(row["user_id"])]: row["email"] for row in json.loads(answer.body)}
 
 
 @pytest.mark.parametrize("values,closed", [

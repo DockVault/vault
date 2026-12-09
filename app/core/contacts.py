@@ -588,13 +588,15 @@ def bound_to_contacts(actor, pol: Policy) -> bool:
     return reachable_in_force(None, pol) == CONTACTS and not _acts_as_admin(actor)
 
 
-def emails_shown(db, viewer, member_ids, pol: Policy):
+def emails_shown(db, viewer, member_ids, pol: Policy, *, scope: Optional[str] = None):
     """Whose email addresses a vault's member list shows ``viewer`` (ids as strings), or None for everyone's: to an
     administrator acting with administrator power. Else ``viewer``'s own and their contacts' (a temporary credential
     has no contacts), and, under prefix with share_with_contacts_only off, every member whom anyone may find
-    (findable_by in force anyone): the others' are not found by an email address, under exact_username or off nobody's
-    is, and with share_with_contacts_only a member list must not hand a manager the addresses of people they never
-    made contact with. With nothing set, as always, everyone's."""
+    (findable_by in force anyone) and, under the directory_search_scope ``scope`` same_department, who shares a
+    department with ``viewer``, as the search finds them: the others' are not found by an email address, under
+    exact_username or off nobody's is, with share_with_contacts_only a member list must not hand a manager the
+    addresses of people they never made contact with, and outside the viewer's departments the search finds nobody
+    but their contacts. With nothing set, as always, everyone's."""
     from sqlalchemy import and_, func, or_
     from app.core.models import Contact, User
     if _acts_as_admin(viewer):
@@ -604,8 +606,10 @@ def emails_shown(db, viewer, member_ids, pol: Policy):
     if not ids:
         return shown
     if pol.discovery == PREFIX and not pol.contacts_only:
-        shown |= {str(r[0]) for r in db.query(User.id).filter(
-            User.id.in_(ids), func.coalesce(User.findable_by, pol.findable) == ANYONE).all()}
+        found = [User.id.in_(ids), func.coalesce(User.findable_by, pol.findable) == ANYONE]
+        if scope == "same_department":
+            found.append(same_department(viewer.id))
+        shown |= {str(r[0]) for r in db.query(User.id).filter(*found).all()}
     if not _is_temporary(viewer):
         rows = db.query(Contact.user_a_id, Contact.user_b_id).filter(or_(
             and_(Contact.user_a_id == viewer.id, Contact.user_b_id.in_(ids)),
@@ -613,6 +617,34 @@ def emails_shown(db, viewer, member_ids, pol: Policy):
         for a, b in rows:
             shown.add(str(b) if str(a) == str(viewer.id) else str(a))
     return shown
+
+
+def names_shown(db, viewer, member_ids, pol: Policy, *, scope: Optional[str] = None):
+    """Whose usernames a vault's member list shows ``viewer`` (ids as strings), or None for everyone's. Every member's,
+    as always, but one whom ``viewer`` could give a vault's access by their account id (reach_conditions, as a grant
+    asks it) and could not find: under exact_username one who is not their contact, and under the
+    directory_search_scope ``scope`` same_department one outside their departments who is not their contact. Else
+    granting an id and reading the list would turn the id into the name the search keeps from them. Everyone's to an
+    administrator acting with administrator power, and wherever nobody but a contact may be reached
+    (share_with_contacts_only, or off) or whoever may be reached may be found (prefix over the whole deployment). A
+    temporary credential has no contacts."""
+    from sqlalchemy import and_, func, not_, or_
+    from app.core.models import User
+    if _acts_as_admin(viewer):
+        return None
+    if pol.contacts_only or pol.discovery == OFF or (pol.discovery == PREFIX and scope != "same_department"):
+        return None
+    ids = _read_ids(member_ids)
+    if not ids:
+        return set()
+    found = [User.id == viewer.id]
+    if not _is_temporary(viewer):
+        found.append(contact_exists(viewer.id, User.id))
+    if pol.discovery == PREFIX:
+        found.append(and_(func.coalesce(User.findable_by, pol.findable) == ANYONE, same_department(viewer.id)))
+    withheld = {str(r[0]) for r in db.query(User.id).filter(
+        User.id.in_(ids), *reach_conditions(viewer, pol, standing=ONCE_SET), not_(or_(*found))).all()}
+    return {str(i) for i in ids} - withheld
 
 
 # --------------------------------------------------------------------------- the pair's turn

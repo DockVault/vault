@@ -6388,9 +6388,7 @@ async def _accept_invite(token: str, payload, request: Request, db: Session):
                                                 pol.get("signup_email_domains")):
                 _audit_accept_failure(db, prefix, client_ip, reason="email_domain")
                 raise HTTPException(status_code=400, detail="That email domain is not permitted.")
-            if email_in_use(db, body_email):
-                _audit_accept_failure(db, prefix, client_ip, reason="email_in_use")
-                raise HTTPException(status_code=400, detail="That email address is already in use.")
+            # Whether the typed address is taken is judged at (f2), after the username.
         acct_email = body_email
 
     # (d2) The username: the invitation's, or for one whose username the host drew, the one the person chose. The
@@ -6424,6 +6422,17 @@ async def _accept_invite(token: str, payload, request: Request, db: Session):
     if email_in_use(db, account_username):
         _audit_accept_failure(db, prefix, client_ip, reason="username_email_conflict")
         raise HTTPException(status_code=409, detail="This invitation cannot be completed.")
+    # (f2) The invitation's own username, taken since it was made (a sign-up may take it), answered as the flush below
+    # would answer it; then the address the person typed. The username first: an invitation whose username is taken
+    # is answered the same whatever address is typed, so trying one address after another tells nobody which of them
+    # has an account. (A chosen username was judged at (d2).)
+    if account_username == inv.username and \
+            db.query(User.id).filter(User.username == account_username).first() is not None:
+        _audit_accept_failure(db, prefix, client_ip, reason="username_taken")
+        raise HTTPException(status_code=409, detail="This invitation cannot be completed.")
+    if not inv.email and acct_email and email_in_use(db, acct_email):
+        _audit_accept_failure(db, prefix, client_ip, reason="email_in_use")
+        raise HTTPException(status_code=400, detail="That email address is already in use.")
     try:
         role = RoleEnum(inv.role)
     except ValueError:
@@ -8691,18 +8700,7 @@ async def _self_signup(payload: SignupRequest, request: Request, db: Session):
                                             pol.get("signup_email_domains")):
             _audit_signup_failure(db, uname, client_ip, reason="email_domain")
             raise HTTPException(status_code=400, detail="This email provider is not allowed to sign up.")
-        # An already-registered address, OR one reserved by a live invitation, cannot self-sign-up.
-        # BOTH return the SAME generic message as the domain gate above — on this anonymous surface a
-        # distinct "already in use" would confirm whether a given address holds an account (an
-        # enumeration oracle), and rejecting an invited address stops a squatter from claiming the
-        # identity an admin reserved for someone else (the invitee's later accept would 409). Distinct
-        # audit reasons keep operator visibility; the HTTP response is uniform.
-        if email_in_use(db, body_email):
-            _audit_signup_failure(db, uname, client_ip, reason="email_in_use")
-            raise HTTPException(status_code=400, detail="This email provider is not allowed to sign up.")
-        if _email_has_pending_invite(db, body_email):
-            _audit_signup_failure(db, uname, client_ip, reason="email_invited")
-            raise HTTPException(status_code=400, detail="This email provider is not allowed to sign up.")
+        # Whether the address is taken is judged at (g), after the username.
 
     # (e) Plan cap. _enforce_user_cap's message names the exact user count and plan cap — fine for an
     # authenticated admin, but on this PUBLIC surface it would hand anonymous visitors a recon oracle.
@@ -8727,6 +8725,22 @@ async def _self_signup(payload: SignupRequest, request: Request, db: Session):
     if email_in_use(db, uname):
         _audit_signup_failure(db, uname, client_ip, reason="username_email_conflict")
         raise HTTPException(status_code=400, detail="That username is already taken.")
+
+    # (g) The address, judged only once the username is free: a username that is taken is answered so whatever the
+    # address, so a taken username tried with one address after another tells nobody which of them has an account.
+    # An already-registered address, OR one reserved by a live invitation, cannot self-sign-up.
+    # BOTH return the SAME generic message as the domain gate above — on this anonymous surface a
+    # distinct "already in use" would confirm whether a given address holds an account (an
+    # enumeration oracle), and rejecting an invited address stops a squatter from claiming the
+    # identity an admin reserved for someone else (the invitee's later accept would 409). Distinct
+    # audit reasons keep operator visibility; the HTTP response is uniform.
+    if body_email:
+        if email_in_use(db, body_email):
+            _audit_signup_failure(db, uname, client_ip, reason="email_in_use")
+            raise HTTPException(status_code=400, detail="This email provider is not allowed to sign up.")
+        if _email_has_pending_invite(db, body_email):
+            _audit_signup_failure(db, uname, client_ip, reason="email_invited")
+            raise HTTPException(status_code=400, detail="This email provider is not allowed to sign up.")
 
     user = User(username=uname, email=body_email,
                 password_hash=hash_password(payload.password),
@@ -24062,7 +24076,7 @@ async def list_vault_permissions(
         )
 
         result = db.execute(stmt).fetchall()
-        # Who granted each row, named for the members' list (the viewer already sees the vault's members).
+        # Who granted each row, named for the members' list as the members are (names_shown, below).
         granter_ids = {row.added_by for row in result if row.added_by}
         granter_names = dict(db.query(User.id, User.username).filter(User.id.in_(granter_ids)).all()) if granter_ids else {}
 
@@ -24081,15 +24095,25 @@ async def list_vault_permissions(
             }
 
         # Under exact_username or off, or with share_with_contacts_only, the viewer sees the email addresses of their
-        # own contacts only (and their own); the others by username (app/core/contacts.py, emails_shown).
-        shown = contacts.emails_shown(db, current_user, [row.user_id for row in result], contacts.policy(db))
+        # own contacts only (and their own); the others by username (app/core/contacts.py, emails_shown). Under
+        # directory_search_scope same_department, a member outside the viewer's departments shows theirs only to a
+        # contact, as the search finds them. A member whom the viewer could add by account id and could not find
+        # shows no username either (names_shown): under exact_username one who is not their contact, under
+        # same_department one outside their departments. Their row keeps the account id, the level, and when and by
+        # whom they were added, so whoever added them can tell which one it is. Who granted a row is named by the
+        # same rule, the vault's owner always (whoever sees the vault sees its owner's name).
+        pol, scope, people = contacts.policy(db), _directory_search_scope(db), [row.user_id for row in result]
+        shown = contacts.emails_shown(db, current_user, people, pol, scope=scope)
+        named = contacts.names_shown(db, current_user, people + list(granter_ids), pol, scope=scope)
+        if named is not None:
+            named.add(str(vault.owner_id))
 
         permissions = []
         for row in result:
             has_key = row.user_id in keyed_user_ids
             permissions.append({
                 "user_id": row.user_id,
-                "username": row.username,
+                "username": row.username if named is None or str(row.user_id) in named else None,
                 "email": row.email if shown is None or str(row.user_id) in shown else None,
                 "read_permission": row.read_permission,
                 "write_permission": row.write_permission,
@@ -24097,7 +24121,8 @@ async def list_vault_permissions(
                 "manage_permission": row.manage_permission,
                 "added_at": row.added_at,
                 "added_by": str(row.added_by) if row.added_by else None,
-                "added_by_username": granter_names.get(row.added_by) if row.added_by else None,
+                "added_by_username": granter_names.get(row.added_by)
+                if row.added_by and (named is None or str(row.added_by) in named) else None,
                 # ZK encryption-key status: null for a standard vault; for a ZK vault, whether the
                 # member has set up their key, and whether they're still pending it.
                 "has_encryption_key": (has_key if is_zk else None),
@@ -24167,9 +24192,9 @@ async def grant_vault_permission(
         # grant, so there is no plaintext exposure to prevent.)
 
         # The person, when the caller may reach them (app/core/contacts.py: the caller's own contacts, a manager's
-        # not the owner's), from one statement: nobody by that id and someone out of reach are the same 404. The
-        # answer below names them only then. A member of this vault, whose level this changes, is reached already
-        # (the member list shows them to whoever may change it).
+        # not the owner's), from one statement: nobody by that id and someone out of reach are the same 404. A
+        # member of this vault, whose level this changes, is reached already (the member list lists them to whoever
+        # may change it).
         user = contacts.reachable_account(db, current_user, permission.user_id, contacts.policy(db),
                                           standing=contacts.ONCE_SET, exempt=contacts.member_of(vault_id))
         if not user:
@@ -24267,8 +24292,11 @@ async def grant_vault_permission(
         if not _already_member:
             _fire_action_email(db, "vault_member_added", email=user.email, username=user.username)
 
+        # The answer names nobody: the caller sent the id, and granting an id is not finding its account (the member
+        # list too names someone the caller could add by id only where the caller may find them: contacts.names_shown),
+        # so the answer is the same whoever it names.
         return {
-            "message": f"Permission '{permission.level}' granted to user {user.username}",
+            "message": f"Permission '{permission.level}' granted.",
             "user_id": str(permission.user_id),
             "level": permission.level
         }

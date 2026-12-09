@@ -2522,7 +2522,13 @@
                             <div class="p-lg">
                                 <div data-setting="directory_search_scope" class="form-group">
                                     <label for="setting-directory-search-scope">Who a vault sharer can find in user search</label>
-                                    <p class="text-secondary text-sm mb-sm">Controls the recipient search in the “Grant access” picker. <strong>Whole deployment</strong> (default) lets a sharer find any active account by username or email. <strong>Same department only</strong> restricts the search to accounts that share a department with the searcher.</p>
+                                    <p class="text-secondary text-sm mb-sm">Controls the recipient search in the “Grant
+                                    access” picker. <strong>Whole deployment</strong> (default) lets a sharer find any
+                                    active account by username or email. <strong>Same department only</strong> restricts
+                                    the search to accounts that share a department with the searcher, and a vault’s
+                                    member list then shows a member outside the viewer’s departments without their
+                                    email address, and without their name where the viewer could have added them by
+                                    account id, unless they are the viewer’s contact.</p>
                                     <select id="setting-directory-search-scope" class="form-control" style="max-width:360px;">
                                         <option value="deployment">Whole deployment (default)</option>
                                         <option value="same_department">Same department only</option>
