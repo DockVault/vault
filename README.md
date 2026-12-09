@@ -1126,7 +1126,10 @@ The [hardening guide](docs/guides/hardening.md#sign-in-passkeys-and-single-sign-
   server-side per request, and a vault password only controls who may open one. **Zero-knowledge** vaults keep
   the key in the browser, so the server never sees plaintext.
 - **Transport:** run it behind TLS — a reverse proxy, or the included HTTPS deployment
-  script. SFTP uses SSH host keys, and agrees its session keys with the hybrid post-quantum exchange
+  script. Where the vault serves HTTPS itself, it agrees each connection's keys with the hybrid post-quantum
+  exchange `X25519MLKEM768` whenever the browser offers it; behind a reverse proxy, the proxy decides
+  (see [Post-quantum HTTPS](docs/guides/hardening.md#post-quantum-https), and `python dockvault.py status`).
+  SFTP uses SSH host keys, and agrees its session keys with the hybrid post-quantum exchange
   `mlkem768x25519-sha256` (ML-KEM-768 with X25519) whenever the client lists it first (the client's order
   decides, and OpenSSH 9.9 and later list it first). That is `SFTP_KEX_POLICY=default`;
   `SFTP_KEX_POLICY=pq-required` refuses clients that do not offer it (see `.env.example`).
