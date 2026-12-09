@@ -36,6 +36,8 @@ from collections import Counter
 from datetime import datetime, timedelta
 from typing import Dict, Iterable, List, Optional
 
+from sqlalchemy.exc import IntegrityError
+
 from app.core import client_tasks as ct
 
 logger = logging.getLogger(__name__)
@@ -313,7 +315,11 @@ def start(db, actor, *, key, version, units, mode=None, now=None) -> dict:
         if before is not None:
             already.append(str(before.id))
             continue
-        row = ct.start_unit(db, task, user_id=user_id, vault_id=vault_id, actor_id=actor.id, now=when)
+        try:
+            row = ct.start_unit(db, task, user_id=user_id, vault_id=vault_id, actor_id=actor.id, now=when)
+        except IntegrityError:
+            # Started by another request between the look and the write: nothing of this one is kept.
+            raise Refused(409, "started_meanwhile", "Some of these were started at the same moment: try again.")
         if chosen != task.mode:
             row.mode = chosen
         started.append(str(row.id))

@@ -561,6 +561,28 @@ def test_a_unit_started_by_an_administrator_says_so_after_their_account_is_delet
                                                                            ("test.consent", False)}
 
 
+def test_a_unit_started_at_the_same_moment_by_another_request_is_refused_not_an_error(world, page, tasks,
+                                                                                        monkeypatch):
+    made, _done = tasks
+    bob, carol = _person(world, "bob"), _person(world, "carol")
+    there = _unit(world, made["admin"], user_id=bob)
+
+    def write_without_looking(db, task, *, user_id=None, vault_id=None, actor_id=None, now=None):
+        row = m.ClientTaskProgress(task_key=task.key, task_version=task.version, user_id=user_id, vault_id=vault_id,
+                                   state="pending", trigger_actor_id=actor_id, created_at=now, updated_at=now)
+        db.add(row)
+        db.flush()
+        return row
+
+    # The other request's row lands between this one's look and its write.
+    monkeypatch.setattr(cta, "_existing", lambda db, task, user_id, vault_id: None)
+    monkeypatch.setattr(ct, "start_unit", write_without_looking)
+    body = {"key": "test.admin", "version": 1, "units": [{"user_id": str(carol)}, {"user_id": str(bob)}]}
+    status, data, _raw, _h = _act(world, page, "/admin/client-tasks/start", body)
+    assert (status, data["code"]) == (409, "started_meanwhile")
+    assert list(_units(world)) == [there] and _audit(world, "client_task_started") == []
+
+
 def test_the_page_is_hidden_on_the_activity_page_until_the_app_has_a_handler():
     html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
     assert ('<button type="button" class="btn btn-secondary btn-sm act-client-tasks-btn"\n'
