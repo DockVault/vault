@@ -301,6 +301,58 @@ def test_the_preview_renders_markdown_records_a_view_and_refuses_a_large_file_un
     assert len(_rows(db, "case_file_viewed")) == 1
 
 
+def test_the_preview_renders_an_ordinary_file_as_before_and_answers_a_slow_one_not_available_at_its_limit(
+        db, people, storage, monkeypatch):
+    """The render runs in a process of its own, killed at its time limit (app/core/preview_render.py): an ordinary file
+    answers the document it answered before, byte for byte (tests/fixtures/preview-render/ordinary-markdown.json); a
+    file the parser would take minutes over answers 400, as a rendered preview that is not available, at the limit."""
+    import json
+    import time
+    from pathlib import Path
+
+    from app.core import preview_render as pr
+    fixture = Path(__file__).resolve().parent / "fixtures" / "preview-render" / "ordinary-markdown.json"
+    ordinary = next(c for c in json.loads(fixture.read_text(encoding="utf-8")) if c["name"] == "table.md")
+    plain = _file(db, storage, people.v1, name="table.md", content=ordinary["markdown"].encode("utf-8"))
+    slow = _file(db, storage, people.v1, name="links.md", content=b"[a](http://x) " * 40000)
+    case = _case(db, people, _vaults(people.v1))
+    resp = cr.case_file_preview(case.id, plain.id, _request(), kind=None, x_case_unlock=None,
+                                current_user=people.uma, db=db)
+    assert json.loads(resp.body)["html"].encode("utf-8") == ordinary["document"].encode("utf-8")
+    monkeypatch.setattr(pr, "PREVIEW_RENDER_TIME_LIMIT_SECONDS", 1.0)
+    began = time.monotonic()
+    _, err = _call(cr.case_file_preview, case.id, slow.id, _request(), kind=None, x_case_unlock=None,
+                   current_user=people.uma, db=db)
+    assert time.monotonic() - began < 1.0 + 2.0
+    assert err.status_code == 400 and err.detail == "Rendered preview is not available for this file."
+    assert _rows(db, "case_access_refused", "failure") == []
+
+
+def test_the_preview_answers_not_available_when_no_render_place_frees_in_time(db, people, storage, monkeypatch):
+    """At most one render runs per CPU the server may use (app/core/preview_render.py); one that finds no place within
+    its wait limit is not started and answers 400, as a rendered preview that is not available."""
+    import threading
+    import time
+
+    from app.core import preview_render as pr
+    places = threading.BoundedSemaphore(1)
+    monkeypatch.setattr(pr, "_places", places)
+    monkeypatch.setattr(pr, "PREVIEW_RENDER_WAIT_LIMIT_SECONDS", 0.5)
+    plain = _file(db, storage, people.v1, name="notes.md", content=b"# Notes\n\n*one*\n")
+    case = _case(db, people, _vaults(people.v1))
+    assert places.acquire(timeout=0)                              # every place is taken
+    try:
+        began = time.monotonic()
+        _, err = _call(cr.case_file_preview, case.id, plain.id, _request(), kind=None, x_case_unlock=None,
+                       current_user=people.uma, db=db)
+        took = time.monotonic() - began
+    finally:
+        places.release()
+    assert 0.45 <= took < 0.5 + 2.0, took
+    assert err.status_code == 400 and err.detail == "Rendered preview is not available for this file."
+    assert _rows(db, "case_access_refused", "failure") == []
+
+
 # --------------------------------------------------------------------------- unlocking a password vault
 
 @pytest.fixture

@@ -1365,10 +1365,12 @@ def case_file_preview(case_id: uuid.UUID, file_id: uuid.UUID, request: Request, 
                       x_case_unlock: Optional[str] = Header(default=None),
                       current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """Markdown, HTML or source of a file of the case, rendered and sanitised for the sandboxed preview
-    (app/core/preview_render.py, as the vault's own preview). Recorded as a view."""
+    (app/core/preview_render.py, as the vault's own preview). Recorded as a view. A render that does not finish
+    within its time limit is stopped, and one that finds no place among the renders that run at once in time is
+    not started; either answers 400, as the vault's own preview that is not available."""
     from fastapi.responses import JSONResponse
     from app.core import case_access
-    from app.core.preview_render import render_preview_document
+    from app.core.preview_render import PreviewNotAvailable, render_preview_document_within_limit
     from app.services.download_stream import ChecksumMismatch
     limit_statements(db)
     try:
@@ -1386,8 +1388,11 @@ def case_file_preview(case_id: uuid.UUID, file_id: uuid.UUID, request: Request, 
         raise HTTPException(status_code=500, detail=_INTEGRITY)
     if kind not in ("markdown", "html", "code", "text", None):
         kind = None
-    document, resolved = render_preview_document(content.decode("utf-8", errors="replace"),
-                                                 found.item.original_name or found.item.name or "file.txt", kind)
+    try:
+        document, resolved = render_preview_document_within_limit(
+            content.decode("utf-8", errors="replace"), found.item.original_name or found.item.name or "file.txt", kind)
+    except PreviewNotAvailable as not_rendered:
+        raise HTTPException(status_code=400, detail=str(not_rendered))
     resp = JSONResponse({"html": document, "kind": resolved})
     resp.headers["Content-Security-Policy"] = _CONTENT_CSP
     resp.headers["X-Content-Type-Options"] = "nosniff"
