@@ -565,6 +565,31 @@ module.exports = async ({ ClientTasks, server }) => {
     assert out["result"]["events"][-1] == ["dockvault:client-tasks", False, False, "needs-update,done"]
 
 
+def test_a_failure_after_the_lease_ran_out_is_reported_on_the_lease_renewed_first(tmp_path):
+    out = _node(tmp_path, """
+module.exports = async ({ ClientTasks, server }) => {
+    let clock = 0;
+    let until = 120000;
+    const s = server({ tasks: [%s],
+        lease: (id, body) => { until = clock + 120000; return null; },
+        progress: (id, body) => (clock >= until ? { status: 409, data: { code: 'lease_lost' } } : null) });
+    const slow = async () => { clock += 130000; const e = new Error('write.timeout'); e.code = 'write.timeout';
+                               throw e; };
+    const runner = ClientTasks.createRunner({ handlers: [{ key: 'test.items', version: 1, routes: %s, run: slow }],
+                                             now: () => clock });
+    await runner.at('sign-in', { request: s.request });
+    return { requests: s.requests, state: runner.state() };
+};
+""" % (_task(), json.dumps(ROUTES)))
+    requests = out["result"]["requests"]
+    assert _paths(requests) == ["GET /client-tasks/mine", "POST /client-tasks/u1/lease", "POST /client-tasks/u1/lease",
+                                "POST /client-tasks/u1/progress"]
+    assert requests[2][2] == {"lease": "L1"}
+    assert requests[3][2] == {"lease": "L1", "state": "failed", "error_code": "write.timeout"}
+    [task] = out["result"]["state"]["tasks"]
+    assert (task["status"], task["lastErrorCode"]) == ("failed", "write.timeout")
+
+
 def test_a_failure_is_reported_with_its_code_and_a_bad_code_as_the_handlers(tmp_path):
     out = _node(tmp_path, """
 module.exports = async ({ ClientTasks, server }) => {

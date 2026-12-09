@@ -393,6 +393,9 @@ const ClientTasks = (() => {
                     : 'handler.failed';
                 let answer = null;
                 try {
+                    // Reported on a lease still this app's, renewed first as a success's is: a step that took longer
+                    // than the lease would otherwise go unreported, and never count.
+                    await live();
                     answer = await report({ state: 'failed', error_code: code });
                 } catch (refused) {
                     update(view, { status: refused instanceof Stopped ? refused.status : 'stopped' });
