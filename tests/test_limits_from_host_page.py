@@ -228,11 +228,11 @@ def test_the_line_for_settings_not_read_stands_where_the_limit_would_be():
         "just before the limit, outside it (the limit is hidden while the line is shown)"
 
 
-def test_the_line_is_drawn_and_hidden_alike_in_both_skins():
-    """Both skins draw it as the dialog's other help lines (.form-help). The classic skin's sheet and the console
-    skin's both style that class, and the console skin's gives it display: block, which beats the browser's own
-    rule for the hidden attribute; what hides the line in both is the rule in utilities.css, a sheet the page
-    loads whichever skin is on, and no sheet gives the line a display that outranks that rule."""
+def test_the_line_is_hidden_alike_in_both_skins():
+    """The line is a help line (.form-help), a class both skins' sheets style; the console skin's gives it display:
+    block, which beats the browser's own rule for the hidden attribute. What hides the line in both is the rule in
+    utilities.css, a sheet the page loads whichever skin is on, and no sheet gives the line a display that outranks
+    that rule. That the line is drawn in both skins is a browser's to show: tests/test_ui_user_editor_limit_line.py."""
     css = ROOT / "static" / "css"
     for skin in ("redesign.css", "ui-v2.css"):
         assert re.search(r"(^|[\s,}])\.form-help\s*[,{]", (css / skin).read_text(encoding="utf-8"), re.M), skin
