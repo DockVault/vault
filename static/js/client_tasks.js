@@ -1,57 +1,468 @@
 /**
- * The handlers of client tasks this app carries: the changes to stored data that only the person's own
- * browser can make, because only it holds the keys (app/core/client_tasks.py).
+ * Client tasks: the changes to stored data that only the person's own browser can make, because only it holds
+ * the keys (app/core/client_tasks.py), and the runner that makes them.
  *
- * Each handler is one line between the two marker lines below, in one fixed form:
+ * The handlers. Each is one line between the two marker lines below, in one fixed form:
  *
- *     { key: 'a.task', version: 1, run: runATask },
+ *     { key: 'a.task', version: 1, routes: ['PUT /vaults/{vault_id}/a-thing'], run: runATask },
  *
- * The server reads those lines at its start and refuses to run while a task it knows has no handler here of
- * the same key and version. It reads only that form: a line between the markers written another way (a
- * comment, an entry split over lines) stops the start, so a handler is never counted that is not there.
+ * `routes` are the only routes the handler may call, each as "METHOD /path" with {names} for the parts that vary;
+ * they are the routes of the task's steps on the server, no more and no fewer. The server reads those lines at its
+ * start and refuses to run while a task it knows has no handler here of the same key, version and routes. It reads
+ * only that form: a line between the markers written another way stops the start, so a handler is never counted
+ * that is not there.
  *
  * Nothing is listed in this release: no task yet changes stored data in the browser.
+ *
+ * The runner. At each sign-in and unlock the app calls ClientTasks.at(): one GET /client-tasks/mine. With nothing
+ * listed that is all it does: no other request, nothing shown, nothing written to the console, and a refusal or a
+ * failure of that request (an older server answers 404) is let go the same way. For each unit listed it then:
+ *
+ * - leaves alone a task this app has no handler for: it is "needs-update" (the app needs an update), never failed;
+ * - waits, saying for what, while a need is not met here (the key is locked, a capability is missing);
+ * - takes the unit's lease, renews it while it runs, and runs the handler from the unit's cursor;
+ * - writes each item through ctx.item(): the write, then its read-back, and only when the read-back holds is the old
+ *   form given up and the progress reported. A read-back that does not hold stops the task with the code
+ *   "readback.failed", the old form kept;
+ * - lets the handler call only its declared routes (ctx.call), never with key material, a passphrase or a
+ *   plaintext in the body;
+ * - stops quietly, with nothing reported, when the lease is lost or held by another app (409 lease_lost or
+ *   lease_held), and when the vault's team generation moved on (409 generation_old): the next sign-in takes it again;
+ * - reports "done" when the handler returns; the server decides whether it is.
+ *
+ * What it knows is in ClientTasks.state(), and each change of it goes to ClientTasks.subscribe() listeners and to
+ * a "dockvault:client-tasks" event on window (its detail the same state), for the views that show it.
  */
 'use strict';
 
 const ClientTasks = (() => {
     const KEY = /^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$/;
+    const ROUTE = /^(GET|POST|PUT|PATCH|DELETE) (\/[A-Za-z0-9_./{}-]*)$/;
+    const ERROR_CODE = /^[a-z0-9][a-z0-9_.-]{0,63}$/;
+    const LEASE_SECONDS = 120;
+    // Body keys that name what a step must never send: a passphrase or a password, a private key or a secret, a
+    // plaintext, a seed.
+    const FORBIDDEN_KEY = /pass(word|phrase)|private|secret|plain|seed|^pem$|key_?material/i;
 
     const HANDLERS = [
 // @@ begin client task handlers
 // @@ end client task handlers
     ];
 
-    const byIdent = Object.create(null);
-    for (const entry of HANDLERS) {
-        if (!KEY.test(entry.key) || !Number.isInteger(entry.version) || entry.version < 1
-            || typeof entry.run !== 'function') {
-            throw new Error(`a client task handler is not a key, a version from 1 and a function: ${entry.key}`);
+    // A route's path as a pattern: each {name} stands for one path segment.
+    function routePattern(route) {
+        const m = route.match(ROUTE);
+        if (!m) return null;
+        const parts = m[2].split(/(\{[A-Za-z_][A-Za-z0-9_]*\})/);
+        let source = '';
+        for (const part of parts) {
+            if (/^\{[A-Za-z_][A-Za-z0-9_]*\}$/.test(part)) source += '[^/?#]+';
+            else source += part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
         }
-        const ident = `${entry.key}@${entry.version}`;
-        if (Object.prototype.hasOwnProperty.call(byIdent, ident)) {
-            throw new Error(`the handler for ${entry.key} version ${entry.version} is listed twice`);
-        }
-        byIdent[ident] = Object.freeze({ key: entry.key, version: entry.version, run: entry.run });
+        return { method: m[1], path: new RegExp(`^${source}$`) };
     }
 
-    // The handler of a task's key and version, or null: a task this app does not know is shown as needing
-    // a newer app, never as failed.
-    function handlerFor(key, version) {
-        const ident = `${key}@${version}`;
-        return Object.prototype.hasOwnProperty.call(byIdent, ident) ? byIdent[ident] : null;
-    }
-
-    // Every key and version listed, for the server to hand only these.
-    function listed() {
-        const out = [];
-        for (const ident of Object.keys(byIdent)) {
-            out.push({ key: byIdent[ident].key, version: byIdent[ident].version });
+    function index(entries) {
+        const byIdent = Object.create(null);
+        for (const entry of entries) {
+            const routes = Array.isArray(entry.routes) ? entry.routes.slice() : null;
+            if (!KEY.test(entry.key) || !Number.isInteger(entry.version) || entry.version < 1
+                || typeof entry.run !== 'function' || !routes || !routes.length
+                || !routes.every((r) => typeof r === 'string' && routePattern(r))) {
+                throw new Error('a client task handler is not a key, a version from 1, its routes and a function: '
+                    + `${entry.key}`);
+            }
+            const ident = `${entry.key}@${entry.version}`;
+            if (Object.prototype.hasOwnProperty.call(byIdent, ident)) {
+                throw new Error(`the handler for ${entry.key} version ${entry.version} is listed twice`);
+            }
+            byIdent[ident] = Object.freeze({
+                key: entry.key, version: entry.version, routes: Object.freeze(routes), run: entry.run,
+                patterns: Object.freeze(Array.from(routes, routePattern)),
+            });
         }
-        return out;
+        return byIdent;
     }
 
-    return Object.freeze({ handlerFor, listed });
+    // A body a step may send: a plain JSON object or list whose keys name nothing it must never send, and no PEM
+    // text. Bare text or bytes are refused: they could be a plaintext.
+    function bodyProblem(value, depth) {
+        if (depth === 0 && (typeof value !== 'object' || value === null)) return 'not an object or a list';
+        if (depth > 32) return 'too deep';
+        if (value === null || typeof value === 'number' || typeof value === 'boolean') return null;
+        if (typeof value === 'string') return /-----BEGIN [A-Z ]*-----/.test(value) ? 'a PEM block' : null;
+        if (typeof value !== 'object') return `a ${typeof value}`;
+        if (Array.isArray(value)) {
+            for (const item of value) {
+                const problem = bodyProblem(item, depth + 1);
+                if (problem) return problem;
+            }
+            return null;
+        }
+        const proto = Object.getPrototypeOf(value);
+        if (proto !== Object.prototype && proto !== null) return 'not plain data';
+        for (const key of Object.keys(value)) {
+            if (FORBIDDEN_KEY.test(key)) return `the field ${key}`;
+            const problem = bodyProblem(value[key], depth + 1);
+            if (problem) return problem;
+        }
+        return null;
+    }
+
+    class Stopped extends Error {
+        constructor(status) {
+            super(`stopped: ${status}`);
+            this.status = status;
+        }
+    }
+
+    function codeError(code) {
+        const err = new Error(code);
+        err.code = code;
+        return err;
+    }
+
+    // What a refusal of the lease or of a report means for the runner: the status the unit shows. Nothing is
+    // reported for it.
+    function stopStatus(answer) {
+        const code = answer && answer.status === 409 && answer.data && answer.data.code;
+        if (code === 'lease_lost' || code === 'lease_held') return 'elsewhere';
+        if (code === 'generation_old' || code === 'generation_unknown') return 'generation-old';
+        if (code === 'finished') return 'done';
+        return 'stopped';
+    }
+
+    function versionAtLeast(have, want) {
+        const a = Array.from(String(have).split('.'), (n) => parseInt(n, 10) || 0);
+        const b = Array.from(String(want).split('.'), (n) => parseInt(n, 10) || 0);
+        for (let i = 0; i < 3; i++) {
+            if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) > (b[i] || 0);
+        }
+        return true;
+    }
+
+    // The first need of `task` not met here, or null.
+    function unmetNeed(task, env) {
+        for (const need of task.needs || []) {
+            if (need === 'online') continue;
+            if (need === 'unlocked-key') {
+                if (!env.unlocked()) return need;
+            } else if (need.startsWith('capability:')) {
+                if (!env.capabilities.includes(need.slice('capability:'.length))) return need;
+            } else if (need.startsWith('client-version:')) {
+                // The web app is served by the server that lists the task: it has no version of its own to compare.
+                if (env.clientVersion && !versionAtLeast(env.clientVersion, need.slice('client-version:'.length))) {
+                    return need;
+                }
+            } else {
+                return need;
+            }
+        }
+        return null;
+    }
+
+    const FINISHED = ['done', 'skipped', 'cancelled'];
+    const ACTIVE = ['pending', 'running'];
+
+    function createRunner(config) {
+        const byIdent = index(config.handlers || []);
+        const now = config.now || (() => Date.now());
+        const listeners = [];
+        let views = [];
+        let running = false;
+        let current = null;
+        let again = null;
+
+        function handlerFor(key, version) {
+            const ident = `${key}@${version}`;
+            return Object.prototype.hasOwnProperty.call(byIdent, ident) ? byIdent[ident] : null;
+        }
+
+        function listed() {
+            const out = [];
+            for (const ident of Object.keys(byIdent)) {
+                out.push({ key: byIdent[ident].key, version: byIdent[ident].version,
+                    routes: byIdent[ident].routes.slice() });
+            }
+            return out;
+        }
+
+        function state() {
+            const tasks = Array.from(views, (v) => Object.assign({}, v));
+            return {
+                running,
+                tasks,
+                blocking: tasks.some((t) => t.mode === 'blocking' && ACTIVE.includes(t.status)),
+                needsUpdate: tasks.some((t) => t.status === 'needs-update'),
+            };
+        }
+
+        function notify() {
+            const snapshot = state();
+            for (const fn of listeners.slice()) {
+                try { fn(snapshot); } catch (_) { /* a view's fault is not the runner's */ }
+            }
+            try {
+                if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function'
+                    && typeof CustomEvent === 'function') {
+                    window.dispatchEvent(new CustomEvent('dockvault:client-tasks', { detail: snapshot }));
+                }
+            } catch (_) { /* nothing listens */ }
+        }
+
+        function subscribe(fn) {
+            listeners.push(fn);
+            return () => {
+                const i = listeners.indexOf(fn);
+                if (i >= 0) listeners.splice(i, 1);
+            };
+        }
+
+        function viewOf(task) {
+            return {
+                id: task.id, key: task.key, version: task.version, scope: task.scope, mode: task.mode,
+                vaultId: task.vault_id || null, status: task.state, waitingFor: null,
+                itemsDone: task.items_done || 0, itemsTotal: task.items_total == null ? null : task.items_total,
+                attempts: task.attempts || 0, lastErrorCode: task.last_error_code || null, mismatch: false,
+            };
+        }
+
+        function update(view, changes) {
+            Object.assign(view, changes);
+            notify();
+        }
+
+        async function runTask(env, task, handler, view) {
+            const generation = task.scope === 'vault' ? task.generation : undefined;
+            const leasePath = `/client-tasks/${encodeURIComponent(task.id)}/lease`;
+            const progressPath = `/client-tasks/${encodeURIComponent(task.id)}/progress`;
+            const leaseBody = { lease: null };
+            if (generation !== undefined) leaseBody.generation = generation;
+            let stopped = null;
+
+            const taken = await env.request('POST', leasePath, leaseBody);
+            if (!taken || taken.status !== 200 || !taken.data || typeof taken.data.lease !== 'string') {
+                update(view, { status: stopStatus(taken) });
+                return;
+            }
+            const leaseId = taken.data.lease;
+            const leaseSeconds = taken.data.lease_seconds || LEASE_SECONDS;
+            let takenAt = now();
+            update(view, { status: 'running', waitingFor: null });
+
+            function stop(status) {
+                stopped = stopped || status;
+                throw new Stopped(stopped);
+            }
+
+            // Still this app's turn: the session the run began with, and the lease, renewed at half its time.
+            async function live() {
+                if (stopped) stop(stopped);
+                if (!env.live()) stop('stopped');
+                if (now() - takenAt < leaseSeconds * 500) return;
+                const body = { lease: leaseId };
+                if (generation !== undefined) body.generation = generation;
+                const renewed = await env.request('POST', leasePath, body);
+                if (!renewed || renewed.status !== 200) stop(stopStatus(renewed));
+                takenAt = now();
+            }
+
+            async function report(fields) {
+                const body = { lease: leaseId };
+                for (const [name, value] of Object.entries(fields)) {
+                    if (value !== undefined) body[name] = value;
+                }
+                if (generation !== undefined) body.generation = generation;
+                const answer = await env.request('POST', progressPath, body);
+                if (!answer || answer.status !== 200 || !answer.data) stop(stopStatus(answer));
+                return answer.data;
+            }
+
+            async function call(method, path, body) {
+                await live();
+                const allowed = typeof path === 'string' && handler.patterns.some(
+                    (p) => p.method === method && p.path.test(path.split('?')[0]));
+                if (!allowed) throw codeError('route.undeclared');
+                if (body !== undefined && bodyProblem(body, 0)) throw codeError('body.refused');
+                const answer = await env.request(method, path, body);
+                if (!answer) throw codeError('network');
+                return answer;
+            }
+
+            async function progress(fields) {
+                await live();
+                const f = fields || {};
+                const answer = await report({ state: 'running', cursor: f.cursor, items_done: f.itemsDone,
+                    items_total: f.itemsTotal });
+                const t = answer.task || {};
+                update(view, { itemsDone: t.items_done == null ? view.itemsDone : t.items_done,
+                    itemsTotal: t.items_total == null ? view.itemsTotal : t.items_total });
+            }
+
+            // One item: the write, its read-back, and only then the old form given up and the progress reported.
+            async function item(spec) {
+                await live();
+                await spec.write();
+                await live();
+                let holds = false;
+                try { holds = (await spec.readBack()) === true; } catch (_) { holds = false; }
+                if (!holds) throw codeError('readback.failed');
+                if (typeof spec.giveUpOld === 'function') {
+                    await live();
+                    await spec.giveUpOld();
+                }
+                await progress({ cursor: spec.cursor, itemsDone: spec.itemsDone, itemsTotal: spec.itemsTotal });
+            }
+
+            const ctx = Object.freeze({
+                task: Object.freeze({ id: task.id, key: task.key, version: task.version, scope: task.scope,
+                    vaultId: task.vault_id || null, generation: task.generation == null ? null : task.generation,
+                    itemsDone: task.items_done || 0, itemsTotal: task.items_total == null ? null : task.items_total }),
+                cursor: task.cursor == null ? null : task.cursor,
+                call, item, progress,
+                fail(code) { throw codeError(code); },
+            });
+
+            try {
+                await handler.run(ctx);
+                if (stopped) throw new Stopped(stopped);
+                await live();
+                const answer = await report({ state: 'done' });
+                const t = answer.task || {};
+                update(view, { status: answer.mismatch ? 'pending' : (t.state || 'done'), mismatch: !!answer.mismatch,
+                    itemsDone: t.items_done == null ? view.itemsDone : t.items_done });
+            } catch (err) {
+                if (err instanceof Stopped || stopped) {
+                    update(view, { status: stopped || err.status });
+                    return;
+                }
+                const code = err && typeof err.code === 'string' && ERROR_CODE.test(err.code) ? err.code
+                    : 'handler.failed';
+                let answer = null;
+                try {
+                    answer = await report({ state: 'failed', error_code: code });
+                } catch (refused) {
+                    update(view, { status: refused instanceof Stopped ? refused.status : 'stopped' });
+                    return;
+                }
+                const t = (answer && answer.task) || {};
+                update(view, { status: 'failed', lastErrorCode: code, attempts: t.attempts || view.attempts + 1,
+                    mode: t.mode || view.mode });
+            }
+        }
+
+        async function runOnce(env) {
+            let answer;
+            try {
+                answer = await env.request('GET', '/client-tasks/mine');
+            } catch (_) {
+                return;
+            }
+            if (!answer || answer.status !== 200 || !answer.data || !Array.isArray(answer.data.tasks)) return;
+            const tasks = answer.data.tasks.filter((t) => t && typeof t.id === 'string');
+            if (!tasks.length && !views.length) return;
+            views = Array.from(tasks, viewOf);
+            notify();
+            for (let i = 0; i < tasks.length; i++) {
+                const task = tasks[i];
+                const view = views[i];
+                if (!env.live()) return;
+                if (FINISHED.includes(task.state)) continue;
+                const handler = handlerFor(task.key, task.version);
+                if (!handler) {
+                    update(view, { status: 'needs-update' });
+                    continue;
+                }
+                const need = unmetNeed(task, env);
+                if (need) {
+                    update(view, { status: 'waiting', waitingFor: need });
+                    continue;
+                }
+                try {
+                    await runTask(env, task, handler, view);
+                } catch (_) {
+                    update(view, { status: 'stopped' });
+                }
+            }
+        }
+
+        function environment(options) {
+            const o = options || {};
+            return {
+                request: o.request,
+                unlocked: typeof o.unlocked === 'function' ? o.unlocked : () => !!o.unlocked,
+                live: typeof o.live === 'function' ? o.live : () => true,
+                capabilities: Array.isArray(o.capabilities) ? o.capabilities : [],
+                clientVersion: o.clientVersion || null,
+            };
+        }
+
+        // Ask the server for this person's units and run them, at a sign-in or an unlock. Never rejects. Called
+        // while a run is under way, it runs once more when that run ends (an unlock may meet a need).
+        function at(moment, options) {
+            const env = environment(options);
+            if (typeof env.request !== 'function') return Promise.resolve();
+            if (current) {
+                again = env;
+                return current;
+            }
+            running = true;
+            current = (async () => {
+                let next = env;
+                while (next) {
+                    again = null;
+                    try { await runOnce(next); } catch (_) { /* nothing of the sign-in waits for this */ }
+                    next = again;
+                }
+            })().finally(() => {
+                current = null;
+                running = false;
+                if (views.length) notify();
+            });
+            return current;
+        }
+
+        // Forget what this page knows, at a sign-out.
+        function clear() {
+            const had = views.length > 0;
+            views = [];
+            if (had) notify();
+        }
+
+        return Object.freeze({ handlerFor, listed, at, state, subscribe, clear });
+    }
+
+    // The page's own requests: the session's token, the server's answer read as JSON when it is, nothing logged.
+    function browserRequest(base, token) {
+        return async (method, path, body) => {
+            const init = { method, headers: { Authorization: `Bearer ${token}` }, credentials: 'same-origin' };
+            if (body !== undefined) {
+                init.headers['Content-Type'] = 'application/json';
+                init.body = JSON.stringify(body);
+            }
+            const response = await fetch(`${base}${path}`, init);
+            let data = null;
+            try { data = await response.json(); } catch (_) { data = null; }
+            return { status: response.status, data };
+        };
+    }
+
+    const runner = createRunner({ handlers: HANDLERS });
+
+    // At a sign-in or an unlock: options {base, token, live, unlocked}; {request, ...} in the tests.
+    function at(moment, options) {
+        const o = Object.assign({}, options || {});
+        if (typeof o.request !== 'function') {
+            if (!o.token || typeof fetch !== 'function') return Promise.resolve();
+            o.request = browserRequest(o.base || '', o.token);
+        }
+        return runner.at(moment, o);
+    }
+
+    return Object.freeze({
+        handlerFor: runner.handlerFor, listed: runner.listed, at, state: runner.state,
+        subscribe: runner.subscribe, clear: runner.clear, createRunner,
+    });
 })();
 
 if (typeof module !== 'undefined' && module.exports) {

@@ -48,9 +48,10 @@ starts the task (:func:`start_unit`). The person's app lists its units (:func:`m
   At ``MAX_FAILURES_IN_A_ROW`` a blocking task goes on in the background for that unit (``mode``), once, with
   ``client_task_dropped_to_background`` and one alert to the administrators, so it never stops the person working.
 
-**The contract.** Every task here has a browser handler of the same key and version. The browser's handlers are
-listed in static/js/client_tasks.js between two marker lines, one entry per line in a fixed form, which
-:func:`parse_browser_handlers` reads: anything else between the markers is refused, so a handler commented out or
+**The contract.** Every task here has a browser handler of the same key and version, which declares the routes of
+the task's steps, no more and no fewer: the browser's runner lets a handler call only those. The browser's handlers
+are listed in static/js/client_tasks.js between two marker lines, one entry per line in a fixed form, which
+:func:`parse_browser_routes` reads: anything else between the markers is refused, so a handler commented out or
 written another way is not counted. The start refuses to run while :func:`contract_problems` finds anything.
 
 The catalog is empty in this release: nothing yet changes stored data in the browser.
@@ -62,7 +63,7 @@ import re
 import secrets
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Callable, FrozenSet, Iterable, List, Optional, Tuple
+from typing import Callable, Dict, FrozenSet, Iterable, List, Optional, Tuple
 
 from app.core.paths import PROJECT_ROOT
 
@@ -152,8 +153,10 @@ CATALOG: Tuple[ClientTask, ...] = ()
 BROWSER_HANDLERS_FILE = PROJECT_ROOT / "static" / "js" / "client_tasks.js"
 BEGIN_MARKER = "// @@ begin client task handlers"
 END_MARKER = "// @@ end client task handlers"
-# One handler per line: { key: 'a.task', version: 1, run: someFunction },
+# One handler per line: { key: 'a.task', version: 1, routes: ['PUT /a/{id}', 'GET /b'], run: someFunction },
+_QUOTED_ROUTE = r"'(?:GET|POST|PUT|PATCH|DELETE) /[A-Za-z0-9_./{}-]*'"
 _ENTRY = re.compile(r"^\s*\{ key: '([a-z][a-z0-9]*(?:[.-][a-z0-9]+)*)', version: ([1-9][0-9]*), "
+                    r"routes: \[(" + _QUOTED_ROUTE + r"(?:, " + _QUOTED_ROUTE + r")*)\], "
                     r"run: [A-Za-z_$][A-Za-z0-9_$]* \},\s*$")
 
 
@@ -165,6 +168,12 @@ def parse_browser_handlers(text: str) -> FrozenSet[Tuple[str, int]]:
     """The (key, version) of every handler listed between the marker lines of ``text``. Refuses markers missing,
     doubled or out of order, a line between them that is not one entry in the fixed form (a comment, an entry
     split over lines, one written another way), and a key and version listed twice."""
+    return frozenset(parse_browser_routes(text))
+
+
+def parse_browser_routes(text: str) -> Dict[Tuple[str, int], FrozenSet[str]]:
+    """The routes each handler listed between the marker lines of ``text`` declares, by (key, version); refuses
+    what :func:`parse_browser_handlers` refuses."""
     lines = text.splitlines()
     begins = [i for i, line in enumerate(lines) if line.strip() == BEGIN_MARKER]
     ends = [i for i, line in enumerate(lines) if line.strip() == END_MARKER]
@@ -172,7 +181,7 @@ def parse_browser_handlers(text: str) -> FrozenSet[Tuple[str, int]]:
         raise ClientTaskContractError("the handler list's marker lines are not there exactly once each")
     if ends[0] < begins[0]:
         raise ClientTaskContractError("the handler list's end marker comes before its begin marker")
-    found = set()
+    found: Dict[Tuple[str, int], FrozenSet[str]] = {}
     for number, line in enumerate(lines[begins[0] + 1:ends[0]], start=begins[0] + 2):
         if not line.strip():
             continue
@@ -183,13 +192,18 @@ def parse_browser_handlers(text: str) -> FrozenSet[Tuple[str, int]]:
         ident = (match.group(1), int(match.group(2)))
         if ident in found:
             raise ClientTaskContractError(f"the handler for {ident[0]} version {ident[1]} is listed twice")
-        found.add(ident)
-    return frozenset(found)
+        found[ident] = frozenset(r.strip("'") for r in match.group(3).split(", "))
+    return found
 
 
 def browser_handlers() -> FrozenSet[Tuple[str, int]]:
     """The handlers the shipped browser code lists."""
     return parse_browser_handlers(BROWSER_HANDLERS_FILE.read_text(encoding="utf-8"))
+
+
+def browser_routes() -> Dict[Tuple[str, int], FrozenSet[str]]:
+    """The routes each handler of the shipped browser code declares."""
+    return parse_browser_routes(BROWSER_HANDLERS_FILE.read_text(encoding="utf-8"))
 
 
 # --------------------------------------------------------------------------------------------------------- the contract
@@ -252,11 +266,18 @@ def definition_problems(task: ClientTask) -> List[str]:
     return problems
 
 
+def step_routes(task: ClientTask) -> FrozenSet[str]:
+    """Every route the task's steps name: what its browser handler must declare."""
+    return frozenset(route for step in task.steps for route in step.routes)
+
+
 def contract_problems(tasks: Optional[Iterable[ClientTask]] = None,
-                      handlers: Optional[FrozenSet[Tuple[str, int]]] = None) -> List[str]:
+                      handlers: Optional[FrozenSet[Tuple[str, int]]] = None,
+                      routes: Optional[Dict[Tuple[str, int], FrozenSet[str]]] = None) -> List[str]:
     """What breaks the rules that every task is well defined, listed once, and has a browser handler of the same
-    key and version. ``tasks`` defaults to the catalog; ``handlers`` to the shipped browser list, read only when
-    there is a task to check it against."""
+    key and version that declares the routes of its steps, no more and no fewer. ``tasks`` defaults to the catalog;
+    ``handlers`` and ``routes`` to the shipped browser list, read only when there is a task to check it against
+    (given ``handlers`` alone, the routes are not compared)."""
     tasks = tuple(CATALOG if tasks is None else tasks)
     problems: List[str] = []
     seen = set()
@@ -267,15 +288,24 @@ def contract_problems(tasks: Optional[Iterable[ClientTask]] = None,
         seen.add(task.ident)
     if not tasks:
         return problems
-    if handlers is None:
+    if handlers is None and routes is None:
         try:
-            handlers = browser_handlers()
+            routes = browser_routes()
         except (OSError, ClientTaskContractError) as exc:
             return problems + [f"the browser's handler list cannot be read: {exc}"]
+    if handlers is None:
+        handlers = frozenset(routes)
     missing = sorted(t.ident for t in tasks if t.ident not in handlers)
     if missing:
         problems.append("tasks with no browser handler of the same key and version: "
                         + ", ".join(f"{k} version {v}" for k, v in missing))
+    for task in tasks:
+        if routes is None or task.ident not in routes:
+            continue
+        declared, needed = routes[task.ident], step_routes(task)
+        if declared != needed:
+            problems.append(f"the browser handler of {task.key} version {task.version} declares routes that are not "
+                            f"its steps': {sorted(declared - needed)} more, {sorted(needed - declared)} missing")
     return problems
 
 

@@ -50,8 +50,9 @@ def _task(**changes):
     return dataclasses.replace(task, **changes)
 
 
-def _entry(key, version, run="runForTest"):
-    return f"    {{ key: '{key}', version: {version}, run: {run} }},"
+def _entry(key, version, run="runForTest", routes=("POST /client-tasks/{key}/steps",)):
+    listed = ", ".join(f"'{r}'" for r in routes)
+    return f"    {{ key: '{key}', version: {version}, routes: [{listed}], run: {run} }},"
 
 
 def _js(*entries):

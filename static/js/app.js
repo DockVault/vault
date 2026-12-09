@@ -2124,6 +2124,9 @@ document.getElementById('login-form').addEventListener('submit', async (e) => {
         // Prompt a keyless user who's been invited to a ZK vault to set up a key.
         zkMaybePromptPendingInvites();
 
+        // The changes only this browser can make to the account's stored data (static/js/client_tasks.js).
+        clientTasksAt('sign-in');
+
     } catch (error) {
         console.error('Login error:', error);
         // The passkey's sign-in is over (too many wrong passwords, or it ran out): back to an ordinary sign-in.
@@ -10855,6 +10858,19 @@ async function openAppTarget(target) {
     return false;
 }
 
+// The changes to the account's stored data that only this browser can make (static/js/client_tasks.js), asked for at
+// each sign-in and unlock: one request for the list, and with nothing listed nothing more, nothing shown and nothing
+// logged, a failed or refused request alike. Nothing of the sign-in or the unlock waits for it. A temporary
+// credential runs none.
+function clientTasksAt(moment) {
+    if (typeof ClientTasks === 'undefined' || !authToken || isScopedTemp) return;
+    if (sessionAccess && sessionAccess.is_temp_session) return;
+    const token = authToken;
+    try {
+        ClientTasks.at(moment, { base: API_BASE, token, live: () => authToken === token, unlocked: zkKeyUnlocked });
+    } catch (_) { /* never the sign-in's or the unlock's failure */ }
+}
+
 async function initNotifications() {
     // Idempotent — called on login AND on refresh-restore. A temp session owns no notifications.
     if (!authToken || isScopedTemp) return;
@@ -16636,6 +16652,7 @@ async function _zkUnlockOnce() {
     zkState.privateKey = await step(() => eccLib().importPrivateKeyPEM(pem, false));  // non-extractable runtime key
     zkArmIdleLock();  // start the inactivity auto-lock countdown now a key is in memory
     try { zkAfterUnlock(); } catch (_) { /* background work only (static/js/zk-background.js) */ }
+    clientTasksAt('unlock');
     zkNudgeWeakPassphrase(pass);
     return zkState.privateKey;
 }
@@ -26700,6 +26717,9 @@ async function enterAuthedSession() {
 
     // Prompt a keyless user who's been invited to a ZK vault to set up a key.
     zkMaybePromptPendingInvites();
+
+    // The changes only this browser can make to the account's stored data (static/js/client_tasks.js).
+    clientTasksAt('sign-in');
 }
 
 // Pull the current user's server-saved UI preferences and apply them, so their
