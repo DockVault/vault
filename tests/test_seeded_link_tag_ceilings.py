@@ -5,10 +5,14 @@ tag's default, so its maker or an administrator can extend it. Before, every see
 equalled its default, and Extend had no room on any of them.
 
 That is a seed, never a migration: the starter tags are written only into a database that has none, so an install
-that already has its tags keeps the ceilings it saved, until an administrator raises one in the tag's form. The
-last two tests run the real seeders on a database file: one with no tags (it gets the new ceilings), one holding
-the tags as an earlier release wrote them (nothing changes, nothing is added).
+that already has its tags keeps the ceilings it saved, until an administrator raises one in the tag's form. Two
+tests run the real seeders on a database file: one with no tags (it gets the new ceilings), one holding the tags as
+an earlier release wrote them (nothing changes, nothing is added). The rest of the start cannot run offline, so the
+last tests read the server's source instead: nothing in app/ writes a link tag's ceiling by name except a request's
+handler (an administrator's edit), whether by the ORM (an assignment, setattr, a query's update or values) or by SQL
+(an UPDATE or SET of the column, however its text is split over lines or pieces).
 """
+import ast
 import re
 from pathlib import Path
 
@@ -126,11 +130,136 @@ def test_an_install_that_has_its_tags_keeps_the_ceilings_it_saved(database, caps
         assert _saved(database) == before
 
 
+# ---- nothing but a request's handler writes a link tag's ceiling by name -----------------------------------------
+
+_COLUMN = "max_ttl_hours"
+_ROUTE_METHODS = frozenset({"get", "post", "put", "patch", "delete", "api_route"})
+# SQL that changes the column's saved values: an UPDATE of it, or a SET of it (an upsert's DO UPDATE SET among them).
+_SQL_WRITE = re.compile(r"\b(?:UPDATE|SET)\b[^;]*?\b" + _COLUMN + r"\b", re.S)
+
+
+def _answers_a_request(func) -> bool:
+    """Whether ``func`` is a request's handler: decorated @app.patch(...), @router.post(...) and the like."""
+    return any(isinstance(d, ast.Call) and isinstance(d.func, ast.Attribute) and d.func.attr in _ROUTE_METHODS
+               for d in func.decorator_list)
+
+
+def _names_the_column(node) -> bool:
+    return ((isinstance(node, ast.Attribute) and node.attr == _COLUMN)
+            or (isinstance(node, ast.Constant) and node.value == _COLUMN))
+
+
+def _text_of(node):
+    """The text a string literal, an f-string or a sum of them spells, the values put into it left out (pieces
+    written side by side are one literal to the parser already); None for anything else."""
+    if isinstance(node, ast.Constant):
+        return node.value if isinstance(node.value, str) else None
+    if isinstance(node, ast.JoinedStr):
+        return "".join(_text_of(p) or "" for p in node.values)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left, right = _text_of(node.left), _text_of(node.right)
+        return None if left is None and right is None else (left or "") + (right or "")
+    return None
+
+
+def _writes_the_ceiling(node) -> bool:
+    if isinstance(node, ast.Assign):
+        return any(isinstance(t, ast.Attribute) and t.attr == _COLUMN and isinstance(t.ctx, ast.Store)
+                   for target in node.targets for t in ast.walk(target))
+    if isinstance(node, (ast.AugAssign, ast.AnnAssign)):
+        return isinstance(node.target, ast.Attribute) and node.target.attr == _COLUMN
+    if isinstance(node, ast.Call):
+        f = node.func
+        if isinstance(f, ast.Name) and f.id == "setattr":
+            return len(node.args) > 1 and _names_the_column(node.args[1])
+        if isinstance(f, ast.Attribute) and f.attr in ("update", "values"):
+            return (any(k.arg == _COLUMN for k in node.keywords)
+                    or any(isinstance(a, ast.Dict) and any(_names_the_column(k) for k in a.keys if k is not None)
+                           for a in node.args))
+        return False
+    text = _text_of(node)
+    return text is not None and bool(_SQL_WRITE.search(text))
+
+
+def _ceiling_writes(source: str, where: str = "<source>") -> list:
+    """Each write of a link tag's ceiling by name in ``source`` outside a request's handler, as 'where:line: code'."""
+    found = []
+
+    def visit(node, in_handler):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and _answers_a_request(node):
+            in_handler = True
+        if not in_handler and _writes_the_ceiling(node):
+            found.append("%s:%s: %s" % (where, getattr(node, "lineno", "?"), ast.unparse(node).splitlines()[0][:100]))
+        for child in ast.iter_child_nodes(node):
+            visit(child, in_handler)
+
+    visit(ast.parse(source), False)
+    return found
+
+
 def test_no_start_up_statement_rewrites_a_saved_link_tags_ceiling():
-    # The schema changes run at every start are SQL text in the server; none may set a link tag's ceiling.
-    rewrites = []
+    """Nothing in app/ but a request's handler writes a link tag's ceiling by name, so no step of the start (a
+    schema change, a backfill, a seeder) raises the ceilings an install saved. The seeders write theirs only into new
+    rows, from their specs (the test with the existing rows above runs them). Not seen here: a write through a name
+    held in a variable (the tag forms' setattr of each field sent), or SQL text put together at run time."""
+    scanned, writes = [], []
     for path in sorted((_ROOT / "app").rglob("*.py")):
-        for line in path.read_text(encoding="utf-8").splitlines():
-            if re.search(r"\b(note_link_tags|receiver_tags)\b", line) and "max_ttl_hours" in line:
-                rewrites.append("%s: %s" % (path.relative_to(_ROOT), line.strip()))
-    assert rewrites == []
+        where = path.relative_to(_ROOT).as_posix()
+        scanned.append(where)
+        writes += _ceiling_writes(path.read_text(encoding="utf-8"), where)
+    assert {"app/api/api_server.py", "app/core/note_link_policy.py", "app/core/receiver_policy.py"} <= set(scanned)
+    assert writes == []
+
+
+_FOUND = {
+    "an assignment in a start-up step": (
+        "def _raise_saved_ceilings():\n"
+        "    with get_db_context() as db:\n"
+        "        for t in db.query(ReceiverTag).all():\n"
+        "            t.max_ttl_hours = 2 * t.default_ttl_hours\n"),
+    "an augmented assignment": "tag.max_ttl_hours *= 2\n",
+    "one of several targets": "tag.default_ttl_hours, tag.max_ttl_hours = 24, 48\n",
+    "an annotated assignment": "tag.max_ttl_hours: int = 48\n",
+    "setattr by the name": "setattr(tag, 'max_ttl_hours', 48)\n",
+    "a query update by the name": "db.query(NoteLinkTag).update({'max_ttl_hours': 48})\n",
+    "a query update by the column": (
+        "db.query(NoteLinkTag).update({NoteLinkTag.max_ttl_hours: NoteLinkTag.default_ttl_hours * 2})\n"),
+    "a statement with values": "db.execute(update(ReceiverTag).values(max_ttl_hours=48))\n",
+    "SQL on one line": "db.execute(text('UPDATE receiver_tags SET max_ttl_hours = 2 * default_ttl_hours'))\n",
+    "SQL split over two lines": (
+        'db.execute(text("UPDATE receiver_tags "\n'
+        '                "SET max_ttl_hours = 2 * default_ttl_hours"))\n'),
+    "SQL in pieces joined by a plus": "db.execute(text('UPDATE note_link_tags SET ' + 'max_ttl_hours = 48'))\n",
+    "SQL in pieces and names joined": "db.execute(text('UPDATE ' + table + ' SET ' + column + 'max_ttl_hours = 48'))\n",
+    "SQL in a triple-quoted string": (
+        'db.execute(text("""\n    UPDATE receiver_tags\n       SET max_ttl_hours = 48\n"""))\n'),
+    "SQL in an f-string": 'db.execute(text(f"UPDATE {table} SET {q}max_ttl_hours{q} = {hours}"))\n',
+    "an upsert": ("db.execute(text('INSERT INTO receiver_tags (id, max_ttl_hours) VALUES (:i, :h) '\n"
+                  "                'ON CONFLICT (id) DO UPDATE SET max_ttl_hours = EXCLUDED.max_ttl_hours'))\n"),
+}
+
+_NOT_FOUND = {
+    "a read": "ceiling = tag.max_ttl_hours if tag.max_ttl_hours else None\n",
+    "a seed spec": "TAGS = [{'name': 'Restricted', 'default_ttl_hours': 168, 'max_ttl_hours': 336}]\n",
+    "a model column": "class ReceiverTag(Base):\n    max_ttl_hours = Column(Integer, nullable=True)\n",
+    "a form field": "class ReceiverTagUpdate(BaseModel):\n    max_ttl_hours: Optional[int] = None\n",
+    "a new row made from a spec": "db.add(ReceiverTag(**dict(spec, max_ttl_hours=spec['max_ttl_hours'])))\n",
+    "an update naming no column": "eff.update(data)\n",
+    "a read in SQL": "db.execute(text('SELECT max_ttl_hours FROM receiver_tags'))\n",
+    "an added column": "db.execute(text('ALTER TABLE receiver_tags ADD COLUMN IF NOT EXISTS max_ttl_hours INTEGER'))\n",
+    "an administrator editing a tag": (
+        '@app.patch("/receiver-tags/{tag_id}")\n'
+        "async def update_receiver_tag(tag_id, payload):\n"
+        "    tag.max_ttl_hours = payload.max_ttl_hours\n"
+        "    db.execute(text('UPDATE receiver_tags SET max_ttl_hours = :h'), {'h': payload.max_ttl_hours})\n"),
+}
+
+
+@pytest.mark.parametrize("source", list(_FOUND.values()), ids=list(_FOUND))
+def test_a_write_of_the_ceiling_outside_a_request_is_found(source):
+    assert _ceiling_writes(source), source
+
+
+@pytest.mark.parametrize("source", list(_NOT_FOUND.values()), ids=list(_NOT_FOUND))
+def test_what_does_not_write_the_ceiling_outside_a_request_is_not_found(source):
+    assert _ceiling_writes(source) == []
