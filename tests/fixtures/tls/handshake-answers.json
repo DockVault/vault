@@ -1,12 +1,14 @@
 {
  "note": [
-  "The first TLS record of three answers, captured on 2026-12-09 from the vault image's OpenSSL",
+  "The first TLS record of five answers, captured on 2026-12-09 from the vault image's OpenSSL",
   "(OpenSSL 3.5.10 1 Dec 2026, Python 3.14.7). The server was a Python ssl server context as uvicorn",
   "builds it (PROTOCOL_TLS_SERVER and an RSA certificate, nothing else). agreed_x25519mlkem768 answers",
   "dockvault.py's probe (tls_hybrid_client_hello); refused answers the probe where the context was",
   "limited to secp384r1 (set_ecdh_curve); retry_secp384r1 answers a client with OpenSSL's default",
-  "groups at that limited server. reads_as is what tls_server_answer must make of the bytes, which are",
-  "the hex strings of bytes joined."
+  "groups at that limited server. browser_agreed_x25519mlkem768 answers the probe's browser-like hello",
+  "(tls_browser_client_hello); browser_x25519_from_classical_first answers it where the server's",
+  "OpenSSL configuration has \"Groups = X25519/X25519MLKEM768\". reads_as is what tls_server_answer must",
+  "make of the bytes, which are the hex strings of bytes joined."
  ],
  "answers": {
   "agreed_x25519mlkem768": {
@@ -41,6 +43,51 @@
     "b1635d8c9b7a62857c5d30aa6b4f0bd365587f49c96d852441acf6adeb53f9fb8d6f4b02bf6f19d44e402e5d7e2c004e",
     "159e05958ec0a5b2421846e33ab7ab7c3a4f644d1eb736f433cea0bc4eb27d4eb4abe5eb64f8fa09ca6d338c5cf18006",
     "469753f6d2ce9163973f3360ef5d1a"
+   ]
+  },
+  "browser_agreed_x25519mlkem768": {
+   "reads_as": {
+    "answer": "agreed",
+    "group": 4588
+   },
+   "bytes": [
+    "16030304ba020004b603032654a60e4c814384e89440f93d9f77bc6a0633dac4d75acadfab9cf5270aeb6d20f3228dc7",
+    "1c374c5a6ad25552557c471c6258639d6226d8b6dd1ca3eb4910af62130200046e002b000203040033046411ec046097",
+    "a27ad5ecef69a49e3a39bae82441cd913432b84b69e9d27fc9640102b2e8ed40a857b2797d6bd91e2d6fe6b3fe4569c6",
+    "8d6ea3b69e1805dde4fcd1f30b7e4d7fe8710b1944544f0ca6234ae45b833907056feab8d8d12f85ecaaa6ec06f3089a",
+    "937d1a5b7747931c5361e4a6d0becc72ded2d986cc7b4227a2a9dcb367dc09a30f2f52589a0a4119a94361d4e33a851e",
+    "3630d0b19745c7cec45c3692d5c48b47b0d4619099a46ccbc2d9e332e6dba2eaae78e90cb1435b464b40f04c11a197b8",
+    "588bd844da29237fd12d35940f256cb30b627ced7588491d03cac5cdd2c9ee3c2e133bcfb00b383096fe0a98649a5a44",
+    "90e69b122a4abf14869a93d63523950eb42695d1bd2570b98a2037b2786b3ff691db55b405c4fb513bac6ac88ab8f9e9",
+    "0aedb08c0078856fb6d481c25ad22fb0679419403648472dab45521ab22a3eecb5939727937bfc0139b2d4aba5e29755",
+    "4a819f34f219d1864cb34adcaef654ec132f165a35702709d96f9f0466e47c152d6ac003cc245b4bb05623506fb9c7ae",
+    "5fe5b5c2ffa97b8f2be3acd7f3c0508ca59daed20931be96cd417510ef981404f9b63f4cacf2176897cbd02d9a930acb",
+    "8f6b171716ec76c3888311251cdad1638497f1a02dcbdfff06231ed8ecda11f64cd01c3fb587ac20a842e596dfdafa11",
+    "c084caf2b164571bbc9d16e86fb454443d8bc4ef48825b9f8ab2bd2e5bdb95cf9962be971c2b19c580fe1d0c47f2eb8a",
+    "bbbe86eef6e7c99cbae876c88554ddc5d5ea8b64ee6b83cc690735f9fb4bf097d4e4b902673b3f0484bd088c0a3beeed",
+    "619b15b4100988691864d93edade08118f2fdf27001e3c5f03642d2a7579e1574e9d8c9d384c30b869e76f8a61b6e48c",
+    "f5684718729c8ab097911d78e4dec0c91b4d39b8793f52d5e8539decbe0aaa77948904289400a7d61176b9f2da230168",
+    "df60a756b7839948c8a42e4261a894069ade170564ea08cde80ec36b0e33f2d6b72b8901c4e030ec19f3ada4ed2b5a19",
+    "1320e59394d52d0304a3e71baada8294cd1c1c8fd08786bc8d94af3d857deac38e69633a39926a63d1c81f686f9429d2",
+    "65129a8ad8d0c768cd4d9e4da8eeedff9ec76c358751f6e0dee2a5ddaa361390e0a1abf25eb78eb6ba580963fa084bec",
+    "44eec24703da0c6778aaa1ac5d22272539d73a623f7d3d45dfbf647bd8a0855d75dc84d57b2d95210af2f47b5d9a4d64",
+    "3cad1895122c7cc6e1b2afb2eccfbe8aeddcda1f8f4aa67adff452600384f3ddb6ad009a981d882ebf35049906a815ae",
+    "039a21f3a4a9bc738e33a55fd4e927b9f63405036c313fa666117f89a8838006fcc85bb4de97e850c2eb82a378ab5300",
+    "74d49ef4c7355d2587621b45e8fed4de3fa17ecc696333e405f1d674ff284fc1b90bfd339e45ba6ff74690fb72abe94e",
+    "53b95888384fcc8153d5a5e73c7f88d3f4e70f4eb3c94ed60105ac5d7dbcb57a420022d35ea26181bf5902a4a7010218",
+    "8ac137bd11067c2c0ea3672519254d8dc2f0fc2b03b9800ba71fef04c5d12cb44541f7e1138bef2745cd957f38856aea",
+    "42b87cb99ee09e80f90630e3bc5731"
+   ]
+  },
+  "browser_x25519_from_classical_first": {
+   "reads_as": {
+    "answer": "agreed",
+    "group": 29
+   },
+   "bytes": [
+    "160303007a020000760303ff6aaf90df48d70760f02d9e20d3db4b0788efbfa3b950f3a103c7b8f99b426a2096829ffc",
+    "6db6709cc51e312bbee315bded8e8e46f0a5839eb87a33dc09d0e6a4130200002e002b0002030400330024001d00207d",
+    "6e525a6374f0c596310d35d14f73217b83840ca0e2d87001fe2b792289aa2e"
    ]
   },
   "refused": {

@@ -1142,10 +1142,14 @@ def sftp_kex_status_line(env, profiles):
 # HTTPS port with a ClientHello of its own that offers that one group and nothing else, so the answer does not depend
 # on this host's Python or OpenSSL; it reads the server's first answer and stops there, deriving no key. When that
 # hello is refused, it asks once more offering classical groups, to tell a server that refuses the hybrid from one
-# that answers nobody. Behind a reverse proxy, browsers agree their keys with the proxy, so the proxy decides.
+# that answers nobody. When it is agreed, it asks once more as browsers do (the hybrid first, classical groups too),
+# since a server that prefers a classical group agrees the hybrid only with a client that offers nothing else.
+# Behind a reverse proxy, browsers agree their keys with the proxy, so the proxy decides.
 TLS_HYBRID_GROUP = 0x11EC
 # What a client offers that has no post-quantum group: X25519 (with its key share), secp256r1 and secp384r1.
 TLS_CLASSICAL_GROUPS = (0x001D, 0x0017, 0x0018)
+# What current browsers offer: X25519MLKEM768 first, then the classical groups.
+TLS_BROWSER_GROUPS = (TLS_HYBRID_GROUP,) + TLS_CLASSICAL_GROUPS
 TLS_GROUP_NAMES = {0x11EC: "X25519MLKEM768", 0x11ED: "SecP384r1MLKEM1024", 0x11EB: "SecP256r1MLKEM768",
                    0x001D: "X25519", 0x001E: "X448", 0x0017: "secp256r1", 0x0018: "secp384r1", 0x0019: "secp521r1"}
 TLS_ALERT_NAMES = {40: "handshake_failure", 47: "illegal_parameter", 50: "decode_error", 70: "protocol_version",
@@ -1182,18 +1186,24 @@ def _tls_extension(kind, body):
     return struct.pack("!HH", kind, len(body)) + body
 
 
-def tls_client_hello(groups, server_name=None, random_bytes=os.urandom):
-    """A TLS 1.3 ClientHello record that offers the key exchange ``groups`` and no other, with a key share for the
-    first: X25519MLKEM768 (the ML-KEM encapsulation key, then an X25519 public value) or X25519. ``server_name`` (a
-    DNS name) is sent as SNI."""
+def _tls_key_share(group, random_bytes):
+    """A key share entry for ``group``: X25519MLKEM768 (the ML-KEM encapsulation key, then an X25519 public value)
+    or X25519."""
     import struct
-    first = groups[0]
-    if first == TLS_HYBRID_GROUP:
+    if group == TLS_HYBRID_GROUP:
         share = _mlkem768_encapsulation_key(random_bytes) + random_bytes(32)
-    elif first == 0x001D:
+    elif group == 0x001D:
         share = random_bytes(32)
     else:
-        raise ValueError("no key share for group 0x%04x" % first)
+        raise ValueError("no key share for group 0x%04x" % group)
+    return struct.pack("!HH", group, len(share)) + share
+
+
+def tls_client_hello(groups, server_name=None, random_bytes=os.urandom, shares=1):
+    """A TLS 1.3 ClientHello record that offers the key exchange ``groups`` and no other, with key shares for the
+    first ``shares`` of them (each X25519MLKEM768 or X25519). ``server_name`` (a DNS name) is sent as SNI."""
+    import struct
+    entries = b"".join(_tls_key_share(group, random_bytes) for group in groups[:shares])
     extensions = b""
     if server_name:
         name = server_name.encode("ascii")
@@ -1204,8 +1214,7 @@ def tls_client_hello(groups, server_name=None, random_bytes=os.urandom):
                0x0401, 0x0501, 0x0601)
     extensions += _tls_extension(0x000D, struct.pack("!H%dH" % len(schemes), 2 * len(schemes), *schemes))
     extensions += _tls_extension(0x002B, b"\x02\x03\x04")
-    entry = struct.pack("!HH", first, len(share)) + share
-    extensions += _tls_extension(0x0033, struct.pack("!H", len(entry)) + entry)
+    extensions += _tls_extension(0x0033, struct.pack("!H", len(entries)) + entries)
     body = (b"\x03\x03" + random_bytes(32) + b"\x20" + random_bytes(32)
             + struct.pack("!HHHH", 6, 0x1301, 0x1302, 0x1303) + b"\x01\x00"
             + struct.pack("!H", len(extensions)) + extensions)
@@ -1217,6 +1226,12 @@ def tls_hybrid_client_hello(server_name=None, random_bytes=os.urandom):
     """The ClientHello status asks with: X25519MLKEM768 alone. A server that answers it with a ServerHello agreed that
     group, and one without it can only refuse."""
     return tls_client_hello((TLS_HYBRID_GROUP,), server_name, random_bytes)
+
+
+def tls_browser_client_hello(server_name=None, random_bytes=os.urandom):
+    """A ClientHello as current browsers send it: X25519MLKEM768 first, then the classical groups, with key shares for
+    X25519MLKEM768 and X25519. The group a server chooses from it is the one browsers get."""
+    return tls_client_hello(TLS_BROWSER_GROUPS, server_name, random_bytes, shares=2)
 
 
 def _tls_server_hello(body):
@@ -1316,8 +1331,20 @@ def tls_hybrid_probe(host, port, server_name=None, timeout=5.0, connect=None):
     without a word (an asyncio server, uvicorn's among them, closes without sending its alert), is asked again with
     classical groups, which tells a server that refuses the hybrid from one that answers nobody: {"answer":
     "refused", "alert": n or None, "classical": the group it chose then}, else {"answer": "no-tls13", "alert": n or
-    None}. ``connect`` stands in for socket.create_connection."""
+    None}. A server that agreed it is asked again as browsers ask (tls_browser_client_hello), since one that prefers
+    a classical group agrees the hybrid only when nothing else is offered: {"answer": "agreed", "group": 0x11EC} only
+    when it agrees the hybrid then too, {"answer": "alone", "browser": the group it chose then} when it chose another,
+    and {"answer": "browser-unanswered", "browser_answer": what it answered} when it gave no ServerHello.
+    ``connect`` stands in for socket.create_connection."""
     first = _tls_ask(host, port, tls_hybrid_client_hello(server_name), timeout, connect)
+    if first["answer"] == "agreed" and first.get("group") == TLS_HYBRID_GROUP:
+        browser = _tls_ask(host, port, tls_browser_client_hello(server_name), timeout, connect)
+        group = browser.get("group")
+        if browser["answer"] == "agreed" and group == TLS_HYBRID_GROUP:
+            return first
+        if browser["answer"] in ("agreed", "retry") and group != TLS_HYBRID_GROUP:
+            return {"answer": "alone", "browser": group}
+        return {"answer": "browser-unanswered", "browser_answer": browser}
     if first["answer"] not in ("alert", "closed"):
         return first
     second = _tls_ask(host, port, tls_client_hello(TLS_CLASSICAL_GROUPS, server_name), timeout, connect)
@@ -1344,6 +1371,18 @@ def tls_probe_target(env):
     return host, _port_or(str(env.get("WEB_HOST_PORT") or "").strip() or None, 443), name or None
 
 
+def _tls_answer_words(answer):
+    """A few words for one answer of _tls_ask that is no ServerHello, for a status line."""
+    kind = answer.get("answer")
+    if kind == "alert":
+        alert = answer.get("alert")
+        return "TLS alert %s%s" % (alert, ", " + TLS_ALERT_NAMES[alert] if alert in TLS_ALERT_NAMES else "")
+    if kind == "retry":
+        return "a HelloRetryRequest for %s" % tls_group_name(answer.get("group") or 0)
+    return {"closed": "it closed the connection", "not-tls": "an answer that is not TLS",
+            "older": "TLS 1.2 or older"}.get(kind) or answer.get("error") or "no answer"
+
+
 def tls_hybrid_status_line(host, port, answer):
     """What status says of the vault's own HTTPS at host:port from tls_hybrid_probe's ``answer``, as (text, colour).
     Each line ends with what a reverse proxy changes (TLS_PROXY_NOTE)."""
@@ -1352,6 +1391,16 @@ def tls_hybrid_status_line(host, port, answer):
     kind = answer.get("answer")
     if kind == "agreed" and answer.get("group") == TLS_HYBRID_GROUP:
         said, colour = ("X25519MLKEM768 (post-quantum hybrid) at %s, the vault's own HTTPS." % where, "green")
+    elif kind == "alone":
+        said, colour = ("%s agrees X25519MLKEM768 only with a client that offers nothing else: it chose %s for one "
+                        "that offers X25519MLKEM768 first and classical groups too, as browsers do, so browsers' "
+                        "connections are classical, not post-quantum."
+                        % (where, tls_group_name(answer.get("browser") or 0)), "yellow")
+    elif kind == "browser-unanswered":
+        said, colour = ("could not check what browsers get: %s agreed X25519MLKEM768 with a client that offers only "
+                        "that group, then gave no ServerHello to one that offers it first and classical groups too, "
+                        "as browsers do (%s)." % (where, _tls_answer_words(answer.get("browser_answer") or {})),
+                        "yellow")
     elif kind in ("agreed", "retry"):
         said, colour = ("%s answered with %s when only X25519MLKEM768 was offered: its connections are not "
                         "post-quantum." % (where, tls_group_name(answer.get("group") or 0)), "yellow")
@@ -1360,8 +1409,7 @@ def tls_hybrid_status_line(host, port, answer):
         if alert is None:
             how = "closed the connection to"
         else:
-            named = ", " + TLS_ALERT_NAMES[alert] if alert in TLS_ALERT_NAMES else ""
-            how = "refused (TLS alert %s%s)" % (alert, named)
+            how = "refused (%s)" % _tls_answer_words({"answer": "alert", "alert": alert})
         said, colour = ("%s %s a client that offers only X25519MLKEM768, and chose %s for one that offers classical "
                         "groups: its connections are classical, not post-quantum."
                         % (where, how, tls_group_name(answer.get("classical") or 0)), "yellow")

@@ -17,7 +17,10 @@ is uvicorn's, below any app), and connects to it with:
 The negative control is the same server with its context limited to one classical group (set_ecdh_curve, which
 replaces the whole group list): the X25519MLKEM768 client must fail and the probe must report a refusal (asked
 again with classical groups, the server chooses that one), while the default client still connects, with that classical
-group, so the refusal is the group's. So the check can see the difference.
+group, so the refusal is the group's. So the check can see the difference. A third server is the same setup whose
+OpenSSL configuration ranks X25519 above X25519MLKEM768: it agrees the hybrid with the client that offers nothing
+else, gives the default client X25519, and the probe, which asks again as browsers ask, must not call it post-quantum.
+Each server runs in a process of its own, so that an OPENSSL_CONF given to it reaches nothing else.
 
 It runs where OpenSSL can do it: inside the image of the running stack (docker exec, as tests/test_image_trust_store.py
 does; the stack lane of the test workflow), whose Python links Alpine's OpenSSL 3.5 or later; and in this Python,
@@ -48,6 +51,7 @@ dv = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(dv)
 
 HYBRID = 0x11EC
+X25519 = 0x001D
 SECP384R1 = 0x0018
 ANSWERS = json.loads((Path(__file__).resolve().parent / "fixtures" / "tls" / "handshake-answers.json")
                      .read_text(encoding="utf-8"))
@@ -131,10 +135,55 @@ result["received"] = bytes(received[:8192]).hex()
 print(json.dumps(result))
 '''
 
+# The vault's HTTPS setup around a small app, in a process of its own, so that an OPENSSL_CONF given to it changes the
+# server's groups and nothing else; an argument limits its context to that one group (set_ecdh_curve). It prints the
+# port it listens on and the TLS options the vault gave it, then serves until its input is closed.
+_SERVER = r'''
+import json, sys, threading, time
+import uvicorn
+from app.api import api_server
+
+
+async def small_app(scope, receive, send):
+    if scope["type"] == "lifespan":
+        while True:
+            message = await receive()
+            if message["type"] == "lifespan.startup":
+                await send({"type": "lifespan.startup.complete"})
+            elif message["type"] == "lifespan.shutdown":
+                await send({"type": "lifespan.shutdown.complete"})
+                return
+    elif scope["type"] == "http":
+        await send({"type": "http.response.start", "status": 200, "headers": [(b"content-type", b"text/plain")]})
+        await send({"type": "http.response.body", "body": b"served"})
+
+
+options = api_server.uvicorn_options(host="127.0.0.1", port=0)
+config = uvicorn.Config(small_app, **options)
+config.load()
+if config.ssl is None:
+    raise SystemExit("the vault's server options carry no TLS: " + ", ".join(sorted(options)))
+if len(sys.argv) > 1:
+    config.ssl.set_ecdh_curve(sys.argv[1])
+server = uvicorn.Server(config)
+thread = threading.Thread(target=server.run, daemon=True)
+thread.start()
+deadline = time.monotonic() + 60
+while not server.started:
+    if not thread.is_alive() or time.monotonic() > deadline:
+        raise SystemExit("the server did not start")
+    time.sleep(0.05)
+print(json.dumps({"port": server.servers[0].sockets[0].getsockname()[1],
+                  "tls_options": sorted(name for name in options if name.startswith("ssl"))}), flush=True)
+sys.stdin.read()
+server.should_exit = True
+thread.join(30)
+'''
+
 # The check. API_USE_HTTPS, API_SSL_CERTFILE and API_SSL_KEYFILE are in its environment before the vault's settings
-# are read, as in a deployment that serves HTTPS itself; DOCKVAULT_SOURCE and CLIENT are put in front of it.
+# are read, as in a deployment that serves HTTPS itself; DOCKVAULT_SOURCE, CLIENT and SERVER are put in front of it.
 _CHECK = r'''
-import datetime, importlib.util, json, os, shutil, ssl, subprocess, sys, threading, time
+import datetime, importlib.util, json, os, shutil, ssl, subprocess, sys
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -157,10 +206,18 @@ try:
                                        serialization.NoEncryption()))
     with open(os.environ["API_SSL_CERTFILE"], "wb") as handle:
         handle.write(certificate.public_bytes(serialization.Encoding.PEM))
-    only_the_hybrid = os.path.join(work, "client-groups.cnf")
-    with open(only_the_hybrid, "w") as handle:
-        handle.write("openssl_conf = openssl_init\n[openssl_init]\nssl_conf = ssl_configuration\n"
-                     "[ssl_configuration]\nsystem_default = groups\n[groups]\nGroups = X25519MLKEM768\n")
+
+    def groups_file(file_name, groups):
+        path = os.path.join(work, file_name)
+        with open(path, "w") as handle:
+            handle.write("openssl_conf = openssl_init\n[openssl_init]\nssl_conf = ssl_configuration\n"
+                         "[ssl_configuration]\nsystem_default = groups\n[groups]\nGroups = %s\n" % groups)
+        return path
+
+    only_the_hybrid = groups_file("client-groups.cnf", "X25519MLKEM768")
+    # A server whose own preference puts X25519 in a tier above X25519MLKEM768: it agrees the hybrid only with a
+    # client that offers nothing else, and gives a browser X25519.
+    classical_first = groups_file("server-groups.cnf", "X25519/X25519MLKEM768")
     tool = os.path.join(work, "dockvault.py")
     with open(tool, "w", encoding="utf-8") as handle:
         handle.write(DOCKVAULT_SOURCE)
@@ -168,60 +225,47 @@ try:
     dockvault = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(dockvault)
 
-    import uvicorn
-    from app.api import api_server
-
-    async def small_app(scope, receive, send):
-        if scope["type"] == "lifespan":
-            while True:
-                message = await receive()
-                if message["type"] == "lifespan.startup":
-                    await send({"type": "lifespan.startup.complete"})
-                elif message["type"] == "lifespan.shutdown":
-                    await send({"type": "lifespan.shutdown.complete"})
-                    return
-        elif scope["type"] == "http":
-            await send({"type": "http.response.start", "status": 200, "headers": [(b"content-type", b"text/plain")]})
-            await send({"type": "http.response.body", "body": b"served"})
-
-    def client(port, groups_file):
+    def client(port, groups):
         env = dict(os.environ)
-        if groups_file:
-            env["OPENSSL_CONF"] = groups_file
-        ran = subprocess.run([sys.executable, "-c", CLIENT, str(port), "tls13" if groups_file else "any"], env=env,
+        if groups:
+            env["OPENSSL_CONF"] = groups
+        ran = subprocess.run([sys.executable, "-c", CLIENT, str(port), "tls13" if groups else "any"], env=env,
                              capture_output=True, text=True, timeout=120)
         if ran.returncode != 0:
             return {"connected": False, "error": (ran.stderr or ran.stdout)[-1500:]}
         return json.loads(ran.stdout.strip().splitlines()[-1])
 
-    def serve_and_connect(classical_group=None):
-        options = api_server.uvicorn_options(host="127.0.0.1", port=0)
-        config = uvicorn.Config(small_app, **options)
-        config.load()
-        if config.ssl is None:
-            raise SystemExit("the vault's server options carry no TLS: " + ", ".join(sorted(options)))
-        if classical_group:
-            config.ssl.set_ecdh_curve(classical_group)
-        server = uvicorn.Server(config)
-        thread = threading.Thread(target=server.run, daemon=True)
-        thread.start()
-        deadline = time.monotonic() + 60
-        while not server.started:
-            if not thread.is_alive() or time.monotonic() > deadline:
-                raise SystemExit("the server did not start")
-            time.sleep(0.05)
-        port = server.servers[0].sockets[0].getsockname()[1]
+    def serve_and_connect(label, classical_group=None, server_groups=None):
+        env = dict(os.environ)
+        if server_groups:
+            env["OPENSSL_CONF"] = server_groups
+        log = open(os.path.join(work, label + ".log"), "w+")
+        server = subprocess.Popen([sys.executable, "-c", SERVER] + ([classical_group] if classical_group else []),
+                                  env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, text=True)
         try:
-            return {"tls_options": sorted(name for name in options if name.startswith("ssl")),
+            line = server.stdout.readline()
+            if not line:
+                server.wait(30)
+                log.seek(0)
+                raise SystemExit("the %s server did not start: %s" % (label, log.read()[-1500:]))
+            started = json.loads(line)
+            port = started["port"]
+            return {"tls_options": started["tls_options"],
                     "hybrid_only": client(port, only_the_hybrid),
                     "default": client(port, None),
                     "probe": dockvault.tls_hybrid_probe("127.0.0.1", port, server_name="localhost", timeout=20)}
         finally:
-            server.should_exit = True
-            thread.join(30)
+            server.stdin.close()
+            try:
+                server.wait(30)
+            except subprocess.TimeoutExpired:
+                server.kill()
+                server.wait(30)
+            log.close()
 
-    result["vault_server"] = serve_and_connect()
-    result["classical_server"] = serve_and_connect("secp384r1")
+    result["vault_server"] = serve_and_connect("vault")
+    result["classical_server"] = serve_and_connect("classical", classical_group="secp384r1")
+    result["classical_first_server"] = serve_and_connect("classical-first", server_groups=classical_first)
 finally:
     shutil.rmtree(work, ignore_errors=True)
 print(json.dumps(result))
@@ -230,7 +274,7 @@ print(json.dumps(result))
 
 def _script():
     source = (ROOT / "dockvault.py").read_text(encoding="utf-8")
-    return "DOCKVAULT_SOURCE = %r\nCLIENT = %r\n" % (source, _CLIENT) + _CHECK
+    return "DOCKVAULT_SOURCE = %r\nCLIENT = %r\nSERVER = %r\n" % (source, _CLIENT, _SERVER) + _CHECK
 
 
 def _tls_env(work):
@@ -378,6 +422,20 @@ def test_the_host_tools_probe_reports_the_group_and_the_refusal(handshakes):
     assert refused["answer"] == "refused" and refused["classical"] == SECP384R1, refused
 
 
+def test_the_probe_sees_a_server_that_gives_browsers_a_classical_group(handshakes):
+    # The vault's setup with an OpenSSL configuration that ranks X25519 above X25519MLKEM768: a client that offers
+    # only the hybrid still gets it, while a client with OpenSSL's default groups (as a browser, the hybrid first,
+    # with key shares for it and X25519) gets X25519. The probe must not call that server post-quantum.
+    server = handshakes["classical_first_server"]
+    alone = server["hybrid_only"]
+    assert alone["connected"], alone.get("error")
+    assert _chosen_group(alone["received"]) == HYBRID
+    default = server["default"]
+    assert _offered(default["sent"])[0][0] == HYBRID and default["connected"], default.get("error")
+    assert _chosen_group(default["received"]) == X25519
+    assert server["probe"] == {"answer": "alone", "browser": X25519}
+
+
 # --- The host tool's probe, offline ---
 
 def _fixed_random(seed=7):
@@ -453,6 +511,10 @@ def test_the_captured_answers_are_what_their_names_say():
     assert _chosen_group(_captured("agreed_x25519mlkem768")) == HYBRID
     retry = _captured("retry_secp384r1")
     assert _chosen_group(retry) == SECP384R1 and _handshake_message(retry)[1][2:34] == dv.TLS_RETRY_REQUEST_RANDOM
+    assert _chosen_group(_captured("browser_agreed_x25519mlkem768")) == HYBRID
+    assert _chosen_group(_captured("browser_x25519_from_classical_first")) == X25519
+    for name in ("agreed_x25519mlkem768", "browser_agreed_x25519mlkem768", "browser_x25519_from_classical_first"):
+        assert _handshake_message(_captured(name))[1][2:34] != dv.TLS_RETRY_REQUEST_RANDOM, name
     # An alert record: fatal (2), handshake_failure (40).
     assert _captured("refused") == bytes.fromhex("15030300020228")
 
@@ -552,18 +614,56 @@ def _probe(*answers, **kwargs):
 
 
 def test_the_probe_sends_its_client_hello_and_reads_the_answer_in_pieces():
-    result, connections, asked = _probe(_captured("agreed_x25519mlkem768"))
+    result, connections, asked = _probe(_captured("agreed_x25519mlkem768"), _captured("browser_agreed_x25519mlkem768"))
     assert result == {"answer": "agreed", "group": HYBRID}
-    assert asked == [(("127.0.0.1", 8443), 5.0)]
-    (connection,) = connections
-    assert _offered(connection.sent)[0] == [HYBRID]
-    assert _hello_extensions(connection.sent, client=True)[0x0000][5:] == b"vault.example.com"
-    assert connection.closed and all(0 < value <= 5.0 for value in connection.timeouts)
+    assert asked == [(("127.0.0.1", 8443), 5.0)] * 2
+    alone, browser = connections
+    assert _offered(alone.sent)[0] == [HYBRID]
+    assert _offered(browser.sent)[0] == list(dv.TLS_BROWSER_GROUPS)
+    for connection in connections:
+        assert _hello_extensions(connection.sent, client=True)[0x0000][5:] == b"vault.example.com"
+        assert connection.closed and all(0 < value <= 5.0 for value in connection.timeouts)
+
+
+def test_the_browser_like_hello_offers_the_hybrid_first_with_key_shares_for_it_and_x25519():
+    hello = dv.tls_browser_client_hello("vault.example.com")
+    assert _offered(hello) == ([HYBRID, X25519, 0x0017, SECP384R1], [(HYBRID, 1216), (X25519, 32)], [0x0304])
+    data = _hello_extensions(hello, client=True)[0x0033]
+    assert data[6 + 1216:6 + 1216 + 4] == struct.pack("!HH", X25519, 32)
+    assert dv.tls_browser_client_hello(random_bytes=_fixed_random()) == dv.tls_browser_client_hello(
+        random_bytes=_fixed_random())
+    assert dv.tls_browser_client_hello() != dv.tls_browser_client_hello()
+
+
+_AGREED_X25519 = _record(22, _server_hello(struct.pack("!HHH", 0x002B, 2, 0x0304)
+                                           + struct.pack("!HHHH", 0x0033, 36, X25519, 32) + b"\x09" * 32))
+_RETRY_HYBRID = _record(22, _server_hello(struct.pack("!HHH", 0x002B, 2, 0x0304) + struct.pack("!HHH", 0x0033, 2,
+                                                                                                 HYBRID),
+                                          random=dv.TLS_RETRY_REQUEST_RANDOM))
+
+
+@pytest.mark.parametrize("browser, result", [
+    # Captured from the image's OpenSSL: the vault's setup gives a browser the hybrid; a setup that ranks X25519 above
+    # it gives a browser X25519.
+    (_captured("browser_agreed_x25519mlkem768"), {"answer": "agreed", "group": HYBRID}),
+    (_captured("browser_x25519_from_classical_first"), {"answer": "alone", "browser": X25519}),
+    # A HelloRetryRequest for a classical group: a browser retries with it.
+    (_captured("retry_secp384r1"), {"answer": "alone", "browser": SECP384R1}),
+    # No ServerHello for the browser-like hello: what browsers get is not known, so it is no agreement.
+    (_captured("refused"), {"answer": "browser-unanswered", "browser_answer": {"answer": "alert", "alert": 40}}),
+    (b"", {"answer": "browser-unanswered", "browser_answer": {"answer": "closed"}}),
+    (b"HTTP/1.1 400 Bad Request\r\n\r\n", {"answer": "browser-unanswered", "browser_answer": {"answer": "not-tls"}}),
+    # A HelloRetryRequest for the hybrid, whose key share the hello carried, is one a client must refuse.
+    (_RETRY_HYBRID, {"answer": "browser-unanswered", "browser_answer": {"answer": "retry", "group": HYBRID}}),
+])
+def test_an_agreed_hybrid_is_asked_again_as_browsers_ask(browser, result):
+    found, connections, _asked = _probe(_captured("agreed_x25519mlkem768"), browser)
+    assert found == result
+    assert [_offered(c.sent)[0] for c in connections] == [[HYBRID], list(dv.TLS_BROWSER_GROUPS)]
 
 
 def test_a_refusal_is_told_from_a_server_that_answers_nobody_by_asking_again_with_classical_groups():
-    agreed_x25519 = _record(22, _server_hello(struct.pack("!HHH", 0x002B, 2, 0x0304)
-                                              + struct.pack("!HHHH", 0x0033, 36, 0x001D, 32) + b"\x09" * 32))
+    agreed_x25519 = _AGREED_X25519
     # An alert, then a HelloRetryRequest asking for secp384r1 (both captured from the image's OpenSSL).
     result, connections, _asked = _probe(_captured("refused"), _captured("retry_secp384r1"))
     assert result == {"answer": "refused", "alert": 40, "classical": SECP384R1}
@@ -579,7 +679,8 @@ def test_a_refusal_is_told_from_a_server_that_answers_nobody_by_asking_again_wit
 
 def test_the_probe_asks_once_when_the_first_answer_says_enough():
     for answer, expected in ((b"HTTP/1.1 400 Bad Request\r\n\r\n", {"answer": "not-tls"}),
-                             (_captured("agreed_x25519mlkem768"), {"answer": "agreed", "group": HYBRID})):
+                             (_AGREED_X25519, {"answer": "agreed", "group": X25519}),
+                             (_captured("retry_secp384r1"), {"answer": "retry", "group": SECP384R1})):
         result, connections, _asked = _probe(answer)
         assert result == expected and len(connections) == 1
 
@@ -616,6 +717,26 @@ PROXY = ("Behind a reverse proxy, browsers agree their keys with the proxy, not 
 @pytest.mark.parametrize("answer, said, colour", [
     ({"answer": "agreed", "group": HYBRID},
      "X25519MLKEM768 (post-quantum hybrid) at 127.0.0.1:443, the vault's own HTTPS.", "green"),
+    ({"answer": "alone", "browser": X25519},
+     "127.0.0.1:443 agrees X25519MLKEM768 only with a client that offers nothing else: it chose X25519 for one that "
+     "offers X25519MLKEM768 first and classical groups too, as browsers do, so browsers' connections are classical, "
+     "not post-quantum.", "yellow"),
+    ({"answer": "browser-unanswered", "browser_answer": {"answer": "alert", "alert": 40}},
+     "could not check what browsers get: 127.0.0.1:443 agreed X25519MLKEM768 with a client that offers only that "
+     "group, then gave no ServerHello to one that offers it first and classical groups too, as browsers do (TLS "
+     "alert 40, handshake_failure).", "yellow"),
+    ({"answer": "browser-unanswered", "browser_answer": {"answer": "closed"}},
+     "could not check what browsers get: 127.0.0.1:443 agreed X25519MLKEM768 with a client that offers only that "
+     "group, then gave no ServerHello to one that offers it first and classical groups too, as browsers do (it "
+     "closed the connection).", "yellow"),
+    ({"answer": "browser-unanswered", "browser_answer": {"answer": "retry", "group": HYBRID}},
+     "could not check what browsers get: 127.0.0.1:443 agreed X25519MLKEM768 with a client that offers only that "
+     "group, then gave no ServerHello to one that offers it first and classical groups too, as browsers do (a "
+     "HelloRetryRequest for X25519MLKEM768).", "yellow"),
+    ({"answer": "browser-unanswered", "browser_answer": {"answer": "unreachable", "error": "timed out"}},
+     "could not check what browsers get: 127.0.0.1:443 agreed X25519MLKEM768 with a client that offers only that "
+     "group, then gave no ServerHello to one that offers it first and classical groups too, as browsers do (timed "
+     "out).", "yellow"),
     ({"answer": "refused", "alert": 40, "classical": SECP384R1},
      "127.0.0.1:443 refused (TLS alert 40, handshake_failure) a client that offers only X25519MLKEM768, and chose "
      "secp384r1 for one that offers classical groups: its connections are classical, not post-quantum.", "yellow"),
@@ -642,6 +763,13 @@ PROXY = ("Behind a reverse proxy, browsers agree their keys with the proxy, not 
 ])
 def test_the_status_line_says_what_the_probe_found_and_that_a_proxy_decides(answer, said, colour):
     assert dv.tls_hybrid_status_line("127.0.0.1", 443, answer) == (said + " " + PROXY, colour)
+
+
+def test_the_words_for_an_answer_without_a_server_hello():
+    assert dv._tls_answer_words({"answer": "not-tls"}) == "an answer that is not TLS"
+    assert dv._tls_answer_words({"answer": "older"}) == "TLS 1.2 or older"
+    assert dv._tls_answer_words({"answer": "alert", "alert": 99}) == "TLS alert 99"
+    assert dv._tls_answer_words({}) == "no answer"
 
 
 def test_an_ipv6_address_is_written_in_brackets():

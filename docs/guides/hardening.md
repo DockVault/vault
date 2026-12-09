@@ -66,21 +66,24 @@ classical exchange.
 **Behind a reverse proxy, the proxy decides.** The browser agrees its keys with the proxy, not with the vault, so
 the proxy must offer `X25519MLKEM768` itself. A proxy built on OpenSSL 3.5 or later, or on Go 1.24 or later (Caddy
 2.10 and later), offers it unless its configuration names the groups itself: a list of curves or groups that
-names only classical ones, such as an nginx `ssl_ecdh_curve` line, turns it off.
+names only classical ones, such as an nginx `ssl_ecdh_curve` line, turns it off, and one that ranks a classical
+group above it can give browsers the classical group.
 
 **How to check.** While the deployment runs, `python dockvault.py status` asks the vault's own HTTPS port (the
-address `WEB_BIND` and `WEB_HOST_PORT` publish) with a client that offers `X25519MLKEM768` and nothing else, and
-prints an `HTTPS key exchange:` line: the exchange it agreed, or that the port refused it and chose a classical
-group when asked again. It checks the vault, never the proxy; where the vault serves plain HTTP behind a proxy, the
-line says it could not check. To check the address people use (the proxy's), run OpenSSL 3.5 or later from any
-machine:
+address `WEB_BIND` and `WEB_HOST_PORT` publish) with a client that offers `X25519MLKEM768` and nothing else, then
+as browsers ask (`X25519MLKEM768` first, classical groups too), and prints an `HTTPS key exchange:` line. It is
+green only when both agree `X25519MLKEM768`; otherwise it says what the port did instead: refused the hybrid and
+chose a classical group when asked again, or agreed the hybrid alone but gave browsers a classical group. It checks
+the vault, never the proxy; where the vault serves plain HTTP behind a proxy, the line says it could not check. To
+check the address people use (the proxy's), run OpenSSL 3.5 or later from any machine:
 
 ```bash
 openssl s_client -connect vault.example.com:443 -groups X25519MLKEM768 </dev/null
 ```
 
-It connects only if the server agrees `X25519MLKEM768`, and fails with a handshake failure otherwise. A browser
-tells you too: in Chrome's developer tools, the Security panel names the key exchange of the page's connection.
+It connects only if the server agrees `X25519MLKEM768`, and fails with a handshake failure otherwise. That shows the
+server can agree it, not that browsers get it; a browser tells you that: in Chrome's developer tools, the Security
+panel names the key exchange of the page's connection.
 
 ## Sign-in: passkeys and single sign-on
 
