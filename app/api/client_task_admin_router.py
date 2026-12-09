@@ -106,6 +106,7 @@ def _act(db: Session, do, inactive_days: Optional[int]) -> Any:
     except cta.Refused as refused:
         return _refused(db, refused)
     db.commit()
+    limit_statements(db)        # the page read after the commit runs under the same limit
     answer["overview"] = cta.overview(db, inactive_days=inactive_days)
     return answer
 

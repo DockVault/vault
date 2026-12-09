@@ -583,6 +583,32 @@ def test_a_unit_started_at_the_same_moment_by_another_request_is_refused_not_an_
     assert list(_units(world)) == [there] and _audit(world, "client_task_started") == []
 
 
+def test_the_page_reads_at_most_its_limit_of_units_and_says_so(world, page, tasks, monkeypatch):
+    made, _done = tasks
+    for name in ("bob", "carol", "dan"):
+        _unit(world, made["admin"], user_id=_person(world, name))
+    monkeypatch.setattr(cta, "MAX_OVERVIEW_UNITS", 3)
+    with world.factory() as s:
+        whole = cta.overview(s)
+    monkeypatch.setattr(cta, "MAX_OVERVIEW_UNITS", 2)
+    with world.factory() as s:
+        cut = cta.overview(s)
+    assert (len(whole["units"]), whole["truncated"]) == (3, False)
+    assert (len(cut["units"]), cut["truncated"], cut["max_units"]) == (2, True, 2)
+
+
+def test_the_page_read_after_an_action_runs_under_the_statement_limit_again(world, page, tasks, monkeypatch):
+    from app.api import client_task_admin_router as admin_routes
+    made, _done = tasks
+    bob = _person(world, "bob")
+    running = _unit(world, made["admin"], user_id=bob, state="running")
+    limited = []
+    monkeypatch.setattr(admin_routes, "limit_statements", lambda db: limited.append(db))
+    body = {"key": "test.admin", "version": 1, "unit_ids": [str(running)], "mode": "background"}
+    assert _act(world, page, "/admin/client-tasks/mode", body)[0] == 200
+    assert len(limited) == 2
+
+
 def test_the_page_is_hidden_on_the_activity_page_until_the_app_has_a_handler():
     html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
     assert ('<button type="button" class="btn btn-secondary btn-sm act-client-tasks-btn"\n'

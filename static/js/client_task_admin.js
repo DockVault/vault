@@ -315,6 +315,10 @@ const ClientTaskAdmin = (() => {
             box.appendChild(el('p', 'ct-admin-empty', 'This release has no change of this kind.'));
             return;
         }
+        if (data.truncated) {
+            box.appendChild(el('p', 'ct-admin-truncated', `More than ${data.max_units} units: this page and the export `
+                + `cover the first ${data.max_units}.`));
+        }
         for (const task of data.tasks) box.appendChild(taskBlock(task));
         if (data.unknown_units) {
             box.appendChild(el('p', 'text-sm text-secondary',

@@ -52,6 +52,9 @@ NOT_FINISHED = tuple(s for s in ct.STATES if s not in ct.FINISHED)
 DEFAULT_INACTIVE_DAYS = 30
 MAX_INACTIVE_DAYS = 3650
 MAX_UNITS_PER_ACTION = 500
+# The most units the page reads at once, each checked against the stored data: beyond it, the page and the export
+# cover the first ones and say so.
+MAX_OVERVIEW_UNITS = 5000
 
 CSV_COLUMNS = ("task", "version", "scope", "person", "vault", "state", "reported_state", "mode", "items_done",
                "items_total", "attempts", "last_error_code", "started", "updated", "finished")
@@ -102,10 +105,13 @@ def _names(db, rows) -> tuple:
 
 def _units(db) -> tuple:
     """(units of known tasks as (task, row, derived state), the number of units of tasks this server does not know,
-    people by id, vaults by id)."""
+    people by id, vaults by id, whether there were more than MAX_OVERVIEW_UNITS)."""
     m = _models()
     P = m.ClientTaskProgress
-    rows = db.query(P).order_by(P.task_key, P.task_version, P.created_at, P.id).all()
+    rows = (db.query(P).order_by(P.task_key, P.task_version, P.created_at, P.id).limit(MAX_OVERVIEW_UNITS + 1)
+            .all())
+    truncated = len(rows) > MAX_OVERVIEW_UNITS
+    rows = rows[:MAX_OVERVIEW_UNITS]
     known, unknown = [], 0
     for row in rows:
         task = ct.task_for(row.task_key, row.task_version)
@@ -114,7 +120,7 @@ def _units(db) -> tuple:
             continue
         known.append((task, row, derived_state(db, task, row)))
     people, vaults = _names(db, [row for _t, row, _s in known])
-    return known, unknown, people, vaults
+    return known, unknown, people, vaults, truncated
 
 
 def _zero() -> Dict[str, int]:
@@ -150,7 +156,7 @@ def overview(db, *, inactive_days: Optional[int] = None, now=None) -> dict:
     """Everything the page shows, in one answer."""
     days = inactive_days_of(inactive_days)
     when = _now(now)
-    known, unknown, people, vaults = _units(db)
+    known, unknown, people, vaults, truncated = _units(db)
     tasks: Dict[tuple, dict] = {}
     for task in ct.CATALOG:
         tasks[task.ident] = {
@@ -214,6 +220,7 @@ def overview(db, *, inactive_days: Optional[int] = None, now=None) -> dict:
         "by_person": sorted(by_person.values(), key=lambda p: (p["username"] or "", p["user_id"])),
         "inactive": {"days": days, "people": inactive},
         "cannot_run": cannot_run,
+        "truncated": truncated, "max_units": MAX_OVERVIEW_UNITS,
         "states": list(STATES),
     }
 
