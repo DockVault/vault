@@ -483,6 +483,9 @@ ROUTES = {
     "GET /users/{user_id}/storage": ADMIN,
     "POST /users/{user_id}/terminate-sessions": ADMIN,
     "GET /zk/unsealed": ADMIN,
+    "GET /client-tasks/mine": USER,
+    "POST /client-tasks/{progress_id}/lease": USER,
+    "POST /client-tasks/{progress_id}/progress": USER,
 }
 
 

@@ -195,7 +195,9 @@ def test_the_script_lists_what_the_server_reads(tmp_path):
 
 PLAN_COLUMNS = {"id", "task_key", "task_version", "user_id", "vault_id", "state", "cursor", "items_done",
                 "items_total", "attempts", "last_error_code", "lease_until", "lease_holder", "trigger_actor_id",
-                "consented_at", "created_at", "updated_at", "completed_at", "client_version"}
+                "consented_at", "created_at", "updated_at", "completed_at", "client_version",
+                # Beyond the plan's list: the mode in force for the unit, when it is not the task's own.
+                "mode"}
 
 
 def _fk(column):

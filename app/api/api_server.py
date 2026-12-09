@@ -907,6 +907,9 @@ app.include_router(compliance_router)
 # The audit log's integrity status on the Activity page: the chain's head and the last check.
 from app.api.audit_integrity_router import router as audit_integrity_router  # noqa: E402
 app.include_router(audit_integrity_router)
+# The changes a person's own app makes in their browser: its list, its lease and its reports.
+from app.api.client_tasks_router import router as client_tasks_router  # noqa: E402
+app.include_router(client_tasks_router)
 
 @app.get("/download-sw.js", include_in_schema=False)
 async def download_service_worker():

@@ -4188,8 +4188,10 @@ class ClientTaskProgress(Base):
     decides access; the server decides whether a unit is done from the rows it stores. ``cursor`` is opaque JSON the
     client's handler reads back (which item it reached), never a secret; ``last_error_code`` is a code, never a
     message. ``lease_until`` and ``lease_holder`` let one runner at a time work on a unit, and a lease runs out, so a
-    closed tab never holds the next sign-in up. ``lease_holder`` is an id the client makes for itself, no name.
-    ``trigger_actor_id`` is the administrator who started the task, when one did.
+    closed tab never holds the next sign-in up. ``lease_holder`` is the id of the lease the server gave the app that
+    runs it: random, no name. ``trigger_actor_id`` is the administrator who started the task, when one did. ``mode``
+    is the mode in force for the unit when it is not the task's own (a blocking task moved to the background after
+    failing three times in a row, or an administrator's choice); empty: the task's own.
 
     A NEW table, so create_all builds it on an existing deployment and a release that does not know it ignores it.
     Rows go with the person and with the vault (ON DELETE CASCADE); the administrator's id is cleared when that
@@ -4215,12 +4217,14 @@ class ClientTaskProgress(Base):
     updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
     completed_at = Column(DateTime, nullable=True)
     client_version = Column(String(32), nullable=True)
+    mode = Column(String(16), nullable=True)
 
     __table_args__ = (
         CheckConstraint("state IN ('pending', 'waiting', 'running', 'done', 'failed', 'skipped', 'cancelled')",
                         name='ck_client_task_progress_state'),
         CheckConstraint('user_id IS NOT NULL OR vault_id IS NOT NULL', name='ck_client_task_progress_unit'),
         CheckConstraint('items_done >= 0 AND attempts >= 0', name='ck_client_task_progress_counts'),
+        CheckConstraint("mode IS NULL OR mode IN ('blocking', 'background')", name='ck_client_task_progress_mode'),
         # One row per unit of each scope.
         Index('uq_client_task_progress_user', 'task_key', 'task_version', 'user_id', unique=True,
               postgresql_where=text('vault_id IS NULL'), sqlite_where=text('vault_id IS NULL')),

@@ -31,6 +31,23 @@ A task definition (:class:`ClientTask`):
 Progress is kept per unit in ``client_task_progress`` (app/core/models.py, ClientTaskProgress): display and resume
 data only. A client's report of "done" never decides access; ``derive_done`` does.
 
+**Progress, leases and "done"** (the routes are app/api/client_tasks_router.py). A unit's row is made by whoever
+starts the task (:func:`start_unit`). The person's app lists its units (:func:`mine`), takes the unit's lease
+(:func:`take_lease`) and reports (:func:`report`):
+
+- The lease is the unit's, not the person's: for a vault the members' apps share one. Taking it is one statement, a
+  compare-and-swap on the row: it is taken only when nobody holds it, the lease held has run out, or the caller
+  renews its own. The server makes the lease's id; it is a bearer of the turn, so no answer but the taking one gives
+  it out. A lease runs ``LEASE_SECONDS`` and is renewed by taking it again with its id.
+- A step on a vault carries the vault's team generation (``vaults.team_key_version``, the team keypair's epoch), in
+  the same statement: an app that started on an older generation is refused even while it holds the lease.
+- A report is written only while its lease holds, in the same statement. A report of "done" is checked with
+  ``derive_done``: when the stored data says otherwise the report is set aside, the unit goes back to pending and
+  the audit log records ``client_task_progress_mismatch`` with counts only.
+- A failure counts on the row; a report that moves the items forward, or a verified "done", sets the count back.
+  At ``MAX_FAILURES_IN_A_ROW`` a blocking task goes on in the background for that unit (``mode``), once, with
+  ``client_task_dropped_to_background`` and one alert to the administrators, so it never stops the person working.
+
 **The contract.** Every task here has a browser handler of the same key and version. The browser's handlers are
 listed in static/js/client_tasks.js between two marker lines, one entry per line in a fixed form, which
 :func:`parse_browser_handlers` reads: anything else between the markers is refused, so a handler commented out or
@@ -40,8 +57,11 @@ The catalog is empty in this release: nothing yet changes stored data in the bro
 """
 from __future__ import annotations
 
+import json
 import re
+import secrets
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from typing import Callable, FrozenSet, Iterable, List, Optional, Tuple
 
 from app.core.paths import PROJECT_ROOT
@@ -257,3 +277,323 @@ def contract_problems(tasks: Optional[Iterable[ClientTask]] = None,
         problems.append("tasks with no browser handler of the same key and version: "
                         + ", ".join(f"{k} version {v}" for k, v in missing))
     return problems
+
+
+# ------------------------------------------------------------------------------------ progress, leases and "done"
+
+LEASE_SECONDS = 120
+MAX_FAILURES_IN_A_ROW = 3
+# What an app may report. "skipped" and "cancelled" are the server's and an administrator's to set.
+REPORTED_STATES = ("running", "waiting", "failed", "done")
+FINISHED = ("done", "skipped", "cancelled")
+# A finished unit stays in the person's list for a day, then goes.
+SHOWN_FINISHED_FOR = timedelta(days=1)
+MAX_CURSOR_BYTES = 4096
+_LEASE_ID = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
+_ERROR_CODE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,63}$")
+_CLIENT_VERSION_TEXT = re.compile(r"^[0-9A-Za-z.+-]{1,32}$")
+
+
+class Refused(Exception):
+    """A request the server will not carry out: ``status`` for the answer, ``code`` a word the app reads, and
+    ``extra`` what it may show (when a held lease runs out, the vault's current generation)."""
+
+    def __init__(self, status: int, code: str, detail: str, **extra):
+        super().__init__(detail)
+        self.status, self.code, self.detail, self.extra = status, code, detail, extra
+
+
+def _models():
+    from app.core import models
+    return models
+
+
+def _now(now=None) -> datetime:
+    return now or datetime.utcnow()
+
+
+def _iso(value) -> Optional[str]:
+    return value.isoformat() + "Z" if value is not None else None
+
+
+def task_for(key: str, version: int) -> Optional[ClientTask]:
+    """The catalog's task of that key and version, or None."""
+    return next((t for t in CATALOG if t.key == key and t.version == version), None)
+
+
+def is_vault_unit(row) -> bool:
+    return row.user_id is None and row.vault_id is not None
+
+
+def effective_mode(task: ClientTask, row) -> str:
+    return row.mode or task.mode
+
+
+def start_unit(db, task: ClientTask, *, user_id=None, vault_id=None, actor_id=None, now=None):
+    """The unit's row, made pending when there is none: what starts a task for a person, a person in a vault or a
+    vault. Idempotent: an existing row is returned as it is."""
+    m = _models()
+    want = {SCOPE_USER: (True, False), SCOPE_USER_IN_VAULT: (True, True), SCOPE_VAULT: (False, True)}[task.scope]
+    if want != (user_id is not None, vault_id is not None):
+        raise ValueError(f"a {task.scope} unit is not given by user {user_id!r} and vault {vault_id!r}")
+    P = m.ClientTaskProgress
+    q = db.query(P).filter(P.task_key == task.key, P.task_version == task.version)
+    q = q.filter(P.user_id == user_id) if user_id is not None else q.filter(P.user_id.is_(None))
+    q = q.filter(P.vault_id == vault_id) if vault_id is not None else q.filter(P.vault_id.is_(None))
+    row = q.first()
+    if row is None:
+        when = _now(now)
+        row = P(task_key=task.key, task_version=task.version, user_id=user_id, vault_id=vault_id, state="pending",
+                trigger_actor_id=actor_id, created_at=when, updated_at=when)
+        db.add(row)
+        db.flush()
+    return row
+
+
+def _my_vault_ids(user_id):
+    """The vaults a person owns or is a member of, as a statement."""
+    from sqlalchemy import select, union
+    m = _models()
+    return union(select(m.Vault.id).where(m.Vault.owner_id == user_id, m.Vault.is_active.is_(True)),
+                 select(m.vault_members.c.vault_id).join(m.Vault, m.Vault.id == m.vault_members.c.vault_id)
+                 .where(m.vault_members.c.user_id == user_id, m.Vault.is_active.is_(True)))
+
+
+def runnable_by(db, user, row) -> bool:
+    """Whether ``user``'s app may run this unit: their own, and of a unit in a vault only while the vault is theirs
+    (they own it or are a member of it). Nobody runs a task on another person's behalf."""
+    if row.user_id is not None and row.user_id != user.id:
+        return False
+    if row.vault_id is None:
+        return row.user_id is not None
+    m = _models()
+    found = (db.query(m.Vault.id).filter(m.Vault.id == row.vault_id, m.Vault.id.in_(_my_vault_ids(user.id)))
+             .first())
+    return found is not None
+
+
+def _current_generation(db, vault_id) -> Optional[int]:
+    m = _models()
+    found = db.query(m.Vault.team_key_version).filter(m.Vault.id == vault_id).first()
+    return (found[0] or 1) if found is not None else None
+
+
+def describe(task: ClientTask, row, *, generation=None, now=None) -> dict:
+    """What the person's app reads of one unit. Never the lease's id."""
+    when = _now(now)
+    return {
+        "id": str(row.id), "key": task.key, "version": task.version, "trigger": task.trigger, "scope": task.scope,
+        "mode": effective_mode(task, row), "needs": list(task.needs), "access_before_done": task.access_before_done,
+        "steps": [{"name": s.name, "routes": list(s.routes)} for s in task.steps],
+        "deadline": ({"days": task.deadline.days, "then_blocking": task.deadline.then_blocking}
+                     if task.deadline else None),
+        "vault_id": str(row.vault_id) if row.vault_id else None,
+        "generation": generation,
+        "state": row.state, "cursor": row.cursor, "items_done": row.items_done, "items_total": row.items_total,
+        "attempts": row.attempts, "last_error_code": row.last_error_code,
+        "leased": bool(row.lease_holder and row.lease_until and row.lease_until > when),
+        "lease_until": _iso(row.lease_until) if row.lease_holder else None,
+        "consented_at": _iso(row.consented_at), "completed_at": _iso(row.completed_at),
+        "updated_at": _iso(row.updated_at),
+    }
+
+
+def mine(db, user, *, now=None) -> List[dict]:
+    """The units ``user``'s app may run, of the tasks this server knows: their own (of a unit in a vault, while the
+    vault is theirs), and those of the vaults they own or are a member of. A finished unit is listed for a day after
+    it finished."""
+    from sqlalchemy import or_
+    m = _models()
+    P = m.ClientTaskProgress
+    when = _now(now)
+    rows = (db.query(P).filter(or_(P.user_id.is_(None), P.user_id == user.id),
+                               or_(P.vault_id.is_(None), P.vault_id.in_(_my_vault_ids(user.id))),
+                               or_(P.user_id.isnot(None), P.vault_id.isnot(None)))
+            .order_by(P.created_at, P.id).all())
+    out = []
+    for row in rows:
+        task = task_for(row.task_key, row.task_version)
+        if task is None:
+            continue
+        if row.state in FINISHED and (row.completed_at or row.updated_at or when) < when - SHOWN_FINISHED_FOR:
+            continue
+        generation = _current_generation(db, row.vault_id) if is_vault_unit(row) else None
+        out.append(describe(task, row, generation=generation, now=when))
+    return out
+
+
+def _task_of(row) -> ClientTask:
+    task = task_for(row.task_key, row.task_version)
+    if task is None:
+        raise Refused(409, "unknown_task", "This server no longer runs that task.")
+    return task
+
+
+def _generation_of(row, generation):
+    """The generation a vault unit's step must carry, checked for its form; None for any other unit."""
+    if not is_vault_unit(row):
+        return None
+    if isinstance(generation, bool) or not isinstance(generation, int) or generation < 1:
+        raise Refused(400, "generation_required", "A step on a vault carries the vault's team generation.")
+    return generation
+
+
+def _conditions(row, generation, now, *, lease=None, renewing=None):
+    """The compare-and-swap's conditions: the row, not finished, the lease (held by ``lease`` and running; still the
+    one ``renewing`` names, run out or not, as nobody took it meanwhile; or else free), and for a vault the generation
+    the step carries, all in the one statement."""
+    from sqlalchemy import and_, or_, select
+    m = _models()
+    P = m.ClientTaskProgress
+    conds = [P.id == row.id, P.state.notin_(FINISHED)]
+    if lease is not None:
+        conds.append(and_(P.lease_holder == lease, P.lease_until > now))
+    elif renewing is not None:
+        conds.append(P.lease_holder == renewing)
+    else:
+        conds.append(or_(P.lease_holder.is_(None), P.lease_until.is_(None), P.lease_until <= now))
+    if generation is not None:
+        current = select(m.Vault.team_key_version).where(m.Vault.id == P.vault_id).scalar_subquery()
+        conds.append(current == generation)
+    return conds
+
+
+def _why_not(db, row, generation, now, lost: bool):
+    """Why a compare-and-swap changed nothing, read from the row as it now stands."""
+    db.expire(row)
+    db.refresh(row)
+    if row.state in FINISHED:
+        return Refused(409, "finished", "This task is finished for you.", state=row.state)
+    if generation is not None:
+        current = _current_generation(db, row.vault_id)
+        if current != generation:
+            return Refused(409, "generation_old" if (current or 0) > generation else "generation_unknown",
+                           "The vault's keys changed since this step began: start again from the list.",
+                           generation=current)
+    if lost:
+        return Refused(409, "lease_lost", "This app no longer holds the task's turn: take it again.")
+    return Refused(409, "lease_held", "Another app is running this task.", lease_until=_iso(row.lease_until))
+
+
+def take_lease(db, row, *, lease: Optional[str] = None, generation=None, now=None):
+    """Take the unit's lease, or renew ``lease``: (the lease's id, until when). Refused when another app holds it, when
+    ``lease`` is not the one the unit holds (an id the server did not give it, or one another app's taking replaced),
+    when the unit is finished, and for a vault when the step's generation is not the vault's."""
+    from sqlalchemy import update
+    m = _models()
+    _task_of(row)
+    generation = _generation_of(row, generation)
+    if lease is not None and not (isinstance(lease, str) and _LEASE_ID.match(lease)):
+        raise Refused(400, "lease_invalid", "That is not a lease this server gave.")
+    when = _now(now)
+    until = when + timedelta(seconds=LEASE_SECONDS)
+    new = lease or secrets.token_urlsafe(24)
+    done = db.execute(update(m.ClientTaskProgress)
+                      .where(*_conditions(row, generation, when, renewing=lease))
+                      .values(lease_holder=new, lease_until=until, updated_at=when)
+                      .execution_options(synchronize_session=False))
+    if done.rowcount != 1:
+        raise _why_not(db, row, generation, when, lost=lease is not None)
+    db.expire(row)
+    return new, until
+
+
+def _audit(db, user, action: str, row, task: ClientTask, status: str = "success", **counts) -> None:
+    from app.services.audit_logger import AuditLogger
+    details = {"key": task.key, "version": task.version,
+               "vault_id": str(row.vault_id) if row.vault_id else None, **counts}
+    db.add(AuditLogger(db).build_row(action=action, status=status, user=user, resource_type="client_task",
+                                     resource_id=str(row.id), details=details))
+
+
+def _whole(value, name, *, allow_none=True):
+    if value is None and allow_none:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0 or value > 2 ** 31 - 1:
+        raise Refused(400, "invalid", f"{name} is not a whole number from 0.")
+    return value
+
+
+def report(db, user, row, *, lease: str, state: str, cursor=None, items_done=None, items_total=None,
+           error_code=None, client_version=None, generation=None, now=None) -> dict:
+    """Write what ``user``'s app reports of the unit while its lease holds. Answers the unit as it now stands, with
+    ``mismatch`` when a "done" was set aside and ``dropped_to_background`` when a blocking task went on in the
+    background (the caller raises the administrators' alert once the change is committed)."""
+    from sqlalchemy import case, update
+    m = _models()
+    P = m.ClientTaskProgress
+    task = _task_of(row)
+    if state not in REPORTED_STATES:
+        raise Refused(400, "invalid", f"An app reports one of {', '.join(REPORTED_STATES)}.")
+    generation = _generation_of(row, generation)
+    if not (isinstance(lease, str) and _LEASE_ID.match(lease)):
+        raise Refused(409, "lease_lost", "This app no longer holds the task's turn: take it again.")
+    items_done = _whole(items_done, "items_done")
+    items_total = _whole(items_total, "items_total")
+    if cursor is not None and len(json.dumps(cursor, separators=(",", ":"))) > MAX_CURSOR_BYTES:
+        raise Refused(400, "invalid", f"The position is longer than {MAX_CURSOR_BYTES} bytes.")
+    if state == "failed" and not (isinstance(error_code, str) and _ERROR_CODE.match(error_code)):
+        raise Refused(400, "invalid", "A failure carries a code: lower-case letters, digits, '.', '_' and '-'.")
+    if client_version is not None and not (isinstance(client_version, str)
+                                           and _CLIENT_VERSION_TEXT.match(client_version)):
+        raise Refused(400, "invalid", "The app's version is not a version.")
+    when = _now(now)
+    values = {"updated_at": when}
+    if cursor is not None:
+        values["cursor"] = cursor
+    if items_done is not None:
+        values["items_done"] = items_done
+        # Items moved forward: a success, which sets the failures in a row back.
+        values["attempts"] = case((P.items_done < items_done, 0), else_=P.attempts)
+    if items_total is not None:
+        values["items_total"] = items_total
+    if client_version is not None:
+        values["client_version"] = client_version
+    if state == "failed":
+        values.update(state="failed", attempts=P.attempts + 1, last_error_code=error_code, lease_holder=None,
+                      lease_until=None)
+    elif state in ("running", "waiting"):
+        values["state"] = state
+    done = db.execute(update(P).where(*_conditions(row, generation, when, lease=lease)).values(**values)
+                      .execution_options(synchronize_session=False))
+    if done.rowcount != 1:
+        raise _why_not(db, row, generation, when, lost=True)
+    db.expire(row)
+    db.refresh(row)
+    answer = {"mismatch": False, "dropped_to_background": False}
+    if state == "done":
+        if task.derive_done(db, user_id=row.user_id, vault_id=row.vault_id):
+            row.state, row.completed_at, row.attempts, row.last_error_code = "done", when, 0, None
+            row.lease_holder = row.lease_until = None
+            _audit(db, user, "client_task_completed", row, task, count=row.items_done, total=row.items_total)
+        else:
+            # The stored data says the unit is not done: the report is set aside, and the unit waits again.
+            row.state = "pending"
+            row.lease_holder = row.lease_until = None
+            _audit(db, user, "client_task_progress_mismatch", row, task, status="failure", count=row.items_done,
+                   total=row.items_total)
+            answer["mismatch"] = True
+    elif state == "failed" and row.attempts >= MAX_FAILURES_IN_A_ROW and effective_mode(task, row) == BLOCKING:
+        row.mode = BACKGROUND
+        _audit(db, user, "client_task_dropped_to_background", row, task, status="failure", attempts=row.attempts)
+        answer["dropped_to_background"] = True
+    row.updated_at = when
+    db.flush()
+    generation_now = _current_generation(db, row.vault_id) if is_vault_unit(row) else None
+    answer["task"] = describe(task, row, generation=generation_now, now=when)
+    return answer
+
+
+
+def raise_failing_alert(db, user, row) -> None:
+    """The one alert to the administrators when a blocking task moved to the background after failing: through the
+    security monitor's own alerts (app/services/security_monitor.py), after the change is committed."""
+    from app.services.security_monitor import SecurityAlertLevel, SecurityEventType, SecurityMonitor
+    SecurityMonitor(db)._raise_alert(
+        event_type=SecurityEventType.CLIENT_TASK_FAILING, severity=SecurityAlertLevel.WARNING,
+        message=(f"An update in the browser ({row.task_key} version {row.task_version}) failed "
+                 f"{MAX_FAILURES_IN_A_ROW} times in a row and now runs in the background."),
+        username=user.username, user_id=user.id,
+        details={"key": row.task_key, "version": row.task_version, "record_id": str(row.id),
+                 "vault_id": str(row.vault_id) if row.vault_id else None, "attempts": row.attempts,
+                 "reason": row.last_error_code})
