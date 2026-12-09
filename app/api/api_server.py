@@ -12150,6 +12150,11 @@ async def update_own_account(
     if "password" in changes:
         _revoke_sessions(db, user_id=user.id, actor_username=user.username)
         sign_in.spend_sign_ins_under_way(db, user.id)
+    elif sensitive:
+        # The current password was checked and stays: hashed again with the change when it was hashed at a lower
+        # cost than the hasher's, never failing the change (app/core/password_rehash.py).
+        from app.core import password_rehash
+        password_rehash.rehash_upward(db, user, body.current_password)
     db.commit()
     db.refresh(user)
     try:

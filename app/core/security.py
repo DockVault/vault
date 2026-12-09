@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional, Tuple
 import uuid
 
-from argon2 import PasswordHasher
+from argon2 import PasswordHasher, extract_parameters
 from argon2.exceptions import VerifyMismatchError, VerificationError, InvalidHash
 from cryptography.fernet import Fernet, InvalidToken
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -1166,17 +1166,44 @@ def verify_password(password: str, password_hash: str) -> bool:
     """
     try:
         password_hasher.verify(password_hash, password)
-        
-        # Check if hash needs rehashing (parameters changed)
+
+        # Whether a hash is made again is not decided here: where a caller owns the account's row, it
+        # asks password_needs_upward_rehash, which says yes only upward (app/core/password_rehash.py).
+        # This check stays as it was, so what this function answers does not change.
         if password_hasher.check_needs_rehash(password_hash):
-            # In production, you should rehash and update the database
             pass
-        
+
         return True
     except (VerifyMismatchError, VerificationError, InvalidHash):
         return False
     except Exception:
         return False
+
+
+def rehash_raises_cost(stored_hash: str, *, time_cost: int, memory_cost: int, memory_floor: int) -> bool:
+    """Whether hashing a password again with ``time_cost`` passes over ``memory_cost`` KiB costs more than the
+    stored hash it matched. Pure: it reads only its arguments.
+
+    The cost is memory times passes (m x t), compared as one number, so a setting that trades passes for
+    memory at a higher cost is upward and one that costs less is not, whatever shape either hash has; a
+    stored hash with other lanes (p) is compared on m x t too, and the new hash takes the hasher's lanes.
+    Higher only, never equal: a hash of equal or higher cost is left as it is, so going back to a release
+    with cheaper settings never rewrites a hash down, and moving between releases never bounces a hash
+    down and up. And never while the configured memory is below ``memory_floor``: a setting under the
+    floor is not one to move hashes to. A stored hash this cannot read is left as it is."""
+    try:
+        stored = extract_parameters(stored_hash)
+    except (InvalidHash, ValueError, TypeError):
+        return False
+    if memory_cost < memory_floor:
+        return False
+    return memory_cost * time_cost > stored.memory_cost * stored.time_cost
+
+
+def password_needs_upward_rehash(stored_hash: str) -> bool:
+    """rehash_raises_cost for the hasher's own settings; its memory is the floor too, today."""
+    return rehash_raises_cost(stored_hash, time_cost=password_hasher.time_cost,
+                              memory_cost=password_hasher.memory_cost, memory_floor=password_hasher.memory_cost)
 
 
 # Temporary Credential Generation

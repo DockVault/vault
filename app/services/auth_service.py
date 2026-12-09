@@ -28,7 +28,8 @@ from app.core.session_hash_utils import hash_session_token
 from app.core.database import redis_client, get_db_context
 from app.core.safe_log import safe_event
 from app.core.config import settings
-from app.core import rate_limit_settings, sign_in_lockout, stand_in_hashes, surfaces, vault_attempt_throttle
+from app.core import (password_rehash, rate_limit_settings, sign_in_lockout, stand_in_hashes, surfaces,
+                      vault_attempt_throttle)
 from app.core.temp_cred_slot import outstanding_conditions
 
 
@@ -776,6 +777,10 @@ class AuthService:
         # web sign-in cut off the account's SFTP transfers in flight.
         if channel == self.WEB:
             self._terminate_existing_sessions(user.id, commit=False)     # with this sign-in's session, in its turn
+            # A password hashed at a lower cost than the hasher's is hashed again, with this sign-in's writes, so
+            # it commits with the session below or not at all; a failure to do it never fails the sign-in
+            # (app/core/password_rehash.py). At the web only, for now.
+            password_rehash.rehash_upward(self.db, user, password)
 
         # Create new session with an absolute server-side lifetime. Regular logins used to store
         # expires_at = NULL, which cleanup_expired_sessions never sweeps, so abandoned rows
