@@ -16752,7 +16752,8 @@ async def extend_share(share_id: uuid.UUID, body: ExtendExpiryBody, request: Req
     stays expired."""
     share = db.query(Share).filter(Share.id == share_id).first()
     if share is None or not _may_extend(db, current_user, share.creator_id):
-        raise HTTPException(status_code=404, detail="Not found.")
+        # In the words the other share routes answer a share that is not there (_load_manageable_share).
+        raise HTTPException(status_code=404, detail="Share not found.")
     if _share_effective_status(share) != "active":
         raise HTTPException(status_code=400, detail="Only an active share can be extended.")
     if not _sharing_enabled(db):

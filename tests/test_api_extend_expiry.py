@@ -74,7 +74,7 @@ def test_a_share_is_extended_within_its_tags_ceiling_and_recorded(admin, admin_c
         if personal():
             # A share is managed at the web address alone, where an administrator acts as a person: the uniform 404,
             # and nothing recorded for the administrator.
-            assert r.status_code == 404 and "Not found" in r.text, r.text
+            assert r.status_code == 404 and "Share not found." in r.text, r.text
             rows_wanted = 1
         else:
             assert r.status_code == 200, r.text
@@ -200,7 +200,7 @@ def test_a_share_whose_maker_lost_the_vault_cannot_be_extended(admin, sharing_on
         r = admin.post(f"/shares/{share.json()['id']}/extend", json={"expires_at": later})
         if personal():
             # A share is managed at the web address alone, where an administrator acts as a person: the uniform 404.
-            assert r.status_code == 404 and "Not found" in r.text, r.text
+            assert r.status_code == 404 and "Share not found." in r.text, r.text
         else:
             assert r.status_code == 400 and "no longer has access" in r.text, r.text
     finally:

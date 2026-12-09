@@ -57,7 +57,7 @@ def test_claims_list_creator_or_admin_only(admin, temp_user, temp_user_client):
             assert c2.get(f"/shares/{share['id']}/claims").status_code == 404
             assert listed.status_code == 404 and "Share not found." in listed.text, listed.text
             extended = admin.post(f"/shares/{share['id']}/extend", json={"expires_at": "2099-01-01T00:00:00Z"})
-            assert extended.status_code == 404, extended.text
+            assert extended.status_code == 404 and "Share not found." in extended.text, extended.text
         else:
             assert c2.get(f"/shares/{share['id']}/claims").status_code == 403   # not creator/admin
             assert listed.status_code == 200, listed.text  # admin can

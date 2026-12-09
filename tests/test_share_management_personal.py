@@ -6,6 +6,9 @@ but a share's creator manages it there. Anyone else, an administrator included, 
 is not there, in the words a missing share gets; extending the same share answers them 404 too. Before, the three
 routes answered 403 "Only the share's creator or an admin can manage it." while refusing the administrator. Elsewhere
 nothing changes: 403 with that sentence for a person who is neither, and the list for an administrator.
+
+Extending a share answers anyone but its maker and an administrator who acts as one 404, on every deployment, in the
+same words: "Share not found.", as for a share that is not there. Before, it said "Not found.".
 """
 import inspect
 import uuid
@@ -114,8 +117,9 @@ def test_on_a_personal_deployment_anyone_but_the_creator_is_answered_as_for_a_sh
     assert said == {"claims": (404, NOT_THERE), "revoke": (404, NOT_THERE), "kick": (404, NOT_THERE)}, said
     # The same words as a share that is not there, so the answer tells nothing of whether it is.
     assert _manage(world, who, uuid.uuid4()) == said
-    # Extending the same share answers them 404 as well, as it always did.
-    assert _extend(world, who, share_id)[0] == 404
+    # Extending the same share answers them 404 as well, as it always did, and now in the same words.
+    assert _extend(world, who, share_id) == (404, NOT_THERE)
+    assert _extend(world, who, uuid.uuid4()) == (404, NOT_THERE)
     # Nothing was changed.
     world["db"].expire_all()
     assert world["share"].status == "active"
@@ -138,3 +142,18 @@ def test_elsewhere_a_person_who_is_neither_is_refused_403_and_an_administrator_m
     listed = run_coroutine(inspect.unwrap(S.list_share_claims)(share_id=share_id, current_user=world["root"],
                                                                db=world["db"], page=None))
     assert [c["user_id"] for c in listed] == [str(world["pia"].id)]
+
+
+def test_extending_a_share_refuses_anyone_else_in_the_words_a_missing_share_gets_on_every_deployment(world,
+                                                                                                     monkeypatch):
+    """On a standard deployment a person who is neither its maker nor an administrator is answered 404 by the
+    extension (the managing routes answer them 403 there), and an administrator is answered 404 for a share that is
+    not there: each in the same words as the managing routes give a share that is not there. Mutation: the old
+    "Not found." back: caught."""
+    _deployment(monkeypatch, personal=False, admin_power=True)
+    assert _extend(world, "pia", world["share"].id) == (404, NOT_THERE)
+    assert _extend(world, "root", uuid.uuid4()) == (404, NOT_THERE)
+    assert _manage(world, "root", uuid.uuid4()) == {"claims": (404, NOT_THERE), "revoke": (404, NOT_THERE),
+                                                    "kick": (404, NOT_THERE)}
+    world["db"].expire_all()
+    assert world["share"].expires_at < datetime.utcnow() + timedelta(days=4), "nothing was extended"
