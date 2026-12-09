@@ -9695,17 +9695,22 @@ function renderUserQuotaField(user) {
     const help = document.getElementById('edit-user-quota-help');
     if (!mode || !gb) return;
     // The control is offered only where limits are set here; where they are set from the host a line says who sets
-    // them; while the settings are unknown neither shows.
+    // them; while the settings are unknown (they could not be read) a line in the control's place says the limit
+    // could not be loaded, and to open the dialog again, which reads them again (settingsKnown).
     const fromHost = limitsFromHost();
     const setHere = limitsSetHere();
+    const unknown = !setHere && !fromHost;
     const group = document.getElementById('edit-user-storage-quota');
     const note = document.getElementById('edit-user-limits-from-host');
+    const unread = document.getElementById('edit-user-limit-unknown');
     if (group) group.hidden = !setHere;
     if (note) note.hidden = !fromHost;
+    if (unread) unread.hidden = !unknown;
     const dialog = document.getElementById('edit-user-modal');
     if (dialog) {
-        // The line is read with the dialog when it opens, as its description, while it is shown.
+        // The line shown is read with the dialog when it opens, as its description, while it is shown.
         if (fromHost) dialog.setAttribute('aria-describedby', 'edit-user-limits-from-host');
+        else if (unknown && unread) dialog.setAttribute('aria-describedby', 'edit-user-limit-unknown');
         else dialog.removeAttribute('aria-describedby');
     }
 

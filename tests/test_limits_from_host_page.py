@@ -6,7 +6,8 @@ LIMITS_FROM_HOST) and any account made in the app (POST /users: ACCOUNTS_FROM_HO
 operator sets a person's limits; its save never sends one, so its other changes (email, role, active) still save; and
 "Create User" is not offered (hidden until the settings are known; a server that reports no profile makes accounts,
 as every release before it did). While the settings cannot be read, the dialog offers no limit either and its save
-sends none, as "Create User" is hidden. The page's functions run in Node on tests/js/mini_dom.js.
+sends none, as "Create User" is hidden; a line in the limit's place says it could not be loaded and to open the
+dialog again, which reads the settings again. The page's functions run in Node on tests/js/mini_dom.js.
 """
 import json
 import os
@@ -50,6 +51,7 @@ const mode = make('select', 'edit-user-quota-mode', group);
 const gb = make('input', 'edit-user-quota-gb', group);
 const help = make('small', 'edit-user-quota-help', group);
 const note = make('p', 'edit-user-limits-from-host'); note.hidden = true;
+const unread = make('p', 'edit-user-limit-unknown'); unread.hidden = true;
 const modal = make('div', 'edit-user-modal');
 const out = (v) => console.log(JSON.stringify(v));
 """
@@ -59,7 +61,8 @@ def _node(body: str):
     node = shutil.which("node")
     assert node, "Node is required: the page's own code must not be skipped"
     code = PRELUDE + "".join(_function(n) for n in ("limitsFromHost", "limitsSetHere", "accountsMadeHere",
-                                                     "settingsKnown", "renderUserQuotaField", "addQuotaChange"))
+                                                     "settingsKnown", "showEditUserModal", "renderUserQuotaField",
+                                                     "addQuotaChange"))
     done = subprocess.run([node, "-"], input=code + "\n(async () => {\n" + body + "\n})().catch((e) => { "
                           "console.error(e && e.stack || e); process.exit(1); });",
                           capture_output=True, text=True, encoding="utf-8", timeout=60, cwd=str(ROOT),
@@ -74,20 +77,28 @@ currentSettings = { deployment_profile: 'personal', invite_enabled: false };
 answers = { '/users/u1/storage': { allocated_bytes: 0, effective_quota_bytes: null } };
 renderUserQuotaField({ id: 'u1', storage_quota_bytes: 2 * 1024 ** 3 });
 await new Promise((r) => setTimeout(r, 0));
-const personal = { group: group.hidden, note: note.hidden, asked: asked.slice(),
+const personal = { group: group.hidden, note: note.hidden, unread: unread.hidden, asked: asked.slice(),
                    described: modal.getAttribute('aria-describedby') };
 currentSettings = { deployment_profile: 'standard', invite_enabled: false };
 renderUserQuotaField({ id: 'u1', storage_quota_bytes: null });
 await new Promise((r) => setTimeout(r, 0));
-const standard = { group: group.hidden, note: note.hidden, asked: asked.slice(),
+const standard = { group: group.hidden, note: note.hidden, unread: unread.hidden, asked: asked.slice(),
                    described: modal.getAttribute('aria-describedby') };
 currentSettings = { invite_enabled: false };          // a server that reports no profile
-out({ personal, standard, older: limitsFromHost() });
+renderUserQuotaField({ id: 'u1', storage_quota_bytes: null });
+await new Promise((r) => setTimeout(r, 0));
+const older = { group: group.hidden, note: note.hidden, unread: unread.hidden,
+                described: modal.getAttribute('aria-describedby') };
+out({ personal, standard, older, olderFromHost: limitsFromHost() });
 """)
-    assert got["personal"] == {"group": True, "note": False, "asked": [], "described": "edit-user-limits-from-host"}, \
+    assert got["personal"] == {"group": True, "note": False, "unread": True, "asked": [],
+                               "described": "edit-user-limits-from-host"}, \
         "no control, the line saying who sets limits (read with the dialog), and no storage read for it"
-    assert got["standard"] == {"group": False, "note": True, "asked": ["/users/u1/storage"], "described": None}
-    assert got["older"] is False, "a server that reports no profile sets limits in the app, as before"
+    assert got["standard"] == {"group": False, "note": True, "unread": True, "asked": ["/users/u1/storage"],
+                               "described": None}
+    assert got["older"] == {"group": False, "note": True, "unread": True, "described": None}, \
+        "settings read from a server that reports no profile are known: the control, and no line"
+    assert got["olderFromHost"] is False, "a server that reports no profile sets limits in the app, as before"
 
 
 def test_create_user_is_offered_only_once_the_settings_say_accounts_are_made_here():
@@ -107,20 +118,51 @@ out(said);
 def test_while_the_settings_cannot_be_read_the_dialog_offers_no_limit_and_sends_none(before):
     """GET /settings fails (here: answers nothing arranged, so the read throws): the dialog cannot tell whether the
     host sets a person's limits, so it offers no control, reads no storage usage, says nothing of who sets them, and
-    its save sends no limit, even one set in the control; the rest of the dialog saves as usual."""
+    its save sends no limit, even one set in the control; the rest of the dialog saves as usual. One line in the
+    limit's place says it could not be loaded, and it is the dialog's description while shown, so it is read with
+    the dialog when the dialog opens."""
     got = _node("""
 currentSettings = %s;
 await settingsKnown();
 renderUserQuotaField({ id: 'u1', storage_quota_bytes: 2 * 1024 ** 3 });
 await new Promise((r) => setTimeout(r, 0));
-const shown = { group: group.hidden, note: note.hidden, asked: asked.slice(),
+const shown = { group: group.hidden, note: note.hidden, unread: unread.hidden, asked: asked.slice(),
                 described: modal.getAttribute('aria-describedby') };
 mode.value = 'unlimited';
 out({ shown, changes: addQuotaChange({ email: null, role: 'user', is_active: true }) });
 """ % before)
-    assert got["shown"] == {"group": True, "note": True, "asked": ["/settings"], "described": None}, \
-        "no control, no line, and no storage read while the settings are unknown"
+    assert got["shown"] == {"group": True, "note": True, "unread": False, "asked": ["/settings"],
+                            "described": "edit-user-limit-unknown"}, \
+        "no control, no line of who sets limits, no storage read, and the line saying the limit could not be loaded"
     assert got["changes"] == {"email": None, "role": "user", "is_active": True}, "no limit is sent"
+
+
+def test_opening_the_dialog_again_reads_the_settings_again_and_the_limit_takes_the_line_s_place():
+    """The line says to close the dialog and open it again: opening it again reads the settings again
+    (showEditUserModal, settingsKnown), and once they are read the control is back and the line is gone."""
+    got = _node("""
+for (const id of ['edit-user-id', 'edit-user-username', 'edit-user-email', 'edit-user-role']) make('input', id, modal);
+make('input', 'edit-user-active', modal);
+const errors = [];
+function showError(message) { errors.push(message); }
+const settle = async () => { for (let i = 0; i < 3; i++) await new Promise((r) => setTimeout(r, 0)); };
+const look = () => ({ open: modal.classList.contains('active'), group: group.hidden, unread: unread.hidden,
+                      described: modal.getAttribute('aria-describedby') });
+answers = { '/users/u1': { id: 'u1', username: 'ann', email: null, role: 'user', is_active: true,
+                           storage_quota_bytes: null } };
+showEditUserModal('u1'); await settle();
+const failed = look();
+modal.classList.remove('active');                                            // closed
+answers['/settings'] = { deployment_profile: 'standard' };
+answers['/users/u1/storage'] = { allocated_bytes: 0, effective_quota_bytes: null };
+showEditUserModal('u1'); await settle();
+out({ failed, reopened: look(), asked, errors });
+""")
+    assert got["failed"] == {"open": True, "group": True, "unread": False, "described": "edit-user-limit-unknown"}
+    assert got["reopened"] == {"open": True, "group": False, "unread": True, "described": None}, \
+        "opened again with the settings read: the control, and no line"
+    assert got["asked"] == ["/users/u1", "/settings", "/users/u1", "/settings", "/users/u1/storage"]
+    assert got["errors"] == []
 
 
 def test_the_dialog_reads_the_settings_when_the_page_has_none():
@@ -171,3 +213,35 @@ def test_the_page_carries_the_line_hidden():
     dialog = INDEX.index('id="edit-user-modal"')
     assert dialog < INDEX.index('id="edit-user-limits-from-host"') < INDEX.index('id="edit-user-id"', dialog), \
         "first in the dialog's body"
+
+
+def test_the_line_for_settings_not_read_stands_where_the_limit_would_be():
+    line = re.search(r'<p class="form-help" id="edit-user-limit-unknown" hidden>(.*?)</p>', INDEX, re.S)
+    assert line, "the line is in the edit dialog, hidden until the settings could not be read"
+    assert " ".join(line.group(1).split()) == ("The storage limit could not be loaded. Close and reopen this dialog "
+                                               "to try again.")
+    dialog = INDEX.index('id="edit-user-modal"')
+    footer = INDEX.index('class="modal-footer"', dialog)
+    assert dialog < line.start() < footer, "in the edit dialog's body"
+    after = INDEX[line.end():]
+    assert after.lstrip().startswith('<div class="form-group" id="edit-user-storage-quota">'), \
+        "just before the limit, outside it (the limit is hidden while the line is shown)"
+
+
+def test_the_line_is_drawn_and_hidden_alike_in_both_skins():
+    """Both skins draw it as the dialog's other help lines (.form-help). The classic skin's sheet and the console
+    skin's both style that class, and the console skin's gives it display: block, which beats the browser's own
+    rule for the hidden attribute; what hides the line in both is the rule in utilities.css, a sheet the page
+    loads whichever skin is on, and no sheet gives the line a display that outranks that rule."""
+    css = ROOT / "static" / "css"
+    for skin in ("redesign.css", "ui-v2.css"):
+        assert re.search(r"(^|[\s,}])\.form-help\s*[,{]", (css / skin).read_text(encoding="utf-8"), re.M), skin
+    assert "[hidden] { display: none !important; }" in (css / "utilities.css").read_text(encoding="utf-8")
+    links = re.findall(r"<link [^>]*>", INDEX[:INDEX.index("</head>")])
+    utilities = [tag for tag in links if "/static/css/utilities.css" in tag]
+    assert len(utilities) == 1 and "skin-" not in utilities[0] and "disabled" not in utilities[0], \
+        "loaded with either skin"
+    for sheet in sorted(css.glob("*.css")):
+        text = sheet.read_text(encoding="utf-8")
+        assert not re.search(r"(form-help|edit-user-limit-unknown)[^{}]*\{[^}]*display\s*:[^;}]*!important", text), \
+            sheet.name

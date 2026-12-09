@@ -3865,6 +3865,10 @@
                                         Active
                                     </label>
                                 </div>
+                                <!-- Where the settings could not be read (app.js, renderUserQuotaField): no limit is
+                                     offered, and this line stands in its place, read with the dialog while shown. -->
+                                <p class="form-help" id="edit-user-limit-unknown" hidden>The storage limit could not
+                                    be loaded. Close and reopen this dialog to try again.</p>
                                 <div class="form-group" id="edit-user-storage-quota">
                                     <label for="edit-user-quota-mode">Storage quota</label>
                                     <select id="edit-user-quota-mode" class="form-control">
