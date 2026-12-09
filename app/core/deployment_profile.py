@@ -123,8 +123,13 @@ def _truthy(value) -> bool:
 
 
 def _settings():
-    from app.core.config import settings
-    return settings
+    """The settings in force. A process that has not started its runtime yet (a script, a one-off command) starts it
+    here, as app/core/surfaces.py deployment_mode does: until the start the settings hold only their defaults, a
+    standard deployment's, and every check of the profile would get the widest answer. A start that fails raises."""
+    from app.core import config
+    if not config.runtime_is_initialized():
+        config.initialize_runtime(interactive=False)
+    return config.settings
 
 
 def normalise(value) -> str:

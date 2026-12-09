@@ -502,9 +502,14 @@ _declared = None
 
 
 def deployment_mode() -> str:
-    """ADMIN_SURFACE as the settings hold it (validated at start: combined or on_demand)."""
-    from app.core.config import settings
-    return str(getattr(settings, "admin_surface", COMBINED) or "").strip().lower()
+    """ADMIN_SURFACE as the settings hold it (validated at start: combined or on_demand). A process that has not
+    started its runtime yet (a script, a one-off command) starts it here, as a token's lifetime is read
+    (app/core/security.py): until the start the settings hold only their defaults, a combined deployment's, and every
+    question about the surface would get the widest answer. A start that fails raises, so nothing is answered."""
+    from app.core import config
+    if not config.runtime_is_initialized():
+        config.initialize_runtime(interactive=False)
+    return str(getattr(config.settings, "admin_surface", COMBINED) or "").strip().lower()
 
 
 def serve_as(surface: str) -> None:

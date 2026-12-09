@@ -9,12 +9,14 @@ route table does not know is not there for it either. And no administrator power
 signs in from outside at the web address works as a user on every route there (request_refused, read by
 app/core/admin_power.py). One Activity row records an attempt, at most once per source in a window.
 
-The lists judge only the requests that reach the web address and the administration on demand (AdminAccessMiddleware
-runs in their app). An administrator who signs in over SFTP with their own account (password or key) is not judged by
-them: nothing sets the mark in the SFTP process, so on a combined deployment administrator power applies to that
-session as it always did (on demand that process serves the user surface, where it applies to nobody). A temporary
-credential carries only the power it was made with (``minted_with_admin_power``, app/core/temp_scope.py), so one made
-from outside has none over SFTP either.
+An SFTP session, which this gate never sees, is judged by the same rule: the SFTP server judges the address its
+connection came from (no proxy header is read there; a connection Docker relays comes from the container's gateway)
+at each operation of the session, by the rule in force then (peer_refusal, judged_as). So an administrator who signs
+in over SFTP from outside (password or key) works as a user there too. A session names no host, so where host names
+are listed no SFTP session has administrator power. On demand the SFTP process serves the user surface, where
+administrator power applies to nobody anyway. A temporary credential carries only the power it was made with
+(``minted_with_admin_power``, app/core/temp_scope.py): one made from outside has none over SFTP from anywhere, and
+one made with it has none over SFTP from outside.
 
 How: AdminAccessMiddleware runs just inside ClientIPMiddleware, once the client address is known and before anything
 reads the body, checks a session or counts the request against a budget. For a request outside the rule it puts a
@@ -45,6 +47,7 @@ saver() gives what the gate judges a request by, so a save can be checked the wa
 from __future__ import annotations
 
 import ipaddress
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -358,6 +361,38 @@ def socket_refused(websocket) -> bool:
         return refusal(rule(), _address(scope, "websocket"), request_host(scope.get("headers"))) is not None
     except Exception:  # noqa: BLE001 -- fail closed: no administrator's signal for it
         return True
+
+
+def peer_refusal(address) -> Optional[str]:
+    """Why a connection from ``address`` that names no host may not have the administration (NETWORK or HOST), or
+    None when it may: an SFTP session's, which the gate never sees, judged by the rule in force now exactly as the
+    gate judges a request from that address. It names no host, so where host names are listed it is outside, as a
+    request without a Host header is. A process that has not started its runtime starts it first (until then the
+    lists read empty, which allows any). Never raises: a connection that cannot be judged is outside."""
+    try:
+        from app.core import config
+        if not config.runtime_is_initialized():
+            config.initialize_runtime(interactive=False)
+        return refusal(rule(), address, "")
+    except Exception:  # noqa: BLE001 -- fail closed: no administrator power for it
+        return NETWORK
+
+
+@contextmanager
+def judged_as(address):
+    """While it is open, the work in progress on this thread is outside the rule when a connection from ``address``
+    is (peer_refusal): no administrator power applies to it, to an account read from the database too, as for a
+    request the gate marked. Yields the reason, or None. The SFTP server opens one around each operation of a
+    session. Inside the rule it changes nothing: a mark already in force stays."""
+    reason = peer_refusal(address)
+    if reason is None:
+        yield None
+        return
+    token = _REFUSED.set(Refused(reason))
+    try:
+        yield reason
+    finally:
+        _REFUSED.reset(token)
 
 
 # What the client address the rule reads could be chosen by, in words. The gateway caveat is the same wherever a
