@@ -385,11 +385,14 @@ def request_case(db, auditor, *, purpose, legal_basis, justification, owner_note
     gone = legal_holds.accounts_gone(db, [auditor.id, *concerned])
     if uuid.UUID(str(auditor.id)) in gone:
         raise CaseRefused(rules.AUDITOR_NOT_LIVE, code=403)
-    # What it covers is read again too, as a request made now reads it, and refused in the order the checks above
-    # refuse: a vault deleted meanwhile, alone or with its owner, as one that does not exist (a folder or a custodian
-    # likewise), before a person named. A custodian's vault deleted alone (the custodian kept) is refused in the same
-    # words: the case would go on naming a vault that covers nothing. One deleted after this reading is one deleted
-    # after the request, which the approval leaves out.
+    # What it covers is read again too, and the request refused when something it covered is gone, as a fresh
+    # request for it is refused, in the order the checks above refuse: a vault deleted meanwhile, alone or with its
+    # owner, as one that does not exist (a folder deleted alone, or a custodian, likewise), before a person named.
+    # The case is still written from the first reading: a vault a custodian gained meanwhile is not added, and one
+    # of their vaults deleted alone (the custodian kept) is refused as a vault that does not exist, where a fresh
+    # request would cover the vaults left. Deleting a vault takes neither the turn nor a row lock, so one deleted
+    # after this reading and before the commit is still written, as one deleted just after the commit is, and the
+    # approval leaves it out. (The route takes the turn before it calls this, so there both readings fall inside it.)
     try:
         again = resolve(db, items)
     except rules.CaseRuleRefused as refused:
@@ -692,8 +695,7 @@ def narrow(db, case, *, by, scope, files_from=None, files_to=None, keep_range: b
         items = rules.parse_scope(scope)
         new = resolve(db, items).vaults
     except rules.CaseRuleRefused as refused:
-        code = 404 if refused.reason in (rules.NO_SUCH_VAULT, rules.NO_SUCH_FOLDER, rules.NO_SUCH_PERSON) else 422
-        raise CaseRefused(refused.reason, code=code)
+        raise _scope_refusal(refused)
     rows = vault_rows(db, case)
     old = scope_map(rows)
     why = rules.narrowing_refusal(old, new, ancestry=lambda f: ancestry(db, f))

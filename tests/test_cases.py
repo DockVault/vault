@@ -310,17 +310,20 @@ def test_an_account_deleted_meanwhile_that_the_case_does_not_name_leaves_the_req
         (people.olga.id, "owner"), (people.bob.id, "named")}
 
 
-def _vaults_deleted_while_the_request_waits_for_its_turn(monkeypatch, *vaults):
-    """The turn of holds and deletions, granted once ``vaults`` were deleted alone, their owners kept: an owner's
-    deletion of a vault takes no turn and commits while the request waits for it, so each vault is gone when the
-    request has the turn, after its checks found it. tests/test_deleting_an_account_in_a_case_pg.py runs the real
-    deletion and the wait on PostgreSQL."""
+def _vaults_deleted_while_the_request_waits_for_its_turn(monkeypatch, *rows):
+    """The turn of holds and deletions, granted once ``rows`` were deleted alone, their owners kept: a vault with its
+    folders, or a folder alone (its vault kept). An owner's deletion of a vault or a folder takes no turn and commits
+    while the request waits for it, so each is gone when the request has the turn, after its checks found it.
+    tests/test_deleting_an_account_in_a_case_pg.py runs the real deletion of a vault and the wait on PostgreSQL."""
     real = holds.take_turn
 
     def turn(db_, *, shared):
-        for vault in vaults:
-            db_.query(m.Folder).filter(m.Folder.vault_id == vault.id).delete(synchronize_session=False)
-            db_.query(m.Vault).filter(m.Vault.id == vault.id).delete(synchronize_session=False)
+        for row in rows:
+            if isinstance(row, m.Folder):
+                db_.query(m.Folder).filter(m.Folder.id == row.id).delete(synchronize_session=False)
+                continue
+            db_.query(m.Folder).filter(m.Folder.vault_id == row.id).delete(synchronize_session=False)
+            db_.query(m.Vault).filter(m.Vault.id == row.id).delete(synchronize_session=False)
         return real(db_, shared=shared)
     monkeypatch.setattr(holds, "take_turn", turn)
 
@@ -338,16 +341,20 @@ def _written(db) -> tuple:
     (lambda p: _vaults(p.v1, p.v2), lambda p: [p.v2], rules.NO_SUCH_VAULT),
     (lambda p: _vaults(p.v1, p.v2), lambda p: [p.v1], rules.NO_SUCH_VAULT),
     (lambda p: [{"kind": "folder", "target_id": p.f1.id}, *_vaults(p.v3)], lambda p: [p.v1], rules.NO_SUCH_FOLDER),
-], ids=["its-only-vault", "the-second-of-two", "the-first-of-two", "a-folder-s-vault"])
+    (lambda p: [{"kind": "folder", "target_id": p.f1.id}, *_vaults(p.v3)], lambda p: [p.f1], rules.NO_SUCH_FOLDER),
+], ids=["its-only-vault", "the-second-of-two", "the-first-of-two", "a-folder-s-vault", "a-folder-deleted-alone"])
 def test_a_vault_deleted_alone_while_the_request_waits_for_its_turn_refuses_it(db, people, monkeypatch, asked,
                                                                                  deleted, reason):
     """A vault the request covers, deleted alone (its owner kept) after the request's checks found it, is refused
     once the request has its turn, as a request made after the deletion is refused: one of two refuses the whole
     request, and nothing is written, not a case, a case vault, a person or an audit row. Before, the case was written
-    naming the vault, and the approval left it out as covering nothing.
+    naming the vault, and the approval left it out as covering nothing. A folder the request names, deleted alone
+    (its vault kept), is refused the same way, as a folder that does not exist; before, the case was written naming
+    a folder that was gone.
 
     Mutations: the reading again taken out, or moved before the turn: every case written, caught; reading again only
-    the first vault: the second of two written, caught."""
+    the first vault: the second of two written, caught; a folder gone let through while every vault is still there:
+    the folder deleted alone written, caught."""
     real = holds.take_turn
     people.f1 = _folder(db, people.v1)
     before = _written(db)
@@ -355,6 +362,7 @@ def test_a_vault_deleted_alone_while_the_request_waits_for_its_turn_refuses_it(d
     refused = _refused(cases.request_case, db, people.uma, scope=asked(people), **TEXT)
     assert (refused.reason, refused.code) == (reason, 404)
     assert _written(db) == before
+    assert db.query(m.Vault).count() == 3 - sum(isinstance(r, m.Vault) for r in deleted(people))
     monkeypatch.setattr(holds, "take_turn", real)
     fresh = _refused(cases.request_case, db, people.uma, scope=asked(people), **TEXT)
     assert (fresh.reason, fresh.code, fresh.detail) == (refused.reason, refused.code, refused.detail)
@@ -380,26 +388,55 @@ def test_a_vault_the_request_does_not_cover_deleted_meanwhile_leaves_it_as_it_wa
     assert db.query(m.Vault).filter(m.Vault.id == gone).count() == 0, "the other vault is gone"
 
 
-def test_a_custodian_s_vault_deleted_alone_while_the_request_waits_refuses_it(db, people, monkeypatch):
-    """otto, the custodian, keeps his account, and the last of his two vaults (in the order the request reads them)
-    is deleted alone while the request waits for its turn. A request made now would cover the vault left; this one
-    is refused as for a vault that does not exist rather than written naming one that covers nothing, and nothing is
-    written.
+@pytest.mark.parametrize("which", ["first", "last"])
+def test_a_custodian_s_vault_deleted_alone_while_the_request_waits_refuses_it(db, people, monkeypatch, which):
+    """otto, the custodian, keeps his account, and the first or the last of his two vaults (in the order the request
+    reads them) is deleted alone while the request waits for its turn. A request made now would cover the vault
+    left; this one is refused as for a vault that does not exist rather than written naming one that covers nothing,
+    and nothing is written.
 
     Mutation: the custodian's vaults left out of the reading again (only the scope's items read): the case written,
-    caught; only the first vault compared: the case written, caught."""
+    caught; only the first vault compared: the last deleted written, caught; only the last vault compared: the first
+    deleted written, caught."""
     real = holds.take_turn
     _vault(db, people.otto)
     scope = [{"kind": "custodian", "target_id": people.otto.id}]
     first, last = list(cases.resolve(db, rules.parse_scope(scope)).vaults)
+    gone, left = (first, last) if which == "first" else (last, first)
     before = _written(db)
-    _vaults_deleted_while_the_request_waits_for_its_turn(monkeypatch, db.get(m.Vault, last))
+    _vaults_deleted_while_the_request_waits_for_its_turn(monkeypatch, db.get(m.Vault, gone))
     refused = _refused(cases.request_case, db, people.uma, scope=scope, **TEXT)
     assert (refused.reason, refused.code) == (rules.NO_SUCH_VAULT, 404)
     assert _written(db) == before
     monkeypatch.setattr(holds, "take_turn", real)
     made = cases.request_case(db, people.uma, scope=scope, **TEXT)
-    assert {r.vault_id for r in cases.vault_rows(db, made)} == {first}, "made now, it covers the vault left"
+    assert {r.vault_id for r in cases.vault_rows(db, made)} == {left}, "made now, it covers the vault left"
+
+
+def test_a_vault_a_custodian_gains_while_the_request_waits_is_not_added_and_refuses_nothing(db, people,
+                                                                                             monkeypatch):
+    """The control: otto, the custodian, creates a vault while the request waits for its turn. Nothing it covered
+    is gone, so it is made, from what its checks read: it covers otto's vault of then, not the new one (as a vault
+    created just after the request is not covered).
+
+    Mutation: refused on any change between the two readings, not only on a vault gone: this case refused as for a
+    vault that does not exist, caught."""
+    real = holds.take_turn
+    created = []
+
+    def turn(db_, *, shared):
+        vault = m.Vault(id=uuid.uuid4(), name="Created meanwhile", owner_id=people.otto.id, type="standard",
+                        file_count=0, total_size_bytes=0)
+        db_.add(vault)
+        db_.flush()
+        created.append(vault.id)
+        return real(db_, shared=shared)
+    monkeypatch.setattr(holds, "take_turn", turn)
+    case = _ask(db, people.uma, [{"kind": "custodian", "target_id": people.otto.id}])
+    assert case.status == "pending"
+    (new,) = created
+    assert {v.id for v in db.query(m.Vault).filter(m.Vault.owner_id == people.otto.id)} == {people.v3.id, new}
+    assert {r.vault_id for r in cases.vault_rows(db, case)} == {people.v3.id}
 
 
 @pytest.mark.parametrize("asked,reason", [
@@ -774,6 +811,30 @@ def test_who_may_narrow(db, people):
     assert cases.narrow_refusal(db, case, people.bob) is None
     assert cases.narrow_refusal(db, case, people.olga) == cases.NOT_ALLOWED
     assert cases.narrow_refusal(db, case, people.ada) == ind.PROPOSED
+
+
+@pytest.mark.parametrize("scope,reason,code", [
+    ([{"kind": "vault", "target_id": uuid.uuid4()}], rules.NO_SUCH_VAULT, 404),
+    ([{"kind": "folder", "target_id": uuid.uuid4()}], rules.NO_SUCH_FOLDER, 404),
+    ([{"kind": "custodian", "target_id": uuid.uuid4()}], rules.NO_SUCH_PERSON, 404),
+    ([{"kind": "vault", "target_id": "not an id"}], rules.NO_SUCH_VAULT, 404),
+    ([{"kind": "team", "target_id": uuid.uuid4()}], rules.BAD_SCOPE_KIND, 422),
+    ([], rules.NO_SCOPE, 422),
+], ids=["vault", "folder", "custodian", "not-an-id", "kind", "empty"])
+def test_a_narrowing_refuses_a_scope_as_a_request_does_by_one_rule(db, people, monkeypatch, scope, reason, code):
+    """A scope naming what does not exist is refused 404 and a malformed one 422, by a narrowing as by a request,
+    and both answer through one rule: changed, it changes both.
+
+    Mutation: the narrowing's own copy of the rule back: with the rule changed, the narrowing still answered as
+    before, caught."""
+    case = _ask(db, people.uma, _vaults(people.v1))
+    asked = _refused(cases.request_case, db, people.uma, scope=scope, **TEXT)
+    narrowed = _refused(cases.narrow, db, case, by=people.uma, scope=scope)
+    assert (asked.reason, asked.code) == (narrowed.reason, narrowed.code) == (reason, code)
+    monkeypatch.setattr(cases, "_scope_refusal", lambda refused: cases.CaseRefused("changed", code=400))
+    asked = _refused(cases.request_case, db, people.uma, scope=scope, **TEXT)
+    narrowed = _refused(cases.narrow, db, case, by=people.uma, scope=scope)
+    assert (asked.reason, asked.code) == (narrowed.reason, narrowed.code) == ("changed", 400)
 
 
 # --------------------------------------------------------------------------- objections and closing
