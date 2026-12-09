@@ -7,7 +7,8 @@
   * An invitation's acceptance with an address typed (the invitation carries none) judges the invitation's username
     first: one taken since the invitation was made is answered "This invitation cannot be completed." whatever the
     address, as the account's write would answer it; the invitation stays usable and nothing is written. With its
-    username free, a taken address is answered as before.
+    username free, a taken address is still refused and nothing is written (in its own words, which this file does
+    not pin: whether they should be the generic ones sign-up gives is not settled here).
 
 PATCH /users/me with email-change verification off still answers a taken address in words: the direct change has no
 answer that is the same for a taken and a free address (a free one is written and shown back), and the flow that
@@ -32,7 +33,6 @@ pytestmark = pytest.mark.unit
 TAKEN = (400, "That username is already taken.")
 NOT_ALLOWED = (400, "This email provider is not allowed to sign up.")
 CANNOT = (409, "This invitation cannot be completed.")
-IN_USE = (400, "That email address is already in use.")
 
 
 # --------------------------------------------------------------------------- sign-up
@@ -98,8 +98,10 @@ def test_an_invitation_whose_username_was_taken_is_answered_alike_whatever_addre
     (inv,) = _rows(w, "account_invitations", username="dora")
     assert inv["accepted_at"] is None and inv["revoked_at"] is None, "the invitation stays as it was"
     assert [u["email"] for u in _rows(w, "users", username="dora")] == [None], "nothing written"
-    # The control: an invitation whose username is free answers a taken address in words, as before, and accepts a
-    # free one.
+    # The control: an invitation whose username is free still refuses a taken address (a refusal, not the account's
+    # write: nothing is written and the invitation stays usable), and accepts a free one.
     free = _as(w, w.root, api.create_invite, payload=api.InviteCreate(username="erin"), request=_req())
-    assert _refused(lambda: _accept(w, free["token"], "carol@example.com")) == IN_USE
+    assert _refused(lambda: _accept(w, free["token"], "carol@example.com"))[0] == 400
+    assert _audit_reasons(w, "account_invitation_accept_failed")[3:] == ["email_in_use"]
+    assert not _rows(w, "users", username="erin")
     assert _accept(w, free["token"], "erin@example.com") == {"ok": True, "username": "erin"}
