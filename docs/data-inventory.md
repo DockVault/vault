@@ -3,7 +3,7 @@
 What a DockVault deployment stores about people: where, which fields, why, for how long, and how it
 is erased. It is written for the operator of a deployment (in GDPR terms, the controller) filling in
 a record of processing activities (Art. 30) or a privacy notice (Art. 13 and 14). It describes
-version 0.37.0. An entry marked **New in** a release (0.33.0 to 0.37.0) is what that release started
+version 0.38.0. An entry marked **New in** a release (0.33.0 to 0.38.0) is what that release started
 storing, and one marked **Changed in** a release is what it changed; each release's list is repeated at
 the end, under a heading such as "What 0.37.0 added".
 
@@ -105,7 +105,7 @@ Visits to a link and uploads through one are also in the audit log.
 | Table | Personal data | Purpose | Kept for | Erased by |
 |---|---|---|---|---|
 | `audit_logs` | See [The audit log](#the-audit-log). | Accountability and security. | **For ever by default** (`AUDIT_LOG_RETENTION_DAYS=0`). | The pruner, by the maximum days (`AUDIT_LOG_RETENTION_DAYS`, or the panel) and the size cap (`AUDIT_LOG_MAX_MB`, or the panel), never below the protected minimums (`AUDIT_MIN_RETENTION_DAYS`; `AUDIT_PROTECTED_MIN_DAYS`, 365 days, for administration and security rows, which the size cap never deletes), and not while the hold switch (`RETENTION_HOLD`, or the panel) is on. **Not** deleted with the account. |
-| `security_alerts` | Event type, a message, the username and address involved, details, who resolved it and their notes. **Changed in 0.34.0:** the message no longer spells out the name and the address (it is completed from the alert's own fields when shown). | Alerting administrators to attacks. | A resolved alert: `SECURITY_ALERT_RETENTION_DAYS` (90 by default). An unresolved alert: until resolved. **New in 0.34.0:** the name and the address are cleared once the alert is older than the security record's window (`SECURITY_RECORD_DAYS`), resolved or not. | The pruner deletes old resolved alerts and clears the names and addresses, unless the hold switch is on. **Not** deleted with the account. |
+| `security_alerts` | Event type, a message, the username and address involved, details, who resolved it and their notes. **Changed in 0.34.0:** the message no longer spells out the name and the address (it is completed from the alert's own fields when shown). **New in 0.38.0:** an alert from a detection names its detector in the event type (`tripwire_` and its id) and holds the evidence it may keep in its details (see [What 0.38.0 added](#what-0380-added)). | Alerting administrators to attacks. | A resolved alert: `SECURITY_ALERT_RETENTION_DAYS` (90 by default). An unresolved alert: until resolved. **New in 0.34.0:** the name and the address are cleared once the alert is older than the security record's window (`SECURITY_RECORD_DAYS`), resolved or not. | The pruner deletes old resolved alerts and clears the names and addresses, unless the hold switch is on. **Not** deleted with the account. |
 | `security_records` **New in 0.34.0** | Each failed sign-in (a web password, a second-factor code, an SFTP password): the time, what failed, the account the name matched, the name exactly as typed (which can be a password typed into the wrong box), the address, the way in, the reason, and the alert it raised. Kept in full whatever the audit log keeps. A record that cannot be written (a fault in this table) never costs the failure's audit row: the row is written, and an alert for the administrators (`audit_recording_degraded`) says records are missing. | Blocking addresses, counting failures and investigating attacks. | `SECURITY_RECORD_DAYS` (30 by default; the panel can change it between `SECURITY_RECORD_MIN_DAYS` and `SECURITY_RECORD_MAX_DAYS`). | The pruner, unless the hold switch is on. The account id is cleared when the account is deleted. |
 | `rate_limit_records` | An address (**changed in 0.34.0:** as its throttle subject, an IPv6 address as its /64 and an IPv4 address written as IPv6 as the IPv4 one); for a password sign-in, a keyed stand-in for the name typed, with the address (**changed in 0.33.0**: it was the name as typed); for an SFTP key sign-in, the address and the name as typed; a device's id. Counts and times. | Sign-in throttling while Redis is unavailable. | An hour. | The pruner. |
 | `credential_changes` **New in 0.33.0** | The account changed; the kind of change; the requesting and deciding administrators' usernames; times; a summary, which can hold the new email address, an SSH key's name and fingerprint, or a passkey's name; while a request waits, what it would set (a password hash, an address or a key), and the ids of the administrator who asked, of the administrators that administrator's grant descends from, and of those who had changed the account in the 14 days before; and for an email change that was made, the address before and after. **New in 0.34.0:** when the server's operator released the hold the change put on the account's encryption key; and for any other change that was made, the account's email address at the time. | A second change to someone's sign-in within 14 days waits for another administrator; for 14 days after an administrator changes someone's email address, a self-service reset link goes to the address before; while a change holds the account's encryption key, the code that releases it goes to the address the account had before the change. | A request still waiting: until it is decided or expires (at most 7 days), when what it would set is cleared. A change made, or a request denied, withdrawn or expired: 14 days after that. | The pruner (every `LOG_PRUNE_INTERVAL_MINUTES`, 15 by default); deleted with the changed account. An administrator's username stays on the rows of the accounts they changed until then. The audit log keeps the history. |
@@ -338,7 +338,11 @@ files except to serve them, and cannot read zero-knowledge ones.
   address or free text) reached this log; now only the names are, a WebSocket handshake's line
   included, and a line read back through log access from before the change serves only the names too,
   except an older line whose query held nothing but bare, name-like parts, which is served as it was
-  written. The shipped compose files rotate it (**new in 0.34.0**): Docker's `json-file` driver keeps at
+  written. **New in 0.38.0:** a detection writes one line, `[tripwire]` and a record: the detector, its
+  severity and audit action, the evidence it may keep (see [What 0.38.0 added](#what-0380-added)), how many
+  fields of it were refused, and the client address at the recording level for IP addresses (not shown before
+  the process knows that level).
+  The shipped compose files rotate it (**new in 0.34.0**): Docker's `json-file` driver keeps at
   most `DOCKER_LOG_MAX_FILE` files (5) of `DOCKER_LOG_MAX_SIZE` (10m) per container, so the oldest lines go
   as new ones arrive. A deployment that updates only by pulling images keeps the compose files it was set
   up with, which never rotate it, until it updates its checkout. A host whose Docker sends container output
@@ -366,6 +370,7 @@ link.
 | Sign-in method changed **New in 0.36.0** | The person | What changed and when, naming the provider, and a passkey by the name the person gave it: a passkey added or removed; an authenticator app set up or turned off; a single sign-on provider linked (by the person, or by a sign-in with their verified address) or unlinked (by the person, or by an administrator, then naming that administrator's username); an administrator pointing a provider the account is linked to somewhere else, changing its password sign-in, its rule for the accounts it makes or how often it must be signed in through, or removing it; the account's SSH keys, temporary credentials and devices kept paused before a provider's removal; the account's password stopping when it stops being an administrator or holding the auditor right, or allowed again at start-up for an administrator's account or one holding that right. It cannot be switched off. |
 | Sign in through your organisation **New in 0.36.0** | A person linked to a provider that asks for a sign-in within a number of days, up to five days before the deadline (never more than half those days) | Which provider to sign in through, the deadline, a link to the vault, and whether the password and passkeys stop signing the person in too. Its wording is fixed and it cannot be switched off. |
 | How people sign in **New in 0.36.0** | Every active administrator | What changed in the passkey or single sign-on settings, the provider and the usernames of the accounts concerned where there are some, when and by whom. It cannot be switched off. |
+| Security detection **New in 0.38.0** | Every active administrator, when a detection raises a new alert (at most one for a detector and a severity every five minutes from each of the vault's processes) | The detector, how severe, what an alert from it usually means, and of what it saw only a decoy's id, the method, the route template, the status, an event's name and a count; never a decoy's value, a client address or an account. Its wording is fixed and it cannot be switched off. |
 | Where the administration can be reached from **New in 0.37.0** | Every active administrator | What changed in the networks or host names the administration can be reached from (the lists before and after, which can hold an administrator's own address), when and by whom (an administrator's username, or the server's operator), and how the operator undoes it from the host. It cannot be switched off. |
 | Account invitation | The invitee | The invitation link and their username. |
 | Account changed by an administrator **New in 0.33.0** | The person; for an email change, the **old** address | What changed (for an email change, the old address and the new one masked, as n***@example.com; an SSH key's name and fingerprint), when, and the administrator's username. **New in 0.34.0:** also that their password was reset when they were made an administrator, because someone else had set it. **New in 0.36.0:** a passkey's name when an administrator removes one; the address an administrator confirmed. It cannot be switched off. |
@@ -857,3 +862,26 @@ How people find each other, and contacts:
   sign-on through a provider, each name tried, free or taken, since a free one uses nothing up. After five the
   invitation takes no chosen name and is accepted with the drawn one, so its holder learns of five names at most.
   Each refusal is also recorded as `account_invitation_accept_failed`, with the reason and no name.
+
+## What 0.38.0 added
+
+Detection:
+
+- A detection, an alert from one of the vault's own detectors, goes out five ways: a line on the container's
+  error output (see [Logs](#logs)), an audit row, a security alert, the Activity page's live signal, and an email
+  to every active administrator. What each may keep of what the detector saw is the same, fixed list: the ids of
+  an account, a vault, a request and a decoy (never a decoy's value), the route template (never the path
+  requested), the method, the status, the client address and how it was learned (`ip_via`), counts, an event's
+  name, the first three arguments of a process start, and a path from the deny list of files no part of the vault
+  opens. Any other field, and a value that holds what looks like a token, an environment variable's value or more
+  than a short line, is dropped, and the number dropped is kept instead (`evidence_refused`).
+- The audit log records a detection as `tripwire_response_hit` (a decoy's value in a response),
+  `tripwire_decoy_presented` (a decoy's value sent in a request) or `tripwire_self_test` (a test of the
+  detectors), all security, written by the server with no account acting: the detector (`detector`, `severity`)
+  and the fields above, the client address in its column under the recording level for IP addresses.
+- `security_alerts`: an alert per detection, its event type `tripwire_` and the detector's id, with the client
+  address in its column and the same fields in its details. A repeat from the same address within five minutes
+  is counted on the alert already open. Resolved, it is kept as any other alert.
+- Emails (see [Email](#email)): "Security detection", to every active administrator, for a new alert: the
+  detector, how severe, what it usually means, and a decoy's id, the method, the route, the status, the event and
+  the count it saw. Its wording is fixed and it cannot be switched off.

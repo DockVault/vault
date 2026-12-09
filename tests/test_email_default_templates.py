@@ -264,7 +264,7 @@ def test_seed_creates_all_defaults_and_binds_unbound_actions():
     assert n == len(_seeded_keys())                             # one default row per action but a locked one
     locked = [k for k in ea.DEFAULT_TEMPLATES if k not in _seeded_keys()]
     assert locked == ["sso_freshness_warning", "compliance_access_notice", "vault_access_notice",
-                      "encryption_key_release_code", "encryption_key_notice"]
+                      "encryption_key_release_code", "encryption_key_notice", "tripwire_alert"]
     for key in locked:
         assert key not in sess.templates and sess.actions[key].template_id is None
     for key in _seeded_keys():

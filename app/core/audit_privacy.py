@@ -267,6 +267,10 @@ _IDENTIFIER_KEYS = (
     # the administration on demand: its run's id (random, made by the vault's launcher) and the port it listens on
     # inside the container
     "run_id", "port",
+    # a detection (app/core/tripwire.py): the detector and how severe, and the evidence its filter lets through (a
+    # decoy's id, never its value; a route template, never a path; an event's name; the first three arguments of a
+    # process start; a path from the deny list; how the client address was learned)
+    "detector", "severity", "decoy_id", "route", "event", "process_args", "deny_list_path", "ip_via",
 )
 
 DETAIL_KEYS: Dict[str, str] = {key: IDENTIFIER for key in _IDENTIFIER_KEYS}
@@ -310,6 +314,10 @@ DETAIL_KEYS.update({
     # what a per-person erase changed in each store: the store's name, then a count
     "stores": NESTED,
     "stores.*": COUNT,
+    # a detection's counts, by what it counted, and how many fields of its evidence the filter refused
+    "counts": NESTED,
+    "counts.*": COUNT,
+    "evidence_refused": COUNT,
 })
 
 
@@ -866,12 +874,18 @@ def fallback(row, raw_details, exc) -> None:
         pass
 
 
-def for_output(kind: str, value) -> str:
-    """``value`` as a line of the container's output may show it, at its kind's level. Never raises."""
+def for_output(kind: str, value, *, cached_only: bool = False) -> str:
+    """``value`` as a line of the container's output may show it, at its kind's level. Never raises.
+
+    ``cached_only``: decide by this process's copy of the levels and never read them, for a line that must be
+    written when the database cannot be reached (app/core/tripwire.py); with no copy, the value is not shown."""
     try:
         if value is None:
             return "-"
-        level = effective(current().levels)[KIND_POLICY[kind]]
+        policy = _cache.policy if cached_only else current()
+        if policy is None:
+            return "(not recorded)"
+        level = effective(policy.levels)[KIND_POLICY[kind]]
         if level == FULL:
             return str(value)
         if level == SHORTENED and kind == ADDRESS:

@@ -406,6 +406,20 @@ DEFAULT_TEMPLATES: dict[str, dict] = {
             "<p><small>Sent by {{vault.name}}.</small></p>"
         ),
     },
+    "tripwire_alert": {
+        "name": "Security detection",
+        "subject": "A security detection fired on {{vault.name}}",
+        "body_html": (
+            "<h2>A security detection fired</h2>"
+            "<p>Hi {{user.username}},</p>"
+            "<p>{{action.change}}</p>"
+            "<p>When: {{action.when}}</p>"
+            "<p>The security alerts and the Activity page of {{vault.name}} hold what it found. The same detection "
+            "again within a few minutes is counted on its alert and not emailed again.</p>"
+            "<hr>"
+            "<p><small>Sent by {{vault.name}}.</small></p>"
+        ),
+    },
 }
 
 # (key, name, description, category) for each cataloged action. Subject/body come from DEFAULT_TEMPLATES
@@ -500,6 +514,11 @@ _ACTION_META: tuple[tuple[str, str, str, str], ...] = (
      "Sent to a user when a change to a zero-knowledge vault's key was refused because it did not come with "
      "their own encryption key (at most once an hour), when an encryption key is set up for their account, "
      "and to a vault's managers when its owner resets its key — says what happened and when. Its wording is "
+     "fixed: it cannot be changed or turned off.", LOCKED),
+    ("tripwire_alert", "Security detection",
+     "Sent to every administrator when a detection fires (a decoy value found in a response, for one) -- names the "
+     "detector, how severe it is, what it usually means, and the route, method and status it saw; never a decoy's "
+     "value or a client address. At most one for a detector and a severity every few minutes. Its wording is "
      "fixed: it cannot be changed or turned off.", LOCKED),
 )
 

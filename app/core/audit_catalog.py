@@ -443,6 +443,12 @@ ACTIONS: Tuple[AuditAction, ...] = (
     AuditAction("vault_cap_denied", "security", "Vault action outside the credential's rights refused", "warning"),
     AuditAction("vault_scope_denied", "security", "Vault outside the granted scope refused", "warning"),
     AuditAction("vault_self_access_refused", "security", "Self-granted vault access refused", "warning"),
+    # A detection (app/core/tripwire.py), written by the server with no one acting: the detector and the evidence its
+    # filter lets through, never a decoy's value. A decoy's value in a response; the same value sent in a request,
+    # where the response only echoes it; a check that fires each detector once with a value made for the test.
+    AuditAction("tripwire_response_hit", "security", "Decoy value found in a response", "warning", automatic=True),
+    AuditAction("tripwire_decoy_presented", "security", "Decoy value sent in a request", "warning", automatic=True),
+    AuditAction("tripwire_self_test", "security", "Detection test run", "info", automatic=True),
 
     # Compliance access: the auditor right, cases, what an auditor opens in one, legal holds, names revealed
     # outside a case, and the owner's notice. Rows carry ids, never names or the case's free text (which is

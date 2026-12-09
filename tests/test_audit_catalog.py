@@ -70,6 +70,10 @@ COMPUTED = {
     ("app/sftp/sftp_server.py", "rename",
      "'file_rename' if f is not None else 'folder_rename'"): ("file_rename", "folder_rename"),
     ("app/services/sso_freshness.py", "_audit", "action"): ("sso_freshness_warned", "sso_freshness_expired"),
+    # A detection writes its detector's action, one of app/core/tripwire.py's ACTIONS (register refuses any other).
+    ("app/core/tripwire.py", "_write_audit_row", "detector.action"): ("tripwire_response_hit",
+                                                                      "tripwire_decoy_presented",
+                                                                      "tripwire_self_test"),
 }
 
 
