@@ -483,6 +483,11 @@ ROUTES = {
     "GET /users/{user_id}/storage": ADMIN,
     "POST /users/{user_id}/terminate-sessions": ADMIN,
     "GET /zk/unsealed": ADMIN,
+    # Detections marked expected (app/api/tripwire_router.py): read by an administrator or an auditor, changed by an
+    # administrator.
+    "GET /detection/expected": ADMIN,
+    "POST /detection/expected": ADMIN,
+    "DELETE /detection/expected/{entry_id}": ADMIN,
 }
 
 

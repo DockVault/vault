@@ -24,7 +24,7 @@ from _async_run import run_coroutine  # noqa: E402 - the one loop helper; see te
 from app.core import audit_catalog, audit_signal, email_actions, tripwire  # noqa: E402
 from app.core import tripwire_heartbeat as hb  # noqa: E402
 from app.core.admin_on_demand import BOOT_ENV  # noqa: E402
-from app.core.models import AuditLog, RoleEnum, SecurityAlert, User  # noqa: E402
+from app.core.models import AuditLog, RoleEnum, SecurityAlert, TripwireExpected, User  # noqa: E402
 from app.services.security_monitor import SecurityMonitor  # noqa: E402
 
 pytestmark = pytest.mark.unit
@@ -227,7 +227,7 @@ def test_the_alert_goes_out_every_way_once(monkeypatch, capsys):
     with tempfile.TemporaryDirectory() as tmp:
         engine = sa.create_engine(f"sqlite:///{Path(tmp) / 'heartbeat.db'}")
         try:
-            for model in (User, AuditLog, SecurityAlert):
+            for model in (User, AuditLog, SecurityAlert, TripwireExpected):
                 model.__table__.create(engine)
             factory = sessionmaker(bind=engine, autocommit=False, autoflush=False)
             s = factory()

@@ -4176,3 +4176,29 @@ _sa_event.listen(HeldFolder, 'load', _decrypt_folder_name)
 _sa_event.listen(HeldFolder, 'refresh', _decrypt_folder_name)
 _sa_event.listen(HeldNameHistory, 'load', _decrypt_held_name)
 _sa_event.listen(HeldNameHistory, 'refresh', _decrypt_held_name)
+
+
+class TripwireExpected(Base):
+    """A detection an administrator marked expected (app/core/tripwire_expected.py): while it lasts, a detection of
+    ``detector`` whose evidence holds every field of ``match`` with the same value is recorded as expected, not
+    raised as an alert or emailed. ``match`` holds only fields a detection may keep, each checked as a detection's
+    are (ids, a route template, a method, a status, a client address, an event's name and the like), never a decoy's
+    value; ``reason`` is the administrator's own words.
+
+    A NEW table, created by create_all(), so it needs no lightweight-migration entry. Rows go with the account of
+    the administrator who made them (ON DELETE CASCADE); an expired row no longer counts, and the pruner deletes it
+    some days later."""
+    __tablename__ = 'tripwire_expected'
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    detector = Column(String(40), nullable=False)
+    match = Column(JSON, nullable=False)
+    reason = Column(String(300), nullable=False)
+    created_by = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='CASCADE'), nullable=False)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    expires_at = Column(DateTime, nullable=False)
+
+    __table_args__ = (
+        Index('idx_tripwire_expected_detector', 'detector', 'expires_at'),
+        Index('idx_tripwire_expected_expires', 'expires_at'),
+    )

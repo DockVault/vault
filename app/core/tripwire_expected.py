@@ -1,0 +1,231 @@
+"""Detections an administrator marked expected: what a detection is matched against before it becomes an alert.
+
+An entry names a detector and a match: one or more fields of a detection's evidence, each with the value it must
+have (an account's or a vault's id, a decoy's id, a route template, a method, a status, the client's address, how
+that address was learned, an event's name, a process's first arguments, a path on the deny list). While the entry
+lasts, a detection of that detector whose evidence holds every field of the match with the same value is recorded as
+expected (app/core/tripwire.py, EXPECTED) and raises no alert and no email; a detection that differs in any field, or
+comes from another detector, is not touched. An entry lasts DEFAULT_DAYS unless the administrator gives fewer days
+(never more than MAX_DAYS); an expired entry matches nothing (``find`` asks the database only for entries that have
+not expired), and the pruner deletes it PRUNE_AFTER_DAYS later.
+
+Adding and removing an entry is for an interactive administrator who proves a second factor for
+``admin.detection.write`` (app/api/tripwire_router.py), and each writes an audit row in the same transaction as the
+change (ADDED, REMOVED). Administrators and a live auditor can list the entries. An entry goes with the account of the
+administrator who made it (its row's foreign key cascades).
+
+The match holds only what a detection may keep: each value passes the same check as a detection's evidence
+(tripwire.FIELDS), so it never holds a decoy's value, a token or a body. A request id or a count is never matched: each
+detection has its own.
+"""
+from __future__ import annotations
+
+import re
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Mapping, Optional
+
+from app.core import tripwire
+
+DEFAULT_DAYS = 90
+MIN_DAYS, MAX_DAYS = 1, 90
+# How long after it expired the pruner deletes an entry.
+PRUNE_AFTER_DAYS = 30
+# Entries that have not expired, per detector: each detection reads them all.
+MAX_LIVE_PER_DETECTOR = 50
+MAX_REASON = 300
+
+# The evidence fields a match may name: every field a detection keeps but its request id and its counts.
+MATCH_FIELDS = ("user_id", "vault_id", "decoy_id", "route", "method", "status", "client_ip", "ip_via", "event",
+                "process_args", "deny_list_path")
+
+ADDED = "tripwire_expected_added"
+REMOVED = "tripwire_expected_removed"
+
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+
+
+class Refused(ValueError):
+    """What an administrator asked for cannot be an entry; the message says why (no value it was given)."""
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def _iso(value: Optional[datetime]) -> Optional[str]:
+    return value.isoformat() + "Z" if value is not None else None
+
+
+def days_or_default(days) -> int:
+    if days is None:
+        return DEFAULT_DAYS
+    if not isinstance(days, int) or isinstance(days, bool) or not MIN_DAYS <= days <= MAX_DAYS:
+        raise Refused(f"an entry lasts from {MIN_DAYS} to {MAX_DAYS} days")
+    return days
+
+
+def check_reason(reason) -> str:
+    text = reason.strip() if isinstance(reason, str) else ""
+    if not text:
+        raise Refused("say why the detection is expected")
+    if len(text) > MAX_REASON:
+        raise Refused(f"the reason is at most {MAX_REASON} characters")
+    if _CONTROL.search(text):
+        raise Refused("the reason is one line of plain text")
+    return text
+
+
+def check_detector(detector_id) -> tripwire.Detector:
+    detector = tripwire.load_detectors().get(detector_id) if isinstance(detector_id, str) else None
+    if detector is None:
+        raise Refused("no detector has that id")
+    return detector
+
+
+def normalize_match(match) -> Dict[str, Any]:
+    """The match as stored: each field checked as a detection's evidence is, in its kept form."""
+    if not isinstance(match, Mapping) or not match:
+        raise Refused("a match names at least one field of a detection's evidence")
+    out: Dict[str, Any] = {}
+    for key, value in match.items():
+        if key not in MATCH_FIELDS:
+            raise Refused(f"a match names only these fields: {', '.join(MATCH_FIELDS)}")
+        try:
+            out[key] = tripwire.FIELDS[key](value)
+        except tripwire._Refusal as refusal:
+            raise Refused(f"the field {key} is {refusal.reason}") from None
+    return out
+
+
+def matches(match, kept: Mapping[str, Any], address: Optional[str]) -> bool:
+    """Whether a detection whose kept evidence is ``kept`` (and whose client address is ``address``) holds every
+    field of ``match`` with the same value. An empty or malformed match matches nothing."""
+    if not isinstance(match, Mapping) or not match:
+        return False
+    for key, value in match.items():
+        if key not in MATCH_FIELDS:
+            return False
+        seen = address if key == "client_ip" else kept.get(key)
+        if seen is None or seen != value:
+            return False
+    return True
+
+
+def find(db, detector_id: str, kept: Mapping[str, Any], address: Optional[str],
+         now: Optional[datetime] = None) -> Optional[str]:
+    """The id of the oldest entry that has not expired for this detector whose match the detection holds, or None."""
+    from app.core.models import TripwireExpected as T
+    now = now or utcnow()
+    rows = (db.query(T.id, T.match)
+            .filter(T.detector == detector_id, T.expires_at > now)
+            .order_by(T.created_at, T.id)
+            .limit(MAX_LIVE_PER_DETECTOR).all())
+    for entry_id, match in rows:
+        if matches(match, kept, address):
+            return str(entry_id)
+    return None
+
+
+def match_from_alert(db, alert_id, fields) -> tuple:
+    """(the detector's id, the match) for marking a detection's alert expected: the named fields, with the values the
+    alert recorded. Refused for an alert no detector raised, a self-test's, or a field it did not record."""
+    from app.core.models import SecurityAlert
+    alert = db.get(SecurityAlert, alert_id)
+    details = alert.details if alert is not None and isinstance(alert.details, Mapping) else {}
+    detector_id = details.get("detector")
+    if (alert is None or not isinstance(detector_id, str)
+            or alert.event_type != "tripwire_" + detector_id):
+        raise Refused("that alert was not raised by a detection")
+    if not isinstance(fields, (list, tuple)) or not fields:
+        raise Refused("name the fields of the alert to match")
+    match: Dict[str, Any] = {}
+    for key in fields:
+        if key not in MATCH_FIELDS:
+            raise Refused(f"a match names only these fields: {', '.join(MATCH_FIELDS)}")
+        value = alert.ip_address if key == "client_ip" else details.get(key)
+        if value is None:
+            raise Refused(f"the alert recorded no {key}")
+        match[key] = value
+    return detector_id, normalize_match(match)
+
+
+def _live_count(db, detector_id: str, now: datetime) -> int:
+    from sqlalchemy import func
+    from app.core.models import TripwireExpected as T
+    return int(db.query(func.count(T.id)).filter(T.detector == detector_id, T.expires_at > now).scalar() or 0)
+
+
+def _audit(db, action: str, actor, address: Optional[str], entry, extra: Optional[dict] = None) -> None:
+    from app.services.audit_logger import AuditLogger
+    details = {"entry_id": str(entry.id), "detector": entry.detector}
+    details.update(entry.match if isinstance(entry.match, Mapping) else {})
+    details.update(extra or {})
+    db.add(AuditLogger(db).build_row(action=action, status="success", user_id=actor.id, username=actor.username,
+                                     resource_type="detector", resource_id=entry.detector, ip_address=address,
+                                     details=details))
+
+
+def add(db, *, detector_id, match, reason, days=None, actor, address: Optional[str] = None,
+        now: Optional[datetime] = None):
+    """Add an entry and its audit row to ``db``'s transaction (the caller commits); the entry."""
+    from app.core.models import TripwireExpected
+    detector = check_detector(detector_id)
+    kept = normalize_match(match)
+    why = check_reason(reason)
+    lasts = days_or_default(days)
+    now = now or utcnow()
+    if _live_count(db, detector.id, now) >= MAX_LIVE_PER_DETECTOR:
+        raise Refused(f"a detector has at most {MAX_LIVE_PER_DETECTOR} entries that have not expired")
+    entry = TripwireExpected(id=uuid.uuid4(), detector=detector.id, match=kept, reason=why, created_by=actor.id,
+                             created_at=now, expires_at=now + timedelta(days=lasts))
+    db.add(entry)
+    _audit(db, ADDED, actor, address, entry, {"days": lasts, "expires_at": _iso(entry.expires_at)})
+    return entry
+
+
+def remove(db, entry_id, *, actor, address: Optional[str] = None, now: Optional[datetime] = None) -> bool:
+    """Delete an entry and add its audit row to ``db``'s transaction (the caller commits); False when there is none."""
+    from app.core.models import TripwireExpected
+    entry = db.get(TripwireExpected, entry_id)
+    if entry is None:
+        return False
+    now = now or utcnow()
+    _audit(db, REMOVED, actor, address, entry,
+           {"expires_at": _iso(entry.expires_at), "expired": entry.expires_at <= now})
+    db.delete(entry)
+    return True
+
+
+def listing(db, now: Optional[datetime] = None) -> List[dict]:
+    """Every entry, those that have not expired first, each with who made it and why."""
+    from app.core.models import TripwireExpected as T, User
+    now = now or utcnow()
+    rows = (db.query(T, User.username).outerjoin(User, User.id == T.created_by)
+            .order_by(T.expires_at.desc(), T.id).limit(1000).all())
+    detectors = tripwire.load_detectors()
+    out = []
+    for entry, username in rows:
+        detector = detectors.get(entry.detector)
+        out.append({"id": str(entry.id), "detector": entry.detector,
+                    "label": detector.label if detector is not None else None,
+                    "match": dict(entry.match) if isinstance(entry.match, Mapping) else {},
+                    "reason": entry.reason, "created_by": username, "created_at": _iso(entry.created_at),
+                    "expires_at": _iso(entry.expires_at), "expired": entry.expires_at <= now})
+    out.sort(key=lambda e: e["expired"])
+    return out
+
+
+def pruned_conditions(model, now: datetime) -> list:
+    """The entries the pruner deletes: expired PRUNE_AFTER_DAYS ago."""
+    return [model.expires_at < now - timedelta(days=PRUNE_AFTER_DAYS)]
+
+
+def prune(p, *, model=None):
+    """Delete entries that expired PRUNE_AFTER_DAYS ago, in batches. The model is a parameter so the real condition
+    can run against a throwaway schema."""
+    from app.core import retention
+    from app.core.models import TripwireExpected
+    model = model or TripwireExpected
+    return p.delete_in_batches(model, retention.deletable(model, p.now, *pruned_conditions(model, p.now)),
+                               model.expires_at)

@@ -27,7 +27,16 @@ export are themselves responses. In a test run (pytest sets PYTEST_CURRENT_TEST)
 detector or an unknown severity raises instead, so a test that emits a value it should not fails loudly.
 
 A detector registers itself once with ``register(Detector(...))``: its stable id, the audit action it writes (one of
-ACTIONS), a label and one line saying what an alert from it usually means.
+ACTIONS), a label, one line saying what an alert from it usually means, and the evidence its self-test sends: a value
+made for the test, never a real one. Every detector has a self-test (a test fails for one that has none), and
+``self_test(detector_id)`` sends it out every way a detection goes, as the host's ``dockvault.py tripwire test`` asks,
+recorded as a test (SELF_TEST, an alert of its own, the email saying so) and reporting what became of each output.
+The modules that register detectors are listed in DETECTOR_MODULES (``load_detectors``).
+
+An administrator can mark a detection expected (app/core/tripwire_expected.py): while the entry lasts, a detection of
+its detector whose evidence holds every field of the entry's match is recorded as expected (an audit row under
+EXPECTED naming the entry, and its signal) after the line on the error output, and raises no alert and no email. A
+lookup that fails counts for nothing: the detection goes out as an alert.
 
 Each detector of MODE_DETECTORS has a mode, a setting of the settings registry (app/core/settings_registry.py) on
 Settings, Activity and records, that ``mode(detector_id)`` reads: off (the detector does not run), observe (the
@@ -58,6 +67,9 @@ SELF_TEST = "tripwire_self_test"
 # A server process whose heartbeat went missing (app/core/tripwire_heartbeat.py).
 HEARTBEAT_MISSING = "tripwire_heartbeat_missing"
 ACTIONS = (RESPONSE_HIT, DECOY_PRESENTED, SELF_TEST, HEARTBEAT_MISSING)
+# A detection that matched an entry an administrator marked expected (app/core/tripwire_expected.py): recorded, not
+# alerted. No detector writes it as its own action.
+EXPECTED = "tripwire_expected"
 
 # The locked email every active administrator is sent (app/core/email_actions.py).
 EMAIL_ACTION = "tripwire_alert"
@@ -86,9 +98,15 @@ class Detector(NamedTuple):
     label: str       # what fired, as an administrator reads it
     meaning: str     # one line: what an alert from it usually means
     status: str = "failure"     # the audit row's status
+    # The evidence its self-test sends (self_test): fields the filter keeps whole, with values made for the test.
+    self_test: Optional[Mapping[str, Any]] = None
 
 
 DETECTORS: Dict[str, Detector] = {}
+
+# The modules that register detectors when they are imported (load_detectors). A test fails for a module of the app
+# that registers one and is not listed here.
+DETECTOR_MODULES = ("app.core.tripwire_heartbeat",)
 
 
 class EvidenceRefused(ValueError):
@@ -104,6 +122,7 @@ class Emitted(NamedTuple):
     refused: int = 0                 # evidence fields refused
     row_id: Optional[str] = None     # the audit row's id
     alert_id: Optional[str] = None   # the security alert's id
+    expected: Optional[str] = None   # the id of the entry marked expected it matched, if it matched one
 
 
 # What went wrong, for diagnosis and tests: refused evidence by field, failed outputs by output, detections that named
@@ -119,6 +138,8 @@ def register(detector: Detector) -> Detector:
     again)."""
     if not (isinstance(detector.id, str) and _ID.fullmatch(detector.id)):
         raise ValueError("a detector's id is a lower-case name of 2 to 40 letters, digits and underscores")
+    if detector.id.startswith("self_test"):
+        raise ValueError("a detector's id does not start with self_test: a self-test's alert is named so")
     if detector.action not in ACTIONS:
         raise ValueError(f"detector {detector.id}: its action must be one of {ACTIONS}")
     for text in (detector.label, detector.meaning):
@@ -126,8 +147,34 @@ def register(detector: Detector) -> Detector:
             raise ValueError(f"detector {detector.id}: its label and meaning are one plain line each")
     if detector.status not in ("failure", "success"):
         raise ValueError(f"detector {detector.id}: its status is failure or success")
+    if detector.self_test is not None:
+        problem = self_test_problem(detector.self_test)
+        if problem:
+            raise ValueError(f"detector {detector.id}: {problem}")
     DETECTORS[detector.id] = detector
     return detector
+
+
+def self_test_problem(evidence) -> Optional[str]:
+    """Why ``evidence`` cannot be a detector's self-test, or None: it must be named fields, at least one, that the
+    evidence filter keeps whole. Never raises."""
+    if not isinstance(evidence, Mapping) or not evidence:
+        return "its self-test is the evidence it sends, at least one field"
+    try:
+        kept, refused = filter_evidence(evidence, strict=True)
+    except EvidenceRefused as refusal:
+        return f"its self-test's evidence is refused ({refusal})"
+    if refused or kept != dict(evidence):
+        return "its self-test's evidence is not kept whole by the filter"
+    return None
+
+
+def load_detectors() -> Dict[str, Detector]:
+    """Import every module of DETECTOR_MODULES, so each detector is registered; the detectors."""
+    import importlib
+    for name in DETECTOR_MODULES:
+        importlib.import_module(name)
+    return DETECTORS
 
 
 def _strict() -> bool:
@@ -379,12 +426,14 @@ def _details(detector: Detector, severity: str, kept: dict, refused: int) -> dic
     return details
 
 
-def _write_audit_row(detector: Detector, details: dict, address: Optional[str]) -> str:
+def _write_audit_row(detector: Detector, details: dict, address: Optional[str], kind: str = "") -> str:
+    """The audit row, under the detector's action, or EXPECTED or SELF_TEST for a detection of that ``kind``."""
     from app.core import audit_signal
     from app.services.audit_logger import AuditLogger
     db = _session()
     try:
-        row = AuditLogger(db).build_row(action=detector.action, status=detector.status, resource_type="detector",
+        row = AuditLogger(db).build_row(action=_ROW_ACTION.get(kind) or detector.action,
+                                        status="success" if kind else detector.status, resource_type="detector",
                                         resource_id=detector.id, ip_address=address, details=details)
         row_id = str(row.id)
         db.add(row)
@@ -400,16 +449,26 @@ def _write_audit_row(detector: Detector, details: dict, address: Optional[str]) 
         _quietly(db.close)
 
 
-def _raise_alert(detector: Detector, severity: str, details: dict, address: Optional[str]) -> Tuple[str, bool]:
-    """(the alert's id, whether it is new): a repeat within the cool-down is counted on the alert already open."""
+def _raise_alert(detector: Detector, severity: str, details: dict, address: Optional[str],
+                 kind: str = "") -> Tuple[str, bool]:
+    """(the alert's id, whether it is new): a repeat within the cool-down is counted on the alert already open. A
+    self-test's alert has an event type of its own (SELF_TEST_EVENT and the detector's id), so it never folds into a
+    detection's alert, nor one into it."""
     from app.core.security_records import ADDRESS_TOKEN
     from app.services.security_monitor import SecurityMonitor
     db = _session()
     try:
-        message = f"{detector.label} (detector {detector.id}). What this usually means: {detector.meaning}"
+        if kind == SELF_TEST_KIND:
+            event_type = SELF_TEST_EVENT + detector.id
+            message = (f"Self-test of the detector {detector.id} ({detector.label}): nothing was detected. It shows "
+                       "that a detection reaches the security alerts, the Activity page and the administrators' "
+                       "email.")
+        else:
+            event_type = "tripwire_" + detector.id
+            message = f"{detector.label} (detector {detector.id}). What this usually means: {detector.meaning}"
         if address:
             message += f" From {ADDRESS_TOKEN}."
-        alert = SecurityMonitor(db)._raise_alert(event_type="tripwire_" + detector.id, severity=severity,
+        alert = SecurityMonitor(db)._raise_alert(event_type=event_type, severity=severity,
                                                  message=message, ip_address=address, details=dict(details))
         return str(alert.id), "repeat_count" not in dict(alert.details or {})
     except BaseException:
@@ -458,17 +517,21 @@ def email_text(detector: Detector, severity: str, kept: dict) -> str:
     return text + (f" Seen: {seen}." if seen else "")
 
 
-def _send_emails(detector: Detector, change: str, when: str) -> None:
+def _send_emails(detector: Detector, change: str, when: str) -> int:
+    """Email every active administrator who has an address; how many emails were handed to the mail server."""
     from app.core.email_actions import send_action_email
     from app.core.models import RoleEnum, User
     db = _session()
+    sent = 0
     try:
         admins = (db.query(User.email, User.username)
                   .filter(User.role == RoleEnum.ADMIN, User.is_active.is_(True)).all())
         for email, username in admins:
             if (email or "").strip():
-                send_action_email(db, EMAIL_ACTION, recipient={"email": email.strip(), "username": username},
-                                  action_context={"change": change, "when": when})
+                if send_action_email(db, EMAIL_ACTION, recipient={"email": email.strip(), "username": username},
+                                     action_context={"change": change, "when": when}):
+                    sent += 1
+        return sent
     finally:
         _quietly(db.close)
 
@@ -492,6 +555,14 @@ def _queue_email(detector: Detector, severity: str, kept: dict) -> bool:
 
 # --------------------------------------------------------------------------- emit
 
+# What a detection is, for the outputs: one a detector saw (""), one that matched an entry marked expected, or a
+# detector's self-test. The audit action each but the first writes instead of the detector's own.
+EXPECTED_KIND, SELF_TEST_KIND = "expected", "self_test"
+_ROW_ACTION = {EXPECTED_KIND: EXPECTED, SELF_TEST_KIND: SELF_TEST}
+# The event type of a self-test's alert, before the detector's id.
+SELF_TEST_EVENT = "tripwire_self_test_"
+
+
 def emit(detector_id: str, severity: str, evidence: Optional[Mapping[str, Any]] = None) -> Emitted:
     """Send a detection out every way (see the module's docstring). Never raises outside a test run."""
     strict = _strict()
@@ -502,6 +573,17 @@ def emit(detector_id: str, severity: str, evidence: Optional[Mapping[str, Any]] 
     except Exception as exc:  # noqa: BLE001 - a detection never fails the code that noticed it
         _note_failure("emit", detector_id, exc)
         return Emitted({name: FAILED for name in OUTPUTS})
+
+
+def _expected_entry(detector: Detector, kept: dict, address: Optional[str]) -> Optional[str]:
+    """The id of an entry marked expected that this detection matches, or None (app/core/tripwire_expected.py)."""
+    from app.core import tripwire_expected
+    db = _session()
+    try:
+        return tripwire_expected.find(db, detector.id, kept, address)
+    finally:
+        _quietly(db.rollback)
+        _quietly(db.close)
 
 
 def _emit(detector_id, severity, evidence, strict: bool) -> Emitted:
@@ -526,6 +608,17 @@ def _emit(detector_id, severity, evidence, strict: bool) -> Emitted:
         return Emitted(outputs, refused)
 
     details = _details(detector, severity, kept, refused)
+    # An entry an administrator marked expected that this detection matches: then it is recorded, not alerted. A
+    # lookup that fails counts for nothing.
+    _, expected = _guarded("expected", detector.id, _expected_entry, detector, kept, address)
+    if expected is not None:
+        details["expected_entry"] = expected
+        outputs["audit_row"], row_id = _guarded("audit_row", detector.id, _write_audit_row, detector, details,
+                                                address, EXPECTED_KIND)
+        if row_id is not None:
+            outputs["signal"], _ = _guarded("signal", detector.id, _signal, row_id, EXPECTED)
+        return Emitted(outputs, refused, row_id, None, expected)
+
     # 2. The audit row.
     outputs["audit_row"], row_id = _guarded("audit_row", detector.id, _write_audit_row, detector, details, address)
     # 3. The security alert.
@@ -541,6 +634,59 @@ def _emit(detector_id, severity, evidence, strict: bool) -> Emitted:
         if outputs["email"] == DONE and not queued:
             outputs["email"] = SKIPPED
     return Emitted(outputs, refused, row_id, alert_id)
+
+
+# --------------------------------------------------------------------------- self-test
+
+class SelfTested(NamedTuple):
+    detector: str
+    label: str
+    outputs: Dict[str, str]          # output -> DONE, SKIPPED or FAILED
+    row_id: Optional[str] = None     # the audit row's id (SELF_TEST)
+    alert_id: Optional[str] = None   # the self-test's security alert's id
+    alert_new: Optional[bool] = None  # whether that alert is new, or a repeat counted on one already open
+    emails: int = 0                  # how many administrators' emails were handed to the mail server
+
+
+def self_test_text(detector: Detector) -> str:
+    """What the self-test's email says, in place of what a detection saw."""
+    return (f"Self-test of the detector {detector.id} ({detector.label}): nothing was detected. This email shows "
+            "that a detection reaches the administrators' mailboxes.")
+
+
+def _email_now(detector: Detector) -> int:
+    when = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    return _send_emails(detector, self_test_text(detector), when)
+
+
+def self_test(detector_id: str) -> SelfTested:
+    """Send the detector's self-test out every way a detection goes, and say what became of each output: the line on
+    the error output, an audit row under SELF_TEST, an alert of its own (info), the Activity page's signal, and the
+    email to every active administrator, sent now (never left to a thread, and never held back by the cool-down or
+    by an entry marked expected), so the answer says whether it went. Raises UnknownDetector for a detector that is
+    not registered, and LookupError for one with no self-test."""
+    detector = DETECTORS.get(detector_id) if isinstance(detector_id, str) else None
+    if detector is None:
+        raise UnknownDetector(f"no detector is registered as {_shown_key(detector_id)}")
+    if detector.self_test is None:
+        raise LookupError(f"the detector {detector.id} has no self-test")
+    kept, refused = filter_evidence(detector.self_test, strict=True)
+    address = kept.pop("client_ip", None)
+    outputs = dict.fromkeys(OUTPUTS, SKIPPED)
+    outputs["stderr"], _ = _guarded("stderr", detector.id, _write_stderr, detector.id, INFO, SELF_TEST, kept,
+                                    address, refused)
+    details = _details(detector, INFO, kept, refused)
+    outputs["audit_row"], row_id = _guarded("audit_row", detector.id, _write_audit_row, detector, details, address,
+                                            SELF_TEST_KIND)
+    outputs["alert"], raised = _guarded("alert", detector.id, _raise_alert, detector, INFO, details, address,
+                                        SELF_TEST_KIND)
+    alert_id, alert_new = raised if raised is not None else (None, None)
+    if row_id is not None:
+        outputs["signal"], _ = _guarded("signal", detector.id, _signal, row_id, SELF_TEST)
+    outputs["email"], sent = _guarded("email", detector.id, _email_now, detector)
+    if outputs["email"] == DONE and not sent:
+        outputs["email"] = SKIPPED
+    return SelfTested(detector.id, detector.label, outputs, row_id, alert_id, alert_new, sent or 0)
 
 
 # --------------------------------------------------------------------------- modes

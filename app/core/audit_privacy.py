@@ -271,6 +271,9 @@ _IDENTIFIER_KEYS = (
     # decoy's id, never its value; a route template, never a path; an event's name; the first three arguments of a
     # process start; a path from the deny list; how the client address was learned)
     "detector", "severity", "decoy_id", "route", "event", "process_args", "deny_list_path", "ip_via",
+    # a detection marked expected (app/core/tripwire_expected.py): the entry it matched, or the entry an administrator
+    # added or removed, and whether it had expired when removed
+    "expected_entry", "entry_id", "expired",
 )
 
 DETAIL_KEYS: Dict[str, str] = {key: IDENTIFIER for key in _IDENTIFIER_KEYS}

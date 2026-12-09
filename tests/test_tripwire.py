@@ -1,8 +1,9 @@
 """A detection goes out every way, in order, and keeps only what its filter allows (app/core/tripwire.py).
 
 The outputs run against a file-backed SQLite database of the tables they write (accounts, the audit log, security
-alerts). The Activity page's signal, the email and the alert's broadcast are recorded where they leave the vault:
-audit_signal.enqueue, email_actions.send_action_email and SecurityMonitor._broadcast_alert.
+alerts) and the entries marked expected they read. The Activity page's signal, the email and the alert's broadcast
+are recorded where they leave the vault: audit_signal.enqueue, email_actions.send_action_email and
+SecurityMonitor._broadcast_alert.
 """
 import json
 import tempfile
@@ -19,7 +20,7 @@ set_bare_api_env()
 
 from app.core import audit_catalog, audit_privacy, audit_signal, email_actions  # noqa: E402
 from app.core import tripwire  # noqa: E402
-from app.core.models import AuditLog, RoleEnum, SecurityAlert, User  # noqa: E402
+from app.core.models import AuditLog, RoleEnum, SecurityAlert, TripwireExpected, User  # noqa: E402
 from app.services.security_monitor import SecurityAlertLevel, SecurityMonitor  # noqa: E402
 
 pytestmark = pytest.mark.unit
@@ -39,7 +40,7 @@ def db_factory():
     """A file-backed database, so each output's own session sees the others' commits."""
     with tempfile.TemporaryDirectory() as tmp:
         engine = sa.create_engine(f"sqlite:///{Path(tmp) / 'tripwire.db'}")
-        for model in (User, AuditLog, SecurityAlert):
+        for model in (User, AuditLog, SecurityAlert, TripwireExpected):
             model.__table__.create(engine)
         yield sessionmaker(bind=engine, autocommit=False, autoflush=False)
         engine.dispose()
@@ -384,8 +385,9 @@ def test_register_takes_only_a_well_formed_detector(monkeypatch):
 def test_each_action_is_catalogued_as_security_and_pinned_for_the_catalog_test():
     from test_audit_catalog import COMPUTED
 
-    assert COMPUTED[("app/core/tripwire.py", "_write_audit_row", "detector.action")] == tripwire.ACTIONS
-    for action in tripwire.ACTIONS:
+    assert COMPUTED[("app/core/tripwire.py", "_write_audit_row", "_ROW_ACTION.get(kind) or detector.action")] == (
+        tripwire.ACTIONS + (tripwire.EXPECTED,))
+    for action in tripwire.ACTIONS + (tripwire.EXPECTED,):
         entry = audit_catalog.lookup(action)
         assert entry is not None and entry.category == "security" and entry.automatic, action
         assert audit_signal.category_of(action) == "security"

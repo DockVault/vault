@@ -726,6 +726,9 @@ COVERAGE: Dict[str, str] = {
     "email": "email already sent cannot be called back",
     "exports and backups": "exports, backups and copies made before the erase keep what they held",
     "the browser": "nothing of another person is kept in a browser",
+    # Detections an administrator marked expected (app/core/tripwire_expected.py): the administrator's id, a reason
+    # in their words, and a match of ids and route templates; deleted with the administrator's account.
+    "tripwire_expected": DELETED,
 }
 
 

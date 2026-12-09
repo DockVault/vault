@@ -631,6 +631,12 @@ def archive_audit_rows(p: Pass) -> JobResult:
     return audit_archive.archive_job(p)
 
 
+def prune_tripwire_expected(p: Pass) -> JobResult:
+    """Detections marked expected whose entry expired 30 days ago (app/core/tripwire_expected.py)."""
+    from app.core import tripwire_expected
+    return tripwire_expected.prune(p)
+
+
 JOBS: list[Job] = [
     # First: cheap, and a pass whose time runs out on a long job later never leaves it out.
     Job("rollback_markers", "The rows that stop an earlier release while this one holds state it would open again",
@@ -665,6 +671,7 @@ JOBS: list[Job] = [
     Job("audit_ip_shortening", "Full addresses in audit rows past their days", shorten_audit_addresses, held=True),
     Job("audit_logs", "Audit rows", prune_audit_logs, held=True),
     Job("audit_archive", "Audit days moved into compressed daily blocks", archive_audit_rows),
+    Job("tripwire_expected", "Detections marked expected whose entry expired 30 days ago", prune_tripwire_expected),
 ]
 
 

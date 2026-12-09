@@ -455,6 +455,12 @@ ACTIONS: Tuple[AuditAction, ...] = (
     # An administrator's change of a detector's mode to block, which this release does not offer: refused, nothing
     # changed (app/core/tripwire.py). The setting, the value asked for and the refusal.
     AuditAction("tripwire_mode_refused", "security", "Detector set to block refused", "notice"),
+    # A detection that matched an entry an administrator marked expected: recorded with the entry's id, and raised as
+    # no alert and no email (app/core/tripwire.py). Adding and removing such an entry: the detector, the fields it
+    # matches with their values, and how long it lasts (app/core/tripwire_expected.py); never its reason's text.
+    AuditAction("tripwire_expected", "security", "Detection marked expected", "info", automatic=True),
+    AuditAction("tripwire_expected_added", "security", "Detection marked expected by an administrator", "warning"),
+    AuditAction("tripwire_expected_removed", "security", "Expected detection removed", "notice"),
 
     # Compliance access: the auditor right, cases, what an auditor opens in one, legal holds, names revealed
     # outside a case, and the owner's notice. Rows carry ids, never names or the case's free text (which is

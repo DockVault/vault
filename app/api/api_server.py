@@ -907,6 +907,9 @@ app.include_router(compliance_router)
 # The audit log's integrity status on the Activity page: the chain's head and the last check.
 from app.api.audit_integrity_router import router as audit_integrity_router  # noqa: E402
 app.include_router(audit_integrity_router)
+# Detections marked expected (app/core/tripwire_expected.py): their list, and adding and removing one.
+from app.api.tripwire_router import router as tripwire_router  # noqa: E402
+app.include_router(tripwire_router)
 
 @app.get("/download-sw.js", include_in_schema=False)
 async def download_service_worker():

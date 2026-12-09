@@ -59,7 +59,8 @@ _INSTANCE_FORM = re.compile(r"[0-9a-f]{8,64}")
 # The detector whose detection a missing heartbeat is: no mode, it watches the others.
 DETECTOR = tripwire.register(tripwire.Detector(
     id="heartbeat", action=tripwire.HEARTBEAT_MISSING, label="A server process stopped beating",
-    meaning="a part of the vault stopped, hung or lost its heartbeat, so what its detectors notice may not be seen"))
+    meaning="a part of the vault stopped, hung or lost its heartbeat, so what its detectors notice may not be seen",
+    self_test={"event": "heartbeat_self_test"}))
 
 
 def key(role: str, instance: str) -> str:

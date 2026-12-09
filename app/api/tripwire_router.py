@@ -1,0 +1,110 @@
+"""Detections marked expected (app/core/tripwire_expected.py): the list, and adding and removing an entry.
+
+    GET    /detection/expected               every entry, those that have not expired first
+    POST   /detection/expected               mark a detection expected: a detector and a match, or a detection's alert
+                                             and the fields of it to match; a reason; and how many days (90 unless
+                                             fewer are given)
+    DELETE /detection/expected/{entry_id}    remove an entry
+
+The list is for an administrator or a live auditor, in their own interactive session (an auditor's read is recorded).
+Adding and removing an entry is for an interactive administrator who proves a second factor for
+``admin.detection.write``, the step-up that guards a change of a detector's mode; each writes its audit row in the
+same transaction as the change. Every route is a plain ``def`` (the thread pool) and every statement it sends is
+bounded by a statement timeout.
+"""
+from __future__ import annotations
+
+import uuid
+from typing import Any, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel
+from sqlalchemy.orm import Session
+
+from app.api.activity_viewer import require_activity_viewer
+from app.api.managed_settings_router import limit_statements
+from app.api.user_management_api import require_interactive_admin
+from app.core import fixed_step_up
+from app.core import tripwire
+from app.core import tripwire_expected as expected
+from app.core.database import get_db
+from app.core.models import User
+
+router = APIRouter(tags=["Detection"])
+
+_step_up = fixed_step_up.guard(tripwire.MODE_STEP_UP)
+
+
+class ExpectedIn(BaseModel):
+    reason: Any = None
+    days: Any = None
+    # Either a detector and a match ...
+    detector: Any = None
+    match: Any = None
+    # ... or a detection's alert and the fields of it to match.
+    alert_id: Optional[uuid.UUID] = None
+    fields: Any = None
+
+
+def _address(request: Request) -> Optional[str]:
+    from app.api.api_server import get_client_ip
+    try:
+        return get_client_ip(request)
+    except Exception:  # noqa: BLE001 - an audit row without an address rather than no change
+        return None
+
+
+@router.get("/detection/expected")
+def list_expected(current_user: User = Depends(require_activity_viewer), db: Session = Depends(get_db)):
+    limit_statements(db)
+    return {"entries": expected.listing(db), "default_days": expected.DEFAULT_DAYS,
+            "max_days": expected.MAX_DAYS, "fields": list(expected.MATCH_FIELDS)}
+
+
+def _precheck(body: ExpectedIn) -> None:
+    """What can be refused before the second factor is spent on it."""
+    expected.check_reason(body.reason)
+    expected.days_or_default(body.days)
+    if body.alert_id is None:
+        expected.check_detector(body.detector)
+        expected.normalize_match(body.match)
+    elif body.detector is not None or body.match is not None:
+        raise expected.Refused("give a detector and a match, or an alert and its fields, not both")
+
+
+@router.post("/detection/expected")
+def add_expected(body: ExpectedIn, request: Request, current_user: User = Depends(require_interactive_admin),
+                 db: Session = Depends(get_db)):
+    limit_statements(db)
+    try:
+        _precheck(body)
+    except expected.Refused as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    _step_up(db, current_user, request)       # may commit (a receipt is used once)
+    limit_statements(db)
+    try:
+        if body.alert_id is not None:
+            detector_id, match = expected.match_from_alert(db, body.alert_id, body.fields)
+        else:
+            detector_id, match = body.detector, body.match
+        entry = expected.add(db, detector_id=detector_id, match=match, reason=body.reason, days=body.days,
+                             actor=current_user, address=_address(request))
+        db.commit()
+    except expected.Refused as exc:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"status": "added", "id": str(entry.id), "detector": entry.detector, "match": entry.match,
+            "expires_at": expected._iso(entry.expires_at)}
+
+
+@router.delete("/detection/expected/{entry_id}")
+def remove_expected(entry_id: uuid.UUID, request: Request, current_user: User = Depends(require_interactive_admin),
+                    db: Session = Depends(get_db)):
+    limit_statements(db)
+    _step_up(db, current_user, request)       # may commit (a receipt is used once)
+    limit_statements(db)
+    if not expected.remove(db, entry_id, actor=current_user, address=_address(request)):
+        db.rollback()
+        raise HTTPException(status_code=404, detail="No entry has that id.")
+    db.commit()
+    return {"status": "removed", "id": str(entry_id)}
