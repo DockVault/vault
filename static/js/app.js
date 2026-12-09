@@ -16013,6 +16013,19 @@ function _canExtendExpiry(item) {
     return ceiling.getTime() - current.getTime() >= 60000;
 }
 
+// Extend in the administrators' lists of everyone's links: offered where the link's type leaves room, as on its
+// maker's own list, and sent as the same request (the server lets an administrator extend anyone's link, within
+// its type's ceiling). `what` names the kind of link in the dialog's title; `reload` redraws the list after.
+// Null where there is nothing to offer: no expiry, or already at the ceiling.
+function _adminExtendButton(kind, item, what, reload) {
+    if (!item || !item.expires_at || !_canExtendExpiry(item)) return null;
+    const label = item.owner ? ('the ' + what + ' of ' + item.owner) : ('this ' + what);
+    const b = _el('button', 'btn btn-ghost btn-sm link-extend', 'Extend'); b.type = 'button';
+    b.addEventListener('click',
+        () => openExtendExpiry(kind, item.id, item.expires_at, label, reload, item.extend_ceiling));
+    return b;
+}
+
 // The dialog. `ceilingIso` is the item's extend_ceiling: the suggestion (a week later) is clamped to it, the
 // input will not go past it, and it is shown in the viewer's own time, so the date offered is one the
 // server accepts.
@@ -24397,12 +24410,16 @@ function renderAdminNoteLinks(data) {
         tr.appendChild(_whenCell(l.created_at));
         tr.appendChild(_whenCell(l.last_used_at));
         const actTd = _el('td');
+        const acts = _el('div', 'flex gap-sm');
         if (l.status === 'active') {
+            const extend = _adminExtendButton('note', l, 'note link', () => loadAdminNoteLinks());
+            if (extend) acts.appendChild(extend);
             const rv = _el('button', 'btn btn-ghost btn-sm', 'Revoke');
             rv.type = 'button';
             rv.addEventListener('click', () => adminRevokeNoteLink(l.id));
-            actTd.appendChild(rv);
+            acts.appendChild(rv);
         }
+        actTd.appendChild(acts);
         tr.appendChild(actTd);
         tb.appendChild(tr);
     });
@@ -25773,11 +25790,15 @@ function renderAdminPublicLinks(data) {
         tr.appendChild(_whenCell(l.created_at));
         tr.appendChild(_whenCell(l.last_used_at));
         const actTd = _el('td');
+        const acts = _el('div', 'flex gap-sm');
         if (l.status === 'active') {
+            const extend = _adminExtendButton('public', l, 'public link', () => loadAdminPublicLinks());
+            if (extend) acts.appendChild(extend);
             const rv = _el('button', 'btn btn-ghost btn-sm', 'Revoke'); rv.type = 'button';
             rv.addEventListener('click', () => adminRevokePublicLink(l.id));
-            actTd.appendChild(rv);
+            acts.appendChild(rv);
         }
+        actTd.appendChild(acts);
         tr.appendChild(actTd); tb.appendChild(tr);
     });
     table.appendChild(tb); host.replaceChildren(table);
@@ -26579,7 +26600,17 @@ function renderAdminReceivers(data) {
         tr.appendChild(_whenCell(r.created_at));
         tr.appendChild(_whenCell(r.last_upload_at));
         const actTd = _el('td');
-        if (r.status !== 'revoked') { const rv = _el('button', 'btn btn-ghost btn-sm', 'Revoke'); rv.type = 'button'; rv.addEventListener('click', () => adminRevokeReceiver(r.id)); actTd.appendChild(rv); }
+        const acts = _el('div', 'flex gap-sm');
+        if (r.status === 'active' || r.status === 'paused') {
+            const extend = _adminExtendButton('receiver', r, 'upload link', () => loadAdminReceivers());
+            if (extend) acts.appendChild(extend);
+        }
+        if (r.status !== 'revoked') {
+            const rv = _el('button', 'btn btn-ghost btn-sm', 'Revoke'); rv.type = 'button';
+            rv.addEventListener('click', () => adminRevokeReceiver(r.id));
+            acts.appendChild(rv);
+        }
+        actTd.appendChild(acts);
         tr.appendChild(actTd); tb.appendChild(tr);
     });
     table.appendChild(tb); host.replaceChildren(table);

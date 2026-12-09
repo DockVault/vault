@@ -136,7 +136,7 @@ def tag_allows_target(tag, target_kind: str) -> bool:
 
 # The seeded catalog: a fresh deployment gets these (inert until public links are enabled). Colours +
 # icons drive the "Shared (by me)" tiles. Longer tokens for the secure tiers; the Confidential tag
-# mandates a password + one-time use + a 1-day expiry.
+# mandates a password + one-time use + a 1-day expiry by default.
 #
 # What a tag may publish follows from what its token can safely carry, not from its name. Without an
 # explicit allowed_targets a tag falls back to ["note"], so a fresh deployment could once publish a
@@ -151,6 +151,14 @@ def tag_allows_target(tag, target_kind: str) -> bool:
 # Restricted and Confidential — 20-character tokens, an expiry — publish notes, files and folders.
 # Each description says what its tag permits. Seed-time only: an existing deployment's tags are never
 # revisited, and an admin who widens or narrows a tag keeps their choice.
+#
+# How long a link may live: each tag that expires its links lets one live up to twice its default
+# (Restricted 7 days, at most 14; Client delivery 30, at most 60; Confidential 1, at most 2). A new link
+# still gets the default unless its maker picks longer, and the link's maker or an administrator can
+# extend it later up to that ceiling, counted from when the link was made. With the ceiling equal to the
+# default, Extend had no room on any seeded tag. Confidential keeps its password and its single view, so
+# a second day only helps a recipient who has not opened the link yet. Seed-time only, like the rest:
+# an existing deployment keeps the ceilings it saved, and an administrator raises one in the tag's form.
 _NOTE_ONLY = ["note"]
 _ALL_TARGETS = ["note", "file", "folder"]
 
@@ -161,16 +169,16 @@ DEFAULT_NOTE_LINK_TAGS = (
      "max_uses_cap": None, "auto_enroll_new_users": True, "allowed_targets": list(_NOTE_ONLY)},
     {"name": "Restricted", "description": "Long link to a note, file or folder — expires after 7 days, no password.",
      "border_color": "amber", "icon": "clock", "min_token_len": 20,
-     "default_ttl_hours": 168, "max_ttl_hours": 168, "require_secret": "none",
+     "default_ttl_hours": 168, "max_ttl_hours": 336, "require_secret": "none",
      "max_uses_cap": None, "auto_enroll_new_users": True, "allowed_targets": list(_ALL_TARGETS)},
     {"name": "Client delivery", "description": "Password-protected link to a file or folder for a client — expires after 30 days.",
      "border_color": "blue", "icon": "link", "min_token_len": 20,
-     "default_ttl_hours": 720, "max_ttl_hours": 720, "require_secret": "password",
+     "default_ttl_hours": 720, "max_ttl_hours": 1440, "require_secret": "password",
      "password_min_len": 8, "password_require_alnum": True, "max_uses_cap": None,
      "auto_enroll_new_users": True, "allowed_targets": ["file", "folder"]},
     {"name": "Confidential", "description": "Long link to a note, file or folder — password-protected, one view, expires in 1 day.",
      "border_color": "red", "icon": "lock", "min_token_len": 20,
-     "default_ttl_hours": 24, "max_ttl_hours": 24, "require_secret": "password",
+     "default_ttl_hours": 24, "max_ttl_hours": 48, "require_secret": "password",
      "password_min_len": 8, "password_require_alnum": True, "max_uses_cap": 1,
      "auto_enroll_new_users": True, "allowed_targets": list(_ALL_TARGETS)},
 )
