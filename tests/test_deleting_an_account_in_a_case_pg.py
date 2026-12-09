@@ -23,6 +23,10 @@ whoever confirms or undoes, as one who may not act (403). Without the reading ag
 person who was gone, or met the auditor's key, or the step's own (the confirmer, the audit row), as an error (a
 500).
 
+And a step that takes no turn (saying a hold is still needed, releasing it, closing its case): the administrator
+who takes it is deleted just before it writes. Its rows naming them meet the users key, and the step is refused as
+one by an administrator who is not able (403), with nothing written, where the key's refusal came out as an error.
+
 The deletions run as processes of their own, as web workers would; the steps run here.
 tests/test_deleting_a_case_auditor.py, tests/test_cases.py and tests/test_legal_holds.py cover the rest offline.
 """
@@ -39,9 +43,10 @@ import time
 import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import sessionmaker
 
 from _bare_api_env import set_bare_api_env
@@ -59,6 +64,7 @@ _PG_NAME = "dvhx-pg-casedelete-" + secrets.token_hex(4)
 _PG_PW = secrets.token_hex(16)
 TURN_CLASS, TURN_KEY = legal_holds.HOLD_TURN
 NOW = datetime(2026, 12, 8, 9, 0)
+_REQUEST = SimpleNamespace(headers={}, client=None)
 
 
 @pytest.fixture(scope="module")
@@ -551,3 +557,109 @@ def test_a_hold_step_that_waits_for_the_deletion_of_someone_else_is_made(pg_url,
     action = "hold_confirmed" if how == "confirm" else "hold_release_undone"
     assert _hold_as_it_is(pg_url, case_id) == (ids["bea"] if how == "confirm" else ids["root"], False,
                                                [(action, ids["bea"])])
+
+
+# --------------------------------------------------------------------------- a step that takes no turn
+
+def _deleted_as_the_step_writes(url, tmp_path, engine, target, root):
+    """Just before the step's first statement that writes (its checks made, nothing of it written), an
+    administrator's deletion of ``target`` (the real route, in a process of its own) runs to its end. Returns a record
+    whose ``answer`` is the deletion's."""
+    state = {}
+
+    def first_write(_conn, _cursor, statement, _parameters, _context, _executemany):
+        if "answer" not in state and statement.lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE")):
+            state["answer"] = _answer(_delete(url, tmp_path, target, root))
+    event.listen(engine, "before_cursor_execute", first_write)
+    state["stop"] = lambda: event.remove(engine, "before_cursor_execute", first_write)
+    return state
+
+
+def _a_proposal(url, ids):
+    """ann's proposal of the auditor right for uma, as proposing writes it; its id."""
+    from app.core import auditor_rights
+    db = sessionmaker(bind=create_engine(url))()
+    try:
+        grant = auditor_rights.propose(db, db.get(m.User, ids["uma"]), proposer=db.get(m.User, ids["ann"]))
+        db.commit()
+        return grant.id
+    finally:
+        db.get_bind().dispose()
+        db.close()
+
+
+def _no_turn_step(how, target, by, db):
+    from app.api import compliance_router as cr
+    reason = cr.Reason(reason="The claim was withdrawn.")
+    if how == "still_needed":
+        return cr.review_hold(target, current_user=by, db=db)
+    if how == "release":
+        return cr.release_hold(target, reason, _REQUEST, current_user=by, db=db)
+    return cr.reject_auditor_grant(target, reason, _REQUEST, current_user=by, db=db)
+
+
+def _as_it_is(url, how, target):
+    """What the step changes: for a hold step, _hold_as_it_is and the case's status; for turning a proposal down,
+    the grant's status and the (action, user) of the audit rows about its holder since the proposal."""
+    if how != "reject":
+        engine = create_engine(url)
+        try:
+            with engine.begin() as c:
+                status = c.execute(text("SELECT status FROM compliance_cases WHERE id = :c"), {"c": target}).scalar()
+        finally:
+            engine.dispose()
+        return _hold_as_it_is(url, target) + (status,)
+    engine = create_engine(url)
+    try:
+        with engine.begin() as c:
+            status, holder = c.execute(text("SELECT status, user_id FROM auditor_grants WHERE id = :g"),
+                                       {"g": target}).one()
+            rows = c.execute(text("SELECT action, user_id FROM audit_logs WHERE resource_id = :u AND action <> "
+                                  "'auditor_grant_proposed' ORDER BY action"), {"u": str(holder)}).all()
+        return status, [tuple(r) for r in rows]
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.docker
+@pytest.mark.parametrize("gone", ["bea", "cy"], ids=["the_caller", "someone_else"])
+@pytest.mark.parametrize("how", ["still_needed", "release", "reject"])
+def test_a_step_that_takes_no_turn_whose_caller_is_deleted_as_it_writes_is_refused(pg_url, tmp_path, monkeypatch,
+                                                                                     quiet, how, gone):
+    """bea, an administrator, says ann's hold is still needed (or releases it, or turns down ann's proposal of the
+    auditor right for uma): steps that take no turn of holds and deletions. Just before the step writes, root
+    deletes bea's account; the step's rows naming bea then meet the users key, and the step is refused as one by an
+    administrator who is not able (403), with nothing written. Before, the key's refusal came out as an error (a
+    500). Mutation: the catch taken out of the compliance routes' _caller_kept: caught. The control: cy's account
+    deleted at that moment instead; the step is made."""
+    from fastapi import HTTPException
+    from app.api import compliance_router as cr
+    monkeypatch.setattr(legal_holds, "utcnow", lambda: NOW + timedelta(days=2))
+    monkeypatch.setattr(cr, "STEP_UP_HOLD_DECIDE", lambda db_, user, request: None)
+    monkeypatch.setattr(cr, "STEP_UP_GRANT_APPROVE", lambda db_, user, request: None)
+    ids = _step_people(pg_url)
+    target = _a_proposal(pg_url, ids) if how == "reject" else _a_hold(pg_url, ids, released=False)
+    before = _as_it_is(pg_url, how, target)
+    engine = create_engine(pg_url)
+    db = sessionmaker(bind=engine)()
+    state = _deleted_as_the_step_writes(pg_url, tmp_path, engine, ids[gone], ids["root"])
+    try:
+        try:
+            _no_turn_step(how, target, db.get(m.User, ids["bea"]), db)
+            outcome = "made"
+        except HTTPException as refused:
+            outcome = (refused.status_code, refused.detail)
+    finally:
+        state["stop"]()
+        db.close()
+        engine.dispose()
+    assert state.get("answer") == {"status": 200}, state
+    if gone == "bea":
+        assert outcome == (403, {"reason": "not_able", "text": legal_holds.text("not_able")}), outcome
+        assert _as_it_is(pg_url, how, target) == before
+        return
+    assert outcome == "made", outcome
+    made = {"still_needed": (None, False, [("hold_reviewed", ids["bea"])], "hold_only"),
+            "release": (None, True, [("hold_released", ids["bea"])], "closed"),
+            "reject": ("rejected", [("auditor_grant_rejected", ids["bea"])])}
+    assert _as_it_is(pg_url, how, target) == made[how]
