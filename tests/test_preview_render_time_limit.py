@@ -323,7 +323,10 @@ def test_no_more_render_processes_run_at_once_than_there_are_places(monkeypatch)
 
 def test_a_render_that_waited_for_a_place_still_has_its_whole_time_limit(monkeypatch):
     """The time limit starts with the render's own process: a wait for a place does not use it up, so an ordinary
-    file behind a slow one renders as before."""
+    file behind a slow one renders as before. Both have the server's own limit: the ordinary one waits for about all
+    of it, so a limit counted from the call would leave it none, and its own process, started on a host as loaded as
+    a full test run makes it, has as long as it has on a server."""
+    limit = pr.PREVIEW_RENDER_TIME_LIMIT_SECONDS
     places = _set_places(monkeypatch, 1)
     started = _record_processes(monkeypatch)
     case = next(case for case in ORDINARY if case["name"] == "readme.md")
@@ -331,7 +334,7 @@ def test_a_render_that_waited_for_a_place_still_has_its_whole_time_limit(monkeyp
 
     def slow():
         try:
-            pr.render_preview_document_within_limit(SLOW, "slow.md", time_limit=2.0)
+            pr.render_preview_document_within_limit(SLOW, "slow.md", time_limit=limit)
         except pr.PreviewNotAvailable as exc:
             outcome["slow"] = exc
 
@@ -343,16 +346,18 @@ def test_a_render_that_waited_for_a_place_still_has_its_whole_time_limit(monkeyp
             time.sleep(0.01)
         assert started, "the slow render did not start"
         began = time.monotonic()
-        document, kind = pr.render_preview_document_within_limit(case["markdown"], case["name"], time_limit=2.0)
+        # Its wait for the place is about as long as the default wait limit, which is not what this test is about.
+        document, kind = pr.render_preview_document_within_limit(case["markdown"], case["name"], time_limit=limit,
+                                                                 wait_limit=limit + 30)
         took = time.monotonic() - began
-        holder.join(2.0 + MARGIN)
+        holder.join(limit + MARGIN)
         assert not holder.is_alive()
     finally:
         _stop_left_over(started)
         holder.join(10)
     assert isinstance(outcome.get("slow"), pr.PreviewNotAvailable)
     assert kind == "markdown" and document.encode("utf-8") == case["document"].encode("utf-8")
-    assert took >= 1.5, f"the ordinary render did not wait for the slow one's place ({took} s)"
+    assert took >= 0.75 * limit, f"the ordinary render did not wait for the slow one's place ({took} s)"
     assert len(started) == 2 and not any(_still_running(process) for process in started)
     _assert_place_given_back(places)
 
