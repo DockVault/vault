@@ -104,7 +104,7 @@ function link(extra) {
 """
 
 _SHIPPED = ("_el", "_mbFromBytes", "_mbShown", "_rcExpiryText", "_rcRetentionText",
-            "_rcRetentionEditor", "openReceiverInfoModal", "renderReceiverVaults")
+            "_rcRetentionEditor", "openReceiverInfoModal", "renderReceiverVaults", "_pausedByPlanTip")
 
 
 def _run(scenario):

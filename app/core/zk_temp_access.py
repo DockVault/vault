@@ -11,9 +11,8 @@ import json
 
 from sqlalchemy import or_, select
 
+from app.core.admin_power import acts_as_admin
 from app.core.models import (
-    RoleEnum,
-    SystemSetting,
     TempCredentialVaultAccess,
     TemporaryCredential,
     Vault,
@@ -41,16 +40,8 @@ def temp_zk_policy_allows(db) -> bool:
     authorization path.  The existing policy intentionally defaults ZK temporary
     access to allowed and only an explicit ``False`` disables it.
     """
-    row = db.query(SystemSetting).filter(SystemSetting.key == "global").first()
-    raw = row.value if row is not None else {}
-    if not isinstance(raw, dict):
-        raw = {}
-    return effective_policy(raw)["temp_cred_allow_zk_vaults"]
-
-
-def _is_admin(user) -> bool:
-    role = getattr(user, "role", None)
-    return role == RoleEnum.ADMIN or getattr(role, "value", role) == "admin"
+    from app.core import settings_store
+    return effective_policy(settings_store.global_settings(db))["temp_cred_allow_zk_vaults"]
 
 
 def _member_permissions(db, vault, user_id):
@@ -155,7 +146,7 @@ def zk_grant_has_key_authority(db, user, vault, caps=None, *, legacy=False) -> b
     # readable one; ``change_permissions`` needs the Manager authority the real grant/rekey
     # operation uses, which a global admin supplies on top of any existing membership.
     can_read = owner or bool(member and member.read_permission)
-    can_manage = owner or bool(member and (member.manage_permission or _is_admin(user)))
+    can_manage = owner or bool(member and (member.manage_permission or acts_as_admin(user)))
     return ("vault.see_files" in cap_set and can_read) or (
         "vault.change_permissions" in cap_set and can_manage
     )

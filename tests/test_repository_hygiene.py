@@ -224,21 +224,32 @@ def test_the_security_policy_states_the_lines_the_tags_and_the_support_rule():
     newest = max(lines, key=_line_key)
     older = sorted((line for line in lines if line != newest), key=_line_key, reverse=True)
     table = policy[policy.index("| Release line | Supported |"):].split("\n\n", 1)[0].splitlines()
+    # From 0.37 on (NEWEST_ONLY_FROM in .github/scripts/upgrade_matrix.py), a line ended the day the next line
+    # shipped, and its row says so; the lines 0.36.0 followed keep the day it gave them.
+    ordered = sorted(lines, key=_line_key)
+
+    def row(line):
+        until = lines[line]["security_fixes_until"]
+        following = ordered[ordered.index(line) + 1]
+        if _line_key(following) >= (0, 37):
+            return f"| {line}.x | No. Ended on {until}, when {following}.0 shipped. |"
+        return f"| {line}.x | Yes, until {until} |"
     assert table == (["| Release line | Supported |", "|---|---|", f"| {newest}.x, the latest line | Yes |"]
-                     + [f"| {line}.x | Yes, until {lines[line]['security_fixes_until']} |" for line in older]
+                     + [row(line) for line in older]
                      + ["| 0.32.x and earlier | No. Upgrade to the latest release. |"])
     # The row it replaces read "The minor line before the latest, 0.33.x and later lines only".
     assert "0.33.x and later lines only" not in policy
     # One sentence states the rule; the matrix's dates, the validator and the host tool follow it.
-    assert ("From 0.36.0 on, only the latest release line receives security fixes: when the next minor release "
-            "ships, the line before it has 30 more days to upgrade, and is end-of-life after that.") in flat
+    assert ("Until 1.0, only the newest release is supported: when a new release ships, earlier ones receive no "
+            "more fixes from that day. Longer support periods start after 1.0.") in flat
+    assert "30 more days" not in flat
     assert "This replaces the six months of security fixes each line from 0.33 on was given before." in flat
     assert "until six months after the next minor release" not in flat
     assert flat.count("reach their end") == 1
     if _line_key(newest) >= (0, 36):       # ONE_LINE_FROM in .github/scripts/upgrade_matrix.py
         # From the release of 0.36.0, every line before it ends on one day, which the paragraph names as the table
         # does, and no fix is promised to an older line.
-        (ends,) = {lines[line]["security_fixes_until"] for line in older}
+        (ends,) = {lines[line]["security_fixes_until"] for line in older if _line_key(line) < (0, 36)}
         assert (f"0.33.x, 0.34.x and 0.35.x, which were supported side by side, all reach their end on {ends}, 30 "
                 "days after 0.36.0 shipped, instead of 2027-05-09 (0.33.x) and 2027-05-17 (0.34.x).") in flat
         assert "Low findings are fixed in the next regular release. We will keep you informed" in flat
@@ -262,8 +273,9 @@ def test_the_readme_and_the_maintenance_guide_state_the_support_rule_once():
     # points there, so a change of the rule is one sentence each in the policy, the README and the host tool.
     readme = _public("README.md")
     guide = _public("docs/guides/maintenance-releases.md")
-    assert ("From\n0.36.0 on, only the newest line receives security fixes, and when the next minor release ships, "
-            "the\nline before it has 30 more days to upgrade.") in readme
+    assert ("Until\n1.0, only the newest release is supported: when a new release ships, earlier ones receive no more\n"
+            "fixes from that day. Longer support periods start after 1.0.") in readme
+    assert "30 more days" not in readme and "30 days" not in guide.split("## Release lines", 1)[0]
     assert "six months" not in readme and "six months" not in guide
     assert "security fixes" not in guide.split("## Release lines", 1)[0]
     assert "is set by [SECURITY.md](../../.github/SECURITY.md)" in guide

@@ -37,6 +37,8 @@ def _sqlite_models():
         __tablename__ = "ss_probe"
         key = sa.Column(sa.String, primary_key=True)
         value = sa.Column(sa.JSON)
+        updated_at = sa.Column(sa.DateTime)
+        version = sa.Column(sa.BigInteger)
 
     engine = sa.create_engine("sqlite:///:memory:")
     Base.metadata.create_all(engine)

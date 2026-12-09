@@ -54,17 +54,24 @@ def in_api_container(source: str, *, check=True) -> subprocess.CompletedProcess:
 
 @contextmanager
 def second_admin(admin, *, independent=False):
-    """Another administrator account, signed in. Deleted afterwards. ``independent``: made one that may
-    approve the session's administrator's changes, and have its own approved by it (make_independent)."""
+    """Another administrator account, signed in. Deleted afterwards, also when making it independent or signing
+    it in fails; a deletion that is refused fails the test, unless something else failed first (that failure is
+    the one reported). ``independent``: made one that may approve the session's administrator's changes, and have
+    its own approved by it (make_independent)."""
     account = admin.create_user(role="admin")
-    if independent:
-        make_independent(account["id"])
-    client = ApiClient(BASE_URL)
-    client.login(account["_username"], account["_password"])
+    done = False
     try:
+        if independent:
+            make_independent(account["id"])
+        client = ApiClient(BASE_URL)
+        client.login(account["_username"], account["_password"])
         yield account, client
+        done = True
     finally:
-        admin.delete_user(account["id"])
+        gone = admin.delete_user(account["id"])
+        if done:
+            assert gone.status_code in (200, 204, 404), (
+                f"the administrator {account['_username']} was not removed: {gone.status_code} {gone.text[:300]}")
 
 
 def make_independent(admin_id, *, days=15):

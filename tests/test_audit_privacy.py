@@ -224,6 +224,26 @@ def _returned_dicts(trees):
     return out
 
 
+def _kwargs_returners(trees):
+    """function name -> its named parameters, for every function that takes ``**kwargs`` and returns them as part of
+    a dict (``return {"key": v, **extra}``): what a call to it is given as keyword arguments, other than the named
+    ones, is in the dict it returns, so where that dict is a write's details those are detail keys."""
+    out = {}
+    for tree in trees.values():
+        for fn in ast.walk(tree):
+            if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) or not fn.args.kwarg:
+                continue
+            assigned = _assigned(fn)
+            for node in ast.walk(fn):
+                if not isinstance(node, ast.Return) or node.value is None:
+                    continue
+                value = node.value
+                dicts = assigned.get(value.id, []) if isinstance(value, ast.Name) else [value]
+                if any(_names_in(d, fn.args.kwarg.arg) for d in dicts):
+                    out[fn.name] = {a.arg for a in fn.args.posonlyargs + fn.args.args + fn.args.kwonlyargs}
+    return out
+
+
 def _paths(node, prefix=""):
     """Every key path a dict expression spells out (``key``, ``parent.key``)."""
     if isinstance(node, ast.Dict):
@@ -263,6 +283,7 @@ def detail_paths(trees, root=ROOT):
     wrappers = _wrappers(trees)
     kwargs_wrappers, imports = _kwargs_wrappers(trees, wrappers, root)
     returned = _returned_dicts(trees)
+    returners = _kwargs_returners(trees)
     found = collections.defaultdict(set)
     for path, tree in trees.items():
         for fn in ast.walk(tree):
@@ -297,11 +318,30 @@ def detail_paths(trees, root=ROOT):
                     elif isinstance(node, ast.IfExp):
                         todo += [node.body, node.orelse]
                     elif isinstance(node, ast.Call) and getattr(node.func, "id", getattr(node.func, "attr", None)) in returned:
-                        # A helper's result passed as the details: the dicts it returns.
-                        todo += returned[getattr(node.func, "id", None) or node.func.attr]
+                        # A helper's result passed as the details: the dicts it returns, and the keyword arguments
+                        # it is given when it returns them among its own keys (``**extra``).
+                        helper = getattr(node.func, "id", None) or node.func.attr
+                        todo += returned[helper]
+                        where = f"{path.relative_to(root).as_posix()}:{call.lineno}"
+                        for kw in node.keywords if helper in returners else ():
+                            if kw.arg is None:
+                                for key in _paths(kw.value):
+                                    found[key].add(where)
+                            elif kw.arg not in returners[helper]:
+                                found[kw.arg].add(where)
+                                for key in _paths(kw.value, kw.arg + "."):
+                                    found[key].add(where)
                     else:
                         if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "dict":
                             todo += node.args
+                            spread = [kw.value for kw in node.keywords if kw.arg is None]
+                        elif isinstance(node, ast.Dict):
+                            spread = [v for k, v in zip(node.keys, node.values) if k is None]
+                        else:
+                            spread = []
+                        # A local or a helper's result spread in (``{**base, "key": v}``, ``dict(**helper())``):
+                        # followed as the details themselves, to what the name is given or the helper returns.
+                        todo += [v for v in spread if isinstance(v, (ast.Name, ast.Call))]
                         for key in _paths(node):
                             found[key].add(f"{path.relative_to(root).as_posix()}:{call.lineno}")
     return found
@@ -322,6 +362,44 @@ def test_every_detail_key_a_call_site_writes_is_classified():
     assert _spreads_into_a_write(_trees()) == []
     # A file name kept as written is only ever an Email Studio image's: a vault's file names are file_name.
     assert {w.split(":")[0] for w in paths["filename"]} == {"app/api/email_studio_router.py"}
+    # A key a call spreads into a helper that returns it among the details: a case file opened as a preview.
+    assert any(w.startswith("app/core/case_access.py:") for w in paths["preview"]), paths.get("preview")
+    # A helper's result spread into the details: a chain restore's changes.
+    assert any(w.startswith("app/core/audit_chain_restore.py:") for w in paths["resealed"]), paths.get("resealed")
+
+
+def test_the_scan_reads_keys_spread_into_the_details_by_a_helper_or_from_a_local(tmp_path):
+    source = textwrap.dedent('''
+        def build(found, *, note=None, **extra):
+            details = {"base_made_up": 1, **extra}
+            return details
+
+        def build_inline(found, **more):
+            return {"inline_base_made_up": 1, **more}
+
+        def keeps_its_own(found, **extra):
+            return {"own_base_made_up": 1}
+
+        def changes(a):
+            return {"returned_made_up": a}
+
+        def route(db, c):
+            AuditLogger(db).log_action(action="x", status="success", details=build(
+                1, note=2, keyword_made_up={"nested_made_up": 3}, **({"spread_made_up": 4} if c else {})))
+            AuditLogger(db).log_action(action="y", status="success", details=build_inline(1, inline_made_up=5))
+            AuditLogger(db).log_action(action="z", status="success", details=keeps_its_own(1, not_a_detail=6))
+
+        def spreads(db):
+            d = {"local_made_up": 1}
+            d["stepped_made_up"] = 2
+            AuditLogger(db).log_action(action="v", status="success", details={**d, "literal_made_up": 3})
+            AuditLogger(db).log_action(action="w", status="success", details={"next_to_made_up": 4, **changes(5)})
+    ''')
+    found = detail_paths({tmp_path / "fake.py": ast.parse(source)}, root=tmp_path)
+    assert set(found) == {"base_made_up", "keyword_made_up", "keyword_made_up.nested_made_up", "spread_made_up",
+                          "inline_base_made_up", "inline_made_up", "own_base_made_up",
+                          "local_made_up", "stepped_made_up", "literal_made_up", "next_to_made_up",
+                          "returned_made_up"}
 
 
 def test_the_scan_finds_a_key_through_a_variable_and_a_wrapper_and_reports_it(tmp_path):

@@ -12,7 +12,7 @@ import subprocess
 
 import pytest
 
-from conftest import ApiClient, unique
+from conftest import ApiClient, audiences_of_a_tag, to_its_people, unique
 
 _DB = os.environ.get("VAULT_DB_CONTAINER", "vault-db")
 
@@ -44,7 +44,8 @@ def sharing(admin):
 
 
 def _tag(admin, **over):
-    body = {"name": unique("pvtag"), "auto_enroll_new_users": True, "allowed_audiences": ["anyone_internal"],
+    body = {"name": unique("pvtag"), "auto_enroll_new_users": True,
+            "allowed_audiences": audiences_of_a_tag("anyone_internal"),
             "max_recipients_cap": 10, "max_downloads_cap": 5, "allow_view_only": True}
     body.update(over)
     r = admin.post("/share-tags", json=body)
@@ -52,10 +53,10 @@ def _tag(admin, **over):
     return r.json()
 
 
-def _share(admin, vault, tag, **over):
+def _share(admin, vault, tag, *people, **over):
     body = {"vault_id": vault["id"], "tag_id": tag["id"], "target_type": "vault", "claim_audience": "anyone_internal"}
     body.update(over)
-    r = admin.post("/shares", json=body)
+    r = admin.post("/shares", json=to_its_people(body, *people))
     assert r.status_code == 200, r.text
     return r.json()
 
@@ -92,11 +93,11 @@ def test_a_stranger_and_a_credential_without_download_are_refused(admin, temp_va
         admin.post(f"/temp-creds/{cred['temp_username']}/delete")
 
 
-def test_a_view_only_recipient_previews_and_never_downloads(admin, sharing, temp_user_client):
+def test_a_view_only_recipient_previews_and_never_downloads(admin, sharing, temp_user, temp_user_client):
     vault = admin.create_vault(name=unique("vo"))
     try:
         fid = _upload(admin, vault["id"], "deck.txt", b"the deck")
-        share = _share(admin, vault, _tag(admin), view_only=True)
+        share = _share(admin, vault, _tag(admin), temp_user["id"], view_only=True)
         assert temp_user_client.post("/shares/claim", json={"token": share["link_token"]}).status_code == 200
         before = _actions(fid)
         p = temp_user_client.get(f"/vaults/{vault['id']}/files/{fid}/preview")
@@ -113,11 +114,11 @@ def test_a_view_only_recipient_previews_and_never_downloads(admin, sharing, temp
         admin.delete_vault(vault["id"])
 
 
-def test_previews_and_downloads_have_separate_budgets_under_one_cap(admin, sharing, temp_user_client):
+def test_previews_and_downloads_have_separate_budgets_under_one_cap(admin, sharing, temp_user, temp_user_client):
     vault = admin.create_vault(name=unique("cap"))
     try:
         fid = _upload(admin, vault["id"], "once.txt", b"once")
-        share = _share(admin, vault, _tag(admin), max_downloads=1)
+        share = _share(admin, vault, _tag(admin), temp_user["id"], max_downloads=1)
         assert temp_user_client.post("/shares/claim", json={"token": share["link_token"]}).status_code == 200
         base = f"/vaults/{vault['id']}/files/{fid}"
         assert temp_user_client.get(base + "/preview").status_code == 200
@@ -134,11 +135,11 @@ def test_previews_and_downloads_have_separate_budgets_under_one_cap(admin, shari
         admin.delete_vault(vault["id"])
 
 
-def test_an_unlimited_share_counts_nothing(admin, sharing, temp_user_client):
+def test_an_unlimited_share_counts_nothing(admin, sharing, temp_user, temp_user_client):
     vault = admin.create_vault(name=unique("free"))
     try:
         fid = _upload(admin, vault["id"], "free.txt", b"free")
-        share = _share(admin, vault, _tag(admin, max_downloads_cap=None))  # no cap from the tag either
+        share = _share(admin, vault, _tag(admin, max_downloads_cap=None), temp_user["id"])  # no cap from the tag either
         assert share["max_downloads"] is None, share
         assert temp_user_client.post("/shares/claim", json={"token": share["link_token"]}).status_code == 200
         for _ in range(3):

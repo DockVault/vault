@@ -189,10 +189,8 @@ def set_brand_overrides(db, updates: Dict[str, Any] = None, remove_keys=None) ->
             brand.pop(key, None)  # empty/None -> clear the override
     for key in (remove_keys or []):
         brand.pop(key, None)
-    if row is None:
-        db.add(SystemSetting(key=BRAND_SETTINGS_KEY, value=brand))
-    else:
-        row.value = brand  # reassign so SQLAlchemy flags the JSON column dirty
+    from app.core import settings_store
+    settings_store.write(db, BRAND_SETTINGS_KEY, brand)
 
 
 def merge_branding(base: BrandingConfig, overrides: Dict[str, Any]) -> BrandingConfig:

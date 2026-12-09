@@ -3,7 +3,10 @@
 sealed as it was then (and a copy to the address before a recent administrator's change), the sender's retries
 after 1, 5 and 15 minutes, the failure that raises an alert, and a row a crash left behind that a later pass sends.
 test_owner_notices_live.py does the same on a running stack, with a real SMTP server."""
+import contextvars
+import sys
 import threading
+import time
 import uuid
 from datetime import datetime, timedelta
 from types import SimpleNamespace
@@ -25,6 +28,7 @@ from app.core.security import open_case_field  # noqa: E402
 pytestmark = pytest.mark.unit
 
 NOW = datetime(2026, 11, 2, 10, 0)
+SHIPPED_TURN_WAIT = on.TURN_WAIT_SECONDS   # before any fixture sets it to 0
 OLD = timedelta(days=400)
 TEXT = dict(purpose="litigation_hold", legal_basis="legal_obligation",
             justification="Preserve the records named in the claim served on 2026-10-30.",
@@ -441,6 +445,378 @@ def test_the_sender_runs_on_a_thread_of_its_own_started_by_the_web_process(monke
     assert "owner_notices.start()" in source
     loop = inspect.getsource(api_server.cleanup_expired_sessions)
     assert "owner_notices" not in loop and "send_due" not in loop
+
+
+# --------------------------------------------------------------------------- a process that serves its wakes
+
+@pytest.fixture
+def serving(monkeypatch):
+    """This process runs no loop and serves its wakes, as the administration on demand does."""
+    monkeypatch.setattr(on, "_serving_wakes", True)
+    monkeypatch.setattr(on, "_thread", None)
+    monkeypatch.setattr(on, "_drainer", None)
+    monkeypatch.setattr(on, "TURN_WAIT_SECONDS", 0)
+    on._wake.clear()
+    yield
+    drainer = on._drainer
+    if isinstance(drainer, threading.Thread) and drainer.ident is not None:
+        drainer.join(timeout=5)
+    on._wake.clear()
+
+
+def _settled(timeout: float = 5.0) -> bool:
+    """Whether the passes a wake started have ended (within ``timeout``)."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        drainer = on._drainer
+        if drainer is None:
+            return True
+        drainer.join(timeout=0.05)
+    return on._drainer is None
+
+
+def _real_pass(made, sent, record=None):
+    """The sender's own pass on the test's database and channel, as the thread a wake starts runs it."""
+    real = on._send_pass
+
+    def pass_here():
+        left = real(made[0], engine=made[1], now=lambda: NOW, send=sent)
+        if record is not None:
+            record.append((threading.current_thread().name, left))
+        return left
+    return pass_here
+
+
+def test_a_step_committed_where_wakes_are_served_is_sent_at_once_on_a_thread_of_its_own(made, db, people, serving,
+                                                                                        monkeypatch):
+    sent, passes = Sent(), []
+    monkeypatch.setattr(on, "_send_pass", _real_pass(made, sent, passes))
+    case = _place(db, people.ada, [people.v1])   # its commit wakes the sender
+    assert _settled()
+    assert sent.messages == [("olga@example.test", on.HOLD_PLACED, case.number)]
+    assert passes == [("owner-notices-wake", [on.SENT])]
+    db.expire_all()
+    assert [row.status for row in _outbox(db)] == [on.SENT]
+
+
+def test_a_wake_that_finds_the_turn_taken_asks_again_and_sends_once_it_is_free(made, db, people, serving,
+                                                                               monkeypatch):
+    sent, passes = Sent(), []
+    pass_here = _real_pass(made, sent, passes)
+
+    def the_other_sender_finishes():
+        left = pass_here()
+        if len(passes) == 2:
+            on._local_turn.release()      # the pass that held the turn ends
+        return left
+    monkeypatch.setattr(on, "_send_pass", the_other_sender_finishes)
+    assert on._local_turn.acquire(blocking=False)   # another sender holds the turn
+    try:
+        case = _place(db, people.ada, [people.v1])
+        assert _settled()
+    finally:
+        if len(passes) < 2:
+            on._local_turn.release()
+    assert [left for _name, left in passes] == [None, None, [on.SENT]]
+    assert sent.messages == [("olga@example.test", on.HOLD_PLACED, case.number)]
+
+
+def test_a_wake_that_never_gets_the_turn_leaves_the_row_for_the_next_pass(made, db, people, serving, monkeypatch):
+    sent, passes, real = Sent(), [], on._send_pass
+    monkeypatch.setattr(on, "_send_pass", _real_pass(made, sent, passes))
+    assert on._local_turn.acquire(blocking=False)   # another sender holds the turn throughout
+    try:
+        case = _place(db, people.ada, [people.v1])
+        assert _settled()
+    finally:
+        on._local_turn.release()
+    assert [left for _name, left in passes] == [None] * on.TURN_TRIES and on.TURN_TRIES > 1
+    db.expire_all()
+    (row,) = _outbox(db)
+    assert row.status == on.PENDING and row.attempts == 0 and sent.messages == []
+    monkeypatch.setattr(on, "_send_pass", real)
+    assert _pass(made, NOW, sent) == [on.SENT], "the next pass (the poll's) sends it"
+    assert sent.messages == [("olga@example.test", on.HOLD_PLACED, case.number)]
+
+
+def test_a_wake_asks_for_the_turn_again_half_a_second_apart(monkeypatch, serving):
+    slept = []
+    monkeypatch.setattr(on, "TURN_WAIT_SECONDS", SHIPPED_TURN_WAIT)
+    monkeypatch.setattr(on, "time", SimpleNamespace(sleep=slept.append, monotonic=time.monotonic))
+    monkeypatch.setattr(on, "_send_pass", lambda: None)   # the turn stays another's
+    on.wake()
+    assert _settled()
+    assert SHIPPED_TURN_WAIT == 0.5 and slept == [0.5] * (on.TURN_TRIES - 1), slept
+
+
+def test_wakes_during_a_pass_add_one_more_pass_on_the_same_thread(monkeypatch, serving):
+    threads = []
+
+    def pass_here():
+        threads.append(threading.current_thread())
+        if len(threads) == 1:
+            on.wake()
+            on.wake()                     # two more commits while this pass runs
+        return []
+    monkeypatch.setattr(on, "_send_pass", pass_here)
+    on.wake()
+    assert _settled()
+    assert len(threads) == 2 and threads[0] is threads[1]
+
+
+def test_a_pass_that_breaks_ends_and_the_next_wake_starts_another(monkeypatch, serving, capsys):
+    calls = []
+
+    def breaks():
+        calls.append("broke")
+        raise OSError("the database is unreachable")
+    monkeypatch.setattr(on, "_send_pass", breaks)
+    on.wake()
+    assert _settled() and calls == ["broke"]
+    assert "the owner notices' sender failed (OSError)" in capsys.readouterr().out
+    monkeypatch.setattr(on, "_send_pass", lambda: calls.append("sent") or [])
+    on.wake()
+    assert _settled() and calls == ["broke", "sent"]
+
+
+def test_where_the_loop_runs_a_wake_is_left_to_it(monkeypatch, serving):
+    stop = threading.Event()
+    loop = threading.Thread(target=stop.wait, args=(5,), daemon=True)
+    loop.start()
+    monkeypatch.setattr(on, "_thread", loop)
+    called = []
+    monkeypatch.setattr(on, "_send_pass", lambda: called.append(1))
+    try:
+        on.wake()
+        assert on._drainer is None and called == [] and on._wake.is_set()
+    finally:
+        stop.set()
+        loop.join(timeout=5)
+
+
+def test_a_wake_starts_no_pass_where_wakes_are_not_served(db, people, monkeypatch):
+    monkeypatch.setattr(on, "_thread", None)
+    monkeypatch.setattr(on, "_drainer", None)
+    called = []
+    monkeypatch.setattr(on, "_send_pass", lambda: called.append(1))
+    assert on._serving_wakes is False, "the web process and the tests leave the sending to the loop"
+    try:
+        _place(db, people.ada, [people.v1])
+        assert on._wake.is_set() and on._drainer is None and called == []
+    finally:
+        on._wake.clear()
+
+
+def test_starting_the_loop_where_wakes_are_served_does_not_lock_up(monkeypatch, serving):
+    class Idle:
+        """A thread that never runs: start() then wakes with no loop alive."""
+
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def start(self):
+            pass
+
+        def is_alive(self):
+            return False
+    done = threading.Event()
+    runner = threading.Thread(target=lambda: (on.start(poll=0.01), done.set()), daemon=True)
+    monkeypatch.setattr(on, "threading", SimpleNamespace(Thread=Idle))
+    runner.start()
+    assert done.wait(5), "start() and the wake it sends wait on each other"
+    assert isinstance(on._drainer, Idle), "start()'s wake, with no loop alive, went on to start a pass"
+
+
+def test_the_pass_says_whether_the_turn_was_its_own(made, db, people):
+    assert on._send_pass(made[0], engine=made[1], now=lambda: NOW, send=Sent()) == [], "its turn, nothing due"
+    _place(db, people.ada, [people.v1])
+    assert on._local_turn.acquire(blocking=False)
+    try:
+        assert on._send_pass(made[0], engine=made[1], now=lambda: NOW, send=Sent()) is None
+        assert _pass(made, NOW, Sent()) == []
+    finally:
+        on._local_turn.release()
+
+
+def test_a_pass_that_cannot_start_leaves_the_next_wake_free_to_start_one(monkeypatch, serving, capsys):
+    class NoThread(threading.Thread):
+        def start(self):
+            raise RuntimeError("can't start new thread")
+    calls = []
+    monkeypatch.setattr(on, "_send_pass", lambda: calls.append(1) or [])
+    monkeypatch.setattr(on, "threading", SimpleNamespace(Thread=NoThread))
+    on.wake()
+    assert on._drainer is None and calls == []
+    assert "the owner notices' sender did not start a pass (RuntimeError)" in capsys.readouterr().out
+    monkeypatch.setattr(on, "threading", threading)
+    on.wake()
+    assert _settled() and calls == [1]
+
+
+def test_a_pass_that_escapes_still_frees_the_next_wake(monkeypatch, serving):
+    class Stop(BaseException):
+        pass
+    calls = []
+
+    def escapes():
+        calls.append("escaped")
+        raise Stop()
+    monkeypatch.setattr(on, "_send_pass", escapes)
+    monkeypatch.setattr(threading, "excepthook", lambda args: None)
+    on.wake()
+    assert _settled() and calls == ["escaped"]
+    monkeypatch.setattr(on, "_send_pass", lambda: calls.append("sent") or [])
+    on.wake()
+    assert _settled() and calls == ["escaped", "sent"]
+
+
+def test_a_wake_just_as_a_pass_ends_gets_a_pass_of_its_own(monkeypatch, serving):
+    """A wake that arrives after the pass's last look at the event, while it is ending: it must not be lost."""
+    passes, late = [], []
+    monkeypatch.setattr(on, "_send_pass", lambda: passes.append(1) or [])
+
+    class LateWake(threading.Event):
+        looked = False
+
+        def is_set(self):
+            answer = super().is_set()
+            if not LateWake.looked:
+                LateWake.looked = True
+                waker = threading.Thread(target=on.wake, daemon=True)
+                late.append(waker)
+                waker.start()
+                waker.join(0.2)        # the ending pass holds the drain lock, so the wake waits for it
+            return answer
+    monkeypatch.setattr(on, "_wake", LateWake())
+    on.wake()
+    deadline = time.monotonic() + 5
+    while not late and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert late, "the pass never looked at the event"
+    late[0].join(5)
+    assert _settled()
+    assert len(passes) == 2, passes
+
+
+@pytest.mark.skipif(sys.version_info < (3, 14), reason="a thread started in a given context needs Python 3.14")
+def test_a_pass_runs_in_a_context_of_its_own_not_the_waking_requests(monkeypatch, serving):
+    request = contextvars.ContextVar("request", default=None)
+    seen = []
+    monkeypatch.setattr(on, "_send_pass", lambda: seen.append(request.get()) or [])
+
+    class Inheriting(threading.Thread):
+        """A thread that starts in a copy of its starter's context, as Python can be told to start every thread."""
+
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, context=contextvars.copy_context(), **kwargs)
+    monkeypatch.setattr(on, "threading", SimpleNamespace(Thread=Inheriting))
+
+    def a_request_commits():
+        request.set("the administrator's request")
+        on.wake()
+    contextvars.Context().run(a_request_commits)
+    assert _settled()
+    assert seen == [None]
+
+
+def test_the_loop_asks_again_for_the_turn_after_a_wake_but_not_at_a_poll(monkeypatch):
+    monkeypatch.setattr(on, "TURN_WAIT_SECONDS", 0)
+    answers, polls = [None, None, [on.SENT]], []
+    monkeypatch.setattr(on, "_send_pass", lambda: answers.pop(0))
+    monkeypatch.setattr(on, "send_due", lambda: polls.append(1) or [])
+    on._wake.set()
+    on._loop_turn(5)                     # a wake while another process holds the turn
+    assert answers == [] and polls == [] and not on._wake.is_set()
+    on._loop_turn(0.01)                  # no wake: the poll's one pass
+    assert polls == [1]
+
+
+def test_a_stop_waits_for_the_pass_under_way_and_starts_no_more(monkeypatch, serving):
+    release, calls = threading.Event(), []
+
+    def slow():
+        calls.append(1)
+        release.wait(5)
+        return []
+    monkeypatch.setattr(on, "_send_pass", slow)
+    on.wake()
+    threading.Timer(0.2, release.set).start()
+    assert on.stop_serving_wakes(timeout=5) is True
+    assert on._drainer is None and on._serving_wakes is False
+    on.wake()
+    assert on._drainer is None and calls == [1]
+
+
+def test_a_stop_gives_up_on_a_pass_that_outlasts_its_wait(monkeypatch, serving):
+    release = threading.Event()
+    monkeypatch.setattr(on, "_send_pass", lambda: release.wait(5) and [])
+    on.wake()
+    try:
+        began = time.monotonic()
+        assert on.stop_serving_wakes(timeout=0.2) is False
+        assert time.monotonic() - began < 2
+    finally:
+        release.set()
+    assert _settled()
+    assert on.stop_serving_wakes() is True, "nothing left: a stop with no pass returns at once"
+
+
+def _admin_lifespan_body():
+    import ast
+    import inspect
+    import textwrap
+    from app.api import api_server
+    return ast.parse(textwrap.dedent(inspect.getsource(api_server._on_demand_administration_lifespan))).body[0].body
+
+
+def test_the_administration_serves_its_wakes_before_it_serves_and_stops_them_as_it_stops(monkeypatch):
+    import ast
+    import inspect
+    from app.api import api_server
+    monkeypatch.setattr(on, "_serving_wakes", False)
+    on.serve_wakes()
+    on.serve_wakes()
+    assert on._serving_wakes is True
+    body = _admin_lifespan_body()
+    serving = next(i for i, stmt in enumerate(body) if any(isinstance(n, ast.Yield) for n in ast.walk(stmt)))
+    starts = [i for i, stmt in enumerate(body) if isinstance(stmt, ast.Expr)
+              and ast.unparse(stmt) == "owner_notices.serve_wakes()"]
+    assert len(starts) == 1 and starts[0] < serving, "at the top level, before the app serves"
+    the_try = body[serving]
+    assert isinstance(the_try, ast.Try)
+    ends = [i for i, stmt in enumerate(the_try.finalbody) if "owner_notices.stop_serving_wakes" in ast.unparse(stmt)]
+    closes = [i for i, stmt in enumerate(the_try.finalbody) if "admin_run.close_now" in ast.unparse(stmt)]
+    assert len(ends) == 1 and len(closes) == 1 and closes[0] < ends[0], "after the record is closed"
+    web = inspect.getsource(api_server.lifespan)
+    assert "serve_wakes" not in web and "stop_serving_wakes" not in web
+
+
+def test_the_host_compliance_tool_sends_the_notices_of_its_step_before_it_exits(made, db, people, monkeypatch):
+    """The host's compliance tool (dockvault.py cases) runs no sender loop: the notices of a step it commits are sent
+    by the pass its commit starts, which the tool waits for before it answers, and it serves no wakes after that.
+    Mutation: dropping serve_wakes from its run leaves the row pending for the web process's next poll: caught."""
+    from app.core import host_compliance as hc
+    monkeypatch.setattr(on, "_serving_wakes", False)
+    monkeypatch.setattr(on, "_thread", None)
+    monkeypatch.setattr(on, "_drainer", None)
+    monkeypatch.setattr(on, "TURN_WAIT_SECONDS", 0)
+    sent, passes, cases = Sent(), [], []
+    monkeypatch.setattr(on, "_send_pass", _real_pass(made, sent, passes))
+
+    def a_step(args):
+        cases.append(_place(db, people.ada, [people.v1]))   # its commit wakes the sender
+        hc._answer({"ok": True}, 0)
+    monkeypatch.setattr(hc, "_run", a_step)
+    on._wake.clear()
+    try:
+        assert hc.run(["list"]) == 0
+    finally:
+        on._wake.clear()
+    assert sent.messages == [("olga@example.test", on.HOLD_PLACED, cases[0].number)]
+    assert passes == [("owner-notices-wake", [on.SENT])]
+    assert on._drainer is None and on._serving_wakes is False
+    db.expire_all()
+    assert [row.status for row in _outbox(db)] == [on.SENT]
 
 
 # --------------------------------------------------------------------------- what a notice says

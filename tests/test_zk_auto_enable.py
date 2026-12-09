@@ -10,6 +10,7 @@ import subprocess
 
 import pytest
 
+from _settings_rows import set_value
 from conftest import create_zk_vault
 
 
@@ -35,10 +36,8 @@ def test_zk_auto_enabled_when_plan_grants(admin):
     entitled tenant creates a ZK vault without ever flipping the admin toggle."""
     original = admin.get("/settings").json().get("zero_knowledge_enabled")
     # Simulate a fresh entitled tenant: drop the explicit override so none is stored.
-    _db_mutate(
-        "UPDATE system_settings SET value = (value::jsonb - 'zero_knowledge_enabled')::json "
-        "WHERE key='global';"
-    )
+    # The stamp moves too, or the stack keeps its copy with the override and never sees it gone.
+    _db_mutate(set_value("(value::jsonb - 'zero_knowledge_enabled')::json"))
     try:
         z = admin.get("/zk-enabled").json()
         assert z["plan_zero_knowledge"] is True         # the plan grants ZK

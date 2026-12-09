@@ -7,8 +7,9 @@ import re
 import pytest
 from playwright.sync_api import Page, expect
 
-from _activity_ui import (activity_admin, failed_sign_in, filter_by_person, login, open_activity,  # noqa: F401
-                          open_activity_with_strip, ready, rows, sign_in, sign_out, summary, total_of)
+from _activity_ui import (PANELS_READ, activity_admin, failed_sign_in, filter_by_person, login,  # noqa: F401
+                          open_activity, open_activity_with_strip, ready, rows, sign_in, sign_out, summary,
+                          total_of)
 from conftest import ApiClient, unique
 
 pytestmark = pytest.mark.ui
@@ -101,6 +102,12 @@ def test_all_stops_at_five_thousand_until_asked_for_more(page: Page, activity_ad
     page.route(re.compile(r"/activity/events\?"), serve)
     login(page, activity_admin)
     open_activity(page)
+    # Only scrolling and the button read here. The page also reads the list by itself: when an answer of the
+    # panels' says the range now starts elsewhere, and on live events. So the panels' counts are refused from here
+    # on (a refused answer reads nothing again) and the page is paused (no live event reads the list).
+    page.route(PANELS_READ, lambda route: route.fulfill(status=500, json={"detail": "The database is busy."}))
+    page.locator("#act-pause").click()
+    expect(page.locator("#act-pause")).to_have_attribute("aria-pressed", "true")
     _size(page, "all")
     expect(page.locator("#activity-summary")).to_have_text("2,500 of 20,000 loaded", timeout=10000)
     page.locator("#activity-rows tr.act-more.is-sentinel").scroll_into_view_if_needed()

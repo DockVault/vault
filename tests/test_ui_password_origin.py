@@ -5,6 +5,7 @@ test_password_origin_live.py covers the API; this checks the page."""
 import pytest
 from playwright.sync_api import Page, expect
 
+from conftest import chosen_by_its_maker
 from _account_change_helpers import psql
 
 pytestmark = pytest.mark.ui
@@ -35,7 +36,7 @@ def _edit(page: Page, user):
 
 
 def test_promoting_warns_then_hands_over_the_link(page: Page, admin, admin_creds):
-    bob = admin.create_user(role="user")          # the administrator chose its password
+    bob = chosen_by_its_maker(admin, admin.create_user(role="user"))   # the administrator chose its password
     try:
         _login(page, admin_creds["username"], admin_creds["password"])
         _edit(page, bob)
@@ -58,7 +59,7 @@ def test_promoting_warns_then_hands_over_the_link(page: Page, admin, admin_creds
 
 
 def test_cancelling_the_warning_changes_nothing(page: Page, admin, admin_creds):
-    bob = admin.create_user(role="user")
+    bob = chosen_by_its_maker(admin, admin.create_user(role="user"))
     try:
         _login(page, admin_creds["username"], admin_creds["password"])
         _edit(page, bob)

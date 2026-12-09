@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import func, and_, or_
 from pydantic import BaseModel, EmailStr, Field
 
+from app.core.admin_power import acts_as_admin, holds_admin_role, is_admin_role
 from app.core.database import get_db
 from app.core.auth_offload import auth_offload_slot, run_offloaded
 from app.core.email_identity import email_in_use, normalize_email
@@ -94,18 +95,11 @@ async def require_admin(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> User:
-    """Dependency to require admin role."""
-    if current_user.role != RoleEnum.ADMIN:
-        # Audit the denial via the single shared helper in api_server (lazy import avoids an
-        # import cycle, matching this module's get_current_user delegation above), so the
-        # /api/user-management/* admin routes are not audit-blind like the api_server ones were.
-        from app.api.api_server import _audit_admin_denial
-        _audit_admin_denial(db, current_user, "admin role required")
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Admin privileges required"
-        )
-    return current_user
+    """Dependency to require admin role: the one check in api_server (a lazy import, as this module's
+    get_current_user delegation above), which audits a denial, so the /api/user-management/* admin
+    routes are not audit-blind."""
+    from app.api.api_server import _admin_or_403
+    return _admin_or_403(db, current_user)
 
 
 async def require_interactive_admin(
@@ -118,15 +112,8 @@ async def require_interactive_admin(
     admin User; attach_scope never downgrades role), so require_admin alone would let a
     tightly-scoped temp credential perform privilege-escalating admin-plane writes such as a
     role change. Those must come from a real interactive admin session."""
-    if getattr(current_user, "_is_temp_session", False):
-        from app.api.api_server import _audit_admin_denial
-        _audit_admin_denial(db, current_user,
-                            "interactive admin session required (temp credential rejected)")
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="This action requires an interactive admin session, not a temporary credential.",
-        )
-    return current_user
+    from app.api.api_server import _admin_or_403
+    return _admin_or_403(db, current_user, interactive=True)
 
 
 def require_step_up(action: str):
@@ -330,22 +317,37 @@ async def list_users(
     role: Optional[RoleEnum] = Query(None, description="Filter by role"),
     is_active: Optional[bool] = Query(None, description="Filter by active status"),
     is_locked: Optional[bool] = Query(None, description="Filter by locked status"),
+    internal_only: bool = Query(False, description="Leave out external accounts"),
+    ids: Optional[List[uuid.UUID]] = Query(None, description="Only these accounts (at most 1000): a picker that "
+                                                              "names the people it already holds"),
+    username: Optional[str] = Query(None, max_length=255, description="Only the account of this username, "
+                                                                      "whatever its case"),
     skip: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=1000),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    """List all users with filtering and search (supports ETag for conditional updates)"""
+    """List all users with filtering and search (supports ETag for conditional updates). ``internal_only`` leaves
+    external accounts out before the page is cut, so a picker of the administration's that asks for ten people gets
+    ten it can offer (the people /users/search finds: active and not external). ``ids`` keeps the named accounts
+    only, so a picker shows the names of the people it holds without loading everyone; ``username`` the account of
+    that name, whatever its case, so a form that is given a name finds its account the same way."""
 
     # USER_VIEW is admin-only by default; a fleet-wide user listing has no "own" subset, so if an
     # operator grants USER_VIEW to a non-admin, restrict the listing to admins (mirrors the
     # own-or-admin guard on the per-user detail route).
-    if current_user.role != RoleEnum.ADMIN:
+    if not acts_as_admin(current_user):
         raise HTTPException(status_code=403, detail="Listing all users requires an administrator")
     
     query = db.query(User)
     
     # Apply filters
+    if isinstance(ids, (list, tuple, set, frozenset)):
+        if len(ids) > 1000:
+            raise HTTPException(status_code=422, detail="At most 1000 ids at a time.")
+        query = query.filter(User.id.in_(ids))
+    if isinstance(username, str):
+        query = query.filter(func.lower(User.username) == func.lower(username))
     if search:
         search_pattern = f"%{_like_escape(search)}%"
         query = query.filter(
@@ -363,27 +365,31 @@ async def list_users(
     
     if is_locked is not None:
         query = query.filter(User.is_locked == is_locked)
+
+    if internal_only:
+        query = query.filter(User.role != RoleEnum.EXTERNAL)
     
-    # Order by creation date (newest first)
-    query = query.order_by(User.created_at.desc())
-    
+    # Order by creation date (newest first), the id breaking a tie, so a page never repeats or skips an account
+    query = query.order_by(User.created_at.desc(), User.id)
+
     # Pagination
     users = query.offset(skip).limit(limit).all()
-    
+
+    # The page's counts, each in one grouped query over the page's accounts
+    page_ids = [user.id for user in users]
+    temp_creds_counts, sessions_counts = {}, {}
+    if page_ids:
+        temp_creds_counts = dict(db.query(TemporaryCredential.user_id, func.count(TemporaryCredential.id)).filter(
+            TemporaryCredential.user_id.in_(page_ids)).group_by(TemporaryCredential.user_id).all())
+        sessions_counts = dict(db.query(ActiveSession.user_id, func.count(ActiveSession.id)).filter(
+            and_(ActiveSession.user_id.in_(page_ids), ActiveSession.is_active == True)  # noqa: E712
+        ).group_by(ActiveSession.user_id).all())
+
     # Build response with counts
     result = []
     for user in users:
-        temp_creds_count = db.query(func.count(TemporaryCredential.id)).filter(
-            TemporaryCredential.user_id == user.id
-        ).scalar()
-        
-        sessions_count = db.query(func.count(ActiveSession.id)).filter(
-            and_(
-                ActiveSession.user_id == user.id,
-                ActiveSession.is_active == True
-            )
-        ).scalar()
-        
+        temp_creds_count = temp_creds_counts.get(user.id, 0)
+        sessions_count = sessions_counts.get(user.id, 0)
         result.append(UserListItem(
             id=user.id,
             username=user.username,
@@ -426,7 +432,7 @@ async def get_user_detail(
     # admin-only by default, but the catalog's requires_ownership flag is display-only and NOT enforced
     # by require_endpoint_permission — so if an operator grants USER_VIEW to a non-admin, enforce
     # ownership here, mirroring the temp-cred / activity siblings.
-    if current_user.role != RoleEnum.ADMIN and current_user.id != user_id:
+    if not acts_as_admin(current_user) and current_user.id != user_id:
         raise HTTPException(status_code=403, detail="You can only view your own user record")
     
     user = db.query(User).filter(User.id == user_id).first()
@@ -540,6 +546,69 @@ def _blacklist_user_vault_keys(db: Session, user_id, revoked_by) -> int:
     return blacklisted
 
 
+def set_account_active(db: Session, user: User, active: bool, *, actor, request: Request = None,
+                       short_wait: bool = True) -> None:
+    """Turn ``user``'s account off (``active`` False) or on, and commit: everything deactivating or reactivating an
+    account does, for whoever asks. An administrator's toggle below calls it, and so does the server's operator on
+    the host (app/core/host_accounts.py), with ``actor`` standing for them (an ``id`` of None and the username
+    ``operator@host``), so the two can never do different things. Asking for what the account already is changes
+    nothing. Raises HTTPException 400 for the last administrator who can act (turning off) and for the plan's
+    account limit (turning on), and 503 when the places' turn was held longer than it waits (turning on), with
+    nothing changed (what the caller wrote before in the same transaction neither). A web route waits for that turn
+    for a short time (app/services/sign_in.py WRITE_WAIT_MS); the host, off the server's loop, passes ``short_wait``
+    False and waits the connection's own lock timeout. What losing its standing did is told after the commit, here
+    (_announce_lost_standing); the caller records the change and tells the person
+    (_notify_account_status_changes)."""
+    turning_off = bool(user.is_active) and not active
+    turning_on = not user.is_active and bool(active)
+    # Offboarding: deactivating a user switches off their zero-knowledge vault keys, locking the
+    # vaults they belong to before the check below locks the administrator rows (see
+    # _blacklist_user_vault_keys). Nothing is committed unless the check passes.
+    if turning_off:
+        _blacklist_user_vault_keys(db, user.id, actor.id)
+
+    # The account's turn at its sessions, once, before anything below locks a row that names the account (the
+    # order of the locks, app/services/sign_in.py). Where the account loses its standing its auditor right and
+    # its open requests are locked, and its sessions are ended after that: taken only there, the turn was asked
+    # for by a request that already held those rows, while PATCH /users/{id}, which takes the turn first, waited
+    # for them, and the database ended one of the two.
+    # After the vault rows above, which are always locked first.
+    from app.api.api_server import _sessions_turn
+    _sessions_turn(db, user.id)
+
+    # Never deactivate the last administrator who can act (see app/core/last_admin.py).
+    if turning_off and holds_admin_role(user) and removes_last_admin(db, user):
+        raise HTTPException(status_code=400, detail=LAST_ADMIN_DETAIL)
+
+    # An account deactivated here loses its standing (_account_lost_standing), before it is set.
+    from app.api.api_server import _account_lost_standing
+    lost = _account_lost_standing(db, user, actor=actor, because="deactivated") if turning_off else []
+    user.is_active = bool(active)
+    if turning_off:
+        # Offboarding also revokes the user's sessions, durably, as PATCH /users/{id} does (their
+        # zero-knowledge vault keys were switched off above). The per-request check refuses them
+        # only while the account is off: a token that is not revoked works again the moment the
+        # account is reactivated.
+        from app.api.api_server import _revoke_sessions
+        from app.services import sign_in
+        _revoke_sessions(db, user_id=user.id, actor_username=actor.username)
+        sign_in.spend_sign_ins_under_way(db, user.id)            # and what was on its way to a session
+    if turning_off or turning_on:
+        user.updated_at = datetime.now(timezone.utc)
+    if turning_on:
+        # Reactivating a user takes a place, so the plan's user cap holds on the inactive->active transition too
+        # (as for PATCH /users/{id}): otherwise an admin at the cap could sidestep it by deactivating a user,
+        # creating a replacement (allowed — a place freed up), then reactivating the original to land above the
+        # cap. Taken last, with the account set active, under the places' turn held to the commit below, after the
+        # account's sessions turn above: the one order of the two (app/services/sign_in.py). Full, nothing is
+        # changed.
+        from app.api.api_server import _enforce_user_cap
+        _enforce_user_cap(db, written=True, short_wait=short_wait)
+    db.commit()
+    from app.api.api_server import _announce_lost_standing
+    _announce_lost_standing(db, lost, request)
+
+
 @router.put("/users/{user_id}", response_model=UserDetailResponse)
 @require_endpoint_permission("USER_MANAGE")
 @require_step_up("admin.user.manage")
@@ -583,7 +652,7 @@ async def update_user(
     if current_user.id != user_id:
         from app.api.api_server import _sessions_turn
         _sessions_turn(db, user.id)
-    if user.role == RoleEnum.ADMIN and (changes_role or update_data.is_active is False):
+    if holds_admin_role(user) and (changes_role or update_data.is_active is False):
         if removes_last_admin(db, user):
             raise HTTPException(status_code=400, detail=LAST_ADMIN_DETAIL)
 
@@ -629,39 +698,43 @@ async def update_user(
     # set: who was asked to approve its requests is read as it stands.
     lost = []
     from app.api.api_server import _account_lost_standing, _announce_lost_standing
-    if user.role == RoleEnum.ADMIN and update_data.role is not None and update_data.role != RoleEnum.ADMIN:
+    if holds_admin_role(user) and update_data.role is not None and not is_admin_role(update_data.role):
         lost = _account_lost_standing(db, user, actor=current_user, because="demoted")
     elif update_data.is_active is False and user.is_active:
         lost = _account_lost_standing(db, user, actor=current_user, because="deactivated")
     if update_data.role is not None:
         # Who made an administrator one is recorded with the change, for the two-administrator rule;
         # a demotion drops the record (app/core/admin_grants.py).
-        if update_data.role == RoleEnum.ADMIN and user.role != RoleEnum.ADMIN:
+        if is_admin_role(update_data.role) and not holds_admin_role(user):
             from app.api.api_server import _record_admin_grant, _take_back_password_at_promotion
             _record_admin_grant(db, user, by=current_user)
             # A password someone else set is taken back, and the person sets their own (after the commit).
             taken_back = _take_back_password_at_promotion(db, user, by=current_user)
             admin_granted = True
-        elif update_data.role != RoleEnum.ADMIN and user.role == RoleEnum.ADMIN:
+        elif not is_admin_role(update_data.role) and holds_admin_role(user):
             from app.core import admin_grants
             admin_grants.forget(db, user.id)
         # Its permissions are reset to the new role's defaults with it (_set_role).
         from app.api.api_server import _set_role
         permissions_removed = _set_role(db, user, update_data.role, actor=current_user)
     
-    if update_data.is_active is not None:
-        was_active = user.is_active
-        user.is_active = update_data.is_active
+    # Reactivating takes a place: through the one reactivation (set_account_active), last, which takes the place
+    # after the account's sessions turn and commits the rest of this change with it, or, full, none of it.
+    turning_on = update_data.is_active is True and not user.is_active
+    if update_data.is_active is False and user.is_active:
+        user.is_active = False
         # Offboarding also revokes the user's sessions durably (see toggle_user_active); their
         # zero-knowledge vault keys were switched off above.
-        if was_active and not user.is_active:
-            from app.api.api_server import _revoke_sessions
-            from app.services import sign_in
-            _revoke_sessions(db, user_id=user.id, actor_username=current_user.username)
-            sign_in.spend_sign_ins_under_way(db, user.id)        # and what was on its way to a session
+        from app.api.api_server import _revoke_sessions
+        from app.services import sign_in
+        _revoke_sessions(db, user_id=user.id, actor_username=current_user.username)
+        sign_in.spend_sign_ins_under_way(db, user.id)        # and what was on its way to a session
 
     user.updated_at = datetime.now(timezone.utc)
-    db.commit()
+    if turning_on:
+        set_account_active(db, user, True, actor=current_user, request=request)
+    else:
+        db.commit()
     db.refresh(user)
     
     # Log the action
@@ -739,51 +812,8 @@ async def toggle_user_active(
     if user.id == current_user.id:
         raise HTTPException(status_code=400, detail="Cannot deactivate your own account")
 
-    # Offboarding: deactivating a user switches off their zero-knowledge vault keys, locking the
-    # vaults they belong to before the check below locks the administrator rows (see
-    # _blacklist_user_vault_keys). Nothing is committed unless the check passes.
-    if user.is_active:
-        _blacklist_user_vault_keys(db, user.id, current_user.id)
+    set_account_active(db, user, not user.is_active, actor=current_user, request=request)
 
-    # The account's turn at its sessions, once, before anything below locks a row that names the account (the
-    # order of the locks, app/services/sign_in.py). Where the account loses its standing its auditor right and
-    # its open requests are locked, and its sessions are ended after that: taken only there, the turn was asked
-    # for by a request that already held those rows, while PATCH /users/{id}, which takes the turn first, waited
-    # for them, and the database ended one of the two.
-    # After the vault rows above, which are always locked first.
-    from app.api.api_server import _sessions_turn
-    _sessions_turn(db, user.id)
-
-    # Never deactivate the last administrator who can act (see app/core/last_admin.py).
-    if user.is_active and user.role == RoleEnum.ADMIN and removes_last_admin(db, user):
-        raise HTTPException(status_code=400, detail=LAST_ADMIN_DETAIL)
-
-    # Reactivating a user consumes a seat, so enforce the plan's user cap on the
-    # inactive->active transition here too (mirrors the PATCH /users/{id} path). create_user
-    # and that PATCH are otherwise the only checkpoints, which an admin at the cap could
-    # sidestep by deactivating a user, creating a replacement (allowed — a seat freed up),
-    # then reactivating the original via this toggle to land above the cap.
-    if not user.is_active:
-        from app.api.api_server import _enforce_user_cap
-        _enforce_user_cap(db)
-
-    # An account deactivated here loses its standing (_account_lost_standing), before it is set.
-    from app.api.api_server import _account_lost_standing, _announce_lost_standing
-    lost = (_account_lost_standing(db, user, actor=current_user, because="deactivated")
-            if user.is_active else [])
-    user.is_active = not user.is_active
-    if not user.is_active:
-        # Offboarding also revokes the user's sessions, durably, as PATCH /users/{id} does (their
-        # zero-knowledge vault keys were switched off above). The per-request check refuses them
-        # only while the account is off: a token that is not revoked works again the moment the
-        # account is reactivated.
-        from app.api.api_server import _revoke_sessions
-        from app.services import sign_in
-        _revoke_sessions(db, user_id=user.id, actor_username=current_user.username)
-        sign_in.spend_sign_ins_under_way(db, user.id)            # and what was on its way to a session
-    user.updated_at = datetime.now(timezone.utc)
-    db.commit()
-    
     # Log the action
     audit_logger = AuditLogger(db)
     audit_logger.log_custom_action(
@@ -795,8 +825,7 @@ async def toggle_user_active(
     from app.api.api_server import _notify_account_status_changes
     _notify_account_status_changes(db, user, by_name=current_user.username,
                                    active=(not user.is_active, user.is_active))
-    _announce_lost_standing(db, lost, request)
-    
+
     return {
         "message": f"User {'activated' if user.is_active else 'deactivated'} successfully",
         "user_id": str(user.id),
@@ -831,7 +860,7 @@ async def toggle_user_locked(
     _sessions_turn(db, user.id)
 
     # Never lock the last administrator who can act (see app/core/last_admin.py).
-    if not user.is_locked and user.role == RoleEnum.ADMIN and removes_last_admin(db, user):
+    if not user.is_locked and holds_admin_role(user) and removes_last_admin(db, user):
         raise HTTPException(status_code=400, detail=LAST_ADMIN_DETAIL)
 
     new_locked = not user.is_locked
@@ -900,7 +929,7 @@ async def list_user_temp_credentials(
     """List all temp credentials for a user (supports ETag for conditional updates)"""
     
     # Users can only view their own, admins can view any
-    if current_user.role != RoleEnum.ADMIN and current_user.id != user_id:
+    if not acts_as_admin(current_user) and current_user.id != user_id:
         raise HTTPException(status_code=403, detail="Access denied")
 
     # A temp session (scoped OR legacy NULL-scope) sees ONLY the credentials IT created — never
@@ -981,15 +1010,11 @@ async def create_temp_credential_for_user(
     # vault — the target can mint a scoped credential for themselves instead. (Scoped/self-service +
     # delegated + all-vaults/unrestricted mints enforce this inside create_temporary_credential, using
     # the same user_reaches_active_zk_vault check.)
-    from app.core import temp_passcode_policy
-    from app.core.models import SystemSetting
+    from app.core import settings_store, temp_passcode_policy
     from app.services.auth_service import user_reaches_active_zk_vault
-    _pol_row = db.query(SystemSetting).filter(SystemSetting.key == "global").first()
     # A malformed settings blob is read as an empty one rather than crashing the mint, matching
     # the other two "global" policy reads on this path. The documented default still applies.
-    _pol_raw = _pol_row.value if _pol_row is not None else {}
-    if not isinstance(_pol_raw, dict):
-        _pol_raw = {}
+    _pol_raw = settings_store.global_settings(db)
     if (not temp_passcode_policy.allow_zk_vaults(_pol_raw)
             and user_reaches_active_zk_vault(db, user_id)):
         raise HTTPException(
@@ -1041,7 +1066,7 @@ async def deactivate_temp_credential_by_id(
         raise HTTPException(status_code=404, detail="Temp credential not found")
     
     # Users can only deactivate their own, admins can deactivate any
-    if current_user.role != RoleEnum.ADMIN and temp_cred.user_id != current_user.id:
+    if not acts_as_admin(current_user) and temp_cred.user_id != current_user.id:
         raise HTTPException(status_code=403, detail="Access denied")
     # Confine a scoped temp session to creds it created, matching the app/api/api_server.py
     # sibling (POST /temp-creds/{u}/deactivate). Without this, a scoped admin delegate
@@ -1086,7 +1111,7 @@ async def delete_temp_credential_by_id(
         raise HTTPException(status_code=404, detail="Temp credential not found")
     
     # Users can only delete their own, admins can delete any
-    if current_user.role != RoleEnum.ADMIN and temp_cred.user_id != current_user.id:
+    if not acts_as_admin(current_user) and temp_cred.user_id != current_user.id:
         raise HTTPException(status_code=403, detail="Access denied")
     # Confine a scoped temp session to creds it created, matching the app/api/api_server.py
     # sibling (POST /temp-creds/{u}/delete). Absent here, a scoped admin delegate could
@@ -1132,7 +1157,7 @@ async def get_user_activity(
     """Get activity log for a specific user (supports ETag for conditional updates)"""
     
     # Users can view their own activity, admins can view any
-    if current_user.role != RoleEnum.ADMIN and current_user.id != user_id:
+    if not acts_as_admin(current_user) and current_user.id != user_id:
         raise HTTPException(status_code=403, detail="Access denied")
     
     # Calculate date threshold
@@ -1310,7 +1335,7 @@ async def change_user_role(
 
     # Never demote the last administrator who can act (see app/core/last_admin.py). Checked before
     # old_role is read, because the check reloads the row under a lock.
-    if (target_user.role == RoleEnum.ADMIN and request.new_role != RoleEnum.ADMIN
+    if (holds_admin_role(target_user) and not is_admin_role(request.new_role)
             and removes_last_admin(db, target_user)):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=LAST_ADMIN_DETAIL)
 
@@ -1326,18 +1351,18 @@ async def change_user_role(
     
     # Update role. Who made an administrator one is recorded in the same commit, for the
     # two-administrator rule; a demotion drops the record (app/core/admin_grants.py).
-    admin_granted = request.new_role == RoleEnum.ADMIN
+    admin_granted = is_admin_role(request.new_role)
     # An administrator demoted here loses their standing (_account_lost_standing), before the role is set.
     from app.api.api_server import _account_lost_standing, _announce_lost_standing
     lost = (_account_lost_standing(db, target_user, actor=current_user, because="demoted")
-            if old_role == RoleEnum.ADMIN.value and not admin_granted else [])
+            if is_admin_role(old_role) and not admin_granted else [])
     taken_back = None
     if admin_granted:
         from app.api.api_server import _record_admin_grant, _take_back_password_at_promotion
         _record_admin_grant(db, target_user, by=current_user)
         # A password someone else set is taken back, and the person sets their own (after the commit).
         taken_back = _take_back_password_at_promotion(db, target_user, by=current_user)
-    elif old_role == RoleEnum.ADMIN.value:
+    elif is_admin_role(old_role):
         from app.core import admin_grants
         admin_grants.forget(db, target_user.id)
     # Its permissions are reset to the new role's defaults with it (_set_role), in the same commit.

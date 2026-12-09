@@ -199,10 +199,10 @@ def may_be_held(db, user) -> bool:
     a provider, is another question and keeps its own rule (app/core/privileged_accounts.py: a proposal counts
     there, since the account will need its password once the proposal is approved)."""
     from app.core import auditor_rights
-    from app.core.models import RoleEnum
+    from app.core.admin_power import holds_admin_role
     if user is None:
         return False
-    if getattr(user, "role", None) == RoleEnum.ADMIN:
+    if holds_admin_role(user):
         return False
     if getattr(db, "get_bind", None) is not None and not auditor_rights._has_grants(db):
         return True            # a database without the grants table holds no grant
@@ -231,6 +231,45 @@ def held_to_a_provider(db, user, *, now: Optional[datetime] = None, provider_id=
     if not may_be_held(db, user):
         return None
     return missed[0]
+
+
+def held_among(db, users, *, now: Optional[datetime] = None) -> dict:
+    """:func:`held_to_a_provider` for each of ``users`` at once: {account id: the missed deadline that holds it, or
+    None}, in a number of queries that does not grow with the accounts (every deadline, then the open auditor grants
+    of the accounts that missed one)."""
+    users = [u for u in users if u is not None and getattr(u, "id", None) is not None]
+    if not users:
+        return {}
+    now = now or datetime.utcnow()
+    by_account: dict = {}
+    for found in sorted(_all_deadlines(db), key=lambda d: d.due):
+        by_account.setdefault(str(found.user_id), []).append(found)
+    missed = {}
+    for user in users:
+        closing = [found for found in by_account.get(str(user.id), []) if closes_now(found, now)]
+        if closing:
+            missed[user.id] = closing[0]
+    reachable = may_be_held_among(db, [u for u in users if u.id in missed])
+    return {user.id: missed[user.id] if user.id in missed and user.id in reachable else None for user in users}
+
+
+def may_be_held_among(db, users) -> set:
+    """The ids of ``users`` that :func:`may_be_held` answers True for, in one query (their open auditor grants). A
+    stand-in for a session (no ``get_bind``) is asked :func:`may_be_held` for each, as it was."""
+    from app.core import auditor_rights
+    from app.core.admin_power import holds_admin_role
+    users = [u for u in users if u is not None and not holds_admin_role(u)]
+    if not users:
+        return set()
+    if getattr(db, "get_bind", None) is None:
+        return {u.id for u in users if may_be_held(db, u)}
+    if not auditor_rights._has_grants(db):
+        return {u.id for u in users}
+    from app.core.models import AUDITOR_GRANT_OPEN, AuditorGrant
+    active = {row[0] for row in db.query(AuditorGrant.user_id).filter(
+        AuditorGrant.user_id.in_([u.id for u in users]), AuditorGrant.status.in_(AUDITOR_GRANT_OPEN),
+        AuditorGrant.status == "active")}
+    return {u.id for u in users if u.id not in active}
 
 
 def a_hold_closes(found: Deadline) -> bool:

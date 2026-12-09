@@ -164,11 +164,9 @@ def check_password(user, vault, password: str) -> None:
     """Check ``password`` against the vault's, on the shared throttle. Raises UnlockRefused (429 when the
     throttle is spent, 403 for a wrong password, which it counts)."""
     from app.core import rate_limit_settings, vault_attempt_throttle
-    from app.core.models import RoleEnum
     from app.core.security import verify_password
     key = throttle_key(vault.id, user.id)
-    limit = rate_limit_settings.effective(
-        "rate_limit_vault_attempts_admin" if user.role == RoleEnum.ADMIN else "rate_limit_vault_attempts")
+    limit = rate_limit_settings.vault_attempts_limit(user)
     window = rate_limit_settings.effective("rate_limit_vault_window_seconds")
     if vault_attempt_throttle.over_limit(key, limit, window):
         raise UnlockRefused(429, "Too many vault access attempts. Please try again later.")

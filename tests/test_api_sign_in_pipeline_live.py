@@ -15,6 +15,8 @@ import sys
 import time
 import uuid
 
+import requests
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from conftest import ApiClient, BASE_URL                                    # noqa: E402
@@ -50,6 +52,32 @@ def _claims(token):
     part = token.split(".")[1]
     part += "=" * (-len(part) % 4)
     return json.loads(base64.urlsafe_b64decode(part))
+
+
+_DEPLOYMENT = {}
+
+
+def _audience():
+    """The audience of every token the web address signs: "user" where the deployment serves its surfaces apart
+    (GET /info names this address's surface "user"), none on a combined deployment (app/core/surfaces.py). Asked
+    from this host as it is, with no address of the suite's making: a combined deployment answers "user" to a
+    request from outside the administration's networks."""
+    if "audience" not in _DEPLOYMENT:
+        surface = requests.get(f"{BASE_URL}/info", timeout=30).json().get("surface")
+        _DEPLOYMENT["audience"] = None if surface in (None, "combined") else "user"
+    return _DEPLOYMENT["audience"]
+
+
+def _holds_exactly(claims, keys):
+    """``claims`` are exactly ``keys`` and the audience: aud is "user" where the surfaces are apart, and absent on a
+    combined deployment."""
+    audience = _audience()
+    if audience is None:
+        assert "aud" not in claims, claims
+        assert set(claims) == keys, claims
+    else:
+        assert claims.get("aud") == audience, claims
+        assert set(claims) == keys | {"aud"}, claims
 
 
 def _near_now(ts):
@@ -108,7 +136,7 @@ def test_a_password_sign_in_answers_as_before_and_its_token_names_the_proof(temp
     assert body["token_type"] == "bearer" and body["is_temporary"] is False and body["is_scoped_temp"] is False
     assert body["user"]["username"] == temp_user["_username"]
     claims = _claims(body["access_token"])
-    assert set(claims) == TOKEN_KEYS, claims
+    _holds_exactly(claims, TOKEN_KEYS)
     assert claims["amr"] == ["pwd"] and claims["is_temporary"] is False and _near_now(claims["auth_time"])
     assert claims["sub"] == temp_user["id"] and claims["session_token"]
     me = c.session.get(f"{BASE_URL}/users/me", headers={"Authorization": f"Bearer {body['access_token']}"})
@@ -129,7 +157,7 @@ def test_a_temporary_credential_sign_in_answers_as_before_and_names_the_proof(ad
     body = r.json()
     assert set(body) == LOGIN_KEYS and body["is_temporary"] is True
     claims = _claims(body["access_token"])
-    assert set(claims) == TOKEN_KEYS, claims
+    _holds_exactly(claims, TOKEN_KEYS)
     assert claims["amr"] == ["pwd"] and claims["is_temporary"] is True and _near_now(claims["auth_time"])
 
 
@@ -145,7 +173,7 @@ def test_a_two_step_sign_in_answers_as_before_plus_the_stage_and_its_token_names
     assert body["enrollment_required"] is False and body["stage"] == "second_factor"
     assert body["methods"] == ["totp", "recovery"] and body["enrollment_methods"] == []
     pre = _claims(body["pre_auth_token"])
-    assert set(pre) == PRE_AUTH_KEYS, pre
+    _holds_exactly(pre, PRE_AUTH_KEYS)
     assert pre["stage"] == "second_factor" and pre["methods_so_far"] == ["pwd"]
     ph = {"Authorization": f"Bearer {body['pre_auth_token']}"}
     # The pre-auth token is no session.
@@ -158,7 +186,7 @@ def test_a_two_step_sign_in_answers_as_before_plus_the_stage_and_its_token_names
     assert vb["token_type"] == "bearer" and vb["recovery_code_used"] is False
     assert isinstance(vb["recovery_codes_remaining"], int) and vb["recovery_codes_remaining"] > 0
     claims = _claims(vb["access_token"])
-    assert set(claims) == TOKEN_KEYS | {"mfa_at"}, claims
+    _holds_exactly(claims, TOKEN_KEYS | {"mfa_at"})
     assert claims["amr"] == ["pwd", "totp"] and _near_now(claims["auth_time"]) and _near_now(claims["mfa_at"])
     me = fresh.session.get(f"{BASE_URL}/users/me", headers={"Authorization": f"Bearer {vb['access_token']}"})
     assert me.status_code == 200
@@ -200,7 +228,7 @@ def test_a_forced_enrollment_answers_as_before_plus_what_may_be_enrolled(admin):
             assert set(ab) == ACKNOWLEDGE_KEYS, ab
             assert ab["enrolled"] is True and ab["method"] == "totp" and ab["token_type"] == "bearer"
             claims = _claims(ab["access_token"])
-            assert set(claims) == TOKEN_KEYS | {"mfa_at"}, claims
+            _holds_exactly(claims, TOKEN_KEYS | {"mfa_at"})
             assert claims["amr"] == ["pwd", "totp"] and _near_now(claims["mfa_at"])
             me = fresh.session.get(f"{BASE_URL}/users/me/second-factor",
                                    headers={"Authorization": f"Bearer {ab['access_token']}"})
@@ -243,7 +271,7 @@ def test_the_password_stage_adds_the_password_to_a_proof_and_counts_wrong_answer
         body = r.json()
         assert set(body) == LOGIN_KEYS and body["user"]["username"] == user["_username"]
         claims = _claims(body["access_token"])
-        assert set(claims) == TOKEN_KEYS | {"mfa_at"}, claims
+        _holds_exactly(claims, TOKEN_KEYS | {"mfa_at"})
         assert claims["amr"] == ["hwk", "pwd"] and _near_now(claims["mfa_at"]) and _near_now(claims["auth_time"])
         assert c.session.get(f"{BASE_URL}/users/me",
                              headers={"Authorization": f"Bearer {body['access_token']}"}).status_code == 200
@@ -305,7 +333,7 @@ def test_an_administrator_without_the_password_is_asked_for_it_and_then_signed_i
         assert r.status_code == 200, r.text
         assert set(r.json()) == LOGIN_KEYS
         claims = _claims(r.json()["access_token"])
-        assert set(claims) == TOKEN_KEYS | {"mfa_at"}, claims
+        _holds_exactly(claims, TOKEN_KEYS | {"mfa_at"})
         assert claims["amr"] == ["hwk", "pwd"]
     finally:
         admin.delete_user(ta["id"])
@@ -335,7 +363,8 @@ def test_a_one_time_code_finishes_a_sign_in_once_and_holds_a_half_proof_for_the_
         body = r.json()
         assert set(body) == LOGIN_KEYS and body["user"]["username"] == user["_username"]
         claims = _claims(body["access_token"])
-        assert set(claims) == TOKEN_KEYS | {"mfa_at"} and claims["amr"] == ["hwk"]
+        _holds_exactly(claims, TOKEN_KEYS | {"mfa_at"})
+        assert claims["amr"] == ["hwk"]
         assert c.session.get(f"{BASE_URL}/users/me",
                              headers={"Authorization": f"Bearer {body['access_token']}"}).status_code == 200
         assert _login_success_methods(user["id"]) == ["hwk"]

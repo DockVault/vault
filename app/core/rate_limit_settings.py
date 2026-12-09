@@ -423,6 +423,9 @@ def describe_all(blob: Optional[Mapping]) -> list[dict]:
 # The login / vault / SFTP throttles resolve their limit through effective() rather than reading
 # settings.* directly. A small process-local cache (bounded TTL) reads the override blob so the hot
 # auth paths do not hit PostgreSQL on every attempt; a settings write invalidates it immediately.
+# The one window on purpose (app/core/settings_store.py): a save in another process is in force here
+# within five seconds (the TTL), not at the next attempt. A few seconds of the old limits is harmless,
+# and asking the settings' stamp would add a statement to every throttled attempt.
 
 class _EffectiveCache:
     def __init__(self, loader: Callable[[], Mapping], *, ttl_seconds: float = 5.0,
@@ -454,12 +457,11 @@ class _EffectiveCache:
 
 
 def _load_global_blob() -> Mapping:
+    from app.core import settings_store
     from app.core.database import SessionLocal
-    from app.core.models import SystemSetting
     db = SessionLocal()
     try:
-        row = db.query(SystemSetting).filter(SystemSetting.key == "global").first()
-        return dict(row.value) if row and row.value else {}
+        return settings_store.global_settings(db)
     finally:
         db.close()
 
@@ -471,6 +473,18 @@ def effective(key: str) -> int:
     """The effective (custom-or-deployment) limit for `key`, from a bounded-TTL cache. Used by the
     login / vault / SFTP throttle call sites."""
     return _cache.effective(key)
+
+
+def vault_attempts_limit(account) -> int:
+    """How many wrong vault or file passwords ``account`` may give in a window: the administrators' limit where
+    administrator power applies to it (app/core/admin_power.py), the users' limit for anyone else. Where it does
+    not apply, an administrator's account is a user, but keeps the stricter of the two."""
+    from app.core.admin_power import acts_as_admin, holds_admin_role
+    if acts_as_admin(account):
+        return effective("rate_limit_vault_attempts_admin")
+    if holds_admin_role(account):
+        return min(effective("rate_limit_vault_attempts"), effective("rate_limit_vault_attempts_admin"))
+    return effective("rate_limit_vault_attempts")
 
 
 def invalidate_cache() -> None:

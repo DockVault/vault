@@ -20,6 +20,7 @@ import pytest
 
 from conftest import create_zk_vault, skip_if_container_absent, unique, zk_chunked_upload
 from _account_change_helpers import API, psql
+from _settings_rows import set_value
 
 pytestmark = pytest.mark.integration
 
@@ -186,8 +187,7 @@ def test_a_force_kept_after_the_plan_dropped_zero_knowledge_refuses_no_standard_
         # The three switches as they were saved, an absent one removed rather than saved as its default.
         drop = "".join(f" - '{key}'" for key in FORCE_KEYS)
         keep = json.dumps(before).replace("'", "''")
-        psql(f"UPDATE system_settings SET value = ((value::jsonb{drop}) || '{keep}'::jsonb)::json "
-             "WHERE key = 'global'")
+        psql(set_value(f"((value::jsonb{drop}) || '{keep}'::jsonb)::json"))
     assert _saved_force() == before
 
 

@@ -21,7 +21,7 @@ from conftest import ApiClient, BASE_URL
 pytestmark = pytest.mark.integration
 
 DB = os.environ.get("VAULT_DB_CONTAINER", "vault-db")
-TURN_CLASS = 0x5354          # app/api/api_server.py _SESSIONS_TURN_CLASS (a unit test pins the value there)
+TURN_CLASS = 0x5354          # app/core/sign_in_lockout.py _SESSIONS_TURN_LOCK_CLASS (a unit test pins the value there)
 HOLD = 2.5                   # seconds the turn is held: well under the connections' lock_timeout (5 s)
 WAITED = HOLD - 1.0          # what a call that waited for the turn took at least
 QUICK = HOLD - 1.5           # what a call that did not wait took at most

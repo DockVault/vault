@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from conftest import ApiClient, unique
+from conftest import ApiClient, audiences_of_a_tag, to_its_people, unique
 
 pytestmark = pytest.mark.integration
 
@@ -52,15 +52,17 @@ def _reminders(client):
 
 
 def test_the_maker_is_reminded_once_per_expiry_date(admin, sharing_on):
-    tag = admin.post("/share-tags", json={"name": unique("rem"), "allowed_audiences": ["anyone_internal"],
+    tag = admin.post("/share-tags", json={"name": unique("rem"),
+                                          "allowed_audiences": audiences_of_a_tag("anyone_internal"),
                                           "max_recipients_cap": 10, "auto_enroll_new_users": True,
                                           "max_lifetime_minutes": 30 * 24 * 60, "default_lifetime_minutes": 60}).json()
     owner = admin.create_user(role="user")
     co = ApiClient(); co.login(owner["_username"], owner["_password"])
     v = co.create_vault(name=unique("Remind"))
     try:
-        share = co.post("/shares", json={"vault_id": v["id"], "tag_id": tag["id"], "target_type": "vault",
-                                         "claim_audience": "anyone_internal", "lifetime_minutes": 60}).json()
+        share = co.post("/shares", json=to_its_people({"vault_id": v["id"], "tag_id": tag["id"], "target_type": "vault",
+                                                       "claim_audience": "anyone_internal", "lifetime_minutes": 60},
+                                                      admin.user["id"])).json()
         # A share made for an hour expires within the window, and is not reminded: its maker chose that.
         _sweep()
         assert _reminders(co) == []

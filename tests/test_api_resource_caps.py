@@ -7,6 +7,7 @@ import subprocess
 
 import pytest
 
+from _settings_rows import ensure_row, set_json
 from conftest import ApiClient, BASE_URL, unique
 
 pytestmark = pytest.mark.integration
@@ -40,10 +41,6 @@ def _psql(sql):
     return out.stdout.strip()
 
 
-def _sql_literal(value):
-    return "'" + value.replace("'", "''") + "'"
-
-
 @pytest.fixture
 def caps_defaults_absent():
     """Remove the three per-user cap keys from the settings blob (the fresh-deploy state), so a test
@@ -52,16 +49,14 @@ def caps_defaults_absent():
     The whole blob is restored afterwards (the API cannot un-set a key, only set it)."""
     before = _psql("SELECT value FROM system_settings WHERE key = 'global'")
     if not before:
-        _psql("INSERT INTO system_settings (key, value) VALUES ('global', '{}') "
-              "ON CONFLICT (key) DO NOTHING")
+        _psql(ensure_row())
         before = _psql("SELECT value FROM system_settings WHERE key = 'global'") or "{}"
     stripped = json.loads(before)
     for key in _CAP_KEYS:
         stripped.pop(key, None)
-    _psql("UPDATE system_settings SET value = %s WHERE key = 'global'"
-          % _sql_literal(json.dumps(stripped)))
+    _psql(set_json(json.dumps(stripped)))      # with the stamp moved, or the stack never sees it
     yield
-    _psql("UPDATE system_settings SET value = %s WHERE key = 'global'" % _sql_literal(before))
+    _psql(set_json(before))
 
 
 def test_vault_count_cap_enforced_for_non_admin(admin):

@@ -189,7 +189,8 @@ def test_days_follow_the_viewers_time_zone(admin):
 def test_what_is_happening_now_counts_this_session(admin):
     now = _summary(admin)["now"]
     assert set(now) == {"as_of", "sessions", "people", "temporary_credentials", "transfers_in_progress",
-                        "transfers_in_flight", "transfers_waiting", "transfer_limit"}
+                        "transfers_in_flight", "transfers_waiting", "transfer_limit", "transfers_partial",
+                        "transfer_processes"}
     assert now["sessions"] >= 1 and now["people"] >= 1
     assert isinstance(now["transfer_limit"], int) and now["transfer_limit"] >= 1
 

@@ -35,9 +35,10 @@ T0 = datetime(2026, 9, 1, 8, 0, 0)        # every row's modified time; clearing 
 
 
 def _vault(value, unit="days"):
-    # Room for any file: finalize reads the stored total and the size limit under the row's lock.
+    # Room for any file: finalize reads the stored total and the size limit under the row's lock, and counts the
+    # file up from the row's own count, as the table holds it.
     return SimpleNamespace(id=uuid.uuid4(), expire_files_after_days=value, expire_files_unit=unit,
-                           total_size_bytes=0, size_limit=None)
+                           total_size_bytes=0, size_limit=None, file_count=0)
 
 
 def _file(vault, expires_at, size=10):
@@ -273,6 +274,9 @@ def _loop(monkeypatch, clear_results, cleared):
 
     monkeypatch.setattr(file_expiry, "clear_at_startup", clear)
     monkeypatch.setattr(file_expiry, "sweep_once", sweep)
+    # Each pass takes its turn (app/core/one_at_a_time.py), here on a stand-in database: this process's lock alone.
+    from sqlalchemy import create_engine
+    monkeypatch.setattr(file_expiry.one_at_a_time, "_engine", lambda engine: create_engine("sqlite://"))
 
     async def body():
         task = file_expiry.asyncio.create_task(

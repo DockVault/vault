@@ -25,11 +25,17 @@ Every change is written with its audit row in one transaction, so a change whose
 not made. After the commit every active administrator is told, in the app and by email: the email is a
 system email, which no setting turns off. Requests, cancels and applying take a table lock on Postgres, so
 two of them never decide from the same state.
+
+The server's operator can also clear an administrator's value from the host (clear_by_host), for a setting whose
+change deletes nothing sooner, whatever the deployment's lock says: the way back from a narrowing of where the
+administration can be reached from that keeps every administrator out. It writes the same audit row, naming the
+operator, and every administrator is told.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from typing import Callable, Optional
 
 from app.core import settings_registry as registry
@@ -69,6 +75,12 @@ EMAIL_ACTION = "retention_change"
 SIGN_IN_NOTICE_TYPE = "sign_in_policy_change"
 SIGN_IN_EMAIL_ACTION = "sign_in_policy_change"
 SIGN_IN_TARGET = "#settings/signin"
+# The same for where the administration can be reached from (app/core/admin_access_settings.py, on the Security
+# page): its own notice type and system email, and the notice opens that page.
+ADMIN_ACCESS_GROUP = "admin_access"
+ADMIN_ACCESS_NOTICE_TYPE = "admin_access_change"
+ADMIN_ACCESS_EMAIL_ACTION = "admin_access_change"
+ADMIN_ACCESS_TARGET = "#settings/security"
 
 
 def utcnow() -> datetime:
@@ -204,6 +216,45 @@ def request(db, key: str, requested, *, actor, now: Optional[datetime] = None, j
     return Outcome("pending", change=change, superseded=waiting, audit_row=row, **base)
 
 
+def clear_by_host(db, key: str, *, by_name: str, now: Optional[datetime] = None) -> Optional[Outcome]:
+    """The server's operator clears the administrators' value of ``key`` from the host (app/core/host_operator.py),
+    in ``db``'s transaction, with the same ``setting_changed`` row an administrator's change writes, naming
+    ``by_name`` and no account. It does not commit. Unlike request() it goes ahead whatever the deployment's lock
+    and the panel say (settings_registry.clear): a lock only sets a stored value aside, so the host must be able to
+    remove one while the lock stands. ``old`` is the administrator's value it removes (the value in force but for a
+    lock), or, for a stored value the setting's check no longer takes (so it was ignored), that value as it is
+    stored; ``new`` is the deployment's. Returns None, writing nothing, when nothing is stored, or when what is stored
+    is valid and gives the deployment's value already (an empty list where an empty list is the default): clearing
+    it would change nothing. Only for a setting whose change deletes nothing sooner: one that does is recorded by
+    the audit chain, which this does not seal."""
+    from app.core.models import ManagedSetting
+    spec = registry.spec_for(key)
+    if spec is None:
+        raise registry.SettingRefused(f"{key} is not a setting the panel manages")
+    if spec.reduction is not None:
+        raise registry.SettingRefused(f"{key} deletes records sooner one way, so it is changed in the panel only")
+    now = now or utcnow()
+    _lock(db)
+    row = db.get(ManagedSetting, key)
+    if row is None or row.value is None:
+        return None
+    admin = registry._stored_value(spec, {key: (row.value, row.version)})
+    deployment, _source = registry.deployment_value(spec)
+    floor, ceiling = registry.bounds(spec)
+    new_value = registry.clamp(spec, deployment, floor, ceiling)
+    old_value = registry.clamp(spec, admin, floor, ceiling) if admin is not None else row.value
+    waiting = pending_for(db, key)
+    if admin is not None and old_value == new_value and not waiting:
+        return None
+    for change in waiting:
+        _end(change, SUPERSEDED, by_id=None, by_name=by_name, now=now, reason="cleared from the host")
+    registry.clear(db, key, by_name=by_name, now=now)
+    actor = SimpleNamespace(id=None, username=by_name)
+    base = dict(key=key, old=old_value, new=new_value, setting=None)
+    row = _audit(db, CHANGED, user=actor, key=key, details={**base, "superseded": [str(c.id) for c in waiting]})
+    return Outcome("applied", superseded=waiting, audit_row=row, **base)
+
+
 def schedule(db, key: str, setting, *, by_name: str, old_value, now: Optional[datetime] = None,
              rows: Optional[list] = None) -> dict:
     """A waiting change the server itself asks for, with no administrator behind it (the first pass after
@@ -334,8 +385,11 @@ ENDED_BY_DEPLOYMENT = "ended"
 def _words(details) -> tuple:
     spec = registry.spec_for(details.get("key", ""))
     label = (spec.label or spec.key) if spec is not None else details.get("key", "a setting")
+    admin_access = _kind(details) == ADMIN_ACCESS
 
     def show(value):
+        if admin_access and isinstance(value, list):
+            return ", ".join(map(str, value)) or "no narrowing"     # an empty list narrows nothing
         return registry.shown(spec, value) if spec is not None else str(value)
 
     return label, show(details.get("old")), show(details.get("new"))
@@ -347,10 +401,24 @@ def _date(value) -> str:
     return value.strftime("%d %B %Y, %H:%M UTC").lstrip("0") if value else ""
 
 
-def _is_sign_in(details) -> bool:
-    """Whether the change is of a setting on the Sign-in methods page, which no records setting is."""
+# What a change is about, which decides its notice and its email: a setting on the Sign-in methods page, one of
+# where the administration can be reached from, or (every other) one of how long records are kept.
+SIGN_IN = "sign_in"
+ADMIN_ACCESS = "admin_access"
+RECORDS = "records"
+
+
+def _kind(details) -> str:
+    """SIGN_IN, ADMIN_ACCESS or RECORDS for the setting the change is of: by its page for the Sign-in methods page,
+    by its group for where the administration can be reached from, RECORDS for any other (or none)."""
     spec = registry.spec_for(details.get("key", ""))
-    return spec is not None and spec.page == "signin"
+    if spec is None:
+        return RECORDS
+    if spec.page == "signin":
+        return SIGN_IN
+    if spec.group == ADMIN_ACCESS_GROUP:
+        return ADMIN_ACCESS
+    return RECORDS
 
 
 def notice_text(event: str, details: dict, by: Optional[str] = None) -> tuple:
@@ -358,8 +426,12 @@ def notice_text(event: str, details: dict, by: Optional[str] = None) -> tuple:
     label, old, new = _words(details)
     by = by or "An administrator"
     if event == CHANGED_AT_ONCE:
-        if _is_sign_in(details):
+        kind = _kind(details)
+        if kind == SIGN_IN:
             return ("A sign-in setting was changed", f"{by} changed “{label}” from {old} to {new}.")
+        if kind == ADMIN_ACCESS:
+            return ("Where the administration can be reached from was changed",
+                    f"{by} changed “{label}” from {old} to {new}.")
         return ("A setting for how long records are kept was changed",
                 f"{by} changed “{label}” from {old} to {new}.")
     if event == ASKED:
@@ -392,16 +464,18 @@ def notice_text(event: str, details: dict, by: Optional[str] = None) -> tuple:
 
 def announce(event: str, details: dict, by: Optional[str] = None) -> None:
     """Tell every active administrator, in the app and by email, after the commit. Never raises: a notice
-    never undoes the change. A sign-in setting is told as a change to how people sign in, with its own email;
-    every other setting as a change to how long records are kept."""
+    never undoes the change. A sign-in setting is told as a change to how people sign in, with its own email; a
+    setting of where the administration can be reached from as such, with its own email; every other setting as a
+    change to how long records are kept."""
     try:
         from app.api import api_server as api
         from app.core.database import get_db_context
         from app.core.models import RoleEnum, User
         title, body = notice_text(event, details, by)
-        sign_in = _is_sign_in(details)
-        ntype, action, target = ((SIGN_IN_NOTICE_TYPE, SIGN_IN_EMAIL_ACTION, SIGN_IN_TARGET) if sign_in
-                                 else (NOTICE_TYPE, EMAIL_ACTION, "#settings"))
+        ntype, action, target = {
+            SIGN_IN: (SIGN_IN_NOTICE_TYPE, SIGN_IN_EMAIL_ACTION, SIGN_IN_TARGET),
+            ADMIN_ACCESS: (ADMIN_ACCESS_NOTICE_TYPE, ADMIN_ACCESS_EMAIL_ACTION, ADMIN_ACCESS_TARGET),
+        }.get(_kind(details), (NOTICE_TYPE, EMAIL_ACTION, "#settings"))
         with get_db_context() as db:
             admins = db.query(User).filter(User.role == RoleEnum.ADMIN, User.is_active.is_(True)).all()
             recipients = [(a.email, a.username) for a in admins]

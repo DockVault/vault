@@ -1,0 +1,26 @@
+# The administration on demand's port, published on this host's loopback alone.
+#
+# Only for a deployment that serves the administration on demand (ADMIN_SURFACE=on_demand in .env): dockvault.py
+# adds this file to every docker compose command it runs while .env says so, and to none otherwise. A deployment
+# that serves the administration at its web address (combined, the default) never names it, so its containers start
+# exactly as before, whatever holds the port on this host. Choosing combined again takes the publish away at the next
+# start; take gateway out of ADMIN_ALLOWED_NETWORKS then as well (or put your own list back), since at the web address
+# it refuses everyone who reaches it directly and lets in every connection Docker relays. If you drive Compose
+# yourself on an on-demand deployment, name both files in every command, from the repository root:
+#   docker compose -f docker-compose.secure.yml -f deploy/docker-compose.admin-on-demand.yml up -d
+#
+# The port is ADMIN_HOST_PORT on this host (empty: the same number as ADMIN_API_PORT, 8001 by default) and
+# ADMIN_API_PORT inside the container, where the administration listens only while the server's operator runs it
+# (python dockvault.py admin start --minutes N). Nothing listens there otherwise, and nothing answers.
+#
+# It binds 127.0.0.1 and nothing else, never every interface and never another address: from elsewhere the way in is
+# an SSH tunnel to this host (README, "Administration on its own address"). Every connection Docker relays to it
+# arrives from the container's gateway, which is what ADMIN_ALLOWED_NETWORKS=gateway allows.
+#
+# Only the one-container layout runs the administration on demand (the image's launcher, run_combined.py): the split
+# layout's vault-api cannot, so this file adds nothing to it, and the vault service stays in its combined profile.
+
+services:
+  vault:
+    ports:
+      - "127.0.0.1:${ADMIN_HOST_PORT:-${ADMIN_API_PORT:-8001}}:${ADMIN_API_PORT:-8001}"

@@ -21,7 +21,7 @@ from _bare_api_env import set_bare_api_env
 set_bare_api_env()
 
 from app.api import api_server as api  # noqa: E402
-from app.core.models import Group, RoleEnum, User, user_groups  # noqa: E402
+from app.core.models import Group, RoleEnum, SystemSetting, User, user_groups  # noqa: E402
 from app.core.security import hash_password  # noqa: E402
 
 pytestmark = pytest.mark.unit
@@ -37,7 +37,9 @@ def db():
     with tempfile.TemporaryDirectory() as tmp:
         engine = sa.create_engine(f"sqlite:///{Path(tmp) / 'links.db'}")
         copies = sa.MetaData()
-        for table in (User.__table__, Group.__table__, user_groups):
+        # The settings store too: whether a maker's account includes public links falls back on the deployment's
+        # default there (app/core/account_limits.py).
+        for table in (User.__table__, Group.__table__, user_groups, SystemSetting.__table__):
             sa.Table(table.name, copies, *[sa.Column(c.name, c.type, primary_key=c.primary_key) for c in table.columns])
         copies.create_all(engine)
         session = sessionmaker(bind=engine, autocommit=False, autoflush=False)()
@@ -92,6 +94,29 @@ def test_a_maker_who_may_no_longer_publish_refuses(db):
     locked = _maker(db, is_locked=True, locked_until=None)       # an administrator's lock
     assert "can no longer publish" in _refused(db, _tag(), locked.id).detail
     assert "can no longer publish" in _refused(db, _tag(), uuid.uuid4()).detail   # the account is gone
+
+
+def test_a_maker_whose_account_does_not_include_public_links_refuses_in_words_for_who_asks(db):
+    """The maker's own extra (or the deployment's default for everyone) is asked before the maker's standing: the
+    maker is told it of their account, an administrator of the maker's."""
+    maker = _maker(db, public_links_entitled=False)
+    with pytest.raises(HTTPException) as refused:
+        api._link_type_for_extension(db, _tag(), "note link", maker.id, True, caller=maker)
+    assert (refused.value.status_code, refused.value.detail) == (
+        400, "Your account does not include public links, so this note link cannot be extended.")
+    with pytest.raises(HTTPException) as refused:
+        api._link_type_for_extension(db, _tag(), "note link", maker.id, True, caller=SimpleNamespace(id=uuid.uuid4()))
+    assert refused.value.detail == ("The account that made this link does not include public links, so this note "
+                                    "link cannot be extended.")
+    # The maker's own value wins over the deployment's default, either way.
+    db.add(SystemSetting(key="global", value={"default_public_links_entitled": False}))
+    db.commit()
+    maker.public_links_entitled = True
+    db.commit()
+    assert api._link_type_for_extension(db, _tag(), "note link", maker.id, True, caller=maker) is not None
+    maker.public_links_entitled = None
+    db.commit()
+    assert "does not include public links" in _refused(db, _tag(), maker.id).detail
 
 
 def test_a_maker_the_type_no_longer_admits_refuses(db):

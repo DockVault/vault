@@ -9,6 +9,8 @@ These drive the real buttons and assert the action actually takes effect server-
 import pytest
 from playwright.sync_api import Page, expect
 
+from _users_ui import search_users
+
 pytestmark = pytest.mark.ui
 
 
@@ -84,6 +86,7 @@ def test_terminate_user_sessions_button_renders_and_works(admin_page: Page, admi
     try:
         assert uc.get("/vaults").status_code == 200  # the user has a live session
         page.click('.sidebar-item[data-section="users"]')
+        search_users(page, u["_username"])
         row = page.locator(f'tr.exp-row[data-id="{uid}"]')
         expect(row).to_be_visible(timeout=10000)
         row.click()  # expand
@@ -106,6 +109,7 @@ def test_user_edit_saves(admin_page: Page, admin):
     new_email = "edited-addr@example.com"
     try:
         page.click('.sidebar-item[data-section="users"]')
+        search_users(page, u["_username"])
         row = page.locator(f'tr.exp-row[data-id="{uid}"]')
         expect(row).to_be_visible(timeout=10000)
         row.click()  # expand the row to reveal the Edit button

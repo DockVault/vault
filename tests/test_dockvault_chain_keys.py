@@ -52,6 +52,13 @@ def _app_data_under_the_test(tmp_path, monkeypatch):
         monkeypatch.setenv(name, str(tmp_path / "app-data"))
 
 
+@pytest.fixture(autouse=True)
+def _the_image_starts_on_env(monkeypatch):
+    """The key change asks the image whether it starts on .env before it writes the key (Docker is stubbed here):
+    it starts."""
+    monkeypatch.setattr(dv.DockVault, "_refuse_what_the_vault_refuses", lambda self, *a, **k: None)
+
+
 def _kept(tmp_path, prefix=dv.DEFAULT_PROJECT):
     """The file a key change keeps the old key of the volume set `prefix` in."""
     return Path(dv.kept_chain_key_path(str(tmp_path), prefix))

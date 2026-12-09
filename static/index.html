@@ -10,7 +10,7 @@
     <link rel="icon" type="image/png" href="/static/assets/logo-small.png?v=1">
     <link rel="apple-touch-icon" href="/static/assets/logo.png?v=1">
     <link rel="stylesheet" href="/static/css/theme.css?v=20260822a">
-    <link rel="stylesheet" href="/static/css/components.css?v=20261126a">
+    <link rel="stylesheet" href="/static/css/components.css?v=20261207a">
     <link rel="stylesheet" href="/static/css/utilities.css?v=20261117a">
     <link rel="preload" as="font" type="font/woff2" href="/static/assets/fonts/plex-sans-500.woff2" crossorigin>
     <link rel="preload" as="font" type="font/woff2" href="/static/assets/fonts/plex-mono-500.woff2" crossorigin>
@@ -24,13 +24,17 @@
          ui-boot.js + the Interface switcher in the profile dropdown. -->
     <link rel="stylesheet" href="/static/css/redesign.css?v=20261125a" id="skin-v1" disabled>
     <link rel="stylesheet" href="/static/css/ui-v2.css?v=20261125a" id="skin-v2">
-    <link rel="stylesheet" href="/static/css/activity.css?v=20261108a">
+    <link rel="stylesheet" href="/static/css/activity.css?v=20261207a">
     <link rel="stylesheet" href="/static/css/compliance.css?v=20261108a">
     <link rel="stylesheet" href="/static/css/settings-levels.css?v=20261126e">
     <link rel="stylesheet" href="/static/css/people.css?v=20261117a">
     <link rel="stylesheet" href="/static/css/tables.css?v=20261117a">
+    <!-- The welcome tour (static/js/welcome-tour.js), over both skins. -->
+    <link rel="stylesheet" href="/static/css/welcome-tour.css?v=20261207a">
+    <!-- The person's own pages from the account menu (static/js/account-pages.js). -->
+    <link rel="stylesheet" href="/static/css/account-pages.css?v=20261207a">
     <!-- Phone-width layout shared by both skins; after them so it wins at the same specificity. -->
-    <link rel="stylesheet" href="/static/css/mobile.css?v=20261126b">
+    <link rel="stylesheet" href="/static/css/mobile.css?v=20261207a">
     <script src="/static/js/ui-boot.js?v=20260703a"></script>
     <!-- Auth boot: picks the first-paint screen from whether a session token is
          cached, so an expired/logged-out load never flashes the app shell, and stops
@@ -336,6 +340,21 @@
                             <svg class="icon"><use href="#i-settings"/></svg>
                             <span>Your account</span>
                         </button>
+                        <!-- The account's own plan (static/js/account-pages.js); shown once the session is known to be
+                             the account's own, never to a temporary credential. -->
+                        <button class="profile-dropdown-item" id="my-plan-btn" type="button" hidden>
+                            <svg class="icon" aria-hidden="true"><use href="#i-hard-drive"/></svg>
+                            <span>My plan</span>
+                        </button>
+                        <!-- Who may find the person and share with them (static/js/account-pages.js), shown alike. -->
+                        <button class="profile-dropdown-item" id="find-me-btn" type="button" hidden>
+                            <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+                            <span>Who can find me</span>
+                        </button>
+                        <button class="profile-dropdown-item" id="contacts-btn" type="button" hidden>
+                            <svg class="icon" aria-hidden="true"><use href="#i-users"/></svg>
+                            <span>Contacts</span>
+                        </button>
                         <button class="profile-dropdown-item" id="my-access-btn" type="button">
                             <svg class="icon"><use href="#i-lock"/></svg>
                             <span>Access to my vaults</span>
@@ -344,6 +363,12 @@
                             <svg class="icon"><use href="#i-info"/></svg>
                             <span>Privacy</span>
                         </a>
+                        <!-- Opens the welcome tour again (static/js/welcome-tour.js); shown once the session is known to
+                             be the account's own, never to a temporary credential. -->
+                        <button class="profile-dropdown-item" id="welcome-tour-btn" type="button" hidden>
+                            <svg class="icon"><use href="#i-play"/></svg>
+                            <span>Take the tour</span>
+                        </button>
                         <button class="profile-dropdown-item" id="dropdown-logout-btn">
                             <svg class="icon"><use href="#i-logout"/></svg>
                             <span>Logout</span>
@@ -1065,6 +1090,7 @@
                         <h2 class="text-2xl font-bold">Upload links</h2>
                         <button id="receiver-new-btn" class="btn btn-primary btn-sm" type="button"><svg class="icon icon-sm"><use href="#i-plus"/></svg> New upload link</button>
                     </div>
+                    <p id="receiver-new-reason" class="text-secondary text-sm mb-md" hidden></p>
                     <p class="text-secondary text-sm mb-md">An upload link lets anyone you share it with send files to you — no account needed. Each link drops uploads into its own dedicated vault that only you can open. Pause a link to stop new uploads without losing what's already in it; revoke it to close it for good.</p>
                     <div class="tabs mb-lg" role="group" aria-label="Upload link pages">
                         <button class="tab-btn active" type="button" data-rc-tab="links" aria-current="page">Links</button>
@@ -1559,7 +1585,8 @@
                     <div class="toolbar mb-md">
                         <div class="toolbar-search">
                             <svg class="icon icon-sm"><use href="#i-search"/></svg>
-                            <input type="text" id="users-search" placeholder="Search username or email…" autocomplete="off">
+                            <input type="text" id="users-search" placeholder="Search username or email…"
+                                   autocomplete="off" maxlength="128">
                         </div>
                         <select id="users-role-filter" class="form-control toolbar-select" aria-label="Filter by role">
                             <option value="all">All roles</option>
@@ -1576,7 +1603,7 @@
                             <option value="inactive">Inactive</option>
                             <option value="locked">Locked</option>
                         </select>
-                        <span id="users-count" class="toolbar-count"></span>
+                        <span id="users-count" class="toolbar-count" role="status"></span>
                     </div>
 
                     <!-- Sign-in changes waiting for a second administrator's approval -->
@@ -2190,7 +2217,7 @@
                                     </div>
                                     <small class="text-secondary" id="setting-deployment-storage-help">The most this deployment may store in total. Only files actually stored count — empty vaults cost nothing.</small>
                                 </div>
-                                <div data-setting="default_quota" class="form-group">
+                                <div data-setting="default_user_quota" class="form-group">
                                     <label for="setting-default-quota">Default per-account storage quota (GB)</label>
                                     <input type="number" id="setting-default-quota" class="form-control" placeholder="Unlimited" min="0" step="1">
                                     <small class="text-secondary">How much storage one account may allocate to vaults, in total. Spent when storage is allocated, refunded when it is reclaimed. <strong>Defaults to 50 GB; blank = unlimited.</strong> Admins are exempt, and a single account can be given its own quota in <strong>Users</strong>.</small>
@@ -2406,7 +2433,16 @@
                                 <div class="modal-body">
                                     <div class="form-group">
                                         <label for="et-send-users">Vault users</label>
-                                        <select id="et-send-users" class="form-control" multiple size="6"></select>
+                                        <input type="search" id="et-send-users-search" autocomplete="off"
+                                               maxlength="128" class="form-control mb-sm"
+                                               placeholder="Search by name or email"
+                                               aria-label="Search vault users" aria-controls="et-send-users"
+                                               aria-describedby="et-send-users-help">
+                                        <select id="et-send-users" class="form-control" multiple size="6"
+                                                aria-describedby="et-send-users-help"></select>
+                                        <small id="et-send-users-help" class="text-tertiary text-sm">Type to find
+                                            people with an address. The ones you choose stay chosen when you search
+                                            again.</small>
                                     </div>
                                     <div class="form-group">
                                         <label for="et-send-addresses">Additional addresses (comma or newline separated)</label>
@@ -3801,6 +3837,11 @@
                         </div>
                         <form id="edit-user-form" method="post">
                             <div class="modal-body">
+                                <!-- Where limits come from the host (app.js, limitsFromHost): who sets them, first in
+                                     the dialog and read with it (aria-describedby while shown). -->
+                                <p class="form-help" id="edit-user-limits-from-host" role="note" hidden>This person's
+                                    storage, vaults, largest file and extras are set by the managing operator, not
+                                    here. Your other changes save as usual.</p>
                                 <input type="hidden" id="edit-user-id">
                                 <div class="form-group">
                                     <label for="edit-user-username">Username</label>
@@ -3834,6 +3875,7 @@
                                     <input type="number" id="edit-user-quota-gb" class="form-control mt-sm" min="0" step="1" placeholder="GB" hidden>
                                     <small class="text-secondary" id="edit-user-quota-help">&nbsp;</small>
                                 </div>
+
                             </div>
                             <div class="modal-footer">
                                 <button type="button" class="close-modal-btn btn btn-secondary">Cancel</button>
@@ -4105,38 +4147,6 @@
                 </div>
             </div>
 
-            <!-- Add Permission Modal -->
-            <div id="add-permission-modal" class="modal">
-                <div class="modal-content">
-                    <div class="modal-header">
-                        <h3><svg class="icon"><use href="#i-users"/></svg> Add User Permission</h3>
-                        <button class="close-modal-btn" data-modal="add-permission-modal">×</button>
-                    </div>
-                    <div class="modal-body">
-                        <form id="add-permission-form" method="post">
-                            <div class="form-group">
-                                <label for="permission-user-select">Select User *</label>
-                                <select id="permission-user-select" class="form-control" required>
-                                    <option value="">-- Select a user --</option>
-                                </select>
-                            </div>
-                            <div class="form-group">
-                                <label for="permission-level-select">Permission Level *</label>
-                                <select id="permission-level-select" class="form-control" required>
-                                    <option value="read">Read Only - Can view and download files</option>
-                                    <option value="write">Write - Can upload and download files</option>
-                                    <option value="admin">Admin - Full control of vault</option>
-                                </select>
-                            </div>
-                            <div class="modal-footer">
-                                <button type="button" class="btn btn-secondary close-modal-btn" data-modal="add-permission-modal">Cancel</button>
-                                <button type="submit" class="btn btn-primary"><svg class="icon"><use href="#i-plus"/></svg> Add Permission</button>
-                            </div>
-                        </form>
-                    </div>
-                </div>
-            </div>
-
             <!-- Create / Edit Group Modal -->
             <!-- Load-from-template: two screens in one dialog. First a choice of preset department
                  sets, then the chosen set shown as the tree it will create, editable before anything is
@@ -4235,7 +4245,8 @@
                     <div class="modal-body">
                         <div class="toolbar-search mb-md">
                             <svg class="icon icon-sm"><use href="#i-search"/></svg>
-                            <input type="text" id="add-members-search" placeholder="Search users…" autocomplete="off">
+                            <input type="text" id="add-members-search" placeholder="Search users…" autocomplete="off"
+                                   maxlength="128">
                         </div>
                         <div id="add-members-list" class="member-pick-list"></div>
                     </div>
@@ -4475,14 +4486,14 @@
     <script src="/static/js/password-policy.js?v=20261113a"></script>
     <script src="/static/js/dialogs.js?v=20261117a"></script>
     <script src="/static/js/people.js?v=20261117a"></script>
-    <script src="/static/js/tables.js?v=20261117a"></script>
+    <script src="/static/js/tables.js?v=20261207a"></script>
     <script src="/static/js/passkeys.js?v=20261126c"></script>
-    <script src="/static/js/sso.js?v=20261125a"></script>
-    <script src="/static/js/app.js?v=20261204a"></script>
+    <script src="/static/js/sso.js?v=20261207a"></script>
+    <script src="/static/js/app.js?v=20261209a"></script>
     <script src="/static/js/dashboard-actions.js?v=20261117a"></script>
     <script src="/static/js/session-watch.js?v=20261204a"></script>
-    <script src="/static/js/settings-help.js?v=20261117a"></script>
-    <script src="/static/js/activity.js?v=20261204a"></script>
+    <script src="/static/js/settings-help.js?v=20261207a"></script>
+    <script src="/static/js/activity.js?v=20261209a"></script>
     <script src="/static/js/audit-integrity.js?v=20261108a"></script>
     <script src="/static/js/activity-archive.js?v=20261108a"></script>
     <script src="/static/js/settings-records.js?v=20261204a"></script>
@@ -4492,10 +4503,12 @@
     <script src="/static/js/settings-erase.js?v=20261108a"></script>
     <script src="/static/js/settings-removal.js?v=20261108a"></script>
     <script src="/static/js/settings-integrity.js?v=20261108a"></script>
-    <script src="/static/js/settings-levels.js?v=20261126a"></script>
+    <script src="/static/js/settings-levels.js?v=20261207a"></script>
     <script src="/static/js/settings-menu.js?v=20261126c"></script>
     <script src="/static/js/notice-banner.js?v=20261125a"></script>
-    <script src="/static/js/compliance.js?v=20261204a"></script>
+    <script src="/static/js/welcome-tour.js?v=20261207a"></script>
+    <script src="/static/js/account-pages.js?v=20261207a"></script>
+    <script src="/static/js/compliance.js?v=20261209a"></script>
 </body>
 </html>
 

@@ -177,6 +177,63 @@ def _standing(identity, provider, now):
     return LINKED, found
 
 
+def _state_in_sql(provider, now):
+    """(the state of an identity of ``provider`` at ``now`` as a SQL expression, its rank in the page's order): the
+    same rule as _standing, so the database can count, order and page the identities. Refused while a refusal is in
+    force (sso_freshness.refusal_in_force); else lapsed once the provider's days without a sign-in there have run
+    out (sso_freshness.deadline_of: counted from the last sign-in, else the link); else linked."""
+    from datetime import timedelta
+    from sqlalchemy import and_, case, false, func, or_
+    from app.core import sso_policy
+    from app.core.models import ExternalIdentity as I
+    days = sso_policy.effective(getattr(provider, "policy", None))["sso_freshness_days"]
+    refused = and_(I.refused_at.isnot(None), or_(I.last_sign_in_at.is_(None), I.refused_at >= I.last_sign_in_at))
+    since = func.coalesce(I.last_sign_in_at, I.linked_at)
+    lapsed = and_(since.isnot(None), since <= now - timedelta(days=days)) if days > 0 else false()
+    return (case((refused, REFUSED), (lapsed, LAPSED), else_=LINKED),
+            case((refused, _STATE_ORDER[REFUSED]), (lapsed, _STATE_ORDER[LAPSED]), else_=_STATE_ORDER[LINKED]))
+
+
+def _identity_page_in_sql(db, provider, now, *, state=None, skip=0, limit=IDENTITIES_PAGE):
+    """(the page of ``provider``'s identities as (identity, username), how many ``state`` has or all of them, the
+    counts of each state), with the counts, the order and the page in the database (_state_in_sql): refused, then
+    lapsed, then linked; by username whatever its case, then by account id."""
+    from sqlalchemy import String, cast, func, select
+    from app.core.models import ExternalIdentity
+    state_of, rank_of = _state_in_sql(provider, now)
+    states = select(state_of.label("state")).where(ExternalIdentity.provider_id == provider.id).subquery()
+    counts = {LINKED: 0, REFUSED: 0, LAPSED: 0}
+    for held, number in db.execute(select(states.c.state, func.count()).group_by(states.c.state)).all():
+        counts[held] = int(number)
+    total = counts[state] if state is not None else sum(counts.values())
+    query = (db.query(ExternalIdentity, User.username).outerjoin(User, User.id == ExternalIdentity.user_id)
+             .filter(ExternalIdentity.provider_id == provider.id))
+    if state is not None:
+        query = query.filter(state_of == state)
+    rows = (query.order_by(rank_of, func.lower(func.coalesce(User.username, "")),
+                           cast(ExternalIdentity.user_id, String))
+            .offset(skip).limit(limit).all())
+    return [(identity, username) for identity, username in rows], total, counts
+
+
+def _identity_page_here(db, provider, now, *, state=None, skip=0, limit=IDENTITIES_PAGE):
+    """_identity_page_in_sql's answer worked out here from every identity of ``provider`` (_standing for each): for
+    a stand-in for a session, which cannot be asked the SQL."""
+    from app.core.models import ExternalIdentity
+    identities = db.query(ExternalIdentity).filter(ExternalIdentity.provider_id == provider.id).all()
+    names = dict(db.query(User.id, User.username).filter(
+        User.id.in_([identity.user_id for identity in identities])).all()) if identities else {}
+    stood = [(identity, _standing(identity, provider, now)[0]) for identity in identities]
+    counts = {LINKED: 0, REFUSED: 0, LAPSED: 0}
+    for _identity, held in stood:
+        counts[held] += 1
+    if state is not None:
+        stood = [entry for entry in stood if entry[1] == state]
+    stood.sort(key=lambda entry: (_STATE_ORDER[entry[1]], (names.get(entry[0].user_id) or "").lower(),
+                                  str(entry[0].user_id)))
+    return [(identity, names.get(identity.user_id)) for identity, _held in stood[skip:skip + limit]], len(stood), counts
+
+
 def _lifted(identity):
     """``identity`` as it is once its refusal or hold is lifted (POST /admin/sso/identities/{id}/clear-refusal
     clears the date and nothing else): the same link and the same sign-ins, with no refusal."""
@@ -205,23 +262,18 @@ def list_provider_identities(provider_id: str, skip: int = Query(0, ge=0, le=1_0
     Refused first, then lapsed, then by username; ``state`` keeps one of the three. ``skip`` and ``limit`` page through
     them; ``total`` counts them all, ``counts`` each state. Never the provider's identifier for the person, the address
     or name it sent, or what a token claimed. A read, like the provider list: no step-up, nothing recorded."""
-    from app.core.models import ExternalIdentity
     from app.services import sso_freshness
     row = _provider_or_404(db, provider_id)
     now = datetime.utcnow()
-    identities = db.query(ExternalIdentity).filter(ExternalIdentity.provider_id == row.id).all()
-    names = dict(db.query(User.id, User.username).filter(
-        User.id.in_([identity.user_id for identity in identities])).all()) if identities else {}
-    stood = [(identity, *_standing(identity, row, now)) for identity in identities]
-    counts = {LINKED: 0, REFUSED: 0, LAPSED: 0}
-    for _identity, held, _found in stood:
-        counts[held] += 1
-    if state is not None:
-        stood = [entry for entry in stood if entry[1] == state]
-    stood.sort(key=lambda entry: (_STATE_ORDER[entry[1]], (names.get(entry[0].user_id) or "").lower(),
-                                  str(entry[0].user_id)))
-    page = stood[skip:skip + limit]
+    # The counts, the order and the page in the database, so a page reads its own rows and no more; a stand-in for
+    # a session (some tests) is asked the old way, every identity read and paged here (the same answer).
+    pick = _identity_page_in_sql if isinstance(db, Session) else _identity_page_here
+    rows, total, counts = pick(db, row, now, state=state, skip=skip, limit=limit)
+    names = {identity.user_id: username for identity, username in rows}
+    page = [(identity, *_standing(identity, row, now)) for identity, _username in rows]
     users = {u.id: u for u in db.query(User).filter(User.id.in_([e[0].user_id for e in page])).all()} if page else {}
+    # Whom a hold can reach (sso_freshness.may_be_held), for the page's accounts at once.
+    reachable = sso_freshness.may_be_held_among(db, list(users.values()))
 
     def _t(value):
         return value.isoformat() + "Z" if value else None
@@ -230,7 +282,7 @@ def list_provider_identities(provider_id: str, skip: int = Query(0, ge=0, le=1_0
         # The sign-in's own rule for who a hold reaches (sso_freshness.may_be_held): an administrator and the holder
         # of an auditor right in force keep their password; a proposal for the right, or a suspended one, does not.
         return bool(found is not None and sso_freshness.closes_now(found, now)
-                    and sso_freshness.may_be_held(db, user))
+                    and user is not None and user.id in reachable)
 
     def shown(identity, held, found):
         user = users.get(identity.user_id)
@@ -248,7 +300,7 @@ def list_provider_identities(provider_id: str, skip: int = Query(0, ge=0, le=1_0
             # An administrator's own refusal is lifted by another administrator.
             "own": str(identity.user_id) == str(current_user.id),
         }
-    return {"provider_id": str(row.id), "identities": [shown(*entry) for entry in page], "total": len(stood),
+    return {"provider_id": str(row.id), "identities": [shown(*entry) for entry in page], "total": total,
             "skip": skip, "limit": limit, "counts": counts}
 
 

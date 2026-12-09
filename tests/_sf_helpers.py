@@ -22,16 +22,22 @@ def enroll_totp(user, client):
     codes = client.post("/users/me/second-factor/totp/confirm",
                         json={"code": totp(secret)}).json()["recovery_codes"]
     client.post("/users/me/second-factor/recovery/acknowledge").raise_for_status()
+    client.second_factor_held(user["_username"], user["_password"], codes)
     return secret, codes
 
 
 def enrolled_admin(admin):
     """A throwaway role=admin account, logged in and TOTP-enrolled. Returns (user, client, secret, codes).
-    Creating it is deliberately NOT gated (admin.* default require_otp off, model B)."""
+    Creating it is deliberately NOT gated (admin.* default require_otp off, model B). Deleted again when signing
+    it in or enrolling it fails: the caller deletes it only once it has it."""
     ta = admin.create_user(role="admin")
-    c = admin.clone_anonymous()
-    c.login(ta["_username"], ta["_password"])
-    secret, codes = enroll_totp(ta, c)
+    try:
+        c = admin.clone_anonymous()
+        c.login(ta["_username"], ta["_password"])
+        secret, codes = enroll_totp(ta, c)
+    except BaseException:
+        admin.delete_user(ta["id"])
+        raise
     return ta, c, secret, codes
 
 
@@ -98,12 +104,10 @@ def put_settings_with_password(client, password, body):
 
 
 def _put_settings_as_a_second_administrator(client, body):
-    from conftest import ApiClient
-
     other = client.create_user(role="admin")
     done = False
     try:
-        second = ApiClient()
+        second = client.clone_anonymous()
         second.login(other["_username"], other["_password"])
         r = second.post("/auth/second-factor/step-up",
                         json={"action": SESSION_LIMITS_ACTION, "method": "password", "code": other["_password"]})

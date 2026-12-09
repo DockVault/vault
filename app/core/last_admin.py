@@ -10,6 +10,7 @@ Administrators cannot do any of those things to themselves either (each route re
 your own account with its own message), so on its own this guard mostly catches two administrators
 removing each other at the same moment. That is why it counts under a row lock.
 """
+from app.core.admin_power import holds_admin_role
 from app.core.models import RoleEnum, User
 
 LAST_ADMIN_DETAIL = ("This would leave no active administrator. Make another account an "
@@ -23,7 +24,7 @@ def can_administer(user) -> bool:
     until its time runs out, exactly as sign-in reads it. An automatic lock in sign_in_lockouts does
     not: it only pauses new sign-ins, and the administrator's sessions carry on."""
     from app.services.auth_service import account_locked
-    return (getattr(user, "role", None) == RoleEnum.ADMIN
+    return (holds_admin_role(user)
             and getattr(user, "is_active", None) is not False
             and not account_locked(user))
 

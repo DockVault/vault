@@ -399,13 +399,44 @@ message, so its messages are bounded too (`app/core/websocket_guard.py`):
   limiter never sees a socket. A refused connect is closed before it opens, and the page polls until
   it reconnects;
 - one account holds at most ten live sockets per server process (each of its temporary credentials
-  has ten of its own, and all of its temporary credentials together at most twenty), and a process
-  serves at most 100 subscribed sockets, from a Redis connection pool of their own: the server's Redis
-  commands never share it (`app/core/monitor_feed.py`, `database.monitor_redis_client`). A temporary
-  credential's socket subscribes to nothing, so it holds no connection of that pool and is not among
-  the 100; it costs a task and the session check every five seconds. A socket past its number is told
-  why and closed with code 4429, and the page tries again after a minute instead of the usual five
-  seconds.
+  has ten of its own, and all of its temporary credentials together at most twenty;
+  `app/core/monitor_feed.py`). A socket past its number is told why and closed with code 4429, and
+  the page tries again after a minute;
+- all the live sockets of a server process share one Redis subscription, on one connection of its own
+  (the server's Redis commands never share it), read by one task on the event loop with no thread
+  (`app/core/live_feed.py`, `database.live_feed_redis`). Each socket is sent its own frames from a
+  queue of 256: a client that falls that far behind is closed with code 1013 and comes back, rather
+  than slowing the others or growing without bound. When Redis goes away the sockets stay open and
+  receive nothing until the subscription is made again (after half a second, doubling to ten); a
+  socket that would receive frames and opens meanwhile is refused, as before. Once the subscription
+  stands again, each socket that stayed open is sent one catch-up frame, which carries nothing: the
+  page fetches again what lost frames would have refreshed (the bell, an open Notes list or Users
+  page, the notice banners, and the Activity page reads on from its newest row), once, at a random
+  moment within ten seconds, so the tabs of one server do not ask together. The sockets are not
+  closed for it, so they do not all make their handshakes again at once; a socket opened after the
+  subscription stands is sent none. A temporary credential's socket receives no
+  frame, the catch-up included, so it waits for no subscription;
+- every five seconds one check asks after the session of every open socket of the process: one
+  statement for all their sessions, temporary credentials and accounts, and one MGET for the
+  denylist, in a thread of its own, never the event loop's default pool. A signed-out, revoked or
+  suspended session closes its socket within five seconds and the time of one check. The Activity
+  right of a socket that has it is asked again at the same check, once for each account, after
+  those closes; a right that cannot be asked is no right, for that account only. The check also
+  closes a socket whose token has ended by the wall clock (the timer set as it opened runs on the
+  event loop's clock, which does not count a host's sleep). The administration's monitoring
+  metrics report the open sockets, how many of them receive frames and what the subscription is
+  doing (`liveSockets`, `liveSocketsReceiving`, `liveFeed`) for the process that answers them only:
+  with the administration served on demand, that is the administration's own process, not the web
+  server's;
+- the page waits before it tries again after any other close: one to two seconds first, twice as
+  long each time after, at most a minute, at a random point of each range, and from the shortest
+  again once a socket stayed open half a minute. A tab tries at most six times in a minute.
+
+Measured on the shared subscription, offline, one process, sessions in SQLite: 500 signed-in
+sockets open and each receives its own frames over one Redis connection, with one statement per
+check; before it, the 101st socket of a process was refused and its tab came back every five
+seconds, and the 100 subscribed sockets kept 16 threads of the default pool polling, so other work
+sent to that pool waited about half a second.
 
 Measured on this change: a 15 MiB first message is closed with 1009 in 0.1 s on its header, the API's
 memory rises by 0.4 MiB and `/health` keeps answering within 0.07 s. Before it, one 16 MiB message

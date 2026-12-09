@@ -6,6 +6,14 @@
    is active.
    ============================================================================ */
 
+/* The account menu is taller than a short window (a phone on its side): it scrolls inside the window, so its
+   last items, such as "Take the tour", can be reached. At every width, since height is what runs out. */
+.profile-dropdown {
+    max-height: calc(100vh - var(--navbar-height) - 12px);
+    max-height: calc(100dvh - var(--navbar-height) - 12px);
+    overflow-y: auto; overscroll-behavior: contain;
+}
+
 /* The menu button in the top bar shows at every width (components.css); here it opens the sidebar drawer,
    and is sized for a finger. */
 @media (max-width: 860px) {

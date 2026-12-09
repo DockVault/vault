@@ -4,10 +4,11 @@ administrator looking, and whether the deployment has locked it.
 
 A locked entry says what it is set to and why: the pages fold it into "Set by your provider (N)", read-only.
 Its reason names the .env setting that gives the value and SETTINGS_LOCKED_KEYS, which locks it; a setting
-no .env line sets keeps its default under the lock, and a group no line sets (the single sign-on providers) is
-kept as it is: their reasons say so instead. The words for whoever set it are "your provider" (a managing
+no .env line sets keeps its default under the lock, and a group no line sets (the single sign-on providers) and a
+listed key no line sets (each person's defaults) are kept as they are: their reasons say so instead. The words for whoever set it are "your provider" (a managing
 operator, or the person who runs the vault). A fixed setting is the same on every install and a field is never
-covered by the lock, so neither is ever locked.
+covered by the lock, so neither is ever locked. A listed key the deployment's profile pins
+(DEPLOYMENT_PROFILE=personal, app/core/deployment_profile.py) shows the profile's value, and says so.
 
 Nothing here reads the database: the values come from each process's copy of the managed settings and from
 the deployment's settings, and the release this administrator last opened the pages at is passed in.
@@ -71,10 +72,16 @@ def entries(*, current: str, seen: Optional[str] = None, settings=None) -> list[
             _lock(row, registry.shown(spec, value),
                   reason(_spec_env(spec)) if spec.env else kept_at_default_reason())
         rows.append(row)
+    from app.core import deployment_profile
     for listed in registry.all_listed():
         row = _row(listed.key, listed, current, seen, "listed")
-        if registry.listed_locked(listed.key, settings):
-            _lock(row, listed.shown() if listed.shown else "", reason(listed.env))
+        if deployment_profile.pins(listed.key, settings):
+            # Pinned by the deployment's profile (DEPLOYMENT_PROFILE=personal): its value, whatever is saved.
+            _lock(row, deployment_profile.shown(listed.key), deployment_profile.REASON)
+        elif registry.listed_locked(listed.key, settings):
+            # A listed key no .env line sets (each person's defaults) keeps the value it holds while locked.
+            _lock(row, listed.shown() if listed.shown else "",
+                  reason(listed.env) if listed.env else group_reason())
         rows.append(row)
     for group in registry.all_lock_groups():
         row = _row(group.name, group, current, seen, "group")

@@ -27,6 +27,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Optional
 
+from app.core.admin_power import holds_admin_role, is_admin_role
 from app.core import sso_policy, sso_state
 from app.services import oidc_client as oc
 
@@ -56,6 +57,19 @@ ADMINISTRATOR_INVITATION = "administrator_invitation"
 EMAIL_REQUIRED = "email_required"
 ACCOUNT_LIMIT = "account_limit"
 USERNAME_UNAVAILABLE = "username_unavailable"
+# A username the person chose for an invitation whose username the host drew, refused (the password acceptance's
+# rules: app/api/api_server.py, _chosen_username_answer): taken, the invitation's username is not theirs to choose,
+# or too many names chosen for it were counted (refused as taken, or tried at a start), so it keeps the drawn one.
+USERNAME_TAKEN = "username_taken"
+USERNAME_NOT_CHOOSABLE = "username_not_choosable"
+USERNAME_CHOICE_CLOSED = "username_choice_closed"
+
+
+def chosen_username_reason(why: str) -> str:
+    """The reason a chosen username refused for ``why`` (a word of _chosen_username_answer) is said with."""
+    return {"username_not_choosable": USERNAME_NOT_CHOOSABLE,
+            "username_choice_closed": USERNAME_CHOICE_CLOSED}.get(why, USERNAME_TAKEN)
+
 
 USERNAME_MIN, USERNAME_MAX = 3, 50          # the account rules (the creation and invitation schemas)
 
@@ -139,6 +153,10 @@ REASON_TEXTS = {
     ACCOUNT_LIMIT: "This vault cannot take another account right now. Ask your administrator.",
     USERNAME_UNAVAILABLE: ("No usable username could be made for you from what your organisation's sign-in provided. "
                            "Ask your administrator to invite you."),
+    USERNAME_TAKEN: "That username is already taken. Open the invitation again and choose another.",
+    USERNAME_NOT_CHOOSABLE: "This invitation's username is set: it cannot be chosen. Open the invitation again.",
+    # The password acceptance's own words (app/api/api_server.py, CHOSEN_USERNAME_WORDS).
+    USERNAME_CHOICE_CLOSED: "This invitation's username can no longer be chosen: accept it with the username it shows.",
 }
 
 
@@ -435,11 +453,12 @@ GROUP_NAME_MAX = 255                 # what a mapping can hold (sso_group_mappin
 
 
 def held_invitation(row, answer: ProviderAnswer, *, invitation_id, provider_id, client_ip, began_at, verifier_hash,
-                    code_challenge, purpose):
+                    code_challenge, purpose, username=None):
     """What the one-time sign-in code holds for an invitation that is being accepted through ``row``, until the
     tab that started the sign-in redeems it (app/core/sign_in_codes.Handover): the invitation, what the provider
     said of the person (the identity's key and display data, the groups; never a token but the provider's logout
-    hint, encrypted, where the provider's logout wants it), and what the sign-in that follows the acceptance
+    hint, encrypted, where the provider's logout wants it), the username the person chose (``username``, for an
+    invitation whose username the host drew; none otherwise), and what the sign-in that follows the acceptance
     carries. No account: there is none yet."""
     from app.core import sign_in_codes
     groups, overage = answer.groups, bool(answer.groups_overage)
@@ -454,7 +473,8 @@ def held_invitation(row, answer: ProviderAnswer, *, invitation_id, provider_id, 
         provider_logout_hint_enc=sign_in_codes._encrypted(answer.id_token if policy_of(row)["sso_idp_logout"] else None),
         provider_auth_time=int(answer.auth_time.timestamp()) if answer.auth_time is not None else None,
         provider_answered_at=began_at,
-        invitation={"invitation_id": str(invitation_id), "answer": kept})
+        invitation={"invitation_id": str(invitation_id), "answer": kept,
+                    **({"username": str(username)} if username else {})})
 
 
 def answer_of_an_invitation(record: dict) -> ProviderAnswer:
@@ -540,7 +560,8 @@ def resolve_account(db, row, answer: ProviderAnswer) -> Resolution:
     creation at the first sign-in when the provider makes accounts; an active account that is not an
     administrator with this verified email, when the provider links by email and is restricted; otherwise
     ``NO_ACCOUNT``. The restriction was judged by the caller first. What the creation and email steps write stays
-    in the caller's transaction; the caller commits.
+    in the caller's transaction; the caller commits, and takes an account made here its place just before
+    (:func:`take_its_place`).
 
     Everything here is decided by what the provider said, never by whoever started the sign-in: the account that
     is made or linked is the provider identity's own. So it may be written at the callback, whichever browser
@@ -581,7 +602,8 @@ def _create_account(db, row, answer: ProviderAnswer, policy: dict):
     address when the account policy admits it (a required address that is not there is a refusal: the person can
     type nothing here), the username from the provider's claim, else the address's local part, else the subject,
     under the account rules with a numeric suffix on a collision; no departments (the group mapping lands with its
-    item) and no vault access. None when the provider is not restricted: it then behaves as invite-only."""
+    item) and no vault access. None when the provider is not restricted, or on a personal deployment: it then behaves
+    as invite-only."""
     import secrets
     import uuid as _uuid
     from sqlalchemy.exc import IntegrityError
@@ -589,6 +611,11 @@ def _create_account(db, row, answer: ProviderAnswer, policy: dict):
     from app.core.models import RoleEnum, User
     from app.core.security import hash_password
     api = _api()
+    # A personal deployment has no sign-up: a provider lets in the accounts there are, and invitations
+    # (app/core/deployment_profile.py).
+    from app.core import deployment_profile
+    if deployment_profile.is_personal():
+        return None
     account_policy = api._account_policy(db)
     if not sso_policy.is_restricted(policy, account_policy, issuer=getattr(row, "issuer", None)):
         return None
@@ -608,7 +635,7 @@ def _create_account(db, row, answer: ProviderAnswer, policy: dict):
     if email is None and account_policy.get("email_requirement") == "required":
         raise Refusal(EMAIL_REQUIRED, "email_required")
     try:
-        api._enforce_user_cap(db)
+        api._enforce_user_cap(db)  # judged before the password is hashed; the caller takes the place (take_its_place)
     except Exception:          # noqa: BLE001 -- the plan's wording is for an administrator, not a person at a provider
         raise Refusal(ACCOUNT_LIMIT, "user_cap")
     username = username_for(db, row, answer)
@@ -631,6 +658,7 @@ def _create_account(db, row, answer: ProviderAnswer, policy: dict):
         raise Refusal(USERNAME_UNAVAILABLE, "race_conflict")
     grant_default_permissions_for_role(str(user.id), user.role, db, commit=False)
     identity = link_identity(db, row, user, answer, linked_by="jit")
+    # The place the account takes is taken by the caller, last, just before its commit (take_its_place).
     return Resolution(user, identity, created=True, linked_now=True, linked_by="jit")
 
 
@@ -836,12 +864,16 @@ def _link_by_email(db, row, answer: ProviderAnswer, policy: dict):
                       password_stopped=had_password and bool(getattr(user, "sso_only", False)))
 
 
-def judge_invitation(db, row, answer: ProviderAnswer, invitation_id, *, lock: bool = False):
+def judge_invitation(db, row, answer: ProviderAnswer, invitation_id, *, lock: bool = False, username=None):
     """Whether the invitation ``invitation_id`` may be accepted with this answer of the provider's, and with what:
-    (the invitation, the account's address, its role, the provider's policy, now). Nothing is written. The checks
-    are the password acceptance's (app/api/api_server.py, accept_invite), in its order; each refusal is a reason
-    here, its detail the audit's reason word. The person can type nothing in this flow, so a required address the
-    provider did not verify is a refusal rather than a prompt.
+    (the invitation, the account's address, its role, the provider's policy, now, the account's username). Nothing is
+    written, but for the count of a chosen username refused as taken. The checks are the password acceptance's
+    (app/api/api_server.py, accept_invite), in its order; each refusal is a reason here, its detail the audit's reason
+    word. The person can type nothing in this flow, so a required address the provider did not verify is a refusal
+    rather than a prompt. ``username``: the one the person chose when they started (for an invitation whose username
+    the host drew), judged by the password acceptance's rules (_chosen_username_answer, which counts a name refused as
+    taken; the start counted this name, so it is judged here even when the choice has closed since); None keeps the
+    invitation's.
 
     An invitation that names an address names a person: it is accepted only where the provider says, verified,
     that the person at the provider holds that address. Anyone at the provider could otherwise finish the
@@ -862,12 +894,18 @@ def judge_invitation(db, row, answer: ProviderAnswer, invitation_id, *, lock: bo
     if inv is None or inv.accepted_at is not None or inv.revoked_at is not None or inv.expires_at <= now:
         raise Refusal(INVITATION_UNUSABLE, "not_pending")
     account_policy = api._account_policy(db)
-    if not account_policy.get("invite_enabled"):
+    if api._invitation_switch_holds(account_policy, inv):          # not the server's operator's, from the host
         raise Refusal(INVITATION_UNUSABLE, "invitations_off")
     if not api._invitation_inviter_can_act(db, inv, lock=lock):
         raise Refusal(INVITATION_UNUSABLE, "inviter_not_admin")
     if api._username_kept(inv.username):
         raise Refusal(INVITATION_UNUSABLE, "username_reserved")
+    account_username = inv.username
+    if username and username != inv.username:          # the invitation's own name sent back is no choice
+        why = api._chosen_username_answer(db, inv, username, at=api.CHOSEN_AT_COMPLETION)
+        if why is not None:
+            raise Refusal(chosen_username_reason(why), why)
+        account_username = username
     if subject_owner(db, row, answer) is not None:
         raise Refusal(ALREADY_LINKED, "subject_linked_elsewhere")     # the same subject, pinned to another tenant
     policy = policy_of(row)
@@ -883,51 +921,58 @@ def judge_invitation(db, row, answer: ProviderAnswer, invitation_id, *, lock: bo
         if email is None and account_policy.get("email_requirement") == "required":
             raise Refusal(EMAIL_REQUIRED, "email_required")
     try:
-        api._enforce_user_cap(db)
+        # The place the invitation holds (nothing is taken here: the acceptance takes it as it is written).
+        api._enforce_user_cap(db, own="acceptance")
     except Exception:          # noqa: BLE001 -- the plan's wording is for an administrator, not a person at a provider
         raise Refusal(ACCOUNT_LIMIT, "user_cap")
-    if email_in_use(db, inv.username):
+    if email_in_use(db, account_username):
         raise Refusal(INVITATION_UNUSABLE, "username_email_conflict")
     try:
         role = RoleEnum(inv.role)
     except ValueError:
         raise Refusal(INVITATION_UNUSABLE, "bad_role")
-    if role == RoleEnum.ADMIN:
+    if is_admin_role(role):
         # An administrator types the account's password at every sign-in, after any provider. An account made here
         # holds a password nobody knows, so the new administrator could never finish one. The invitation is
         # accepted with the form, where the person chooses the password; the provider is linked afterwards. (This
         # also keeps every administrator off a provider whose people hold no password.)
         raise Refusal(ADMINISTRATOR_INVITATION, "administrator_invitation")
-    return inv, email, role, policy, now
+    return inv, email, role, policy, now, account_username
 
 
-def accept_invitation(db, row, answer: ProviderAnswer, invitation_id) -> Resolution:
+def accept_invitation(db, row, answer: ProviderAnswer, invitation_id, *, username=None) -> Resolution:
     """Accept the invitation with this answer of the provider's: the invited account is made now, with the
     invitation's username and role, a real password hash nobody knows (the person signs in through the provider;
     a password is set through a reset), and this identity; the invitation is claimed once. Judged first, again
-    (:func:`judge_invitation`), in the caller's transaction, which the caller commits.
+    (:func:`judge_invitation`), in the caller's transaction, which the caller commits, the account's place taken
+    just before (:func:`take_its_place`).
 
     Called only where the tab that started the sign-in has proved itself, by redeeming the one-time code with
     its verifier (app/api/sso_router.py, finish_invitation). The invitation is the starter's; the browser that
-    reaches the provider's callback may be anybody's, so nothing of this is written there."""
+    reaches the provider's callback may be anybody's, so nothing of this is written there. ``username``: the one the
+    person chose when they started, for an invitation whose username the host drew (judged again here)."""
     import secrets
     import uuid as _uuid
     from sqlalchemy.exc import IntegrityError
     from app.core.endpoint_permissions import grant_default_permissions_for_role
-    from app.core.models import AccountInvitation, RoleEnum, User
+    from app.core.models import AccountInvitation, User
     from app.core.security import hash_password
     api = _api()
-    inv, email, role, policy, now = judge_invitation(db, row, answer, invitation_id, lock=True)
+    inv, email, role, policy, now, account_username = judge_invitation(db, row, answer, invitation_id, lock=True,
+                                                                       username=username)
     # Whether the account signs in only through the provider is the one rule's to say, where the identity is
     # linked below (link_identity settles the account, told that it came by an invitation): a provider whose
     # people hold no password, or one that does not let the accounts it makes set one, holds it; an account
     # that must keep a password of its own (an administrator) is never held. Written here first for the provider
     # whose people hold none, as the row is made.
     sso_only = policy["sso_password_login"] == "disabled"
-    user = User(id=_uuid.uuid4(), username=inv.username, email=email,
+    # The limits an invitation from the host granted (invite --entitlements), set as the account is made.
+    from app.core import account_limits
+    user = User(id=_uuid.uuid4(), username=account_username, email=email,
                 password_hash=hash_password(secrets.token_urlsafe(32)),
                 role=role, created_by=inv.created_by, created_at=now, updated_at=now, is_active=True, is_locked=False,
-                failed_login_attempts=0, sftp_enabled=True, sso_only=sso_only, sftp_password_auth=not sso_only)
+                failed_login_attempts=0, sftp_enabled=True, sso_only=sso_only, sftp_password_auth=not sso_only,
+                **account_limits.granted_columns(getattr(inv, "limits", None)))
     _password_is_nobodys(user, now)
     if inv.email:
         # The administrator wrote this address into the invitation. An address taken from the provider instead is
@@ -944,12 +989,14 @@ def accept_invitation(db, row, answer: ProviderAnswer, invitation_id) -> Resolut
         AccountInvitation.id == inv.id, AccountInvitation.accepted_at.is_(None),
         AccountInvitation.revoked_at.is_(None), AccountInvitation.expires_at > now,
     ).update({"accepted_at": now, "accepted_user_id": user.id}, synchronize_session=False)
+    from app.core import rollback_markers
+    rollback_markers.mark(db, rollback_markers.INVITATIONS)  # written without the ORM: brought in line at the commit
     if claimed != 1:
         db.rollback()          # a lost race or a revoke in the window: the flushed account goes with it
         raise Refusal(INVITATION_UNUSABLE, "claim_lost")
     grant_default_permissions_for_role(str(user.id), user.role, db, commit=False)
     inviter_name = None
-    if role == RoleEnum.ADMIN:
+    if is_admin_role(role):
         inviter = (db.query(User).filter(User.id == inv.created_by).first() if inv.created_by else None)
         inviter_name = inviter.username if inviter is not None else "an administrator since deleted"
         try:
@@ -958,8 +1005,28 @@ def accept_invitation(db, row, answer: ProviderAnswer, invitation_id) -> Resolut
             db.rollback()
             raise Refusal(INVITATION_UNUSABLE, "promotion_refused")
     identity = link_identity(db, row, user, answer, linked_by="invitation")
+    # The place its invitation held is taken by the caller, last, just before its commit (take_its_place).
     return Resolution(user, identity, created=True, linked_now=True, linked_by="invitation", invitation=inv,
                       inviter_name=inviter_name)
+
+
+def take_its_place(db, found: Resolution) -> None:
+    """The place an account made at this sign-in takes under PLAN_MAX_USERS (app/core/host_accounts.py
+    check_a_place), taken by the caller as the last thing before its commit: after everything else the sign-in
+    writes, the provider's groups applied included, so the places' turn, held to that commit, is the last lock the
+    transaction takes (app/services/sign_in.py, "The order of the locks"). An account an invitation's acceptance
+    made uses the place its invitation held: refused only when the active accounts, this one counted, would be more
+    than the plan allows (an invitation made when invitations held no place). Nothing for an account that was not
+    made here. Raises :class:`Refusal`, with the transaction rolled back: ``BUSY`` (:data:`PLACES_BUSY`) when the
+    turn was held for longer than a sign-in waits, ``ACCOUNT_LIMIT`` when no place is left."""
+    from fastapi import HTTPException
+    if not found.created:
+        return
+    try:
+        _api()._enforce_user_cap(db, own="acceptance" if found.invitation is not None else "account", written=True,
+                                 signing_in=True)
+    except HTTPException as refused:
+        raise Refusal(BUSY, PLACES_BUSY) if refused.status_code == 503 else Refusal(ACCOUNT_LIMIT, "user_cap")
 
 
 def invitation_takes_a_provider(inv) -> bool:
@@ -967,7 +1034,7 @@ def invitation_takes_a_provider(inv) -> bool:
     with the form (``ADMINISTRATOR_INVITATION``): an administrator types the account's password at every sign-in, and
     an account made at a provider's callback holds a password nobody knows. The start refuses it before the person is
     sent to the provider, and the invitation page offers no provider for it."""
-    return str(getattr(inv, "role", "")) != "admin"
+    return not is_admin_role(getattr(inv, "role", None))
 
 
 def made_here_is_provider_only(row) -> bool:
@@ -1098,6 +1165,9 @@ def link_refusal(db, row, user, answer: ProviderAnswer) -> None:
 # The detail of a link refused because the account's turn was held for longer than a link waits. Its reason is
 # BUSY, not the provider's "could not be reached": the provider answered, and it is the account that was busy.
 ACCOUNT_BUSY = "account_busy"
+# The detail of an account not made because the places' turn was held for longer than a sign-in waits (another
+# account or invitation was taking a place).
+PLACES_BUSY = "places_busy"
 
 
 def decide_in_the_accounts_turn(db, user) -> None:
@@ -1474,9 +1544,9 @@ def confirmed_address_wanted_among(db, users) -> set:
     account with the auditor right is not told apart here (it holds a factor wherever the right is in use); the
     server refuses a confirmation for it."""
     from app.core import email_confirmation
-    from app.core.models import ExternalIdentity, RoleEnum, SsoProvider
+    from app.core.models import ExternalIdentity, SsoProvider
     open_ = [u for u in users if (getattr(u, "email", None) or "").strip() and not email_confirmation.confirmed(u)
-             and getattr(u, "role", None) != RoleEnum.ADMIN]
+             and not holds_admin_role(u)]
     if not open_ or not _has_identities(db):
         return set()
     linking = {p.id for p in db.query(SsoProvider).filter(SsoProvider.state == "enabled").all()

@@ -89,8 +89,10 @@ def _copy(value):
 
 
 def render(data: dict) -> bytes:
-    """The one serialisation every branch writes: two-space indent, UTF-8, a final newline."""
-    return (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    """The one serialisation every branch writes: one-space indent, UTF-8, a final newline. One space and not two
+    keeps the file well inside what its readers will read (tests/test_upgrade_matrix.py); every reader parses it as
+    JSON, so the indent changes nothing they see."""
+    return (json.dumps(data, indent=1, ensure_ascii=False) + "\n").encode("utf-8")
 
 
 def _insert_versions(versions: dict, extra: dict) -> dict:

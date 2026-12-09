@@ -88,11 +88,36 @@ def refuse_volumes_in_use(names, project):
             + ([f"volumes that already exist: {', '.join(existing)}"] if existing else []))))
 
 
-def tear_down(compose, volumes):
-    """Stop the stack and remove exactly its volumes. Never `down -v` and never a prune, which can
-    reach volumes that have nothing to do with the test. Never raises: it runs in `finally`, where an
-    exception would replace the one that got there; a step that fails is printed instead."""
-    steps = [("compose down", lambda: compose("down", timeout=300))]
+def _listed(kind, project):
+    """The ids docker lists of one kind (["ps", "-a"], ["volume", "ls"] or ["network", "ls"]) that carry the
+    project's compose label."""
+    out = run(["docker", *kind, "-q", "--filter", f"label=com.docker.compose.project={project}"], timeout=60)
+    return out.stdout.split() if out.returncode == 0 else []
+
+
+def _remove_listed(kind, remove, project, timeout):
+    """Remove, in one docker command, what _listed finds of one kind; nothing is run when it finds none."""
+    found = _listed(kind, project)
+    return run(["docker", *remove, *found], timeout=timeout) if found else None
+
+
+def tear_down(compose, volumes, project):
+    """Stop the stack and remove everything of it by name, then say what is still there.
+
+    The steps: `compose down`; then the containers and the networks that carry the project's compose label,
+    by id; then each of the stack's volumes, by name. Never `down -v` and never a prune, which can reach
+    volumes that have nothing to do with the test.
+
+    Every step runs whatever the one before it did, a timeout or an interrupt included: a deadline that fired
+    during `compose down` used to end the teardown there, and the volumes stayed. Never raises, because it runs
+    in `finally`, where an exception would replace the one that got there; a step that fails is printed.
+
+    Returns what is left of the project (containers, volumes and networks with its label, and any of `volumes`
+    that still exists), sorted, and empty when everything is gone. The caller fails on a non-empty answer once
+    its `finally` is done, so that a leftover is a failure, never only a line in the output."""
+    steps = [("compose down", lambda: compose("down", timeout=300)),
+             ("container rm", lambda: _remove_listed(["ps", "-a"], ["rm", "-f"], project, 120)),
+             ("network rm", lambda: _remove_listed(["network", "ls"], ["network", "rm"], project, 60))]
     steps += [(f"volume rm {n}", lambda n=n: run(["docker", "volume", "rm", n], timeout=60))
               for n in volumes]
     for what, step in steps:
@@ -100,5 +125,18 @@ def tear_down(compose, volumes):
             out = step()
             if getattr(out, "returncode", 0) != 0:
                 print(f"throwaway stack teardown: {what} failed: {(out.stderr or '')[-300:]}")
-        except (OSError, subprocess.SubprocessError) as exc:
-            print(f"throwaway stack teardown: {what} failed: {exc}")
+        except BaseException as exc:  # noqa: BLE001 -- every step runs; what is left is reported below
+            print(f"throwaway stack teardown: {what} failed: {exc!r}")
+    left = []
+    for kind in (["ps", "-a"], ["volume", "ls"], ["network", "ls"]):
+        try:
+            left += [f"{kind[0]} {name}" for name in _listed(kind, project)]
+        except BaseException as exc:  # noqa: BLE001
+            left.append(f"{kind[0]}: not checked ({exc!r})")
+    for name in volumes:
+        try:
+            if run(["docker", "volume", "inspect", name], timeout=60).returncode == 0:
+                left.append(f"volume {name}")
+        except BaseException as exc:  # noqa: BLE001
+            left.append(f"volume {name}: not checked ({exc!r})")
+    return sorted(set(left))

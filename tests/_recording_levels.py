@@ -64,12 +64,10 @@ def save(admin, password, levels):
 
 
 def _save_as_a_second_administrator(admin, levels):
-    from conftest import ApiClient
-
     other = admin.create_user(role="admin")
     done = False
     try:
-        second = ApiClient()
+        second = admin.clone_anonymous()
         second.login(other["_username"], other["_password"])
         r = second.post("/auth/second-factor/step-up",
                         json={"action": ACTION, "method": "password", "code": other["_password"]})

@@ -11,9 +11,15 @@ must survive it is put in with ``page.add_init_script`` or kept in the tab's ses
 Until the replacement (the sign-out still on its way), the page holds the sign-in screen alone: the signed-in page
 (the dashboard screen with every section and dialog in it, and what sits beside it, the toasts among them) has gone
 from the document. A test reads that page as a whole (``expect_waiting``: nothing of the person anywhere in it) and
-watches it from its body (``watch_added``), since none of the elements it removed is left to read or watch."""
+watches it from its body (``watch_added``), since none of the elements it removed is left to read or watch.
+
+About a second after a sign-in shows the app, the welcome tour asks the server about the session it opened
+(``tour_check_answered``). A test that ends that session, or has the server refuse the page, right after the sign-in
+waits for that check to be answered first: otherwise the check may be the request refused first."""
 import re
+import time
 from contextlib import contextmanager
+from urllib.parse import urlsplit
 
 from playwright.sync_api import Page, expect
 
@@ -82,6 +88,54 @@ def replaced(page: Page, timeout=15000):
     mark_old(page)
     yield
     wait_replaced(page, timeout)
+
+
+# The welcome tour's check after a sign-in (static/js/welcome-tour.js: afterSignIn). A moment after the app shows
+# (WAIT_AFTER_SIGN_IN_MS), the tour asks for the session and for the person's preferences through apiRequest, as any
+# request of the page: a 401 signs the tab out, and so does a 403 that names the account, with the server's sentence.
+TOUR_CHECK = ("/auth/session", "/users/me/preferences")
+
+
+class TourCheck:
+    """The answers to the GETs of the tour's check that ``page`` receives from now on: made before the sign-in (the
+    click that signs in, or the load that opens a stored session). The app asks for each once itself while it opens
+    (static/js/app.js: loadSessionAccess, applyServerPreferences), and the tour once more after it shows: ``wait``
+    comes back once each has been answered twice, and none of the answers refused the session."""
+
+    def __init__(self, page: Page):
+        self.page = page
+        self.answers = {path: [] for path in TOUR_CHECK}
+
+        def seen(response):
+            path = urlsplit(response.url).path
+            if response.request.method == "GET" and path in self.answers:
+                self.answers[path].append(response.status)
+
+        self._seen = seen
+        page.on("response", seen)
+
+    def _answered(self):
+        return all(len(statuses) >= 2 for statuses in self.answers.values())
+
+    def wait(self, seconds=20):
+        deadline = time.time() + seconds
+        try:
+            while not self._answered() and time.time() < deadline:
+                self.page.wait_for_timeout(100)
+        finally:
+            self.page.remove_listener("response", self._seen)
+        assert self._answered(), f"the welcome tour did not ask the server after the sign-in: {self.answers}"
+        refused = {path: statuses for path, statuses in self.answers.items() if {401, 403} & set(statuses)}
+        assert not refused, f"the session was refused right after the sign-in: {refused}"
+
+
+@contextmanager
+def tour_check_answered(page: Page, seconds=20):
+    """Run the block, which signs in on ``page`` (or opens it on a stored session) and waits for the app to show, and
+    come back once the welcome tour's check after the sign-in has been answered."""
+    check = TourCheck(page)
+    yield
+    check.wait(seconds)
 
 
 def sign_in_on_the_tab(page: Page, account):

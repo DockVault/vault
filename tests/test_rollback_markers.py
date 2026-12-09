@@ -1,0 +1,939 @@
+"""The rows that stop an earlier release while this one holds state it would open again, offline
+(app/core/rollback_markers.py).
+
+Each row is there exactly while its state holds, both ways, whichever path moves it: the start's records, a save of
+the settings, a credential made, revoked or ended, a role given or taken, a person deleted, the pruner's pass. A
+transaction rolled back leaves no row. An earlier release's start (app/core/data_requirements.py, run here as 0.36.1)
+refuses on each row and names it, and starts with the escape; dockvault.py lists each as a blocker. A commit that moved
+nothing runs no statement of its own. tests/test_rollback_markers_pg.py runs two transactions at once on PostgreSQL.
+"""
+import ast
+import importlib.util
+import re
+import subprocess
+import sys
+import uuid
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import pytest
+from sqlalchemy import event, text
+
+from _bare_api_env import set_bare_api_env
+
+set_bare_api_env()
+
+from app.core import data_requirements as dr  # noqa: E402
+from app.core import models as m  # noqa: E402
+from app.core import recording_marker  # noqa: E402
+from app.core import rollback_markers as rbm  # noqa: E402
+from app.core import settings_store  # noqa: E402
+
+pytestmark = pytest.mark.unit
+
+ROOT = Path(__file__).resolve().parent.parent
+NOW = datetime(2026, 12, 5, 12, 0, 0)
+
+
+@pytest.fixture
+def make(monkeypatch):
+    """Sessions on a throwaway SQLite database with every table; the build is 0.37.0, so the rows ask for it."""
+    from _kept_db import kept_database
+    monkeypatch.setattr(recording_marker, "running_version", lambda: "0.37.0")
+    monkeypatch.setattr(rbm, "_utcnow", lambda: NOW)
+    with kept_database() as (factory, _engine):
+        made = []
+
+        def session():
+            made.append(factory())
+            return made[-1]
+        yield session
+        for s in made:
+            s.close()
+
+
+def _rows(make) -> dict:
+    db = make()
+    try:
+        if db.execute(text("SELECT name FROM sqlite_master WHERE name = 'data_requirements'")).first() is None:
+            return {}
+        return {r[0]: (r[1], r[2], r[3]) for r in
+                db.execute(text("SELECT key, requires_at_least, reason, undo FROM data_requirements")).fetchall()}
+    finally:
+        db.close()
+
+
+def _person(db, name, role=m.RoleEnum.USER):
+    user = m.User(id=uuid.uuid4(), username=name, password_hash="x", role=role, is_active=True)
+    db.add(user)
+    db.flush()
+    return user
+
+
+def _credential(db, owner, *, admin_power=False, minutes=30, active=True):
+    cred = m.TemporaryCredential(id=uuid.uuid4(), user_id=owner.id, temp_username="t-" + uuid.uuid4().hex[:10],
+                                 credential_hash="x", minted_with_admin_power=admin_power, is_active=active,
+                                 deactivate_at=NOW + timedelta(minutes=minutes),
+                                 expires_at=NOW + timedelta(minutes=minutes))
+    db.add(cred)
+    return cred
+
+
+def _link(db, owner, table, **values):
+    """A live link of ``table`` owned by ``owner``: a note link, a file link or an upload link."""
+    token = uuid.uuid4().hex
+    if table == "note_public_links":
+        link = m.NoteLink(owner_id=owner.id, token_hash=token, token_len=32, **values)
+    elif table == "public_links":
+        link = m.PublicLink(owner_id=owner.id, token_hash=token, token_len=32, vault_id=uuid.uuid4(),
+                            target_type="file", target_file_id=uuid.uuid4(), **values)
+    else:
+        link = m.Receiver(owner_id=owner.id, token_hash=token, token_len=32, vault_id=uuid.uuid4(), **values)
+    db.add(link)
+    return link
+
+
+def _invitation(db, limits, **values):
+    invitation = m.AccountInvitation(username="inv-" + uuid.uuid4().hex[:8], role="user",
+                                     token_prefix=uuid.uuid4().hex[:12], token_hash=uuid.uuid4().hex,
+                                     expires_at=NOW + timedelta(hours=values.pop("hours", 24)),
+                                     made_by_host=True, limits=limits, **values)
+    db.add(invitation)
+    return invitation
+
+
+# --------------------------------------------------------------------------- the records of the last start
+
+@pytest.mark.parametrize("key,record,on,off", [
+    (rbm.ADMIN_ON_DEMAND, "admin_surface_mode", {"mode": "on_demand"}, {"mode": "combined"}),
+    (rbm.PERSONAL_PROFILE, "deployment_profile", {"profile": "personal"}, {"profile": "standard"}),
+])
+def test_a_start_record_keeps_its_row_while_it_says_so(make, key, record, on, off):
+    """Written in the transaction that writes the record (as each start does, app/core/surface_mode.py and
+    app/core/deployment_profile.py), removed by the one that writes the other value; a record rolled back leaves no
+    row. Mutation: dropping the record's key from _SETTINGS leaves no row: caught."""
+    db = make()
+    settings_store.write(db, record, on)
+    db.rollback()
+    assert key not in _rows(make)
+    settings_store.write(db, record, on)
+    db.commit()
+    rows = _rows(make)
+    assert rows[key][0] == "0.37.0"
+    assert rows[key][1:] == rbm.texts(key)
+    settings_store.write(db, record, off)
+    db.commit()
+    assert key not in _rows(make)
+
+
+def test_the_surface_and_the_profile_are_read_from_their_records(make):
+    db = make()
+    from app.core import deployment_profile, surface_mode
+    assert (surface_mode.MODE_KEY, deployment_profile.RECORD_KEY) == ("admin_surface_mode", "deployment_profile")
+    assert rbm.holding(db) == []
+
+
+# --------------------------------------------------------------------------- credentials without administrator power
+
+def test_a_credential_without_administrator_power_keeps_the_row_only_while_its_owner_is_an_administrator(make):
+    """Both ways: the mint for an administrator writes it; a demotion removes it and a promotion writes it again (the
+    role's change, as _set_role makes it); a revoke removes it. Mutations: dropping `u.role = 'ADMIN'` from the
+    question keeps the row for a user's credential; dropping "role" from the changes users move leaves the promotion
+    without a row: both caught."""
+    db = make()
+    ada, bob = _person(db, "ada", m.RoleEnum.ADMIN), _person(db, "bob")
+    db.commit()
+    _credential(db, bob)
+    db.commit()
+    assert rbm.CREDENTIALS not in _rows(make)           # a user's own credential: nothing to withhold
+    cred = _credential(db, ada)
+    db.commit()
+    assert rbm.CREDENTIALS in _rows(make)
+    ada.role = m.RoleEnum.USER
+    db.commit()
+    assert rbm.CREDENTIALS not in _rows(make)
+    ada.role = m.RoleEnum.ADMIN
+    db.commit()
+    assert rbm.CREDENTIALS in _rows(make)
+    cred.is_active = False
+    db.commit()
+    assert rbm.CREDENTIALS not in _rows(make)
+
+
+def test_a_credential_made_with_administrator_power_or_of_an_earlier_release_keeps_no_row(make):
+    db = make()
+    ada = _person(db, "ada", m.RoleEnum.ADMIN)
+    _credential(db, ada, admin_power=True)
+    cred = _credential(db, ada)
+    cred.minted_with_admin_power = None
+    db.commit()
+    assert rbm.CREDENTIALS not in _rows(make)
+
+
+@pytest.mark.parametrize("ends", ["validity", "lifetime", "slot", "deleted", "owner deleted"])
+def test_the_row_ends_with_the_credentials_force(make, ends):
+    """What an earlier release accepts no more (its validity or lifetime over, its connection finished) ends the row
+    at the pruner's next pass; a credential deleted, or its owner, at the commit. Mutations: dropping the
+    deactivate_at or the slot_released_at term from the question keeps the row: caught."""
+    db = make()
+    ada = _person(db, "ada", m.RoleEnum.ADMIN)
+    cred = _credential(db, ada)
+    db.commit()
+    assert rbm.CREDENTIALS in _rows(make)
+    if ends == "validity":
+        cred.deactivate_at = NOW - timedelta(seconds=1)
+        cred.expires_at = NOW + timedelta(hours=1)
+    elif ends == "lifetime":
+        cred.expires_at = NOW - timedelta(seconds=1)
+    elif ends == "slot":
+        cred.slot_released_at = NOW
+    elif ends == "deleted":
+        db.delete(cred)
+    else:
+        db.delete(cred)
+        db.flush()
+        db.delete(ada)
+    db.commit()
+    assert rbm.CREDENTIALS not in _rows(make)
+
+
+def test_an_expiry_ends_the_row_at_the_pruners_pass_not_before(make, monkeypatch):
+    """Nothing is written when a credential's time runs out: the row stays until the pruner's pass (or a start, or
+    downgrade-blockers) asks again."""
+    from app.core import retention
+    db = make()
+    ada = _person(db, "ada", m.RoleEnum.ADMIN)
+    _credential(db, ada, minutes=5)
+    db.commit()
+    later = NOW + timedelta(minutes=10)
+    monkeypatch.setattr(rbm, "_utcnow", lambda: later)
+    assert rbm.CREDENTIALS in _rows(make)
+    monkeypatch.setattr(retention, "JOBS", [j for j in retention.JOBS if j.name == "rollback_markers"])
+    result = dict(retention.run_pass(make, now=later))
+    assert "rollback_markers" in result and result["rollback_markers"] is not None
+    assert rbm.CREDENTIALS not in _rows(make)
+
+
+def test_a_transaction_rolled_back_leaves_no_row(make):
+    """The row is written in the transaction of the change: rolled back, both are gone. Mutation: writing the row in
+    a transaction of its own (a commit in sync) leaves it: caught."""
+    db = make()
+    ada = _person(db, "ada", m.RoleEnum.ADMIN)
+    db.commit()
+    _credential(db, ada)
+    db.flush()
+    rbm.sync(db, rbm.CREDENTIALS)
+    db.rollback()
+    assert rbm.CREDENTIALS not in _rows(make)
+
+
+# --------------------------------------------------------------------------- the deployment's discovery
+
+@pytest.mark.parametrize("setting,value", [("directory_discovery", "exact_username"), ("directory_discovery", "off"),
+                                           ("share_with_contacts_only", True), ("default_reachable_by", "contacts"),
+                                           ("default_findable_by", "contacts"), ("default_findable_by", "nobody")])
+def test_a_narrower_discovery_in_env_or_saved_keeps_the_row(make, monkeypatch, setting, value):
+    """From .env at the start (sync_all, as check_at_start runs it), and from a save of the settings at its commit;
+    the same value back removes it. Mutation: deleting the `!= contacts.ANYONE` term misses findable: caught."""
+    from app.core.config import settings
+    db = make()
+    rbm.sync_all(db)
+    db.commit()
+    assert rbm.DISCOVERY not in _rows(make)
+    monkeypatch.setattr(settings, setting, value)
+    rbm.sync_all(db)
+    db.commit()
+    assert rbm.DISCOVERY in _rows(make)
+    monkeypatch.undo()
+    monkeypatch.setattr(recording_marker, "running_version", lambda: "0.37.0")
+    rbm.sync_all(db)
+    db.commit()
+    assert rbm.DISCOVERY not in _rows(make)
+    settings_store.write(db, "global", {setting: value})
+    db.commit()
+    assert rbm.DISCOVERY in _rows(make)
+    settings_store.write(db, "global", {})
+    db.commit()
+    assert rbm.DISCOVERY not in _rows(make)
+
+
+def test_the_personal_profiles_own_values_are_its_row_not_discoverys(make, monkeypatch):
+    """Under DEPLOYMENT_PROFILE=personal the policy in force is narrowed by the profile, which its own row stands for;
+    the deployment's own values decide this row, a value saved meanwhile among them (the profile's pin set aside).
+    Mutations: reading the policy in force (own=False), or keeping the profile's pin in the own reading: caught."""
+    from app.core.config import settings
+    from app.core import contacts
+    monkeypatch.setattr(settings, "deployment_profile", "personal")
+    db = make()
+    assert contacts.policy(db).discovery == contacts.EXACT
+    assert rbm.holds(db, rbm.DISCOVERY) is False
+    settings_store.write(db, "global", {"directory_discovery": "off"})
+    db.commit()
+    assert rbm.DISCOVERY in _rows(make), "a narrowing saved under the profile is the deployment's own, lost on 0.36"
+
+
+# --------------------------------------------------------------------------- where the administration answers from
+
+@pytest.mark.parametrize("setting,value", [("admin_allowed_networks", "10.0.0.0/8"),
+                                           ("admin_allowed_networks", "gateway"),
+                                           ("admin_allowed_hosts", "admin.example.org")])
+def test_the_administrations_networks_in_env_keep_the_row_from_each_start(make, monkeypatch, setting, value):
+    """Read from .env as the process started, at each start (sync_all, as check_at_start runs it). gateway, the
+    administration on demand's usual list, counts: that start holds the on-demand row too. Mutation: the .env lists
+    not read: caught."""
+    from app.core.config import settings
+    db = make()
+    monkeypatch.setattr(settings, "admin_allowed_networks", " , ")
+    rbm.sync_all(db)
+    db.commit()
+    assert rbm.ADMIN_ACCESS not in _rows(make), "a list of nothing but commas names nothing"
+    monkeypatch.setattr(settings, setting, value)
+    rbm.sync_all(db)
+    db.commit()
+    assert rbm.ADMIN_ACCESS in _rows(make)
+    monkeypatch.setattr(settings, setting, "")
+    rbm.sync_all(db)
+    db.commit()
+    assert rbm.ADMIN_ACCESS not in _rows(make)
+
+
+@pytest.mark.parametrize("key,value", [("admin_access_networks", ["10.0.0.0/8"]),
+                                       ("admin_access_hosts", ["admin.example.org"])])
+def test_a_saved_narrowing_keeps_the_row_from_its_commit_and_the_hosts_clear_ends_it(make, key, value):
+    """Saved through the registry (an ORM write the listener sees) and cleared from the host (setting_changes,
+    the clear-admin-access path). Mutation: managed_settings not watched (taken out of _KEYED): caught."""
+    from app.core import admin_access_settings  # noqa: F401 -- registers the two settings
+    from app.core import setting_changes
+    from app.core import settings_registry as registry
+    db = make()
+    registry.store(db, key, value, by_name="ada")
+    db.commit()
+    assert rbm.ADMIN_ACCESS in _rows(make)
+    assert setting_changes.clear_by_host(db, key, by_name="operator@host") is not None
+    db.commit()
+    assert rbm.ADMIN_ACCESS not in _rows(make)
+
+
+@pytest.mark.parametrize("value", [[], None, "10.0.0.0/8", {"networks": ["10.0.0.0/8"]}])
+def test_an_empty_list_or_a_value_that_is_not_a_list_narrows_nothing(make, value):
+    """As the registry reads them (canonical: an empty list is no narrowing; a stored value that is not a list is
+    ignored). Mutation: any list counting, the empty one too (the length term removed): caught."""
+    db = make()
+    db.add(m.ManagedSetting(key="admin_access_networks", value=["192.0.2.0/24"], version=1))
+    db.commit()
+    assert rbm.ADMIN_ACCESS in _rows(make)
+    db.get(m.ManagedSetting, "admin_access_networks").value = value
+    db.commit()
+    assert rbm.ADMIN_ACCESS not in _rows(make)
+
+
+def test_the_saved_narrowing_is_watched_by_its_value_and_its_two_keys_only(make):
+    """A change of who saved it (an erasure renames them) moves nothing; another setting of the registry moves nothing;
+    a statement the session runs for the table notes the row. Mutation: the statement branch for managed_settings
+    removed: caught."""
+    from sqlalchemy import update
+    db = make()
+    db.add(m.ManagedSetting(key="admin_access_hosts", value=["admin.example.org"], version=1))
+    assert rbm.changed_rows(db) == {rbm.ADMIN_ACCESS}
+    db.commit()
+    db.get(m.ManagedSetting, "admin_access_hosts").updated_by_name = "a person erased"
+    assert rbm.changed_rows(db) == set()
+    db.rollback()
+    db.add(m.ManagedSetting(key="some_other_setting", value=["x"], version=2))
+    assert rbm.changed_rows(db) == set()
+    db.rollback()
+    db.execute(update(m.ManagedSetting).where(m.ManagedSetting.key == "admin_access_hosts").values(value=None))
+    assert rbm._noted(db) == {rbm.ADMIN_ACCESS}
+    db.commit()
+    assert rbm.ADMIN_ACCESS not in _rows(make)
+
+
+def test_the_row_says_what_opens_again_and_how_to_undo_it():
+    """The undo names the host's clear as it is spelled, the on-demand row it is held with, and the escape."""
+    from app.core import admin_access_settings
+    reason, undo = rbm.texts(rbm.ADMIN_ACCESS)
+    assert "every network that reaches the web address" in reason
+    assert admin_access_settings.HOST_CLEAR in undo
+    assert rbm.ADMIN_ON_DEMAND in undo and "ADMIN_SURFACE=combined" in undo
+    assert "ALLOW_START_ON_NEWER_DATA=true" in undo
+    assert rbm.ADMIN_ACCESS_KEYS == admin_access_settings.KEYS
+
+
+# --------------------------------------------------------------------------- people's own privacy
+
+@pytest.mark.parametrize("column,value", [("findable_by", "contacts"), ("findable_by", "nobody"),
+                                          ("reachable_by", "contacts")])
+def test_a_persons_own_privacy_keeps_the_row_while_any_chose_it(make, column, value):
+    """As PUT /account/privacy writes it: the row while any person's choice is not anyone; back to anyone or to the
+    default, or the person deleted, and it goes. Mutations: dropping the column from the changes users move, or
+    the column's term from the question: caught."""
+    db = make()
+    ann, ben = _person(db, "ann"), _person(db, "ben")
+    db.commit()
+    setattr(ann, column, value)
+    db.commit()
+    assert rbm.PRIVACY in _rows(make)
+    setattr(ben, column, value)
+    db.commit()
+    setattr(ann, column, "anyone")
+    db.commit()
+    assert rbm.PRIVACY in _rows(make), "another person's choice still holds"
+    setattr(ben, column, None)
+    db.commit()
+    assert rbm.PRIVACY not in _rows(make)
+    setattr(ann, column, value)
+    db.commit()
+    assert rbm.PRIVACY in _rows(make)
+    db.delete(ann)
+    db.commit()
+    assert rbm.PRIVACY not in _rows(make)
+
+
+# --------------------------------------------------------------------------- public links taken away
+
+@pytest.mark.parametrize("table", ["note_public_links", "public_links", "receivers"])
+def test_a_live_link_of_a_person_without_public_links_keeps_the_row(make, table):
+    """The extra taken away (as set-entitlements writes it) while the person owns a live link; the extra given back,
+    the link revoked or deleted, or the person deleted, and it goes. Mutations: dropping a table from LINK_TABLES, or
+    public_links_entitled from the changes users move: caught."""
+    db = make()
+    ann = _person(db, "ann")
+    link = _link(db, ann, table)
+    db.commit()
+    assert rbm.LINKS not in _rows(make), "the extra is on by default"
+    ann.public_links_entitled = False
+    db.commit()
+    assert rbm.LINKS in _rows(make)
+    ann.public_links_entitled = True
+    db.commit()
+    assert rbm.LINKS not in _rows(make)
+    ann.public_links_entitled = False
+    db.commit()
+    link.revoked = True
+    db.commit()
+    assert rbm.LINKS not in _rows(make)
+    link.revoked = False
+    db.commit()
+    assert rbm.LINKS in _rows(make)
+    db.delete(link)
+    db.commit()
+    assert rbm.LINKS not in _rows(make)
+    _link(db, ann, table)
+    db.commit()
+    assert rbm.LINKS in _rows(make), "a link made by a person without the extra (refused today) is counted"
+    db.delete(ann)
+    db.commit()
+    assert rbm.LINKS not in _rows(make)
+
+
+@pytest.mark.parametrize("table", ["note_public_links", "public_links", "receivers"])
+def test_an_expired_or_used_up_link_ends_the_row_at_the_pruners_pass(make, table, monkeypatch):
+    """Nothing is written when a link expires or its last use is spent: the pruner's pass removes the row. A use limit
+    raised again brings it back at the commit. Mutation: dropping the used-up term: caught."""
+    from app.core import retention
+    monkeypatch.setattr(retention, "JOBS", [j for j in retention.JOBS if j.name == "rollback_markers"])
+    db = make()
+    ann = _person(db, "ann")
+    ann.public_links_entitled = False
+    most = "max_uploads" if table == "receivers" else "max_uses"
+    used = "upload_count" if table == "receivers" else "use_count"
+    soon = _link(db, ann, table, expires_at=NOW + timedelta(minutes=5))
+    db.commit()
+    assert rbm.LINKS in _rows(make)
+    later = NOW + timedelta(minutes=10)
+    dict(retention.run_pass(make, now=later))
+    assert rbm.LINKS not in _rows(make)
+    soon.expires_at = None
+    setattr(soon, most, 1)
+    setattr(soon, used, 1)
+    db.commit()
+    assert rbm.LINKS not in _rows(make), "used up"
+    setattr(soon, most, 2)
+    db.commit()
+    assert rbm.LINKS in _rows(make)
+
+
+def test_the_deployments_default_and_the_profile_decide_for_a_person_who_has_no_value(make, monkeypatch):
+    """No value of their own: the per-person default saved in the settings, and the personal profile's (off) when
+    the start records it. Mutation: reading the default without the profile's overlay: caught."""
+    from app.core.config import settings
+    db = make()
+    ann = _person(db, "ann")
+    _link(db, ann, "public_links")
+    db.commit()
+    assert rbm.LINKS not in _rows(make)
+    settings_store.write(db, "global", {"default_public_links_entitled": False})
+    db.commit()
+    assert rbm.LINKS in _rows(make)
+    settings_store.write(db, "global", {})
+    db.commit()
+    assert rbm.LINKS not in _rows(make)
+    monkeypatch.setattr(settings, "deployment_profile", "personal")
+    settings_store.write(db, "deployment_profile", {"profile": "personal"})
+    db.commit()
+    assert rbm.LINKS in _rows(make)
+
+
+def test_a_use_given_back_brings_the_row_in_line():
+    """The give-back of a use (a Core statement) is the one write that makes a used-up link live again: it marks the
+    row. Mutation: removing that mark: caught."""
+    source = (ROOT / "app" / "api" / "api_server.py").read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    (refund,) = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_publiclink_refund_use"]
+    assert "rollback_markers.mark(db, rollback_markers.LINKS)" in ast.get_source_segment(source, refund)
+
+
+@pytest.mark.parametrize("table", ["note_public_links", "public_links", "receivers"])
+def test_a_use_given_back_through_the_orm_brings_the_row_in_line(make, table):
+    """A use spent is not watched (nothing to write when a link is used: the pass removes the row); a use given back
+    on the object is, and a count set without its old value loaded. Mutation: _gave_back answering False: caught."""
+    db = make()
+    ann = _person(db, "ann")
+    ann.public_links_entitled = False
+    most = "max_uploads" if table == "receivers" else "max_uses"
+    used = "upload_count" if table == "receivers" else "use_count"
+    link = _link(db, ann, table, **{most: 1, used: 1})
+    db.commit()
+    assert rbm.LINKS not in _rows(make), "used up"
+    setattr(link, used, getattr(link, used) - 1)        # the old count loaded
+    assert rbm.changed_rows(db) == {rbm.LINKS}
+    db.commit()
+    assert rbm.LINKS in _rows(make)
+    setattr(link, used, getattr(link, used) + 1)
+    assert rbm.changed_rows(db) == set(), "a use spent is the pruner's"
+    db.commit()
+    setattr(link, used, 0)                              # the old count not loaded (expired at the commit): counted
+    assert rbm.changed_rows(db) == {rbm.LINKS}
+    db.commit()
+    assert rbm.LINKS in _rows(make)
+
+
+# --------------------------------------------------------------------------- open host invitations
+
+@pytest.mark.parametrize("limits,held", [
+    ({"vault_limit": 2}, True), ({"storage_quota_bytes": 10 ** 9}, True), ({"file_size_limit_bytes": 10 ** 8}, True),
+    ({"vault_limit": -1}, True), ({"public_links_entitled": False}, True), ({"zero_knowledge_entitled": False}, True),
+    ({"zero_knowledge_entitled": True, "public_links_entitled": True}, False), (None, False), ({}, False)])
+def test_an_open_invitation_that_sets_a_limit_or_withholds_an_extra_keeps_the_row(make, limits, held):
+    """Made by the host's invite; accepted, revoked or deleted, and it goes. Mutation: dropping the extras' term from
+    limits_held_back: caught."""
+    db = make()
+    invitation = _invitation(db, limits)
+    db.commit()
+    assert (rbm.INVITATIONS in _rows(make)) is held
+    if not held:
+        return
+    invitation.accepted_at = NOW
+    db.commit()
+    assert rbm.INVITATIONS not in _rows(make)
+    invitation.accepted_at = None
+    db.commit()
+    assert rbm.INVITATIONS in _rows(make)
+    invitation.revoked_at = NOW
+    db.commit()
+    assert rbm.INVITATIONS not in _rows(make)
+    invitation.revoked_at = None
+    db.commit()
+    db.delete(invitation)
+    db.commit()
+    assert rbm.INVITATIONS not in _rows(make)
+
+
+def test_a_statement_the_session_runs_for_a_model_is_seen_without_a_mark(make):
+    """An UPDATE the session runs for a model (Core update(), a query's update()) or a DELETE is noted from its table
+    and columns, as the flush notes objects. Mutation: not listening for the session's statements: caught."""
+    from sqlalchemy import delete, update
+    db = make()
+    invitation = _invitation(db, {"vault_limit": 1})
+    db.commit()
+    assert rbm.INVITATIONS in _rows(make)
+    db.execute(update(m.AccountInvitation).where(m.AccountInvitation.id == invitation.id).values(revoked_at=NOW))
+    assert rbm._noted(db) == {rbm.INVITATIONS}
+    db.commit()
+    assert rbm.INVITATIONS not in _rows(make)
+    db.query(m.AccountInvitation).filter(m.AccountInvitation.id == invitation.id).update(
+        {m.AccountInvitation.revoked_at: None}, synchronize_session=False)
+    db.commit()
+    assert rbm.INVITATIONS in _rows(make)
+    db.query(m.AccountInvitation).filter(m.AccountInvitation.id == invitation.id).update(
+        {m.AccountInvitation.made_by_host: True}, synchronize_session=False)
+    assert rbm._noted(db) == set(), "a column no row reads"
+    db.execute(delete(m.AccountInvitation).where(m.AccountInvitation.id == invitation.id))
+    db.commit()
+    assert rbm.INVITATIONS not in _rows(make)
+
+
+@pytest.mark.parametrize("how", ["statement", "mark"])
+def test_a_row_noted_before_the_transaction_began_is_kept_with_what_it_notes_later(make, how):
+    """The first statement after a commit is noted before it begins the transaction (the session's listener runs
+    first), and a mark may come before any statement: the transaction that begins takes those rows, and a row it notes
+    later is kept beside them, not in their place. Mutation: starting the transaction's rows afresh when it notes its
+    own: caught (the first row is never brought in line)."""
+    from sqlalchemy import update
+    db = make()
+    _person(db, "ann")
+    _person(db, "ben")
+    db.commit()
+    assert db.get_transaction() is None
+    if how == "statement":
+        db.execute(update(m.User).values(findable_by="nobody"))
+    else:
+        rbm.mark(db, rbm.PRIVACY)
+        db.execute(text("UPDATE users SET findable_by = 'nobody'"))
+    db.execute(update(m.User).values(role=m.RoleEnum.ADMIN))
+    assert rbm._noted(db) == {rbm.PRIVACY, rbm.CREDENTIALS}
+    db.commit()
+    assert rbm.PRIVACY in _rows(make)
+
+
+def test_an_invitations_expiry_ends_the_row_at_the_pruners_pass(make, monkeypatch):
+    """Mutation: dropping the expiry term from OPEN_INVITATIONS_SQL: caught."""
+    from app.core import retention
+    monkeypatch.setattr(retention, "JOBS", [j for j in retention.JOBS if j.name == "rollback_markers"])
+    db = make()
+    _invitation(db, {"vault_limit": 1}, hours=1)
+    db.commit()
+    assert rbm.INVITATIONS in _rows(make)
+    dict(retention.run_pass(make, now=NOW + timedelta(hours=2)))
+    assert rbm.INVITATIONS not in _rows(make)
+
+
+# --------------------------------------------------------------------------- the reader and the host tool
+
+def _all_rows_written(make, monkeypatch):
+    from app.core.config import settings
+    db = make()
+    settings_store.write(db, "admin_surface_mode", {"mode": "on_demand"})
+    settings_store.write(db, "deployment_profile", {"profile": "personal"})
+    _credential(db, _person(db, "ada", m.RoleEnum.ADMIN))
+    eve = _person(db, "eve")
+    eve.findable_by = "contacts"
+    eve.public_links_entitled = False
+    _link(db, eve, "note_public_links")
+    _invitation(db, {"vault_limit": 2})
+    db.commit()
+    monkeypatch.setattr(settings, "share_with_contacts_only", True)
+    monkeypatch.setattr(settings, "admin_allowed_networks", "gateway")
+    rbm.sync_all(db)
+    db.commit()
+    return db
+
+
+def test_an_earlier_release_refuses_on_each_row_and_starts_with_the_escape(make, monkeypatch):
+    """As 0.36.1 reads the table at its start: refused, each row named with its reason and undo; with
+    ALLOW_START_ON_NEWER_DATA it starts and warns of each."""
+    db = _all_rows_written(make, monkeypatch)
+    assert set(rbm.KEYS) <= set(_rows(make))
+    with pytest.raises(dr.NewerDataRefusal) as refused:
+        dr.check(db.connection(), "0.36.1", allow=False)
+    for key in rbm.KEYS:
+        reason, undo = rbm.texts(key)
+        assert f"({key}): {reason}" in str(refused.value) and undo in str(refused.value), key
+    assert {r.key for r in dr.check(db.connection(), "0.36.1", allow=True)} >= set(rbm.KEYS)
+    assert {r.key for r in dr.unmet(dr.read_requirements(db.connection()), "0.37.0")} & set(rbm.KEYS) == set()
+
+
+def _dockvault():
+    spec = importlib.util.spec_from_file_location("dockvault_for_rollback_rows", ROOT / "dockvault.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_downgrade_blockers_names_each_row_and_dockvault_lists_it(make, monkeypatch):
+    """The host's downgrade-blockers answer, as dockvault.py update reads it: every row a blocker. A row whose state
+    ended by time is gone first (in_line), and one that could not be written is named from its state."""
+    from app.core import compliance_marker, host_compliance
+    monkeypatch.setattr(compliance_marker, "sync", lambda db, **kw: False)
+    db = _all_rows_written(make, monkeypatch)
+    answer = {"ok": True, "target": "0.36.1", "blockers": host_compliance.downgrade_blockers(db, "0.36.1")}
+    listed = _dockvault().parse_downgrade_blockers(answer)
+    assert {b["key"] for b in listed} >= set(rbm.KEYS)
+    for blocker in listed:
+        if blocker["key"] in rbm.KEYS:
+            assert (blocker["reason"], blocker["undo"]) == rbm.texts(blocker["key"])
+            assert blocker["requires_at_least"] == "0.37.0"
+    # The credential ended meanwhile: gone before the answer, without a pass.
+    monkeypatch.setattr(rbm, "_utcnow", lambda: NOW + timedelta(hours=2))
+    keys = {b["key"] for b in host_compliance.downgrade_blockers(make(), "0.36.1")}
+    assert rbm.CREDENTIALS not in keys and rbm.ADMIN_ON_DEMAND in keys
+
+
+def test_downgrade_blockers_names_a_row_it_could_not_write_from_its_state(make, monkeypatch):
+    """Mutation: dropping the names from the state in downgrade_blockers answers nothing: caught."""
+    from app.core import compliance_marker, host_compliance
+    monkeypatch.setattr(compliance_marker, "sync", lambda db, **kw: False)
+    db = make()
+    _credential(db, _person(db, "eve", m.RoleEnum.ADMIN))
+    db.commit()
+    db.execute(text("DELETE FROM data_requirements"))     # as a commit that could not write the row leaves it
+    db.commit()
+    assert rbm.CREDENTIALS not in _rows(make)
+
+    def broken(db, **kw):
+        raise RuntimeError("cannot write")
+    monkeypatch.setattr(rbm, "sync_all", broken)
+    keys = {b["key"] for b in host_compliance.downgrade_blockers(make(), "0.36.1")}
+    assert rbm.CREDENTIALS in keys
+
+
+# --------------------------------------------------------------------------- the listeners
+
+def test_a_commit_that_moved_nothing_runs_no_statement_of_its_own(make):
+    """An ordinary commit (a row of another table changed) sends exactly its own UPDATE: no lock, no question, no
+    write of the table. Mutation: syncing every row at every commit: caught."""
+    db = make()
+    ada = _person(db, "ada", m.RoleEnum.ADMIN)
+    db.commit()
+    assert ada.username == "ada"        # loaded again after the commit, before the statements are counted
+    sent = []
+    engine = db.get_bind()
+
+    def seen(conn, cursor, statement, parameters, context, executemany):
+        sent.append(statement)
+    event.listen(engine, "before_cursor_execute", seen)
+    try:
+        ada.email = "ada@example.org"
+        db.commit()
+    finally:
+        event.remove(engine, "before_cursor_execute", seen)
+    assert len(sent) == 1 and sent[0].lstrip().upper().startswith("UPDATE USERS"), sent
+
+
+@pytest.mark.parametrize("module", ["app.api.api_server", "app.api.admin_server", "app.sftp.sftp_server",
+                                    "app.core.host_operator"])
+def test_every_process_listens(module):
+    """The web app, the administration on demand, the SFTP server and the host command (which loads the models
+    before it changes anything) each have the listeners once their module is loaded."""
+    code = ("import sys; sys.path[:0] = [%r, %r]\n"
+            "from _bare_api_env import set_bare_api_env; set_bare_api_env()\n"
+            "import importlib; importlib.import_module(%r)\n"
+            "import app.core.models\n"
+            "from sqlalchemy.orm import Session; print(getattr(Session, '_rollback_markers_installed', False))\n"
+            % (str(ROOT), str(ROOT / "tests"), module))
+    done = subprocess.run([sys.executable, "-c", code], cwd=str(ROOT), capture_output=True, text=True, timeout=240)
+    assert done.stdout.strip().splitlines()[-1:] == ["True"], done.stderr[-2000:]
+
+
+def test_the_models_install_the_listeners():
+    source = (ROOT / "app" / "core" / "models.py").read_text(encoding="utf-8")
+    assert source.count("_rollback_markers.install()") == 1
+
+
+# --------------------------------------------------------------------------- the contract
+
+# The columns of each table whose change moves a row, by the names the app gives the models.
+_STATE_COLUMNS = {table: set(rule[2]) for table, rule in rbm._CHANGES.items()}
+_STATE_COLUMNS["managed_settings"] = {"value"}
+_MODELS = {"TemporaryCredential": "temporary_credentials", "cred_model": "temporary_credentials", "User": "users",
+           "NoteLink": "note_public_links", "PublicLink": "public_links", "Receiver": "receivers",
+           "AccountInvitation": "account_invitations", "ManagedSetting": "managed_settings"}
+_SQL = re.compile(r"\b(?:UPDATE\s+(?P<table>\w+)\b[^;]*?\bSET\b(?P<set>.*)|DELETE\s+FROM\s+(?P<gone>\w+)\b"
+                  r"|INSERT\s+INTO\s+(?P<new>\w+)\b)", re.I | re.S)
+
+
+_DEF = (ast.FunctionDef, ast.AsyncFunctionDef)
+
+
+def _functions(tree):
+    """Each function of a module with its own nodes (not those of the functions inside it): one walk in all."""
+    for node in ast.walk(tree):
+        if isinstance(node, _DEF):
+            own, todo = [], list(ast.iter_child_nodes(node))
+            while todo:
+                child = todo.pop()
+                if isinstance(child, _DEF):
+                    continue
+                own.append(child)
+                todo.extend(ast.iter_child_nodes(child))
+            yield node, own
+
+
+class _Source:
+    """A module's text, its lines split once (ast.get_source_segment splits the whole text at every call)."""
+
+    def __init__(self, text):
+        self.lines = text.splitlines(keepends=True)
+
+    def segment(self, node) -> str:
+        if getattr(node, "end_lineno", None) is None:
+            return ""
+        first, last = node.lineno - 1, node.end_lineno - 1
+        if first == last:
+            return self.lines[first].encode()[node.col_offset:node.end_col_offset].decode()
+        parts = [self.lines[first].encode()[node.col_offset:].decode(), *self.lines[first + 1:last],
+                 self.lines[last].encode()[:node.end_col_offset].decode()]
+        return "".join(parts)
+
+
+def _marks(nodes) -> bool:
+    return any(isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "mark"
+               for n in nodes)
+
+
+def _table_of(chain: str):
+    """The table a bulk statement's chain writes: query(Model)..., update(Model)..., delete(Model)..."""
+    found = re.search(r"(?:query|update|delete)\(\s*(\w+)\s*[),]", chain)
+    if found is not None and found.group(1) in _MODELS:
+        return _MODELS[found.group(1)]
+    named = [name for name in _MODELS if re.search(rf"\b{name}\b", chain)]
+    return _MODELS[named[0]] if named else None
+
+
+def _bulk_writes(source, nodes):
+    """(table, the columns written or None for a deletion) of each write among a function's ``nodes`` that bypasses
+    the ORM's objects: a query's update() or delete(), a Core update(...).values(...) or delete(...), and SQL text."""
+    for node in nodes:
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            chain = source.segment(node.func.value)
+            name = node.func.attr
+            if name == "update" and node.args[:1] and isinstance(node.args[0], ast.Dict) and "query(" in chain:
+                keys = {getattr(k, "attr", getattr(k, "value", None)) for k in node.args[0].keys}
+                yield _table_of(chain), keys
+            elif name == "delete" and not node.args and "query(" in chain:
+                yield _table_of(chain), None
+            elif name == "values" and re.search(r"update\(\s*\w+\s*\)", chain):
+                yield _table_of(chain), {k.arg for k in node.keywords}
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id.endswith("delete")
+                and node.args and isinstance(node.args[0], ast.Name)):
+            yield _MODELS.get(node.args[0].id), None
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            for hit in _SQL.finditer(node.value):
+                if hit.group("gone") or hit.group("new"):
+                    yield (hit.group("gone") or hit.group("new")).lower(), None
+                else:
+                    keys = set(re.findall(r"(\w+)\s*=", hit.group("set")))
+                    yield hit.group("table").lower(), keys
+
+
+def test_every_write_that_bypasses_the_orm_brings_the_rows_in_line():
+    """A bulk update or delete (a query's, Core's, or SQL text) of a table a row reads that writes a column the row's
+    question reads, deletes its rows or inserts one with SQL text, is in a function that marks the rows; an
+    account's role is assigned only by _set_role (an ORM write the listener sees), whatever the object is named.
+    Mutations: removing the mark from release_expired_slots, or from the administrators' revoke of every note link:
+    caught."""
+    found, roles = [], []
+    for path in sorted((ROOT / "app").rglob("*.py")):
+        text = path.read_text(encoding="utf-8")
+        where = path.relative_to(ROOT).as_posix()
+        source = _Source(text)
+        for function, nodes in _functions(ast.parse(text)):
+            for node in nodes:
+                if isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
+                    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                    for target in [t for each in targets for t in (each.elts if isinstance(each, ast.Tuple)
+                                                                     else [each])]:
+                        if isinstance(target, ast.Attribute) and target.attr == "role":
+                            roles.append((where, function.name, source.segment(target.value)))
+                if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "setattr"
+                        and len(node.args) > 1 and isinstance(node.args[1], ast.Constant)
+                        and node.args[1].value == "role"):
+                    roles.append((where, function.name, source.segment(node.args[0])))
+            for table, columns in _bulk_writes(source, nodes):
+                if table not in _STATE_COLUMNS:
+                    continue
+                if columns is not None and not columns & _STATE_COLUMNS[table]:
+                    continue
+                found.append((where, function.name, table, _marks(nodes)))
+    # Every assignment of a role: an account's in _set_role, and an SSO group rule's (not an account's role).
+    assert sorted(set(roles)) == [("app/api/api_server.py", "_set_role", "user"),
+                                  ("app/services/sso_group_mappings.py", "change", "mapping")]
+    tables = {f[2] for f in found}
+    assert {"temporary_credentials", "account_invitations", "note_public_links", "public_links"} <= tables, found
+    assert [f for f in found if not f[3]] == []
+
+
+def test_the_listener_sees_each_change_that_moves_a_row(make):
+    """New, changed and deleted objects, by the table and the column."""
+    db = make()
+    ada = _person(db, "ada", m.RoleEnum.ADMIN)
+    db.commit()
+    cred = _credential(db, ada)
+    assert rbm.changed_rows(db) == {rbm.CREDENTIALS}
+    db.commit()
+    for column, value in (("is_active", False), ("slot_released_at", NOW), ("deactivate_at", NOW),
+                          ("expires_at", NOW), ("minted_with_admin_power", True)):
+        setattr(cred, column, value)
+        assert rbm.changed_rows(db) == {rbm.CREDENTIALS}, column
+        db.rollback()
+    ada.email = "a@example.org"
+    assert rbm.changed_rows(db) == set()
+    ada.role = m.RoleEnum.USER
+    assert rbm.changed_rows(db) == {rbm.CREDENTIALS}
+    db.rollback()
+    db.delete(ada)
+    assert rbm.changed_rows(db) == {rbm.CREDENTIALS, rbm.PRIVACY, rbm.LINKS}
+    db.rollback()
+    settings_store.write(db, "global", {"directory_discovery": "off"})
+    db.add(m.SystemSetting(key="something_else", value={}))
+    assert rbm.DISCOVERY in rbm._noted(db)
+    assert rbm.changed_rows(db) == set()
+    db.rollback()
+    assert rbm._noted(db) == set(), "a transaction rolled back leaves nothing for the next"
+
+
+def test_each_start_brings_every_row_in_line(make, monkeypatch):
+    """check_at_start, in a transaction of its own: the rows read from .env written or removed. Never raises."""
+    from contextlib import contextmanager
+    from app.core import database
+    from app.core.config import settings
+
+    @contextmanager
+    def context():
+        db = make()
+        try:
+            yield db
+        finally:
+            db.close()
+    monkeypatch.setattr(database, "get_db_context", context)
+    monkeypatch.setattr(settings, "directory_discovery", "off")
+    assert rbm.check_at_start()[rbm.DISCOVERY] is True
+    assert rbm.DISCOVERY in _rows(make)
+    monkeypatch.setattr(settings, "directory_discovery", "prefix")
+    assert rbm.check_at_start()[rbm.DISCOVERY] is False
+    assert rbm.DISCOVERY not in _rows(make)
+
+    @contextmanager
+    def broken():
+        raise RuntimeError("no database")
+        yield
+    monkeypatch.setattr(database, "get_db_context", broken)
+    assert rbm.check_at_start() is None
+
+
+def test_the_start_brings_the_rows_in_line_after_its_records_and_before_anything_is_served():
+    """In the start's work, under its turn: after the surface and the profile are recorded, before the schema is
+    marked ready and before the background loops (and the requests) start. Mutation: removing the call: caught."""
+    source = (ROOT / "app" / "api" / "api_server.py").read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    (lifespan,) = [n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == "lifespan"]
+    body = ast.get_source_segment(source, lifespan)
+    at = body.index("rollback_markers.check_at_start()")
+    assert body.count("rollback_markers.check_at_start()") == 1
+    assert body.index("_end_sessions_on_a_new_surface_mode()") < at
+    assert body.index("_record_the_deployment_profile(") < at
+    assert at < body.index("one_at_a_time.mark_ready(") < body.index("asyncio.create_task(")
+
+
+def test_a_new_account_moves_the_privacy_row_only_with_a_choice_of_its_own(make):
+    db = make()
+    db.add(m.User(id=uuid.uuid4(), username="plain", password_hash="x", role=m.RoleEnum.USER, is_active=True))
+    assert rbm.changed_rows(db) == set()
+    db.add(m.User(id=uuid.uuid4(), username="chose", password_hash="x", role=m.RoleEnum.USER, is_active=True,
+                  findable_by="nobody"))
+    assert rbm.changed_rows(db) == {rbm.PRIVACY}
+    db.commit()
+    assert rbm.PRIVACY in _rows(make)
+
+
+def test_the_order_of_the_locks_names_the_rows_turns_last():
+    """app/services/sign_in.py documents the order the lock-order recorder checks: the rows' turns are its last item,
+    after the places turn, taken at the commit. Mutation: the item removed, or put before the places turn: caught."""
+    from app.services import sign_in
+    source = Path(sign_in.__file__).read_text(encoding="utf-8")
+    table = source[source.index("# The order of the locks."):source.index("# Any of them may be skipped")]
+    places = table.index("6. the deployment's turn at its places")
+    rows = table.index("7. the turns of the rows that stop an earlier release (app/core/rollback_markers.py, "
+                       "LOCK_CLASS)")
+    assert places < rows and "8." not in table
+    assert "taken at\n#      the commit by the rows' listener, after every other lock" in table[rows:]

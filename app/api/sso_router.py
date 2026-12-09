@@ -26,7 +26,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import JSONResponse, RedirectResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import text as sa_text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
@@ -163,6 +163,14 @@ class SsoStartRequest(BaseModel):
     return_to: Optional[str] = Field(default=None, max_length=40)
     # An invitation being accepted through the provider: the invited account is made at the callback.
     invitation: Optional[str] = Field(default=None, min_length=16, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
+    # The username the person chose for an invitation whose username the host drew (the rules of sign-up); none
+    # keeps the invitation's. Only with an invitation.
+    username: Optional[str] = Field(default=None, min_length=3, max_length=50)
+
+    @field_validator("username")
+    @classmethod
+    def _clean_username(cls, v):
+        return _api()._validate_new_username(v)
 
 
 class SsoLinkStartRequest(BaseModel):
@@ -392,8 +400,9 @@ def finish_invitation(db, handover, *, client_ip) -> None:
         raise refused(why)
     answer = sso.answer_of_an_invitation(handover.invitation)
     try:
-        found = sso.accept_invitation(db, row, answer, invitation_id)
+        found = sso.accept_invitation(db, row, answer, invitation_id, username=handover.invitation.get("username"))
         applied = sso_groups.apply(db, row, found.user, answer)
+        sso.take_its_place(db, found)       # last, under the places' turn held to the commit
         db.commit()
     except sso.Refusal as exc:
         raise refused(exc.code, exc.detail)
@@ -439,10 +448,25 @@ async def start_sign_in(
     if why is not None:
         raise _refused_start(sso.Refusal(why))      # before any invitation is looked up for a provider that cannot serve
     extras = None
+    if body.username is not None and not body.invitation:
+        raise HTTPException(status_code=400, detail="A username is chosen only when an invitation is accepted.")
     if body.invitation:
         if body.code_challenge:
             raise HTTPException(status_code=400, detail="An invitation is accepted in the browser, not in an app.")
-        extras = {"invitation_id": str(_invitation_for_start(db, body.invitation, client_ip).id)}
+        inv = _invitation_for_start(db, body.invitation, client_ip)
+        extras = {"invitation_id": str(inv.id)}
+        if body.username is not None and body.username != inv.username:
+            # Judged now, before the person is sent to the provider, by the password acceptance's rules, and again
+            # when the account is made (a name taken meanwhile is refused then). The invitation's own name sent back
+            # is no choice. Every name tried here is counted on the invitation, free or taken, before the provider
+            # is asked: a free one uses nothing up (_chosen_username_answer).
+            prefix = inv.token_prefix
+            why = api._chosen_username_answer(db, inv, body.username, at=api.CHOSEN_AT_START)
+            if why is not None:
+                api._audit_accept_failure(db, prefix, client_ip, reason=why)
+                code = sso.chosen_username_reason(why)
+                raise HTTPException(status_code=409, detail={"reason": code, "message": sso.reason_text(code)})
+            extras["username"] = body.username
     from app.core import sign_in_lockout
     view = _provider_view(row)
     _release_database(db)
@@ -570,6 +594,8 @@ async def sign_in_callback(
 
     if login.purpose in (sso_state.SIGN_IN, sso_state.APP):
         invitation_id = login.extras.get("invitation_id") if isinstance(login.extras, dict) else None
+        # The username the person chose for an invitation whose username the host drew (judged at the start).
+        chosen = login.extras.get("username") if isinstance(login.extras, dict) else None
         # An invitation is the choice of whoever started this sign-in, and the browser that reaches this callback
         # proves nothing about who that was (a start URL can be handed to anyone). So for an invitation nothing
         # is written here: it is judged, and what the provider said waits under the one-time code until the tab
@@ -577,13 +603,8 @@ async def sign_in_callback(
         # named was bound to whoever at the provider opened that person's start address, with that colleague's
         # departments. A person the vault already knows signs in as themselves, the invitation untouched.
         holds_invitation = bool(invitation_id) and sso.known_identity(db, row, answer) is None
-        try:
-            if holds_invitation:
-                sso.judge_invitation(db, row, answer, invitation_id)
-                found = None
-            else:
-                found = sso.resolve_account(db, row, answer)
-        except sso.Refusal as exc:
+
+        def kept_out(exc):
             db.rollback()          # nothing of a refused resolution may ride on the audit row's commit
             # A refusal that met an account of the vault (a linked identity whose account is turned off, an
             # address that is an account's) is that account's failed sign-in, and is recorded under it, as a
@@ -597,6 +618,14 @@ async def sign_in_callback(
                                           reason=exc.detail or exc.code)
             _tell_of_a_sign_in_kept_out(db, row, exc)
             return _refused_at_the_callback(db, login, row, exc.code)
+        try:
+            if holds_invitation:
+                sso.judge_invitation(db, row, answer, invitation_id, username=chosen)
+                found = None
+            else:
+                found = sso.resolve_account(db, row, answer)
+        except sso.Refusal as exc:
+            return kept_out(exc)
         from app.core import sign_in_codes
         if holds_invitation:
             try:
@@ -604,7 +633,7 @@ async def sign_in_callback(
                     row, answer, invitation_id=invitation_id, provider_id=login.provider_id, client_ip=client_ip,
                     began_at=sso_state.began_at(login), verifier_hash=login.verifier_hash,
                     code_challenge=login.code_challenge,
-                    purpose="app" if login.purpose == sso_state.APP else "sign_in"))
+                    purpose="app" if login.purpose == sso_state.APP else "sign_in", username=chosen))
             except sign_in_codes.Unavailable:
                 return _refused_at_the_callback(db, login, row, oc.TEMPORARILY_UNAVAILABLE)
             db.rollback()          # nothing was written, and nothing is until the code is redeemed
@@ -613,6 +642,10 @@ async def sign_in_callback(
         # The provider's groups into departments and roles, for this token (a held request for the administrator
         # role, never the role itself).
         applied = sso_groups.apply(db, row, user, answer)
+        try:
+            sso.take_its_place(db, found)   # an account made here: last, under the places' turn held to the commit
+        except sso.Refusal as exc:
+            return kept_out(exc)
         if found.created or found.linked_now or applied.changed:
             # The account, its identity, the claimed invitation and the memberships stand before any code is handed
             # out: a store that fails afterwards costs the person one more sign-in, never an account without its
@@ -1078,8 +1111,8 @@ def _record_resolution(db, row, found, *, client_ip, details: dict) -> None:
                                                  "token_prefix": inv.token_prefix, "method": "sso",
                                                  "provider_id": details.get("provider_id")})
         try:
-            from app.core.models import RoleEnum
-            if user.role == RoleEnum.ADMIN:
+            from app.core.admin_power import holds_admin_role
+            if holds_admin_role(user):
                 api._announce_admin_granted(db, user, by_name=found.inviter_name, how="invited")
             api._fire_action_email(db, "account_welcome", email=user.email, username=user.username)
         except Exception as exc:  # noqa: BLE001

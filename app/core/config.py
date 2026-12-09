@@ -198,7 +198,46 @@ class Settings(BaseSettings):
     api_use_https: bool = Field(default=False)  # Enable HTTPS
     api_ssl_certfile: str = Field(default="./certs/cert.pem")
     api_ssl_keyfile: str = Field(default="./certs/key.pem")
-    
+
+    # Where administration is served (app/core/surfaces.py). combined (the default): the web address serves every
+    # route, administration included, as every release before this one did. on_demand: the web address serves
+    # people's own work and the sign-in, never the administration (every administration route answers 404 there,
+    # and an administrator signed in there works as a user); a managing operator runs the administration from the
+    # host, on ADMIN_API_PORT, for at most ADMIN_ON_DEMAND_MAX_MINUTES at a time. Any other value stops the start.
+    # Changing it ends every session at the next start: the sign-in tokens are made for one way of serving.
+    admin_surface: str = Field(default="combined")
+    # The port the administration listens on while it runs on demand (never the web port or the SFTP port).
+    admin_api_port: int = Field(default=8001)
+    # The longest the administration may run on demand, in minutes (1 to 120).
+    admin_on_demand_max_minutes: int = Field(default=120)
+    # The address of the administration (for example https://admin.example.com), for the web app to show
+    # administrators a link to it. Empty (the default): no link. A full http or https address, with no user name,
+    # password, query or fragment; anything else stops the start.
+    admin_surface_url: str = Field(default="")
+    # Where the administration may be reached from, on every surface that serves it (combined too;
+    # app/core/admin_access.py). ADMIN_ALLOWED_NETWORKS: addresses and ranges (IPv4, IPv6) the client address (as
+    # TRUSTED_PROXIES decides it) must be in, and the token `gateway` for the container's default gateway(s) alone.
+    # ADMIN_ALLOWED_HOSTS: host names (or *.patterns) the Host header must name. Comma-separated; empty (the default)
+    # allows any, except that the administration on demand is never started with no ADMIN_ALLOWED_NETWORKS (it
+    # listens on the container's network address). Outside, every administration route answers as a path that does
+    # not exist, and Activity records the attempt. An entry that does not read stops the start.
+    # Administrators may narrow both lists in Settings, Security, never widen them (app/core/admin_access_settings.py).
+    # A narrowing is undone from the host, inside the web container, with
+    # `python -m app.core.host_operator clear-admin-access --confirm clear-admin-access`, or set aside while
+    # SETTINGS_LOCKED_KEYS holds admin_access (added to what it holds, comma-separated; it applies after
+    # `python dockvault.py restart`).
+    admin_allowed_networks: str = Field(default="")
+    admin_allowed_hosts: str = Field(default="")
+    # What kind of deployment this is (app/core/deployment_profile.py). standard (the default) is right for every
+    # deployment that is not a managing operator's: nothing changes. personal is for a managing operator's
+    # deployments that serve each person their own vaults: it sets their policies (sign-up off and invitations only
+    # from the host command, discovery by exact username, a stranger finding only a person who turned it on, sharing
+    # only between contacts, public links and zero-knowledge only for a person given them, no SFTP, each person's
+    # default limits) and locks them, so nothing inside the app changes them. personal needs ADMIN_SURFACE=on_demand;
+    # a line here that sets one of its values to another, and any value that is not standard or personal, stop the
+    # start.
+    deployment_profile: str = Field(default="standard")
+
     # Environment Configuration
     environment: str = Field(default="production")  # Options: development, production
 
@@ -224,7 +263,7 @@ class Settings(BaseSettings):
     plan_zero_knowledge: bool = Field(default=True)         # may zero-knowledge vaults be created at all
     plan_force_zero_knowledge: bool = Field(default=False)  # plan mandates zero-knowledge org-wide (Enterprise)
     plan_max_zk_vaults: int = Field(default=-1)             # cap on ZK vaults (-1 unlimited, 0 none, N capped)
-    plan_max_users: int = Field(default=-1)                 # cap on user accounts (-1 unlimited, 0 = block all, N capped)
+    plan_max_users: int = Field(default=-1)                 # active accounts + unused invitations (-1 unlimited, 0 none)
     # Operator-set allowlist of the vault TYPES this deployment may create (comma-separated,
     # e.g. "standard" to forbid zero-knowledge org-wide, or "zero_knowledge" for ZK-only).
     # Like the other PLAN_* ceilings it is injected by a managing operator and is HARD: the
@@ -244,8 +283,19 @@ class Settings(BaseSettings):
     # Settings the panel manages that the deployment locks at their .env value (or default): keys of the
     # settings registry, their groups, or * for every one that can be locked; comma-separated. The panel
     # shows a locked setting as set by the deployment and cannot change it. See
-    # app/core/settings_registry.py. Empty (the default) locks nothing.
+    # app/core/settings_registry.py. Empty (the default) locks nothing. * does not cover the group person_limits
+    # (each person's default storage, vault count and file size, whether storage counts what is stored, and
+    # whether a person may make zero-knowledge vaults and publish public links by default:
+    # app/core/account_limits.py): it is locked only when the group or one of its keys is named, and a locked key
+    # keeps the value in force (the one saved, else the shipped default).
     settings_locked_keys: str = Field(default="")
+    # How people find each other and who may share with whom (app/core/contacts.py): the deployment's values, which
+    # an administrator's saved value replaces unless SETTINGS_LOCKED_KEYS names the key, the group discovery or *
+    # (then the value here holds). Unset, each is what the vault always did. A value that is not one stops the start.
+    directory_discovery: str = Field(default="prefix")          # prefix, exact_username or off
+    share_with_contacts_only: bool = Field(default=False)       # share only between accepted contacts
+    default_findable_by: str = Field(default="anyone")          # anyone, contacts or nobody, for a person who chose none
+    default_reachable_by: str = Field(default="anyone")         # anyone (who may find them) or contacts
 
     # Security Configuration (loaded from credential_manager)
     encryption_key: str = Field(
@@ -618,6 +668,24 @@ class Settings(BaseSettings):
             raise ValueError('SFTP_KEX_POLICY must be one of default, pq-required')
         return value
 
+    @validator('admin_surface')
+    def normalise_admin_surface(cls, v):
+        """In any case, without the spaces around it. Which values the start takes is checked with the others in
+        _validate_runtime_settings, so its words reach the operator (app/core/surfaces.py, setting_problems)."""
+        return str(v or "").strip().lower()
+
+    @validator('deployment_profile')
+    def normalise_deployment_profile(cls, v):
+        """In lower case, without the spaces around it, an empty line standard; which values the start takes is
+        checked with the others in _validate_runtime_settings (app/core/deployment_profile.py, setting_problems)."""
+        from app.core.deployment_profile import normalise
+        return normalise(v)
+
+    @validator('admin_surface_url')
+    def normalise_admin_surface_url(cls, v):
+        """Without the spaces around it; checked at start with the others (setting_problems)."""
+        return str(v or "").strip()
+
     @validator('zk_envelope_hold_days')
     def validate_envelope_hold_days(cls, v):
         """0 to 14: refused at start otherwise (see zk_envelope_hold_days)."""
@@ -723,6 +791,71 @@ def load_runtime_environment(dotenv_path=None):
     return None
 
 
+def env_line_refusals(candidate) -> list:
+    """The start's refusals that an .env line causes and that need no secret, as (code, message) in the order the start
+    checks them (_validate_runtime_settings raises the first). Also asked before a start, by python -m
+    app.core.start_check, in a throwaway container of the image about to start."""
+    found = []
+    from app.core.audit_privacy import env_problems
+    unreadable = env_problems(candidate)
+    if unreadable:
+        found.append((
+            "audit-recording-limit-invalid",
+            "A recording limit in .env cannot be read: " + "; ".join(unreadable)
+            + ". Fix the line in .env, then restart the vault (python dockvault.py restart).",
+        ))
+
+    # Where the administration is served (ADMIN_SURFACE and the settings beside it), in words that name the line: a
+    # value the start does not take stops it, on a combined deployment too. Not secrets, so each value is named.
+    from app.core.surfaces import setting_problems as admin_surface_problems
+    wrong = admin_surface_problems(candidate)
+    if wrong:
+        found.append((
+            "admin-surface-invalid",
+            "; ".join(wrong) + ". Fix the line in .env, then restart the vault (python dockvault.py restart).",
+        ))
+
+    # What kind of deployment this is (DEPLOYMENT_PROFILE), in the same words: a value that is not a profile, and
+    # with personal a way of serving the administration other than on demand or an .env line that sets one of its
+    # values to another, stop the start. Not secrets, so each value is named.
+    from app.core.deployment_profile import setting_problems as profile_problems
+    wrong = profile_problems(candidate)
+    if wrong:
+        found.append((
+            "deployment-profile-invalid",
+            "; ".join(wrong) + ". Fix the line in .env, then restart the vault (python dockvault.py restart).",
+        ))
+    return found
+
+
+def allowed_hosts_refusal(candidate):
+    """The start's refusal of ALLOWED_HOSTS as (code, message), or None. Asked before a start as well
+    (app/core/start_check.py)."""
+    # An ALLOWED_HOSTS entry with no host name to check would otherwise be dropped (with it alone, no Host check at
+    # all) or stop the API with a traceback. Host names are not secrets, so the entry is named.
+    from app.core.allowed_hosts import problems as allowed_hosts_problems
+    unreadable = allowed_hosts_problems(candidate.allowed_hosts)
+    if unreadable:
+        return (
+            "allowed-hosts-invalid",
+            "ALLOWED_HOSTS has an entry with no host name that can be read: " + ", ".join(unreadable)
+            + ". Write each entry as a name (vault.example.com), a wildcard (*.example.com) or an address "
+            "(https://vault.example.com:8443), then restart the vault (python dockvault.py restart).",
+        )
+    return None
+
+
+def component_refusal(component: str, candidate):
+    """The start's refusal of the process ``component`` (API, SFTP) under the deployment's profile, as (code, message),
+    or None. Asked before a start as well (app/core/start_check.py)."""
+    from app.core.deployment_profile import refuse_component
+    refused = refuse_component(component, candidate)
+    if refused:
+        return ("deployment-profile-component",
+                refused + ". Take it out of the deployment (RUN_SFTP, the split layout).")
+    return None
+
+
 def _validate_runtime_settings(candidate: Settings) -> None:
     required = {
         "DATABASE_URL": candidate.database_url,
@@ -750,14 +883,8 @@ def _validate_runtime_settings(candidate: Settings) -> None:
             "The JWT signing secret is missing, too short, or a known placeholder.",
         )
 
-    from app.core.audit_privacy import env_problems
-    unreadable = env_problems(candidate)
-    if unreadable:
-        raise RuntimeBootstrapError(
-            "audit-recording-limit-invalid",
-            "A recording limit in .env cannot be read: " + "; ".join(unreadable)
-            + ". Fix the line in .env, then restart the vault (python dockvault.py restart).",
-        )
+    for code, message in env_line_refusals(candidate):
+        raise RuntimeBootstrapError(code, message)
 
     from app.core.audit_fingerprints import key_problem
     weak = key_problem(candidate)
@@ -769,17 +896,9 @@ def _validate_runtime_settings(candidate: Settings) -> None:
     if weak:
         raise RuntimeBootstrapError("audit-chain-key-weak", weak + ".")
 
-    # An ALLOWED_HOSTS entry with no host name to check would otherwise be dropped (with it alone, no Host check at
-    # all) or stop the API with a traceback. Host names are not secrets, so the entry is named.
-    from app.core.allowed_hosts import problems as allowed_hosts_problems
-    unreadable = allowed_hosts_problems(candidate.allowed_hosts)
-    if unreadable:
-        raise RuntimeBootstrapError(
-            "allowed-hosts-invalid",
-            "ALLOWED_HOSTS has an entry with no host name that can be read: " + ", ".join(unreadable)
-            + ". Write each entry as a name (vault.example.com), a wildcard (*.example.com) or an address "
-            "(https://vault.example.com:8443), then restart the vault (python dockvault.py restart).",
-        )
+    refused = allowed_hosts_refusal(candidate)
+    if refused:
+        raise RuntimeBootstrapError(*refused)
 
     if (candidate.jwt_algorithm or "").strip() not in {"HS256", "HS384", "HS512"}:
         raise RuntimeBootstrapError(
@@ -845,14 +964,20 @@ def initialize_runtime(*, dotenv_path=None, master_password=None, interactive=Tr
         return settings
 
 
-def bootstrap_entrypoint(component: str, *, dotenv_path=None, master_password=None) -> Settings:
-    """Initialize one server process or exit nonzero with a sanitized operator error."""
+def bootstrap_entrypoint(component: str, *, dotenv_path=None, master_password=None, interactive=True) -> Settings:
+    """Initialize one server process or exit nonzero with a sanitized operator error. ``interactive``: whether an
+    encrypted credential store may ask for its master password on the terminal (the web and SFTP servers may; the
+    administration's own process on demand, whose standard input is its launcher's, never does)."""
     try:
         active = initialize_runtime(
             dotenv_path=dotenv_path,
             master_password=master_password,
-            interactive=True,
+            interactive=interactive,
         )
+        # A process the deployment's profile does not run (the SFTP server on a personal deployment) stops here.
+        refused = component_refusal(component, active)
+        if refused:
+            raise RuntimeBootstrapError(*refused)
         # Import only after credentials/settings are installed; database.py is import-safe
         # and this explicit call constructs the SQLAlchemy/Redis consumers once. Only the web server
         # carries the transfers the ceiling admits, so only its pool is sized from the ceiling.

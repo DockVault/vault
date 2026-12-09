@@ -38,6 +38,7 @@ from typing import Optional
 
 from sqlalchemy import and_, or_, select, true
 
+from app.core import one_at_a_time
 from app.core.config import settings
 from app.core.models import File, Vault
 from app.core.safe_log import safe_event
@@ -280,7 +281,8 @@ async def run_forever(interval_seconds: float = SWEEP_INTERVAL_SECONDS, *,
                 cleared = await loop.run_in_executor(_executor(), clear_at_startup)
                 if not cleared:
                     continue
-            await loop.run_in_executor(_executor(), sweep_once)
+            # One process of the deployment at a time (app/core/one_at_a_time.py).
+            await loop.run_in_executor(_executor(), one_at_a_time.run_alone, one_at_a_time.FILE_EXPIRY, sweep_once)
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001

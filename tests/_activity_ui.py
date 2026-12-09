@@ -12,6 +12,10 @@ from _settings_ui import open_drawer
 from _ui_hand_over import replaced
 from conftest import unique
 
+# A read of the panels' counts, in either form: a GET with its filters in the query string, or, when a filter holds
+# typed text (a person, a search, an address), a POST to /activity/summary/search with them in its body.
+PANELS_READ = re.compile(r"/activity/summary(/search)?(\?|$)")
+
 
 @pytest.fixture
 def activity_admin(admin):

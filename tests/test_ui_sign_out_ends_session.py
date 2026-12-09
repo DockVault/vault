@@ -46,7 +46,7 @@ from _account_change_helpers import signed_in
 from _sf_helpers import enroll_totp
 from _sign_out_helpers import TabSession, expired_copy, session_cookie, session_row, tab_session
 from _ui_hand_over import (expect_reason, expect_reason_once, in_the_background, mark_old, replaced,
-                           sign_in_on_the_tab, sign_out, still_old, wait_replaced)
+                           sign_in_on_the_tab, sign_out, still_old, tour_check_answered, wait_replaced)
 from conftest import BASE_URL, page_sign_in
 
 pytestmark = pytest.mark.ui
@@ -294,11 +294,13 @@ def test_a_tab_never_told_leaves_the_session_signed_in_since_its_uploads_and_the
     sign_in_on_the_tab(page, ana)
     token = tab_session(page)
     late = page.context.new_page()
-    late.goto("/")
-    expect(late.locator("#dashboard-screen")).to_be_visible(timeout=15000)
+    with tour_check_answered(late):
+        late.goto("/")
+        expect(late.locator("#dashboard-screen")).to_be_visible(timeout=15000)
     assert late.evaluate("() => authToken") == token.marker
     # Never told: its channel is closed, and it sends nothing until the test asks (its own timers stopped, and the
-    # reads of its loading answered: one still on its way at the sign-out would meet the ended session at once).
+    # reads of its loading answered, the welcome tour's check a moment after it among them: one still on its way, or
+    # sent, after the sign-out would meet the ended session at once).
     late.evaluate("() => { clearInterval(notifPollTimer); _signOutChannel.close(); _signOutChannel = null; }")
     late.wait_for_load_state("networkidle")
     mark_old(late)

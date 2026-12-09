@@ -227,6 +227,53 @@ def _staging_floor_guard(staged_at):
     return free_space.WriteGuard(free_space.storage_path(), _refuse)
 
 
+def _owner_file_size(db, vault, user, blob):
+    """(the largest file ``vault``'s owner's vaults take, in bytes; the refusal's words, or None for the deployment's
+    words): the owner's own value, else the deployment's (MAX_FILE_SIZE_MB lowered by the administrators' value in
+    ``blob``), never above MAX_FILE_SIZE_MB (app/core/account_limits.py). The owner is told their own limit when they
+    have one (else the deployment's words, as always); anyone else no number of the owner's, in the same words
+    whether or not the owner has a file size of their own."""
+    from app.core import account_limits
+    deployment = account_limits.deployment_file_size(blob=blob)
+    owner = db.query(User).filter(User.id == vault.owner_id).first() if getattr(vault, "owner_id", None) else None
+    if owner is None:
+        return deployment, None
+    own_value = getattr(owner, "file_size_limit_bytes", None)
+    cap = deployment if own_value is None else account_limits.file_size_limit(
+        own_value, account_limits.ceiling_bytes(), deployment)
+    if not account_limits.told_as_owner(user, owner):
+        return cap, "file is larger than this vault takes"
+    if own_value is None:
+        return cap, None
+    return cap, "file exceeds your limit of %s per file" % account_limits.size_words(cap)
+
+
+def _owner_limit_refusal(db, vault, user, size, vault_service, *, persisting):
+    """Why a file of ``size`` bytes may not land in ``vault`` under its owner's limits (app/core/account_limits.py),
+    as a status line, or None: over the owner's file size, or more than their storage limit leaves the vaults they own
+    room for. ``persisting``: read under the owner's turn, which the caller took with the deployment's before it
+    locked the vault's row (take_storage_turn); otherwise read without a turn (the early answer)."""
+    from app.core import account_limits
+    if persisting:
+        owner, limits = vault_service.owner_limits(vault)
+    else:
+        owner = (db.query(User).filter(User.id == vault.owner_id).first()
+                 if getattr(vault, "owner_id", None) else None)
+        limits = (account_limits.effective_limits(db, owner, exempt=account_limits.exempt_where_they_sign_in(owner))
+                  if owner is not None else None)
+    if owner is None or limits is None:
+        return None
+    own = account_limits.told_as_owner(user, owner)
+    if size > limits.file_size_bytes:
+        return account_limits.file_size_refusal(size, limits.file_size_bytes, own=own)
+    if limits.stored_limit is not None and size > 0:
+        stored, given = account_limits.owned_room(db, owner.id)
+        room = int(limits.stored_limit) + given
+        if stored + size > room:
+            return account_limits.storage_refusal(stored, room, size, own=own)
+    return None
+
+
 def _staging_capped_max(eff_max_bytes: int, tmpfs_mb: int) -> int:
     """The per-upload byte cap, clamped to the SFTP staging tmpfs budget.
 
@@ -293,10 +340,10 @@ def _group_requires_temp_cred_for_sftp(db, user, *, fail_closed: bool = False) -
     the admin Settings store (SystemSetting 'global'). If it cannot be read, _policy_unreadable decides:
     the sign-in is refused, a live session's re-check answers "not required"."""
     try:
-        from app.core.models import SystemSetting, user_groups
+        from app.core import settings_store
+        from app.core.models import user_groups
         from sqlalchemy import select
-        row = db.query(SystemSetting).filter(SystemSetting.key == "global").first()
-        groups = (row.value or {}).get("sftp_require_temp_cred_groups") if (row and row.value) else None
+        groups = settings_store.global_settings(db).get("sftp_require_temp_cred_groups")
         if not groups:
             return False
         required = {str(g) for g in groups}
@@ -324,11 +371,11 @@ def _mfa_sftp_requires_temp_cred(db, user, *, fail_closed: bool = False) -> bool
     this process cannot, and refuses rather than guess). An account whose factor an administrator reset, and
     that has not set the next one up, is held to the rule as the web holds it to setting one up."""
     try:
-        from app.core.models import SystemSetting, SecondFactorEnrollment, WebAuthnCredential, user_groups
+        from app.core.models import SecondFactorEnrollment, WebAuthnCredential, user_groups
         from app.core import second_factor_policy as pol
+        from app.core import settings_store
         from sqlalchemy import select
-        row = db.query(SystemSetting).filter(SystemSetting.key == "global").first()
-        blob = (row.value or {}) if (row and row.value) else {}
+        blob = settings_store.global_settings(db)
         p = pol.effective_policy(blob)
         if p.get("mfa_sftp_policy") != "temp_credential_only":
             return False
@@ -552,7 +599,9 @@ class VaultSFTPHandle(paramiko.SFTPHandle):
         # before the close-time size check runs. Mark the handle so close() discards the upload.
         if self.max_bytes and (offset + len(data)) > self.max_bytes:
             self.overlimit = True
+            words = getattr(self, "size_words", None)
             self._set_status_desc(
+                "upload rejected: " + words if words else
                 "upload rejected: file exceeds the %d MB SFTP limit (raise SFTP_STAGING_TMPFS_MB, "
                 "which uses that much RAM, or lower MAX_FILE_SIZE_MB to match)"
                 % (self.max_bytes // (1024 * 1024)))
@@ -980,7 +1029,7 @@ class _StreamingUpload:
     PRESYNC_BYTES = 8 * 1024 * 1024
 
     def __init__(self, handle, interface, vault_id, folder_id, filename,
-                 can_overwrite, max_bytes, reorder_bytes):
+                 can_overwrite, max_bytes, reorder_bytes, size_words=None):
         self._handle = handle
         self._interface = interface
         self._vault_id = vault_id
@@ -988,6 +1037,8 @@ class _StreamingUpload:
         self._filename = filename
         self._can_overwrite = can_overwrite
         self._max_bytes = max_bytes
+        # The refusal's words when the limit is the vault owner's own file size (None: the deployment's, as before).
+        self._size_words = size_words
         self._assembler = UploadAssembler(self._emit, record_size=self.RECORD_SIZE,
                                           reorder_window=max(0, reorder_bytes))
         self._ctx = None          # StreamingUploadContext (a file handle), entered on the first record
@@ -1026,7 +1077,8 @@ class _StreamingUpload:
         # In-stream size bound on the highest byte position written, before any record is sealed.
         if self._max_bytes and (offset + len(data)) > self._max_bytes:
             self._failed = True
-            self._set_status("upload rejected: file exceeds the %d MB SFTP limit "
+            self._set_status("upload rejected: " + self._size_words if self._size_words else
+                             "upload rejected: file exceeds the %d MB SFTP limit "
                              "(raise MAX_FILE_SIZE_MB)" % (self._max_bytes // (1024 * 1024)))
             return paramiko.SFTP_FAILURE
         try:
@@ -1160,6 +1212,8 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
         "_is_temp_session", "_temp_cred_id", "_temp_cred_username", "_temp_scope",
         "_temp_vault_mode", "_temp_can_create", "_temp_vault_caps",
         "_temp_vault_pw_fp",
+        # Made where administrator power did not apply: none over SFTP either (app/core/admin_power.py).
+        "_admin_power_withheld",
         # Per-vault ID-based file/folder restriction ({files, folders} | None). Without re-applying
         # this to the freshly-loaded principal, scope_ids() reads None (whole vault) and every SFTP
         # per-file/folder scope check silently degrades to no-op.
@@ -1758,19 +1812,23 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
                 return paramiko.SFTP_PERMISSION_DENIED
             # Admin file-type allowlist + effective max size. SFTP serves only standard vaults, so
             # the plaintext extension is always visible and the allowlist always applies.
+            from app.core import settings_store
             from app.core import upload_policy as _up
-            from app.core.models import SystemSetting as _SS
-            _srow = db.query(_SS).filter(_SS.key == "global").first()
-            _sblob = (_srow.value or {}) if (_srow and _srow.value) else {}
+            _sblob = settings_store.global_settings(db)
             if not _up.file_type_allowed(filename, _up.parse_allowed_exts(_sblob.get("allowed_file_types"))):
                 return paramiko.SFTP_PERMISSION_DENIED
-            _eff_max = _up.effective_max_file_bytes((settings.max_file_size_mb or 0) * 1024 * 1024, _sblob.get("max_file_size"))
+            # The largest file is the vault owner's (their own, else the deployment's; app/core/account_limits.py),
+            # whoever writes it: the desktop app's sync and a member's put alike.
+            _eff_max, _size_words = _owner_file_size(db, vault, user, _sblob)
             # A BUFFERED upload can't exceed the staging tmpfs; refuse an oversized one in-stream rather
             # than filling the tmpfs mid-write. The STREAMING path never stages to .sftp_tmp, so the
             # tmpfs budget is irrelevant to it -- clamping it there would wrongly cap streaming uploads
             # to a RAM budget they don't consume (and the .env.example ships a non-zero tmpfs value).
+            _owner_max = _eff_max
             if not settings.sftp_streaming_upload:
                 _eff_max = _staging_capped_max(_eff_max, settings.sftp_staging_tmpfs_mb)
+            if _eff_max != _owner_max:
+                _size_words = None              # the staging tmpfs is the limit, which its own words name
             try:
                 folder_id = self._resolve_folder(db, vault.id, segments[1:-1])
             except _PathNotFound:
@@ -1837,6 +1895,7 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
         if settings.sftp_streaming_upload:
             handle = VaultSFTPHandle(flags=os.O_WRONLY)
             handle.max_bytes = _eff_max
+            handle.size_words = _size_words
             handle._interface = self
             handle._sftp_server = getattr(self, "_sftp_server", None)
             handle.upload_marker_ref = _upload_marker_ref
@@ -1851,7 +1910,7 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
                 handle.stream = _StreamingUpload(
                     handle=handle, interface=self, vault_id=vault_id, folder_id=folder_id,
                     filename=filename, can_overwrite=can_overwrite, max_bytes=_eff_max,
-                    reorder_bytes=_reorder_bytes,
+                    reorder_bytes=_reorder_bytes, size_words=_size_words,
                 )
             except Exception as e:  # noqa: BLE001 -- no handle will close, so free the lock now
                 safe_event('upload.stream-open.failed', e)
@@ -1879,6 +1938,7 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
         # Bound the buffered plaintext in-stream at the configured per-file max, so the write
         # can't fill the shared .sftp_tmp volume before the close-time size check runs.
         handle.max_bytes = _eff_max
+        handle.size_words = _size_words
         # Let an in-stream refusal (over-limit / staging-full) carry a descriptive status instead of
         # paramiko's bare "Failure". _sftp_server is the protocol handler, wired by _MessageSFTPServer.
         handle._interface = self
@@ -1944,7 +2004,7 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
         from app.core.models import Vault as _Vault
         try:
             if persisting:
-                vault_service.take_storage_turn()
+                vault_service.take_storage_turn(owner_of=vault)
             locked_vault = (db.query(_Vault).filter(_Vault.id == vault_id)
                             .populate_existing().with_for_update(key_share=True).first())
         except _OperationalError:
@@ -1957,6 +2017,13 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
         vault = locked_vault
         if vault.size_limit and (vault.total_size_bytes or 0) + size > vault.size_limit:
             safe_event('upload.rejected.vault-limit', vault=vault.id, bytes=size, limit=vault.size_limit)
+            return None
+        # The vault owner's file size and storage limit (app/core/account_limits.py), whoever writes: asked again here
+        # as the file lands, so a limit lowered while it was written holds; finalize asks them once more.
+        owner_refusal = _owner_limit_refusal(db, vault, user, size, vault_service, persisting=persisting)
+        if owner_refusal is not None:
+            safe_event('upload.rejected.owner-limit', vault=vault.id, bytes=size)
+            self._set_pending_status("upload rejected: " + owner_refusal)
             return None
         from app.services.vault_service import would_exceed_deployment_storage
         exceeds, _used, _cap = would_exceed_deployment_storage(db, size)
@@ -2154,10 +2221,9 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
             # only standard vaults, so the extension is visible); folders have no file-type. Parity
             # with the web rename + the upload sinks.
             if f is not None:
+                from app.core import settings_store
                 from app.core import upload_policy as _up
-                from app.core.models import SystemSetting as _SS
-                _srow2 = db.query(_SS).filter(_SS.key == "global").first()
-                _sblob2 = (_srow2.value or {}) if (_srow2 and _srow2.value) else {}
+                _sblob2 = settings_store.global_settings(db)
                 if not _up.file_type_allowed(_strip_ctrl(new_seg[-1]), _up.parse_allowed_exts(_sblob2.get("allowed_file_types"))):
                     return paramiko.SFTP_PERMISSION_DENIED
             try:
@@ -2451,8 +2517,12 @@ class SFTPServer(paramiko.ServerInterface):
     def check_auth_password(self, username: str, password: str) -> int:
         """
         Authenticate user with username and password.
-        Supports both regular users and temporary credentials.
+        Supports both regular users and temporary credentials. Nobody, on a personal deployment, which offers no
+        SFTP (app/core/deployment_profile.py; its server does not start there either).
         """
+        from app.core import deployment_profile
+        if deployment_profile.sftp_closed():
+            return paramiko.AUTH_FAILED
         try:
             with get_db_context() as db:
                 auth_service = AuthService(db)
@@ -2555,9 +2625,10 @@ class SFTPServer(paramiko.ServerInterface):
         remember the principal — the ActiveSession is created post-auth in
         handle_sftp_client, because paramiko also calls this in a no-signature
         'query' phase, and a session must not exist until the signature is verified
-        (a real channel opens). Temp credentials do not use keys.
+        (a real channel opens). Temp credentials do not use keys. Nobody, on a personal deployment.
         """
-        if username.startswith("temp_"):
+        from app.core import deployment_profile
+        if deployment_profile.sftp_closed() or username.startswith("temp_"):
             return paramiko.AUTH_FAILED
         # Per-(IP, username) throttle: bound a flood of key offers / key-and-username
         # enumeration. Each offer counts; a successful auth clears this principal's counter
@@ -2655,8 +2726,11 @@ class SFTPServer(paramiko.ServerInterface):
         """
         Return allowed authentication methods. Both are offered; the per-account
         sftp_enabled / sftp_password_auth flags and key matching are enforced in the
-        check_auth_* methods.
+        check_auth_* methods. None on a personal deployment, which offers no SFTP.
         """
+        from app.core import deployment_profile
+        if deployment_profile.sftp_closed():
+            return 'none'
         return 'password,publickey'
 
 

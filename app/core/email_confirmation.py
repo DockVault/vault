@@ -53,7 +53,8 @@ def backfill_once(db) -> int:
     if db.query(SystemSetting).filter(SystemSetting.key == BACKFILL_MARKER).first() is not None:
         return 0
     confirmed = db.execute(text(BACKFILL)).rowcount or 0
-    db.add(SystemSetting(key=BACKFILL_MARKER, value={"rows": confirmed}))
+    from app.core import settings_store
+    settings_store.write(db, BACKFILL_MARKER, {"rows": confirmed})
     db.commit()
     return confirmed
 

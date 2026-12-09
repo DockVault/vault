@@ -19,7 +19,7 @@ from playwright.sync_api import Page, expect
 from conftest import BASE_URL
 from _sf_helpers import put_settings_allowing_longer_sessions
 from _sign_out_helpers import tab_session
-from _ui_hand_over import HeldSignOut, mark_old, still_old, wait_replaced
+from _ui_hand_over import HeldSignOut, mark_old, still_old, tour_check_answered, wait_replaced
 
 pytestmark = pytest.mark.ui
 
@@ -59,8 +59,11 @@ def _login(page: Page, user) -> str:
     expect(page.locator("#login-screen")).to_be_visible(timeout=15000)
     page.fill("#username", user["_username"])
     page.fill("#password", user["_password"])
-    page.click("#login-form button[type=submit]")
-    expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
+    # The welcome tour's check a moment after the app shows is answered before a test ends the session or holds a
+    # request: sent after the end, it would be the request refused first, and sign the tab out before the test's own.
+    with tour_check_answered(page):
+        page.click("#login-form button[type=submit]")
+        expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
     page.wait_for_load_state("networkidle", timeout=15000)
     # The page that shows the app: after the sign-out a new page is put in its place, which says why.
     mark_old(page)

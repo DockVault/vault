@@ -1,9 +1,10 @@
 """What the dashboard asks about upload links (static/js/dashboard-actions.js, refreshReceiverAvailability in app.js).
 
 The Needs-attention lane lists a person's upload links (files waiting, an expiry) whenever upload links are
-switched on, whatever tags the person may make new links with now; switched off, it asks nothing about them. The
-policy is asked once at a sign-in, however many parts of the page want it. What it said is the signed-in person's
-own: the next person signed in on the same tab starts from nothing, not from the last person's answer.
+switched on, whatever tags the person may make new links with now; switched off, it asks nothing about them (the
+upload-links item still asks for the list once, to stay for a person who still has links). The policy is asked
+once at a sign-in, however many parts of the page want it. What it said is the signed-in person's own: the next
+person signed in on the same tab starts from nothing, not from the last person's answer.
 """
 import json
 import re
@@ -57,14 +58,26 @@ def links_setting(admin):
 
 def test_switched_off_a_sign_in_asks_the_policy_once_and_no_link(page: Page, person, links_setting):
     links_setting(False)
+    # One link of theirs with files waiting. Switched off, the upload-links item still asks for the list once (it
+    # stays for a person who still has links), so the lane's silence is proved by the row it does not draw.
+    label = "Drop-" + person["_username"][-8:]
+    mine = {"receivers": [{"id": "00000000-0000-4000-8000-00000000d0b1", "label": label,
+                           "vault_id": "00000000-0000-4000-8000-00000000d0b2", "files_in_vault": 2, "upload_count": 2,
+                           "expires_at": None, "is_active": True}]}
+    page.route("**/receivers", lambda route: route.fulfill(
+        status=200, content_type="application/json", body=json.dumps(mine))
+        if route.request.method == "GET" else route.continue_())
     links = _requests(page, r"^/receivers(/|$)")
     policy = _requests(page, r"^/receiver-policy$")
     page.goto("/")
     _sign_in(page, person)
     _lane_drawn(page)
+    expect(page.locator("#nav-uploadlinks")).to_be_visible(timeout=15000)
     page.wait_for_load_state("networkidle", timeout=15000)
-    assert links == [], links
+    assert links == ["/receivers"], links
     assert policy == ["/receiver-policy"], policy
+    expect(page.locator("#lane-attention")).not_to_contain_text(label)
+    expect(page.locator("#qa-upload-link")).to_have_count(0)
 
 
 def test_switched_on_the_lane_asks_for_the_links_even_with_no_tag_to_make_one(page: Page, person, links_setting):
@@ -73,14 +86,25 @@ def test_switched_on_the_lane_asks_for_the_links_even_with_no_tag_to_make_one(pa
     page.route("**/receiver-policy", lambda route: route.fulfill(
         status=200, content_type="application/json",
         body=json.dumps({"enabled": True, "user_cap": 50, "remaining": 50, "tags": []})))
-    links = _requests(page, r"^/receivers$")
+    # One link of theirs with files waiting. The upload-links item asks for the list too (whether to stay for a person
+    # who still has links), so the lane's ask is proved by the row it draws, not by counting requests.
+    label = "Drop-" + person["_username"][-8:]
+    mine = {"receivers": [{"id": "00000000-0000-4000-8000-00000000d0a1", "label": label,
+                           "vault_id": "00000000-0000-4000-8000-00000000d0a2", "files_in_vault": 2, "upload_count": 2,
+                           "expires_at": None, "is_active": True}]}
+
+    def links(route):
+        if route.request.method == "GET" and urlparse(route.request.url).path == "/receivers":
+            route.fulfill(status=200, content_type="application/json", body=json.dumps(mine))
+        else:
+            route.continue_()
+    page.route("**/receivers", links)
     page.goto("/")
     _sign_in(page, person)
     _lane_drawn(page)
-    page.wait_for_load_state("networkidle", timeout=15000)
-    assert links == ["/receivers"], links
+    expect(page.locator("#lane-attention")).to_contain_text(f"2 files waiting in {label}", timeout=15000)
+    expect(page.locator("#nav-uploadlinks")).to_be_visible()
     expect(page.locator("#qa-upload-link")).to_have_count(0)
-    expect(page.locator("#nav-uploadlinks")).to_be_hidden()
 
 
 # A Get started list with every step still to do, whatever this deployment has done: drawn for an administrator.

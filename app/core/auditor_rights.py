@@ -34,6 +34,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Iterable, List, Optional
 
+from app.core.admin_power import is_admin_role
 from app.core import after_commit
 from app.core import compliance_settings as cs
 from app.core import credential_changes as cc
@@ -223,7 +224,7 @@ def preconditions(db, user, now: Optional[datetime] = None) -> List[str]:
     role = _role(user)
     if role not in ROLES:
         problems.append(ROLE)
-    elif role == "admin" and admin_not_allowed():
+    elif is_admin_role(role) and admin_not_allowed():
         problems.append(ADMIN_NOT_ALLOWED)
     if active_totp(db, user.id) is None:
         problems.append(NO_TOTP)
@@ -687,9 +688,9 @@ def standing_problem(db, user, grant, *, reconfirming: bool = False) -> Optional
     role = _role(user)
     if role not in ROLES:
         return ROLE
-    if role == "admin" and admin_not_allowed():
+    if is_admin_role(role) and admin_not_allowed():
         return ADMIN_NOT_ALLOWED
-    if not reconfirming and grant.confirmed_role == "admin" and role != "admin":
+    if not reconfirming and is_admin_role(grant.confirmed_role) and not is_admin_role(role):
         return DEMOTED
     totp = active_totp(db, user.id)
     if totp is None or grant.second_factor_enrollment_id is None or totp.id != grant.second_factor_enrollment_id:

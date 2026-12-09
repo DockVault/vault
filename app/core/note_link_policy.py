@@ -37,15 +37,18 @@ MAX_TTL_HOURS = 24 * 3650  # 10 years — an admin ceiling, effectively "no expi
 
 def public_note_links_enabled(settings_blob: dict) -> bool:
     # Default ON (matches sharing_policy.sharing_enabled): available out of the box for self-hosters.
-    # Only an explicit stored False disables it; a non-bool value falls back to the ON default.
-    return (settings_blob or {}).get("public_note_links_enabled", True) is not False
+    # Only an explicit stored False disables it; a non-bool value falls back to the ON default. Under the personal
+    # profile, on (app/core/deployment_profile.py), for the people given public links.
+    from app.core import deployment_profile
+    return (deployment_profile.overlay(settings_blob) or {}).get("public_note_links_enabled", True) is not False
 
 
 def public_file_links_enabled(settings_blob: dict) -> bool:
     # Default OFF: public FILE/FOLDER links expose stored files anonymously, so they stay disabled
     # until an admin explicitly turns them on (unlike public NOTE links, which are text-only and default
-    # ON). Only an explicit stored True enables it.
-    return (settings_blob or {}).get("public_file_links_enabled", False) is True
+    # ON). Only an explicit stored True enables it. Under the personal profile, on (app/core/deployment_profile.py).
+    from app.core import deployment_profile
+    return (deployment_profile.overlay(settings_blob) or {}).get("public_file_links_enabled", False) is True
 
 
 def public_note_link_user_cap(settings_blob: dict) -> int:

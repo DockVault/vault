@@ -21,7 +21,12 @@ change, which is the opposite of what those scenarios do. Identity (vaults, user
 to survive; the caller asserts health separately, on its own terms. Health is still READ in this
 mode, so a deployment that cannot answer /health still fails here.
 
-Usage:  deployment_state.py [--identity-only] <base-url> <admin-user> <admin-password> [cert-path]
+``--admin-base=<url>`` reads the usernames from the administration's own address instead (the same
+certificate, a sign-in of its own there): a deployment that serves the administration only on demand never
+serves /users at the web address, so the list is read where the administration runs while it runs.
+
+Usage:  deployment_state.py [--identity-only] [--admin-base=<url>] <base-url> <admin-user> <admin-password>
+        [cert-path]
 Exits non-zero (with the reason on stderr) if the deployment cannot be read.
 """
 import json
@@ -58,7 +63,9 @@ def main(argv):
     flags = [a for a in argv[1:] if a.startswith("--")]
     positional = [a for a in argv if not a.startswith("--")]
     identity_only = "--identity-only" in flags
-    if set(flags) - {"--identity-only"} or not 4 <= len(positional) <= 5:
+    admin_flags = [a for a in flags if a.startswith("--admin-base=")]
+    admin_base = admin_flags[-1].split("=", 1)[1].rstrip("/") if admin_flags else None
+    if set(flags) - {"--identity-only"} - set(admin_flags) or admin_base == "" or not 4 <= len(positional) <= 5:
         print(__doc__, file=sys.stderr)
         return 2
     base, user, password = positional[1].rstrip("/"), positional[2], positional[3]
@@ -72,7 +79,11 @@ def main(argv):
         health = call(base, "/health", ctx)
         token = call(base, "/auth/login", ctx, {"username": user, "password": password})["access_token"]
         vaults = sorted(v["id"] for v in call(base, "/vaults", ctx, token=token))
-        users = sorted(u["username"] for u in call(base, "/users", ctx, token=token))
+        if admin_base:
+            admin_token = call(admin_base, "/auth/login", ctx, {"username": user, "password": password})["access_token"]
+            users = sorted(u["username"] for u in call(admin_base, "/users", ctx, token=admin_token))
+        else:
+            users = sorted(u["username"] for u in call(base, "/users", ctx, token=token))
     except (urllib.error.URLError, urllib.error.HTTPError, ssl.SSLError, KeyError, ValueError) as exc:
         print(f"could not read the deployment at {base}: {exc}", file=sys.stderr)
         return 1

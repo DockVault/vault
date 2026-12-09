@@ -4,15 +4,17 @@ The request-body limit (app/core/body_limit.py) gives a body larger than the ano
 such a session, because the framework reads a body before the route authenticates anyone. A token's
 signature and expiry alone are not enough for that: they also pass a logged-out or revoked session, a
 deactivated or administrator-locked account, and a temporary credential that was switched off, has
-finished or has run out. So this makes the checks get_current_user makes, and no others. The live socket
-(/ws/monitor) asks the same question every five seconds (api_server._ws_session_invalid) and closes when the
-answer is no, so a change here also changes when live sockets close:
+finished or has run out. So this makes the checks get_current_user makes, and no others. The live sockets
+(/ws/monitor) ask the same question every five seconds, all of a process's sockets at once (sessions_live, from
+api_server._ws_sessions_ended), and each closes when its answer is no, so a change here also changes when live
+sockets close, and is made in sessions_live too:
 
 - the token is signed by this server, has not expired, and names an account and a session;
 - the session has not been logged out (the denylist); a regular session's row exists and is not
   revoked; a temporary credential's session row is active and inside the inactivity grace, and the
   credential exists, is active, has not finished (its connection closed) and is inside its
-  deactivate_at and expires_at;
+  deactivate_at and expires_at, on a deployment that offers temporary credentials (not under
+  DEPLOYMENT_PROFILE=personal);
 - the account exists, is active and is not locked by an administrator (an automatic lock after wrong
   passwords never ends a session, so it does not end this either).
 
@@ -97,6 +99,9 @@ def session_is_live(db, claims: dict) -> bool:
         if row is None or row[0]:
             return False
     else:
+        from app.core import deployment_profile
+        if deployment_profile.sftp_closed():   # a personal deployment offers no temporary credential
+            return False
         row = db.query(ActiveSession.last_activity, ActiveSession.temp_credential_id).filter(
             ActiveSession.session_token == hash_session_token(session_token),
             ActiveSession.is_active == True,  # noqa: E712
@@ -118,6 +123,100 @@ def session_is_live(db, claims: dict) -> bool:
 
     user = db.query(User.is_active, User.is_locked, User.locked_until).filter(User.id == user_id).first()
     if user is None or not user.is_active or admin_locked(user):
+        return False
+    return True
+
+
+# The most sessions sessions_live asks the database about in one statement.
+SESSIONS_PER_STATEMENT = 5000
+
+
+def sessions_live(db, claims_list, denylisted) -> list:
+    """session_is_live for many sessions at once, with the same answer for each: the open live sockets of a process
+    ask it together every five seconds (app/core/live_feed.py). Every session, its temporary credential and its
+    account are read in one statement (one for each SESSIONS_PER_STATEMENT sessions); ``denylisted`` holds, for each
+    claims, the denylist's answer (auth_service.denylisted_tokens, one MGET for them all). The checks are
+    session_is_live's, made on the rows read; a change to one is a change to both (tests/test_live_session.py holds
+    the two to the same answer in every case). A session row whose account is not the one the token names (no
+    sign-in writes such a row) is asked of session_is_live on its own."""
+    from app.core.models import ActiveSession, TemporaryCredential, User
+    from app.core.session_hash_utils import hash_session_token
+    from app.services.auth_service import admin_locked
+
+    answers = [False] * len(claims_list)
+    wanted = {}
+    for i, claims in enumerate(claims_list):
+        session_token = claims.get("session_token")
+        try:
+            user_id = uuid.UUID(str(claims.get("sub")))
+        except ValueError:
+            continue
+        if not session_token or denylisted[i]:
+            continue
+        wanted.setdefault(hash_session_token(session_token), []).append((i, user_id))
+    if not wanted:
+        return answers
+
+    rows = {}
+    hashes = list(wanted)
+    for start in range(0, len(hashes), SESSIONS_PER_STATEMENT):
+        query = db.query(
+            ActiveSession.session_token.label("hash"), ActiveSession.user_id.label("session_user_id"),
+            ActiveSession.revoked.label("revoked"), ActiveSession.is_active.label("session_active"),
+            ActiveSession.last_activity.label("last_activity"),
+            TemporaryCredential.id.label("credential_id"), TemporaryCredential.is_active.label("credential_active"),
+            TemporaryCredential.slot_released_at.label("slot_released_at"),
+            TemporaryCredential.deactivate_at.label("deactivate_at"),
+            TemporaryCredential.expires_at.label("expires_at"),
+            User.id.label("account_id"), User.is_active.label("is_active"), User.is_locked.label("is_locked"),
+            User.locked_until.label("locked_until"),
+        ).select_from(ActiveSession).outerjoin(
+            TemporaryCredential, TemporaryCredential.id == ActiveSession.temp_credential_id,
+        ).outerjoin(User, User.id == ActiveSession.user_id).filter(
+            ActiveSession.session_token.in_(hashes[start:start + SESSIONS_PER_STATEMENT]))
+        for row in query.all():
+            rows[row.hash] = row
+
+    from app.core import deployment_profile
+    # A personal deployment offers no temporary credential: asked once for all the sockets.
+    temporary_closed = deployment_profile.sftp_closed()
+    now = datetime.now(timezone.utc)
+    grace = int(os.getenv("TEMP_CRED_SESSION_GRACE_MINUTES", "65"))
+    for key, asked in wanted.items():
+        row = rows.get(key)
+        for i, user_id in asked:
+            claims = claims_list[i]
+            if row is not None and row.session_user_id != user_id:
+                answers[i] = session_is_live(db, claims)
+                continue
+            answers[i] = _row_is_live(row, bool(claims.get("is_temporary", False)), now, grace, admin_locked,
+                                      temporary_closed)
+    return answers
+
+
+def _row_is_live(row, is_temporary: bool, now, grace: int, admin_locked, temporary_closed: bool) -> bool:
+    """session_is_live's checks, on a row sessions_live read (None: no session row by that token).
+    ``temporary_closed``: the deployment offers no temporary credential (the personal profile)."""
+    if row is None:
+        return False
+    if not is_temporary:
+        if row.revoked:
+            return False
+    else:
+        if temporary_closed:
+            return False
+        # session_is_live reads only an active row: an inactive one is no row at all.
+        if not row.session_active:
+            return False
+        last_activity = _aware(row.last_activity)
+        if last_activity is not None and last_activity < now - timedelta(minutes=grace):
+            return False
+        if row.credential_id is None or not row.credential_active or row.slot_released_at is not None:
+            return False
+        for limit in (row.deactivate_at, row.expires_at):
+            if limit is not None and now > _aware(limit):
+                return False
+    if row.account_id is None or not row.is_active or admin_locked(row):
         return False
     return True
 

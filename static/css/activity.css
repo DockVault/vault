@@ -192,6 +192,7 @@ button.act-now-row:hover .act-now-label { color: var(--text-secondary); text-dec
 .act-pop-text { flex: 1; min-width: 0; }
 .act-pop-name { font-weight: 600; color: var(--text-primary); font-size: var(--text-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .act-pop-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.act-pop-surface { white-space: normal; overflow-wrap: anywhere; }
 
 /* Events over time */
 .act-keys { margin-left: auto; display: inline-flex; align-items: center; gap: 10px; }

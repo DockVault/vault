@@ -6,6 +6,7 @@ and until when; the administrators' link tables gain Created and Last used; the 
 sorts and searches. A sort is kept for the account across a reload; the density switch beside the interface
 switch sets data-density on the page and is kept too.
 """
+import json
 import re
 
 import pytest
@@ -13,6 +14,7 @@ from playwright.sync_api import Page, expect
 
 from conftest import ApiClient, BASE_URL, unique
 from _ui_hand_over import replaced
+from _users_ui import search_users
 
 pytestmark = pytest.mark.ui
 
@@ -39,21 +41,29 @@ def no_saved_sort(admin):
 
 @pytest.fixture
 def two_users(admin):
-    a = admin.create_user(username="aaa" + unique("")[1:9], role="user")
-    z = admin.create_user(username="zzz" + unique("")[1:9], role="user")
+    """Two accounts whose names sort first and last, with one token in both: the Users page's search shows the two
+    alone. The page shows 50 accounts at a time, and sorted by name over every account the two would be pages apart
+    on a stack with more than 50."""
+    token = unique("")[1:9]
+    # The last name made first: the default order (newest first) puts aaa first, so only a kept sort by name,
+    # descending, puts zzz first.
+    z = admin.create_user(username="zzz" + token, role="user")
+    a = admin.create_user(username="aaa" + token, role="user")
     try:
-        yield a, z
+        yield a, z, token
     finally:
         admin.delete_user(a["id"])
         admin.delete_user(z["id"])
 
 
 def test_users_table_has_the_new_columns_sorts_and_remembers_the_sort(page: Page, admin, admin_creds, two_users, no_saved_sort):
-    a, z = two_users
+    a, z, token = two_users
     _login(page, admin_creds["username"], admin_creds["password"])
     page.click('.sidebar-item[data-section="users"]')
     table = page.locator("#users-list table")
     expect(table).to_be_visible(timeout=15000)
+    # The two accounts alone, both on the one page: a sort keeps the search, and the search keeps the sort.
+    search_users(page, token, 2)
     headers = [h.strip() for h in table.locator("thead th").all_text_contents()]
     assert headers[-2:] == ["Last sign-in", "Created"], headers
     row_a = table.locator(f'.exp-row[data-id="{a["id"]}"]')
@@ -76,18 +86,28 @@ def test_users_table_has_the_new_columns_sorts_and_remembers_the_sort(page: Page
     assert page.evaluate(
         "id => document.querySelector(`.exp-row[data-id='${id}']`).nextElementSibling.matches(`.exp-detail[data-id='${id}']`)", z["id"])
     # The sort is remembered for the account, on the server: with the browser's own copy gone, a reload
-    # comes back sorted the same way.
+    # comes back sorted the same way. The account must hold the second click's sort, not only some sort of Users:
+    # the first click's save may still be on its way when the second is made.
     import time as _time
+
+    def saved_users_dir():
+        text = admin.get("/users/me/preferences").json().get("tables") or "{}"
+        try:
+            return (json.loads(text).get("users") or {}).get("dir")
+        except ValueError:
+            return None
+
     for _ in range(40):   # the save goes out a moment after the click
-        if "users" in (admin.get("/users/me/preferences").json().get("tables") or ""):
+        if saved_users_dir() == "desc":
             break
         _time.sleep(0.25)
-    assert "users" in (admin.get("/users/me/preferences").json().get("tables") or ""), "the sort was not saved to the account"
+    assert saved_users_dir() == "desc", "the second click's sort was not saved to the account"
     page.evaluate("() => { localStorage.removeItem('dv_tables'); }")
     page.reload()
     expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
     page.click('.sidebar-item[data-section="users"]')
     expect(table.locator("thead th", has_text="User")).to_have_attribute("aria-sort", "descending", timeout=15000)
+    search_users(page, token, 2)          # the reload emptied the search; the list is read again, in the kept order
     names = table.locator("tbody tr.exp-row .cell-user-name").all_inner_texts()
     assert names.index(z["_username"]) < names.index(a["_username"])
 

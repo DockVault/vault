@@ -505,13 +505,14 @@ def test_the_largest_file_is_the_ceiling_lowered_by_the_administrators_setting(m
     import sqlalchemy as sa
     from sqlalchemy.orm import sessionmaker
     from app.core.config import settings
-    from app.core.models import SystemSetting
+    from app.core.models import SystemSetting, User
     set_bare_api_env()
     import app.api.api_server as S
     monkeypatch.setattr(settings, "max_file_size_mb", 100)
     with tempfile.TemporaryDirectory() as tmp:
         engine = sa.create_engine(f"sqlite:///{Path(tmp) / 'settings.db'}")
         SystemSetting.__table__.create(engine)
+        User.__table__.create(engine)
         db = sessionmaker(bind=engine)()
         try:
             assert bl.largest_file_from(db) == 100 * MiB, "no setting: the ceiling"
@@ -524,6 +525,19 @@ def test_the_largest_file_is_the_ceiling_lowered_by_the_administrators_setting(m
                 assert bl.largest_file_from(db) == expected, stored
                 # The same limit the upload route holds each file to.
                 assert S._upload_policy(db)[1] == expected, stored
+            # A person given a larger file size of their own (app/core/account_limits.py): the body lets it through,
+            # never past the ceiling; the deployment's own limit stays what the route holds everyone else to.
+            row.value = {"max_file_size": 5}
+            person = User(username="big", password_hash="x", file_size_limit_bytes=40 * MiB)
+            db.add(person)
+            db.commit()
+            assert bl.largest_file_from(db) == 40 * MiB and S._upload_policy(db)[1] == 5 * MiB
+            person.file_size_limit_bytes = 900 * MiB
+            db.commit()
+            assert bl.largest_file_from(db) == 100 * MiB
+            person.file_size_limit_bytes = 2 * MiB          # below the deployment's: the deployment's is the largest
+            db.commit()
+            assert bl.largest_file_from(db) == 5 * MiB
         finally:
             db.close()
             engine.dispose()

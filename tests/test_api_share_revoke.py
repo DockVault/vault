@@ -4,7 +4,7 @@ Revoking a share, or kicking one recipient, is a creator-or-admin action whose e
 claimant loses access at the vault chokepoint on the next request (no session to expire). A kick is
 isolated (other claimants keep access). Non-creators can't revoke; a temp session can't manage shares.
 """
-from conftest import ApiClient, unique
+from conftest import ApiClient, audiences_of_a_tag, to_its_people, unique
 
 
 def _enable_sharing(admin, on=True):
@@ -13,17 +13,17 @@ def _enable_sharing(admin, on=True):
 
 def _tag(admin, **over):
     body = {"name": unique("rvtag"), "auto_enroll_new_users": True,
-            "allowed_audiences": ["anyone_internal"], "max_recipients_cap": 10}
+            "allowed_audiences": audiences_of_a_tag("anyone_internal"), "max_recipients_cap": 10}
     body.update(over)
     r = admin.post("/share-tags", json=body)
     assert r.status_code == 200, r.text
     return r.json()
 
 
-def _make_share(client, v, tag, **over):
+def _make_share(client, v, tag, *people, **over):
     body = {"vault_id": v["id"], "tag_id": tag["id"], "target_type": "vault", "claim_audience": "anyone_internal"}
     body.update(over)
-    r = client.post("/shares", json=body)
+    r = client.post("/shares", json=to_its_people(body, *people))
     assert r.status_code == 200, r.text
     return r.json()
 
@@ -39,11 +39,11 @@ def _second_user(admin):
     return u, c
 
 
-def test_creator_revoke_denies_claimant_live(admin, temp_user_client):
+def test_creator_revoke_denies_claimant_live(admin, temp_user, temp_user_client):
     _enable_sharing(admin, True)
     v = admin.create_vault(name=unique("rvc"))
     try:
-        share = _make_share(admin, v, _tag(admin))
+        share = _make_share(admin, v, _tag(admin), temp_user["id"])
         _claim(temp_user_client, share)
         assert temp_user_client.get(f"/vaults/{v['id']}").status_code == 200
         r = admin.post(f"/shares/{share['id']}/revoke")
@@ -58,11 +58,11 @@ def test_creator_revoke_denies_claimant_live(admin, temp_user_client):
         admin.delete_vault(v["id"])
 
 
-def test_recipient_cannot_revoke(admin, temp_user_client):
+def test_recipient_cannot_revoke(admin, temp_user, temp_user_client):
     _enable_sharing(admin, True)
     v = admin.create_vault(name=unique("rvnc"))
     try:
-        share = _make_share(admin, v, _tag(admin))
+        share = _make_share(admin, v, _tag(admin), temp_user["id"])
         _claim(temp_user_client, share)
         # the recipient is neither creator nor admin -> cannot revoke
         assert temp_user_client.post(f"/shares/{share['id']}/revoke").status_code == 403
@@ -72,13 +72,13 @@ def test_recipient_cannot_revoke(admin, temp_user_client):
         admin.delete_vault(v["id"])
 
 
-def test_admin_can_revoke_another_users_share(admin, temp_user_client):
+def test_admin_can_revoke_another_users_share(admin, temp_user, temp_user_client):
     """A non-admin creates a share on their own vault; an admin can still revoke it."""
     _enable_sharing(admin, True)
     own = temp_user_client.create_vault(name=unique("rvown"))
     u2, c2 = _second_user(admin)
     try:
-        share = _make_share(temp_user_client, own, _tag(admin))  # created by the non-admin owner
+        share = _make_share(temp_user_client, own, _tag(admin), u2["id"])  # created by the non-admin owner
         _claim(c2, share)
         assert c2.get(f"/vaults/{own['id']}").status_code == 200
         assert admin.post(f"/shares/{share['id']}/revoke").status_code == 200
@@ -94,7 +94,7 @@ def test_per_recipient_kick_is_isolated(admin, temp_user, temp_user_client):
     v = admin.create_vault(name=unique("rvk"))
     u2, c2 = _second_user(admin)
     try:
-        share = _make_share(admin, v, _tag(admin))
+        share = _make_share(admin, v, _tag(admin), temp_user["id"], u2["id"])
         _claim(temp_user_client, share)   # R1 = temp_user
         _claim(c2, share)                 # R2 = u2
         assert temp_user_client.get(f"/vaults/{v['id']}").status_code == 200
@@ -116,17 +116,17 @@ def test_kick_of_unclaimed_user_is_404(admin, temp_user):
     _enable_sharing(admin, True)
     v = admin.create_vault(name=unique("rvk404"))
     try:
-        share = _make_share(admin, v, _tag(admin))  # nobody claims
+        share = _make_share(admin, v, _tag(admin), temp_user["id"])  # nobody claims
         assert admin.post(f"/shares/{share['id']}/claims/{temp_user['id']}/revoke").status_code == 404
     finally:
         admin.delete_vault(v["id"])
 
 
-def test_revoke_idempotent_and_temp_session_denied(admin, temp_user_client):
+def test_revoke_idempotent_and_temp_session_denied(admin, temp_user, temp_user_client):
     _enable_sharing(admin, True)
     v = admin.create_vault(name=unique("rvi"))
     try:
-        share = _make_share(admin, v, _tag(admin))
+        share = _make_share(admin, v, _tag(admin), temp_user["id"])
         assert admin.post(f"/shares/{share['id']}/revoke").status_code == 200
         assert admin.post(f"/shares/{share['id']}/revoke").status_code == 200  # idempotent
         # a temp-credential session cannot manage shares

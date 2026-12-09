@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 
 import pytest
 
+import _web_process_memory
 from conftest import ApiClient, BASE_URL
 from test_request_body_limit_live import _Memory
 
@@ -38,6 +39,41 @@ def _by_address(url):
 
 def _url(base_url):
     return _by_address(base_url.replace("http://", "ws://").replace("https://", "wss://") + "/ws/monitor")
+
+
+class _WebProcessMemory(_Memory):
+    """The web process's own memory, not the container's (tests/_web_process_memory.py): a health check or
+    the SFTP server allocating during the measurement is not counted. No web process to read, or one that ends
+    during the measurement, fails the test rather than reading as no rise."""
+
+    SCRIPT = _web_process_memory.script()
+
+    def __init__(self):
+        self.problem = None
+        try:
+            super().__init__()
+        except pytest.skip.Exception:
+            if self.problem:
+                pytest.fail(self.problem)
+            raise
+
+    def _read(self):
+        for line in self.proc.stdout:
+            line = line.strip()
+            if line == "nopid":
+                self.problem = "found no web process (-m app.api.api_server) in the API container"
+            elif line.startswith("gone:"):
+                self.problem = f"the web process {line[5:]} ended during the measurement"
+            elif line.startswith("pid:") and line[4:].isdigit():
+                self.pid = int(line[4:])
+            elif line.isdigit():
+                self.samples.append(int(line))
+
+    def rise(self):
+        rise = super().rise()
+        if self.problem:
+            pytest.fail(self.problem)
+        return rise
 
 
 class _Health:
@@ -124,7 +160,7 @@ def test_the_server_takes_no_per_message_compression(base_url):
 
 
 def test_a_first_message_over_the_servers_limit_is_refused_at_once_and_costs_no_memory(base_url):
-    memory, health = _Memory(), _Health()
+    memory, health = _WebProcessMemory(), _Health()
     try:
         ws = websocket.create_connection(_url(base_url), timeout=10)
         started = time.monotonic()
@@ -142,7 +178,7 @@ def test_a_first_message_over_the_servers_limit_is_refused_at_once_and_costs_no_
     print(f"closed with {code} after {seconds:.2f} s; memory +{rise / MiB:.1f} MiB; /health worst {worst:.2f} s")
     assert code in (1009, None), code
     assert seconds < 5, f"refusing the message took {seconds:.1f} s"
-    assert rise < 8 * MiB, f"the API's memory rose {rise / MiB:.1f} MiB for a refused message"
+    assert rise < 8 * MiB, f"the web process's memory rose {rise / MiB:.1f} MiB for a refused message"
     assert worst < 1, f"/health took {worst:.1f} s to answer while the message was refused"
 
 

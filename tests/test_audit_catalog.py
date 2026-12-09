@@ -57,6 +57,7 @@ PASS_THROUGH = {
     ("app/core/case_access.py", "_row"),
     ("app/core/case_access.py", "record"),
     ("app/core/case_access.py", "record_once"),
+    ("app/core/admin_run.py", "_add_row"),
 }
 
 # Names built at run time: (file, enclosing function, source of the expression) -> every name it yields.

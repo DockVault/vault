@@ -28,7 +28,7 @@ import run_combined  # noqa: E402
 from app.core.data_requirements import DATABASE_WAIT_SECONDS  # noqa: E402
 
 _MARKERS = ("VAULT_LOG_SINK_OWNER", "VAULT_LOG_SINK_ACTIVE", "VAULT_LOG_SINK_COMPONENTS",
-            "VAULT_SFTP_IN_CONTAINER")
+            "VAULT_SFTP_IN_CONTAINER", "VAULT_COMBINED_SFTP", "VAULT_SUPERVISOR_BOOT")
 
 
 class _Clock:

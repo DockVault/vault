@@ -1036,18 +1036,50 @@ def test_a_matrix_from_before_0_36_keeps_the_six_months_it_promised():
 
 
 def test_the_day_a_line_was_given_stays_valid_when_the_next_line_ships():
-    # 0.37.0 ships on 2027-06-01: 0.36 ends 30 days after it, and 0.33 to 0.35 keep the day 0.36.0 gave them.
-    data = _one_line({"0.33": _ENDS, "0.34": _ENDS, "0.35": _ENDS, "0.36": "2027-07-01", "0.37": None},
+    # 0.37.0 ships on 2027-06-01: 0.36 ends that day (until 1.0 only the newest release is supported), and 0.33 to
+    # 0.35 keep the day 0.36.0 gave them, 30 days after it.
+    assert um.NEWEST_ONLY_FROM == "0.37"
+    data = _one_line({"0.33": _ENDS, "0.34": _ENDS, "0.35": _ENDS, "0.36": "2027-06-01", "0.37": None},
                      newer={"0.37.0": "2027-06-01"})
     um.validate_matrix(data, released_ceiling=None)
-    data["lines"]["0.35"]["security_fixes_until"] = "2027-07-01"
-    _reject(data, "lines[0.35].security_fixes_until is 2027-07-01, but from 0.36 on a line's support ends 30 "
+    # Mutation: the 30 days applied to a line a line from 0.37 on follows: caught here.
+    data["lines"]["0.36"]["security_fixes_until"] = "2027-07-01"
+    _reject(data, "lines[0.36].security_fixes_until is 2027-07-01, but from 0.37 on, until 1.0, only the newest "
+                  "release is supported: a line ends the day the next minor release ships: 0.37.0 was released "
+                  "on 2027-06-01, so 0.36 ends on 2027-06-01")
+    data["lines"]["0.36"]["security_fixes_until"] = "2027-05-31"
+    _reject(data, "lines[0.36].security_fixes_until is 2027-05-31, but from 0.37 on, until 1.0, only the newest "
+                  "release is supported: a line ends the day the next minor release ships: 0.37.0 was released "
+                  "on 2027-06-01, so 0.36 is supported until 2027-06-01")
+    # Mutation: the new rule applied to the lines 0.36.0 followed: their published day would be refused.
+    data["lines"]["0.36"]["security_fixes_until"] = "2027-06-01"
+    data["lines"]["0.35"]["security_fixes_until"] = "2027-06-01"
+    _reject(data, "lines[0.35].security_fixes_until is 2027-06-01, but from 0.36 on a line's support ends 30 "
                   "days after the next minor release: 0.36.0 was released on 2027-02-01, so 0.35 ends on "
                   "2027-03-03")
-    data["lines"]["0.35"]["security_fixes_until"] = _ENDS
-    data["lines"]["0.36"]["security_fixes_until"] = "2027-06-30"
-    _reject(data, "lines[0.36].security_fixes_until is 2027-06-30, but 0.37.0 was released on 2027-06-01, "
-                  "so the promise of 30 days after it runs to 2027-07-01")
+    data["lines"]["0.35"]["security_fixes_until"] = "2027-02-01"
+    _reject(data, "lines[0.35].security_fixes_until is 2027-02-01, but 0.36.0 was released on 2027-02-01, "
+                  "so the promise of 30 days after it runs to 2027-03-03")
+
+
+@pytest.mark.parametrize("date, expected", [
+    ("2027-08-01", None),                                                       # the day 0.38.0 ships
+    ("2027-07-31", "so 0.37 is supported until 2027-08-01"),                    # a day early
+    ("2027-08-02", "so 0.37 ends on 2027-08-01"),                               # a day late
+    ("2027-08-31", "so 0.37 ends on 2027-08-01"),                               # the old 30 days
+])
+def test_every_line_after_0_37_ends_the_day_the_next_ships(date, expected):
+    # 0.37.0 ships on 2027-06-01 and 0.38.0 on 2027-08-01: 0.36 ends on the first day and 0.37 on the second, under
+    # the same rule. Mutation: the rule applied only to the line just after NEWEST_ONLY_FROM (`>=` made `==`):
+    # caught here.
+    data = _one_line({"0.33": _ENDS, "0.34": _ENDS, "0.35": _ENDS, "0.36": "2027-06-01", "0.37": date,
+                      "0.38": None}, newer={"0.37.0": "2027-06-01", "0.38.0": "2027-08-01"})
+    if expected is None:
+        um.validate_matrix(data, released_ceiling=None)
+    else:
+        _reject(data, f"lines[0.37].security_fixes_until is {date}, but from 0.37 on, until 1.0, only the newest "
+                      f"release is supported: a line ends the day the next minor release ships: 0.38.0 was "
+                      f"released on 2027-08-01, " + expected)
 
 
 def test_a_line_whose_six_months_ended_sooner_than_the_30_days_keeps_them():
@@ -1069,8 +1101,9 @@ def test_a_line_whose_six_months_ended_sooner_than_the_30_days_keeps_them():
 
 
 def test_the_first_release_of_each_line_from_0_36_on_says_until_when_the_lines_before_it_are_supported():
-    """Its note names the day the `lines` map gives the lines before it, SUPPORT_DAYS after its release, and never
-    the six months the lines before 0.36 were given. A matrix that declares no line from 0.36 on has none."""
+    """Its note names the day the `lines` map gives the line before it: SUPPORT_DAYS after its release, or, from
+    NEWEST_ONLY_FROM on, its release day itself; and never the six months the lines before 0.36 were given. A matrix
+    that declares no line from 0.36 on has none."""
     import datetime
 
     data = um.load_matrix(MATRIX_PATH)
@@ -1081,8 +1114,8 @@ def test_the_first_release_of_each_line_from_0_36_on_says_until_when_the_lines_b
             first[line] = min(first.get(line, version), version, key=um._sort_key)
     for line, version in first.items():
         entry = data["versions"][version]
-        ends = (datetime.date.fromisoformat(entry["released"])
-                + datetime.timedelta(days=um.SUPPORT_DAYS)).isoformat()
+        days = 0 if um._sort_key(line + ".0") >= um._sort_key(um.NEWEST_ONLY_FROM + ".0") else um.SUPPORT_DAYS
+        ends = (datetime.date.fromisoformat(entry["released"]) + datetime.timedelta(days=days)).isoformat()
         assert any(um._sort_key(name + ".0") < um._sort_key(line + ".0") and given["security_fixes_until"] == ends
                    for name, given in data["lines"].items()), (line, ends)
         assert f"supported until {ends}" in entry["notes"], version
@@ -1092,7 +1125,8 @@ def test_the_first_release_of_each_line_from_0_36_on_says_until_when_the_lines_b
 def test_the_matrix_about_states_the_promise_the_validator_checks():
     about = um.load_matrix(MATRIX_PATH)["about"]
     assert (f"null for the newest line, whose end is set when the next minor release ships: from "
-            f"{um.ONE_LINE_FROM}.0 on, {um.SUPPORT_DAYS} days after that release (.github/SECURITY.md)") in about
+            f"{um.ONE_LINE_FROM}.0 on, {um.SUPPORT_DAYS} days after that release, and from {um.NEWEST_ONLY_FROM}.0 "
+            "on, until 1.0, the day it ships (.github/SECURITY.md)") in about
     assert "six months" not in about
 
 
@@ -1538,7 +1572,9 @@ def test_the_committed_matrix_stays_well_inside_what_its_readers_will_read():
     # may carry only the advisory id, which the readers accept from 0.33.0 on, and a release commit
     # writes it with `matrix_sync.py compact` (283,912 bytes become 217,553). The boundary sits
     # where the host tools of 0.30.0 to 0.32.x stop listing releases from the repeated fields; it
-    # can rise as the releases in their list move up, never fall.
+    # can rise as the releases in their list move up, never fall. The third is the indent: the file
+    # is written with one space (matrix_sync.render), which took it from 343,103 bytes to 320,803
+    # before 0.37.0, when the short form had nothing left to shorten. Every reader parses JSON.
     size = MATRIX_PATH.stat().st_size
     assert size < um.MAX_BYTES * 3 // 4, f"docs/upgrade-matrix.json is {size} bytes"
     # The cap itself stays below the smallest reader's limit, or the validator would pass a file a

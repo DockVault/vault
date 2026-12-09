@@ -49,7 +49,7 @@ def db(monkeypatch):
     sent = []
     monkeypatch.setattr(S, "_guarded_publish_force",
                         lambda channel, message: sent.append(S.json.loads(message)) or True)
-    monkeypatch.setattr(S, "_enforce_user_cap", lambda db: None)
+    monkeypatch.setattr(S, "_enforce_user_cap", lambda db, **kw: None)
     monkeypatch.setattr(UM, "AuditLogger", lambda db: types.SimpleNamespace(
         log_custom_action=lambda **kw: None))
 

@@ -50,12 +50,21 @@ def test_the_api_default_constant_is_ten_gb_and_the_create_path_uses_it():
     m = re.search(r"^DEFAULT_VAULT_SIZE_BYTES = DEFAULT_VAULT_SIZE_GB \* _GIB\s*$", src, re.M)
     assert m, "DEFAULT_VAULT_SIZE_BYTES must be derived from the GB constant, not restated"
 
-    # The create path must fall back to the constant. A literal here is how the two drift apart.
-    fallback = re.search(r"requested_size = \(?int\(vault_create\.size_limit_gb \* _GIB\)"
-                         r".*?else\s+(\S+)\)?", src, re.S)
-    assert fallback, "the create path's size fallback was not found"
-    assert fallback.group(1).rstrip(")") == "DEFAULT_VAULT_SIZE_BYTES", (
-        f"the create default must be the named constant, not {fallback.group(1)!r}")
+    # The create path sizes through one helper, and the helper must fall back to the constant. A
+    # literal here is how the two drift apart.
+    assert re.search(r"requested_size = _size_for_create\(db, current_user, vault_create\.size_limit_gb\)",
+                     src), "the create path no longer sizes a new vault through _size_for_create"
+    helper = re.search(r"^def _size_for_create\(.*?(?=^\S)", src, re.M | re.S)
+    assert helper, "_size_for_create was not found"
+    body = helper.group(0)
+    assert re.search(r"requested = int\(size_limit_gb \* _GIB\)", body), (
+        "a size the caller names must be used as given")
+    # Both arms of the size-less default: bounded by the ceiling, or the default itself.
+    fallback = re.search(r"requested = \(min\((\w+), cap\) if .*? else\s+(\w+)\)", body, re.S)
+    assert fallback, "the helper's size-less default was not found"
+    for arm in fallback.groups():
+        assert arm == "DEFAULT_VAULT_SIZE_BYTES", (
+            f"the create default must be the named constant, not {arm!r}")
 
 
 @pytest.mark.unit

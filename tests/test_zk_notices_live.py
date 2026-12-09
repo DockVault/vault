@@ -20,7 +20,8 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
 from conftest import (
-    ApiClient, ZK_EPHEMERAL_STUB, ZK_WRAPPED_DEK_STUB, create_zk_vault, ensure_ecc_keypair, post_zk, unique,
+    ApiClient, ZK_EPHEMERAL_STUB, ZK_WRAPPED_DEK_STUB, chosen_by_its_maker, create_zk_vault, ensure_ecc_keypair,
+    personal, post_zk, unique,
 )
 from _account_change_helpers import MAILPIT_URL, mail_sink, mail_to
 
@@ -204,7 +205,10 @@ def test_a_key_set_up_with_the_password_an_administrator_chose_is_flagged(admin,
     sign-in details: whoever chose the password can sign in as the person and set up the key first. The key set
     up with it is flagged, as one set up after a recorded change is."""
     user, client = people("znmade", key=False)
+    chosen_by_its_maker(admin, user, client)
     assert _psql(f"SELECT password_set_by_other_at IS NOT NULL FROM users WHERE id = '{user['id']}'") == "t"
-    assert _psql(f"SELECT count(*) FROM credential_changes WHERE target_user_id = '{user['id']}'") == "0"
+    # Where the administration chose it after the invitation, that was a recorded change of the sign-in details.
+    recorded = "1" if personal() else "0"
+    assert _psql(f"SELECT count(*) FROM credential_changes WHERE target_user_id = '{user['id']}'") == recorded
     ensure_ecc_keypair(client)
     assert _flag(admin, user["id"]) is True

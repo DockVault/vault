@@ -18,9 +18,9 @@ from typing import Dict, Any
 
 from app.config.branding import branding
 from app.config.effective import get_effective_branding, branding_public_payload, brand_asset_urls
+from app.core import admin_power, deployment_profile
 from app.core.account_policy import effective_account_policy
 from app.core.database import get_db
-from app.core.models import SystemSetting
 
 router = APIRouter(tags=["Information"])
 
@@ -75,9 +75,14 @@ async def get_app_info_endpoint(db: Session = Depends(get_db)):
 
     Returns:
         Dict containing application information and branding configuration
+
+    ``surface`` says what serves the page to this request: ``combined`` (everything, the administration included),
+    ``admin`` (the administration's own process) or ``user`` (people's own work only: the user surface, or a request
+    the administration's access rule does not take). The web app shows no entry of the administration on ``user``.
     """
     cfg = get_effective_branding(db)
     return {
+        "surface": admin_power.surface_for_the_page(),
         "app": {
             "name": cfg.app_name,
             "full_name": cfg.app_full_name,
@@ -120,7 +125,7 @@ async def get_features():
         "signup": {
             # Whether this deployment ALLOWS self-signup at all (BRAND_ENABLE_SIGNUP). The admin's
             # own switch then decides whether it is actually on; GET /auth/policy reports that.
-            "enabled": branding.enable_signup,
+            "enabled": branding.enable_signup and not deployment_profile.is_personal(),
             "trial_enabled": branding.enable_trial,
             "trial_days": branding.trial_days if branding.enable_trial else 0,
         },
@@ -130,7 +135,7 @@ async def get_features():
         },
         "services": {
             "api_enabled": branding.enable_api,
-            "sftp_enabled": branding.enable_sftp,
+            "sftp_enabled": branding.enable_sftp and not deployment_profile.sftp_closed(),
         },
     }
 
@@ -147,8 +152,8 @@ async def get_login_policy(db: Session = Depends(get_db)):
 
     **No authentication required** — the label the login form shows is not sensitive.
     """
-    row = db.query(SystemSetting).filter(SystemSetting.key == "global").first()
-    policy = effective_account_policy(row.value if row else None)
+    from app.core import settings_store
+    policy = effective_account_policy(settings_store.global_settings(db))
     return {"login_identifier": policy["login_identifier"]}
 
 

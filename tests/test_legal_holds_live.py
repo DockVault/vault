@@ -38,7 +38,7 @@ import pytest
 from _account_change_helpers import API, DB, in_api_container, notifications, psql
 from _auditor_helpers import (compliance_receipt, forget_grants, grant_right, new_auditor_account, run_pass,
                               signed_in_with_code, two_admins)
-from conftest import ADMIN_PASS, ADMIN_USER, unique
+from conftest import ADMIN_PASS, ADMIN_USER, kept_out_of_the_administration, personal, unique
 
 pytestmark = pytest.mark.integration
 
@@ -517,13 +517,18 @@ def test_a_demoted_placer_no_longer_releases_the_hold_alone(admin, admins, vault
     assert r.status_code == 200, r.text
     try:
         _client, r = _release_as(ada, ada_codes, case_id, "no longer an administrator")
-        assert r.status_code == 403 and r.json()["detail"]["reason"] == "not_able", r.text
+        if personal():
+            # The administration no longer lets ada in, so the release never reaches it, and none is recorded.
+            kept_out_of_the_administration(_client, r)
+        else:
+            assert r.status_code == 403 and r.json()["detail"]["reason"] == "not_able", r.text
     finally:
         admin.patch(f"/api/user-management/users/{ada['id']}/role", json={"new_role": "admin"})
     assert psql(f"SELECT count(*) FROM legal_hold_vaults WHERE case_id = '{case_id}' AND released_at IS NULL") == "1"
     assert psql(f"SELECT status FROM compliance_cases WHERE id = '{case_id}'") == "hold_only"
-    assert psql(f"SELECT status || '|' || (details::jsonb ->> 'reason') FROM audit_logs WHERE action = "
-                f"'hold_released' AND case_id = '{case_id}'") == "failure|not_able"
+    released = psql(f"SELECT status || '|' || (details::jsonb ->> 'reason') FROM audit_logs WHERE action = "
+                    f"'hold_released' AND case_id = '{case_id}'")
+    assert released == ("" if personal() else "failure|not_able"), released
     r = _decide(admins["bob"], case_id, "release", {"reason": "an independent administrator releases it"})
     assert r.status_code == 200, r.text
 
@@ -554,8 +559,14 @@ def test_an_auditor_whose_right_was_revoked_no_longer_releases_the_hold_alone(ad
         r = admin.delete(f"/users/{uma['id']}/auditor")
         assert r.status_code == 200, r.text
         client, r = _release_as(uma, uma_codes, case_id, "my right was revoked")
-        assert client.get("/compliance/holds").status_code == 403
-        assert r.status_code == 403 and r.json()["detail"]["reason"] == "no_grant", r.text
+        listed = client.get("/compliance/holds")
+        if personal():
+            # Without the right the administration no longer lets uma in: neither request reaches it.
+            kept_out_of_the_administration(client, listed)
+            kept_out_of_the_administration(client, r)
+        else:
+            assert listed.status_code == 403
+            assert r.status_code == 403 and r.json()["detail"]["reason"] == "no_grant", r.text
         assert psql(f"SELECT count(*) FROM legal_hold_vaults WHERE case_id = '{case_id}' AND released_at IS NULL") == "1"
         assert psql(f"SELECT status FROM compliance_cases WHERE id = '{case_id}'") == "hold_only"
     finally:

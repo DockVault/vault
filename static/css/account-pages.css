@@ -1,0 +1,90 @@
+/* The person's own pages from the account menu (static/js/account-pages.js): My plan. Colours come from the
+ * theme's tokens, so both skins and both themes read alike. */
+.account-page .modal-content { max-width: 560px; }
+.account-page-note {
+    margin: var(--space-sm) 0;
+    padding: var(--space-sm);
+    border-radius: var(--radius-md);
+    background: var(--surface-3);
+    color: var(--text-primary);
+}
+
+.plan-list { margin: var(--space-md) 0; }
+.plan-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 4px var(--space-md);
+    padding: var(--space-sm) 0;
+    border-bottom: 1px solid var(--line, var(--surface-3));
+}
+.plan-row:last-child { border-bottom: 0; }
+.plan-label { font-weight: 600; color: var(--text-primary); }
+.plan-value { margin: 0; text-align: right; color: var(--text-primary); overflow-wrap: anywhere; }
+.plan-meter-row, .plan-detail { grid-column: 1 / -1; margin: 0; }
+.plan-meter {
+    width: 100%;
+    height: 8px;
+    appearance: none;
+    border: 0;
+    border-radius: var(--radius-full, 999px);
+    background: var(--surface-3);
+    overflow: hidden;
+}
+.plan-meter::-webkit-progress-bar { background: var(--surface-3); border-radius: 999px; }
+.plan-meter::-webkit-progress-value { background: var(--brand-secondary); border-radius: 999px; }
+.plan-meter::-moz-progress-bar { background: var(--brand-secondary); border-radius: 999px; }
+
+@media (max-width: 480px) {
+    .plan-row { grid-template-columns: 1fr; }
+    .plan-value { text-align: left; }
+}
+
+/* Who can find me. */
+.privacy-group {
+    margin: var(--space-md) 0;
+    padding: var(--space-sm) var(--space-md);
+    border: 1px solid var(--line, var(--surface-3));
+    border-radius: var(--radius-md);
+}
+.privacy-group legend { padding: 0 4px; font-weight: 600; color: var(--text-primary); }
+.privacy-choice {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 2px var(--space-sm);
+    align-items: start;
+    padding: var(--space-sm) 0;
+}
+.privacy-choice input { margin-top: 3px; width: 18px; height: 18px; accent-color: var(--brand-secondary); }
+.privacy-choice-label { color: var(--text-primary); cursor: pointer; }
+.privacy-choice input:disabled + .privacy-choice-label { color: var(--text-secondary); cursor: default; }
+.privacy-choice-help { grid-column: 2; margin: 0; }
+.privacy-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-sm); }
+.privacy-status { margin: 0; color: var(--text-secondary); }
+.privacy-status.is-error { color: var(--error); }
+
+/* Contacts. */
+.contact-ask {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-sm);
+    margin: var(--space-md) 0 4px;
+}
+.contact-ask-label { flex-basis: 100%; font-weight: 600; color: var(--text-primary); }
+.contact-ask .form-control { flex: 1 1 200px; min-width: 0; }
+.contacts-section { margin-top: var(--space-md); }
+.contacts-heading { margin: 0 0 var(--space-sm); font-size: var(--text-base); color: var(--text-primary); }
+.contact-list { list-style: none; margin: 0; padding: 0; }
+.contact-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-sm);
+    padding: var(--space-sm) 0;
+    border-bottom: 1px solid var(--line, var(--surface-3));
+}
+.contact-row:last-child { border-bottom: 0; }
+.contact-who { display: flex; flex-direction: column; min-width: 0; }
+.contact-name { font-weight: 600; color: var(--text-primary); overflow-wrap: anywhere; }
+.contact-actions { display: flex; flex-wrap: wrap; gap: 6px; }

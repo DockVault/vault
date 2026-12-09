@@ -62,6 +62,42 @@ def test_a_matrix_without_exactly_one_newest_line_is_refused(lines):
         SUPPORTED.supported(lines, dt.date(2026, 11, 9))
 
 
+# From 0.37 on, until 1.0, only the newest release is supported: the line before ends the day the next one ships,
+# and is no maintenance line even on that day, while the lines 0.36.0 followed keep their 30 days. The dates are
+# 0.37.0's; the clock is the code's own `today`, given, never the day the test runs.
+NEWEST_ONLY = {"0.33": {"security_fixes_until": "2026-12-27"}, "0.34": {"security_fixes_until": "2026-12-27"},
+               "0.35": {"security_fixes_until": "2026-12-27"}, "0.36": {"security_fixes_until": "2026-12-07"},
+               "0.37": {"security_fixes_until": None}}
+
+
+@pytest.mark.parametrize("today,maintenance,published", [
+    ("2026-12-06", ["0.33", "0.34", "0.35"], ["0.33", "0.34", "0.35", "0.37"]),
+    ("2026-12-07", ["0.33", "0.34", "0.35"], ["0.33", "0.34", "0.35", "0.37"]),   # the release day itself
+    ("2026-12-27", ["0.33", "0.34", "0.35"], ["0.33", "0.34", "0.35", "0.37"]),
+    ("2026-12-28", [], ["0.37"]),
+])
+def test_a_line_the_next_release_ends_is_never_a_maintenance_line(today, maintenance, published):
+    # Mutation: the skip in supported() removed: 0.36 is a maintenance line on its last day, and the Dependabot
+    # contract below asks for a release/0.36 branch that does not exist: caught here.
+    assert SUPPORTED.supported(NEWEST_ONLY, dt.date.fromisoformat(today)) == (maintenance, published)
+
+
+def test_the_rule_starts_where_the_matrix_validator_says():
+    um_spec = importlib.util.spec_from_file_location("um_for_lines", ROOT / ".github" / "scripts" / "upgrade_matrix.py")
+    um = importlib.util.module_from_spec(um_spec)
+    um_spec.loader.exec_module(um)
+    assert SUPPORTED._newest_only_from() == um.NEWEST_ONLY_FROM == "0.37"
+    # A line followed by one before NEWEST_ONLY_FROM keeps its date: 0.35 under 0.36 is checked to its last day.
+    lines = {"0.35": {"security_fixes_until": "2026-12-27"}, "0.36": {"security_fixes_until": None}}
+    assert SUPPORTED.supported(lines, dt.date(2026, 12, 27)) == (["0.35"], ["0.35", "0.36"])
+
+
+def test_the_real_matrix_has_no_maintenance_line_for_the_line_0_37_0_ended():
+    maintenance, published = SUPPORTED.supported(MATRIX["lines"], dt.date(2026, 12, 7))
+    if "0.37" in MATRIX["lines"]:
+        assert "0.36" not in maintenance and "0.36" not in published
+
+
 def test_the_script_writes_two_github_outputs(tmp_path, capsys):
     matrix = tmp_path / "m.json"
     matrix.write_text(json.dumps({"lines": TWO}), encoding="utf-8")

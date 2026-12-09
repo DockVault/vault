@@ -72,7 +72,7 @@ def world(monkeypatch):
     monkeypatch.setattr(api, "_announce_decided_change", lambda *a, **k: None)
     monkeypatch.setattr(api, "_fire_action_email", lambda *a, **k: None)
     monkeypatch.setattr(api, "_enforce_step_up", lambda *a, **k: None)
-    monkeypatch.setattr(api, "_enforce_user_cap", lambda db: None)
+    monkeypatch.setattr(api, "_enforce_user_cap", lambda db, **kw: None)
     monkeypatch.setattr(api, "removes_last_admin", lambda db, target: False)
     monkeypatch.setattr(um, "removes_last_admin", lambda db, target: False)
 

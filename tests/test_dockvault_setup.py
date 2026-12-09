@@ -114,6 +114,54 @@ def test_each_passkey_line_of_the_example_file_uncommented_keeps_its_value_in_a_
     assert dv.compose_env_values(written, PASSKEY_ENV, environ={}) == env
 
 
+# How people find each other (app/core/contacts.py): the deployment's values, under their own names.
+DISCOVERY_ENV = ("DIRECTORY_DISCOVERY", "SHARE_WITH_CONTACTS_ONLY", "DEFAULT_FINDABLE_BY", "DEFAULT_REACHABLE_BY")
+
+
+def test_a_fresh_volume_set_keeps_how_people_find_each_other_as_the_old_env_set_it():
+    assert dv.DISCOVERY_ENV_KEYS == DISCOVERY_ENV
+    old = {"DIRECTORY_DISCOVERY": "exact_username", "SHARE_WITH_CONTACTS_ONLY": "true",
+           "DEFAULT_FINDABLE_BY": "contacts", "DEFAULT_REACHABLE_BY": "contacts"}
+    written = dv.parse_env("\n".join(_lines(dv.new_set_config(old, "prefix-1", "dep-1"))))
+    for name, value in old.items():
+        assert written.get(name) == value, name
+    # Only what the old .env set is written: an install that never set them is written as it always was.
+    one = dv.parse_env("\n".join(_lines(dv.new_set_config({"DIRECTORY_DISCOVERY": "off"}, "prefix-1", "dep-1"))))
+    assert one["DIRECTORY_DISCOVERY"] == "off" and not [k for k in one if k in DISCOVERY_ENV[1:]]
+    plain = _lines(dv.new_set_config({}, "prefix-1", "dep-1"))
+    assert not [line for line in plain if line.split("=", 1)[0] in DISCOVERY_ENV], plain
+    # Each line of the example file, uncommented, is the shipped value, kept by a fresh volume set.
+    lines = [line for line in _example().splitlines() if re.match(r"# (%s)=" % "|".join(DISCOVERY_ENV), line)]
+    env = dv.parse_env("\n".join(line[2:] for line in lines) + "\n")
+    assert env == {"DIRECTORY_DISCOVERY": "prefix", "SHARE_WITH_CONTACTS_ONLY": "false",
+                   "DEFAULT_FINDABLE_BY": "anyone", "DEFAULT_REACHABLE_BY": "anyone"}
+    kept = dv.parse_env("\n".join(_lines(dv.new_set_config(env, "prefix-1", "dep-1"))))
+    assert {name: kept.get(name) for name in env} == env
+    said = _comment_block(_example(), "# SETTINGS_LOCKED_KEYS=")
+    assert ("The group discovery (or each key by name: directory_discovery, share_with_contacts_only, "
+            "default_findable_by, default_reachable_by) holds how people find each other at the values below; * "
+            "covers it.") in said
+
+
+def test_a_fresh_volume_set_keeps_the_deployment_profile_as_the_old_env_set_it():
+    assert dv.PROFILE_ENV_KEYS == ("DEPLOYMENT_PROFILE",)
+    old = {"DEPLOYMENT_PROFILE": "personal"}
+    written = dv.parse_env("\n".join(_lines(dv.new_set_config(old, "prefix-1", "dep-1"))))
+    assert written.get("DEPLOYMENT_PROFILE") == "personal"
+    # An install that never set it is written as it always was: no line, so standard.
+    plain = _lines(dv.new_set_config({}, "prefix-1", "dep-1"))
+    assert not [line for line in plain if line.startswith("DEPLOYMENT_PROFILE=")], plain
+    # The example file ships it commented at standard, and says who each value is for.
+    text = _example()
+    assert re.findall(r"^#? ?DEPLOYMENT_PROFILE=.*$", text, re.M) == ["# DEPLOYMENT_PROFILE=standard"]
+    start = text.index("# What kind of deployment this is")
+    said = " ".join(" ".join(raw.strip().lstrip("#").strip() for raw in
+                             text[start:text.index("# DEPLOYMENT_PROFILE=")].splitlines()).split())
+    assert "standard (the default) is right for everyone who runs their own vault" in said
+    assert "personal is only for a managing operator's deployments" in said
+    assert "It needs ADMIN_SURFACE=on_demand" in said
+
+
 def test_a_note_after_a_value_is_dropped_as_docker_compose_drops_it():
     """An .env written from the earlier example file can carry a note after a value. parse_env reads it as docker
     compose does: an unquoted value ends before " #"."""

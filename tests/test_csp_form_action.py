@@ -95,7 +95,7 @@ def test_the_pages_and_their_forms_are_all_seen():
         html = (STATIC / page).read_text(encoding="utf-8")
         assert len(_forms(html)) == len(re.findall(r"<form\b", html, re.I)), f"{page}: a form has no id"
         total += len(_forms(html))
-    assert total >= 19, total
+    assert total >= 18, total             # the unreachable add-permission form gone
     # No script writes a form as markup either; a form a script makes element by element is checked below.
     for js in sorted((STATIC / "js").glob("*.js")):
         assert not re.search(r"<form\b", js.read_text(encoding="utf-8"), re.I), js.name

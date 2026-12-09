@@ -48,14 +48,18 @@ _REGISTRY = {
     "api/api_server.py": {
         "_device_reuse_alert": ("D", 2),
         "_guarded_publish": ("E", 1), "_guarded_publish_force": ("E", 1),
+        # The nudges of a notice to many people, one pipeline behind the same guard, off the loop.
+        "_guarded_publish_many": ("E", 1),
         "_notelink_locked": ("B", 1), "_notelink_record_fail": ("B", 2), "_notelink_clear_fails": ("B", 1),
         "_publiclink_locked": ("B", 1), "_publiclink_record_fail": ("B", 2), "_publiclink_clear_fails": ("B", 1),
         "_publiclink_issue_grant": ("B", 1), "_publiclink_consume_grant": ("B", 2),
         "_publiclink_discard_grant": ("B", 1),   # skip while open: the grant was never handed out
         "_receiver_locked": ("B", 1), "_receiver_record_fail": ("B", 2), "_receiver_clear_fails": ("B", 1),
         "upload_file": ("E", 3),                 # space reservation: skip the eval when open -> fallback
-    },                                           # (the live socket subscribes through core/monitor_feed.py,
-                                                 # on a client of its own, off-loop)
+    },                                           # (the live sockets share one subscription: core/live_feed.py)
+    "core/live_feed.py": {                       # the live sockets' one subscription: an asyncio client of
+        "_subscribe": ("E", 2), "_listen": ("E", 2),   # its own, awaited, never a blocking call on the loop;
+    },                                           # a failure closes it and it is made again after a pause
     "core/audit_signal.py": {
         "_publish": ("D", 1),                    # the Activity signal: a background thread, guarded
     },
@@ -98,6 +102,7 @@ _REGISTRY = {
     },
     "services/auth_service.py": {
         "denylist_token": ("E", 1), "is_token_denylisted": ("E", 1),
+        "denylisted_tokens": ("E", 1),           # one MGET for the live sockets' check, off-loop, guarded
     },
     "services/security_monitor.py": {
         "_broadcast_alert": ("E", 1), "_windowed_count": ("E", 2),

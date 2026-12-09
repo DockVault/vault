@@ -21,7 +21,7 @@ import os
 
 import pytest
 
-from conftest import create_zk_vault, unique, zk_chunked_upload
+from conftest import audiences_of_a_tag, create_zk_vault, to_its_people, unique, zk_chunked_upload
 
 
 _OCTET = {"Content-Type": "application/octet-stream"}
@@ -245,28 +245,28 @@ def _enable_sharing(admin, on=True):
 def _tag(admin):
     r = admin.post("/share-tags", json={
         "name": unique("rangetag"), "auto_enroll_new_users": True,
-        "allowed_audiences": ["anyone_internal"],
+        "allowed_audiences": audiences_of_a_tag("anyone_internal"),
         "max_recipients_cap": 10, "max_downloads_cap": 100,
     })
     assert r.status_code == 200, r.text
     return r.json()
 
 
-def _share(admin, vault, tag, **over):
+def _share(admin, vault, tag, *people, **over):
     body = {"vault_id": vault["id"], "tag_id": tag["id"], "target_type": "vault",
             "claim_audience": "anyone_internal"}
     body.update(over)
-    r = admin.post("/shares", json=body)
+    r = admin.post("/shares", json=to_its_people(body, *people))
     assert r.status_code == 200, r.text
     return r.json()
 
 
-def test_a_shared_download_ignores_a_range_and_still_costs_exactly_one(admin, temp_user_client):
+def test_a_shared_download_ignores_a_range_and_still_costs_exactly_one(admin, temp_user, temp_user_client):
     _enable_sharing(admin, True)
     vault = admin.create_vault(name=unique("share-range"))
     try:
         fid = _upload(admin, vault["id"], unique("shared") + ".bin", BODY)
-        share = _share(admin, vault, _tag(admin), max_downloads=2)
+        share = _share(admin, vault, _tag(admin), temp_user["id"], max_downloads=2)
         assert temp_user_client.post(
             "/shares/claim", json={"token": share["link_token"]}).status_code == 200
 

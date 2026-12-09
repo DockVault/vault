@@ -12,6 +12,7 @@ test_auditor_grants.py covers the rules offline.
 """
 import pytest
 
+from conftest import chosen_by_its_maker, personal
 from _account_change_helpers import notifications, own_password, psql, second_admin, signed_in
 from _auditor_helpers import audit_rows, compliance_receipt, run_pass, sign_in_after_the_approval
 from _sf_helpers import enroll_totp
@@ -100,13 +101,18 @@ def test_an_unfit_account_is_refused_before_any_code_and_recorded(admin, auditor
     ada, ada_c, ada_codes = auditors["ada"]
     fresh = admin.create_user(role="user")       # the administrator chose its password; no authenticator
     try:
+        chosen_by_its_maker(admin, fresh)
+        # Where the administration chose the password after the invitation, that was a change of the account's
+        # sign-in details by someone else in the last 14 days, a reason of its own.
+        reasons = ["no_totp", "password_not_own"] + (["recent_change"] if personal() else [])
+        ada_c.sign_in_at_the_administration_now()   # where it has an address of its own: its sign-in takes a code
         before = len(ada_codes)
         r = ada_c.post("/compliance/auditor-grants", json={"user_id": fresh["id"]})
         assert r.status_code == 409, r.text
-        assert [x["reason"] for x in r.json()["detail"]["reasons"]] == ["no_totp", "password_not_own"]
+        assert [x["reason"] for x in r.json()["detail"]["reasons"]] == reasons
         assert len(ada_codes) == before
         rows = _audit(admin, "auditor_grant_refused", fresh["id"])
-        assert rows and rows[0]["details"]["reasons"] == ["no_totp", "password_not_own"]
+        assert rows and rows[0]["details"]["reasons"] == reasons
         assert psql(f"SELECT count(*) FROM auditor_grants WHERE user_id='{fresh['id']}'") == "0"
     finally:
         admin.delete_user(fresh["id"])

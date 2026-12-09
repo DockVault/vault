@@ -13,6 +13,8 @@ Run with NO arguments for the interactive menu:
   Logs             enable + pull the authenticated log endpoint
   Accounts         reset a user's password or second factor, approve a change held for approval,
                    lift or put back a passkey requirement
+  Administration   on a deployment that serves it on demand: start it for a set time, stop it, its
+                   status; where it may be reached from, and clearing the narrowing set in Settings
 
 Or run a subcommand directly for unattended use:
 
@@ -55,6 +57,8 @@ MENU = [
     ("logs",    "Logs - enable + pull the authenticated log endpoint"),
     ("accounts", "Accounts - reset a user's password or second factor, unlock, approve a held change, "
                  "release a held encryption key, lift a passkey requirement"),
+    ("admin", "Administration - on demand: start it for a set time, stop it, its status; where it may be "
+              "reached from"),
     ("cases", "Cases - compliance access: approve an auditor right or a case when no administrator can"),
     ("audit", "Audit log - retention, verify the integrity chain, unarchive, compact"),
 ]
@@ -320,11 +324,63 @@ CONTAINER_LOG_ENV_KEYS = (
     ("docker_log_max_file", "DOCKER_LOG_MAX_FILE", "5"),
 )
 
+# Where the administration is served (see .env.example): combined (the web address serves everything) or on_demand
+# (the web address never serves the administration; the operator runs it from this host for a set time).
+ADMIN_SURFACES = ("combined", "on_demand")
+# (config key, .env name, the vault's default): written only when they differ from the default, and kept across a
+# fresh volume set. ADMIN_SURFACE is checked first (admin_surface_problem): a value the vault does not take stops
+# the start, and a new set must not quietly drop it to the default.
+# Written in quotes, as ALLOWED_HOSTS is: an address, or a comma-separated list.
+_QUOTED_ADMIN_KEYS = ("admin_surface_url", "admin_allowed_networks", "admin_allowed_hosts")
+ADMIN_SURFACE_ENV_KEYS = (
+    ("admin_surface", "ADMIN_SURFACE", "combined"),
+    ("admin_api_port", "ADMIN_API_PORT", "8001"),
+    ("admin_on_demand_max_minutes", "ADMIN_ON_DEMAND_MAX_MINUTES", "120"),
+    ("admin_surface_url", "ADMIN_SURFACE_URL", ""),
+    ("admin_allowed_networks", "ADMIN_ALLOWED_NETWORKS", ""),
+    ("admin_allowed_hosts", "ADMIN_ALLOWED_HOSTS", ""),
+)
+# The compose file that publishes the administration on demand's port on this host's loopback, added to every compose
+# command only while .env says ADMIN_SURFACE=on_demand (DockVault._dc): a deployment that serves the administration at
+# its web address publishes nothing more than it always did, whatever holds that port on the host. ADMIN_HOST_PORT is
+# read by that file alone (by Compose, never by the vault), as WEB_HOST_PORT is read by the secure compose file: the
+# port on 127.0.0.1, ADMIN_API_PORT's number when it is empty. Setup writes it only when it differs from that.
+ADMIN_ON_DEMAND_COMPOSE = ("deploy", "docker-compose.admin-on-demand.yml")
+ADMIN_BIND = "127.0.0.1"
+# dockvault.py admin start: the minutes when none are named (never more than ADMIN_ON_DEMAND_MAX_MINUTES), and how long
+# it waits for a start the vault answered "starting" to serve, asking every few seconds.
+ADMIN_MINUTES_DEFAULT = 30
+ADMIN_START_WAIT_SECONDS = 60
+ADMIN_START_POLL_SECONDS = 2
+# What `dockvault.py admin access clear` is confirmed with: the host command's own name, typed again.
+CLEAR_ADMIN_ACCESS = "clear-admin-access"
+# Setup warns with it, and restart and start refuse with it, before anything is taken down.
+ADMIN_PORT_TAKEN = ("Port %d on this host's loopback is already in use; the vault container publishes the administration "
+                    "on it (ADMIN_HOST_PORT) and does not start while it is taken. Free it, or set ADMIN_HOST_PORT in "
+                    ".env to a free port.")
+# The Administration group of the menu: (key, label). Labels stay ASCII, as the top menu's do.
+ADMIN_ACTIONS = (
+    ("start", "Start the administration on demand, for a set time"),
+    ("stop", "Stop it now (its sessions end with it)"),
+    ("status", "Whether it runs, until when, and how to reach it"),
+    ("access", "Where the administration may be reached from (.env and the narrowing in Settings)"),
+    ("access-clear", "Clear the narrowing set in Settings, Security (typed confirmation)"),
+)
+
 # The passkey settings' deployment values (see .env.example): what Settings -> Sign-in methods starts from, and what
 # SETTINGS_LOCKED_KEYS holds. Setup asks for none of them; each one the current .env sets is kept, as written, across a
 # fresh volume set. An empty line is kept too: for WEBAUTHN_SIGN_IN it says that no role signs in with a passkey alone.
 WEBAUTHN_ENV_KEYS = ("WEBAUTHN_MODE", "WEBAUTHN_REQUIRED_ROLES", "WEBAUTHN_ENROLLMENT_GRACE_DAYS", "WEBAUTHN_SIGN_IN",
                      "WEBAUTHN_REQUIRE_UV", "WEBAUTHN_ALLOWED_ALGS", "WEBAUTHN_DEVICE_BOUND_ROLES")
+# How people find each other and who may share with whom (see .env.example): the deployment's values, which
+# SETTINGS_LOCKED_KEYS holds when it names them (or the group discovery, or *). Setup asks for none of them; each one the
+# current .env sets is kept, as written, across a fresh volume set, and an install that never set them is written
+# without them (what the vault always did).
+DISCOVERY_ENV_KEYS = ("DIRECTORY_DISCOVERY", "SHARE_WITH_CONTACTS_ONLY", "DEFAULT_FINDABLE_BY", "DEFAULT_REACHABLE_BY")
+# What kind of deployment this is (see .env.example): standard (the default, right for every deployment that is not a
+# managing operator's) or personal. Setup does not ask for it; the value the current .env sets is kept, as written,
+# across a fresh volume set, and an install that never set it is written without it.
+PROFILE_ENV_KEYS = ("DEPLOYMENT_PROFILE",)
 # A size as Docker reads it (a number, then k/m/g/t/p, optionally "i" and "b"; decimal units).
 _LOG_SIZE = re.compile(r"^(\d+(?:\.\d+)?) ?([kmgtp])?i?b?$", re.IGNORECASE)
 _LOG_SIZE_UNITS = {None: 1, "k": 10 ** 3, "m": 10 ** 6, "g": 10 ** 9, "t": 10 ** 12, "p": 10 ** 15}
@@ -742,9 +798,18 @@ def allowed_hosts_value(cfg):
     server = cfg["server_name"]
     public = cfg.get("web_public_address")
     if public:
-        return public if _allowed_hosts_name(public) == server.lower() else "%s,%s" % (public, server)
-    port = int(cfg.get("web_host_port") or 443)
-    return server if port == 443 else "https://%s:%d" % (server, port)
+        value = public if _allowed_hosts_name(public) == server.lower() else "%s,%s" % (public, server)
+    else:
+        port = int(cfg.get("web_host_port") or 443)
+        value = server if port == 443 else "https://%s:%d" % (server, port)
+    # The administration's host names (ADMIN_ALLOWED_HOSTS) after them, each the Host check would not let through
+    # otherwise: the first entry, the base of every emailed link, stays.
+    for entry in (e.strip() for e in str(cfg.get("admin_allowed_hosts") or "").split(",")):
+        name, wrong = _admin_host_name(entry) if entry else (None, None)
+        allowed = _allowed_hosts_names(value)
+        if name and not any(a == "*" or a == name or (a.startswith("*.") and name.endswith(a[1:])) for a in allowed):
+            value = "%s,%s" % (value, name)
+    return value
 
 
 def passkey_address_note(name):
@@ -1071,6 +1136,27 @@ def sftp_kex_status_line(env, profiles):
     return SFTP_KEX_STATUS_WORDS[str(env.get("SFTP_KEX_POLICY") or "default").strip().lower()]
 
 
+
+def admin_surface_status_line(env):
+    """What status says about how the vault serves its administration, as (text, colour), or None for the default
+    (the web address serves everything, as it always did). A value the vault does not take, in ADMIN_SURFACE or a
+    setting beside it, stops its start, so it is said in red. Pure: ``env`` is the parsed .env."""
+    env = env or {}
+    problems = admin_surface_env_problems(env)
+    if problems:
+        return ("; ".join(problems) + ": the vault refuses to start with it.", "red")
+    limits = ["from %s" % env[name].strip() for name in ("ADMIN_ALLOWED_NETWORKS", "ADMIN_ALLOWED_HOSTS")
+              if str(env.get(name) or "").strip()]
+    only = ("; only " + " and ".join(limits)) if limits else ""
+    if str(env.get("ADMIN_SURFACE") or "combined").strip().lower() == "combined":
+        left = admin_gateway_on_combined_problem(env)
+        if left:
+            return ("served at the web address" + only + ". " + left + ".", "yellow")
+        return ("served at the web address" + only + ".", "cyan") if only else None
+    return ("on demand only: the web address never serves the administration (run it from this host)" + only
+            + ".", "cyan")
+
+
 def build_env_lines(cfg):
     """Build the .env content (list of lines) from a collected-config dict — deterministic + pure
     (it does NOT generate secrets; the caller passes them in). Values are single-quoted, matching
@@ -1233,6 +1319,16 @@ def build_env_lines(cfg):
         if value is not None:
             value = str(value).strip()
             bare(name, "'%s'" % value if re.search(r"\s", value) else value)
+    # How people find each other: each value the .env before this one set, as it was written; none otherwise.
+    for name in DISCOVERY_ENV_KEYS:
+        value = str(cfg.get(name.lower()) or "").strip()
+        if value:
+            bare(name, value)
+    # What kind of deployment this is: the value the .env before this one set; none otherwise (standard).
+    for name in PROFILE_ENV_KEYS:
+        value = str(cfg.get(name.lower()) or "").strip()
+        if value:
+            bare(name, value)
     # The certificate authorities of a single sign-on provider inside the network: written only when the operator
     # named a file, so a fresh volume set keeps it. The file goes in certs/, as the attestation roots do.
     sso_ca = str(cfg.get("sso_ca_bundle") or "").strip()
@@ -1256,6 +1352,20 @@ def build_env_lines(cfg):
     for _cfg_key, _env_name, _default in COMPLIANCE_ENV_KEYS:
         if str(cfg.get(_cfg_key) or "").strip() not in ("", _default):
             bare(_env_name, str(cfg[_cfg_key]).strip())
+    # Where the administration is served, same rule: a deployment that serves everything at the web address (the
+    # default) authors the .env it always did. The address is quoted like ALLOWED_HOSTS.
+    for _cfg_key, _env_name, _default in ADMIN_SURFACE_ENV_KEYS:
+        _value = str(cfg.get(_cfg_key) or "").strip()
+        if _cfg_key == "admin_surface":
+            _value = _value.lower()
+        if _value not in ("", _default):
+            bare(_env_name, "'%s'" % _value if _cfg_key in _QUOTED_ADMIN_KEYS else _value)
+    # The administration's port on this host's loopback (deploy/docker-compose.admin-on-demand.yml, read by Compose
+    # alone): only on demand, and only when it is not ADMIN_API_PORT's number, which the compose file takes by itself.
+    _admin_host = _int_or(cfg.get("admin_host_port"), None)
+    if str(cfg.get("admin_surface") or "").strip().lower() == "on_demand" and _admin_host is not None \
+            and 1 <= _admin_host <= 65535 and _admin_host != _port_or(cfg.get("admin_api_port"), 8001):
+        bare("ADMIN_HOST_PORT", _admin_host)
     # And how much container output Docker keeps, same rule.
     for _cfg_key, _env_name, _default in CONTAINER_LOG_ENV_KEYS:
         if str(cfg.get(_cfg_key) or "").strip() not in ("", _default):
@@ -2502,6 +2612,563 @@ def refuse_a_kex_policy_that_is_none(env, pal):
         raise SystemExit(2)
 
 
+def admin_surface_problem(value):
+    """Why ``value`` (ADMIN_SURFACE as a .env has it) is no way of serving the vault takes, in the vault's own
+    words, or None. Left out (None) is the default, combined; an empty value is refused at the vault's start."""
+    if value is None:
+        return None
+    text = str(value).strip().lower()
+    if text in ADMIN_SURFACES:
+        return None
+    if text == "separate":
+        return "ADMIN_SURFACE=separate is not offered in this release: use combined or on_demand"
+    return "ADMIN_SURFACE must be one of combined, on_demand (the .env has %r)" % (str(value).strip(),)
+
+
+def admin_surface_url_problem(value):
+    """Why ``value`` (ADMIN_SURFACE_URL) is no address the vault takes, or None: empty, or a full http or https
+    address with a host and no user name, password, query or fragment (and no quote, which a .env line cannot
+    carry inside its quotes)."""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    problem = "ADMIN_SURFACE_URL must be a full http or https address, such as https://admin.example.com"
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 or ch in "'\"" for ch in text):
+        return problem
+    from urllib.parse import urlsplit
+    try:
+        parts = urlsplit(text)
+        _ = parts.port     # raises on a port that is not a number
+    except ValueError:
+        return problem
+    if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
+        return problem
+    if parts.username is not None or parts.password is not None or parts.query or parts.fragment \
+            or text.endswith(("?", "#")):
+        return problem + ", with no user name, password, query or fragment"
+    return None
+
+
+def admin_surface_env_problems(env):
+    """What the vault would refuse at its start in ``env`` (a parsed .env) about how it serves its administration,
+    in the vault's own words (app/core/surfaces.py, setting_problems): ADMIN_SURFACE, ADMIN_API_PORT,
+    ADMIN_ON_DEMAND_MAX_MINUTES and ADMIN_SURFACE_URL. A line left out is its default."""
+    env = env or {}
+    problems = []
+    surface = admin_surface_problem(env.get("ADMIN_SURFACE"))
+    if surface:
+        problems.append(surface)
+    on_demand = str(env.get("ADMIN_SURFACE") or "").strip().lower() == "on_demand"
+
+    def number(name, default):
+        raw = env.get(name)
+        if raw is None or not str(raw).strip():
+            return default if raw is None else None
+        try:
+            return int(str(raw).strip())
+        except ValueError:
+            return None
+    port = number("ADMIN_API_PORT", 8001)
+    if port is None or not 1 <= port <= 65535:
+        problems.append("ADMIN_API_PORT must be a port from 1 to 65535 (the .env has %r)"
+                        % (str(env.get("ADMIN_API_PORT")).strip(),))
+    elif on_demand:
+        clash = [name for name, default in (("API_PORT", 8000), ("SFTP_PORT", 2222)) if number(name, default) == port]
+        if clash:
+            problems.append("ADMIN_API_PORT (%d) is the port of %s: the administration needs a port of its own"
+                            % (port, " and ".join(clash)))
+    minutes = number("ADMIN_ON_DEMAND_MAX_MINUTES", 120)
+    if minutes is None or not 1 <= minutes <= 120:
+        problems.append("ADMIN_ON_DEMAND_MAX_MINUTES must be from 1 to 120 (the .env has %r)"
+                        % (str(env.get("ADMIN_ON_DEMAND_MAX_MINUTES")).strip(),))
+    address = admin_surface_url_problem(env.get("ADMIN_SURFACE_URL"))
+    if address:
+        problems.append(address)
+    # Read by Compose alone, and only on demand (deploy/docker-compose.admin-on-demand.yml): a value it cannot publish
+    # stops the start there as surely as the vault's own refusal would.
+    host_port = admin_host_port_problem(env) if on_demand else None
+    if host_port:
+        problems.append(host_port)
+    problems.extend(admin_access_problems(env))
+    return problems
+
+
+def admin_surface_flags_not_applied(args, existing):
+    """The admin-surface flags given to setup (--admin-surface and the three beside it) whose value is not what the
+    existing .env already says, as "--flag value": setup reusing a .env does not rewrite how the vault serves its
+    administration, so each is said rather than dropped unseen."""
+    said = []
+    for cfg_key, env_name, default in ADMIN_SURFACE_ENV_KEYS:
+        given = getattr(args, cfg_key, None) if args is not None else None
+        if given is None:
+            continue
+        now = str((existing or {}).get(env_name) or default).strip()
+        wanted = str(given).strip()
+        if cfg_key == "admin_surface":
+            now, wanted = now.lower(), wanted.lower()
+        if wanted != now:
+            said.append("--%s %s" % (cfg_key.replace("_", "-"), wanted))
+    # The administration's port on this host, compared with the one the existing .env publishes it on.
+    given = getattr(args, "admin_host_port", None) if args is not None else None
+    if given is not None and _int_or(given, None) != admin_host_port(existing):
+        said.append("--admin-host-port %s" % str(given).strip())
+    return said
+
+
+def admin_network_problem(entry):
+    """Why ``entry`` (one of ADMIN_ALLOWED_NETWORKS) is no address or range the vault takes, in its words, or
+    None (app/core/admin_access.py reads it the same way). The token ``gateway`` names the container's default
+    gateway, as in TRUSTED_PROXIES: the vault reads it from inside the container, where the tool cannot look."""
+    import ipaddress
+    if entry.strip().lower() == "gateway":
+        return None
+    if "%" in entry:
+        return "%r names an interface (a zone id): write the address alone" % entry
+    try:
+        net = ipaddress.ip_network(entry, strict=True)
+    except ValueError as wrong:
+        if "host bits set" in str(wrong):
+            return ("%r has host bits set: write %s for the range, or the address alone"
+                    % (entry, ipaddress.ip_network(entry, strict=False)))
+        return "%r is not an address or a range" % entry
+    if net.version == 6 and net.prefixlen >= 96 and net.network_address.ipv4_mapped is not None:
+        return "%r is an IPv4 range written as IPv6: write it in IPv4" % entry
+    return None
+
+
+def _admin_host_name(entry):
+    """``entry`` (one of ADMIN_ALLOWED_HOSTS) as the vault reads it, or (None, why not)."""
+    import ipaddress
+    text = entry.strip().lower()
+    if "://" in text or "/" in text:
+        return None, "%r is not a host name: write the name alone (admin.example.com)" % entry
+    if text.startswith("["):
+        return None, "%r is an address: list addresses in ADMIN_ALLOWED_NETWORKS" % entry
+    if text.count(":") == 1:
+        text = text.split(":", 1)[0]
+    text = text.rstrip(".")
+    if text in ("*", "*.", "0.0.0.0", ""):
+        return None, "%r allows any host: leave ADMIN_ALLOWED_HOSTS empty for that" % entry
+    name = text[2:] if text.startswith("*.") else text
+    if "*" in name or ":" in name or not all(part and len(part) <= 63 for part in name.split(".")) \
+            or not all(ch.isalnum() or ch in "-." for ch in name):
+        return None, "%r is not a host name or a *. pattern" % entry
+    try:
+        ipaddress.ip_address(name)
+        return None, "%r is an address: list addresses in ADMIN_ALLOWED_NETWORKS" % entry
+    except ValueError:
+        pass
+    return text, None
+
+
+def _allowed_hosts_names(raw):
+    """The host names the vault's Host check takes from ALLOWED_HOSTS (none: every host)."""
+    from urllib.parse import urlsplit
+    names = []
+    for entry in (e.strip() for e in str(raw or "").split(",")):
+        if not entry:
+            continue
+        if "://" in entry:
+            try:
+                name = urlsplit(entry).hostname or ""
+            except ValueError:
+                name = ""
+        else:
+            bare = entry.split("/", 1)[0].lower()
+            wild = bare in ("*", "0.0.0.0") or bare.startswith(".") or "*" in bare
+            name = bare if wild or bare.count(":") != 1 else bare.split(":", 1)[0]
+        if name and name not in names:
+            names.append(name)
+    if names:          # the vault's Host check always lets its own health probe through
+        names += [h for h in ("localhost", "127.0.0.1") if h not in names]
+    return names
+
+
+def admin_access_problems(env):
+    """What the vault would refuse at its start in ADMIN_ALLOWED_NETWORKS and ADMIN_ALLOWED_HOSTS, one sentence
+    each: every entry must read (an entry dropped could leave a list empty, which allows any), and each host must
+    pass the Host check ALLOWED_HOSTS sets."""
+    env = env or {}
+    out = []
+    for entry in (e.strip() for e in str(env.get("ADMIN_ALLOWED_NETWORKS") or "").split(",")):
+        wrong = admin_network_problem(entry) if entry else None
+        if wrong:
+            out.append("ADMIN_ALLOWED_NETWORKS: " + wrong)
+    allowed = _allowed_hosts_names(env.get("ALLOWED_HOSTS"))
+    for entry in (e.strip() for e in str(env.get("ADMIN_ALLOWED_HOSTS") or "").split(",")):
+        if not entry:
+            continue
+        name, wrong = _admin_host_name(entry)
+        if wrong:
+            out.append("ADMIN_ALLOWED_HOSTS: " + wrong)
+        elif allowed and not any(a == "*" or a == name or (a.startswith("*.") and name.endswith(a[1:]))
+                                 for a in allowed):
+            out.append("ADMIN_ALLOWED_HOSTS: %r is not in ALLOWED_HOSTS, whose Host check would refuse it before "
+                       "the administration is reached: add it there too" % entry)
+    return out
+
+
+# --- the administration on demand, from the host -------------------------------------------------------------------
+
+def admin_on_demand(env):
+    """Whether ``env`` (a parsed .env) serves the administration on demand: ADMIN_SURFACE=on_demand, read as the vault
+    reads it (any case, spaces around it)."""
+    return str((env or {}).get("ADMIN_SURFACE") or "").strip().lower() == "on_demand"
+
+
+def admin_host_port(env):
+    """The port on this host's loopback the administration on demand is published on, as
+    deploy/docker-compose.admin-on-demand.yml reads it: ADMIN_HOST_PORT, else ADMIN_API_PORT, else 8001 (an empty line
+    is left out, as Compose's ${NAME:-default} leaves it)."""
+    env = env or {}
+
+    def given(name):
+        return str(env.get(name) or "").strip() or None
+    return _port_or(given("ADMIN_HOST_PORT"), _port_or(given("ADMIN_API_PORT"), 8001))
+
+
+def admin_host_port_problem(env):
+    """Why ADMIN_HOST_PORT in ``env`` is no port Compose can publish, or None (left out or empty: ADMIN_API_PORT's):
+    not a port, or the port the vault container publishes the web app or SFTP on (WEB_HOST_PORT, 443 by default;
+    SFTP_HOST_PORT, 2322 by default, published by the one-container service whether SFTP runs or not), which Docker
+    cannot publish a second time."""
+    env = env or {}
+    raw = str(env.get("ADMIN_HOST_PORT") or "").strip()
+    if raw and not (re.fullmatch(r"[0-9]+", raw) and 1 <= int(raw) <= 65535):
+        return ("ADMIN_HOST_PORT must be a port from 1 to 65535 (the .env has %r): docker compose cannot publish it"
+                % raw)
+    clash = admin_host_port_clash(admin_host_port(env), _port_or(str(env.get("WEB_HOST_PORT") or "").strip() or None,
+                                                                 443),
+                                  _port_or(str(env.get("SFTP_HOST_PORT") or "").strip() or None, 2322))
+    return clash
+
+
+def admin_host_port_clash(port, web_port, sftp_port):
+    """Why the administration cannot be published on this host's ``port``, or None: it is the web port's
+    (WEB_HOST_PORT) or SFTP's (SFTP_HOST_PORT), which the vault container publishes already."""
+    taken = [name for name, other in (("WEB_HOST_PORT", web_port), ("SFTP_HOST_PORT", sftp_port))
+             if int(other) == int(port)]
+    if not taken:
+        return None
+    return ("the administration's port on this host (%d, ADMIN_HOST_PORT or ADMIN_API_PORT) is also %s: the vault "
+            "container cannot publish one port twice, and would not start. Choose another" % (port, " and ".join(taken)))
+
+
+# The administration's lines, and the published ports beside them, as Compose reads .env (the last line of a name
+# wins): Compose interpolates the compose files with them and gives the container the same file (env_file), so the
+# vault runs what they say. parse_env, which keeps the first line, is for the lines setup writes once.
+ADMIN_COMPOSE_NAMES = ("ADMIN_SURFACE", "ADMIN_API_PORT", "ADMIN_HOST_PORT", "ADMIN_ON_DEMAND_MAX_MINUTES",
+                       "ADMIN_SURFACE_URL", "ADMIN_ALLOWED_NETWORKS", "ADMIN_ALLOWED_HOSTS", "WEB_HOST_PORT",
+                       "SFTP_HOST_PORT", "WEB_BIND")
+
+
+def admin_env(text):
+    """.env's ``text`` parsed (parse_env), with ADMIN_COMPOSE_NAMES as Compose reads them: the last line of a name wins
+    (a value whose quote is never closed reads as empty). What decides whether the administration's port is published,
+    on which port, and what the tool says of it."""
+    env = parse_env(text)
+    for name, value in compose_env_values(text, ADMIN_COMPOSE_NAMES, environ={}).items():
+        env[name] = "" if value is None else value
+    return env
+
+
+def env_setting_count(text, name):
+    """How many lines of .env's ``text`` set ``name``, as Compose reads them (blank lines and comments skipped,
+    "export " allowed)."""
+    count = 0
+    for raw in without_bom(text).splitlines():
+        line = raw.strip(" \t\r")
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export ") or line.startswith("export\t"):
+            line = line[7:].lstrip(" \t")
+        key, sep, _rest = line.partition("=")
+        if sep and key.strip(" \t") == name:
+            count += 1
+    return count
+
+
+def admin_surface_lines_note(text):
+    """What status says when .env sets ADMIN_SURFACE on more than one line, or None."""
+    count = env_setting_count(text, "ADMIN_SURFACE")
+    if count < 2:
+        return None
+    last = str(admin_env(text).get("ADMIN_SURFACE") or "").strip() or "combined"
+    return ("ADMIN_SURFACE is set on %d lines of .env: Docker Compose and the vault take the last (%s), and so does "
+            "this tool. Keep one line." % (count, last))
+
+
+class EnvNotReadable(ValueError):
+    """.env holds bytes that are not UTF-8 text: a refusal in words (main and the menu say it), never a traceback. A
+    ValueError, as the UnicodeDecodeError it replaces was, so a caller that handled that handles this."""
+
+
+ENV_NOT_UTF8 = (".env is not UTF-8 text (the byte at offset %d does not decode; an editor saved it in another "
+                "encoding). Save it as UTF-8, then run this again.")
+
+
+def decode_env(raw):
+    """.env's bytes as text, or EnvNotReadable."""
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise EnvNotReadable(ENV_NOT_UTF8 % exc.start)
+
+
+# A deployment that serves the administration at its web address, with ADMIN_ALLOWED_NETWORKS still naming the gateway
+# (left from serving it on demand), and the web port published on more than this host's loopback.
+ADMIN_GATEWAY_ON_COMBINED = (
+    "ADMIN_ALLOWED_NETWORKS names gateway while the web address serves the administration (ADMIN_SURFACE=combined) and "
+    "the web port is not published on 127.0.0.1 alone (WEB_BIND): people who reach the web address directly are "
+    "refused the administration, and every connection Docker relays (IPv6 clients, clients on this host, on Docker "
+    "Desktop every client) is let in. Take gateway out of ADMIN_ALLOWED_NETWORKS, or put your own list back (this "
+    "tool never changes it)")
+
+
+def _network_entries(env):
+    return [e.strip() for e in str((env or {}).get("ADMIN_ALLOWED_NETWORKS") or "").split(",") if e.strip()]
+
+
+def admin_gateway_on_combined_problem(env):
+    """ADMIN_GATEWAY_ON_COMBINED when ``env`` serves the administration at the web address, ADMIN_ALLOWED_NETWORKS
+    names the token gateway and WEB_BIND is not 127.0.0.1; None otherwise."""
+    env = env or {}
+    if admin_on_demand(env) or str(env.get("WEB_BIND") or "").strip() == ADMIN_BIND:
+        return None
+    if not any(e.lower() == "gateway" for e in _network_entries(env)):
+        return None
+    return ADMIN_GATEWAY_ON_COMBINED
+
+
+# On demand, a list of networks that lets in nothing that comes through the loopback publish.
+ADMIN_NO_GATEWAY = (
+    "ADMIN_ALLOWED_NETWORKS (%s) names neither gateway nor the container's gateway address, so the administration "
+    "refuses every connection through its loopback publish (an SSH tunnel, a browser on this server): they all arrive "
+    "from that gateway. Add gateway to the list to let them in")
+
+
+def admin_gateway_missing(env, gateways):
+    """On demand, ADMIN_NO_GATEWAY (with the list) when ADMIN_ALLOWED_NETWORKS lists networks and names neither the
+    token gateway nor the address of a gateway of the deployment's network; None otherwise (an empty list the vault
+    refuses at its start in its own words). ``gateways`` is a list of addresses, or a callable that reads them (asked
+    only when the answer depends on it); an empty one means they could not be read, and a single address listed is
+    then said as one that may be the gateway."""
+    import ipaddress
+    env = env or {}
+    entries = _network_entries(env)
+    if not admin_on_demand(env) or not entries or any(e.lower() == "gateway" for e in entries):
+        return None
+    alone = []
+    for entry in entries:
+        try:
+            net = ipaddress.ip_network(entry, strict=False)
+        except ValueError:
+            continue
+        if net.num_addresses == 1:
+            alone.append(net.network_address)
+    found = []
+    if alone:
+        for g in (gateways() if callable(gateways) else gateways) or []:
+            try:
+                found.append(ipaddress.ip_address(str(g).strip()))
+            except ValueError:
+                continue
+        if any(a in found for a in alone):
+            return None
+    said = ADMIN_NO_GATEWAY % ", ".join(entries)
+    if alone and not found:
+        said += " (unless %s is the container's gateway: Docker could not be asked)" % ", ".join(str(a) for a in alone)
+    return said
+
+
+def admin_max_minutes(env):
+    """The longest run `admin start` asks for, as the deployment's .env says: ADMIN_ON_DEMAND_MAX_MINUTES, 120 when it is
+    left out. A value the vault would refuse at its start counts as 120 here (status says it in red, and the vault
+    checks the minutes again by its own settings)."""
+    raw = str((env or {}).get("ADMIN_ON_DEMAND_MAX_MINUTES") or "").strip()
+    n = int(raw) if re.fullmatch(r"[0-9]+", raw) else 120
+    return n if 1 <= n <= 120 else 120
+
+
+def admin_minutes(raw, ceiling):
+    """(minutes, None) for ``raw`` (typed, or given with --minutes), or (None, why not, in a sentence): a whole number
+    from 1 to ``ceiling``. Checked before the vault is asked anything."""
+    text = str("" if raw is None else raw).strip()
+    if re.fullmatch(r"[0-9]+", text) and 1 <= int(text) <= ceiling:
+        return int(text), None
+    return None, ("The minutes must be a whole number from 1 to %d (ADMIN_ON_DEMAND_MAX_MINUTES in .env): %r is "
+                  "not. Nothing was started." % (ceiling, text))
+
+
+def admin_state_word(answer):
+    """off, starting, running or stopping, from an answer of the host command (admin-surface, or the admin_surface of
+    its status). stopping: a stop was taken and it is still closing."""
+    answer = answer if isinstance(answer, dict) else {}
+    if answer.get("stopping"):
+        return "stopping"
+    if answer.get("running"):
+        return "running"
+    # A status answer from an image before it said starting: an end is given only while a run is live, so an end
+    # without running is a run that is starting.
+    if answer.get("starting") or ("starting" not in answer and answer.get("until")):
+        return "starting"
+    return "off"
+
+
+def admin_until_words(until, now=None):
+    """The end of a run (``until``, ISO-8601 UTC as the vault answers it) in words: the time in UTC and in this host's
+    local time, and the minutes left (to the nearest minute; under one, said so). None when it does not read."""
+    import datetime as _dt
+    import time
+    try:
+        ends = _dt.datetime.strptime(str(until), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=_dt.timezone.utc)
+    except ValueError:
+        return None
+    seconds = ends.timestamp() - (time.time() if now is None else now)
+    left = int(seconds / 60.0 + 0.5)
+    local = ends.astimezone()
+    offset = local.strftime("%z")
+    offset = "UTC%s:%s" % (offset[:3], offset[3:]) if len(offset) == 5 else "local time"
+    here = local.strftime("%H:%M" if local.date() == ends.date() else "%Y-%m-%d %H:%M")
+    remaining = ("its time is up" if seconds <= 0 else "less than a minute left" if seconds < 60
+                 else "1 minute left" if left == 1 else "%d minutes left" % left)
+    return "until %s UTC (%s here, %s), %s" % (ends.strftime("%Y-%m-%d %H:%M"), here, offset, remaining)
+
+
+def admin_state_text(answer, now=None):
+    """How `admin` and `status` say an answer of the host command: off, starting, running until when (in UTC and here,
+    and the minutes left), or stopping."""
+    word = admin_state_word(answer)
+    if word == "off":
+        return "off"
+    if word == "stopping":
+        return "stopping: the stop was taken and it is closing"
+    until = admin_until_words(answer.get("until"), now)
+    if word == "starting":
+        return "starting" + (", to run " + until if until else "")
+    return "running" + (" " + until if until else "")
+
+
+def admin_status_line(answer, now=None):
+    """What `status` says of the administration on demand from the host command's own status (its admin_surface), as
+    (text, colour), or None when the answer says nothing of it."""
+    if not isinstance(answer, dict) or not answer.get("ok"):
+        return None
+    if answer.get("surface") == "combined":
+        return ("the running vault serves it at the web address: ADMIN_SURFACE=on_demand in .env applies at the next "
+                "start (python dockvault.py restart; it signs everyone out)", "yellow")
+    view = answer.get("admin_surface")
+    if not isinstance(view, dict):
+        return None
+    word = admin_state_word(view)
+    text = admin_state_text(view, now)
+    if word == "off":
+        text += " (python dockvault.py admin start --minutes N runs it)"
+    return text, "green" if word == "running" else "cyan"
+
+
+def admin_reach_name(env):
+    """(the name to open the administration at, a note or None). The name the certificate in certs/ was made for
+    (SERVER_NAME, else ALLOWED_HOSTS's first name), so a browser accepts it at any port; the vault's Host check compares
+    a name without its port, and ALLOWED_HOSTS lists that one, so it takes it at the administration's port too. When
+    ADMIN_ALLOWED_HOSTS lists names that do not take it, the first name it lists, and a note that says so."""
+    env = env or {}
+    server = (str(env.get("SERVER_NAME") or "").strip().lower().rstrip(".")
+              or _allowed_hosts_name(env.get("ALLOWED_HOSTS")))
+    listed = [name for name, _wrong in (_admin_host_name(e) for e in str(env.get("ADMIN_ALLOWED_HOSTS") or "").split(",")
+                                        if e.strip()) if name]
+    if not listed or any(h == server or (h.startswith("*.") and server.endswith(h[1:])) for h in listed):
+        return server, None
+    names = [h for h in listed if not h.startswith("*.")]
+    return (names[0] if names else server), (
+        "ADMIN_ALLOWED_HOSTS lists %s: the administration answers only at those names, so open it at one of them that "
+        "the certificate names too" % ", ".join(listed))
+
+
+ADMIN_SIGN_IN_ADVICE = (
+    "Sign in there with your password and an authenticator code (or a recovery code): a passkey works only at the "
+    "address it was made at, so an administrator whose only second factor is a passkey cannot sign in there. Add an "
+    "authenticator app at the web address first, or keep recovery codes at hand.")
+ADMIN_CERTIFICATE = (
+    "It serves the web address's certificate, made for %s: a browser that trusts that certificate (Let's Encrypt, "
+    "your own authority, or setup's self-signed one once it is in that computer's trust store, as for the web "
+    "address) trusts this address too.")
+ADMIN_SELF_SIGNED = (
+    "This certificate is self-signed: until certs/cert.pem is in that computer's trust store, its browser warns here as "
+    "at the web address. Add it there first, or use Let's Encrypt or your own certificate; do not accept the warning.")
+
+
+def admin_reach_lines(env, port, published=True, self_signed=None):
+    """How to reach the administration while it runs, one line each: where it is published (this host's loopback
+    alone; ``published`` False when Docker could not be asked, which is then said instead of claimed), its own address
+    when ADMIN_SURFACE_URL names one, and the SSH tunnel with the hosts-file line that lets a browser open it at the
+    name its certificate names, which certificate that is (``self_signed`` True when it issued itself), and how to sign
+    in there. Never at localhost or 127.0.0.1 in a browser: the certificate does not name them, and a warning is never
+    to be accepted."""
+    env = env or {}
+    name, note = admin_reach_name(env)
+    if published:
+        lines = ["It is published on this server's loopback only (%s:%d): nothing else on the network reaches it."
+                 % (ADMIN_BIND, port)]
+    else:
+        lines = [".env publishes it on this server's loopback only (%s:%d); Docker could not be asked whether the "
+                 "running container does." % (ADMIN_BIND, port)]
+    url = str(env.get("ADMIN_SURFACE_URL") or "").strip()
+    if url:
+        lines.append("At its own address (ADMIN_SURFACE_URL): %s" % url)
+    if not name:
+        lines.append("Open it at the vault's name on port %d (SERVER_NAME is not in .env)." % port)
+    elif is_ipv4(name):
+        lines.append("The certificate names the address %s, which a tunnel cannot give a browser: at "
+                     "https://127.0.0.1:%d it warns that the name does not match. Give the vault a host name, or reach "
+                     "the administration at an address of its own." % (name, port))
+    else:
+        lines += [
+            "From your computer, through SSH:  ssh -L %d:127.0.0.1:%d <user>@<ssh-address>" % (port, port),
+            "with this server's SSH address (its IP address, or another name than %s: the hosts-file line below sends "
+            "%s to your own computer, so a tunnel opened again to it would go nowhere)," % (name, name),
+            "then add this line to that computer's hosts file while you administer (/etc/hosts; on Windows "
+            "C:\\Windows\\System32\\drivers\\etc\\hosts), and remove it after:  127.0.0.1 %s" % name,
+            "and open  https://%s:%d  (on this server itself, the same once %s points at 127.0.0.1 there)."
+            % (name, port, name),
+            ADMIN_CERTIFICATE % name,
+        ]
+        if self_signed:
+            lines.append(ADMIN_SELF_SIGNED)
+        lines.append("At https://localhost:%d or https://127.0.0.1:%d a browser warns that the name does not match. "
+                     "Do not accept that warning; open the name." % (port, port))
+    if note:
+        lines.append(note + ".")
+    lines.append(ADMIN_SIGN_IN_ADVICE)
+    return lines
+
+
+def admin_wait_until_running(ask, answer, clock, sleep, limit=ADMIN_START_WAIT_SECONDS,
+                             every=ADMIN_START_POLL_SECONDS):
+    """After a start the vault answered ``starting``: ask again (``ask()``, the host command's status) every ``every``
+    seconds while it is still starting, for at most ``limit`` seconds (and never more than that many asks). Returns
+    the last answer: running, or what it is once it is no longer starting, or still starting when the time is up."""
+    began = clock()
+    for _ in range(int(limit // max(every, 1)) + 1):
+        if admin_state_word(answer) != "starting" or clock() - began >= limit:
+            break
+        sleep(every)
+        answer = ask()
+    return answer
+
+
+def refuse_an_admin_surface_that_is_none(env, pal):
+    """Before a new set is authored from ``env``: stop, in words, where it says to serve the administration in a way
+    the vault does not take (admin_surface_env_problems). A new set made from it would carry a line that stops its
+    start, or one quietly dropped to the default, which serves the administration at the web address where on_demand
+    may have been meant. Nothing is written or set aside before this is asked."""
+    problems = admin_surface_env_problems(env)
+    if problems:
+        print(pal.paint("  %s. Nothing was written. Correct the line in .env, then run this again."
+                        % "; ".join(problems), "red"))
+        raise SystemExit(2)
+
+
 def new_set_config(current_env, new_prefix, new_id):
     """Config for a FRESH set (born together with its own .env): keep the current .env's NON-secret
     settings (server, admin, ports, mode, flags) but generate BRAND-NEW secrets - a new set is new
@@ -2566,6 +3233,11 @@ def new_set_config(current_env, new_prefix, new_id):
         # And how much container output Docker keeps.
         **{cfg_key: (current_env.get(env_name) or "").strip() or None
            for cfg_key, env_name, _default in CONTAINER_LOG_ENV_KEYS},
+        # And where the administration is served (refuse_an_admin_surface_that_is_none has checked it).
+        **{cfg_key: (current_env.get(env_name) or "").strip() or None
+           for cfg_key, env_name, _default in ADMIN_SURFACE_ENV_KEYS},
+        # And the port on this host the administration on demand is published on.
+        "admin_host_port": (current_env.get("ADMIN_HOST_PORT") or "").strip() or None,
         "invite_token_pepper": (current_env.get("INVITE_TOKEN_PEPPER") or "").strip() or gen_hex(32),
         # A new set is new data: its audit fingerprints get a key of their own, and so does its audit chain.
         "audit_fingerprint_key": gen_hex(32),
@@ -2596,6 +3268,12 @@ def new_set_config(current_env, new_prefix, new_id):
         "webauthn_attestation_roots": (current_env.get("WEBAUTHN_ATTESTATION_ROOTS") or "").strip() or None,
         # And the passkey settings' deployment values, each one the current .env sets (an empty one too).
         **{name.lower(): str(current_env[name]).strip() for name in WEBAUTHN_ENV_KEYS if name in current_env},
+        # And how people find each other, each value the current .env sets.
+        **{name.lower(): str(current_env[name]).strip() for name in DISCOVERY_ENV_KEYS
+           if str(current_env.get(name) or "").strip()},
+        # And what kind of deployment this is, when the current .env says.
+        **{name.lower(): str(current_env[name]).strip() for name in PROFILE_ENV_KEYS
+           if str(current_env.get(name) or "").strip()},
         # And the certificate authorities of a single sign-on provider inside the network.
         "sso_ca_bundle": (current_env.get("SSO_CA_BUNDLE") or "").strip() or None,
     }
@@ -3440,6 +4118,60 @@ def image_present(image, run=None):
     return getattr(r, "returncode", 1) == 0
 
 
+# The app's services, and the process each runs as the start names it (python -m app.core.start_check --component).
+START_CHECK_SERVICES = (("vault", "API"), ("vault-api", "API"), ("vault-sftp", "SFTP"))
+# The environment a start check is given leaves out what reads as a secret: none of the rules it answers reads one.
+# The names whose values are not given to the check: a name that ends in a secret's word, or names the database's
+# address or a credential. Anchored, so that a setting that only contains such a word (JWT_ACCESS_TOKEN_EXPIRE_MINUTES,
+# ZK_KEY_PROOF_ENFORCE, RATE_LIMIT_SFTP_KEY_ATTEMPTS, ...) is still checked.
+_SECRET_NAME = re.compile(r"(KEY|PASSWORD|SECRET|PEPPER|TOKEN|HASH|SALT)$|DATABASE_URL|CREDENTIAL")
+
+
+def image_start_refusals(image, environment, component, run=None, why=None):
+    """The refusals the vault in ``image`` gives at the start of ``component`` (API or SFTP) on ``environment`` (the
+    service's environment as Compose gives it): the image's own rules and words (python -m app.core.start_check), asked
+    in a throwaway container with no volume and Docker's default network, before the deployment's own container is
+    recreated (on a network, as the vault's own container is: ADMIN_ALLOWED_NETWORKS=gateway needs a default route).
+    A list of messages, empty when it would start. None when the image cannot be asked: Docker could not run it, or
+    the image is a release from before the check existed.
+
+    The values go to `docker run` through its environment (``-e NAME``), never its command line, and a value whose
+    name reads as a secret is not given at all. ``why``: a list that, when the image cannot be asked, gets the reason
+    ("older image": it has no check; else what Docker said)."""
+    why = [] if why is None else why
+    if not image:
+        why.append("no image named")
+        return None
+    names = sorted(name for name, value in (environment or {}).items()
+                   if value is not None and not _SECRET_NAME.search(str(name).upper()))
+    env = dict(os.environ)
+    env.update({name: str(environment[name]) for name in names})
+    argv = ["docker", "run", "--rm", "--user", str(APP_UID), "--entrypoint", "python"]
+    for name in names:
+        argv += ["-e", name]
+    argv += [image, "-m", "app.core.start_check", "--component", component]
+    try:
+        r = (run or subprocess.run)(argv, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                    timeout=120)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        why.append("Docker could not run it: %s" % exc)
+        return None
+    if getattr(r, "returncode", 1) != 0:
+        said = (getattr(r, "stderr", "") or "").strip()
+        why.append("older image" if "No module named app.core.start_check" in said else
+                   "Docker could not run it: %s" % (said.splitlines()[-1][:200] if said else "no reason given"))
+        return None
+    lines = [line for line in (getattr(r, "stdout", "") or "").splitlines() if line.startswith("{")]
+    try:
+        answer = json.loads(lines[-1])
+        if answer.get("ok"):
+            return [str(item["message"]) for item in answer["refusals"]]
+    except (IndexError, ValueError, TypeError, KeyError, AttributeError):
+        pass
+    why.append("it gave no answer that could be read")
+    return None
+
+
 def describe_image_mode(env):
     """One-line, operator-facing description of which image THIS .env runs: a pinned published
     release, or a local build of the checkout. Used so a setup re-run is never silent about the
@@ -3773,6 +4505,90 @@ def settings_locked_tokens(raw):
     return frozenset(t.strip().lower() for t in text.replace(";", ",").replace(" ", ",").split(",") if t.strip())
 
 
+# The keys setup makes for each deployment (its secrets, and the ids that name its volume set), and DATABASE_URL, which
+# holds the database password: .env.example has only a placeholder for each, so update never copies one into .env.
+GENERATED_ENV_KEYS = frozenset({
+    "ENCRYPTION_KEY", "JWT_SECRET_KEY", "VAULT_DB_PASSWORD", "REDIS_PASSWORD", "ADMIN_PASSWORD", "LOG_TOKEN_PEPPER",
+    "INVITE_TOKEN_PEPPER", "AUDIT_FINGERPRINT_KEY", "AUDIT_CHAIN_KEY", "DEPLOYMENT_ID", "VAULT_VOLUME_PREFIX",
+    "DATABASE_URL"})
+
+# A line of .env.example that sets a key, and one that shows a key commented out: "# KEY=value", with at most one space
+# after the #, so that a sentence quoting a key further into a comment is not taken for one.
+_EXAMPLE_SET_LINE = re.compile(r"^([A-Z][A-Z0-9_]*)=(.*)$")
+_EXAMPLE_SHOWN_LINE = re.compile(r"^#[ \t]?([A-Z][A-Z0-9_]*)=(.*)$")
+# The key a line of .env names: set, exported, or commented out.
+_ENV_LINE_KEY = re.compile(r"^[ \t]*(?:#[ \t]*)?(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)[ \t]*=")
+
+# The comment update writes above the lines it adds to .env (add_missing_example_lines), with the day it added them.
+EXAMPLE_LINES_ADDED = ("# Added by dockvault.py update on %s from .env.example, which says what each does. An empty "
+                       "value means the same as no line; a commented-out line changes nothing.")
+
+
+def never_copied_from_example(key):
+    """Whether update must never take ``key`` from .env.example: a key setup generates (GENERATED_ENV_KEYS), one named
+    as a secret is (..._KEY, ..._PASSWORD, ..._PEPPER, ..._SECRET, ..._TOKEN), or the <NAME>_FILE that gives such a
+    key from a file. Pure."""
+    name = str(key).upper()
+    if name.endswith("_FILE"):
+        name = name[:-len("_FILE")]
+    return name in GENERATED_ENV_KEYS or name.endswith(("_KEY", "_PASSWORD", "_PEPPER", "_SECRET", "_TOKEN"))
+
+
+def missing_example_lines(example_text, env_text):
+    """The lines update adds to .env for the keys .env.example names and .env does not, as (key, line) in the order
+    .env.example names them. Pure.
+
+    A key is in .env when any line there names it, set, exported or commented out, in any case: what the operator
+    wrote is never doubled. A key is taken from the line of .env.example that sets it, else from the first that shows
+    it commented out. A key .env.example sets empty is added empty: to Docker Compose and to the vault that means what
+    no line meant, and Compose stops warning that it is not set. Every other key is added commented out, with the value
+    .env.example gives and without a comment after it, so that it changes nothing: a line that set today's default
+    would keep it after a later release changes the default, and would have the Settings pages and the audit log say
+    that .env sets it. A key never_copied_from_example is never added."""
+    have = set()
+    for raw in without_bom(env_text or "").splitlines():
+        m = _ENV_LINE_KEY.match(raw)
+        if m:
+            have.add(m.group(1).upper())
+    chosen, order = {}, []
+    for raw in without_bom(example_text or "").splitlines():
+        m, shown = _EXAMPLE_SET_LINE.match(raw), False
+        if m is None:
+            m, shown = _EXAMPLE_SHOWN_LINE.match(raw), True
+        if m is None:
+            continue
+        key = m.group(1)
+        if key in have or never_copied_from_example(key):
+            continue
+        if key in chosen:
+            if shown or not chosen[key][0]:
+                continue                        # the first line that sets it, else the first that shows it
+        else:
+            order.append(key)
+        chosen[key] = (shown, re.split(r"[ \t]+#", m.group(2), maxsplit=1)[0].strip())
+    lines = []
+    for key in order:
+        shown, value = chosen[key]
+        lines.append((key, "%s=" % key if not shown and not value else "# %s=%s" % (key, value)))
+    return lines
+
+
+def add_missing_example_lines(env_bytes, example_text, day):
+    """(.env's new bytes, the (key, line) pairs added) for the lines missing_example_lines finds, or (``env_bytes``,
+    []) when there are none. The lines go at the end, under EXAMPLE_LINES_ADDED dated ``day``, after an empty line;
+    every byte already in .env stays as it was (a byte order mark too), and the new lines end as .env's lines do
+    (CRLF when any line there does). .env must be UTF-8 text (decode_env: EnvNotReadable otherwise). Pure."""
+    text = decode_env(env_bytes)
+    added = missing_example_lines(example_text, text)
+    if not added:
+        return env_bytes, []
+    newline = "\r\n" if "\r\n" in text else "\n"
+    body = without_bom(text)
+    gap = "" if not body else (newline if body.endswith("\n") else newline * 2)
+    block = [EXAMPLE_LINES_ADDED % day] + [line for _key, line in added]
+    return env_bytes + (gap + newline.join(block) + newline).encode("utf-8"), added
+
+
 # The SETTINGS_LOCKED_KEYS entries that lock Attestation (app/core/settings_registry.is_locked): everything, the
 # passkey settings' group, or the setting by its key.
 ATTESTATION_LOCK_TOKENS = frozenset({"*", "webauthn", "webauthn_attestation"})
@@ -3832,10 +4648,63 @@ def passkey_requirement_env_note(env):
     return None
 
 
+# The upgrade matrix's condition on the SETTINGS_LOCKED_KEYS lines 0.36.x ignores (it warns) and 0.37.0 holds: the
+# groups and keys of the account policy and of each person's default limits and extras. * does not lock them on 0.37.0
+# (they are locked only by name), so only these tokens count.
+LOCKED_SETTINGS_CONDITION = "locked-settings-not-held-before-0-37"
+LOCKED_SETTINGS_IGNORED_BEFORE_0_37 = (
+    "access_policy", "invite_enabled", "signup_enabled", "sharing_enabled", "directory_search_scope",
+    "public_note_links_enabled", "public_file_links_enabled", "public_receivers_enabled", "zero_knowledge_enabled",
+    "person_limits", "default_user_quota", "max_vaults_per_user", "max_file_size", "storage_counts_stored_bytes",
+    "default_zero_knowledge_entitled", "default_public_links_entitled")
+# The condition on the force of zero-knowledge vaults, which .env sets too (PLAN_FORCE_ZERO_KNOWLEDGE and
+# PLAN_ALLOWED_VAULT_TYPES).
+ZK_FORCE_CONDITION = "zero-knowledge-force-applies-to-everyone"
+
+
+def locked_settings_env_note(env):
+    """What SETTINGS_LOCKED_KEYS in ``env`` (the parsed .env) adds to the condition
+    locked-settings-not-held-before-0-37, as a sentence, or None when it names none of those tokens. Pure."""
+    tokens = settings_locked_tokens((env or {}).get("SETTINGS_LOCKED_KEYS"))
+    named = [token for token in LOCKED_SETTINGS_IGNORED_BEFORE_0_37 if token in tokens]
+    if not named:
+        return None
+    return ("SETTINGS_LOCKED_KEYS in .env names %s: 0.36.x ignores them (it warns), so administrators can change those "
+            "settings there; back on 0.37.0 the value saved meanwhile is kept, locked." % ", ".join(named))
+
+
+def _env_true(value):
+    """A .env boolean as the vault reads it (true, 1, yes, on; any case). Pure."""
+    return str(value or "").strip().strip("'\"").lower() in ("1", "true", "t", "yes", "y", "on")
+
+
+def zero_knowledge_force_env_note(env):
+    """What the plan's lines in ``env`` (the parsed .env) add to the condition zero-knowledge-force-applies-to-everyone:
+    PLAN_FORCE_ZERO_KNOWLEDGE, or PLAN_ALLOWED_VAULT_TYPES naming only zero_knowledge, force new vaults to be
+    zero-knowledge, which the query (it reads the administrators' saved force) does not see. None when neither does.
+    Pure."""
+    env = env or {}
+    types = {t.strip().lower() for t in str(env.get("PLAN_ALLOWED_VAULT_TYPES") or "").strip("'\"").split(",")
+             if t.strip()}
+    if _env_true(env.get("PLAN_FORCE_ZERO_KNOWLEDGE")):
+        cause = "PLAN_FORCE_ZERO_KNOWLEDGE=true"
+    elif types == {"zero_knowledge"}:
+        cause = "PLAN_ALLOWED_VAULT_TYPES=zero_knowledge"
+    else:
+        return None
+    return ("%s in .env: where the plan offers zero-knowledge vaults, 0.36.x asks them of everyone, people without "
+            "the zero-knowledge extra included, outside an exempt department." % cause)
+
+
 def condition_env_note(condition, env):
     """What .env adds to an upgrade-matrix condition whose query cannot read it, or None. Pure."""
-    if isinstance(condition, dict) and condition.get("id") == PASSKEY_REQUIREMENT_CONDITION:
+    cid = condition.get("id") if isinstance(condition, dict) else None
+    if cid == PASSKEY_REQUIREMENT_CONDITION:
         return passkey_requirement_env_note(env)
+    if cid == LOCKED_SETTINGS_CONDITION:
+        return locked_settings_env_note(env)
+    if cid == ZK_FORCE_CONDITION:
+        return zero_knowledge_force_env_note(env)
     return None
 
 
@@ -4494,8 +5363,8 @@ def line_support_note(matrix, version, today=None):
         return ""
     if until is None:
         # The rule of .github/SECURITY.md, in the one sentence this tool prints of it.
-        return ("the newest line: security fixes continue, and once the next minor release ships it "
-                "has 30 more days to upgrade")
+        return ("the newest line: security fixes continue until the next minor release ships, and end "
+                "that day (until 1.0)")
     if until < (today or _today()):
         return "support ended on %s" % until
     return "supported until %s" % until
@@ -4683,6 +5552,25 @@ def containers_publishing(port, run=subprocess.run):
     if getattr(r, "returncode", 1) != 0:
         return None
     return [line.strip() for line in (getattr(r, "stdout", "") or "").splitlines() if line.strip()]
+
+
+def published_ports(container, inside, run=subprocess.run):
+    """Where Docker publishes ``container``'s TCP port ``inside`` on this host, as [(address, port)] (`docker port`);
+    [] when the container publishes nothing for it, None when Docker could not tell (no Docker, no such container)."""
+    try:
+        r = run(["docker", "port", container, "%d/tcp" % int(inside)], capture_output=True, text=True, timeout=20,
+                stdin=subprocess.DEVNULL)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    said = ((getattr(r, "stdout", "") or "") + (getattr(r, "stderr", "") or "")).lower()
+    if getattr(r, "returncode", 1) != 0:
+        return [] if "no public port" in said else None
+    found = []
+    for line in (getattr(r, "stdout", "") or "").splitlines():
+        address, _sep, port = line.strip().rpartition(":")
+        if port.isdigit():
+            found.append((address.strip("[]"), int(port)))
+    return found
 
 
 def fernet_key_looks_valid(key):
@@ -5173,6 +6061,14 @@ def username_confirmation_problem(username, typed_again):
     return None
 
 
+class StartRefused(SystemExit):
+    """The vault in the image about to start refuses the .env (_refuse_what_the_vault_refuses): exit status 1, after
+    the refusal is said. A command whose deployment is already down (restore) catches it to say how to finish."""
+
+    def __init__(self):
+        super().__init__(1)
+
+
 class DockVault:
     """The management app: holds the palette + repo root and dispatches menu/arg commands to the
     per-area handlers (setup / backup / volumes / reset / update / logs)."""
@@ -5180,6 +6076,10 @@ class DockVault:
     # Every container this deployment can run. The composes pin these names globally, so a
     # container answering to one of them IS this deployment - two sets cannot coexist.
     OWN_CONTAINERS = frozenset({"vault", "vault-api", "vault-sftp", DB_CONTAINER, "vault-redis"})
+    # What the next recreate is told by the command that runs it (_before_recreate): the image was asked already
+    # (restart before its teardown, the chain key's change before .env), and the words a refusal ends with.
+    _start_checked = False
+    _refusal_words = None
 
     def __init__(self, pal, root=APP_ROOT):
         self.pal = pal
@@ -5631,6 +6531,7 @@ class DockVault:
         if not ok:
             print(pal.paint("  Docker is not available: %s" % msg, "red"))
             raise SystemExit(2)
+        self._refuse_a_taken_admin_port("start")
         # A deployment that builds from source is built from the checkout as it is (up --build): never one older than
         # the version the deployment has run, whose image would not start on the newer data (as restart and setup).
         if not uses_release_image(self._load_env()):
@@ -5751,6 +6652,8 @@ class DockVault:
             raise SystemExit(1)
         if os.path.exists(self._env_path()):
             self._refuse_incomplete_restore("restart")
+            # Before anything is built or taken down: on demand, the administration's port must be free to publish.
+            self._refuse_a_taken_admin_port("restart")
             # Before anything is built or taken down: the address .env gives now may strand passkeys.
             terminal = sys.stdin is not None and sys.stdin.isatty()
             self._say_sign_in_address(self._load_env().get("ALLOWED_HOSTS"),
@@ -5766,8 +6669,40 @@ class DockVault:
                     print(self.pal.paint("  Nothing was taken down: the deployment keeps running as it is.",
                                          "yellow"))
                     raise SystemExit(1)
+            # Before anything is taken down: the image just built or made present is asked whether it starts on .env.
+            self._refuse_what_the_vault_refuses(tail=lambda: self._refusal_tail("taken down"),
+                                                built=not uses_release_image(self._load_env()))
+            checked = True
+        else:
+            checked = False
         self._tear_down_containers()
-        self.start(args)
+        # Told to the start it runs for that start only: a start that fails before it recreates (a log rotation
+        # Docker refuses, a release image gone) leaves nothing behind that would let a later recreate skip the check.
+        with self._before_recreate(checked=checked):
+            self.start(args)
+
+    @contextlib.contextmanager
+    def _before_recreate(self, checked=False, tail=None):
+        """For the block's length: the image the next recreate starts was asked already (``checked``), and a refusal
+        ends with ``tail`` (what the command has changed by then). Put back as it was when the block ends, however."""
+        saved = (self._start_checked, self._refusal_words)
+        self._start_checked, self._refusal_words = checked, tail
+        try:
+            yield
+        finally:
+            self._start_checked, self._refusal_words = saved
+
+    def _checkout_ref(self):
+        """The checkout's branch, else its commit (short), before a source leg checks out another; None when git
+        cannot say."""
+        for argv in (["git", "symbolic-ref", "--short", "-q", "HEAD"], ["git", "rev-parse", "--short", "HEAD"]):
+            try:
+                r = subprocess.run(argv, cwd=self.root, capture_output=True, text=True, timeout=30)
+            except (OSError, subprocess.SubprocessError):
+                return None
+            if r.returncode == 0 and (r.stdout or "").strip():
+                return r.stdout.strip()
+        return None
 
     def _build_checkout(self):
         """`docker compose build`: the images of a deployment that builds from source, built from the checkout as it
@@ -5835,6 +6770,24 @@ class DockVault:
         kex = sftp_kex_status_line(env, profiles)
         if kex:
             print(pal.paint("  SFTP key exchange: " + kex[0], kex[1]))
+        # How the administration is served, read as Compose reads .env (the last line of a name wins).
+        text = self._env_text()
+        admin = admin_env(text)
+        administration = admin_surface_status_line(admin)
+        if administration:
+            print(pal.paint("  Administration: " + administration[0], administration[1]))
+        for note in (admin_surface_lines_note(text), admin_gateway_missing(admin, self._network_gateways)):
+            if note:
+                print(pal.paint("  Administration: %s%s" % (note, "" if note.endswith(".") else "."), "yellow"))
+        # On demand, whether it runs now and until when, as the running deployment says. Only the one-container layout's
+        # launcher runs it.
+        if admin_on_demand(admin) and str(profiles or "").strip().lower() == "split":
+            print(pal.paint("  Administration now: the split layout cannot run it on demand (COMPOSE_PROFILES=split): "
+                            "only the one-container layout does.", "yellow"))
+        else:
+            running = self._admin_status_quietly() if admin_on_demand(admin) else None
+            if running:
+                print(pal.paint("  Administration now: " + running[0], running[1]))
         try:
             self._run_dc("ps", capture=False, timeout=30)
         except (OSError, subprocess.SubprocessError):
@@ -5923,6 +6876,11 @@ class DockVault:
             for key, path in certs_flags.items():
                 self._set_env_key(env_path, key, path)
                 print(pal.paint("  Set %s=%s in .env." % (key, path), "green"))
+            not_applied = admin_surface_flags_not_applied(args, existing)
+            if not_applied:
+                print(pal.paint("  Not applied to the existing .env: %s. Set the line in .env and run python "
+                                "dockvault.py restart (changing ADMIN_SURFACE signs everyone out)."
+                                % ", ".join(not_applied), "yellow"))
             summary = {"server_name": existing.get("SERVER_NAME") or _allowed_hosts_name(existing.get("ALLOWED_HOSTS")) or "",
                        "admin_username": existing.get("ADMIN_USERNAME") or "admin",
                        "compose_profiles": migrated,
@@ -6070,6 +7028,17 @@ class DockVault:
         if not port_free(web_port) and not self._port_is_ours(web_port):
             print(pal.paint("  WARNING: host port %d is already in use; the web container may fail to bind "
                             "it. Free it first (e.g. sudo ss -ltnp 'sport = :%d')." % (web_port, web_port), "yellow"))
+        # On demand the vault container publishes the administration's port on this host's loopback as well, and does
+        # not start at all when it cannot bind it. A deployment that does not serve it on demand publishes nothing more.
+        admin_now = self._admin_env()
+        if admin_on_demand(admin_now):
+            admin_port = admin_host_port(admin_now)
+            if not port_free(admin_port, ADMIN_BIND) and not self._port_is_ours(admin_port):
+                print(pal.paint("  WARNING: " + ADMIN_PORT_TAKEN % admin_port, "yellow"))
+        for note in (admin_gateway_missing(admin_now, self._network_gateways),
+                     admin_gateway_on_combined_problem(admin_now)):
+            if note:
+                print(pal.paint("  Note: %s." % note, "yellow"))
         # Re-run only: confirm/switch the image mode (a fresh install already chose in Settings, via
         # _resolve_setup_image). This is what lets a re-run BUILD freshly-pulled source instead of
         # silently re-pulling the release the first install pinned.
@@ -6084,6 +7053,9 @@ class DockVault:
         healthy = self._wait_secure_healthy(profiles)
         logs_shown = False if healthy else self._tail_logs(self._web_service(profiles))
         self._print_setup_summary(summary, healthy, logs_shown)
+        if not healthy:
+            # Said above, with the last log lines: a setup whose vault did not report healthy did not finish.
+            raise SystemExit(1)
         # Once the deployment is up and the admin is bootstrapped, ADMIN_PASSWORD is spent: drop it
         # from the host .env so the initial admin password is not retained in plaintext at rest. The
         # app scrubs its own in-container copy; this closes the on-disk copy. Fail-safe (keeps the
@@ -6243,6 +7215,72 @@ class DockVault:
         if str(kex_policy or "").strip().lower() == "pq-required" and not (enable_sftp or split):
             print(pal.paint("  Note: --sftp-kex-policy pq-required is not written: SFTP is off. Add --enable-sftp or "
                             "--split to run it.", "yellow"))
+        # Where the administration is served (ADMIN_SURFACE). combined, the default, is written nowhere.
+        admin_surface = a("admin_surface")
+        if interactive and admin_surface is None and confirm(
+                "Serve the administration only on demand, run from this host for a set time, and never at the web "
+                "address (people still sign in and work there)?", pal, default=False):
+            admin_surface = "on_demand"
+        admin_api_port = a("admin_api_port")
+        if admin_api_port is not None and not (1 <= int(admin_api_port) <= 65535 and int(admin_api_port) not in (8000, 2222)):
+            self._fail("--admin-api-port must be a port from 1 to 65535 other than the web (8000) and SFTP (2222) "
+                       "ports inside the container")
+        admin_max_minutes = a("admin_on_demand_max_minutes")
+        if admin_max_minutes is not None and not 1 <= int(admin_max_minutes) <= 120:
+            self._fail("--admin-on-demand-max-minutes must be from 1 to 120")
+        admin_surface_url = (a("admin_surface_url") or "").strip() or None
+        why = admin_surface_url_problem(admin_surface_url)
+        if why:
+            self._fail(why)
+        admin_networks = (a("admin_allowed_networks") or "").strip() or None
+        admin_hosts = (a("admin_allowed_hosts") or "").strip() or None
+        wrong = admin_access_problems({"ADMIN_ALLOWED_NETWORKS": admin_networks, "ADMIN_ALLOWED_HOSTS": admin_hosts})
+        if wrong:
+            self._fail("; ".join(wrong))
+        # On demand: the administration's port on this host's loopback (deploy/docker-compose.admin-on-demand.yml),
+        # free to bind, and the networks it answers, which it never starts without.
+        admin_host = a("admin_host_port")
+        if admin_host is not None and not 1 <= int(admin_host) <= 65535:
+            self._fail("--admin-host-port must be a port from 1 to 65535")
+        if str(admin_surface or "").strip().lower() == "on_demand":
+            inside = int(admin_api_port) if admin_api_port is not None else 8001
+            if interactive and admin_host is None:
+                for _attempt in range(3):
+                    admin_host = prompt_free_port(pal, "Administration (on demand; this host's loopback only)", inside,
+                                                  free_fn=lambda port: port_free(port, ADMIN_BIND))
+                    clash = admin_host_port_clash(admin_host, web_port, sftp_port)
+                    if not clash:
+                        break
+                    print(pal.paint("  %s." % clash, "red"))
+            # The vault container publishes the web port and SFTP's on every interface: the administration's port must
+            # be another, or the container does not start at all.
+            clash = admin_host_port_clash(admin_host if admin_host is not None else inside, web_port, sftp_port)
+            if clash:
+                self._fail("%s with --admin-host-port." % clash)
+            if not admin_networks:
+                admin_networks = "gateway"
+                print(pal.paint("  ADMIN_ALLOWED_NETWORKS=gateway: the administration on demand listens on the "
+                                "container's network address and is never started while that list is empty. This "
+                                "host reaches it through Docker's port publishing (%s:%d only), which arrives from the "
+                                "container's gateway, and gateway allows that alone."
+                                % (ADMIN_BIND, admin_host if admin_host is not None else inside), "cyan"))
+            else:
+                missing = admin_gateway_missing({"ADMIN_SURFACE": "on_demand", "ADMIN_ALLOWED_NETWORKS": admin_networks},
+                                                self._network_gateways)
+                if missing:
+                    print(pal.paint("  Note: %s." % missing, "yellow"))
+            if split:
+                print(pal.paint("  Note: the split layout cannot run the administration on demand: only the "
+                                "one-container layout's launcher does, so admin start is refused there.", "yellow"))
+        else:
+            if admin_host is not None:
+                print(pal.paint("  Note: --admin-host-port is not written: the administration is not served on demand "
+                                "(--admin-surface on_demand).", "yellow"))
+                admin_host = None
+            left = admin_gateway_on_combined_problem({"ADMIN_SURFACE": admin_surface or "combined",
+                                                      "ADMIN_ALLOWED_NETWORKS": admin_networks})
+            if left:
+                print(pal.paint("  Note: %s." % left, "yellow"))
         # What the audit log may record of personal data at most (RECORDING_PRESETS).
         preset, lock_levels = a("recording_preset"), bool(a("lock_recording_levels"))
         if interactive and not preset:
@@ -6291,6 +7329,12 @@ class DockVault:
             print(pal.paint("  Note: %s" % passkey_note, "yellow"))
         # (No deployment of this checkout runs to be asked about the passkeys made elsewhere: there is no .env yet. A
         # re-run and restart say that, _say_sign_in_address.)
+        # The administration's hosts, as the vault reads them (ALLOWED_HOSTS gets each one it would refuse).
+        wrong = admin_access_problems({"ADMIN_ALLOWED_HOSTS": admin_hosts, "ALLOWED_HOSTS": allowed_hosts_value(
+            {"server_name": server, "web_public_address": web_public, "web_host_port": web_port,
+             "admin_allowed_hosts": admin_hosts})})
+        if wrong:
+            self._fail("; ".join(wrong))
 
         return {
             "server_name": server,
@@ -6312,6 +7356,15 @@ class DockVault:
             "sftp_public_port": sftp_public_port,
             # build_env_lines writes it only when SFTP runs and it is pq-required (absent is the default).
             "sftp_kex_policy": kex_policy,
+            # Where the administration is served; build_env_lines writes each only when it is not the default.
+            "admin_surface": admin_surface,
+            "admin_api_port": admin_api_port,
+            "admin_on_demand_max_minutes": admin_max_minutes,
+            "admin_surface_url": admin_surface_url,
+            "admin_allowed_networks": admin_networks,
+            "admin_allowed_hosts": admin_hosts,
+            # Written only on demand, and only when it is not ADMIN_API_PORT's number.
+            "admin_host_port": admin_host,
             # SFTP staging tmpfs size — install-time only (a deploy-time infra knob, not a live
             # limit, so it is not in the Limits menu). --sftp-staging-tmpfs-mb or hand-edit .env.
             "sftp_staging_tmpfs_mb": (getattr(args, "sftp_staging_tmpfs_mb", None) if args else None),
@@ -6625,9 +7678,54 @@ class DockVault:
         return selected
 
     def _dc(self, *args):
-        """docker compose against the root secure shim, anchored to the root .env."""
-        return ["docker", "compose", "--env-file", self._env_path(),
-                "-f", os.path.join(self.root, "docker-compose.secure.yml")] + list(args)
+        """docker compose against the root secure shim, anchored to the root .env. While .env says
+        ADMIN_SURFACE=on_demand, the file that publishes the administration's port on this host's loopback
+        (ADMIN_ON_DEMAND_COMPOSE) is named after it; otherwise the command is the one it always was, so a deployment
+        that serves the administration at its web address publishes nothing more, whatever holds that port."""
+        files = ["-f", os.path.join(self.root, "docker-compose.secure.yml")]
+        on_demand = os.path.join(self.root, *ADMIN_ON_DEMAND_COMPOSE)
+        # Read as Compose reads it (the last line of a name wins), and never refused: a .env that is not UTF-8 text is
+        # read with its stray bytes replaced, so every command that did not read .env before still runs as it did.
+        if admin_on_demand(self._admin_env(lenient=True)) and os.path.isfile(on_demand):
+            files += ["-f", on_demand]
+        return ["docker", "compose", "--env-file", self._env_path()] + files + list(args)
+
+    def _env_text(self, lenient=False):
+        """.env's text ("" when there is none or it cannot be opened). Not UTF-8 text: EnvNotReadable, or with
+        ``lenient`` the text with its undecodable bytes replaced."""
+        try:
+            with open(self._env_path(), "rb") as handle:
+                raw = handle.read()
+        except OSError:
+            return ""
+        try:
+            return decode_env(raw)
+        except EnvNotReadable:
+            if not lenient:
+                raise
+            return raw.decode("utf-8", errors="replace")
+
+    def _admin_env(self, lenient=False):
+        """.env as the administration's helpers read it (admin_env): its administration's lines and published ports as
+        Compose reads them, the last line of a name winning."""
+        return admin_env(self._env_text(lenient=lenient))
+
+    def _admin_published(self, inside):
+        """Where the running `vault` container publishes the administration's port ``inside`` (published_ports)."""
+        return published_ports("vault", inside)
+
+    def _refuse_a_taken_admin_port(self, command):
+        """On demand, before ``command`` takes anything down or starts anything: stop, with setup's words, when the
+        port the vault container publishes the administration on is held by something that is not this deployment.
+        The container would not start at all, and a restart would have taken the running one down first."""
+        env = self._admin_env()
+        if not admin_on_demand(env):
+            return
+        port = admin_host_port(env)
+        if not port_free(port, ADMIN_BIND) and not self._port_is_ours(port):
+            print(self.pal.paint("  %s Nothing was taken down or started by %s." % (ADMIN_PORT_TAKEN % port, command),
+                                 "red"))
+            raise SystemExit(1)
 
     def _network_gateways(self):
         """The gateway address(es) of the deployment's Docker network, or [] when it cannot be read (no
@@ -6792,6 +7890,81 @@ class DockVault:
             return False
         return True
 
+    def _app_running(self):
+        """Whether an app service of the deployment runs now (docker compose ps): True, False, or None when Compose
+        cannot say."""
+        try:
+            r = self._run_dc("ps", "--status", "running", "--services", timeout=60)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if getattr(r, "returncode", 1) != 0:
+            return None
+        running = set((getattr(r, "stdout", "") or "").split())
+        return any(name in running for name, _component in START_CHECK_SERVICES)
+
+    def _refusal_tail(self, action="recreated"):
+        """What a refusal before ``action`` says of the deployment, as it is now."""
+        running = self._app_running()
+        if running:
+            return "Nothing was %s: the deployment keeps running as it is." % action
+        if running is False:
+            return "Nothing was started: the deployment is stopped."
+        return "Nothing was %s or started." % action
+
+    def _refuse_what_the_vault_refuses(self, env=None, tail=None, built=False):
+        """Stop (SystemExit 1, with nothing stopped or recreated) when the image about to start would refuse to start on
+        what Compose gives it: each app service `docker compose config` lists is asked with that service's image and
+        environment (image_start_refusals), so a .env line the vault refuses (DEPLOYMENT_PROFILE=personal beside
+        RUN_SFTP=1, an ADMIN_SURFACE it does not take, ...) is named here, in the vault's own words, rather than by a
+        recreated container that does not start. ``env``: the process environment Compose runs with (update's pull
+        names the new image there). When the image cannot be asked (an image from before the check, Docker cannot
+        run it), it says so and the start goes on as before. ``tail``: the refusal's closing words, or a function that
+        gives them (by default what is true of the deployment now, _refusal_tail). ``built``: the image asked was just built from the checkout, which
+        a refusal then says (it stays built and is not started). A refusal raises StartRefused (exit status 1)."""
+        pal = self.pal
+        try:
+            r = self._run_dc("config", "--format", "json", timeout=120, **({"env": env} if env else {}))
+            listed = json.loads(getattr(r, "stdout", "") or "") if getattr(r, "returncode", 1) == 0 else {}
+            services = listed.get("services")
+        except (OSError, subprocess.SubprocessError, ValueError, TypeError, AttributeError):
+            services = None
+        if not isinstance(services, dict):
+            print(pal.paint("  Could not read the services Compose would start, so the vault was not asked whether "
+                            "it starts on this .env.", "yellow"))
+            return
+        refused, asked = [], 0
+        for name, component in START_CHECK_SERVICES:
+            service = services.get(name)
+            if not isinstance(service, dict):
+                continue
+            asked += 1
+            environment = service.get("environment")
+            why = []
+            answer = image_start_refusals(service.get("image"), environment if isinstance(environment, dict) else {},
+                                          component, why=why)
+            if answer is None:
+                reason = why[0] if why else "it gave no answer"
+                print(pal.paint("  Could not ask %s whether it starts on this .env (%s)." % (
+                    service.get("image") or name, "an image from before that check" if reason == "older image"
+                    else reason), "yellow"))
+                continue
+            refused += [message for message in answer if message not in refused]
+        if not asked:
+            print(pal.paint("  Could not ask the vault whether it starts on this .env: Compose lists none of its "
+                            "services (%s) for it." % ", ".join(name for name, _c in START_CHECK_SERVICES), "yellow"))
+            return
+        if not refused:
+            return
+        for message in refused:
+            print(pal.paint("  The vault would not start: %s" % message, "red"))
+        tail = tail() if callable(tail) else tail
+        print(pal.paint("  " + (tail or self._refusal_tail()), "yellow"))
+        if built:
+            print(pal.paint("  The new image is built but not started: the running containers keep the image they run. "
+                            "A `docker compose up` would meet the same refusal until the .env line named above is "
+                            "fixed.", "yellow"))
+        raise StartRefused()
+
     def _recreate_stack(self, build):
         """Recreate the stack. build=True builds the local Dockerfile (setup / from-source update);
         build=False recreates from the already-present image (the pull-update path - must NOT rebuild,
@@ -6800,11 +7973,23 @@ class DockVault:
         Never for a set whose restore did not finish (RESTORE_INCOMPLETE), whatever asked: every `up` of the stack
         comes here, and each command that starts the set refuses before it changes anything, so this one is the
         backstop (SystemExit, with nothing touched). A restore starts the set it restored only once it has removed
-        that set's marker."""
+        that set's marker.
+
+        Never either over what the vault would refuse to start on (_refuse_what_the_vault_refuses): with build=True the
+        checkout is built first, so that the image asked is the one about to start. A command that asked already,
+        before it changed anything, or that has changed something a refusal must name, says so in _before_recreate."""
         self._refuse_incomplete_restore(None, notes=False)
         if not self._container_logs_readable():
             return False
-        if not self._remove_inactive_profile():
+        try:
+            inactive = profile_reconciliation_args(self._normalize_compose_profile())
+        except (OSError, ValueError):
+            return False
+        if not self._start_checked:
+            if build and not self._build_checkout():
+                return False
+            self._refuse_what_the_vault_refuses(tail=self._refusal_words, built=build)
+        if not self._remove_inactive_profile(inactive):
             return False
         args = ["up", "-d", "--force-recreate", "--remove-orphans"]
         if build:
@@ -6815,19 +8000,21 @@ class DockVault:
             return False
         return getattr(r, "returncode", 1) == 0
 
-    def _remove_inactive_profile(self):
+    def _remove_inactive_profile(self, args=None):
         """Remove only app containers from the profile that is no longer selected.
 
         Compose does not consider services behind an inactive profile to be orphans, so a
         combined-to-split rerun otherwise leaves ``vault`` holding the web/SFTP ports (and the
         reverse transition leaves ``vault-api``/``vault-sftp``). ``compose rm`` stops and removes
         only those inactive app containers; database/cache containers and every named volume stay
-        in place. Fail closed before ``up`` if reconciliation itself fails.
+        in place. Fail closed before ``up`` if reconciliation itself fails. ``args``: the removal, when the caller
+        has already worked it out (and so persisted the profile .env selects).
         """
-        try:
-            args = profile_reconciliation_args(self._normalize_compose_profile())
-        except (OSError, ValueError):
-            return False
+        if args is None:
+            try:
+                args = profile_reconciliation_args(self._normalize_compose_profile())
+            except (OSError, ValueError):
+                return False
         try:
             result = self._run_dc(*args, capture=False, timeout=120)
         except (OSError, subprocess.SubprocessError):
@@ -7181,6 +8368,7 @@ class DockVault:
         archive is plaintext and holds that deployment's ENCRYPTION_KEY."""
         pal = self.pal
         refuse_a_kex_policy_that_is_none(env, pal)
+        refuse_an_admin_surface_that_is_none(env, pal)
         new_id = gen_deployment_id()
         new_prefix = "%s-%s" % (DEFAULT_PROJECT, new_id)
         archived = None if current_env_is_fresh else self._archive_env(volume_prefix(env))
@@ -8316,7 +9504,13 @@ class DockVault:
             return
         print(pal.paint("  Starting the restored deployment ...", "cyan"))
         profiles = self._load_env().get("COMPOSE_PROFILES", "combined")
-        if not self._start_secure_stack():
+        try:
+            started = self._start_secure_stack()
+        except StartRefused:
+            self._say_how_to_finish(marked, carried, finish, rekey, kept_here)
+            self._fail("restored, but the vault refuses to start on the restored .env (the line is named above), so "
+                       "the restored deployment was not started: fix that line, then python dockvault.py start.")
+        if not started:
             self._tail_logs(self._web_service(profiles))
             self._say_how_to_finish(marked, carried, finish, rekey, kept_here)
             self._fail("restored, but the stack did not start - the last log lines are above.")
@@ -8602,11 +9796,13 @@ class DockVault:
                             "is no longer needed\n" % (rekey, kept), "yellow"))
 
     def _load_env(self):
-        """Parse the current .env (best-effort: {} if absent or unreadable)."""
+        """Parse the current .env (best-effort: {} if absent or unreadable). A .env that is not UTF-8 text is
+        EnvNotReadable, which main and the menu say in words."""
         env, env_path = {}, self._env_path()
         try:
             if os.path.exists(env_path):
-                env = parse_env(open(env_path, encoding="utf-8").read())
+                with open(env_path, "rb") as handle:
+                    env = parse_env(decode_env(handle.read()))
         except OSError:
             pass
         return env
@@ -8715,6 +9911,7 @@ class DockVault:
             print(pal.paint("  Cancelled.\n", "yellow"))
             return
         refuse_a_kex_policy_that_is_none(env, pal)
+        refuse_an_admin_surface_that_is_none(env, pal)
         new_id = gen_deployment_id()
         new_prefix = "%s-%s" % (DEFAULT_PROJECT, new_id)
         archived = self._archive_env(volume_prefix(env)) if env else None
@@ -9322,13 +10519,13 @@ class DockVault:
                 % (len(legs), "a release" if len(legs) == 2 else "some releases",
                    " -> ".join(legs)), "cyan"))
 
-        self._offer_chain_key(args, interactive, legs[-1])
+        wrote_key = bool(self._offer_chain_key(args, interactive, legs[-1]))
 
         for index, leg_version in enumerate(legs, start=1):
             leg_tag = leg_version if leg_version.startswith("v") else "v" + leg_version
             if len(legs) > 1:
                 print(pal.paint("\n  Stage %d of %d: %s" % (index, len(legs), leg_tag), "cyan"))
-            if not self._perform_leg(leg_tag, from_source, index, len(legs)):
+            if not self._perform_leg(leg_tag, from_source, index, len(legs), wrote_key=wrote_key):
                 return
 
         healthy = self._wait_secure_healthy(self._load_env().get("COMPOSE_PROFILES", "combined"))
@@ -9341,39 +10538,40 @@ class DockVault:
         """Before a release with the audit log's integrity chain first starts: a chain key of its own. Without
         AUDIT_CHAIN_KEY the chain's key is derived from ENCRYPTION_KEY, which everyone who holds that key holds
         too. Offered with yes as the default answer; --no-chain-key declines (the status then says key-shared).
-        Set later on an install whose chain already runs, the chain moves to it on its own, with a proof."""
+        Set later on an install whose chain already runs, the chain moves to it on its own, with a proof. True when
+        this wrote the key into .env."""
         pal = self.pal
         if (self._load_env().get("AUDIT_CHAIN_KEY") or "").strip():
-            return
+            return False
         try:
             if parse_semver(str(target).lstrip("vV")) < parse_semver("0.34.0"):
-                return
+                return False
         except (TypeError, ValueError):
-            return
+            return False
         if args is not None and getattr(args, "no_chain_key", False):
             print(pal.paint("  AUDIT_CHAIN_KEY left unset: the audit log's chain key is derived from "
                             "ENCRYPTION_KEY (the status shows key-shared).", "yellow"))
-            return
+            return False
         if self._is_locked() or not os.path.exists(self._env_path()):
             self._fail("there is no plaintext .env to write AUDIT_CHAIN_KEY into (unlock it first: python "
                        "dockvault.py unlock). Nothing changed.")
         with self._chain_key_lock("the update"):
-            self._offer_chain_key_held(interactive)
+            return self._offer_chain_key_held(interactive)
 
     def _offer_chain_key_held(self, interactive):
         """The key an update offers, under the key change's lock (see _offer_chain_key): .env read again once the
-        lock is held, and once more after the answer."""
+        lock is held, and once more after the answer. True when it wrote the key."""
         pal = self.pal
         if (self._load_env().get("AUDIT_CHAIN_KEY") or "").strip():
-            return
+            return False
         if interactive and not confirm("Give the audit log's integrity chain a key of its own (AUDIT_CHAIN_KEY, "
                                        "recommended)?", pal, default=True):
             print(pal.paint("  Left unset: the chain's key is derived from ENCRYPTION_KEY.", "yellow"))
-            return
+            return False
         if (self._load_env().get("AUDIT_CHAIN_KEY") or "").strip():
             # Written into .env (by hand) while this waited for its answer: never written over.
             print(pal.paint("  AUDIT_CHAIN_KEY was set in .env meanwhile: left as it is.", "yellow"))
-            return
+            return False
         # On the disk before the deployment starts under it: once the chain has moved to the key, it must be in
         # .env whatever happens to the power.
         failed = self._set_env_key_or_put_back("AUDIT_CHAIN_KEY", "'%s'" % gen_hex(32))
@@ -9384,6 +10582,7 @@ class DockVault:
                 ", nor put .env back as it was (%s): check .env before anything else" % unrestored))
         print(pal.paint("  Wrote AUDIT_CHAIN_KEY to .env (it is in every backup with .env; keep it as you keep "
                         "ENCRYPTION_KEY).", "green"))
+        return True
 
     def _downgrade_blockers(self, target):
         """What the running deployment says stops it going back to `target`: (offered, blockers).
@@ -9416,16 +10615,23 @@ class DockVault:
                 return False, []
         return None, []
 
-    def _perform_leg(self, tag, from_source, index=1, total=1):
+    def _perform_leg(self, tag, from_source, index=1, total=1, wrote_key=False):
         """Move the deployment onto one version and prove it came up before going on.
 
         Returns False when the deployment did not come back. The caller stops there rather than
         continuing to the next leg: a stage that failed leaves the deployment on a REAL release,
         which is a defined state someone can reason about, and stacking the next migration on top
         of a boot that did not finish is how a recoverable problem becomes an unrecoverable one.
+
+        ``wrote_key``: the update wrote AUDIT_CHAIN_KEY into .env before this leg, which a refusal says.
         """
         pal = self.pal
+        key_note = (" AUDIT_CHAIN_KEY, which this update wrote into .env before, stays there: a release with the audit "
+                    "log's chain moves the chain to it on its own, with a proof, at its next start." if wrote_key
+                    else "")
+        changed = []
         if from_source:
+            before = self._checkout_ref()
             print(pal.paint("  git checkout %s + rebuild ..." % tag, "cyan"))
             try:
                 r = subprocess.run(["git", "checkout", tag], cwd=self.root, capture_output=True, text=True, timeout=120)
@@ -9437,8 +10643,13 @@ class DockVault:
             # still names a GHCR reference — and `compose up --build` tags its output with whatever
             # it finds there, so the build would be published-image-shaped: same name and version
             # tag as the release, different contents.
+            if before:
+                changed.append("the checkout is now at %s (it was at %s: git checkout %s goes back)"
+                               % (tag, before, before))
             if uses_release_image(self._load_env()):
+                was = (self._load_env().get("DOCKVAULT_IMAGE") or "").strip()
                 self._set_env_key(self._env_path(), "DOCKVAULT_IMAGE", LOCAL_IMAGE)
+                changed.append("DOCKVAULT_IMAGE in .env is now %s (it was %s)" % (LOCAL_IMAGE, was))
         else:
             image = "%s:%s" % (GHCR_IMAGE, tag)
             print(pal.paint("  pulling %s ..." % image, "cyan"))
@@ -9457,12 +10668,31 @@ class DockVault:
                 self._fail("docker compose pull failed: %s" % exc)
             if pr.returncode != 0:
                 self._fail("docker compose pull failed - is %s published? (or use --source to build)" % image)
+            # The pulled image's own rules, before .env names it: a release that would refuse this .env leaves
+            # DOCKVAULT_IMAGE and the deployment as they were (and says so of a chain key written before).
+            self._refuse_what_the_vault_refuses(env=_pull_env, tail=lambda: "DOCKVAULT_IMAGE in .env was not "
+                                                "changed. " + self._refusal_tail() + key_note)
             self._set_env_key(self._env_path(), "DOCKVAULT_IMAGE", image)
             print(pal.paint("  set DOCKVAULT_IMAGE=%s" % image, "cyan"))
 
+        # The settings .env.example names and .env lacks, before Compose reads .env to start this version: from the
+        # .env.example the checkout holds now (a source leg has just checked out its own), and only after a pull has
+        # succeeded, so that a failed one still leaves .env as it was.
+        added = self._add_example_keys()
+        if added:
+            changed.append(".env gained %s from .env.example" % ", ".join(added))
+
         # from-source rebuilds the local Dockerfile; the pull path recreates from the pulled image
-        # WITHOUT --build (a rebuild would clobber the just-pulled release image with a local build).
-        if not (self._start_secure_stack() if from_source else self._recreate_stack(build=False)):
+        # WITHOUT --build (a rebuild would clobber the just-pulled release image with a local build). A source leg's
+        # check runs after the checkout and the build, so its refusal says what this leg changed and how to go back.
+        tail = None
+        if from_source:
+            def tail():
+                return self._refusal_tail() + key_note + (" This step changed: %s." % "; ".join(changed) if changed
+                                                          else "")
+        with self._before_recreate(tail=tail):
+            up = self._start_secure_stack() if from_source else self._recreate_stack(build=False)
+        if not up:
             self._fail("the stack did not come up after the update - check 'docker compose ... logs'.")
 
         if total == 1:
@@ -9480,6 +10710,49 @@ class DockVault:
             return False
         print(pal.paint("  Stage %d of %d (%s) is up." % (index, total, tag), "green"))
         return True
+
+    def _add_example_keys(self):
+        """Add to the end of .env the settings this checkout's .env.example names and .env lacks
+        (add_missing_example_lines), and say which. Returns the keys added ([] when none: nothing is written, so a
+        second update adds nothing).
+
+        The template is the checkout's, not the one inside the image being pulled: it comes with the compose files
+        Compose reads, so it names every variable they use, which are the ones Compose warns about when .env lacks
+        them; a setting only a newer image reads keeps its default with no line, until the checkout is updated. No
+        .env.example (or .env), or one that cannot be read: nothing is added, and the update goes on."""
+        pal = self.pal
+        path = self._env_path()
+        try:
+            with open(os.path.join(self.root, ".env.example"), "rb") as handle:
+                example = handle.read().decode("utf-8")
+            with open(path, "rb") as handle:
+                before = handle.read()
+            after, added = add_missing_example_lines(before, example, _today())
+        except (OSError, ValueError):           # EnvNotReadable and UnicodeDecodeError are ValueErrors
+            return []
+        if not added:
+            return []
+        try:
+            replace_file_durably(path, after)
+        except OSError as exc:
+            print(pal.paint("  Could not add to .env the settings .env.example names and .env lacks (%s). The update "
+                            "goes on without them." % exc, "yellow"))
+            return []
+        tighten_secret_file(path)
+        import textwrap
+        empty = [key for key, line in added if not line.startswith("#")]
+        shown = [key for key, line in added if line.startswith("#")]
+        print(pal.paint("  Added to the end of .env %d %s that .env.example names and .env did not have (no line "
+                        "already in .env changed):" % (len(added), "setting" if len(added) == 1 else "settings"),
+                        "cyan"))
+        for keys, how in ((empty, "empty, which means the same as no line and stops Docker Compose warning that it "
+                                  "is not set"),
+                          (shown, "commented out, so nothing changes until you remove the #")):
+            if keys:
+                print(textwrap.fill("%s: %s" % (how, ", ".join(keys)), width=110, initial_indent="    ",
+                                    subsequent_indent="      ", break_on_hyphens=False))
+        print("    .env.example says what each one does.")
+        return [key for key, _line in added]
 
     def logs(self, args=None):
         """Guided 'enable authenticated log pull'. The GET /logs endpoint is default-OFF; it needs
@@ -10044,6 +11317,10 @@ class DockVault:
         if (again.get("AUDIT_CHAIN_KEY") or "").strip() != old or volume_prefix(again) != volume_prefix(env):
             self._fail("AUDIT_CHAIN_KEY or VAULT_VOLUME_PREFIX in .env changed while this waited for its "
                        "confirmation: run audit change-key again. Nothing changed.")
+        # Before the old key is set aside and .env is written: the vault must start on .env (the key's value is never
+        # given to the check, so asking now asks what the start after the change will meet).
+        self._refuse_what_the_vault_refuses(tail="Nothing changed: no key was written, and the deployment is as it "
+                                                 "was.")
         kept = None
         if old:
             kept = kept_path
@@ -10089,7 +11366,9 @@ class DockVault:
                        "Before anything else, make AUDIT_CHAIN_KEY in .env that key again, then remove %s."
                        % (why, unrestored, kept, kept))
         print(pal.paint("  Wrote the new AUDIT_CHAIN_KEY (on the disk); recreating the stack ...", "cyan"))
-        if not self._recreate_stack(build=False):
+        with self._before_recreate(checked=True):
+            recreated = self._recreate_stack(build=False)
+        if not recreated:
             if kept is None:
                 self._fail("the stack did not come up with the new key. Once it is up, the audit log's chain "
                            "moves to the new key on its own, with a proof, at the next sealing pass.")
@@ -10562,6 +11841,217 @@ class DockVault:
                 print(pal.paint("  an administrator can confirm it: %s" % ", ".join(
                     server_text(a) for a in c["independent_confirmers"]), "yellow"))
 
+    # --- the administration from the host -------------------------------------------------------------------------
+    # How a start is waited for: replaced in tests, which have no time to spend.
+    _admin_clock = None
+    _admin_sleep = None
+
+    def admin(self, args=None):
+        """The administration from the host. Where the deployment serves it on demand (ADMIN_SURFACE=on_demand): start
+        it for a set time, stop it, and say whether it runs, until when and how to reach it. On any deployment: show
+        where the administration may be reached from (ADMIN_ALLOWED_NETWORKS, ADMIN_ALLOWED_HOSTS and the narrowing
+        administrators set in Settings, Security), and clear that narrowing, confirmed by typing its name. Each runs
+        the host command in the web container (python -m app.core.host_operator); a refusal, the vault's or this
+        tool's before the vault is asked, prints its sentence and exits with status 2."""
+        pal = self.pal
+        interactive = not (args and getattr(args, "non_interactive", False))
+        action = getattr(args, "admin_action", None) if args else None
+        what = getattr(args, "admin_what", None) if args else None
+        minutes = getattr(args, "minutes", None) if args else None
+        typed = getattr(args, "confirm", None) if args else None
+        if what is not None and action != "access":
+            self._admin_refused("%s goes with admin access only (admin access clear). Nothing was done." % what)
+        if action == "access" and what == "clear":
+            action = "access-clear"
+        if minutes is not None and action != "start":
+            self._admin_refused("--minutes goes with admin start only. Nothing was done.")
+        if typed is not None and action != "access-clear":
+            self._admin_refused("--confirm goes with admin access clear only. Nothing was done.")
+        if action is None:
+            if not interactive:
+                self._fail("say what to do: admin start --minutes N, admin stop, admin status, admin access or "
+                           "admin access clear")
+            print(pal.paint("\n  Administration", "cyan"))
+            for i, (_key, label) in enumerate(ADMIN_ACTIONS, 1):
+                print("  %s) %s" % (pal.paint(str(i), "bold"), label))
+            try:
+                choice = parse_menu_choice(input(pal.paint("\nChoose: ", "cyan")), len(ADMIN_ACTIONS))
+            except EOFError:
+                choice = 0
+            if not choice:
+                print(pal.paint("  Left unchanged.\n", "yellow"))
+                return
+            action = ADMIN_ACTIONS[choice - 1][0]
+        if action == "start":
+            self._admin_start(minutes, interactive)
+        elif action == "stop":
+            self._admin_stop()
+        elif action == "status":
+            self._admin_status()
+        elif action == "access":
+            self._show_admin_access(self._admin_ask("admin-access"))
+        elif action == "access-clear":
+            self._admin_access_clear(typed, interactive)
+        else:
+            self._fail("unknown action: %s" % action)
+
+    def _admin_refused(self, text):
+        """A refusal, the vault's or this tool's before the vault is asked: its sentence, and exit status 2, which is
+        the host command's own for a refusal."""
+        print(self.pal.paint("  " + text, "red"))
+        raise SystemExit(2)
+
+    def _admin_ask(self, *tool_args):
+        """The host command's answer to ``tool_args``; a refusal stops with the vault's sentence."""
+        answer = self._run_account_tool(*tool_args)
+        if not answer.get("ok"):
+            self._admin_refused(server_text(answer.get("error")) or "The vault refused it and said no more.")
+        return answer
+
+    def _admin_start(self, minutes, interactive):
+        pal = self.pal
+        env = self._admin_env()
+        ceiling = admin_max_minutes(env)
+        if minutes is None:
+            default = str(min(ADMIN_MINUTES_DEFAULT, ceiling))
+            minutes = ask("For how many minutes (1 to %d)" % ceiling, pal, default) if interactive else default
+        count, problem = admin_minutes(minutes, ceiling)
+        if problem:
+            self._admin_refused(problem)
+        answer = self._admin_ask("admin-surface", "start", "--minutes", str(count))
+        if answer.get("already_running"):
+            print(pal.paint("  It was running already: the run is left as it is (a start does not lengthen it).",
+                            "yellow"))
+        if admin_state_word(answer) == "starting":
+            print("  Starting; waiting for it to serve (at most %d s)..." % ADMIN_START_WAIT_SECONDS)
+            import time
+            answer = admin_wait_until_running(lambda: self._admin_ask("admin-surface", "status"), answer,
+                                              clock=self._admin_clock or time.monotonic,
+                                              sleep=self._admin_sleep or time.sleep)
+        self._admin_show(answer, env)
+        word = admin_state_word(answer)
+        if word == "starting":
+            print(pal.paint("  It is still starting after %d s. Ask again in a moment (python dockvault.py admin "
+                            "status); the container's log has its [admin] lines (docker logs vault)."
+                            % ADMIN_START_WAIT_SECONDS, "yellow"))
+            raise SystemExit(1)
+        if word != "running":
+            print(pal.paint("  It did not start. The container's log has its [admin] lines (docker logs vault).",
+                            "red"))
+            raise SystemExit(1)
+
+    def _admin_stop(self):
+        pal = self.pal
+        answer = self._admin_ask("admin-surface", "stop")
+        word = admin_state_word(answer)
+        if word == "off":
+            print(pal.paint("  The administration is off. Its sessions end with it.", "green"))
+        elif word == "stopping":
+            print(pal.paint("  The administration is stopping: the stop was taken and it closes within seconds "
+                            "(python dockvault.py admin status). Its sessions end with it.", "yellow"))
+        else:
+            self._admin_show(answer, self._admin_env())
+
+    def _admin_status(self):
+        env = self._admin_env()
+        self._admin_show(self._admin_ask("admin-surface", "status"), env)
+
+    def _admin_show(self, answer, env):
+        """The host command's answer in words; while it runs, how to reach it, from where the running container
+        publishes it (never only from what .env says)."""
+        pal = self.pal
+        word = admin_state_word(answer)
+        colour = {"running": "green", "off": "cyan"}.get(word, "yellow")
+        print(pal.paint("  The administration is %s." % admin_state_text(answer), colour))
+        inside = answer.get("port")
+        wanted = _port_or(str(env.get("ADMIN_API_PORT") or "").strip() or None, 8001)
+        if isinstance(inside, int) and inside != wanted:
+            print(pal.paint("  The running vault listens on port %d inside the container, and .env says %d: the "
+                            "publish follows .env at the next start (python dockvault.py restart)."
+                            % (inside, wanted), "yellow"))
+        missing = admin_gateway_missing(env, self._network_gateways)
+        if missing:
+            print(pal.paint("  %s." % missing, "yellow"))
+        if word != "running":
+            return
+        bound = self._admin_published(inside if isinstance(inside, int) else wanted)
+        loopback = [port for address, port in (bound or []) if address == ADMIN_BIND]
+        if bound is not None and not loopback:
+            print(pal.paint("  The running vault container does not publish it on this server's loopback: it was "
+                            "started by a compose command that did not name deploy/docker-compose.admin-on-demand.yml, "
+                            "so nothing reaches it. Run python dockvault.py restart, which names that file.", "red"))
+            return
+        self_signed = cert_self_issued(os.path.join(self._certs_dir(), "cert.pem"))
+        for line in admin_reach_lines(env, loopback[0] if loopback else admin_host_port(env), published=bool(loopback),
+                                      self_signed=self_signed):
+            print("  " + line)
+
+    def _admin_status_quietly(self):
+        """What the running deployment says of the administration on demand (the host command's status), as (text,
+        colour) for `status`, or None when it cannot be asked (nothing running, an image from before it). Asked for a
+        line of status only, so nothing here fails the command that asks."""
+        try:
+            for service in ("vault", "vault-api"):
+                r = self._run_dc("exec", "-T", service, "python", "-m", "app.core.host_operator", "status",
+                                 timeout=60)
+                answer = parse_operator_answer(getattr(r, "stdout", ""))
+                if answer is not None:
+                    return admin_status_line(answer)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return None
+
+    def _show_admin_access(self, answer):
+        """The host command's admin-access answer in words: the .env lists, the narrowing in force, a stored narrowing
+        that does not apply (a lock sets it aside), and what the vault says of it at its start."""
+        pal = self.pal
+
+        def listed(values, empty):
+            if values is None:
+                return empty
+            items = [server_text(v) for v in (values if isinstance(values, list) else [values]) if v not in (None, "")]
+            return ", ".join(items) if items else empty
+        env_lists = answer.get("deployment") or {}
+        narrowed = answer.get("narrowing") or {}
+        stored = answer.get("stored") or {}
+        locked = answer.get("locked") or {}
+        print(pal.paint("\n  Where the administration may be reached from", "cyan"))
+        print("  .env ADMIN_ALLOWED_NETWORKS:   %s" % listed(env_lists.get("networks"), "any network (empty)"))
+        print("  .env ADMIN_ALLOWED_HOSTS:      %s" % listed(env_lists.get("hosts"), "any host (empty)"))
+        print("  Narrowed in Settings, Security: networks %s; hosts %s"
+              % (listed(narrowed.get("networks"), "not narrowed"), listed(narrowed.get("hosts"), "not narrowed")))
+        for key in ("networks", "hosts"):
+            if listed(stored.get(key), "") and locked.get(key):
+                print(pal.paint("  The narrowing of %s stored (%s) is set aside while SETTINGS_LOCKED_KEYS locks it; "
+                                "it applies again when the lock is lifted." % (key, listed(stored.get(key), "")),
+                                "yellow"))
+        for warning in answer.get("warnings") or []:
+            print(pal.paint("  Warning: %s" % server_text(warning), "yellow"))
+        print("  From outside, every administration address answers as if it did not exist, and Activity records the "
+              "attempt.\n")
+
+    def _admin_access_clear(self, typed, interactive):
+        pal = self.pal
+        if typed is None:
+            if not interactive:
+                self._admin_refused("Type --confirm %s to clear where the administration can be reached from. "
+                                    "Nothing was cleared." % CLEAR_ADMIN_ACCESS)
+            self._show_admin_access(self._admin_ask("admin-access"))
+            print("  This removes the narrowing administrators set in Settings, Security (both lists), whatever "
+                  "SETTINGS_LOCKED_KEYS says; the .env lists stay as they are. Every administrator is told, and it "
+                  "is recorded as the host operator's change.")
+            typed = ask("Type %s to clear it" % CLEAR_ADMIN_ACCESS, pal)
+        if str(typed).strip() != CLEAR_ADMIN_ACCESS:
+            self._admin_refused("Not confirmed: type %s exactly. Nothing was cleared." % CLEAR_ADMIN_ACCESS)
+        done = self._admin_ask("clear-admin-access", "--confirm", CLEAR_ADMIN_ACCESS)
+        cleared = [server_text(c) for c in (done.get("cleared") or [])]
+        if cleared:
+            print(pal.paint("  Cleared the narrowing of %s. Every administrator was told; the web processes take it "
+                            "up within seconds, with no restart." % " and ".join(cleared), "green"))
+        else:
+            print(pal.paint("  " + (server_text(done.get("message")) or "Nothing was narrowed, so nothing was "
+                                                                       "cleared."), "yellow"))
+
     def cases(self, args=None):
         """Compliance access from the host: approve an auditor right or a case when no administrator is
         independent enough to (the approval is recorded as the host operator's), revoke a right, or list what is
@@ -10726,6 +12216,8 @@ class DockVault:
                 self.handler(MENU[choice - 1][0])()
             except StoppedBySignal:
                 raise           # a hangup, kill or timeout ends the session; it is not a handler's error
+            except EnvNotReadable as exc:
+                print(self.pal.paint("ERROR: %s" % exc, "red"))
             except SystemExit:
                 # a handler's _fail (e.g. a bad repoint selection or Docker briefly down) reports its
                 # own error; in the menu loop that shouldn't end the whole session - back to the menu.
@@ -10769,6 +12261,31 @@ def build_parser():
                          "false (streaming, the default, never stages); then it also caps the SFTP upload "
                          "size and counts toward the SFTP container's memory limit")
     sp.add_argument("--enable-sftp", dest="enable_sftp", action="store_true", help="also serve SFTP")
+    sp.add_argument("--admin-surface", dest="admin_surface", choices=ADMIN_SURFACES,
+                    help="where the administration is served: combined (the default) serves it at the web address "
+                         "with everything else; on_demand never serves it there (every administration address "
+                         "answers 404, and an administrator works there as a user): it is run from this host for "
+                         "a set time. Changing it later signs everyone out at the next start")
+    sp.add_argument("--admin-api-port", dest="admin_api_port", type=int,
+                    help="the port inside the container the administration listens on while it runs on demand "
+                         "(8001 by default)")
+    sp.add_argument("--admin-host-port", dest="admin_host_port", type=int,
+                    help="on demand: the port on this host's loopback (127.0.0.1 only) the administration is "
+                         "published on while it runs (the same as --admin-api-port by default); written as "
+                         "ADMIN_HOST_PORT")
+    sp.add_argument("--admin-on-demand-max-minutes", dest="admin_on_demand_max_minutes", type=int,
+                    help="the longest the administration may run on demand at a time, 1 to 120 minutes (120 by "
+                         "default)")
+    sp.add_argument("--admin-surface-url", dest="admin_surface_url",
+                    help="the address of the administration (https://admin.example.com), for the web app to show "
+                         "administrators a link to it")
+    sp.add_argument("--admin-allowed-networks", dest="admin_allowed_networks",
+                    help="addresses and ranges the administration may be reached from, comma-separated "
+                         "(192.0.2.0/24,2001:db8::/32); empty allows any. The client address is the one "
+                         "TRUSTED_PROXIES decides")
+    sp.add_argument("--admin-allowed-hosts", dest="admin_allowed_hosts",
+                    help="host names (or *.example.com) the administration answers to, comma-separated; each "
+                         "must also be in ALLOWED_HOSTS when that is set")
     sp.add_argument("--sftp-kex-policy", dest="sftp_kex_policy", choices=SFTP_KEX_POLICIES,
                     help="how SFTP agrees the keys that encrypt a connection: default agrees the hybrid "
                          "post-quantum exchange with every client that lists it first (the client's order "
@@ -10903,6 +12420,20 @@ def build_parser():
     ac.add_argument("--temporary-password", dest="temporary_password", action="store_true",
                     help="reset-password: set a temporary password instead of creating a reset link")
     ac.add_argument("--non-interactive", dest="non_interactive", action="store_true", help="use flags, never prompt")
+
+    ad = parsers["admin"]
+    ad.add_argument("admin_action", nargs="?", choices=("start", "stop", "status", "access"),
+                    help="start: run the administration on demand for --minutes N; stop: end it now; status: whether "
+                         "it runs, until when, and how to reach it; access: where the administration may be reached "
+                         "from (with clear: remove the narrowing set in Settings, Security)")
+    ad.add_argument("admin_what", nargs="?", choices=("clear",),
+                    help="access clear: remove the narrowing administrators set in Settings, Security")
+    ad.add_argument("--minutes", dest="minutes",
+                    help="start: for how long, 1 to ADMIN_ON_DEMAND_MAX_MINUTES as .env says (asked, 30 by default)")
+    ad.add_argument("--confirm", dest="confirm",
+                    help="access clear: the word %s typed again; nothing is cleared unless it matches"
+                         % CLEAR_ADMIN_ACCESS)
+    ad.add_argument("--non-interactive", dest="non_interactive", action="store_true", help="use flags, never prompt")
 
     cs = parsers["cases"]
     cs.add_argument("--action", dest="case_action", choices=[k for k, _ in CASE_ACTIONS],
@@ -11043,7 +12574,11 @@ def main(argv=None):
         handler = app.handler(args.command)
         if handler is None:  # unreachable via argparse, but fail loud if the menu/parser drift
             parser.error("unknown command: %s" % args.command)
-        handler(args)
+        try:
+            handler(args)
+        except EnvNotReadable as exc:
+            print(pal.paint("ERROR: %s" % exc, "red"))
+            return 2
         return 0
     app.run_menu()
     return 0

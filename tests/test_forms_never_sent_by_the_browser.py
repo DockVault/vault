@@ -71,7 +71,7 @@ def test_every_form_on_the_page_says_post():
     page = _page()
     # The parser saw every form the file has (no form hidden from it by odd markup).
     assert len(page.forms) == len(re.findall(r"<form\b", INDEX, re.IGNORECASE))
-    assert len(page.forms) >= 17
+    assert len(page.forms) >= 16          # the page's forms, the unreachable add-permission one gone
     without = [f.get("id") for f in page.forms if (f.get("method") or "").lower() != "post"]
     assert without == [], f"forms the browser would send as a GET: {without}"
     # None of them names somewhere else to send to.

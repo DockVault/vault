@@ -390,6 +390,14 @@ class ApiClient:
         self._renew_before_expiry = renew_before_expiry
         self._credentials = None
         self._last_renew_at = None
+        # On a deployment whose web address serves people alone (see that section below): the administration's
+        # address, and this client there once a request needs it.
+        self.admin_url = ADMIN_SURFACE_URL
+        self._administration = None
+        self._findable = False
+        self._second_factor = None              # (username, password, recovery codes): see second_factor_held
+        self._steps_up = {}                     # a receipt earned here -> the step-up that earned it (see below)
+        self._receipts_there = {}               # a receipt earned here -> the same one earned there
 
     # -- auth -------------------------------------------------------------
     def login(self, username: str, password: str):
@@ -404,6 +412,14 @@ class ApiClient:
         self.user = data.get("user")
         self._credentials = (username, password)
         self.session.headers.update({"Authorization": f"Bearer {self.token}"})
+        self._administration = None             # signed in anew: at the administration too, when next needed
+        if (self.user or {}).get("role") == "admin" and self._serves_the_administration_elsewhere():
+            # An administrator signs in at the administration at once, as it signs in here: an authenticator it
+            # enrolls later is then asked for neither here nor there (see administration).
+            try:
+                self.administration()
+            except Exception:  # noqa: BLE001 -- tried again on the first request that needs it
+                self._administration = None
         return data
 
     def _token_claims(self) -> dict:
@@ -475,24 +491,185 @@ class ApiClient:
         return path if path.startswith("http") else f"{self.base_url}{path}"
 
     def get(self, path, **kw):
+        side = self._administration_side("get", path, kw)
+        if side is not None:
+            return side.get(path, **kw)
         self._renew_if_stale()
         return self.session.get(self._url(path), timeout=30, **kw)
 
     def post(self, path, **kw):
+        side = self._administration_side("post", path, kw)
+        if side is not None:
+            return in_force_at_the_web_address(side.post(path, **kw), kw)
         self._renew_if_stale()
-        return self._answered("post", path, 60, kw)
+        return self._noted_step_up(path, kw, self._answered("post", path, 60, kw))
 
     def put(self, path, **kw):
+        side = self._administration_side("put", path, kw)
+        if side is not None:
+            return in_force_at_the_web_address(side.put(path, **kw), kw)
         self._renew_if_stale()
         return self._answered("put", path, 30, kw)
 
     def patch(self, path, **kw):
+        side = self._administration_side("patch", path, kw)
+        if side is not None:
+            return in_force_at_the_web_address(side.patch(path, **kw), kw)
         self._renew_if_stale()
         return self._answered("patch", path, 30, kw)
 
     def delete(self, path, **kw):
+        side = self._administration_side("delete", path, kw)
+        if side is not None:
+            return side.delete(path, **kw)
         self._renew_if_stale()
         return self._answered("delete", path, 30, kw)
+
+    # -- a deployment whose web address serves people alone (see that section below) ----------------
+    def _serves_the_administration_elsewhere(self) -> bool:
+        """Whether this client is of the web address of a deployment whose administration has its own address."""
+        return deployment_kind() == PERSONAL and bool(self.admin_url) and self.base_url.rstrip("/") != self.admin_url
+
+    def _administration_side(self, verb, path, kw):
+        """The client that sends this request at the administration's address, or None to send it here. Only on
+        such a deployment, only from a client of the web address, and only a request for the administration. A
+        receipt it carries that was earned here is replaced by the same one earned there."""
+        if not self._serves_the_administration_elsewhere():
+            return None
+        administrator = (self.user or {}).get("role") == "admin"
+        if not (request_is_for_the_administration(verb, path, kw)
+                or administrator and (asks_about_another_account(verb, path, self.user)
+                                      or administrator_acts_there())):
+            return None
+        side = self.administration()
+        headers = kw.get("headers") or {}
+        there = self._earned_there(side, headers.get("X-Second-Factor"))
+        if there is not None:
+            kw["headers"] = {**headers, "X-Second-Factor": there}
+        return side
+
+    def _noted_step_up(self, path, kw, answer):
+        """A step-up a person answered here for an action that is not the administration's alone (account.*): its
+        receipt is spent where the request that carries it goes, here or at the administration (the matrix of
+        second factors is the administration's), and a receipt is good only in the session that earned it. How it
+        was earned is noted, so the same step-up can be answered there when the receipt is sent there
+        (_earned_there). Not for a code from the authenticator, which may be given once."""
+        from urllib.parse import urlsplit
+        body = kw.get("json") or {}
+        if (answer.status_code == 200 and urlsplit(path).path == "/auth/second-factor/step-up"
+                and self._serves_the_administration_elsewhere() and isinstance(body, dict)
+                and (body.get("method") == "recovery"
+                     or (body.get("method") in (None, "password") and body.get("password")))):
+            receipt = (answer.json() or {}).get("receipt")
+            if receipt:
+                self._steps_up[receipt] = body
+        return answer
+
+    def _earned_there(self, side, receipt):
+        """The receipt to send at the administration in place of ``receipt``, earned here: the same step-up answered
+        there, with the password again or with the next of the test's own recovery codes, or None. Only when the
+        receipt goes there: one action holds one live receipt an account, so earning it there ends the one earned
+        here."""
+        if receipt in self._receipts_there:
+            return self._receipts_there[receipt]
+        body = self._steps_up.pop(receipt, None) if receipt else None
+        if body is None or side is None:
+            return None
+        if body.get("method") == "recovery":
+            codes = self._second_factor[2] if self._second_factor else None
+            # Each such receipt costs the test two codes, one here and one there: codes running low are replaced
+            # first, here, before the one there is earned (a step-up here for account.second_factor would end it).
+            # The code the test took for this receipt is spent already, and step_up_receipt sends one as it takes it.
+            if codes:
+                self._keep_codes_up(codes)
+            code = self.a_code_of_the_suites_own(codes)
+            if code is None:
+                return None
+            body = {**body, "code": code}
+        before = step_up_entries((self.user or {}).get("id"))
+        there = side.post("/auth/second-factor/step-up", json=body)
+        if there.status_code != 200:
+            return None
+        give_back_a_step_up((self.user or {}).get("id"), before)
+        self._receipts_there[receipt] = there.json().get("receipt")
+        return self._receipts_there[receipt]
+
+    def administration(self):
+        """This client at the administration's address: signed in there with its own credentials on the first
+        request that needs it, or not signed in, carrying the token it carries, if it has no credentials. None when
+        the administration refuses its sign-in (a person who administers nothing) or asks for a second factor
+        (the client holds none): its requests then stay at the web address, which answers them as it answers
+        anyone there."""
+        if self._administration is None:
+            side = _AdministrationClient(self, renew_before_expiry=self._renew_before_expiry)
+            held = self._second_factor
+            credentials = self._credentials or (held[:2] if held else None)
+            # One its sign-in answered as no administrator is asked of only if the administration's rule lets them in:
+            # a sign-in refused there counts against the address every sign-in of the suite comes from.
+            if credentials and (self.user or {}).get("role") != "admin" \
+                    and self._serves_the_administration_elsewhere() \
+                    and may_use_the_administration(credentials[0]) is False:
+                side = _NOT_ADMITTED
+            elif credentials and not side.sign_in(*credentials, recovery_codes=held[2] if held else None):
+                side = _NOT_ADMITTED
+            self._administration = side
+        side = self._administration
+        if side is _NOT_ADMITTED:
+            return None
+        if not side._credentials:
+            carried = self.session.headers.get("Authorization")
+            if carried:
+                side.session.headers["Authorization"] = carried
+            else:
+                side.session.headers.pop("Authorization", None)
+        return side
+
+    def sign_in_at_the_administration_now(self):
+        """Where the administration is served at an address of its own, sign this client in there now, not at the
+        first request that needs it: one who signs in where both are served holds one session for both from that
+        moment, and a test may change the account afterwards in a way that would refuse a sign-in made later. Changes
+        nothing elsewhere."""
+        if self._serves_the_administration_elsewhere():
+            self.administration()
+
+    LOW_ON_CODES = 4
+
+    def a_code_of_the_suites_own(self, codes):
+        """The next of ``codes`` (this client's account's recovery codes, the test's own list), or None when there is
+        none, for a sign-in or a step-up at the administration's address: one made where both are served does not
+        happen, and the test counted its codes without it (see _keep_codes_up)."""
+        return codes.pop(0) if codes else None
+
+    def _keep_codes_up(self, codes):
+        """With LOW_ON_CODES or fewer of ``codes`` left, replace the account's codes (POST
+        /users/me/second-factor/recovery/regenerate, its step-up answered with one of them), in the same list, so the
+        suite's own (a_code_of_the_suites_own) leave the test at least as many as it would have had. Only when this
+        client was just signed in with one of them or just enrolled, so no code the test has taken is still to be
+        sent: one replaced would no longer be good. Codes that cannot be replaced stay as they were."""
+        if not codes or len(codes) > self.LOW_ON_CODES:
+            return
+        before = step_up_entries((self.user or {}).get("id"))
+        step = self.session.post(self._url("/auth/second-factor/step-up"), timeout=30, json={
+            "action": "account.second_factor", "method": "recovery", "code": codes[0]})
+        if step.status_code != 200:
+            return
+        give_back_a_step_up((self.user or {}).get("id"), before)
+        codes.pop(0)
+        new = self.session.post(self._url("/users/me/second-factor/recovery/regenerate"), timeout=30,
+                                headers={"X-Second-Factor": step.json().get("receipt") or ""})
+        if new.status_code == 200 and new.json().get("recovery_codes"):
+            codes[:] = new.json()["recovery_codes"]
+
+    def second_factor_held(self, username, password, recovery_codes):
+        """This client's account (``username``, ``password``) now holds an authenticator whose recovery codes are
+        ``recovery_codes``: the test's own list, so a code spent here is gone from it too. Enrolling one, or
+        signing in again with one, ends the account's other sessions, the administration's among them, which is
+        signed in again, with one of those codes, when next needed. Read nowhere else: on a deployment that serves
+        the administration at the web address, this changes nothing."""
+        self._second_factor = (username, password, recovery_codes)
+        self._administration = None
+        if self._serves_the_administration_elsewhere():
+            self._keep_codes_up(recovery_codes)
 
     # -- the mail server settings' step-up ---------------------------------
     # Changing or testing the mail server settings asks for the administrator's password every time (the
@@ -562,7 +739,7 @@ class ApiClient:
         other = self.create_user(role="admin")
         done = False
         try:
-            second = ApiClient(self.base_url)
+            second = self.clone_anonymous()
             second.login(other["_username"], other["_password"])
             answer = getattr(second, verb)(path, **kw)
             done = True
@@ -603,6 +780,8 @@ class ApiClient:
         passing ``email=None`` silently got a generated address instead -- and would have passed
         just as happily with optional-email support removed entirely.
         """
+        if deployment_kind() == PERSONAL:
+            return invite_person(self, username, email, password, role)
         username = username or unique("user")
         body = {
             "username": username,
@@ -618,12 +797,2214 @@ class ApiClient:
         r = self.post("/users", json=body)
         r.raise_for_status()
         out = r.json()
+        _record_made_account(self, out["id"], body["username"], out)
         out["_password"] = body["password"]  # remember for login tests
         out["_username"] = body["username"]
         return out
 
     def delete_user(self, user_id):
-        return self.post(f"/users/{user_id}/delete")
+        if deployment_kind() == PERSONAL:
+            return delete_person(self, user_id)            # crosses the account off itself
+        answer = self.post(f"/users/{user_id}/delete")
+        _forget_made_account(self, user_id, answer)
+        return answer
+
+
+# ---------------------------------------------------------------------------
+# A deployment whose web address serves people alone.
+# ---------------------------------------------------------------------------
+# On a deployment run with DEPLOYMENT_PROFILE=personal and ADMIN_SURFACE=on_demand, the web address (BASE_URL)
+# serves the user surface: no route of the administration answers there, and an administrator who signs in there
+# acts as a person. The administration answers only at an address of its own while the server's operator runs it
+# (VAULT_ADMIN_SURFACE_URL), and people arrive by an invitation made on the host, never by POST /users.
+#
+# The suite's fixtures follow the stack they are given. Its kind is read from the stack, never from a flag a
+# default run could set by mistake: the web address says ``surface: user`` at GET /info AND the run was given the
+# administration's address. Either alone is a default deployment, and the fixtures work as they always did. On such
+# a deployment:
+#
+# - a client of the web address sends each request for a route of the administration (app/core/surfaces.py), and
+#   each step-up for one of its actions (whose receipt is spent there), to VAULT_ADMIN_SURFACE_URL, signed in there
+#   with its own credentials; every other request goes to the web address, where an administrator acts as a person.
+#   A client the administration does not let sign in (a person who administers nothing) keeps sending them to the
+#   web address, and a client not signed in sends them to the administration as it is;
+# - ``create_user`` invites the person from the host (python -m app.core.host_operator invite, in the container
+#   VAULT_API_CONTAINER), accepts the invitation at the web address, makes the person a contact of the client that
+#   made them (people share with their contacts alone there), and gives a role other than ``user`` at the
+#   administration; ``delete_user`` deletes the person with the host command (delete-person);
+# - a client whose account holds an authenticator (second_factor_held, called where a test enrolls one or signs
+#   in with a code) signs in at the administration with one of the test's own recovery codes;
+# - the people the suite makes, and the administrator, are given from the host what a default deployment gives
+#   everyone (HOST_GRANTS): both extras, and room for the vaults, the bytes and the largest file (MAX_FILE_SIZE_MB,
+#   the most any file may be) a test makes. The profile's own
+#   per-person defaults are what the tests listed in PERSONAL_SKIPS, and tests/test_ui_personal_profile.py, are
+#   about.
+PERSONAL = "personal"
+DEFAULT = "default"
+ADMIN_SURFACE_URL = (os.environ.get("VAULT_ADMIN_SURFACE_URL") or "").strip().rstrip("/")
+API_CONTAINER = os.environ.get("VAULT_API_CONTAINER", "vault-api")
+REDIS_CONTAINER = os.environ.get("VAULT_REDIS_CONTAINER", "vault-redis")
+HOST_INVITE_HOURS = "24"
+HOST_GRANTS = ("zero-knowledge=on", "public-links=on", "vaults=100000", "storage-gb=1000", "file-size-mb=10240")
+# The step-ups of the administration's actions (app/core/second_factor_actions.py).
+ADMINISTRATION_STEP_UPS = ("admin.", "compliance.")
+
+
+def read_deployment_kind(base_url, admin_url, get=requests.get) -> str:
+    """PERSONAL when the web address at ``base_url`` serves the user surface (GET /info says ``surface: user``) and
+    ``admin_url`` names the administration's address; DEFAULT otherwise. Without ``admin_url`` nothing is asked: a
+    default run sends no request it did not send before. A web address that does not answer /info is DEFAULT, and
+    the live tests then skip or fail as they did before."""
+    if not admin_url:
+        return DEFAULT
+    try:
+        info = get(f"{base_url}/info", timeout=10).json()
+    except Exception:  # noqa: BLE001 -- no answer: nothing to follow
+        return DEFAULT
+    return PERSONAL if isinstance(info, dict) and info.get("surface") == "user" else DEFAULT
+
+
+_DEPLOYMENT_KIND = {}
+
+
+def deployment_kind() -> str:
+    """The kind of the stack under test (read_deployment_kind), read once a run."""
+    if "kind" not in _DEPLOYMENT_KIND:
+        _DEPLOYMENT_KIND["kind"] = read_deployment_kind(BASE_URL, ADMIN_SURFACE_URL)
+    return _DEPLOYMENT_KIND["kind"]
+
+
+def personal() -> bool:
+    """Whether the stack under test is a personal deployment (DEPLOYMENT_PROFILE=personal). A test one step of which
+    is answered otherwise there asserts that answer at that step, and runs the rest as it is."""
+    return deployment_kind() == PERSONAL
+
+
+# What a personal deployment answers at such a step, as the app words it (app/core/deployment_profile.py,
+# app/core/access_notices.py).
+TEMPORARY_CREDENTIALS_OFF = "Temporary credentials are not offered on this deployment"
+LIMITS_SET_FROM_THE_HOST = "a person's limits and extras are set from the host"
+MAKER_NOT_RECORDED = "who created it is not recorded"
+PASSWORD_THEIR_OWN = "its password is their own"
+SHARED_ONE_BY_ONE = "Here people are shared with one by one, through their contacts"   # app/core/contacts.py
+
+
+def to_its_people(body, *people):
+    """A share's body (POST /shares) as the deployment takes it. A share to anyone inside who has its link
+    (claim_audience anyone_internal) is one where that is offered; where a share names its people one by one
+    (a personal deployment: share_with_contacts_only), it names ``people`` (ids of the people the test has claim
+    it, each a contact of its maker as the suite makes people) instead. Its link is minted all the same, so a
+    claim by the link works for them as it does for anyone inside elsewhere. Any other body is returned as it is."""
+    if not personal() or body.get("claim_audience") != "anyone_internal":
+        return body
+    assert people, "a share that names its people names at least one"
+    return {**body, "claim_audience": "users", "audience_user_ids": [str(person) for person in people]}
+
+
+def audiences_of_a_tag(*allowed):
+    """A share tag's allowed_audiences: ``allowed``, and, where a share names its people one by one, the people
+    (users) as well when it allows anyone inside who has the link, so to_its_people's share of it is allowed."""
+    allowed = list(allowed)
+    if personal() and "anyone_internal" in allowed and "users" not in allowed:
+        allowed.append("users")
+    return allowed
+
+
+def refused_by_link_where_shared_one_by_one(maker, body):
+    """On a personal deployment, the answer to ``maker``'s share of ``body`` to anyone inside who has its link:
+    refused (403), as the app words it. Asserts both; elsewhere does nothing."""
+    if not personal():
+        return
+    refused = maker.post("/shares", json={**body, "claim_audience": "anyone_internal"})
+    assert refused.status_code == 403 and SHARED_ONE_BY_ONE in refused.text, refused.text
+
+
+def kept_out_of_the_administration(client, answer):
+    """On a personal deployment, ``answer`` to a request of the administration's that ``client`` sent: the
+    administration did not let its account in (it may not act there), so the request stayed at the web address,
+    which serves no route of the administration (404). Asserts both."""
+    assert client.administration() is None, "the administration let in an account that may not act there"
+    assert answer.status_code == 404 and answer.json().get("detail") == "Not Found", answer.text
+
+
+_ROUTE_PATTERNS = []
+
+
+def route_is_administration(method: str, path: str) -> bool:
+    """Whether ``method`` ``path`` (a path as sent, or a full address) is a route of the administration
+    (app/core/surfaces.py), judged as the web app's own split judges it: the declared route the path meets, the one
+    with the fewest named parts where several do (as /users/me before /users/{user_id})."""
+    import re
+    from urllib.parse import urlsplit
+    from app.core import surfaces
+    if not _ROUTE_PATTERNS:
+        for key, surface in surfaces.ROUTES.items():
+            verb, declared = key.split(" ", 1)
+            pattern = "".join("[^/]+" if part.startswith("{") else re.escape(part)
+                              for part in re.split(r"(\{[^}]+\})", declared))
+            _ROUTE_PATTERNS.append((verb, re.compile(pattern), declared.count("{"), surface))
+    bare = urlsplit(path).path
+    met = sorted((named, surface) for verb, pattern, named, surface in _ROUTE_PATTERNS
+                 if verb == method.upper() and pattern.fullmatch(bare))
+    return bool(met) and met[0][1] == surfaces.ADMIN
+
+
+# The administration's own rule for who may sign in there (app/core/admin_run.py: may_sign_in), asked of the database
+# in the web container as the administration's process asks it, for a username: "yes", "no" or "unknown". Nothing is
+# written: the session is rolled back.
+_MAY_SIGN_IN_THERE = """
+import sys
+from app.core import admin_run
+from app.core.database import SessionLocal
+from app.core.models import User
+admin_run.signs_in_managers_only = lambda: True
+db = SessionLocal()
+try:
+    user = db.query(User).filter(User.username == sys.argv[1]).one_or_none()
+    print("unknown" if user is None else ("yes" if admin_run.may_sign_in(db, user) else "no"))
+finally:
+    db.rollback()
+    db.close()
+"""
+
+
+def may_use_the_administration(username):
+    """Whether the administration would let ``username`` sign in (an administrator, the holder of a grant to view or
+    manage users, an auditor whose right is in force, or the holder of a suspended right who may confirm it again),
+    by its own rule: True or False, or None when that cannot be told (no such username, or no answer)."""
+    done = subprocess.run(["docker", "exec", "-i", API_CONTAINER, "python", "-", username], input=_MAY_SIGN_IN_THERE,
+                          capture_output=True, text=True, timeout=60)
+    answer = (done.stdout or "").strip().splitlines()[-1:] if done.returncode == 0 else []
+    return {"yes": True, "no": False}.get(answer[0] if answer else None)
+
+
+# Set in host_command's answer when the host command did not run to an answer of its own: docker or the exec
+# failed, or it printed no JSON line. No answer of the command carries it.
+HOST_COMMAND_DID_NOT_RUN = "_host_command_did_not_run"
+
+
+def host_command(*args):
+    """Run the host command (python -m app.core.host_operator) in the web container: (its exit status, the JSON
+    line it answered). When it answered none, {"ok": False, "error": what docker or the command printed,
+    HOST_COMMAND_DID_NOT_RUN: True}."""
+    done = subprocess.run(["docker", "exec", "-i", API_CONTAINER, "python", "-m", "app.core.host_operator", *args],
+                          capture_output=True, text=True, timeout=180)
+    lines = (done.stdout or "").strip().splitlines()
+    try:
+        answer = json.loads(lines[-1]) if lines else {}
+    except ValueError:
+        answer = {}
+    if not answer:
+        answer = {"ok": False, "error": (done.stderr or done.stdout or "")[-800:], HOST_COMMAND_DID_NOT_RUN: True}
+    return done.returncode, answer
+
+
+def step_up_entries(user_id) -> set:
+    """The entries of the account ``user_id``'s sf_step_up windows (app/api/api_server.py), as "<key> <member>":
+    each step-up charged adds one, under a name of its own. Empty for no account."""
+    if not user_id:
+        return set()
+    return _window_entries([f"sf_step_up:*:{user_id}"])
+
+
+def _window_entries(patterns) -> set:
+    """The members of every Redis sorted set (a rate limiter's window) whose key matches one of ``patterns``, as
+    "<key> <member>"."""
+    listed = " ; ".join(f"for k in $(redis-cli --scan --pattern '{pattern}'); do "
+                        f"redis-cli zrange \"$k\" 0 -1 | while read -r m; do echo \"$k $m\"; done; done"
+                        for pattern in patterns)
+    done = subprocess.run(["docker", "exec", REDIS_CONTAINER, "sh", "-c", listed],
+                          capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, f"the windows could not be read: {done.stderr[-300:]}"
+    return {line.strip() for line in done.stdout.splitlines() if line.strip()}
+
+
+def give_back_a_step_up(user_id, before):
+    """Give back the charge of the step-up the suite just answered for the account ``user_id``: one the test did
+    not ask for, made to send a receipt to the administration's address or to replace codes running low. It is the
+    one entry of its sf_step_up windows that is not among ``before`` (step_up_entries() just before the suite's
+    request): the test asks for nothing while the suite's request runs, so every entry of the test's own is among
+    them and stays. With no new entry, or more than one, nothing is given back. The test's own step-ups count as
+    they would where one address serves both, and their limit (so many in five minutes) is reached as there."""
+    if not user_id:
+        return
+    new = step_up_entries(user_id) - set(before)
+    if len(new) != 1:
+        return
+    key, member = new.pop().split(" ", 1)
+    done = subprocess.run(["docker", "exec", REDIS_CONTAINER, "redis-cli", "zrem", key, member],
+                          capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, f"the suite's own step-up was not given back: {done.stderr[-300:]}"
+
+
+def requests_made_keys(user_id) -> list:
+    """The Redis key patterns that count the requests of the account ``user_id``: its API requests, and the contact
+    requests it sent this hour and this day (app/core/contacts.py; a person asks each person made after them)."""
+    return [f"rate_limit:api:*:user:{user_id}", f"contact_request_hour:{user_id}", f"contact_request_day:{user_id}"]
+
+
+def requests_made_entries(user_id) -> set:
+    """The entries of the windows that count the account ``user_id``'s requests (requests_made_keys), as
+    "<key> <member>": each request counted adds one, under a name of its own."""
+    return _window_entries(requests_made_keys(user_id))
+
+
+def forget_requests_made(user_id, before=()):
+    """Forget the requests the account ``user_id`` made as the suite made a person (accepting, signing in, contacts):
+    an account a test is given has made none, as one made by POST /users has not, and a test that counts what
+    its requests may number (rate_limit_api_*, contact requests by the hour) counts from there. Only the entries
+    that are not among ``before`` (requests_made_entries() as the suite began) are taken out: the test asks for
+    nothing while the suite makes a person, so the requests of the test's own stay counted."""
+    new = requests_made_entries(user_id) - set(before)
+    for entry in sorted(new):
+        key, member = entry.split(" ", 1)
+        done = subprocess.run(["docker", "exec", REDIS_CONTAINER, "redis-cli", "zrem", key, member],
+                              capture_output=True, text=True, timeout=30)
+        assert done.returncode == 0, f"the requests {user_id} made were not forgotten: {done.stderr[-300:]}"
+
+
+def sign_in_entries() -> set:
+    """The entries of the sign-in throttle's windows (app/services/auth_service.py: by address, and by account and
+    address), as "<key> <member>": each refused sign-in adds one to each, under a name of its own."""
+    return _window_entries(["rate_limit:login_ip:*", "rate_limit:login_user:*"])
+
+
+def give_back_a_refused_sign_in(before):
+    """Give back what the suite's own sign-in at the administration, just refused, counted in the sign-in throttle:
+    the entries that are not among ``before`` (sign_in_entries() just before it). One the administration's rule
+    does not let in is not asked to sign in there (ApiClient.administration); what is left is a sign-in that rule
+    could not be asked about (a username it does not know) and an administrator's, by the role its sign-in
+    answered, whom the test has since made no administrator. Where one address serves both no sign-in is made, so
+    none is counted, and the address the suite's sign-ins share keeps its budget of refusals for the tests' own.
+    The test asks for nothing while the suite signs in, so every entry of a refusal of the test's own is among
+    ``before`` and stays. The refusal stays recorded where the server records it (the audit log)."""
+    for entry in sorted(sign_in_entries() - set(before)):
+        key, member = entry.split(" ", 1)
+        done = subprocess.run(["docker", "exec", REDIS_CONTAINER, "redis-cli", "zrem", key, member],
+                              capture_output=True, text=True, timeout=30)
+        assert done.returncode == 0, f"the suite's refused sign-in was not given back: {done.stderr[-300:]}"
+
+
+def _host_answer(code, answer) -> requests.Response:
+    """The host command's answer as a response: 200 with its JSON when it did the work, 409 with its refusal as
+    the detail otherwise. A test that checks a deletion's status reads it as it reads the app's. A command that did
+    not run (HOST_COMMAND_DID_NOT_RUN) raises: no answer of the app's, a refusal (409) above all, is made of it."""
+    if answer.get(HOST_COMMAND_DID_NOT_RUN):
+        raise AssertionError(f"the host command did not run (exit {code}): {answer.get('error')}")
+    r = requests.Response()
+    done = code == 0 and answer.get("ok") is not False
+    r.status_code = 200 if done else 409
+    r._content = json.dumps(answer if done else {"detail": answer.get("error"), **answer}).encode()
+    r.headers["Content-Type"] = "application/json"
+    return r
+
+
+# What such a deployment changes on purpose, and the tests that are about it. Each skips there, with the setting
+# that changes it named in its reason, and runs everywhere else. Listed here and nowhere else: by file
+# ("tests/test_x.py"), by test ("tests/test_x.py::test_y", every parameter of it), or by one parameter of a test
+# ("tests/test_x.py::test_y[p]"). A test marked sftp needs no entry (NO_SFTP).
+NO_SFTP = "DEPLOYMENT_PROFILE=personal: no SFTP, the SFTP server does not start and refuses every sign-in"
+NO_SSH_KEYS = "DEPLOYMENT_PROFILE=personal: no SFTP, so an SSH key is refused (403)"
+NO_TEMPORARY_CREDENTIALS = ("DEPLOYMENT_PROFILE=personal: no temporary credentials (they are for SFTP, which is off), "
+                            "so minting one is refused (403)")
+NO_DEPARTMENT_ACCESS = ("DEPLOYMENT_PROFILE=personal: share_with_contacts_only, so a department cannot be given a "
+                        "vault's access (403)")
+INVITES_PINNED = "DEPLOYMENT_PROFILE=personal: invite_enabled is pinned by the profile, so a save of it is refused"
+ADDRESS_FROM_THE_HOST = ("DEPLOYMENT_PROFILE=personal: an invitation is made from the host with its address, checked "
+                         "as it is made (ASCII, the sign-up domain rules, an address in use), and its acceptance takes "
+                         "that address alone, so none leaves its address to its invitee (tests/test_host_accounts.py "
+                         "asserts the host's checks)")
+SWITCH_LEAVES_THE_HOSTS = ("DEPLOYMENT_PROFILE=personal: invite_enabled is pinned off, and an invitation made from the "
+                           "host stands whatever it says (tests/test_host_accounts.py asserts one is accepted with it "
+                           "off), so no invitation is turned off by it")
+NO_ADMINISTRATORS_INVITATION = ("DEPLOYMENT_PROFILE=personal: invitations are made from the host, for the role user "
+                                "alone (invite_enabled is pinned off, so an administrator makes none), so none makes "
+                                "an administrator")
+SIGNUP_PINNED = "DEPLOYMENT_PROFILE=personal: signup_enabled is pinned off by the profile, so a save of it is refused"
+NOTE_LINKS_PINNED = ("DEPLOYMENT_PROFILE=personal: public_note_links_enabled is pinned on by the profile, so the test "
+                     "cannot switch note links off")
+FILE_LINKS_PINNED = ("DEPLOYMENT_PROFILE=personal: public_file_links_enabled is pinned on by the profile, so the test "
+                     "cannot switch public file links off")
+PERSON_NOT_ADMITTED = ("ADMIN_SURFACE=on_demand: the route is the administration's, where only an administrator or "
+                       "the holder of a grant to manage people may sign in, so the web address answers the test's "
+                       "person 404")
+RECEIVERS_PINNED = ("DEPLOYMENT_PROFILE=personal: public_receivers_enabled is pinned on by the profile, so the test "
+                    "cannot switch upload links off")
+NO_SHARE_BY_LINK = ("DEPLOYMENT_PROFILE=personal: share_with_contacts_only, so a share names its people: a share "
+                    "claimed by its link (claim_audience: anyone who has it, or a department) is refused (403)")
+LIMITS_FROM_HOST = ("DEPLOYMENT_PROFILE=personal: the per-person defaults (default_user_quota, max_vaults_per_user, "
+                    "max_file_size) are pinned, and a person's own limits are set from the host, so the deployment's "
+                    "cap or default the test reads or sets is not the one in force")
+ZERO_KNOWLEDGE_PINNED = ("DEPLOYMENT_PROFILE=personal: zero_knowledge_enabled is pinned on by the profile, so a save "
+                         "of it is refused")
+INVITED_ACCOUNTS = ("DEPLOYMENT_PROFILE=personal: every account is made by a host invitation that carried its "
+                    "address, which the statement under test confirms, so no account the test makes is one without "
+                    "such an invitation")
+NO_API_DESCRIPTION = ("ENVIRONMENT=production: the compose this mode runs serves no API description "
+                      "(/openapi.json is served in development only)")
+ACCOUNTS_FROM_HOST = ("DEPLOYMENT_PROFILE=personal: accounts are made from the host, so POST /users is refused (403) "
+                      "before the body is read")
+NOT_SERVED_HERE = ("ADMIN_SURFACE=on_demand: the web address serves no route of the administration, so it answers a "
+                   "person's request for one 404 (the test expects the administration's 403)")
+SIGNAL_AT_THE_ADMINISTRATION = ("ADMIN_SURFACE=on_demand: the Activity signal goes only to sockets of the "
+                                "administration's own address, and the test listens at the web address")
+ROUTERS_NOT_SERVED_HERE = ("ADMIN_SURFACE=on_demand: the routers the test compares include the administration's, which "
+                           "the web address does not serve (404 whatever the session)")
+PROCESS_SERVES_PEOPLE = ("ADMIN_SURFACE=on_demand: the web process the test starts in the container serves people "
+                         "alone, so the Activity routes it asks answer 404")
+SHARING_PINNED = ("DEPLOYMENT_PROFILE=personal: sharing_enabled is pinned on by the profile, so the test cannot switch "
+                  "sharing off")
+DIRECTORY_PINNED = ("DEPLOYMENT_PROFILE=personal: directory_search_scope is pinned by the profile (people are found by "
+                    "their exact username, as contacts), so a save of it is refused")
+ROUTE_ASKED_HERE = ("ADMIN_SURFACE=on_demand: the test sends a request for a route of the administration to the web "
+                    "address itself, not through the suite's client, and the web address answers it 404")
+ADMINISTRATOR_BUDGETED = ("ADMIN_SURFACE=on_demand: at the web address an administrator acts as a person, so the "
+                          "account's storage budget applies to it there (the test expects the administrator's "
+                          "exemption)")
+MANAGES_NO_OTHERS_SHARE = ("ADMIN_SURFACE=on_demand: a share is managed at the web address alone, where an "
+                           "administrator acts as a person, so an administrator cannot manage another person's share "
+                           "(403)")
+MADE_ON_THE_HOST = ("DEPLOYMENT_PROFILE=personal: an account is made by a host invitation, which records no account as "
+                    "its maker (users.created_by), so the test's maker is not recorded")
+ADMIN_ACCESS_LISTED = ("ADMIN_SURFACE=on_demand: the administration on demand needs ADMIN_ALLOWED_NETWORKS, "
+                       "which keeps the admin-access-narrowed marker, one more downgrade blocker than the test "
+                       "lists")
+METRICS_PER_PROCESS = ("ADMIN_SURFACE=on_demand: the monitoring metrics are answered by the administration's own "
+                       "process, which counts the transfers it serves, and the test's downloads are served by the "
+                       "web process")
+EXTRAS_FROM_HOST = ("DEPLOYMENT_PROFILE=personal: a person's extras (zero-knowledge vaults, public links) are set from "
+                    "the host and are off by default, so the account the test acts as has no zero-knowledge vaults")
+SCENARIO_ON_THE_USER_SURFACE = ("ADMIN_SURFACE=on_demand: the scenario runs an administrator's step in a process of "
+                                "the web container, which serves the user surface, where an administrator acts as a "
+                                "person, so the step is refused (403 Access denied); there the administration's own "
+                                "process serves that step")
+NO_SFTP_CONTAINER = ("DEPLOYMENT_PROFILE=personal: no SFTP, so the stack runs no SFTP container, the second address "
+                     "the test signs in from (it asks for the web app as vault-api from there)")
+ADMINISTRATION_SCREENS = ("ADMIN_SURFACE=on_demand: the web address serves the user surface alone, where an "
+                          "administrator has none of the administration's screens (Users, Activity, Settings) the "
+                          "test visits")
+ACCOUNT_SWITCHES_PINNED = ("DEPLOYMENT_PROFILE=personal: invite_enabled and signup_enabled are pinned by the "
+                           "profile, so the Accounts and access page shows them locked (invitation by link "
+                           "hidden, self-signup off and disabled), the switches the test reads or sets")
+ROLE_SWITCH_ON_ONE_TAB = ("ADMIN_SURFACE=on_demand: an administrator's items are shown only at the "
+                          "administration's address, where only an administrator may sign in, so no person signs "
+                          "in after an administrator on a tab that showed them")
+INVITATIONS_FROM_HOST = ("DEPLOYMENT_PROFILE=personal: invite_enabled is pinned off, so an administrator may not "
+                         "invite: the invitation is refused (400 Invitations are disabled for this deployment) "
+                         "and no invite button is offered, the invitation the test makes, lists or opens; people "
+                         "are invited from the host there")
+CARD_DELETE_FOR_ADMINISTRATORS = ("ADMIN_SURFACE=on_demand: at the web address an administrator acts as a "
+                                  "person, and a vault's card shows its delete button to an administrator only "
+                                  "(an owner deletes from the vault's settings), the button the test clicks")
+NO_COMPLIANCE_AT_THE_WEB_ADDRESS = ("ADMIN_SURFACE=on_demand: the web address serves the user surface, where "
+                                    "Compliance and Activity are no pages, so a person's session there never "
+                                    "asks /compliance/me, the answer the test holds")
+NO_CREATE_USER_BUTTON = ("DEPLOYMENT_PROFILE=personal: accounts are made from the host, so the Users page shows "
+                         "no Create user button (static/js/app.js accountsMadeHere), the button the test clicks")
+SECTIONS_AT_TWO_ADDRESSES = ("ADMIN_SURFACE=on_demand: the test visits a person's sections (Vaults, Notes) and "
+                             "the administration's (Users, Settings) in one page, and those are served at two "
+                             "addresses there, neither of which shows both")
+OWN_WEB_PROCESS_SERVES_PEOPLE = ("ADMIN_SURFACE=on_demand: the test starts a web process of its own in the web "
+                                 "container, and there such a process serves the user surface, which does not "
+                                 "serve the administration's routes it asks (/settings/managed, Settings)")
+RESTORE_CARRIES_A_PINNED_LIMIT = ("DEPLOYMENT_PROFILE=personal: max_file_size is pinned (locked by the "
+                                  "deployment), and the test saves it, or saves it back with the rate limits "
+                                  "it changed, so that save is refused whole (400)")
+GENERAL_PAGE_PINNED = ("DEPLOYMENT_PROFILE=personal: the profile pins settings of the General page "
+                       "(max_file_size, the default quota), shown there as set by the provider, locked and folded "
+                       "away, where the test expects an editable max_file_size field or a page with nothing "
+                       "folded")
+PEOPLE_AND_ADMINISTRATION_IN_ONE_TEST = ("ADMIN_SURFACE=on_demand: the test opens the pages of an administrator "
+                                         "or auditor and of a person, all from one address (its module's "
+                                         "BASE_URL), and there the administration's pages and a person's are "
+                                         "served at two addresses, where only an administrator or auditor signs "
+                                         "in at the first")
+HAS_SIGNED_IN = ("DEPLOYMENT_PROFILE=personal: a person arrives by a host invitation and the suite signs them in "
+                 "to make them a contact of the people they share with, so no account the test makes has never "
+                 "signed in, the case the test reads")
+
+PERSONAL_SKIPS = {
+    "tests/test_access_changes_are_audited.py::test_a_group_grant_records_the_level_written_and_refuses_one_it_"
+    "cannot_grant": NO_DEPARTMENT_ACCESS,
+    "tests/test_access_changes_are_audited.py::test_revoking_group_access_is_recorded_once_and_only_when_it_happened":
+        NO_DEPARTMENT_ACCESS,
+    "tests/test_access_notices_live.py::test_the_department_paths_each_tell_the_owner_in_the_changes_transaction":
+        NO_DEPARTMENT_ACCESS,
+    "tests/test_account_change_notices_live.py::test_the_user_is_told_in_the_app[ssh key]": NO_SSH_KEYS,
+    "tests/test_activity_archive_unread_live.py::test_a_web_process_that_has_just_started_reads_and_exports_an_"
+    "archived_day_at_once": PROCESS_SERVES_PEOPLE,
+    "tests/test_activity_signal_live.py::test_an_administrator_hears_a_new_row_by_id_and_category_only":
+        SIGNAL_AT_THE_ADMINISTRATION,
+    "tests/test_activity_signal_live.py::test_an_administrator_whose_role_is_taken_away_stops_hearing_it":
+        SIGNAL_AT_THE_ADMINISTRATION,
+    "tests/test_activity_signal_live.py::test_the_deployment_wide_feed_no_longer_reaches_an_administrator":
+        SIGNAL_AT_THE_ADMINISTRATION,
+    "tests/test_activity_signal_live.py::test_a_temporary_credential_does_not_hear_another_credential_of_its_account_"
+    "sign_in": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_activity_signal_live.py::test_nobody_but_an_administrators_own_session_hears_it":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_access_hardening.py::test_web_session_rejected_when_temp_cred_deactivated":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_account_policy.py::test_login_identifier_readiness_is_admin_only": NOT_SERVED_HERE,
+    "tests/test_api_account_policy.py::test_non_admin_cannot_change_policy": NOT_SERVED_HERE,
+    "tests/test_api_account_policy.py::test_partial_save_leaves_other_keys_intact": INVITES_PINNED,
+    "tests/test_api_account_policy.py::test_roundtrip_core_keys": INVITES_PINNED,
+    "tests/test_api_account_policy.py::test_temp_cred_admin_cannot_change_policy": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_activity_events.py::test_an_export_refuses_an_unknown_format_and_a_non_admin": NOT_SERVED_HERE,
+    "tests/test_api_activity_events.py::test_only_an_administrator_reads_the_feed": NOT_SERVED_HERE,
+    "tests/test_api_activity_events.py::test_names_follow_a_department_grant": NO_DEPARTMENT_ACCESS,
+    "tests/test_api_activity_paging.py::test_only_an_administrator_gets_the_typeahead": NOT_SERVED_HERE,
+    "tests/test_api_activity_paging.py::test_a_temporary_credential_is_found_by_its_name_even_after_it_is_deleted":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_activity_paging.py::test_the_credential_typeahead_names_state_and_expiry_but_never_the_note":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_activity_saved_searches.py::test_nobody_else_sees_or_touches_them": NOT_SERVED_HERE,
+    "tests/test_api_activity_summary.py::test_only_an_administrators_own_session_reads_the_band": NOT_SERVED_HERE,
+    "tests/test_api_activity_summary.py::test_who_is_online_lists_people_and_credentials_in_use":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_admin_denial_audit.py::test_nonadmin_admin_denial_is_audited": NOT_SERVED_HERE,
+    "tests/test_api_admin_denial_audit.py::test_temp_admin_interactive_denial_is_audited": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_audit_coverage.py::test_a_temporary_credential_is_recorded_when_deactivated_and_deleted":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_auth.py::test_temp_credential_can_log_in": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_auth_parity.py::test_durably_revoked_session_is_denied_identically": ROUTERS_NOT_SERVED_HERE,
+    "tests/test_api_auth_parity.py::test_expired_jwt_is_denied_identically": ROUTERS_NOT_SERVED_HERE,
+    "tests/test_api_auth_parity.py::test_inactive_account_is_denied_identically_on_every_router":
+        ROUTERS_NOT_SERVED_HERE,
+    "tests/test_api_auth_parity.py::test_locked_account_is_denied_identically_on_every_router": ROUTERS_NOT_SERVED_HERE,
+    "tests/test_api_auth_parity.py::test_redis_denylisted_session_is_denied_identically": ROUTERS_NOT_SERVED_HERE,
+    "tests/test_api_auth_parity.py::test_active_then_deactivated_temp_session_has_router_parity":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_users.py::test_create_user_duplicate_username": ACCOUNTS_FROM_HOST,
+    "tests/test_api_dashboard.py::test_active_connections_forbidden_for_non_admin": NOT_SERVED_HERE,
+    "tests/test_api_dashboard.py::test_security_metrics_forbidden_for_non_admin": NOT_SERVED_HERE,
+    "tests/test_api_email_confirmation_live.py::test_an_administrator_confirms_the_address_a_person_typed_and_never_"
+    "their_own": NOT_SERVED_HERE,
+    "tests/test_api_email_confirmation_live.py::test_an_invitation_confirms_the_address_it_carried_and_not_one_typed_"
+    "at_acceptance": INVITES_PINNED,
+    "tests/test_api_email_confirmation_live.py::test_an_address_typed_at_self_sign_up_is_not_confirmed": SIGNUP_PINNED,
+    "tests/test_api_email_confirmation_live.py::test_the_one_time_statement_writes_on_postgresql_the_mark_the_vault_"
+    "reads": INVITED_ACCOUNTS,
+    "tests/test_api_email_optional.py::test_a_dotted_capital_i_cannot_create_a_twin_of_an_existing_address":
+        ACCOUNTS_FROM_HOST,
+    "tests/test_api_email_optional.py::test_an_explicit_null_in_the_create_body_is_accepted": ACCOUNTS_FROM_HOST,
+    "tests/test_api_email_optional.py::test_a_case_variant_duplicate_is_refused": ACCOUNTS_FROM_HOST,
+    "tests/test_api_email_optional.py::test_a_whitespace_padded_duplicate_is_refused": ACCOUNTS_FROM_HOST,
+    "tests/test_api_email_optional.py::test_an_exact_duplicate_is_refused": ACCOUNTS_FROM_HOST,
+    "tests/test_api_endpoint_denial_audit.py::test_endpoint_permission_denial_is_audited": NOT_SERVED_HERE,
+    "tests/test_api_extend_expiry.py::test_a_temporary_credential_cannot_extend": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_extend_expiry.py::test_every_item_carries_its_extend_ceiling_and_a_refusal_reads_as_a_date":
+        NO_SHARE_BY_LINK,
+    "tests/test_api_extend_expiry.py::test_a_link_is_extended_only_while_it_could_still_be_made": RECEIVERS_PINNED,
+    "tests/test_api_files.py::test_upload_session_maintenance_requires_admin": NOT_SERVED_HERE,
+    "tests/test_api_files.py::test_file_password_is_a_header_not_a_url_query": NO_API_DESCRIPTION,
+    "tests/test_api_get_started.py::test_only_an_administrator_reads_or_writes_it": NOT_SERVED_HERE,
+    "tests/test_api_login_identifier.py::test_create_user_rejects_username_colliding_with_existing_email":
+        ACCOUNTS_FROM_HOST,
+    "tests/test_api_note_links.py::test_admin_note_link_endpoints_require_admin": NOT_SERVED_HERE,
+    "tests/test_api_note_links.py::test_disabling_feature_is_a_redeem_kill_switch": NOTE_LINKS_PINNED,
+    "tests/test_api_note_links.py::test_feature_gate_off_blocks_create": NOTE_LINKS_PINNED,
+    "tests/test_api_note_links.py::test_note_link_policy_off_returns_no_tags": NOTE_LINKS_PINNED,
+    "tests/test_api_onboarding_hardening.py::test_signup_rejects_pending_invited_email": SIGNUP_PINNED,
+    "tests/test_api_onboarding_hardening.py::test_signup_created_by_is_null_even_when_injected": SIGNUP_PINNED,
+    "tests/test_api_onboarding_hardening.py::test_signup_email_in_use_uses_generic_message": SIGNUP_PINNED,
+    "tests/test_api_password_policy.py::test_policy_enforced_on_create": ACCOUNTS_FROM_HOST,
+    "tests/test_api_permissions.py::test_audit_permission_exists_and_controls_own_activity": PERSON_NOT_ADMITTED,
+    "tests/test_api_permissions.py::test_dashboard_toggle_is_a_real_runtime_guard": NOT_SERVED_HERE,
+    "tests/test_api_permissions.py::test_non_admin_cannot_grant": NOT_SERVED_HERE,
+    "tests/test_api_permissions.py::test_non_admin_cannot_list_groups": NOT_SERVED_HERE,
+    "tests/test_api_permissions.py::test_temp_admin_cannot_use_permission_admin_surface": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_notifications.py::test_temp_login_notifies_owner": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_notifications.py::test_temp_session_owns_no_notifications": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_preview_render.py::test_upload_only_credential_cannot_render": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_preview_route.py::test_a_stranger_and_a_credential_without_download_are_refused":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_public_links.py::test_admin_endpoints_require_admin": NOT_SERVED_HERE,
+    "tests/test_api_public_links.py::test_default_off_and_settings_flag": FILE_LINKS_PINNED,
+    "tests/test_api_public_links.py::test_policy_off_returns_no_tags": FILE_LINKS_PINNED,
+    "tests/test_api_public_links.py::test_temp_session_cannot_create": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_public_links_capped.py::test_a_grant_is_refused_once_the_link_is_revoked_or_the_feature_is_off"
+    "[kill switch]": FILE_LINKS_PINNED,
+    "tests/test_api_public_links_redeem.py::test_kill_switch_stops_redeem_and_download": FILE_LINKS_PINNED,
+    "tests/test_api_rate_limit_classes.py::test_rate_limit_settings_require_interactive_admin": NOT_SERVED_HERE,
+    "tests/test_api_receiver_upload.py::test_master_switch_off_blocks_open": RECEIVERS_PINNED,
+    "tests/test_api_receiver_upload_finalize.py::test_kill_switch_between_open_and_finalize": RECEIVERS_PINNED,
+    "tests/test_api_receivers.py::test_admin_oversight": NOT_SERVED_HERE,
+    "tests/test_api_receivers.py::test_admin_tag_crud_and_validation": NOT_SERVED_HERE,
+    "tests/test_api_receivers.py::test_default_off_and_settings_flag": RECEIVERS_PINNED,
+    "tests/test_api_receivers.py::test_policy_off_returns_no_tags": RECEIVERS_PINNED,
+    "tests/test_api_receivers.py::test_wrapped_vault_is_policy_frozen": NO_DEPARTMENT_ACCESS,
+    "tests/test_api_receivers.py::test_temp_session_cannot_create": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_resource_caps.py::test_cap_settings_report_effective_defaults": LIMITS_FROM_HOST,
+    "tests/test_api_resource_caps.py::test_default_account_quota_is_50gb_for_non_admin": LIMITS_FROM_HOST,
+    "tests/test_api_resource_caps.py::test_vault_count_cap_enforced_for_non_admin": LIMITS_FROM_HOST,
+    "tests/test_api_resource_caps.py::test_temp_cred_cap_caps_non_admin_delegated_child": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_resource_caps.py::test_temp_cred_cap_enforced_for_non_admin": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_resource_caps.py::test_temp_cred_cap_exempts_admin_delegated_child": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_second_factor_policy.py::test_matrix_is_admin_only": NOT_SERVED_HERE,
+    "tests/test_api_self_account.py::test_temp_credential_cannot_change_account": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_session_extend.py::test_a_temporary_credentials_session_is_not_extended": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_session_extend.py::test_a_temporary_credentials_session_knows_when_its_credential_ends":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_settings_policy.py::test_zero_knowledge_enabled_round_trip": ZERO_KNOWLEDGE_PINNED,
+    "tests/test_api_share_audience_revocation.py::test_department_removal_cuts_live_share_access": NO_SHARE_BY_LINK,
+    "tests/test_api_share_authz.py::test_disabling_sharing_org_wide_cuts_existing_access": SHARING_PINNED,
+    "tests/test_api_share_claim.py::test_claim_departments_audience_enforced": NO_SHARE_BY_LINK,
+    "tests/test_api_share_claim.py::test_claim_refused_for_temp_session_and_sharing_off": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_share_direct_push.py::test_department_push_available_to_member": NO_SHARE_BY_LINK,
+    "tests/test_api_share_direct_push.py::test_claim_by_id_temp_session_denied": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_email_change_verification.py::test_temp_credential_cannot_request_or_confirm":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_login_identifier.py::test_temp_credential_logs_in_in_every_mode": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_move_copy.py::test_replace_same_name_requires_delete_authority_on_destination":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_move_copy.py::test_scoped_temp_cannot_copy_to_the_vault_root": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_note_link_tags.py::test_tag_management_requires_interactive_admin": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_note_links.py::test_note_link_policy_filters_by_allowlist_and_temp": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_note_links.py::test_temp_session_cannot_create": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_note_live_delivery.py::test_temp_credential_socket_gets_no_notification_nudge":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_notes.py::test_temp_session_has_no_notes": NO_TEMPORARY_CREDENTIALS,
+
+    "tests/test_api_users.py::test_non_admin_cannot_list_users": NOT_SERVED_HERE,
+    "tests/test_api_users.py::test_non_admin_cannot_create_users": NOT_SERVED_HERE,
+    "tests/test_api_share_policy.py::test_share_policy_empty_when_sharing_off": SHARING_PINNED,
+    "tests/test_api_share_policy.py::test_temp_session_never_creatable_and_denied_tag_crud": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_share_push_scope.py::test_admin_creator_not_department_scoped": DIRECTORY_PINNED,
+    "tests/test_api_share_push_scope.py::test_push_to_out_of_department_user_rejected_under_same_department":
+        DIRECTORY_PINNED,
+    "tests/test_api_share_revoke.py::test_admin_can_revoke_another_users_share": MANAGES_NO_OTHERS_SHARE,
+    "tests/test_api_share_revoke.py::test_revoke_idempotent_and_temp_session_denied": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_share_tags.py::test_sharing_enabled_settings_key_bool_only_and_effective": SHARING_PINNED,
+    "tests/test_api_share_tags.py::test_tag_crud_requires_interactive_admin": NOT_SERVED_HERE,
+    "tests/test_api_shared_with_me.py::test_shared_with_me_empty_for_temp_session": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_shared_with_me_scope.py::test_available_scan_scoped_by_audience": NO_SHARE_BY_LINK,
+    "tests/test_api_shares.py::test_create_refused_when_sharing_off": SHARING_PINNED,
+    "tests/test_api_shares.py::test_temp_session_cannot_create_or_list_shares": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_sign_in_pipeline_live.py::test_a_temporary_credential_sign_in_answers_as_before_and_names_the_proof"
+    "": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_sign_out.py::test_a_session_that_has_ended_is_refused_without_clear_site_data":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_sign_out.py::test_a_temporary_credentials_web_session_ends_and_frees_its_slot":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_sign_out.py::test_no_other_token_of_the_account_uses_up_the_sign_out_of_its_live_session[a-temporar"
+    "y-credentials]": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_signup.py::test_auth_policy_minimal_keys_and_no_leak": SIGNUP_PINNED,
+    "tests/test_api_signup.py::test_signup_allowlist_is_exact_no_subdomains": SIGNUP_PINNED,
+    "tests/test_api_signup.py::test_signup_denylist_blocks_domain_and_subdomain": SIGNUP_PINNED,
+    "tests/test_api_signup.py::test_signup_domain_block_message_is_generic_across_modes": SIGNUP_PINNED,
+    "tests/test_api_signup.py::test_signup_domain_uppercase_and_whitespace_normalized": SIGNUP_PINNED,
+    "tests/test_api_signup.py::test_signup_email_absent_when_optional_creates_null_email": SIGNUP_PINNED,
+    "tests/test_api_signup.py::test_signup_email_required_missing_400": SIGNUP_PINNED,
+    "tests/test_api_signup.py::test_signup_email_required_when_login_is_email": SIGNUP_PINNED,
+    "tests/test_api_signup.py::test_signup_email_taken_including_case_variant": SIGNUP_PINNED,
+    "tests/test_api_signup.py::test_signup_happy_path_creates_active_plain_user": SIGNUP_PINNED,
+    "tests/test_api_signup.py::test_signup_malformed_email_422[a@b@example.com]": SIGNUP_PINNED,
+    "tests/test_api_signup.py::test_signup_malformed_email_422[not-an-email]": SIGNUP_PINNED,
+    "tests/test_api_signup.py::test_signup_malformed_email_422[user@example]": SIGNUP_PINNED,
+    "tests/test_api_signup.py::test_signup_mass_assignment_ignored": SIGNUP_PINNED,
+    "tests/test_api_signup.py::test_signup_outcomes_are_audited": SIGNUP_PINNED,
+    "tests/test_api_signup.py::test_signup_plus_addressing_allowed": SIGNUP_PINNED,
+    "tests/test_api_signup.py::test_signup_rate_limited_per_username": SIGNUP_PINNED,
+    "tests/test_api_signup.py::test_signup_short_password_422": SIGNUP_PINNED,
+    "tests/test_api_signup.py::test_signup_unicode_idn_email_rejected_400": SIGNUP_PINNED,
+    "tests/test_api_signup.py::test_signup_username_shape_enforced[ab-422]": SIGNUP_PINNED,
+    "tests/test_api_signup.py::test_signup_username_shape_enforced[has<script>-422]": SIGNUP_PINNED,
+    "tests/test_api_signup.py::test_signup_username_shape_enforced[has@sign-422]": SIGNUP_PINNED,
+    "tests/test_api_signup.py::test_signup_username_taken": SIGNUP_PINNED,
+    "tests/test_api_signup.py::test_signup_weak_password_400": SIGNUP_PINNED,
+    "tests/test_api_signup.py::test_the_restore_removes_a_key_that_was_never_set_and_saves_one_that_was": SIGNUP_PINNED,
+    "tests/test_api_storage_deployment_limit.py::test_a_non_admin_cannot_read_or_change_the_deployment_limit":
+        NOT_SERVED_HERE,
+    "tests/test_api_storage_stats.py::test_storage_stats_require_admin": NOT_SERVED_HERE,
+    "tests/test_api_temp_cred_mint_membership.py": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_temp_cred_scope_contract.py": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_temp_cred_zk_policy.py::test_admin_for_user_allowed_when_policy_allows": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_temp_cred_zk_policy.py::test_admin_for_user_allowed_when_target_owns_no_zk_under_deny":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_temp_cred_zk_policy.py::test_allow_default_permits_zk_in_scope": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_temp_cred_zk_policy.py::test_allow_permits_zk_for_delegated_child": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_temp_cred_zk_policy.py::test_deny_permits_unscoped_mint_when_owner_has_no_zk":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_temp_cred_zk_policy.py::test_deny_rejects_all_vaults_mint_when_owner_has_zk":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_temp_cred_zk_policy.py::test_deny_rejects_unscoped_mint_when_owner_has_zk":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_temp_cred_zk_policy.py::test_deny_rejects_zk_for_delegated_child": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_temp_cred_zk_policy.py::test_deny_rejects_zk_in_scope_self_service": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_temp_passcode_audit.py": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_temp_passcode_mint.py": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_temp_passcode_policy.py::test_policy_endpoint_temp_session": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_temp_passcode_policy.py::test_temp_session_cannot_read_settings": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_temp_passcode_policy.py::test_temp_session_cannot_write_settings": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_temp_passcode_redeem.py::test_disabling_feature_blocks_redemption": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_temp_passcode_redeem.py::test_download_with_passcode": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_temp_passcode_redeem.py::test_expired_passcode_denied": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_temp_passcode_redeem.py::test_multi_use_passcode_allows_repeat": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_temp_passcode_redeem.py::test_one_time_passcode_burns_after_one_use": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_temp_passcode_redeem.py::test_one_time_passcode_concurrent_single_success":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_temp_passcode_redeem.py::test_passcode_denied_after_credential_revoked": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_temp_passcode_redeem.py::test_passcode_does_not_widen_caps": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_temp_passcode_redeem.py::test_passcode_scoped_to_its_own_vault": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_temp_passcode_redeem.py::test_wrong_passcode_increments_rate_counter": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_tempcreds.py::test_admin_creates_temp_cred_for_user": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_tempcreds.py::test_create_default_lifetime": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_tempcreds.py::test_create_with_custom_validity_applies_expiry": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_tempcreds.py::test_create_with_separate_total_lifetime": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_tempcreds.py::test_deactivate_then_login_fails": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_tempcreds.py::test_delegation_intersects_child_scope": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_tempcreds.py::test_delete_credential": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_tempcreds.py::test_download_cap_implies_see_info_not_see_files": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_tempcreds.py::test_get_password": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_tempcreds.py::test_id_scope_stored_and_delegation_clamps": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_tempcreds.py::test_legacy_unscoped_temp_cred_is_not_nav_locked": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_tempcreds.py::test_list_contains_new_credential": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_tempcreds.py::test_minting_a_temporary_credential_writes_no_copy_to_the_cache":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_tempcreds.py::test_note_round_trips_through_create_and_list": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_tempcreds.py::test_scoped_delete_cap_required": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_tempcreds.py::test_scoped_session_reports_effective_caps_for_action_gating":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_tempcreds.py::test_scoped_session_reports_mode_all_and_global_caps": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_tempcreds.py::test_scoped_temp_page_denied": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_tempcreds.py::test_scoped_temp_sees_only_granted_vaults_and_caps": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_tempcreds.py::test_scoped_temp_session_reports_only_permitted_nav_sections":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_tempcreds.py::test_see_files_still_grants_listing_when_asked": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_tempcreds.py::test_selected_mode_only_unresolvable_vaults_rejected": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_tempcreds.py::test_selected_mode_zero_vaults_with_vault_scope_rejected": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_tempcreds.py::test_temp_account_can_mint_creds_when_granted": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_tempcreds.py::test_temp_account_cannot_mint_creds_by_default": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_tempcreds.py::test_temp_create_requires_permission": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_tempcreds.py::test_temp_credential_can_list_vaults": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_tempcreds.py::test_temp_creds_list_does_not_leak_session_token": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_tempcreds.py::test_temp_creds_only_credential_needs_no_vaults": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_tempcreds.py::test_terminate_sessions": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_tempcreds.py::test_timestamps_are_js_parseable": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_tempcreds.py::test_total_lifetime_never_below_validity": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_test_email.py::test_test_email_requires_admin": NOT_SERVED_HERE,
+    "tests/test_api_update_settings.py::test_update_endpoints_admin_only": NOT_SERVED_HERE,
+    "tests/test_api_upload_policy.py::test_max_file_size_setting_enforced": LIMITS_FROM_HOST,
+    "tests/test_api_user_preferences_activity.py::test_a_temporary_credential_cannot_change_them_for_the_account":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_user_search.py::test_directory_search_scope_validation": DIRECTORY_PINNED,
+    "tests/test_api_user_search.py::test_same_department_scope_filters_search": DIRECTORY_PINNED,
+    "tests/test_api_user_storage_quota.py": LIMITS_FROM_HOST,
+    "tests/test_api_user_terminate_sessions.py::test_terminate_sessions_requires_admin": NOT_SERVED_HERE,
+    "tests/test_api_vault_cap_denial_audit.py": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_vault_manager.py::test_manager_can_manage_group_access": NO_DEPARTMENT_ACCESS,
+    "tests/test_api_vault_member_count.py::test_a_temporary_credential_needs_the_see_permissions_capability":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_vault_member_count.py::test_the_counts_are_the_vaults_own_member_and_department_lists":
+        NO_DEPARTMENT_ACCESS,
+    "tests/test_api_vault_member_count.py::test_the_member_count_does_not_depend_on_who_is_in_a_department":
+        NO_DEPARTMENT_ACCESS,
+    "tests/test_api_vault_size_quota.py::test_a_size_less_create_fits_under_a_ceiling_below_the_default":
+        LIMITS_FROM_HOST,
+    "tests/test_api_vault_size_quota.py::test_account_budget_enforced_for_non_admin": LIMITS_FROM_HOST,
+    "tests/test_api_vault_size_quota.py::test_account_storage_endpoint": ADMINISTRATOR_BUDGETED,
+    "tests/test_api_vault_size_quota.py::test_admin_exempt_from_account_budget": LIMITS_FROM_HOST,
+    "tests/test_api_vault_size_quota.py::test_per_vault_ceiling_enforced_at_create": LIMITS_FROM_HOST,
+    "tests/test_api_vault_size_quota.py::test_per_vault_ceiling_enforced_at_edit": LIMITS_FROM_HOST,
+    "tests/test_api_vault_size_quota.py::test_settings_quota_validation": LIMITS_FROM_HOST,
+    "tests/test_api_vault_size_quota.py::test_the_bounded_default_has_a_floor": LIMITS_FROM_HOST,
+    "tests/test_api_vault_storage_grants.py::test_a_temporary_credential_cannot_spend_the_account_budget":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_vault_views.py::test_a_temporary_credential_cannot_read_the_owners_history":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_vault_views.py::test_a_temporary_credential_does_not_stamp_the_owners_history":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_websocket.py::test_a_temporary_credentials_sockets_never_take_the_places_of_its_account":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_websocket.py::test_an_accounts_temporary_credentials_hold_at_most_twenty_live_sockets_together":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_websocket.py::test_an_open_temporary_socket_is_closed_at_the_end_of_its_validity_window":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_websocket.py::test_an_open_temporary_socket_is_closed_when_its_credential_is_revoked":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_websocket.py::test_ws_revoked_temp_cred_closed": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_websocket.py::test_ws_temp_cred_isolated_from_others_activity": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_websocket.py::test_ws_temp_cred_past_validity_window_closed": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_zk_vault.py::test_standard_vault_still_allows_group_access": NO_DEPARTMENT_ACCESS,
+    "tests/test_api_zk_vault.py::test_zk_enabled_flag_reflects_setting": ZERO_KNOWLEDGE_PINNED,
+    "tests/test_api_zk_vault.py::test_zk_enabled_reports_must_use_zk": ZERO_KNOWLEDGE_PINNED,
+    "tests/test_audit_integrity_live.py::test_the_status_is_for_administrators_only": NOT_SERVED_HERE,
+    "tests/test_api_upload_replace.py::test_scoped_upload_only_cred_cannot_replace": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_audit_privacy_live.py::test_a_failed_sign_in_for_a_temporary_credential_names_it_on_web_and_sftp_at_eve"
+    "ry_level": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_audit_privacy_live.py::test_a_failed_sign_in_for_an_account_names_it_on_web_and_sftp_at_every_level":
+        NO_SFTP,
+    "tests/test_audit_privacy_live.py::test_a_shortened_address_and_no_typed_name_on_web_and_sftp": NO_SFTP,
+    "tests/test_audit_privacy_live.py::test_an_address_names_the_account_only_where_the_sign_in_method_takes_one":
+        NO_SFTP,
+    "tests/test_auditor_liveness_live.py::test_an_administrators_change_suspends_the_right_and_the_holder_reconfirms[ss"
+    "h_key-ssh_key]": NO_SSH_KEYS,
+    "tests/test_bounded_memory_transfers_live.py::test_a_file_larger_than_the_ceiling_streams_up_and_round_trips_identi"
+    "cally": NO_SFTP,
+    "tests/test_bounded_memory_transfers_live.py::test_two_concurrent_sftp_uploads_cannot_both_pass_one_vaults_quota":
+        NO_SFTP,
+    "tests/test_case_access_live.py::test_first_views_of_one_file_made_at_once_write_one_row": ROUTE_ASKED_HERE,
+    "tests/test_case_access_live.py::test_refusals_are_each_recorded": PERSON_NOT_ADMITTED,
+    "tests/test_case_export_live.py::test_an_export_needs_the_session_and_one_stopped_early_is_recorded":
+        ROUTE_ASKED_HERE,
+    "tests/test_cases_live.py::test_an_administrator_made_by_whoever_created_the_auditors_account_may_not_approve":
+        MADE_ON_THE_HOST,
+    "tests/test_compliance_marker_live.py::test_downgrade_blockers_write_and_name_the_marker_a_counted_row_was_left_wit"
+    "hout": ADMIN_ACCESS_LISTED,
+    "tests/test_copies_on_the_transfer_ceiling_live.py::test_requests_waiting_for_a_slot_hold_no_database_connection":
+        METRICS_PER_PROCESS,
+    "tests/test_credential_change_rule_live.py::test_a_denied_or_withdrawn_request_changes_nothing": NO_SSH_KEYS,
+    "tests/test_credential_change_rule_live.py::test_a_second_change_of_every_kind_is_held_and_changes_nothing[ssh_key]"
+    "": NO_SSH_KEYS,
+    "tests/test_credential_change_rule_live.py::test_a_user_cannot_see_or_decide_requests": NOT_SERVED_HERE,
+    "tests/test_credential_change_rule_live.py::test_an_administrator_the_requester_made_cannot_approve":
+        MADE_ON_THE_HOST,
+    "tests/test_credential_change_rule_live.py::test_changing_your_own_credentials_is_not_affected": NO_SSH_KEYS,
+    "tests/test_credential_change_rule_live.py::test_every_kind_opens_the_window": NO_SSH_KEYS,
+    "tests/test_credential_change_rule_live.py::test_who_made_or_approved_a_change_to_the_account_cannot_approve_the_ne"
+    "xt": NO_SSH_KEYS,
+    "tests/test_ecc_register_ratelimit_order.py::test_temp_session_register_is_refused_without_charging_the_budget":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_ecc_zk_hardening.py::test_ecc_register_rejects_temp_session": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_email_actions.py::test_actions_require_interactive_admin": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_email_default_templates_api.py::test_default_templates_endpoint_requires_interactive_admin":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_email_profiles.py::test_non_admin_is_rejected": NOT_SERVED_HERE,
+    "tests/test_email_profiles.py::test_temp_credential_admin_is_rejected": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_email_resources.py::test_serve_is_admin_gated": NOT_SERVED_HERE,
+    "tests/test_email_resources.py::test_upload_delete_require_interactive_admin": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_email_send_flow.py::test_send_requires_interactive_admin": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_email_templates.py::test_temp_credential_gets_interactive_admin_message": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_email_templates.py::test_templates_reject_non_admin_and_temp_credential": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_email_triggers.py::test_invitation_without_email_reports_not_sent": INVITES_PINNED,
+    "tests/test_file_info_and_sort.py::test_a_temporary_credential_is_told_no_usernames_by_the_listing_or_info":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_granted_by.py::test_a_department_grant_names_who_granted_it": NO_DEPARTMENT_ACCESS,
+    "tests/test_host_operator_zk_status_live.py::test_a_force_kept_after_the_plan_dropped_zero_knowledge_refuses_no_sta"
+    "ndard_vault": EXTRAS_FROM_HOST,
+    "tests/test_id_scope_enforcement.py::test_chunked_resume_is_folder_aware": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_id_scope_enforcement.py::test_id_scope_chunked_upload_enforcement": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_id_scope_enforcement.py::test_id_scope_denial_is_audited": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_id_scope_enforcement.py::test_id_scope_no_whole_vault_aggregate_leak": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_id_scope_enforcement.py::test_id_scope_rename_polymorphic": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_id_scope_enforcement.py::test_id_scope_rest_enforcement": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_inflight_upload_markers_live.py::test_a_marker_shows_the_final_name_and_never_stores_it_in_cleartext":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_inflight_upload_markers_live.py::test_a_member_without_folder_read_sees_no_inflight_row":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_inflight_upload_markers_live.py::test_a_second_same_name_upload_is_refused_naming_the_member":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_inflight_upload_markers_live.py::test_a_sigkilled_client_removes_the_marker_before_the_ttl":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_invite_accept.py::test_accept_body_email_is_ascii_and_domain_gated": ADDRESS_FROM_THE_HOST,
+    "tests/test_invite_accept.py::test_email_required_when_invite_has_none_and_policy_requires": ADDRESS_FROM_THE_HOST,
+    "tests/test_invite_accept.py::test_email_in_use_rejected_at_accept": ADDRESS_FROM_THE_HOST,
+    "tests/test_invite_accept.py::test_disabled_after_mint_is_not_acceptable": SWITCH_LEAVES_THE_HOSTS,
+    "tests/test_invite_accept.py::test_accepting_an_administrators_invitation_records_who_invited":
+        NO_ADMINISTRATORS_INVITATION,
+    "tests/test_invite_accept.py::test_an_administrators_invitation_goes_with_its_inviter":
+        NO_ADMINISTRATORS_INVITATION,
+    "tests/test_invite_accept.py::test_an_administrators_invitation_left_pending_by_a_departed_inviter_is_refused":
+        NO_ADMINISTRATORS_INVITATION,
+    "tests/test_invites.py": INVITES_PINNED,
+    "tests/test_invites_resend.py": INVITES_PINNED,
+    "tests/test_legal_holds_live.py::test_a_hold_is_refused_while_an_sftp_server_of_another_version_runs": NO_SFTP,
+    "tests/test_managed_settings_live.py::test_a_user_and_no_session_are_refused": PERSON_NOT_ADMITTED,
+    "tests/test_name_reveal_live.py::test_a_vault_with_a_password_is_refused_and_only_an_auditor_reveals":
+        PERSON_NOT_ADMITTED,
+    "tests/test_name_reveal_live.py::test_reveals_at_once_in_one_vault_tell_its_owner_once_and_all_succeed":
+        ROUTE_ASKED_HERE,
+    "tests/test_no_self_granted_access_live.py::test_the_owner_can_still_share": NO_DEPARTMENT_ACCESS,
+    "tests/test_no_self_granted_access_live.py::test_an_admin_cannot_reach_a_shared_file_by_joining_its_department":
+        NO_SHARE_BY_LINK,
+    "tests/test_no_self_granted_access_live.py::test_a_share_that_has_ended_does_not_stop_the_join": NO_SHARE_BY_LINK,
+    "tests/test_no_self_granted_access_live.py::test_an_admin_cannot_drop_their_own_row_to_get_their_departments_"
+    "wider_access": NO_DEPARTMENT_ACCESS,
+    "tests/test_operation_cancellation.py::test_temp_admin_does_not_inherit_admin_override": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_operation_cancellation.py::test_temp_operation_requires_exact_originating_credential":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_owner_access_live.py::test_a_temporary_credential_reads_no_owners_notices": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_request_body_limit_live.py::test_a_session_that_has_ended_cannot_send_a_large_body[temporary credential"
+    " switched off]": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_request_body_limit_live.py::test_a_temporary_credential_still_uploads_above_the_anonymous_limit":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_request_body_limit_live.py::test_a_device_sync_still_works": NO_SFTP,
+    "tests/test_retention_screen_live.py::test_a_user_and_no_session_are_refused": PERSON_NOT_ADMITTED,
+    "tests/test_same_name_uploads_live.py::test_sftp_is_refused_while_a_browser_upload_holds_the_name":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_same_name_uploads_live.py::test_a_browser_upload_is_refused_while_sftp_holds_the_name":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_security_records_live.py::test_a_failed_sftp_password_writes_its_record": NO_SFTP,
+    "tests/test_security_records_live.py::test_a_record_the_database_refuses_never_costs_the_audit_row_or_the_answer":
+        NO_SFTP,
+    "tests/test_sftp_policy_fails_closed_live.py::test_a_policy_that_cannot_be_checked_refuses_both_sign_ins": NO_SFTP,
+    "tests/test_sftp_versions_live.py::test_the_sftp_container_records_its_version_and_keeps_it_fresh": NO_SFTP,
+    "tests/test_sftp_versions_live.py::test_the_web_app_sees_every_sftp_process_on_its_version": NO_SFTP,
+    "tests/test_sftp_versions_live.py::test_an_older_sftp_process_beside_it_makes_the_answer_no": NO_SFTP,
+    "tests/test_sftp_versions_live.py::test_a_web_container_started_on_its_own_never_answers_that_sftp_is_off": NO_SFTP,
+    "tests/test_sftp_versions_live.py::test_a_row_its_process_stopped_refreshing_counts_for_about_a_minute_only":
+        NO_SFTP,
+    "tests/test_password_reset.py::test_temp_credential_cannot_send_reset_link": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_temp_cred_admin_escalation.py::test_deactivated_temp_cred_is_401_on_dashboard":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_temp_cred_admin_escalation.py::test_null_scope_temp_cred_confined_to_own_subtree":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_temp_cred_admin_escalation.py::test_null_scope_temp_cred_manages_its_own_children":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_temp_cred_admin_escalation.py::test_scoped_temp_admin_denied_audit_and_security":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_temp_cred_admin_escalation.py::test_temp_admin_cannot_change_role_via_user_management":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_temp_cred_admin_escalation.py::test_temp_admin_cannot_cleanup_upload_sessions":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_temp_cred_admin_escalation.py::test_temp_admin_cannot_create_user": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_temp_cred_admin_escalation.py::test_temp_admin_cannot_grant_permission": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_temp_cred_admin_escalation.py::test_temp_admin_cannot_inspect_upload_sessions":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_temp_cred_admin_escalation.py::test_temp_admin_cannot_manage_groups": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_temp_cred_admin_escalation.py::test_temp_admin_cannot_mint_credentials_for_user":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_temp_cred_admin_escalation.py::test_temp_admin_cannot_plant_ssh_key_on_another_user":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_temp_cred_admin_escalation.py::test_temp_admin_cannot_plant_ssh_key_on_own_account":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_temp_cred_admin_escalation.py::test_temp_admin_cannot_read_user_activity": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_temp_cred_admin_escalation.py::test_temp_admin_cannot_resolve_security_alert": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_temp_cred_admin_escalation.py::test_temp_admin_cannot_send_test_email": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_temp_cred_admin_escalation.py::test_temp_admin_cannot_toggle_account_state": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_temp_cred_admin_escalation.py::test_temp_admin_cannot_update_or_delete_user": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_temp_cred_admin_escalation.py::test_temp_admin_dashboard_stats_is_own_scoped": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_temp_cred_admin_escalation.py::test_temp_admin_denied_active_connections": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_temp_cred_admin_escalation.py::test_temp_admin_denied_admin_only_read_routes": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_temp_cred_admin_escalation.py::test_temp_admin_denied_user_directory_and_audit_reads":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_temp_cred_admin_escalation.py::test_temp_admin_recent_events_excludes_other_users":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_temp_cred_scope_discipline.py::test_omitting_scope_does_not_bypass_the_delegate_gate":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_temp_cred_scope_discipline.py::test_one_time_credential_is_an_atomic_claim": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_temp_cred_scope_discipline.py::test_password_endpoint_confines_a_scoped_delegate":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_temp_cred_scope_discipline.py::test_uma_by_id_endpoints_confine_a_scoped_delegate":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_temp_cred_scope_discipline.py::test_uma_create_for_user_rejects_a_temp_session":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_temp_cred_scope_discipline.py::test_uma_list_is_scoped_to_created_creds_for_a_delegate":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_temp_cred_scope_discipline.py::test_validity_window_deactivate_at_is_enforced":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_temp_cred_scope_discipline.py::test_validity_window_enforced_per_request_on_a_live_session":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_temp_creds_sections_live.py::test_a_finished_device_credential_shows_expired_never_active":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_temp_creds_sections_live.py::test_a_second_user_never_sees_the_owners_device_credentials":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_temp_creds_sections_live.py::test_the_listing_splits_shared_and_per_computer_and_names_the_device":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_temp_session_cannot_manage_devices.py::test_a_temporary_session_cannot_manage_or_enumerate_devices":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_temp_zk_compatibility.py::test_a_credential_cannot_manufacture_its_own_envelope_eligibility":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_temp_zk_compatibility.py::test_change_permissions_key_release_tracks_live_manager_role":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_temp_zk_compatibility.py::test_conflicted_parent_cannot_mint_zk_subset_but_can_mint_standard_child":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_temp_zk_compatibility.py::test_delegated_child_cannot_inherit_or_request_zk_object_scope":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_temp_zk_compatibility.py::test_direct_mode_old_epoch_cannot_substitute_for_inactive_current_epoch":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_temp_zk_compatibility.py::test_direct_reader_see_files_qualifies_only_while_zk_vault_is_active":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_temp_zk_compatibility.py::test_global_admin_manager_cap_requires_live_direct_relationship_not_key_only":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_temp_zk_compatibility.py::test_hierarchical_key_release_tracks_live_current_teampriv_state":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_temp_zk_compatibility.py::test_hierarchical_old_epoch_key_release_is_denied_by_live_object_conflict":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_temp_zk_compatibility.py::test_id_scoped_change_permissions_allows_vault_wide_safe_noop":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_temp_zk_compatibility.py::test_key_release_requires_vaults_page_for_selected_and_all_scoped_sessions":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_temp_zk_compatibility.py::test_key_release_tracks_live_current_member_key_state":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_temp_zk_compatibility.py::test_live_scope_change_to_zk_object_scope_denies_further_key_release":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_temp_zk_compatibility.py::test_malformed_persisted_credential_scope_shapes_fail_closed_live":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_temp_zk_compatibility.py::test_mixed_standard_and_zk_selection_rejects_conflicts_and_duplicates_"
+    "atomically": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_temp_zk_compatibility.py::test_new_zk_object_scoped_mint_is_rejected_atomically":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_temp_zk_compatibility.py::test_no_key_ordinary_and_temp_reads_and_temp_identity_write_denials":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_temp_zk_compatibility.py::test_nonqualifying_object_caps_do_not_poison_until_live_cap_becomes_"
+    "qualifying": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_temp_zk_compatibility.py::test_object_scope_conflict_poisons_other_valid_zk_when_current_wrap_is_"
+    "inactive": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_temp_zk_compatibility.py::test_one_live_zk_object_conflict_poisons_all_key_release_not_standard_access":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_temp_zk_compatibility.py::test_policy_flip_cuts_off_authenticated_selected_all_and_legacy_sessions":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_temp_zk_compatibility.py::test_private_blob_whole_vault_scope_and_policy_matrix":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_temp_zk_compatibility.py::test_sql_and_json_null_are_whole_vault_but_malformed_persisted_scope_denies":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_temp_zk_compatibility.py::test_standard_selected_grant_refuses_malformed_restriction_instead_of_"
+    "widening_it": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_temp_zk_compatibility.py::test_temp_zk_selected_scope_fetches_opaque_identity_and_only_granted_wrap":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_temp_zk_compatibility.py::test_wrapped_dek_capability_vault_and_legacy_compatibility_matrix":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_temp_zk_compatibility.py::test_zk_policy_denies_new_selected_all_and_unrestricted_mints":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_person_erase_live.py::test_a_user_and_no_session_are_refused": PERSON_NOT_ADMITTED,
+    "tests/test_receiver_replace_link.py::test_replace_link_refuses_once_upload_links_are_switched_off":
+        RECEIVERS_PINNED,
+    "tests/test_recording_levels_live.py::test_a_user_who_is_not_an_administrator_is_refused": NOT_SERVED_HERE,
+    "tests/test_recording_levels_live.py::test_a_save_with_the_password_writes_a_version_the_sftp_server_records_under":
+        NO_SFTP,
+    "tests/test_request_body_limit_live.py::test_a_signed_in_multipart_upload_is_held_to_the_largest_file":
+        LIMITS_FROM_HOST,
+    "tests/test_request_body_limit_live.py::test_a_signed_in_multipart_upload_is_held_to_the_single_request_cap":
+        LIMITS_FROM_HOST,
+    "tests/test_settings_levels_live.py::test_only_an_administrator_reads_it_or_marks_it_seen": NOT_SERVED_HERE,
+    "tests/test_sign_in_lock_order_live.py::test_a_sign_in_writing_in_its_turn_and_what_ends_the_sessions_both_"
+    "finish[the lock of an administrator]": SCENARIO_ON_THE_USER_SURFACE,
+    "tests/test_sign_in_lock_order_live.py::test_a_sign_in_writing_in_its_turn_and_what_ends_the_sessions_both_"
+    "finish[a promotion with an SFTP switch]": SCENARIO_ON_THE_USER_SURFACE,
+    "tests/test_sign_in_lock_order_live.py::test_two_administrators_who_lock_or_turn_off_an_auditors_account_by_two_"
+    "routes_both_finish": SCENARIO_ON_THE_USER_SURFACE,
+    "tests/test_smart_lockout_live.py::test_failures_from_several_addresses_pause_every_address": NO_SFTP_CONTAINER,
+    "tests/test_smart_lockout_live.py::test_an_automatic_lock_keeps_sessions_and_devices_an_administrators_lock_does_"
+    "not": NO_SFTP,
+    "tests/test_smart_lockout_live.py::test_sftp_sign_ins_follow_the_same_locks": NO_SSH_KEYS,
+    "tests/test_smart_lockout_live.py::test_the_account_wide_lock_refuses_an_sftp_key": NO_SSH_KEYS,
+    "tests/test_smart_lockout_live.py::test_a_burst_of_guesses_from_several_addresses_gets_no_more_checks_than_the_"
+    "backstop": NO_SFTP,
+    "tests/test_smart_lockout_live.py::test_twelve_sftp_sign_ins_at_once_with_the_right_password_all_succeed": NO_SFTP,
+    "tests/test_sso_leavers_live.py::test_the_form_and_sftp_refuse_a_held_account_and_its_open_connections_go_no_"
+    "further": NO_SFTP,
+    "tests/test_temp_cred_admin_escalation.py::test_interactive_admin_not_blocked_by_ssh_temp_gate": NO_SSH_KEYS,
+    "tests/test_temp_cred_admin_escalation.py::test_monitoring_metrics_requires_admin": NOT_SERVED_HERE,
+    "tests/test_transfer_admission_live.py::test_a_multi_file_upload_takes_one_slot_for_the_whole_request":
+        METRICS_PER_PROCESS,
+    "tests/test_transfer_waits_live.py": METRICS_PER_PROCESS,
+    "tests/test_ui_accessibility.py::test_every_main_screen_has_no_serious_finding": ADMINISTRATION_SCREENS,
+    "tests/test_ui_accessibility.py::test_every_settings_page_has_no_serious_finding": ADMINISTRATION_SCREENS,
+    "tests/test_ui_accounts_policy.py::test_tab_renders_with_controls_and_summary": ACCOUNT_SWITCHES_PINNED,
+    "tests/test_ui_accounts_policy.py::test_sub_controls_follow_their_master_switches": ACCOUNT_SWITCHES_PINNED,
+    "tests/test_ui_accounts_policy.py::test_domain_chip_add_and_remove": ACCOUNT_SWITCHES_PINNED,
+    "tests/test_ui_accounts_policy.py::test_domain_gate_stays_editable_with_self_signup_off": ACCOUNT_SWITCHES_PINNED,
+    "tests/test_ui_accounts_policy.py::test_save_round_trips_through_reload": ACCOUNT_SWITCHES_PINNED,
+    "tests/test_ui_accounts_policy.py::test_no_console_errors_on_the_tab": ACCOUNT_SWITCHES_PINNED,
+    "tests/test_ui_activity_states.py::test_a_temporary_credential_gets_the_own_sign_in_message_and_nothing_is_asked":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_ui_admin_nav_role_switch.py::test_a_user_after_an_administrator_on_the_same_tab_gets_no_administrator_"
+    "items": ROLE_SWITCH_ON_ONE_TAB,
+    "tests/test_ui_dashboard_actions.py::test_needs_attention_names_an_expiring_share_and_pending_invitations":
+        NO_SHARE_BY_LINK,
+    "tests/test_ui_dashboard_actions.py::test_an_expiring_share_row_leads_to_its_card_on_the_shared_by_me_tab":
+        NO_SHARE_BY_LINK,
+    "tests/test_ui_dashboard_actions.py::test_an_attention_row_shows_its_whole_title_on_hover": NO_SHARE_BY_LINK,
+    "tests/test_ui_dashboard_system_status.py::test_scoped_temp_credential_of_an_admin_does_not_see_system_status":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_ui_dashboard_system_status.py::test_account_switch_in_one_tab_does_not_strand_the_card":
+        ROLE_SWITCH_ON_ONE_TAB,
+    "tests/test_ui_dashboard_upload_links.py::test_switched_off_a_sign_in_asks_the_policy_once_and_no_link":
+        RECEIVERS_PINNED,
+    "tests/test_ui_dashboard_upload_links.py::test_the_next_person_on_the_tab_does_not_start_from_the_last_ones_answer":
+        ROLE_SWITCH_ON_ONE_TAB,
+    "tests/test_ui_e2e.py::test_temp_credential_modal_applies_chosen_validity": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_ui_e2e.py::test_temp_credential_end_datetime_overrides_minutes": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_ui_e2e.py::test_temp_cred_file_folder_restriction_picker": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_ui_invite_accept.py::test_accept_page_does_not_flash_the_app_even_with_a_stale_token":
+        INVITATIONS_FROM_HOST,
+    "tests/test_ui_invite_accept.py::test_accept_end_to_end_lands_on_login": INVITATIONS_FROM_HOST,
+    "tests/test_ui_invite_accept.py::test_the_page_offers_the_providers_the_invitation_may_be_accepted_through":
+        INVITATIONS_FROM_HOST,
+    "tests/test_ui_invite_resend.py::test_a_pending_invitation_can_be_sent_again_from_its_row": INVITATIONS_FROM_HOST,
+    "tests/test_ui_invite_resend.py::test_an_invitation_sent_by_another_administrator_offers_revoke_but_not_send_again":
+        INVITATIONS_FROM_HOST,
+    "tests/test_ui_invites.py::test_invite_button_gated_on_policy": INVITATIONS_FROM_HOST,
+    "tests/test_ui_invites.py::test_invite_modal_shows_link_once_and_lists_pending": INVITATIONS_FROM_HOST,
+    "tests/test_ui_invites.py::test_no_console_errors_in_invite_flow": INVITATIONS_FROM_HOST,
+    "tests/test_ui_layout_fits.py::test_the_invitations_table_sorts_searches_and_leaves_out_revoked":
+        INVITATIONS_FROM_HOST,
+    "tests/test_ui_layout_fits.py::test_the_shared_cards_keep_the_view_only_note_inside": NO_SHARE_BY_LINK,
+    "tests/test_ui_method_fixes.py::test_vault_delete_from_card_works": CARD_DELETE_FOR_ADMINISTRATORS,
+    "tests/test_ui_method_fixes.py::test_password_vault_delete_from_card_prompts_and_works":
+        CARD_DELETE_FOR_ADMINISTRATORS,
+    "tests/test_ui_nav_group_labels.py::test_scoped_temp_cred_hides_empty_group_labels": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_ui_nav_while_deciding.py::test_a_user_who_asks_for_compliance_or_activity_meanwhile_lands_on_the_"
+    "dashboard": NO_COMPLIANCE_AT_THE_WEB_ADDRESS,
+    "tests/test_ui_nav_while_deciding.py::test_going_elsewhere_or_signing_out_ends_the_wait": ROLE_SWITCH_ON_ONE_TAB,
+    "tests/test_ui_nav_while_deciding.py::test_a_reload_on_upload_links_comes_back_to_it_and_to_the_dashboard_once_"
+    "they_are_off": RECEIVERS_PINNED,
+    "tests/test_ui_note_share.py::test_public_tile_hidden_when_feature_off": NOTE_LINKS_PINNED,
+    "tests/test_ui_notes.py::test_temp_session_has_no_notes_nav": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_ui_people_chips.py": NO_SHARE_BY_LINK,
+    "tests/test_ui_password_rule_on_admin_forms.py::test_create_user_shows_the_rule_and_accepts_what_it_allows":
+        NO_CREATE_USER_BUTTON,
+    "tests/test_ui_e2e.py::test_create_user_via_ui": NO_CREATE_USER_BUTTON,
+    "tests/test_ui_phone_layout.py::test_no_section_is_wider_than_the_phone": SECTIONS_AT_TWO_ADDRESSES,
+    "tests/test_ui_public_file_links.py::test_file_links_toggle_persists": FILE_LINKS_PINNED,
+    "tests/test_ui_retention_hold_unread_live.py": OWN_WEB_PROCESS_SERVES_PEOPLE,
+    "tests/test_ui_session_expiry_warning.py::test_a_temporary_credential_is_warned_about_its_end_and_offered_no_"
+    "renewal": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_ui_settings_auth_limits.py": RESTORE_CARRIES_A_PINNED_LIMIT,
+    "tests/test_ui_settings_levels.py::test_one_switch_shows_the_advanced_settings_on_every_page": GENERAL_PAGE_PINNED,
+    "tests/test_ui_settings_levels.py::test_locked_settings_fold_into_the_providers_list_on_their_page":
+        GENERAL_PAGE_PINNED,
+    "tests/test_ui_settings_levels.py::test_the_search_finds_a_setting_on_any_page_and_goes_to_it": GENERAL_PAGE_PINNED,
+    "tests/test_ui_share_create.py::test_create_whole_vault_share_from_toolbar": NO_SHARE_BY_LINK,
+    "tests/test_ui_share_create.py::test_create_file_share_from_row": NO_SHARE_BY_LINK,
+    "tests/test_ui_shared_by_me.py::test_shared_by_me_list_kick_and_revoke": NO_SHARE_BY_LINK,
+    "tests/test_ui_shared_by_me.py::test_shared_by_me_card_padding_pill_and_layout": NO_SHARE_BY_LINK,
+    "tests/test_ui_shared_tab.py::test_shared_tab_lists_opens_and_claims": NO_SHARE_BY_LINK,
+    "tests/test_ui_sharing_settings.py::test_sharing_tab_renders_and_switch_round_trips": SHARING_PINNED,
+    "tests/test_ui_sign_in_after_invite_or_reset.py::test_signing_in_after_accepting_an_invitation_gives_a_working_app":
+        INVITATIONS_FROM_HOST,
+    "tests/test_ui_tables.py::test_vault_members_show_who_granted_and_the_table_searches": NO_SHARE_BY_LINK,
+    "tests/test_ui_tables.py::test_shared_cards_say_who_shared_when_and_until_when": NO_SHARE_BY_LINK,
+    "tests/test_ui_compliance.py::test_the_whole_flow_in_the_browser": PEOPLE_AND_ADMINISTRATION_IN_ONE_TEST,
+    "tests/test_ui_compliance.py::test_the_badge_and_the_nav_for_each_kind_of_account":
+        PEOPLE_AND_ADMINISTRATION_IN_ONE_TEST,
+    "tests/test_ui_dashboard_actions.py::test_quick_actions_and_stat_cards_for_an_administrator": INVITATIONS_FROM_HOST,
+    "tests/test_ui_e2e.py::test_directory_search_scope_setting_persists_via_ui": DIRECTORY_PINNED,
+    "tests/test_ui_e2e.py::test_settings_zero_knowledge_toggle_persists": ZERO_KNOWLEDGE_PINNED,
+    "tests/test_ui_e2e.py::test_user_ssh_key_add_and_delete_via_ui": NO_SSH_KEYS,
+    "tests/test_ui_extend_expiry.py::test_a_share_is_extended_from_its_card": NO_SHARE_BY_LINK,
+    "tests/test_ui_extend_expiry.py::test_the_suggested_date_is_within_the_ceiling_and_the_server_accepts_it":
+        NO_SHARE_BY_LINK,
+    "tests/test_ui_invite_resend.py::test_the_dialog_says_how_the_invitation_goes_out": INVITATIONS_FROM_HOST,
+    "tests/test_ui_tables.py::test_users_table_has_the_new_columns_sorts_and_remembers_the_sort": HAS_SIGNED_IN,
+    "tests/test_ui_sign_out_replaces_the_page.py::test_a_reset_or_invitation_page_brought_back_from_the_cache_is_"
+    "loaded_again_without_its_form[chromium-invitation]": INVITATIONS_FROM_HOST,
+    "tests/test_ui_signup.py": ACCOUNT_SWITCHES_PINNED,
+    "tests/test_ui_ssh_key_provenance.py": NO_SSH_KEYS,
+    "tests/test_ui_skin_switch.py::test_console_nav_sections_still_work": SECTIONS_AT_TWO_ADDRESSES,
+    "tests/test_ui_temp_cred_modal.py::test_missing_vault_password_keeps_modal_open_with_inline_error":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_ui_temp_cred_zk_policy.py::test_allow_requires_acknowledgment_before_mint": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_ui_temp_creds_sections.py": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_ui_temp_passcode_mint.py::test_generated_passcode_shown_once": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_ui_temp_passcode_mint.py::test_mixed_selection_omits_zk_from_passcode_payload":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_ui_temp_passcode_mint.py::test_same_for_all_shares_one_secret": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_ui_user_pages_write_no_refusals.py::test_a_users_pages_and_vault_tabs_write_no_refused_administrator_"
+    "action": NO_DEPARTMENT_ACCESS,
+    "tests/test_ui_user_pages_write_no_refusals.py::test_a_users_own_probe_of_an_administrator_route_is_still_recorded_"
+    "once": NOT_SERVED_HERE,
+    "tests/test_ui_user_settings.py::test_account_modal_hides_credentials_for_temp_credential":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_ui_vault_card_counts.py::test_the_card_counts_the_members_and_says_member_for_one":
+        NO_DEPARTMENT_ACCESS,
+    "tests/test_ui_vault_size_hint.py::test_scoped_temp_credential_is_never_promised_later": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_ui_view_only_preview.py::test_the_recipient_previews_in_the_browser_and_cannot_download":
+        NO_SHARE_BY_LINK,
+    "tests/test_ui_view_only_preview.py::test_the_owner_keeps_download_share_and_the_preview_download":
+        NO_SHARE_BY_LINK,
+    "tests/test_ui_view_only_preview.py::test_the_recipient_of_a_names_only_share_is_told_why_and_no_preview_opens":
+        NO_SHARE_BY_LINK,
+    "tests/test_ui_view_only_preview.py::test_a_refused_preview_shows_the_servers_sentence": NO_SHARE_BY_LINK,
+    "tests/test_ui_view_only_preview.py::test_the_share_dialog_says_what_view_only_gives_under_the_chosen_tag":
+        NO_SHARE_BY_LINK,
+    "tests/test_ui_view_only_preview.py::test_a_share_made_after_the_tag_changed_keeps_what_its_maker_was_shown":
+        NO_SHARE_BY_LINK,
+    "tests/test_ui_view_only_preview.py::test_a_share_made_after_the_tag_stopped_requiring_view_only_stays_view_only":
+        NO_SHARE_BY_LINK,
+    "tests/test_ui_view_only_preview.py::test_a_share_refused_because_the_tag_changed_shows_the_tags_rules_again":
+        NO_SHARE_BY_LINK,
+    "tests/test_ui_view_only_preview.py::test_a_recipient_with_no_download_button_is_not_sent_a_file_the_preview_shows_"
+    "nothing_of": NO_SHARE_BY_LINK,
+    "tests/test_ui_widths.py::test_the_main_dialogs_stay_on_a_phone_screen": NO_CREATE_USER_BUTTON,
+    "tests/test_ui_widths.py::test_a_recipients_shared_section_and_shared_vaults_fit_the_screen": NO_SHARE_BY_LINK,
+    "tests/test_ui_widths.py::test_the_users_page_with_a_pending_invitation_does_not_scroll_sideways":
+        INVITATIONS_FROM_HOST,
+    "tests/test_ui_storage_quota.py::test_editing_a_user_quota_writes_the_override": LIMITS_FROM_HOST,
+    "tests/test_ui_storage_quota.py::test_unlimited_is_a_distinct_choice_from_inherit": LIMITS_FROM_HOST,
+    "tests/test_upload_session_principal.py::test_a_credential_cannot_reach_a_session_it_did_not_open":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_upload_session_principal.py::test_a_credential_can_still_run_its_own_upload": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_upload_session_principal.py::test_the_account_owner_may_clear_but_not_finish_a_credentials_upload":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_upload_session_principal.py::test_revoking_a_credential_releases_the_uploads_it_left_open":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_upload_session_principal.py::test_a_credential_cannot_adopt_the_owners_session_by_resuming":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_upload_session_principal.py::test_the_folder_scope_check_still_runs_after_the_principal_matches":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_upload_session_principal.py::test_a_credential_cannot_exhaust_the_accounts_upload_slots":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_upload_session_principal.py::test_a_credentials_actions_are_attributed_to_it": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_upload_session_principal.py::test_the_account_ceiling_engages": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_upload_session_principal.py::test_the_owner_can_tell_whose_session_is_whose": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_value_removal_live.py::test_a_user_and_no_session_are_refused": NOT_SERVED_HERE,
+    "tests/test_vault_last_access_live.py::test_an_sftp_listing_records_its_opening": NO_SFTP,
+    "tests/test_web_door_refuses_device_credentials.py::test_wrong_password_is_indistinguishable_across_credential_"
+    "kinds": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_websocket_guard_live.py::test_a_sign_in_opens_the_socket_and_the_activity_signal_still_arrives":
+        SIGNAL_AT_THE_ADMINISTRATION,
+    "tests/test_zk_auto_enable.py::test_zk_off_states_are_distinguishable": ZERO_KNOWLEDGE_PINNED,
+    "tests/test_zk_ecc_scope.py": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_zk_key_proof_challenge_live.py::test_create_is_checked_as_creating_a_vault_is": ZERO_KNOWLEDGE_PINNED,
+    "tests/test_zk_key_proof_challenge_live.py::test_a_temporary_credential_cannot_ask_to_set_up_or_reset":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_zk_key_proof_live.py::test_a_temporary_session_cannot_reset_a_key": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_zk_passphrase_change.py::test_passphrase_change_blocked_for_temp_credential": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_zk_unsealed_count.py::test_zk_unsealed_count_is_admin_only": NOT_SERVED_HERE,
+    "tests/test_zk_vault_type_scope.py": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_activity_auditor_live.py::test_an_auditor_reads_the_log_but_not_the_live_views_and_is_recorded_once":
+        NOT_SERVED_HERE,
+    "tests/test_activity_auditor_live.py::test_an_auditors_socket_hears_the_signal_until_the_right_ends":
+        SIGNAL_AT_THE_ADMINISTRATION,
+    "tests/test_activity_auditor_live.py::test_a_case_selected_shows_its_names_and_a_page_fetched_again_writes_no_more":
+        NOT_SERVED_HERE,
+    "tests/test_activity_counts_automatic_locks_live.py::test_the_band_counts_both_kinds_of_automatic_lock":
+        NO_SFTP_CONTAINER,
+    "tests/test_api_second_factor_admin_routes.py::test_admin_user_manage_gates_user_routes": ACCOUNTS_FROM_HOST,
+    "tests/test_api_second_factor_admin_routes.py::test_temp_credential_create_is_gated_when_opted_in":
+        NO_TEMPORARY_CREDENTIALS,
+}
+
+
+def personal_skip_reason(item):
+    """Why ``item`` skips on a deployment whose web address serves people alone, or None when it runs there."""
+    if item.get_closest_marker("sftp") is not None:
+        return NO_SFTP
+    return _listed(PERSONAL_SKIPS, item)
+
+
+def _listed(table, item):
+    """What ``table`` holds for ``item``, the narrowest entry first: its test with this parameter, its test (every
+    parameter), its file; None when none of them is listed."""
+    path, sep, name = item.nodeid.partition("::")
+    test = path.replace("\\", "/") + sep + name                     # a parameter's own backslashes are kept
+    bare = test.split("[", 1)[0]                                     # without its parameters
+    for key in (test, bare, bare.split("::", 1)[0]):
+        if key in table:
+            return table[key]
+    return None
+
+
+# The browser tests of the administration's own pages. On such a deployment those pages are served at the
+# administration's address alone, so there the test's browser opens that address (VAULT_ADMIN_SURFACE_URL) in
+# place of the web address; every other browser test opens the web address, as everywhere. Listed as
+# PERSONAL_SKIPS is (by file, by test or by one parameter of a test), each with the page it is about; a test of a
+# listed file whose own entry is None is about what a person sees, and opens the web address.
+ADMINISTRATION_PAGES = {
+    "tests/test_ui_accounts_policy.py": "Settings, Accounts and access",
+    "tests/test_ui_activity.py": "Activity",
+    "tests/test_ui_activity.py::test_the_activity_page_is_for_administrators_only": None,
+    "tests/test_ui_activity_archive.py": "Activity",
+    "tests/test_ui_activity_band.py": "Activity",
+    "tests/test_ui_activity_case_unlock.py": "Activity, a case",
+    "tests/test_ui_activity_deleted_accounts.py": "Activity",
+    "tests/test_ui_activity_event_time.py": "Activity",
+    "tests/test_ui_activity_integrity_strip.py": "Activity",
+    "tests/test_ui_activity_list.py": "Activity",
+    "tests/test_ui_activity_live.py": "Activity",
+    "tests/test_ui_activity_saved.py": "Activity",
+    "tests/test_ui_activity_sign_out.py": "Activity",
+    "tests/test_ui_activity_states.py": "Activity",
+    "tests/test_ui_activity_unlock.py": "Activity",
+    "tests/test_ui_admin_nav_role_switch.py": "the administrators' sidebar items",
+    "tests/test_ui_case_export_download.py": "Compliance, a case export",
+    "tests/test_ui_compliance.py": "Compliance",
+    "tests/test_ui_compliance_sign_out.py": "Compliance",
+    "tests/test_ui_compliance_step_ups.py": "Compliance",
+    "tests/test_ui_credential_requests.py": "Users, credential requests",
+    "tests/test_ui_email_actions.py": "Settings, Email",
+    "tests/test_ui_email_load_from.py": "Settings, Email",
+    "tests/test_ui_email_templates.py": "Settings, Email",
+    "tests/test_ui_invites.py": "Users, invitations",
+    "tests/test_ui_log_access.py": "Settings, Log access",
+    "tests/test_ui_log_access_lists_served_components.py": "Settings, Log access",
+    "tests/test_ui_log_token_usage.py": "Settings, Log access",
+    "tests/test_ui_notice_targets_live.py": "Settings",
+    "tests/test_ui_password_origin.py": "Users",
+    "tests/test_ui_password_policy_save.py": "Settings, Password policy",
+    "tests/test_ui_password_rule_on_admin_forms.py": "Users",
+    "tests/test_ui_person_erase.py": "Settings, erase a person",
+    "tests/test_ui_picker_search.py": "Groups and Settings, Email",
+    "tests/test_ui_recording_levels.py": "Settings, Activity and records",
+    "tests/test_ui_retention.py": "Settings, Activity and records",
+    "tests/test_ui_settings_levels.py": "Settings",
+    "tests/test_ui_settings_load_before_save.py": "Settings",
+    "tests/test_ui_settings_mfa.py": "Settings, Second factor",
+    "tests/test_ui_settings_pages.py": "Settings",
+    "tests/test_ui_sharing_settings.py": "Settings, Sharing",
+    "tests/test_ui_signin_settings.py": "Settings, Sign-in methods",
+    "tests/test_ui_sso_settings.py": "Settings, Sign-in methods",
+    "tests/test_ui_temp_passcode_settings.py": "Settings",
+    "tests/test_ui_update_check.py": "Settings, General",
+    "tests/test_ui_users_paging.py": "Users",
+    "tests/test_ui_users_sort.py": "Users",
+    "tests/test_ui_value_removal.py": "Settings, Activity and records",
+    "tests/test_ui_zk_idle_lock.py": "Settings, Zero-knowledge vaults",
+    "tests/test_ui_zk_rekey_notice.py::test_a_key_holder_removing_themselves_never_rotates":
+        "A vault's members, by an administrator who removes their own access",
+    "tests/test_ui_app_socket.py::test_the_live_monitor_and_the_settings_audit_log_are_gone":
+        "the administrators' sidebar items",
+    "tests/test_ui_branding.py::test_admin_branding_editor_saves_live": "Settings, Branding",
+    "tests/test_ui_branding.py::test_admin_uploads_logo_via_form": "Settings, Branding",
+    "tests/test_ui_admin_nav_role_switch.py::test_a_saved_settings_view_restores_the_dashboard_for_a_user": None,
+    "tests/test_ui_admin_nav_role_switch.py::test_a_hidden_item_is_refused_when_scripted": None,
+    "tests/test_ui_compliance_sign_out.py::test_the_owners_page_and_receipts_are_gone_for_the_next_person_on_the_tab":
+        None,
+    "tests/test_ui_compliance_sign_out.py::test_a_password_asked_on_access_to_my_vaults_and_left_open_takes_nothing_of_"
+    "the_next_person": None,
+    "tests/test_ui_dashboard_actions.py::test_the_get_started_checklist_ticks_what_is_recorded_and_can_be_dismissed":
+        "the administrator's dashboard",
+    "tests/test_ui_dashboard_actions.py::test_get_started_opens_the_settings_page_of_its_item":
+        "the administrator's dashboard",
+    "tests/test_ui_dashboard_summary.py::test_the_dashboard_counts_the_accounts_without_loading_them":
+        "the administrator's dashboard",
+    "tests/test_ui_dashboard_system_status.py::test_admin_sees_system_status_populated":
+        "the administrator's dashboard",
+    "tests/test_ui_department_mappings_live.py": "Users, Departments",
+    "tests/test_ui_e2e.py::test_settings_sftp_temp_cred_group_picker": "Settings, SFTP and encryption",
+    "tests/test_ui_e2e.py::test_settings_sftp_group_picker_remove_persists": "Settings, SFTP and encryption",
+    "tests/test_ui_e2e.py::test_settings_sftp_policy_survives_groups_fetch_failure": "Settings, SFTP and encryption",
+    "tests/test_ui_e2e.py::test_user_sftp_password_auth_toggle_via_ui": "Users",
+    "tests/test_ui_e2e.py::test_user_sftp_enabled_toggle_via_ui": "Users",
+    "tests/test_ui_email_confirmation.py::test_an_administrator_confirms_on_the_users_page_an_address_a_person_typed":
+        "Users",
+    "tests/test_ui_group_templates.py": "Users, Departments",
+    "tests/test_ui_invite_resend.py": "Users, Invitations",
+    "tests/test_ui_layout_fits.py::test_recent_events_name_people_with_a_chip_and_a_time":
+        "the administrator's dashboard",
+    "tests/test_ui_layout_fits.py::test_a_sort_on_a_time_column_is_kept_by_its_id_across_a_redraw": "Users",
+    "tests/test_ui_layout_fits.py::test_each_admin_link_tables_revoke_is_inside_its_scroll_box":
+        "Settings, Public links",
+    "tests/test_ui_log_sink_note.py": "Settings, Log access",
+    "tests/test_ui_login_guard.py::test_no_console_errors_toggling_login_identifier": "Settings, Accounts and access",
+    "tests/test_ui_method_fixes.py::test_terminate_user_sessions_button_renders_and_works": "Users",
+    "tests/test_ui_method_fixes.py::test_user_edit_saves": "Users",
+    "tests/test_ui_nav_group_labels.py::test_admin_keeps_all_nav_group_labels": "the administrators' sidebar items",
+    "tests/test_ui_nav_while_deciding.py": "Compliance and Activity",
+    "tests/test_ui_note_link_admin.py": "Settings, Note links",
+    "tests/test_ui_note_link_tag_picker.py": "Settings, Note links",
+    "tests/test_ui_note_shared_section.py::test_admin_all_links_table_revokes_any_users_link": "Settings, Note links",
+    "tests/test_ui_storage_quota.py::test_deployment_limit_shows_its_ceiling_and_usage": "Settings, Storage",
+    "tests/test_ui_storage_quota.py::test_saving_a_deployment_limit_takes_effect": "Settings, Storage",
+    "tests/test_ui_storage_quota.py::test_clearing_the_field_returns_to_the_deployment_maximum": "Settings, Storage",
+    "tests/test_ui_storage_quota.py::test_the_storage_statistics_report_allocation_separately": "Settings, Storage",
+    "tests/test_ui_tables.py::test_link_tables_have_created_and_last_used_and_sort": "Settings, Public links",
+    "tests/test_ui_upload_links.py::test_receivers_toggle_and_cap_persist": "Settings, Upload links",
+    "tests/test_ui_upload_links.py::test_receiver_tag_editor_persists_with_mb_conversion": "Settings, Upload links",
+    "tests/test_ui_upload_links.py::test_admin_receivers_oversight_present": "Settings, Upload links",
+    "tests/test_ui_vault_password_remember.py::test_org_floor_card_round_trips": "Settings, Vault passwords",
+    "tests/test_ui_vault_size.py::test_settings_quota_display_is_honest": "Settings, Storage",
+    "tests/test_ui_public_file_links.py": "Settings, Public file links",
+    "tests/test_ui_public_link_card.py": "Settings, Public links",
+    "tests/test_ui_storage_panel.py": "Settings, Storage",
+    "tests/test_ui_storage_kept.py": "Settings, Storage",
+    "tests/test_ui_test_email.py": "Settings, Email",
+    "tests/test_ui_settings_plan_zk.py": "Settings, SFTP and encryption",
+    "tests/test_ui_sign_out_replaces_the_page.py::test_back_after_a_sign_out_shows_nothing_of_the_person": "Activity",
+    "tests/test_ui_sign_out_replaces_the_page.py::test_back_after_a_sign_out_opens_nothing_of_the_person_for_the_next_"
+    "administrator": "Activity",
+    "tests/test_ui_sign_out_replaces_the_page.py::test_a_copied_link_to_an_activity_search_opens_after_the_sign_in_and_"
+    "leaves_the_address_meanwhile": "Activity",
+    "tests/test_ui_sign_out_replaces_the_page.py::test_back_and_forward_after_the_next_administrator_signed_in_bring_"
+    "back_no_earlier_search": "Activity",
+    "tests/test_ui_sign_out_replaces_the_page.py::test_a_search_on_an_entry_this_page_did_not_write_leaves_the_address_"
+    "while_signed_in": "Activity",
+    "tests/test_ui_sign_out_replaces_the_page.py::test_a_copied_link_opens_after_a_sign_in_that_reloads_for_the_"
+    "accounts_saved_look": "Activity",
+    "tests/test_ui_sign_out_replaces_the_page.py::test_a_copied_link_opens_after_a_two_factor_sign_in": "Activity",
+    "tests/test_ui_sign_out_replaces_the_page.py::test_a_copied_link_pasted_into_the_sign_in_screen_opens_after_the_"
+    "sign_in": "Activity",
+    "tests/test_ui_sign_out_replaces_the_page.py::test_an_answer_that_comes_after_the_sign_out_does_nothing_on_the_"
+    "page": "Settings",
+    "tests/test_ui_sso_admin_requests.py": "Users",
+    "tests/test_ui_users_sign_in_pause.py": "Users",
+    "tests/test_ui_widths.py::test_every_settings_page_fits_the_screen": "Settings",
+}
+
+
+def opens_at_the_administration(item) -> bool:
+    """Whether the browser of ``item`` opens the administration's address: on a deployment whose web address
+    serves people alone, for a test listed in ADMINISTRATION_PAGES."""
+    return (deployment_kind() == PERSONAL and bool(ADMIN_SURFACE_URL)
+            and bool(_listed(ADMINISTRATION_PAGES, item)))
+
+
+# Settings a test saves back together with a value the profile pins otherwise (zero_knowledge_enabled off). On such a
+# deployment that save is refused whole, so what the test had set stays for every test after it (a force to
+# zero-knowledge, then the vault type no one may choose). For the tests listed (by file or by test, as PERSONAL_SKIPS
+# is), the keys named are read before the test and saved again after it, as they were, by the administrator. Each
+# key names the value the app reads when it was never saved (null on a new deployment), which is what is saved back
+# then: a save takes no null for these (the groups must be a list).
+SETTINGS_PUT_BACK = {
+    "tests/test_api_zk_vault.py": {"force_zero_knowledge": False, "standard_vault_allowed_groups": []},
+    "tests/test_ui_e2e.py": {"force_zero_knowledge": False, "standard_vault_allowed_groups": []},
+}
+
+
+def put_back_settings(item, administrator, on_teardown):
+    """Read the SETTINGS_PUT_BACK keys of ``item`` now, and save them again as they were once it ends
+    (``on_teardown``), when they changed; nothing for a test not listed. A key never saved is read, and saved
+    back, as the value the app reads for it then. A put-back that fails stops the session (put_back_or_stop)."""
+    keys = _listed(SETTINGS_PUT_BACK, item)
+    if not keys:
+        return
+
+    def read():
+        answer = administrator.get("/settings")
+        answer.raise_for_status()
+        stored = answer.json()
+        return {key: unset if stored.get(key) is None else stored.get(key) for key, unset in keys.items()}
+    kept = read()
+
+    def back():
+        if read() != kept:
+            put_back_or_stop(administrator, kept, f"The settings {', '.join(sorted(kept))}")
+    on_teardown(back)
+
+
+# Files of ADMINISTRATION_PAGES whose tests make their browser context themselves, from the BASE_URL they import:
+# there it names the administration's address while such a test runs (they use it for nothing else).
+OWN_BROWSER_CONTEXT = {"tests/test_ui_activity_case_unlock.py", "tests/test_ui_case_export_download.py",
+                       "tests/test_ui_compliance.py", "tests/test_ui_zk_rekey_notice.py"}
+
+
+def place_the_browser(item, on_teardown=None):
+    """Give ``item``'s browser the administration's address as its base when it opens there; pytest-playwright reads
+    the marker as it makes the test's browser context, and a test of OWN_BROWSER_CONTEXT reads its module's
+    BASE_URL (given back through ``on_teardown``). Nothing changes for any other test."""
+    if not opens_at_the_administration(item):
+        return
+    item.add_marker(pytest.mark.browser_context_args(base_url=ADMIN_SURFACE_URL))
+    module = getattr(item, "module", None)
+    if item.nodeid.split("::", 1)[0].replace("\\", "/") in OWN_BROWSER_CONTEXT and module is not None:
+        module.BASE_URL = ADMIN_SURFACE_URL
+        on_teardown(lambda: setattr(module, "BASE_URL", BASE_URL))
+
+
+class _AdministrationClient(ApiClient):
+    """A client of the web address (its owner), at the administration's own address. Sends no X-Forwarded-For: where
+    the administration may be reached from is judged on the address a request comes from, and a made-up one is not
+    the test host's. A person it needs (a second administrator to answer a step-up) is made by its owner."""
+
+    def __init__(self, owner, renew_before_expiry=False):
+        super().__init__(owner.admin_url, renew_before_expiry=renew_before_expiry)
+        self.session.headers.pop("X-Forwarded-For", None)
+        self.admin_url = owner.admin_url
+        self.owner = owner
+
+    @property
+    def answers_mail_relay_step_up(self):
+        """As its owner does: a test that turns the answering off on its client turns it off here too."""
+        return self.owner.answers_mail_relay_step_up
+
+    def clone_anonymous(self) -> "ApiClient":
+        other = ApiClient(self.base_url)
+        other.session.headers.pop("X-Forwarded-For", None)
+        return other
+
+    def _answered(self, verb, path, timeout, kw):
+        """As a client of the web address answers, from the administration as it runs now. A test that restarts the
+        web container closes the administration (a run never outlives the launcher, which never starts one again by
+        itself) and ends its sessions: a request it cannot reach then opens it again from the host, as its operator
+        does, and is sent once more (reopen_the_administration). A client signed in to an earlier run signs in again
+        first. A request the administration refuses, or one it cannot reach while it runs, reaches the test as it
+        came."""
+        return self._reaching(lambda: super(_AdministrationClient, self)._answered(verb, path, timeout, kw))
+
+    def get(self, path, **kw):
+        return self._reaching(lambda: super(_AdministrationClient, self).get(path, **kw))
+
+    def _reaching(self, send):
+        if self._credentials and self._run_signed_in != _ADMINISTRATION_RUNS["opened"]:
+            self._sign_in_again()
+        try:
+            return send()
+        except requests.ConnectionError:
+            if not reopen_the_administration(self.base_url):
+                raise
+        if self._credentials:
+            self._sign_in_again()
+        return send()
+
+    _run_signed_in = 0
+
+    def _sign_in_again(self):
+        held = self.owner._second_factor
+        self.sign_in(*self._credentials, recovery_codes=held[2] if held else None)
+
+    def sign_in(self, username, password, recovery_codes=None) -> bool:
+        """Sign in here as ``username``; where a second factor is asked for, with the next of ``recovery_codes``
+        (spent; replaced first when few are left: ApiClient.a_code_of_the_suites_own). False when the sign-in is
+        refused (401 or 403), or a second factor is asked for and there is no code to give."""
+        def asked():
+            return self.session.post(f"{self.base_url}/auth/login", json={"username": username, "password": password},
+                                     timeout=15)
+        counted = sign_in_entries()
+        try:
+            r = asked()
+        except requests.ConnectionError:
+            if not reopen_the_administration(self.base_url):    # see _answered
+                raise
+            r = asked()
+        if r.status_code in (401, 403):
+            give_back_a_refused_sign_in(counted)
+            return False
+        r.raise_for_status()
+        body = r.json()
+        if body.get("second_factor_required"):
+            if not recovery_codes:
+                return False
+            r = self.session.post(f"{self.base_url}/auth/second-factor/verify", timeout=15,
+                                  headers={"Authorization": f"Bearer {body['pre_auth_token']}"},
+                                  json={"method": "recovery", "code": self.owner.a_code_of_the_suites_own(
+                                      recovery_codes)})
+            r.raise_for_status()
+            body = r.json()
+        self.token = body["access_token"]
+        self.user = body.get("user")
+        self._credentials = (username, password)
+        self._run_signed_in = _ADMINISTRATION_RUNS["opened"]
+        self.session.headers.update({"Authorization": f"Bearer {self.token}"})
+        return True
+
+    def create_user(self, *args, **kwargs):
+        return self.owner.create_user(*args, **kwargs)
+
+    def delete_user(self, user_id):
+        return self.owner.delete_user(user_id)
+
+
+_NOT_ADMITTED = object()        # ApiClient.administration: the administration refused this client's sign-in
+_ADMINISTRATION_RUNS = {"opened": 0}    # how often reopen_the_administration opened it during the run
+REOPENED_FOR_MINUTES = 60
+
+
+def reopen_the_administration(admin_url) -> bool:
+    """Open the administration from the host for REOPENED_FOR_MINUTES when it is not running (a test restarted the
+    web container), and wait until it answers at ``admin_url``. False when it runs, or is starting or closing, or
+    does not open: the request that could not reach it then fails as it did."""
+    code, answer = host_command("admin-surface", "status")
+    view = answer.get("admin_surface") or {}
+    if code != 0 or not answer.get("ok") or view.get("running") or view.get("starting") or view.get("stopping"):
+        return False
+    code, answer = host_command("admin-surface", "start", "--minutes", str(REOPENED_FOR_MINUTES))
+    if code != 0 or answer.get("ok") is False:
+        return False
+    deadline = time.time() + 120
+    while time.time() < deadline:
+        try:
+            if requests.get(f"{admin_url}/health", timeout=5).status_code == 200:
+                _ADMINISTRATION_RUNS["opened"] += 1
+                return True
+        except requests.RequestException:
+            pass
+        time.sleep(2)
+    return False
+
+
+_INVITED = {}                   # the id of each person the suite invited -> their username
+_PEOPLE = {}                    # a test file -> the people made last in it: [(username, their client, their id)]
+RECENT_PEOPLE = 4
+# A test that shares with more people at once than RECENT_PEOPLE: how many of the people made last are made contacts
+# of the next one while it runs.
+MORE_CONTACTS = {
+    "tests/test_ui_zk_background.py::test_a_locked_bulk_share_of_ten_zero_knowledge_asks_once_with_at_most_four_"
+    "in_flight": 11,
+    "tests/test_ui_zk_key_proof.py::test_a_locked_share_to_five_asks_for_the_passphrase_once_and_sets_up_an_old_"
+    "vault": 5,
+    "tests/test_zk_key_proof_live.py::test_twenty_shares_of_one_vault_at_once_all_go_through": 20,
+}
+_RUNNING = {"file": "", "test": ""}    # the test file and the test running (pytest_runtest_setup)
+
+
+def recent_people() -> int:
+    """How many of the people made last in the running test's file a new person is made a contact of."""
+    import types
+    listed = _listed(MORE_CONTACTS, types.SimpleNamespace(nodeid=_RUNNING.get("test") or _RUNNING["file"]))
+    return listed or RECENT_PEOPLE
+
+
+# Tests of what an administrator may and may not do to another person's vaults, access and links. On such a
+# deployment an administrator holds that power at the administration alone (at the web address it acts as a
+# person), and the administration serves every route, so while one of these runs an administrator's client sends
+# every request there. Listed as PERSONAL_SKIPS is, each with what it guards.
+ADMINISTRATOR_THERE = {
+    "tests/test_access_notices_live.py::test_an_administrators_grant_tells_the_owner_in_its_own_transaction_and_by_"
+    "email": "an administrator's grant",
+    "tests/test_access_notices_live.py::test_a_grant_by_someone_other_than_the_owner_never_writes_the_compliance_"
+    "records_marker": "an administrator's grant",
+    "tests/test_api_extend_expiry.py::test_an_administrator_who_extends_a_users_public_or_upload_link_gets_only_the_"
+    "expiry": "an administrator's extension",
+    "tests/test_api_extend_expiry.py::test_an_administrator_who_extends_another_persons_note_link_gets_no_content":
+        "an administrator's extension",
+    "tests/test_api_permissions.py::test_get_user_permissions": "permissions",
+    "tests/test_api_permissions.py::test_grant_adds_transitive_dependencies_and_revoke_cascades": "permissions",
+    "tests/test_api_permissions.py::test_permission_change_rolls_back_when_audit_insert_fails": "permissions",
+    "tests/test_api_permissions.py::test_vault_permission_grant_cannot_escalate_to_user_directory": "permissions",
+    "tests/test_no_self_granted_access_live.py": "no self-granted access",
+    "tests/test_operation_cancellation.py::test_interactive_admin_can_cancel_another_users_operation":
+        "an administrator's cancellation",
+    "tests/test_ui_zk_rekey_notice.py": "the rotation of a zero-knowledge vault",
+    "tests/test_vault_owner_not_revocable_live.py": "the owner is not revocable",
+    "tests/test_zk_rekey_key_holder_live.py": "the rotation of a zero-knowledge vault",
+}
+
+
+def administrator_acts_there() -> bool:
+    """Whether the running test is listed in ADMINISTRATOR_THERE."""
+    import types
+    return bool(_listed(ADMINISTRATOR_THERE, types.SimpleNamespace(nodeid=_RUNNING.get("test") or _RUNNING["file"])))
+
+
+# Three settings are kept for five seconds by each process that reads them (app/core/settings_store.py): a save at
+# the administration is in force at the web address, another process, within that time. A save of one of them made
+# at the administration waits it out before the test goes on, as one made where it is read needs no wait.
+WEB_COPY_SECONDS = 5.5
+
+
+def _kept_a_while(key) -> bool:
+    from app.core import rate_limit_settings
+    return key in rate_limit_settings.OVERRIDE_KEYS or str(key).startswith("rate_limit_api_") or key == "max_file_size"
+
+
+def in_force_at_the_web_address(answer, kw):
+    """``answer``, once a save it reports of a setting kept a while (above) is in force at the web address."""
+    body = kw.get("json")
+    if 200 <= answer.status_code < 300 and isinstance(body, dict) and any(_kept_a_while(key) for key in body):
+        time.sleep(WEB_COPY_SECONDS)
+    return answer
+
+
+def request_is_for_the_administration(verb, path, kw) -> bool:
+    """Whether a client of the web address sends ``verb`` ``path`` to the administration: a route of the
+    administration, or a step-up for one of its actions. A full address goes where it says."""
+    if path.startswith("http"):
+        return False
+    if route_is_administration(verb, path):
+        return True
+    from urllib.parse import urlsplit
+    if verb.lower() == "post" and urlsplit(path).path == "/auth/second-factor/step-up":
+        return str((kw.get("json") or {}).get("action") or "").startswith(ADMINISTRATION_STEP_UPS)
+    return False
+
+
+# Routes of both addresses whose answer about another account is given to an administrator alone, as one: at the
+# web address an administrator acts as a person and is refused it, so its client asks them at the administration.
+ABOUT_ANOTHER_ACCOUNT = ("GET /permissions/users/{user_id}",)
+
+
+def asks_about_another_account(verb, path, me) -> bool:
+    """Whether ``verb`` ``path`` is one of ABOUT_ANOTHER_ACCOUNT naming an account other than ``me`` (the
+    client's own account, as its sign-in answered). A full address goes where it says."""
+    import re
+    from urllib.parse import urlsplit
+    if path.startswith("http"):
+        return False
+    bare = urlsplit(path).path
+    for route in ABOUT_ANOTHER_ACCOUNT:
+        declared_verb, declared = route.split(" ", 1)
+        pattern = re.escape(declared).replace(re.escape("{user_id}"), "(?P<user_id>[^/]+)")
+        found = re.fullmatch(pattern, bare) if verb.upper() == declared_verb else None
+        if found and found.group("user_id") != str((me or {}).get("id")):
+            return True
+    return False
+
+
+def sign_in_as_made(person, identifier, password):
+    """``person`` signs in as the suite makes it. Where one address serves both, POST /users makes an account with no
+    sign-in, so none is refused there; here the suite signs in, at the address every sign-in of the suite comes
+    from, and a sign-in throttle the test under check tightened may refuse it for the refusals of the tests before
+    it. Refused so (429), it is tried once more when the throttle's answer says it would pass, at most the
+    throttle's window later, as a person would; nothing the throttle counted is changed."""
+    try:
+        person.login(identifier, password)
+    except requests.HTTPError as refused:
+        answer = refused.response
+        if answer is None or answer.status_code != 429:
+            raise
+        try:
+            wait = int((answer.json() or {}).get("retry_after") or answer.headers.get("Retry-After") or 0)
+        except (ValueError, TypeError):
+            wait = 0
+        if not 0 < wait <= SIGN_IN_THROTTLE_WINDOW:
+            raise
+        time.sleep(wait + 1)
+        person.login(identifier, password)
+
+
+SIGN_IN_THROTTLE_WINDOW = 300     # seconds: RATE_LIMIT_LOGIN_WINDOW_SECONDS as the deployments the suite runs on set it
+
+# The longest a put-back waits for a limit the test set to let it through: the longest window such a test sets.
+PUT_BACK_WAIT = 61
+PUT_BACK_TRIES = 4
+
+
+def put_back_or_stop(client, body, what):
+    """PUT /settings ``body`` as ``client``, to put back ``what`` a test changed. A refusal by a rate limit the
+    test itself set (429) is waited out, as its answer says (retry_after, at most PUT_BACK_WAIT seconds), and the
+    save is tried again, PUT_BACK_TRIES times in all. A put-back that still fails stops the session
+    (pytest.exit), naming what was left: every later test would run on a stack the test left so. Returns the
+    answer of the save that put it back."""
+    answer = None
+    for _ in range(PUT_BACK_TRIES):
+        answer = client.put("/settings", json=body)
+        if answer.status_code in (200, 204):
+            return answer
+        if answer.status_code != 429:
+            break
+        try:
+            wait = int((answer.json() or {}).get("retry_after") or answer.headers.get("Retry-After") or 0)
+        except (ValueError, TypeError):
+            wait = 0
+        time.sleep(min(max(wait, 1), PUT_BACK_WAIT) + 1)
+    pytest.exit(f"{what} could not be put back ({answer.status_code}: {answer.text[:300]}): it is left as the test "
+                f"set it, so no later test runs on this stack. Put back: {body}", returncode=3)
+
+
+def invite_person(maker, username=None, email=GENERATE_EMAIL, password=None, role="user"):
+    """A person invited from the host who accepted at the web address and is a contact of ``maker``, as
+    ApiClient.create_user answers: the account as GET /users/me shows it, with ``_username`` and ``_password``."""
+    username = username or unique("user")
+    if email is None:
+        pytest.skip("DEPLOYMENT_PROFILE=personal: people arrive by a host invitation, which always gives an email, "
+                    "so an account with none cannot be made")
+    address = f"{username}@example.com" if email is GENERATE_EMAIL else email
+    password = password or "TestPassw0rd!123"
+    code, invitation = host_command("invite", "--username", username, "--email", address,
+                                    "--ttl-hours", HOST_INVITE_HOURS, "--entitlements", *HOST_GRANTS)
+    assert code == 0 and invitation.get("token"), f"the host did not invite {username}: {invitation}"
+    person = ApiClient(maker.base_url)
+    accepted = person.session.post(f"{maker.base_url}/invites/{invitation['token']}/accept",
+                                   json={"password": password}, timeout=30)
+    assert accepted.status_code in (200, 201), f"{username} could not accept: {accepted.text[:300]}"
+    # Where people sign in by their email address alone (login_identifier=email), with the address the invitation
+    # carried: asked first, as the sign-in page asks, so no sign-in is refused (each one refused counts against the
+    # test host's address).
+    policy = person.session.get(f"{person.base_url}/auth/policy", timeout=15)
+    policy.raise_for_status()
+    identifier = address if policy.json().get("login_identifier") == "email" else username
+    sign_in_as_made(person, identifier, password)
+    out = person.get("/users/me")
+    out.raise_for_status()
+    out = out.json()
+    _INVITED[str(out["id"])] = username
+    _record_made_account(maker, out["id"], username)       # written down before any later step can fail
+    make_contacts(maker, person, username, out["id"])
+    if role != "user":
+        side = maker.administration()
+        assert side is not None, f"{role} {username} is given at the administration, which did not let its maker in"
+        given = side.patch(f"/users/{out['id']}", json={"role": role})
+        assert given.status_code == 200, f"the administration did not make {username} {role}: {given.text[:300]}"
+        out["role"] = role
+        # A session from before the promotion has ended: the person signs in again, so later people of the file
+        # are asked by a client that still works.
+        sign_in_as_made(person, identifier, password)
+        forget_requests_made(out["id"])     # its new sessions' requests: the suite's too
+    out["_password"] = password
+    out["_username"] = username
+    return out
+
+
+def chosen_by_its_maker(maker, account, *clients):
+    """``account`` with a password its administrator chose, as POST /users makes one. On a personal deployment a
+    person chooses their own at the invitation, so the administration sets it there, to the one ``account`` holds:
+    recorded as someone else's, as POST /users records it. Unlike POST /users that is a change of the account's
+    sign-in details by an administrator, so the 14-day window is open afterwards, as it is there for such a change.
+    The change ends the account's sessions: each of ``clients`` (signed in as it) signs in again. Elsewhere POST
+    /users did it already, and this does nothing. Returns ``account``."""
+    if not personal():
+        return account
+    side = maker.administration()
+    assert side is not None, "the administration did not let the maker in to choose a password"
+    chosen = side.patch(f"/users/{account['id']}", json={"password": account["_password"]})
+    assert chosen.status_code == 200, f"the administration did not set the password: {chosen.text[:300]}"
+    for client in clients:
+        client.login(*client._credentials)
+    return account
+
+
+def make_contacts(maker, person, username, user_id):
+    """Make ``person`` (signed in as ``username``) a contact of ``maker`` and of the people made last in the same test
+    file (recent_people() of them), as people who share with each other there are. ``maker`` is made findable by anyone
+    (once) and accepts the person's request. The person is findable by anyone only while the others ask, and accepts
+    each: its own choice is the deployment's default again afterwards. One of the others whose request cannot be
+    sent (its session ended in its test) is left out, and left out of later ones too. The requests the person and
+    those others made here are forgotten (forget_requests_made)."""
+    assert maker._credentials, "a person is made by a client that is signed in"
+    if not maker._findable:
+        found = maker.put("/account/privacy", json={"findable_by": "anyone"})
+        assert found.status_code == 200, f"{maker._credentials[0]} could not be made findable: {found.text[:300]}"
+        maker._findable = True
+    asked = person.post("/contacts/requests", json={"username": maker._credentials[0]})
+    assert asked.status_code == 202, f"{username} could not ask to be a contact: {asked.text[:300]}"
+    waiting = maker.get("/contacts/requests")
+    waiting.raise_for_status()
+    mine = [r for r in waiting.json().get("incoming", []) if r["from"]["username"] == username]
+    assert mine, f"the request of {username} did not arrive"
+    accepted = maker.post(f"/contacts/requests/{mine[0]['id']}/accept")
+    assert accepted.status_code == 200, f"the request of {username} was not accepted: {accepted.text[:300]}"
+
+    recent = recent_people()
+    others = _PEOPLE.setdefault(_RUNNING["file"], [])
+    del others[:-recent]
+    asking = list(others)
+    counted = {other[2]: requests_made_entries(other[2]) for other in asking}   # theirs from the test stay counted
+    if others:
+        opened = person.put("/account/privacy", json={"findable_by": "anyone"})
+        assert opened.status_code == 200, f"{username} could not be made findable: {opened.text[:300]}"
+        try:
+            for other in list(others):
+                if other[1].post("/contacts/requests", json={"username": username}).status_code != 202:
+                    others.remove(other)
+            waiting = person.get("/contacts/requests")
+            waiting.raise_for_status()
+            names = {other[0] for other in others}
+            for request in waiting.json().get("incoming", []):
+                if request["from"]["username"] in names:
+                    done = person.post(f"/contacts/requests/{request['id']}/accept")
+                    assert done.status_code == 200, f"{username} could not accept: {done.text[:300]}"
+        finally:
+            back = person.put("/account/privacy", json={"findable_by": None})
+            assert back.status_code == 200, f"{username}'s own choice was not put back: {back.text[:300]}"
+    forget_contact_notices(maker, {username})
+    forget_contact_notices(person, {maker._credentials[0]} | {other[0] for other in others})
+    for other in others:
+        forget_contact_notices(other[1], {username})
+    # Last, so the requests of the forgetting above are forgotten too.
+    for other in asking:                    # a request refused still counts: those left out too
+        forget_requests_made(other[2], counted[other[2]])
+    forget_requests_made(user_id)           # made just now: every request it made was the suite's
+    others.append((username, person, user_id))
+    del others[:-recent]
+
+
+CONTACT_NOTICES = ("contact_request", "contact_accepted")
+
+
+def forget_contact_notices(client, names):
+    """Dismiss the notices ``client`` was given as the suite made people contacts (a request from, or an acceptance
+    by, one of ``names``), so an account the suite made shows what a new one does. Any other notice is kept; one
+    that cannot be read or dismissed (a session ended in its test) is left."""
+    listed = client.get("/notifications", params={"limit": 100})
+    if listed.status_code != 200:
+        return
+    for notice in listed.json().get("notifications", []):
+        if notice.get("type") in CONTACT_NOTICES and (notice.get("title") or "").split(" ", 1)[0] in names:
+            client.delete(f"/notifications/{notice['id']}")
+
+
+def _detail_of(answer):
+    """The ``detail`` of a JSON answer, or None."""
+    try:
+        body = answer.json()
+    except ValueError:
+        return None
+    return body.get("detail") if isinstance(body, dict) else None
+
+
+def delete_person(client, user_id):
+    """The person deleted with their data by the host command, answered as a response (_host_answer). The person is
+    looked up at the administration first, for the username they have now; that answer is returned when it finds
+    nobody (404 "User not found": deleted already), and for one the suite did not invite when it does not find them.
+    Any other 404 (no such route there) fails, naming the route: it says nothing of the person. Where the lookup is
+    refused (a client that is not let in there), the name kept at the invitation is used."""
+    username = _INVITED.get(str(user_id))
+    side = client.administration() if isinstance(client, ApiClient) else client
+    if side is not None or username is None:
+        found = (side or client).get(f"/users/{user_id}")
+        if found.status_code == 200:
+            username = found.json()["username"]     # the name it has now: a test may have changed it in the database
+        elif found.status_code == 404 and _detail_of(found) != "User not found":
+            asked = getattr(getattr(found, "request", None), "url", None) or f"/users/{user_id}"
+            raise AssertionError(f"GET {asked} answered 404 without finding nobody (no such route?): "
+                                 f"{found.text[:200]}")
+        elif found.status_code == 404 or username is None:
+            _INVITED.pop(str(user_id), None)        # gone already (a test deleted them), or never known here
+            if _no_such_user(found):
+                made_accounts().discard(user_id)
+            return found
+    answer = _host_answer(*host_command("delete-person", "--username", username,
+                                        "--confirm-username", username, "--with-data"))
+    if answer.status_code == 200:
+        _INVITED.pop(str(user_id), None)
+        made_accounts().discard(user_id)
+        for others in _PEOPLE.values():
+            others[:] = [other for other in others if other[0] != username]
+    return answer
+
+
+class PersonalAdminClient(ApiClient):
+    """The ``admin`` client on a deployment whose web address serves people alone (see above)."""
+
+    def __init__(self, base_url: str = BASE_URL, admin_url: str = ADMIN_SURFACE_URL,
+                 renew_before_expiry: bool = False):
+        super().__init__(base_url, renew_before_expiry=renew_before_expiry)
+        self.admin_url = admin_url
+
+    def clone_anonymous(self) -> "ApiClient":
+        return PersonalAdminClient(self.base_url, self.admin_url)
+
+    def prepare(self, username):
+        """Give the administrator the deployment started with HOST_GRANTS from the host, as an invitation from the
+        suite gives them."""
+        grants = dict(grant.split("=", 1) for grant in HOST_GRANTS)
+        for action, options in (("set-limits", ("--vaults", grants["vaults"], "--storage-gb", grants["storage-gb"],
+                                                "--file-size-mb", grants["file-size-mb"])),
+                                ("set-entitlements", ("--zero-knowledge", grants["zero-knowledge"],
+                                                      "--public-links", grants["public-links"]))):
+            code, answer = host_command(action, "--username", username, "--confirm-username", username, *options)
+            assert code == 0, f"the host did not {action} for {username}: {answer}"
+
+
+# ---------------------------------------------------------------------------
+# The accounts a run makes are deleted, also when the run stopped part-way.
+# ---------------------------------------------------------------------------
+# A test deletes the accounts it makes in a `finally`, a fixture's teardown or a context manager. None of
+# those runs when the run itself stops part-way: pytest-timeout ends the whole process when a test hangs,
+# and a run can be killed for memory or by hand. The accounts it made then stay on the stack, and a stack
+# used again gives other answers than a fresh one. The rule for confirming a legal hold counts every
+# administrator who could confirm it, so two administrators left behind with an authenticator turned the
+# host's confirmation of a hold into a refusal in a later run.
+#
+# So each account a client of this file makes on the stack under test (create_user) is written down in a
+# file of this process's own until the client deletes it (delete_user). The files are kept in a directory of
+# this user's own under the system's temporary directory (mode 0700; on a POSIX system one another user owns,
+# or others may enter, is not used). The process holds a lock on its file while it lives, and writes the file
+# only while it holds that lock; the operating system lets go of the lock when the process ends, however it
+# ends. When a run signs its administrator in (the ``admin`` fixture), it deletes what the files of ended runs
+# on the same stack list; a run still going keeps its lock, and its file is left alone. When the run ends
+# normally, it deletes what its own file still lists.
+#
+# Only an id that parses as a UUID is acted on, and an account is looked up by that id on the server, so
+# nothing but an account a run made can be deleted. An account is crossed off when it is deleted, when the
+# server says there is no such user, and when the server refuses for good (409, 400, 422: it stays, and that is
+# told); an answer that may change (no answer, 401, 403, 429, 5xx, another 404) keeps it written down for the
+# next run. No administrator may delete a vault another owns, so an account refused because it still owns vaults
+# is signed in as at the end of the run, with the password the run chose for it (kept in the process, never in the
+# file), deletes them itself, and is asked for again. All of this is bookkeeping: a file that cannot be written,
+# read or removed is told as a warning or left for the next run, and never fails a test or a run.
+#
+# On a deployment whose web address serves people alone the same holds, by that deployment's own ways: a person
+# the suite invites from the host is written down as soon as their account is there (invite_person), and
+# delete_person crosses them off when the host command has deleted them or the administration finds nobody. A
+# sweep deletes through delete_user, which there runs the host command (delete-person) and never POST
+# /users/{id}/delete; the name written down stands in where the administration cannot be asked for the name the
+# person has now. A refusal of the host command is never taken for good: docker or the container may be what
+# refused, so the person stays written down for the next run.
+def _this_user() -> str:
+    import getpass
+    try:
+        name = getpass.getuser()
+    except Exception:  # noqa: BLE001 -- no name to be had: the id stands in
+        name = str(os.getuid()) if hasattr(os, "getuid") else "user"
+    return "".join(ch if ch.isalnum() or ch in "-_." else "_" for ch in name) or "user"
+
+
+MADE_ACCOUNTS_DIR = Path(tempfile.gettempdir()) / f"dockvault-test-accounts-{_this_user()}"
+# The answers that cross an account off however they read: deleted, or refused for good.
+_FINAL_DELETED = (200, 204)
+_FINAL_REFUSED = (400, 409, 422)
+
+
+def _warn(text):
+    import warnings
+    warnings.warn(text, stacklevel=3)
+
+
+def _private_directory(directory) -> bool:
+    """Whether ``directory`` exists (made now, mode 0700, when missing) and is this user's alone. On a POSIX system
+    one that another user owns, or that others may enter, is not used."""
+    directory = Path(directory)
+    try:
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if os.name == "nt":
+            return directory.is_dir()
+        st = directory.stat()
+        return directory.is_dir() and st.st_uid == os.getuid() and not st.st_mode & 0o077
+    except OSError:
+        return False
+
+
+def _unlink(path):
+    """Remove ``path`` if it can be; another process holding it open (Windows) leaves it for the next run."""
+    try:
+        Path(path).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _lock_if_free(path):
+    """An open handle holding an exclusive lock on ``path`` (created when missing), or None when another handle
+    holds one or the file cannot be opened. A process's locks end with the process."""
+    handle = None
+    try:
+        handle = open(path, "a+b")
+        if os.name == "nt":
+            import msvcrt
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        if handle is not None:
+            handle.close()
+        return None
+    return handle
+
+
+def _account_ids(accounts) -> dict:
+    """The entries of ``accounts`` ({id: username}) whose id parses as a UUID."""
+    out = {}
+    for account_id, username in (accounts.items() if isinstance(accounts, dict) else ()):
+        try:
+            out[str(uuid.UUID(str(account_id)))] = str(username)
+        except ValueError:
+            continue
+    return out
+
+
+def _write_list(path, accounts):
+    part = Path(path).with_suffix(".part")
+    part.write_text(json.dumps(accounts), encoding="utf-8")
+    os.replace(part, path)
+
+
+class MadeAccounts:
+    """The accounts this process made on the stack at ``base_url`` and has not deleted ({id: username}), kept in
+    a file in ``directory`` that this process writes only while it holds the file's lock."""
+
+    def __init__(self, directory, base_url):
+        import threading
+        self.directory = Path(directory)
+        self.stack = _hashlib.sha256(base_url.encode()).hexdigest()[:16]
+        self.path = self.directory / f"{self.stack}-{os.getpid()}-{uuid.uuid4().hex[:8]}.json"
+        self.accounts = {}
+        # The accounts as create_user returned them, with the password it chose: held in this process alone and
+        # never written to the file, so that the end of the run can sign in as one that still owns vaults.
+        self.holders = {}
+        self._lock = None
+        self._guard = threading.Lock()
+
+    def add(self, account_id, username, holder=None):
+        with self._guard:
+            self.accounts[str(account_id)] = username
+            if holder is not None:
+                self.holders[str(account_id)] = holder
+            self._write()
+
+    def discard(self, account_id):
+        with self._guard:
+            self.holders.pop(str(account_id), None)
+            if self.accounts.pop(str(account_id), None) is not None:
+                self._write()
+
+    def keep_only(self, accounts):
+        with self._guard:
+            self.accounts = dict(accounts)
+            self.holders = {k: v for k, v in self.holders.items() if k in self.accounts}
+            self._write()
+
+    def _write(self):
+        """Write the list, taking the lock first; without the lock nothing is written."""
+        try:
+            if self._lock is None:
+                if not self.accounts:
+                    return                            # nothing to write down, and no file yet
+                if not _private_directory(self.directory):
+                    _warn(f"the accounts this run makes are not written down: {self.directory} is not this "
+                          "user's own")
+                    return
+                held = _lock_if_free(self.path.with_suffix(".lock"))
+                if held is None:
+                    _warn(f"the accounts this run makes are not written down: {self.path} could not be locked")
+                    return
+                self._lock = held
+            _write_list(self.path, self.accounts)
+        except OSError as exc:
+            _warn(f"the accounts this run makes could not be written down: {type(exc).__name__}: {exc}")
+
+    def release(self):
+        """Let go of the lock and leave the file (when it lists anything) for the next run."""
+        with self._guard:
+            if not self.accounts:
+                _unlink(self.path)
+            if self._lock is not None:
+                self._lock.close()
+                self._lock = None
+            if not self.accounts:
+                _unlink(self.path.with_suffix(".lock"))
+
+    def close(self):
+        """Forget the list and remove its file and lock."""
+        with self._guard:
+            self.accounts = {}
+            self.holders = {}
+        self.release()
+
+
+_MADE_ACCOUNTS = {}
+
+
+def made_accounts() -> MadeAccounts:
+    """This process's record of the accounts it made on the stack under test."""
+    if "record" not in _MADE_ACCOUNTS:
+        _MADE_ACCOUNTS["record"] = MadeAccounts(MADE_ACCOUNTS_DIR, BASE_URL)
+    return _MADE_ACCOUNTS["record"]
+
+
+def _record_made_account(client, account_id, username, holder=None):
+    if client.base_url == BASE_URL:
+        made_accounts().add(account_id, username, holder)
+
+
+def _no_such_user(answer) -> bool:
+    if answer.status_code != 404:
+        return False
+    try:
+        detail = answer.json().get("detail")
+    except Exception:  # noqa: BLE001 -- not JSON: not the server's answer for a missing user
+        return False
+    return isinstance(detail, str) and "user not found" in detail.lower()
+
+
+def _from_the_host(answer) -> bool:
+    """Whether ``answer`` is the host command's (_host_answer: its JSON carries ``ok``), not the app's."""
+    try:
+        body = answer.json()
+    except Exception:  # noqa: BLE001 -- not JSON: not the host command's
+        return False
+    return isinstance(body, dict) and "ok" in body
+
+
+def _crossed_off(answer) -> bool:
+    """A host command's refusal (409) is no answer for good: docker or the container may be what refused."""
+    if _from_the_host(answer):
+        return answer.status_code in _FINAL_DELETED
+    return answer.status_code in _FINAL_DELETED + _FINAL_REFUSED or _no_such_user(answer)
+
+
+def _owns_vaults(answer) -> bool:
+    """Whether ``answer`` is the app's refusal to delete an account that still owns vaults."""
+    if answer.status_code != 409 or _from_the_host(answer):
+        return False
+    try:
+        detail = answer.json().get("detail")
+    except Exception:  # noqa: BLE001 -- not JSON: not that refusal
+        return False
+    return isinstance(detail, str) and "owns" in detail and "vault" in detail
+
+
+def _delete_their_vaults(holder):
+    """Sign in as ``holder`` (an account as create_user returned it) and delete the vaults it owns, which no
+    administrator may delete for it. Bookkeeping: what fails here leaves the refusal to be told."""
+    try:
+        owner = ApiClient(BASE_URL)
+        owner.login(holder["_username"], holder["_password"])
+        listing = owner.get("/vaults")
+        listing.raise_for_status()
+        for vault in listing.json():
+            if str(vault.get("owner_id")) == str(holder["id"]):
+                owner.delete_vault(vault["id"])
+    except Exception:  # noqa: BLE001 -- the account's deletion is asked again, and its answer told
+        pass
+
+
+def _forget_made_account(client, account_id, answer):
+    if client.base_url == BASE_URL and (answer.status_code in _FINAL_DELETED or _no_such_user(answer)):
+        made_accounts().discard(account_id)
+
+
+def _delete_listed(client, accounts, holders=None):
+    """Delete each account of ``accounts`` ({id: username}) with ``client``. Returns (one line for each account that
+    is not deleted, the accounts to keep for the next run: those whose answer may yet change). An id that is not a
+    UUID is never acted on. An account refused because it still owns vaults, whose password ``holders`` holds
+    ({id: account as create_user returned it}), deletes its vaults itself, signed in, and is asked for again: no
+    administrator may delete a vault another owns."""
+    left, kept = [], {}
+    for account_id, username in _account_ids(accounts).items():
+        if deployment_kind() == PERSONAL:
+            _INVITED.setdefault(account_id, username)    # delete_person's name for it, where it cannot look it up
+        try:
+            answer = client.delete_user(account_id)
+            if _owns_vaults(answer) and account_id in (holders or {}):
+                _delete_their_vaults(holders[account_id])
+                answer = client.delete_user(account_id)
+        except Exception as exc:  # noqa: BLE001 -- no answer: tried again by the next run
+            left.append(f"{username} ({account_id}): {type(exc).__name__}: {str(exc)[:200]}")
+            kept[account_id] = username
+            continue
+        if answer.status_code in _FINAL_DELETED or _no_such_user(answer):
+            continue
+        left.append(f"{username} ({account_id}): {answer.status_code} {answer.text[:200]}")
+        if not _crossed_off(answer):
+            kept[account_id] = username
+    return left, kept
+
+
+def _stem(path) -> Path:
+    return Path(path).with_suffix("")
+
+
+def delete_accounts_of_ended_runs(client, record: MadeAccounts) -> list:
+    """Delete the accounts that the files of ended runs on ``record``'s stack list. A file whose run still holds its
+    lock is left alone; a file is removed once nothing in it is kept, and rewritten with what is. Lock and part
+    files no process holds are removed. Returns one line for each account that was not deleted."""
+    left = []
+    if not _private_directory(record.directory):
+        return left
+    own = _stem(record.path)
+    for path in sorted(record.directory.glob(f"{record.stack}-*.json")):
+        if _stem(path) == own:
+            continue
+        lock = path.with_suffix(".lock")
+        held = _lock_if_free(lock)
+        if held is None:
+            continue                                  # its run is still going
+        kept = {}
+        try:
+            try:
+                accounts = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                accounts = {}
+            lines, kept = _delete_listed(client, accounts)
+            left += lines
+            try:
+                _write_list(path, kept) if kept else _unlink(path)
+            except OSError:
+                pass                                  # the next run reads what is there
+        finally:
+            held.close()
+        if not kept:
+            _unlink(lock)
+    for leftover in sorted([*record.directory.glob(f"{record.stack}-*.lock"),
+                            *record.directory.glob(f"{record.stack}-*.part")]):
+        if _stem(leftover) == own or _stem(leftover).with_suffix(".json").exists():
+            continue
+        held = _lock_if_free(_stem(leftover).with_suffix(".lock"))
+        if held is None:
+            continue
+        held.close()
+        _unlink(leftover.with_suffix(".part"))
+        _unlink(leftover.with_suffix(".lock"))
+    return left
+
+
+def delete_accounts_this_run_left(client, record: MadeAccounts) -> list:
+    """Delete what ``record`` still lists. What may yet be deleted stays written down for the next run; the rest of
+    the file is forgotten. Returns one line for each account that was not deleted."""
+    left, kept = _delete_listed(client, dict(record.accounts), dict(record.holders))
+    record.keep_only(kept)
+    record.release()
+    return left
+
+
+def _tell_of_accounts_left(left, how):
+    if left:
+        _warn(f"accounts {how} were not deleted: " + "; ".join(left))
 
 
 def page_sign_in(page, user) -> dict:
@@ -687,13 +3068,28 @@ def _sftp_service_health():
 _stack_was_healthy = False
 
 
+def _uses_the_stack_under_test(item) -> bool:
+    """Whether ``item`` is a test of the stack under test (BASE_URL): a live test that neither makes a stack or
+    containers of its own (docker) nor restarts or reconfigures the stack (disruptive). Only such a test says
+    anything of that stack by failing, so only such a test has the stack asked for its health after a failure."""
+    return all(item.get_closest_marker(name) is None for name in ("unit", "docker", "disruptive"))
+
+
 @pytest.fixture(autouse=True)
 def _require_running_container(request):
     global _stack_was_healthy
     if request.node.get_closest_marker("unit") is not None:
         return None
     health = request.getfixturevalue("_live_container_health")
-    _stack_was_healthy = True
+    if _uses_the_stack_under_test(request.node):
+        _stack_was_healthy = True
+    if deployment_kind() == PERSONAL:
+        why = personal_skip_reason(request.node)
+        if why:
+            pytest.skip(why)
+        place_the_browser(request.node, request.addfinalizer)
+        if _listed(SETTINGS_PUT_BACK, request.node):
+            put_back_settings(request.node, request.getfixturevalue("admin"), request.addfinalizer)
     if request.node.get_closest_marker("sftp") is not None:
         request.getfixturevalue("_sftp_service_health")
     return health
@@ -712,6 +3108,9 @@ def _require_running_container(request):
 #
 # Asked only where a stack was there to lose: never after a unit test, never in a run that selected
 # only unit tests, and never when no stack answered at the start (the live tests skip then, as before).
+# Asked only after a test of the stack under test (_uses_the_stack_under_test), at that stack's address
+# (BASE_URL, from VAULT_BASE_URL): a drill that boots a stack of its own, or one that restarts the stack,
+# fails for its own reasons, and the address of the stack under test says nothing of the stack it used.
 STACK_GONE_EXIT_STATUS = 2      # pytest's own status for a run that was cut short
 
 _a_phase_failed = pytest.StashKey[bool]()
@@ -736,11 +3135,17 @@ def pytest_runtest_makereport(item, call):
     return report
 
 
+def pytest_runtest_setup(item):
+    """Note the test file and the test that run, before its fixtures are set up (make_contacts)."""
+    _RUNNING["file"] = item.nodeid.split("::", 1)[0]
+    _RUNNING["test"] = item.nodeid
+
+
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_protocol(item, nextitem):
     result = yield
     if (_stack_was_healthy and item.stash.get(_a_phase_failed, False)
-            and item.get_closest_marker("unit") is None):
+            and _uses_the_stack_under_test(item)):
         gone = _why_the_stack_is_gone()
         if gone is not None:
             pytest.exit(
@@ -762,6 +3167,72 @@ def _recording_levels_start_afresh():
     module = sys.modules.get("app.core.audit_privacy")
     if module is not None:
         module._reset_for_tests()
+
+
+@pytest.fixture(autouse=True)
+def _no_surface_declared():
+    """The surface a process declared (app/core/surfaces.py, serve_as) is process state: the host command declares
+    the admin surface when a test runs it in this process. Each test starts with none declared, so a test that sets
+    ADMIN_SURFACE=on_demand gets the user surface whatever ran before it."""
+    yield
+    import sys
+    module = sys.modules.get("app.core.surfaces")
+    if module is not None:
+        module._declared = None
+
+
+# ---------------------------------------------------------------------------
+# A device a test registers is removed when the test ends.
+# ---------------------------------------------------------------------------
+# A device registered on a stack (POST /devices) stays there until someone deletes it, and an account's
+# active devices count against max_devices_per_user (10 by default). An administrator acting as a person at
+# a web address that serves people alone is held to that limit too, so a stack reused across runs refused
+# the next registration with 409 once earlier runs had filled it. So a test that registers a device hands
+# it to remove_device_after_test (_device_boundary_helpers.register_device does), and the device is deleted
+# with the client that registered it when the test ends: after a pass, a failed assertion, an exception or
+# a skip alike. The removal runs after the test's own fixtures are torn down (an autouse fixture is set up
+# first, so it ends last): a cache the test paused is running again by then. A device that is already gone
+# (404) was removed by the test itself; anything else is reported as an error of the test's teardown.
+# A device registered outside a test body or a function-scoped fixture would be deleted at the end of the
+# first test that follows: the next test's setup refuses it instead (register it with remove=False).
+_DEVICES_TO_REMOVE = []
+
+
+def remove_device_after_test(client, device_id):
+    """Have the device ``device_id``, registered by ``client``, deleted when the running test ends."""
+    _DEVICES_TO_REMOVE.append((client, str(device_id)))
+
+
+def device_deleted_by_test(device_id):
+    """Take the device ``device_id`` off the list once the test has deleted it itself."""
+    _DEVICES_TO_REMOVE[:] = [entry for entry in _DEVICES_TO_REMOVE if entry[1] != str(device_id)]
+
+
+def remove_registered_devices():
+    """Delete every device handed to remove_device_after_test, the newest first, and forget them all. Returns
+    one line for each device that could not be deleted; a device already gone counts as deleted."""
+    left = []
+    while _DEVICES_TO_REMOVE:
+        client, device_id = _DEVICES_TO_REMOVE.pop()
+        try:
+            r = client.delete(f"/devices/{device_id}")
+        except Exception as exc:  # noqa: BLE001 -- reported below with the rest
+            left.append(f"{device_id}: {type(exc).__name__}: {str(exc)[:200]}")
+            continue
+        if r.status_code not in (200, 204, 404):
+            left.append(f"{device_id}: {r.status_code} {r.text[:200]}")
+    return left
+
+
+@pytest.fixture(autouse=True)
+def _registered_devices_are_removed():
+    assert not _DEVICES_TO_REMOVE, (
+        "a device was handed to remove_device_after_test outside a test body or a function-scoped fixture: "
+        f"{[device_id for _client, device_id in _DEVICES_TO_REMOVE]}. Register it with remove=False and have its "
+        "owner delete it")
+    yield
+    left = remove_registered_devices()
+    assert not left, "devices this test registered could not be deleted: " + "; ".join(left)
 
 
 # ---------------------------------------------------------------------------
@@ -849,7 +3320,22 @@ def _start_the_run_with_its_own_settings():
         # The tests then start from the settings as they are, not started, and a module that imports the
         # server reports the refusal itself, as it did before.
         pass
+    _no_free_space_floor_unless_named(config.settings)
     return _SettingsAtStart(config, credential_manager)
+
+
+# The free space the storage volume keeps (MIN_FREE_SPACE_GB, app/core/free_space.py) is the volume the test
+# process writes to here: this machine's disk. By default the floor is 5% of it, up to 20 GB, so on a machine with
+# less than that free every unit test that stores a file was refused (507, "The server's storage is nearly full"),
+# although none of them is about the floor. So the run's settings start with the floor off; the floor's own tests
+# (tests/test_free_space.py) set the floor and the volume's figures they need. A run given MIN_FREE_SPACE_GB in its
+# environment keeps that value.
+TEST_RUN_FREE_SPACE_GB = 0
+
+
+def _no_free_space_floor_unless_named(settings):
+    if "MIN_FREE_SPACE_GB" not in os.environ and hasattr(settings, "min_free_space_gb"):
+        settings.min_free_space_gb = TEST_RUN_FREE_SPACE_GB
 
 
 _SETTINGS_AT_START = _start_the_run_with_its_own_settings()
@@ -975,7 +3461,11 @@ def admin_creds():
 
 @pytest.fixture(scope="session")
 def admin(admin_creds):
-    """A session-scoped ApiClient logged in as the admin user.
+    """A session-scoped ApiClient logged in as the admin user (a PersonalAdminClient on a deployment whose web
+    address serves people alone: see "A deployment whose web address serves people alone").
+
+    Signed in, it deletes the accounts that runs which stopped part-way left on the stack, and at the end of the
+    run the accounts this run made and left (see "The accounts a run makes are deleted").
 
     This is the one client that outlives an access token, so it is the one that renews before
     expiry. Without that, any run longer than the token's 30-minute life failed every remaining
@@ -998,9 +3488,24 @@ def admin(admin_creds):
     (`auth_service.py` reuses an existing active session for one), which is the likely origin of
     the confusion.
     """
-    client = ApiClient(renew_before_expiry=True)
+    client = admin_client()
     client.login(admin_creds["username"], admin_creds["password"])
-    return client
+    if isinstance(client, PersonalAdminClient):
+        client.prepare(admin_creds["username"])
+    try:
+        _tell_of_accounts_left(delete_accounts_of_ended_runs(client, made_accounts()),
+                               "that a run on this stack made before it stopped part-way")
+    except Exception as exc:  # noqa: BLE001 -- bookkeeping: the run goes on, and the next one tries again
+        _warn(f"the accounts runs that stopped part-way left were not looked at: {type(exc).__name__}: {exc}")
+    yield client
+    _tell_of_accounts_left(delete_accounts_this_run_left(client, made_accounts()), "this run made and left")
+
+
+def admin_client():
+    """The client the ``admin`` fixture signs in: the kind the stack under test calls for (deployment_kind)."""
+    if deployment_kind() == PERSONAL:
+        return PersonalAdminClient(renew_before_expiry=True)
+    return ApiClient(renew_before_expiry=True)
 
 
 # NOTE: an autouse fixture used to reset max_login_attempts / lockout_duration / session_timeout to

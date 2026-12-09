@@ -35,7 +35,8 @@ from typing import Iterable, List, Optional, Sequence
 
 from fastapi import HTTPException
 
-from app.core.models import PendingLogin, RoleEnum
+from app.core.admin_power import holds_admin_role
+from app.core.models import PendingLogin
 from app.core.security import create_access_token
 from app.core.session_hash_utils import hash_session_token
 
@@ -97,7 +98,17 @@ EXPIRED = "This login attempt has expired; start again."
 #   3. the account's turn at its sessions (take_sessions_turn there; api_server._sessions_turn);
 #   4. the account's row (users), read under a lock or written;
 #   5. a row of credential_changes or of auditor_grants, read under a lock or written (an account that loses
-#      its standing has its open requests and its auditor right locked: after its turn, on every route).
+#      its standing has its open requests and its auditor right locked: after its turn, on every route);
+#   6. the deployment's turn at its places (app/core/host_accounts.py take_the_places_turn), taken by whatever
+#      makes an account, brings one back or makes an invitation: the last lock its transaction takes before its
+#      commit, held to the commit, with nothing locked after it but the turns of item 7. The deployment's turn
+#      at its zero-knowledge vaults (app/core/account_limits.py take_zero_knowledge_turn), last in a
+#      zero-knowledge vault's create, stands with it: nothing is locked after it either but those turns;
+#   7. the turns of the rows that stop an earlier release (app/core/rollback_markers.py, LOCK_CLASS), taken at
+#      the commit by the rows' listener, after every other lock the transaction takes, in the order of their
+#      keys (KEYS). While one is held its transaction waits on no lock of the items above: only on the turn of
+#      a row later in that order, or on a row of the rows' own table (data_requirements), so they cannot close
+#      a ring.
 #
 # Any of them may be skipped, and one already held may be taken again. The turns are an account's own: another
 # account's row may be held when a turn is taken. A lock the application takes on an account's row under a turn
@@ -229,7 +240,7 @@ def second_factor_due(user, methods: Iterable[str], *, factor_in_effect: bool, e
     if not (has_password or has_passkey or provider_id):
         raise NoFirstProof("a sign-in needs a first proof: the password, a passkey or an identity provider")
     if not has_password:
-        if getattr(user, "role", None) == RoleEnum.ADMIN:
+        if holds_admin_role(user):
             return STAGE_PASSWORD
         if provider_id:
             # The provider proved who the person is; a code or a passkey given after it is the second kind.
@@ -889,6 +900,11 @@ def finish(db, result: SignInResult):
     carry_provider_session(result)
     enrollment_methods = []
     if result.is_temporary:
+        # A temporary credential is no administrator and holds no management grant: the administration on demand
+        # refuses it as a wrong password (its door refuses it before the credential is checked; this is the floor).
+        from app.core import admin_run
+        if admin_run.signs_in_managers_only():
+            raise HTTPException(status_code=401, detail=admin_run.REFUSED_SIGN_IN)
         stage = DONE
     else:
         refuse_unless_the_account_may_sign_in(db, user, result.client_ip)
@@ -1058,10 +1074,17 @@ def refuse_unless_the_account_may_sign_in(db, user, client_ip: Optional[str]) ->
     """The account-state checks the password check makes, for every other way in: an inactive account is
     refused like an unknown one; a locked account (an administrator's lock, a timed one) and an automatic
     sign-in lock from this address or account-wide are refused with the lock's own answer, as at the form.
-    A proof made moments before a lock does not finish a sign-in after it."""
+    A proof made moments before a lock does not finish a sign-in after it.
+
+    On the administration on demand only those admin_run.may_sign_in admits sign in (administrators, holders of a
+    management grant, auditors whose right is in force, and the holder of a suspended right before its end who may
+    confirm it again): anyone else is refused as a wrong password is (app/core/admin_run.py), whatever proved who they
+    are."""
     from app.api import api_server as api
-    from app.core import sign_in_lockout
+    from app.core import admin_run, sign_in_lockout
     from app.services.auth_service import AccountLockedError, account_locked
+    if not admin_run.may_sign_in(db, user):
+        raise HTTPException(status_code=401, detail=admin_run.REFUSED_SIGN_IN)
     if not getattr(user, "is_active", True):
         raise HTTPException(status_code=401, detail="Invalid username or password")
     if account_locked(user):
@@ -1468,11 +1491,16 @@ def refuse_renewal_by_the_sign_in_rules(db, user, old: dict) -> None:
 
     An account whose sign-in through its provider has lapsed, where the provider closes the other ways in then
     (``sso_freshness.held_to_a_provider``), with a session that came through no provider: refused, with what to
-    use instead. Signing in again now would be refused the same way."""
+    use instead. Signing in again now would be refused the same way.
+
+    On the administration on demand: an account admin_run.may_sign_in no longer admits (app/core/admin_run.py)."""
     from app.api import api_server as api
+    from app.core import admin_run
+    if not admin_run.may_sign_in(db, user):
+        raise HTTPException(status_code=403, detail="This session cannot be extended here; sign in again.")
     methods = proofs_of(old)
     if PASSWORD not in methods:
-        if getattr(user, "role", None) == RoleEnum.ADMIN:
+        if holds_admin_role(user):
             raise HTTPException(status_code=403, detail="Administrators sign in with their password. Sign in again.")
         if (methods & PASSKEYS) and not old.get("idp") and not api._passkey_passwordless_allowed(db, user):
             raise HTTPException(status_code=403, detail=(

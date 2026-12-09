@@ -15,8 +15,10 @@ import base64
 import os
 import json
 import uuid
+from app.core.admin_power import acts_as_admin
+from app.core import contacts
 from app.core.database import get_db
-from app.core.models import User, Vault, UserKeyPair, VaultMemberKey, VaultMemberIndexKey, ZKShareInvite, ECCRegistrationChallenge, ECCKeyUpdateChallenge, vault_members, RoleEnum
+from app.core.models import User, Vault, UserKeyPair, VaultMemberKey, VaultMemberIndexKey, ZKShareInvite, ECCRegistrationChallenge, ECCKeyUpdateChallenge, vault_members
 from app.core.models import VaultKeyProof, ZkKeyProofChallenge
 from app.core.security import decrypt_secret_strict, encrypt_secret
 from app.services import ecc_pop, ecc_update_pop
@@ -195,7 +197,7 @@ ZK_ORPHAN_GRACE_SECONDS = 300
 
 
 def _is_owner_or_admin(vault: Vault, user: User) -> bool:
-    return str(vault.owner_id) == str(user.id) or getattr(user, 'role', None) == RoleEnum.ADMIN
+    return str(vault.owner_id) == str(user.id) or acts_as_admin(user)
 
 
 def _member_row(db: Session, vault_id, user_id):
@@ -361,7 +363,7 @@ def _manages_any_vault(db: Session, user: User) -> bool:
     # public-key lookup from being a has-a-keypair enumeration oracle any scoped credential could sweep.
     if is_scoped(user):
         return has_scoped_vault_cap(user, "vault.change_permissions")
-    if getattr(user, 'role', None) == RoleEnum.ADMIN:
+    if acts_as_admin(user):
         return True
     if db.query(Vault.id).filter(Vault.owner_id == user.id).first():
         return True
@@ -1087,8 +1089,9 @@ def record_rotations_owed_by(db: Session, user_id) -> List[str]:
     ).distinct().all()})
     marked = []
     for vid in vault_ids:
+        # As a UUID, not its text: the column takes either on PostgreSQL, the tests' SQLite the UUID alone.
         locked = (db.query(Vault).populate_existing()
-                  .filter(Vault.id == vid).with_for_update().first())
+                  .filter(Vault.id == uuid.UUID(vid)).with_for_update().first())
         if locked is None or not _had_current_key(db, locked, user_id):
             continue
         axis = 'team_key_version' if _is_hierarchical(locked) else 'dek_version'
@@ -2106,6 +2109,24 @@ async def report_key_check_mismatch(
             "finding": request.finding}
 
 
+def _key_lookup_vaults(user):
+    """The vaults whose members, owner and key holders the key lookup answers whatever the contacts rule says: every
+    vault of the account (None), or, for a scoped temporary credential limited to some vaults, those among them whose
+    permissions it may change (the ones it could rotate)."""
+    if not is_scoped(user) or getattr(user, "_temp_vault_mode", "selected") == "all":
+        return None
+    caps = getattr(user, "_temp_vault_caps", {}) or {}
+    everywhere = "vault.change_permissions" in set((getattr(user, "_temp_scope", None) or {}).get("caps", []))
+    vaults = []
+    for vault_id, held in caps.items():
+        if everywhere or "vault.change_permissions" in set(held or []):
+            try:
+                vaults.append(uuid.UUID(str(vault_id)))
+            except (ValueError, TypeError):
+                continue
+    return vaults
+
+
 @router.get("/users/{user_id}/public-key")
 async def get_user_public_key(
     user_id: str,
@@ -2122,7 +2143,15 @@ async def get_user_public_key(
     _ecc_rate_limit(current_user, "public_key")
     if not _manages_any_vault(db, current_user):
         raise HTTPException(status_code=403, detail="Only a vault owner or manager may look up a member's key")
-    kp = db.query(UserKeyPair).filter(UserKeyPair.user_id == user_id).first()
+    # Someone the caller may reach (app/core/contacts.py), else answered as an id with no key, the answer for
+    # nobody by that id: one statement decides, before any key is read. Someone who already shares a vault with the
+    # caller is answered whatever the rule says: the caller sees them in that vault already, and a rotation needs
+    # every remaining member's key.
+    reached = contacts.may_reach(db, current_user, [user_id], contacts.policy(db), standing=contacts.ONCE_SET,
+                                 exempt=contacts.shares_a_vault_with(current_user.id,
+                                                                     within=_key_lookup_vaults(current_user)))
+    kp = (db.query(UserKeyPair).filter(UserKeyPair.user_id == uuid.UUID(next(iter(reached)))).first()
+          if reached else None)
     if not kp:
         return {"user_id": user_id, "public_key": None, "fingerprint": None, "has_keypair": False}
     # When the key was set up, and whether that was within 14 days after an administrator changed the
@@ -2201,7 +2230,11 @@ async def grant_member_key(
     if not granter_key:
         raise HTTPException(status_code=403, detail="You don't hold a key for this vault")
 
-    target = db.query(User).filter(User.id == request.user_id).first()
+    # Someone the caller may reach (app/core/contacts.py: the caller's own contacts, a manager's not the owner's),
+    # from one statement: nobody by that id and someone out of reach are the same 404, before the key is read. A
+    # member of this vault (one whose key is pending) is reached already.
+    target = contacts.reachable_account(db, current_user, request.user_id, contacts.policy(db),
+                                        standing=contacts.ONCE_SET, exempt=contacts.member_of(vault.id))
     if not target:
         raise HTTPException(status_code=404, detail="Target user not found")
     if not db.query(UserKeyPair).filter(UserKeyPair.user_id == request.user_id).first():
@@ -2384,7 +2417,11 @@ async def invite_to_vault(
         raise HTTPException(status_code=404, detail="Vault not found")
     if not _can_manage_vault(db, vault, current_user):
         raise HTTPException(status_code=403, detail="Only the vault owner or a manager can invite members")
-    target = db.query(User).filter(User.id == request.user_id).first()
+    # Someone the caller may reach (app/core/contacts.py), from one statement: nobody by that id and someone out of
+    # reach are the same 404, before the key is read. A member of this vault (asked to set up the key their
+    # membership waits for) is reached already.
+    target = contacts.reachable_account(db, current_user, request.user_id, contacts.policy(db),
+                                        standing=contacts.ONCE_SET, exempt=contacts.member_of(vault.id))
     if not target:
         raise HTTPException(status_code=404, detail="Target user not found")
     # Only keyless users need an invite; a user WITH a key can be shared to directly.

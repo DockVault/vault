@@ -62,6 +62,7 @@ from app.core import auditor_rights as rights
 from app.core import fixed_step_up
 from app.core import cases as _cases  # noqa: F401 -- registers the host's approve and reject steps
 from app.core import legal_holds  # noqa: F401 -- registers the host's confirm-hold step
+from app.core.admin_power import acts_as_admin
 from app.core.database import get_db
 from app.core.models import User
 
@@ -116,7 +117,7 @@ def require_live_auditor_or_admin(current_user: User = Depends(require_interacti
                                   db: Session = Depends(get_db)) -> User:
     """An administrator in their own session, or an account whose auditor right is in force: who may place a legal
     hold, and so look up an owner's vaults for one."""
-    if _is_admin(current_user):
+    if acts_as_admin(current_user):
         return current_user
     return require_live_auditor(current_user=current_user, db=db)
 
@@ -440,17 +441,12 @@ def _case_or_404(db, case_id, *, lock: bool = False):
     return case
 
 
-def _is_admin(user) -> bool:
-    from app.core.models import RoleEnum
-    return getattr(user, "role", None) == RoleEnum.ADMIN
-
-
 def _seen_by(db, q, viewer):
     """``q`` (cases) narrowed to those ``viewer`` may see (cases.may_see): an administrator every case that does not
     concern them, anyone else the cases they started."""
     from sqlalchemy import and_, or_
     from app.core.models import ComplianceCase, ComplianceCasePerson, ComplianceCaseVault, Vault
-    if not _is_admin(viewer):
+    if not acts_as_admin(viewer):
         return q.filter(ComplianceCase.auditor_id == viewer.id)
     named = db.query(ComplianceCasePerson.case_id).filter(ComplianceCasePerson.user_id == viewer.id)
     owning = (db.query(ComplianceCaseVault.case_id).join(Vault, Vault.id == ComplianceCaseVault.vault_id)
@@ -464,7 +460,7 @@ def _kept_by(model, rows, viewer):
     kept on its vaults; anyone else (the case's auditor) only what was kept while the case's own hold stood on each
     vault: rows another case kept before it, or after it ended, are another investigation's."""
     from sqlalchemy import and_, or_
-    if _is_admin(viewer):
+    if acts_as_admin(viewer):
         return model.vault_id.in_([r.vault_id for r in rows])
     return or_(*[and_(model.vault_id == r.vault_id, model.kept_at >= r.placed_at,
                       *([model.kept_at <= r.released_at] if r.released_at is not None else []))
@@ -512,26 +508,26 @@ def _hold_view(db, case, viewer, now) -> dict:
 
 def _confirm_refusal(db, case, person, now=None):
     from app.core import legal_holds as holds
-    return holds.confirm_refusal(db, case, person, now) if _is_admin(person) else holds.NOT_ALLOWED
+    return holds.confirm_refusal(db, case, person, now) if acts_as_admin(person) else holds.NOT_ALLOWED
 
 
 def _review_refusal(db, case, person, now=None):
     from app.core import legal_holds as holds
-    if not _is_admin(person) and not holds.is_case_auditor(case, person):
+    if not acts_as_admin(person) and not holds.is_case_auditor(case, person):
         return holds.NOT_ALLOWED
     return holds.review_refusal(db, case, person, now)
 
 
 def _release_refusal(db, case, person, now=None):
     from app.core import legal_holds as holds
-    if not _is_admin(person) and not holds.is_case_auditor(case, person):
+    if not acts_as_admin(person) and not holds.is_case_auditor(case, person):
         return holds.NOT_ALLOWED
     return holds.release_refusal(db, case, person, now)
 
 
 def _undo_refusal(db, case, person, now=None):
     from app.core import legal_holds as holds
-    return holds.undo_refusal(db, case, person, now) if _is_admin(person) else holds.NOT_ALLOWED
+    return holds.undo_refusal(db, case, person, now) if acts_as_admin(person) else holds.NOT_ALLOWED
 
 
 @router.get("/compliance/holds")
@@ -541,7 +537,7 @@ def list_holds(current_user: User = Depends(require_interactive_account), db: Se
     from app.core import legal_holds as holds
     from app.core.models import ComplianceCase, LegalHoldVault
     limit_statements(db)
-    if not _is_admin(current_user) and not rights.auditor_live(db, current_user).live:
+    if not acts_as_admin(current_user) and not rights.auditor_live(db, current_user).live:
         raise HTTPException(status_code=403, detail="Only an administrator or an auditor can see legal holds.")
     q = _seen_by(db, db.query(ComplianceCase).filter(ComplianceCase.id.in_(db.query(LegalHoldVault.case_id))),
                  current_user)
@@ -793,7 +789,7 @@ def list_cases(current_user: User = Depends(require_interactive_account), db: Se
         view["files_opened"], view["exports"] = counts.get(c.id, (0, 0))
         # What the list's "Waiting for my approval" and the sidebar's count read: a pending case this administrator
         # may decide.
-        if c.status == cases.rules.PENDING and _is_admin(current_user):
+        if c.status == cases.rules.PENDING and acts_as_admin(current_user):
             view["you_may_approve"] = cases.decision_refusal(db, c, current_user, now) is None
         out.append(view)
     return {"cases": out, "access_enabled": rights.access_enabled(), "max_open_cases": cases.rules.MAX_OPEN_CASES}
@@ -1064,11 +1060,12 @@ def vault_picker(owner: str = Query(..., min_length=1, max_length=255),
                                                   "via": "id" if person_id is not None else "username"}))
         db.commit()
         raise HTTPException(status_code=404, detail="No such account.")
-    permissions = PermissionService(db)
+    owned = db.query(Vault).filter(Vault.owner_id == person.id).order_by(Vault.created_at, Vault.id).all()
+    # The caller's permissions on every one of them, in a few queries for the whole list.
+    perms = PermissionService(db).get_vault_permissions_many(current_user, [v.id for v in owned])
     out = []
-    for v in db.query(Vault).filter(Vault.owner_id == person.id).order_by(Vault.created_at, Vault.id).all():
-        readable = (v.type != "zero_knowledge" and v.password_hash is None
-                    and permissions.get_vault_permissions(current_user, v.id) is not None)
+    for v in owned:
+        readable = (v.type != "zero_knowledge" and v.password_hash is None and perms.get(v.id) is not None)
         out.append({"id": str(v.id), "type": v.type or "standard", "has_password": v.password_hash is not None,
                     "file_count": int(v.file_count or 0), "bytes": int(v.total_size_bytes or 0),
                     "created_at": rights._iso(v.created_at), "name": v.name if readable else None})

@@ -8,9 +8,11 @@ end-to-end HTTP states live in the integration module). What is pinned here:
   but never records success/failure, so a "can I?" question can never heal or trip the circuit;
 * the durable DB peek (_db_throttle_peek) reads the same counter _db_throttle_hit charges, deciding
   over-limit with the predicate the charging path reaches AFTER its increment, and fails CLOSED;
-* the typed precedence (server-not-ready > grant-needed > cap-reached > rate-limited > ok), including
-  the honest rule that a device piling unspent creds against its cap is told cap-reached, not
-  rate-limited, even when both are true -- the signal the desktop backs off minting on.
+* the typed precedence (sftp-not-offered > server-not-ready > grant-needed > cap-reached >
+  rate-limited > ok), including the honest rule that a device piling unspent creds against its cap is
+  told cap-reached, not rate-limited, even when both are true -- the signal the desktop backs off
+  minting on; and that a deployment offering no SFTP says so in the mint's own reason and message
+  (test_deployment_profile.py asks both routes on such a deployment).
 """
 import contextlib
 import time
@@ -19,6 +21,7 @@ from datetime import datetime, timedelta
 import pytest
 
 import app.services.auth_service as A
+from app.core import deployment_profile as P
 from app.services.auth_service import AuthService
 
 pytestmark = pytest.mark.unit
@@ -232,15 +235,42 @@ class _Dev:
     id = "dev-1"
 
 
-def _preflight(monkeypatch, *, has_grant, outstanding, rate_state, server_ready, cap=3):
+def _preflight(monkeypatch, *, has_grant, outstanding, rate_state, server_ready, cap=3,
+               profile=P.STANDARD):
     monkeypatch.setattr(A.settings, "max_device_sync_creds_per_device", cap)
+    monkeypatch.setattr(A.settings, "deployment_profile", profile)
     svc = AuthService.__new__(AuthService)
     svc.db = _PreflightDB(has_grant, outstanding)
     svc.device_sync_rate_state = lambda device_id: rate_state
     return svc.device_sync_preflight(_Dev(), server_ready=server_ready)
 
 
-def test_server_not_ready_takes_precedence_over_everything(monkeypatch):
+def test_a_deployment_without_sftp_says_so_ahead_of_everything(monkeypatch):
+    # The personal profile offers no SFTP, so nothing will ever sync: that is the answer whatever else
+    # holds -- a missing host key (server-not-ready), no grant, a full cap, an over-limit bucket -- and
+    # equally when nothing else blocks.
+    refused = {"status": "sftp-not-offered", "message": P.SFTP_OFF}
+    assert _preflight(monkeypatch, has_grant=False, outstanding=3, rate_state=(True, 30),
+                      server_ready=False, profile=P.PERSONAL) == refused
+    assert _preflight(monkeypatch, has_grant=True, outstanding=0, rate_state=(False, 0),
+                      server_ready=True, profile=P.PERSONAL) == refused
+
+
+def test_the_answer_without_sftp_is_the_mints_own_refusal(monkeypatch):
+    # One vocabulary for the desktop: the pre-flight's status and message are the reason and message
+    # of the 403 the mint gives on the same deployment.
+    from fastapi import HTTPException
+    answer = _preflight(monkeypatch, has_grant=True, outstanding=0, rate_state=(False, 0),
+                        server_ready=True, profile=P.PERSONAL)
+    svc = AuthService.__new__(AuthService)
+    svc.db = _PreflightDB(True, 0)
+    with pytest.raises(HTTPException) as refused:
+        svc.mint_device_sync_credential(_Dev(), "vault-1")
+    assert refused.value.status_code == 403
+    assert answer == {"status": refused.value.detail["reason"], "message": refused.value.detail["message"]}
+
+
+def test_server_not_ready_takes_precedence_over_everything_else(monkeypatch):
     r = _preflight(monkeypatch, has_grant=True, outstanding=0,
                    rate_state=(True, 30), server_ready=False)
     assert r["status"] == "server-not-ready"

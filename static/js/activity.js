@@ -76,7 +76,7 @@
             band: null, bandSeq: 0, bandBusy: false, bandError: null, bandHeld: null, bandFrom: null, bandDirty: false,
             now: null, nowError: false, nowSeq: 0,
             // Live.
-            paused: false, pausedAt: null, kept: new Set(), keptOver: false, keptCount: null,
+            paused: false, pausedAt: null, kept: new Set(), keptOver: false, keptCount: null, readOnDue: false,
             held: [], heldExtra: 0, heldBurst: false, heldIds: new Set(), fetchQueue: new Set(), recent: [], burst: false,
             newestRow: null, newMarks: new Map(), lastRead: null, vaultList: null, tcStates: {},
             socketState: window.dockvaultSocketState || 'connecting', socketDownSince: null,
@@ -2603,8 +2603,22 @@
         const tr = el('div', 'act-now-row is-static act-now-transfers');
         tr.title = 'Uploads and downloads in progress through the web on this server, of the most allowed at once. SFTP transfers are not counted yet.';
         const limit = n && n.transfer_limit;
-        tr.append(el('span', 'act-now-label', 'Web transfers'),
-            el('span', 'act-now-value', unavailable ? '—' : `${nf(n.transfers_in_flight)}${limit ? ' / ' + nf(limit) : ''}`));
+        // Not counted at all: the administration on demand's own process counts only the web server's processes (its
+        // ceiling is not the one people wait for), and none of their counts could be read just now. The server marks
+        // that partial; no process counted is never shown as a 0 that reads as idle.
+        const uncounted = !unavailable && n.transfer_processes === 0;
+        const count = el('span', 'act-now-value', unavailable || uncounted ? '—' : `${nf(n.transfers_in_flight)}${limit ? ' / ' + nf(limit) : ''}`);
+        // The server's other processes could not be counted (their counts are read from the cache): these are the
+        // answering process's alone, and the row says so, with the words for screen readers.
+        if (!unavailable && n.transfers_partial) {
+            tr.classList.add('is-partial');
+            tr.title = uncounted
+                ? "The web server's uploads and downloads could not be counted just now. SFTP transfers are not counted yet."
+                : "Only this process's uploads and downloads through the web: the server's other processes could not be counted just now. SFTP transfers are not counted yet.";
+            count.prepend(icon('alert-triangle', 'act-warn-icon'), ' ');
+            count.append(el('span', 'sr-only', uncounted ? ' (not counted just now)' : ' (this process only)'));
+        }
+        tr.append(el('span', 'act-now-label', 'Web transfers'), count);
         plot.appendChild(tr);
         if (n && !unavailable && n.transfers_waiting > 0) {
             const w = el('div', 'act-now-row is-static act-now-wait');
@@ -2667,6 +2681,23 @@
         return true;
     }
 
+    // Where a person's sessions were signed in (GET /activity/now, surfaces), in plain words, said only where the
+    // deployment serves the administration apart (surfaces_split): "on the user surface", "on the administration",
+    // and for a session left over from before the split "on the shared address". Where one address serves
+    // everything nothing is said; '' too when not known.
+    const SURFACE_WORDS = { user: 'the user surface', admin: 'the administration', combined: 'the shared address' };
+
+    function surfaceWords(list, split) {
+        if (split !== true) return '';
+        const words = [];
+        (Array.isArray(list) ? list : []).forEach((s) => {
+            if (Object.prototype.hasOwnProperty.call(SURFACE_WORDS, s) && words.indexOf(SURFACE_WORDS[s]) === -1) {
+                words.push(SURFACE_WORDS[s]);
+            }
+        });
+        return words.length ? 'on ' + words.join(' and ') : '';
+    }
+
     function renderOnlinePop() {
         if (!onlinePop) return;
         const key = focusKeyIn(onlinePop);
@@ -2686,6 +2717,9 @@
             if (last) bits.push(`active ${ago(last)}`);
             if (p.ip_address) bits.push(p.ip_address);
             text.appendChild(el('div', 'act-pop-meta', bits.join(' · ')));
+            // Where the sessions were signed in, on a line of its own that wraps (the line above is cut short).
+            const where = surfaceWords(p.surfaces, n.surfaces_split);
+            if (where) text.appendChild(el('div', 'act-pop-meta act-pop-surface', 'Signed in ' + where));
             const show = button('act-link-btn', 'Show events', { 'data-fkey': 'pop-' + p.username });
             show.addEventListener('click', () => {
                 closeOnline(false);
@@ -3755,7 +3789,8 @@
     }
 
     // What was kept while hidden or paused is fetched like new signals, or past 500 ids page 1 is read
-    // again.
+    // again. A catch-up that came meanwhile (onCatchUp) is read on now, from the newest row held: the signals
+    // it stands for were lost, so none of them was kept.
     function catchUp() {
         const ids = Array.from(S.kept);
         const over = S.keptOver;
@@ -3764,6 +3799,7 @@
         S.keptCount = null;
         if (over) { S.burst = true; scheduleFetch(); }
         else if (ids.length) { ids.forEach((id) => S.fetchQueue.add(id)); scheduleFetch(); }
+        if (S.readOnDue) { S.readOnDue = false; safetyPoll(); }
     }
 
     // ---- pause ----
@@ -3854,6 +3890,18 @@
         }
         renderLive();
         if (st === 'open' && S.active) safetyPoll();
+    }
+
+    // The socket's subscription was down and stands again (app.js sends "dockvault:catch-up"): the signals of
+    // that time were lost, so the page reads on from the newest row it holds, and reads the band and "Now" again.
+    // A hidden or paused page reads nothing now: it reads on as soon as it is shown or resumed (catchUp), not at
+    // its next poll, up to a minute later.
+    function onCatchUp() {
+        if (!S.active || S.blocked || !S.ready) return;
+        nowSoon();
+        bandSoon();
+        if (S.paused || document.hidden) S.readOnDue = true;
+        else safetyPoll();
     }
 
     // ---- the filter panel --------------------------------------------------------------------------
@@ -4850,6 +4898,9 @@
         const user = typeof currentUser !== 'undefined' ? currentUser : null;
         if (!user) { block('admin'); return false; }
         if (typeof isScopedTemp !== 'undefined' && isScopedTemp) { block('temp'); return false; }
+        // Where the page offers no administration (static/js/app.js) nobody reads Activity, and nothing is asked.
+        const offered = typeof administrationOnThisPage !== 'function' || administrationOnThisPage();
+        if (!offered) { block('admin'); return false; }
         // An auditor whose right is in force reads the page too (the server decides on each read).
         S.auditor = user.role !== 'admin' && await auditorLive();
         if (user.role !== 'admin' && !S.auditor) { block('admin'); return false; }
@@ -5050,6 +5101,7 @@
         $('act-new-pill').addEventListener('click', () => takeHeld());
         window.addEventListener('dockvault:activity', onSignal);
         window.addEventListener('dockvault:socket', onSocket);
+        window.addEventListener('dockvault:catch-up', onCatchUp);
         window.addEventListener('online', () => { renderLive(); if (S.active) safetyPoll(); });
         window.addEventListener('offline', () => renderLive());
         window.addEventListener('scroll', () => {

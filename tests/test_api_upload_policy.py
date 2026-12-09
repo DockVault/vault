@@ -1,4 +1,10 @@
 """The admin 'Allowed File Types' + 'Max File Size' settings are enforced on upload."""
+import conftest
+
+
+def _size_pinned():
+    """Whether DEPLOYMENT_PROFILE=personal pins max_file_size: there a person's file size limit is set from the host."""
+    return conftest.deployment_kind() == conftest.PERSONAL
 
 
 def _set(admin, **kw):
@@ -7,6 +13,9 @@ def _set(admin, **kw):
 
 
 def _reset(admin):
+    if _size_pinned():
+        _set(admin, allowed_file_types=[])  # allow everything; the size is the profile's
+        return
     _set(admin, allowed_file_types=[], max_file_size=0)  # allow everything, env cap
 
 

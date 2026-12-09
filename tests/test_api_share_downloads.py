@@ -8,7 +8,7 @@ share (no max_downloads) is never capped.
 import os
 import subprocess
 
-from conftest import ApiClient, unique
+from conftest import ApiClient, audiences_of_a_tag, to_its_people, unique
 
 _DB = os.environ.get("VAULT_DB_CONTAINER", "vault-db")
 
@@ -25,17 +25,20 @@ def _enable_sharing(admin, on=True):
 
 def _tag(admin, **over):
     body = {"name": unique("dltag"), "auto_enroll_new_users": True,
-            "allowed_audiences": ["anyone_internal"], "max_recipients_cap": 10, "max_downloads_cap": 100}
+            "allowed_audiences": audiences_of_a_tag("anyone_internal"), "max_recipients_cap": 10,
+            "max_downloads_cap": 100}
     body.update(over)
     r = admin.post("/share-tags", json=body)
     assert r.status_code == 200, r.text
     return r.json()
 
 
-def _make_share(admin, v, tag, **over):
+def _make_share(admin, v, tag, *people, **over):
+    """A share of ``v`` to anyone inside who has its link; where a share names its people one by one, to ``people``
+    (conftest.to_its_people)."""
     body = {"vault_id": v["id"], "tag_id": tag["id"], "target_type": "vault", "claim_audience": "anyone_internal"}
     body.update(over)
-    r = admin.post("/shares", json=body)
+    r = admin.post("/shares", json=to_its_people(body, *people))
     assert r.status_code == 200, r.text
     return r.json()
 
@@ -80,13 +83,13 @@ def _dl_failed(client, vid, fid):
     return st == -1 or st >= 500
 
 
-def test_max_downloads_enforced(admin, temp_user_client):
+def test_max_downloads_enforced(admin, temp_user, temp_user_client):
     _enable_sharing(admin, True)
     v = admin.create_vault(name=unique("dle"))
     try:
         _upload(admin, v["id"], "f.txt", content=b"payload")
         f = _file_id(admin, v["id"], "f.txt")
-        _claim(temp_user_client, _make_share(admin, v, _tag(admin), max_downloads=2))
+        _claim(temp_user_client, _make_share(admin, v, _tag(admin), temp_user["id"], max_downloads=2))
         assert _dl(temp_user_client, v["id"], f) == 200   # 1
         assert _dl(temp_user_client, v["id"], f) == 200   # 2
         assert _dl(temp_user_client, v["id"], f) == 403    # over the cap
@@ -94,7 +97,7 @@ def test_max_downloads_enforced(admin, temp_user_client):
         admin.delete_vault(v["id"])
 
 
-def test_max_downloads_is_per_recipient(admin, temp_user_client):
+def test_max_downloads_is_per_recipient(admin, temp_user, temp_user_client):
     """Each recipient gets their own budget; one recipient's downloads never consume another's."""
     _enable_sharing(admin, True)
     v = admin.create_vault(name=unique("dlpr"))
@@ -102,7 +105,7 @@ def test_max_downloads_is_per_recipient(admin, temp_user_client):
     try:
         _upload(admin, v["id"], "g.txt", content=b"g")
         g = _file_id(admin, v["id"], "g.txt")
-        share = _make_share(admin, v, _tag(admin), max_downloads=1)
+        share = _make_share(admin, v, _tag(admin), temp_user["id"], u2["id"], max_downloads=1)
         _claim(temp_user_client, share)
         _claim(c2, share)
         # each recipient gets exactly one
@@ -116,13 +119,13 @@ def test_max_downloads_is_per_recipient(admin, temp_user_client):
         admin.delete_vault(v["id"])
 
 
-def test_unlimited_share_is_never_capped(admin, temp_user_client):
+def test_unlimited_share_is_never_capped(admin, temp_user, temp_user_client):
     _enable_sharing(admin, True)
     v = admin.create_vault(name=unique("dlu"))
     try:
         _upload(admin, v["id"], "u.txt", content=b"u")
         f = _file_id(admin, v["id"], "u.txt")
-        _claim(temp_user_client, _make_share(admin, v, _tag(admin)))  # no max_downloads = unlimited
+        _claim(temp_user_client, _make_share(admin, v, _tag(admin), temp_user["id"]))  # no max_downloads = unlimited
         for _ in range(4):
             assert _dl(temp_user_client, v["id"], f) == 200
     finally:
@@ -135,7 +138,7 @@ def test_download_count_increments_on_claim(admin, temp_user, temp_user_client):
     try:
         _upload(admin, v["id"], "c.txt", content=b"c")
         f = _file_id(admin, v["id"], "c.txt")
-        share = _make_share(admin, v, _tag(admin), max_downloads=5)
+        share = _make_share(admin, v, _tag(admin), temp_user["id"], max_downloads=5)
         _claim(temp_user_client, share)
         assert _dl(temp_user_client, v["id"], f) == 200
         assert _dl(temp_user_client, v["id"], f) == 200
@@ -207,7 +210,7 @@ def test_server_integrity_failure_refunds_capped_download(admin, temp_user, temp
         _upload(admin, v["id"], "good.txt", content=b"good-payload")
         _upload(admin, v["id"], "bad.txt", content=b"bad-payload-that-will-be-corrupted")
         good, bad = _file_id(admin, v["id"], "good.txt"), _file_id(admin, v["id"], "bad.txt")
-        share = _make_share(admin, v, _tag(admin), max_downloads=2)
+        share = _make_share(admin, v, _tag(admin), temp_user["id"], max_downloads=2)
         _claim(temp_user_client, share)
         sid, uid = share["id"], temp_user["id"]
 
@@ -235,7 +238,7 @@ def test_server_failure_before_stream_refunds(admin, temp_user, temp_user_client
         _upload(admin, v["id"], "ok.txt", content=b"servable")
         f = _file_id(admin, v["id"], "t.txt")
         ok = _file_id(admin, v["id"], "ok.txt")
-        share = _make_share(admin, v, _tag(admin), max_downloads=2)
+        share = _make_share(admin, v, _tag(admin), temp_user["id"], max_downloads=2)
         _claim(temp_user_client, share)
         sid, uid = share["id"], temp_user["id"]
 
@@ -259,7 +262,7 @@ def test_refund_is_per_recipient(admin, temp_user, temp_user_client):
     try:
         _upload(admin, v["id"], "s.txt", content=b"shared")
         f = _file_id(admin, v["id"], "s.txt")
-        share = _make_share(admin, v, _tag(admin), max_downloads=1)
+        share = _make_share(admin, v, _tag(admin), temp_user["id"], u2["id"], max_downloads=1)
         _claim(temp_user_client, share)
         _claim(c2, share)
         sid = share["id"]
@@ -303,7 +306,7 @@ def test_missing_blob_refunds(admin, temp_user, temp_user_client):
         _upload(admin, v["id"], "here.txt", content=b"still-here")
         gone = _file_id(admin, v["id"], "gone.txt")
         here = _file_id(admin, v["id"], "here.txt")
-        share = _make_share(admin, v, _tag(admin), max_downloads=2)
+        share = _make_share(admin, v, _tag(admin), temp_user["id"], max_downloads=2)
         _claim(temp_user_client, share)
         sid, uid = share["id"], temp_user["id"]
 
@@ -326,7 +329,7 @@ def test_client_disconnect_stays_burned(admin, temp_user, temp_user_client):
     try:
         _upload(admin, v["id"], "big.bin", content=b"Z" * (16 * 1024 * 1024))
         f = _file_id(admin, v["id"], "big.bin")
-        share = _make_share(admin, v, _tag(admin), max_downloads=1)
+        share = _make_share(admin, v, _tag(admin), temp_user["id"], max_downloads=1)
         _claim(temp_user_client, share)
         sid, uid = share["id"], temp_user["id"]
 
@@ -343,7 +346,7 @@ def test_client_disconnect_stays_burned(admin, temp_user, temp_user_client):
         admin.delete_vault(v["id"])
 
 
-def test_unlimited_share_failure_refunds_nothing(admin, temp_user_client):
+def test_unlimited_share_failure_refunds_nothing(admin, temp_user, temp_user_client):
     """A server-side failure on an UNLIMITED share burned nothing, so the refund path is a clean
     no-op: the download fails, nothing errors, and the share stays usable."""
     _enable_sharing(admin, True)
@@ -353,7 +356,7 @@ def test_unlimited_share_failure_refunds_nothing(admin, temp_user_client):
         _upload(admin, v["id"], "g.txt", content=b"good")
         bad = _file_id(admin, v["id"], "b.txt")
         good = _file_id(admin, v["id"], "g.txt")
-        _claim(temp_user_client, _make_share(admin, v, _tag(admin)))   # unlimited (no max_downloads)
+        _claim(temp_user_client, _make_share(admin, v, _tag(admin), temp_user["id"]))   # unlimited (no max_downloads)
         _corrupt_checksum(bad)
         assert _dl_failed(temp_user_client, v["id"], bad)    # fails; refund is a no-op (nothing burned)
         assert _dl(temp_user_client, v["id"], good) == 200   # unlimited share still works

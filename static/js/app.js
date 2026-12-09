@@ -67,6 +67,109 @@ try {
 // API Base URL
 const API_BASE = window.location.origin;
 
+// ---- Which surface serves this page ----------------------------------------------------------------------------
+// GET /info says what serves the page to this browser: 'combined' (everything, the administration included),
+// 'admin' (the administration's own process) or 'user' (people's own work only: the administration runs elsewhere,
+// or is not offered to this network). On 'user' the page shows no entry of the administration, whatever the
+// account's role says: an administrator's account acts as a user here, as the server treats it. Until the answer
+// comes, and when it does not come, the page counts as 'user' (it shows nothing it may not have); a server that
+// answers without saying (a release before the surfaces) serves everything.
+const PAGE_SURFACES = ['combined', 'admin', 'user'];
+let pageSurface = null;          // null: not answered yet
+let pageSurfaceAsked = null;     // the one question, shared by every sign-in on this page
+
+function surfaceFromInfo(info) {
+    if (!info || typeof info !== 'object') return 'user';
+    if (!Object.prototype.hasOwnProperty.call(info, 'surface')) return 'combined';
+    return PAGE_SURFACES.indexOf(info.surface) !== -1 ? info.surface : 'user';
+}
+
+// Ask GET /info for the page (twice if the first try gets no answer, each within ten seconds); resolves with the
+// surface. An answer is kept for the page; no answer counts as the user surface for now, and the next sign-in on
+// the page asks again.
+function askPageSurface() {
+    if (!pageSurfaceAsked) {
+        pageSurfaceAsked = (async () => {
+            for (let tries = 0; tries < 2; tries += 1) {
+                try {
+                    const r = await fetch(`${API_BASE}/info`, { headers: { Accept: 'application/json' },
+                        signal: (typeof AbortSignal !== 'undefined' && AbortSignal.timeout)
+                            ? AbortSignal.timeout(10000) : undefined });
+                    if (r.ok) {
+                        pageSurface = surfaceFromInfo(await r.json());
+                        return pageSurface;
+                    }
+                } catch (_) { /* asked once more below, then counted as the user surface */ }
+            }
+            pageSurface = 'user';
+            pageSurfaceAsked = null;
+            return pageSurface;
+        })();
+    }
+    return pageSurfaceAsked;
+}
+
+function administrationOnThisPage() {
+    return pageSurface === 'combined' || pageSurface === 'admin';
+}
+
+// The account as this page acts with it: an administrator's account where the page offers no administration acts as
+// a user, so every check of the role (in this file and the modules beside it) leaves the administration out. The
+// role it holds stays in held_role, for what the page calls it.
+function actingAccount(user) {
+    if (!user || typeof user !== 'object') return user;
+    const held = user.held_role || user.role;
+    if (held !== 'admin') return user;
+    return Object.assign({}, user, { role: administrationOnThisPage() ? 'admin' : 'user', held_role: held });
+}
+
+// The groups whose pages belong to the administration (Users, its user management): a grant of one is no entry
+// where the page offers no administration.
+const ADMINISTRATION_GROUPS = ['USER_VIEW', 'USER_MANAGE', 'AUDIT_VIEW'];
+
+function groupOfferedHere(groupName) {
+    return administrationOnThisPage() || ADMINISTRATION_GROUPS.indexOf(groupName) === -1;
+}
+
+// An administrator's account where the administration is not served to this page: one line on the dashboard saying
+// so, from GET /auth/session (administration_elsewhere: why; admin_surface_url: the administration's own address,
+// when the server names one). Asked of the server, never read from the role.
+const ADMINISTRATION_ELSEWHERE_WORDS = {
+    own_address: 'You are an administrator. This address serves your own vaults and files; the administration of '
+        + 'this vault runs at an address of its own.',
+    not_from_here: 'You are an administrator, but the administration is not offered to the network or address you '
+        + 'are using now. Your own vaults and files are here as usual.',
+};
+
+function showAdministrationElsewhere(session) {
+    const before = document.getElementById('administration-elsewhere');
+    if (before) before.remove();
+    const why = session && typeof session.administration_elsewhere === 'string' ? session.administration_elsewhere : '';
+    const words = Object.prototype.hasOwnProperty.call(ADMINISTRATION_ELSEWHERE_WORDS, why)
+        ? ADMINISTRATION_ELSEWHERE_WORDS[why] : null;
+    const actions = document.getElementById('dashboard-quick-actions');
+    if (!words || !actions || !actions.parentNode) return;
+    const line = document.createElement('p');
+    line.id = 'administration-elsewhere';
+    line.className = 'alert alert-info mb-lg';
+    line.setAttribute('role', 'note');
+    line.appendChild(document.createTextNode(words));
+    const address = session.admin_surface_url;
+    if (why === 'own_address' && typeof address === 'string' && /^https?:\/\/[^\s]+$/i.test(address)) {
+        const link = document.createElement('a');
+        link.setAttribute('href', address);
+        link.setAttribute('rel', 'noreferrer');
+        link.textContent = 'Open the administration';
+        line.appendChild(document.createTextNode(' '));
+        line.appendChild(link);
+    }
+    actions.parentNode.insertBefore(line, actions);
+}
+// ---- end of the surface ----------------------------------------------------------------------------------------
+
+if (currentUser) currentUser = actingAccount(currentUser);
+askPageSurface();
+
 // Global state for vault management
 const state = {
     currentVault: null,
@@ -171,6 +274,8 @@ state._loadRemembered();
 
 // Permission checking helper
 function hasPermission(groupName) {
+    // Where the page offers no administration, a grant of one of its groups is no entry to it.
+    if (!groupOfferedHere(groupName)) return false;
     // Admin has all permissions
     if (currentUser && currentUser.role === 'admin') {
         return true;
@@ -181,10 +286,7 @@ function hasPermission(groupName) {
 
 // Check multiple permissions (user needs at least one)
 function hasAnyPermission(...groupNames) {
-    if (currentUser && currentUser.role === 'admin') {
-        return true;
-    }
-    return groupNames.some(name => userPermissions.includes(name));
+    return groupNames.some(name => hasPermission(name));
 }
 
 // Load user permissions from API
@@ -278,6 +380,7 @@ function reconcileNavGroupLabels() {
 // regular users / admins / legacy temp creds (they keep normal nav).
 async function loadSessionAccess() {
     if (!authToken) { navDecided('uploadlinks'); return; }
+    const asked = _sessionsEnded;    // a session ended meanwhile: what is said to its account is not drawn
     try {
         const r = await fetch(`${API_BASE}/auth/session`, {
             headers: { ...authHeaders(authToken) }
@@ -295,9 +398,16 @@ async function loadSessionAccess() {
         hideAdminNavForTempSession();
         updateActionButtonPermissions();
         navDecided('uploadlinks');   // not asked about: the item stays as it is
+        if (window.AccountPages) AccountPages.sessionKnown(null);   // the person's own pages stay hidden
         return;
     }
     applyScopedNavLock();
+    if (asked === _sessionsEnded) {
+        showAdministrationElsewhere(sessionAccess);
+        // The person's own pages in the account menu (static/js/account-pages.js): offered to the account's own
+        // session only.
+        if (window.AccountPages) AccountPages.sessionKnown(sessionAccess);
+    }
     // Now that the credential's caps are known, re-gate the action buttons (the
     // earlier pass in updateUIForPermissions ran before this fetch resolved).
     updateActionButtonPermissions();
@@ -485,9 +595,10 @@ function updateActionButtonPermissions() {
         if (ok) el.disabled = false;
     };
 
-    // Create User — an admin surface a temp credential can never hold.
+    // Create User — an admin surface a temp credential can never hold, and never where accounts come from the
+    // host (accountsMadeHere: hidden until the settings say so).
     setBtn(document.getElementById('create-user-btn'),
-           !scoped && hasPermission('USER_MANAGE'));
+           !scoped && hasPermission('USER_MANAGE') && accountsMadeHere());
 
     // Invite User — same admin surface, additionally gated on the org policy switch. `=== true`
     // fails closed while currentSettings is unpopulated (it rides admin-only GET /settings).
@@ -1246,7 +1357,9 @@ function updateProfileUI(user) {
             'user': 'User',
             'guest': 'Guest'
         };
-        roleEl.textContent = roleMap[user.role] || user.role;
+        // The role the account holds, also where the page offers no administration (it acts as a user there).
+        const held = user.held_role || user.role;
+        roleEl.textContent = roleMap[held] || held;
     }
     
     // The administrators' sidebar items: shown for an administrator, hidden for anyone else. Both
@@ -1540,7 +1653,46 @@ async function initInviteFlow(token) {
 // sign-in page. A start the server refuses is said here in its words, as the sign-in page says it; a refusal the
 // provider's answer brings back is said on the sign-in page, in the same words as for any sign-in. A page opened at
 // another address than the vault's own offers none (the provider would send the browser back there) and says where.
-function _inviteProviders(body, token, info) {
+// What a refusal of the acceptance said, as words: a sentence, or the first of a form's list of problems (a
+// username the rules refuse), else nothing.
+function _refusalWords(data) {
+    if (data && typeof data.detail === 'string') return data.detail;
+    const first = data && Array.isArray(data.detail) ? data.detail[0] : null;
+    if (first && typeof first.msg === 'string') return first.msg.replace(/^Value error, /, '');
+    return '';
+}
+
+// The username the person chose on the acceptance form (usernameInput: the field, when the invitation names none):
+// as sign-up sends it, the spaces around it taken off.
+function _chosenUsername(usernameInput) {
+    return usernameInput ? String(usernameInput.value || '').trim() : '';
+}
+
+// The server's words for an invitation that takes no chosen username any more (CHOSEN_USERNAME_WORDS).
+const _INVITE_CHOICE_CLOSED = "This invitation's username can no longer be chosen: accept it with the username it "
+    + "shows.";
+
+// After a chosen username was refused: an invitation takes no chosen name once too many were counted, and
+// GET /invites/{token} then says so (username_choosable no longer true). The invitation is asked again; when it says
+// so, the form is shown anew with the username the invitation keeps and the words that say why (_INVITE_CHOICE_CLOSED:
+// the refusal that closed it said only that its name was taken), and the answer is true. A question that fails
+// leaves the form as it is.
+async function _inviteChoiceClosed(token) {
+    let info;
+    try {
+        const res = await fetch(`${API_BASE}/invites/${encodeURIComponent(token)}`,
+                                { headers: { Accept: 'application/json' } });
+        if (!res.ok) return false;
+        info = await res.json();
+    } catch (_) {
+        return false;
+    }
+    if (!info || typeof info !== 'object' || info.username_choosable === true) return false;
+    _renderInviteForm(token, info, _INVITE_CHOICE_CLOSED);
+    return true;
+}
+
+function _inviteProviders(body, token, info, usernameInput) {
     const providers = (info && Array.isArray(info.providers))
         ? info.providers.filter((p) => p && typeof p.id === 'string' && p.id) : [];
     if (!providers.length || !window.Sso) return false;
@@ -1566,12 +1718,24 @@ function _inviteProviders(body, token, info) {
         button.dataset.provider = provider.id;
         if (typeof provider.icon === 'string' && /^[a-z]{1,20}$/.test(provider.icon)) button.dataset.icon = provider.icon;
         button.addEventListener('click', async () => {
+            // An invitation that names no username: the person chooses it first, through a provider too.
+            const chosen = _chosenUsername(usernameInput);
+            if (usernameInput && chosen.length < 3) {
+                said.textContent = 'Choose your username first: at least 3 characters.';
+                said.style.display = 'block';
+                usernameInput.focus();
+                return;
+            }
             box.querySelectorAll('button').forEach((b) => { b.disabled = true; });
             said.style.display = 'none';
-            try { await Sso.startSignIn(provider.id, { invitation: token }); }      // leaves the page
+            const options = { invitation: token };
+            if (usernameInput) options.username = chosen;
+            try { await Sso.startSignIn(provider.id, options); }      // leaves the page
             catch (e) {
+                const words = (e && e.message) || 'This sign-in could not be started. Try again in a moment.';
+                if (usernameInput && await _inviteChoiceClosed(token)) return;
                 box.querySelectorAll('button').forEach((b) => { b.disabled = false; });
-                said.textContent = (e && e.message) || 'This sign-in could not be started. Try again in a moment.';
+                said.textContent = words;
                 said.style.display = 'block';
             }
         });
@@ -1582,22 +1746,53 @@ function _inviteProviders(body, token, info) {
     return true;
 }
 
-function _renderInviteForm(token, info) {
+// `said`: a refusal to show on the form as it opens (_inviteChoiceClosed), else nothing.
+function _renderInviteForm(token, info, said) {
     const body = _inviteCard();
     if (!body) return;
     body.replaceChildren();
     body.appendChild(_el('h2', 'text-xl font-bold mb-sm', 'Accept your invitation'));
+    // An invitation that names no username (the host drew one: username_choosable) lets the person choose theirs.
+    const choosable = info.username_choosable === true;
     const sub = _el('p', 'text-secondary mb-lg');
-    sub.appendChild(document.createTextNode('You are claiming the username '));
-    sub.appendChild(_el('strong', null, info.username || ''));
+    if (choosable) {
+        sub.appendChild(document.createTextNode('Choose your username'));
+    } else {
+        sub.appendChild(document.createTextNode('You are claiming the username '));
+        sub.appendChild(_el('strong', null, info.username || ''));
+    }
     const providersHere = !!window.Sso && Array.isArray(info.providers) && info.providers.length > 0
         && !_signInOriginElsewhere({ methods: { origin: info.origin } });
     sub.appendChild(document.createTextNode(providersHere
-        ? '. Set a password to finish, or accept it through your organisation\'s sign-in below.'
-        : '. Set a password to finish.'));
+        ? (choosable ? ' and set a password' : '. Set a password')
+            + ' to finish, or accept it through your organisation\'s sign-in below.'
+        : (choosable ? ' and set a password to finish.' : '. Set a password to finish.')));
     body.appendChild(sub);
 
     const form = _el('form');
+    let usernameInput = null;
+    if (choosable) {
+        const g = _el('div', 'form-group');
+        usernameInput = _el('input', 'form-control');
+        usernameInput.id = 'invite-accept-username';
+        usernameInput.type = 'text';
+        usernameInput.required = true;
+        usernameInput.minLength = 3;
+        usernameInput.maxLength = 50;
+        usernameInput.setAttribute('autocomplete', 'username');
+        usernameInput.setAttribute('autocapitalize', 'none');
+        usernameInput.setAttribute('spellcheck', 'false');
+        const label = _el('label', null, 'Username');
+        label.setAttribute('for', usernameInput.id);
+        const help = _el('small', 'form-help', 'This is how people find you: someone who adds you as a contact types '
+            + 'it exactly as you spell it. 3 to 50 characters, no @.');
+        help.id = 'invite-accept-username-help';
+        usernameInput.setAttribute('aria-describedby', help.id);
+        g.appendChild(label);
+        g.appendChild(usernameInput);
+        g.appendChild(help);
+        form.appendChild(g);
+    }
     // email only when the org requires one and the invite didn't carry it
     let emailInput = null;
     if (info.email_required) {
@@ -1630,6 +1825,7 @@ function _renderInviteForm(token, info) {
     form.appendChild(pg);
 
     const err = _el('div', 'alert alert-error mt-md');
+    err.setAttribute('role', 'alert');
     err.style.display = 'none';
     form.appendChild(err);
 
@@ -1645,6 +1841,8 @@ function _renderInviteForm(token, info) {
         try {
             const payload = { password: pw.value };
             if (emailInput) payload.email = emailInput.value.trim();
+            // The username chosen, as sign-up sends one (the server then compares it exactly, as sign-in does).
+            if (usernameInput) payload.username = _chosenUsername(usernameInput);
             const res = await fetch(`${API_BASE}/invites/${encodeURIComponent(token)}/accept`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
@@ -1652,13 +1850,17 @@ function _renderInviteForm(token, info) {
             });
             if (!res.ok) {
                 const data = await res.json().catch(() => ({}));
-                err.textContent = data.detail || _INVITE_GENERIC_ERROR;
+                const words = _refusalWords(data) || _INVITE_GENERIC_ERROR;
+                if (usernameInput && await _inviteChoiceClosed(token)) return;
+                err.textContent = words;
                 err.style.display = 'block';
                 btn.disabled = false;
                 btn.textContent = 'Create account';
                 return;
             }
-            _inviteAccepted(info.username);
+            const made = await res.json().catch(() => ({}));
+            _inviteAccepted(made && typeof made.username === 'string' ? made.username
+                : (usernameInput ? _chosenUsername(usernameInput) : info.username));
         } catch (_) {
             err.textContent = _INVITE_GENERIC_ERROR;
             err.style.display = 'block';
@@ -1667,8 +1869,12 @@ function _renderInviteForm(token, info) {
         }
     });
     body.appendChild(form);
-    _inviteProviders(body, token, info);
-    if (emailInput) emailInput.focus(); else pw.focus();
+    _inviteProviders(body, token, info, usernameInput);
+    if (said) {
+        err.textContent = said;
+        err.style.display = 'block';
+    }
+    if (usernameInput) usernameInput.focus(); else if (emailInput) emailInput.focus(); else pw.focus();
 }
 
 // Leave the invitation or reset screen for sign-in with a REAL load of the clean page, never an
@@ -1900,8 +2106,13 @@ document.getElementById('login-form').addEventListener('submit', async (e) => {
         // Store token with storage helper (handles private mode)
         storage.setItem('authToken', authToken);
         
-        // FIXED: Use user data from login response (login endpoint returns user object)
-        currentUser = data.user;
+        // FIXED: Use user data from login response (login endpoint returns user object), as this page acts with it
+        // (the surface that serves the page, asked when it loaded). A session ended meanwhile (a sign-out in
+        // another tab took the token just stored): nothing more of this sign-in is done.
+        const signedInAs = _sessionsEnded;
+        await askPageSurface();
+        if (signedInAs !== _sessionsEnded) return;
+        currentUser = actingAccount(data.user);
 
         // Know up-front whether this is a SCOPED temp credential, so the nav can
         // fail closed (hide admin sections) before/without the /auth/session probe.
@@ -3853,6 +4064,8 @@ function logout(how, reason) {
     // restrict the NEXT user who logs in on this same tab without a refresh.
     sessionAccess = null;
     isScopedTemp = false;
+    showAdministrationElsewhere(null);   // the line said to this administrator goes with them
+    if (window.AccountPages) AccountPages.sessionKnown(null);   // and the person's own pages, emptied
     zkResetKeys();  // drop the in-memory ECC private key + per-vault DEKs
     // An unlock of the account key (or its setup, change, recovery export or restore) still running belongs to this
     // person: it stops at its next step without keeping the key, and the next person's first unlock is their own, not
@@ -4026,6 +4239,39 @@ function logout(how, reason) {
 // that comes back after it is the last person's, and none of it is written into the page.
 function _dashboardSessionGone(who) { return !who || authToken !== who; }
 
+// The dashboard's counts of accounts and active temporary credentials. An administrator's are counted by the
+// database (GET /dashboard/summary): every account, and every active temporary credential, without loading either
+// list. Anyone else, and an administrator the summary refuses, sees the temporary credentials of their own list
+// (the summary is the administrators'), and no count of accounts. False when the session a draw began for has
+// ended meanwhile.
+async function loadDashboardCounts(who) {
+    const show = (id, n) => {
+        const el = document.getElementById(id);
+        if (el && Number.isFinite(n)) el.textContent = n;
+    };
+    if (currentUser && currentUser.role === 'admin') {
+        try {
+            const summary = await apiRequest('/dashboard/summary', { silent: true });
+            if (_dashboardSessionGone(who)) return false;
+            show('dashboard-temp-creds-count', summary && summary.temporary_credentials_active);
+            show('dashboard-users-count', summary && summary.users);   // every account, as the label says
+            return true;
+        } catch (error) {
+            // Refused (an administrator's temporary credential: the summary is an interactive session's): the
+            // credentials it can list are counted as anyone's are, below; the accounts stay uncounted.
+            console.log('Dashboard summary not accessible:', error);
+        }
+    }
+    try {
+        const tempCreds = await apiRequest('/temp-creds/list', { silent: true });
+        if (_dashboardSessionGone(who)) return false;
+        show('dashboard-temp-creds-count', (Array.isArray(tempCreds) ? tempCreds : []).filter(c => c.is_active).length);
+    } catch (error) {
+        console.log('Temp creds endpoint not accessible:', error);
+    }
+    return true;
+}
+
 async function loadDashboardStats() {
     const who = authToken;
     try {
@@ -4049,31 +4295,7 @@ async function loadDashboardStats() {
             storageEl.textContent = formatBytes(totalStorage);
         }
         
-        // Load temp credentials count
-        try {
-            const tempCreds = await apiRequest('/temp-creds/list', { silent: true });
-            if (_dashboardSessionGone(who)) return;
-            const tempCredsCountEl = document.getElementById('dashboard-temp-creds-count');
-            if (tempCredsCountEl) {
-                const activeCount = tempCreds.filter(c => c.is_active).length;
-                tempCredsCountEl.textContent = activeCount;
-            }
-        } catch (error) {
-            console.log('Temp creds endpoint not accessible:', error);
-        }
-        
-        // Load users count — the /users list is admin-only (require_interactive_admin), so a
-        // non-admin dashboard shouldn't fire it and eat a 403 (and the browser's console error).
-        if (currentUser && currentUser.role === 'admin') {
-            try {
-                const users = await apiRequest('/users', { silent: true });
-                if (_dashboardSessionGone(who)) return;
-                const usersCountEl = document.getElementById('dashboard-users-count');
-                if (usersCountEl) usersCountEl.textContent = users.length;   // every account, as the label says
-            } catch (error) {
-                console.log('Users endpoint not accessible:', error);
-            }
-        }
+        if (!(await loadDashboardCounts(who))) return;
 
         // Recent events are admin-only — skip (and show a proper message) for non-admins instead
         // of a 403 that renders the misleading "Event logging not configured".
@@ -5210,6 +5432,8 @@ async function openCreateShareModal(targetType, targetId, targetName) {
     try { policy = await apiRequest('/share-policy', { silent: true }); }
     catch (e) { policy = { sharing_enabled: false, tags: [] }; }
     await loadSftpPolicyGroups().catch(() => {});  // for the department picker (idempotent)
+    // Whether only contacts may be shared with here, known before the audiences are offered.
+    if (typeof AccountPages !== 'undefined') await AccountPages.discoveryPolicy();
     // The tags are this dialog's only if it was not opened again meanwhile; then they are kept and shown in one
     // step, with nothing awaited between.
     if (seq !== _shareCreate.seq) return;
@@ -5220,7 +5444,18 @@ async function openCreateShareModal(targetType, targetId, targetName) {
 function populateShareTags() {
     const tagSel = document.getElementById('share-tag-select');
     const submitBtn = document.getElementById('share-create-submit');
-    const tags = (_shareCreate.policy && _shareCreate.policy.tags) || [];
+    // Where shares name people one by one only, a tag that names no people is no tag this person can use here.
+    const oneByOne = sharingWithContactsOnly();
+    const offered = (_shareCreate.policy && _shareCreate.policy.tags) || [];
+    const tags = oneByOne ? offered.filter(t => (t.allowed_audiences || []).indexOf('users') !== -1) : offered;
+    if (oneByOne && offered.length && !tags.length && _shareCreate.policy.sharing_enabled) {
+        tagSel.disabled = false;
+        tagSel.replaceChildren(_el('option', null, 'No tags available'));
+        _shareSetError(SHARE_ONE_BY_ONE);
+        if (submitBtn) submitBtn.disabled = true;
+        _shareToggleRecipientGroups(null);
+        return;
+    }
     tagSel.disabled = false;
     if (!_shareCreate.policy || !_shareCreate.policy.sharing_enabled || tags.length === 0) {
         tagSel.replaceChildren(_el('option', null, 'No tags available'));
@@ -5247,8 +5482,18 @@ function onShareTagChange() {
     const t = currentShareTag();
     const audSel = document.getElementById('share-audience-select');
     if (!t) { audSel.replaceChildren(); _shareToggleRecipientGroups(null); return; }
-    const auds = t.allowed_audiences || [];
-    audSel.replaceChildren(...auds.map(a => { const o = _el('option', null, _SHARE_AUD_LABEL[a] || a); o.value = a; return o; }));
+    // Where a share names people one by one only (people share only with their contacts, or by the deployment's
+    // default only contacts reach people), the tag's other audiences (a department, anyone with the link) are not
+    // offered, as the server refuses them. The people are "Your contacts" only where the picker offers contacts
+    // alone: under the deployment's default, someone who lets anyone reach them may be picked too.
+    const oneByOne = sharingWithContactsOnly();
+    const contactsOnly = typeof AccountPages !== 'undefined' && AccountPages.contactsOnly();
+    const auds = (t.allowed_audiences || []).filter(a => !oneByOne || a === 'users');
+    audSel.replaceChildren(...Array.from(auds, a => {
+        const o = _el('option', null, contactsOnly && a === 'users' ? 'Your contacts' : (_SHARE_AUD_LABEL[a] || a));
+        o.value = a;
+        return o;
+    }));
     const voGroup = document.getElementById('share-viewonly-group');
     const voInput = document.getElementById('share-view-only');
     _shareViewOnlyLabel(t);
@@ -5307,6 +5552,22 @@ function renderShareUserChips() {
     }));
 }
 
+// The people a picker may offer from a search's answer: where people share only with their contacts, the contacts
+// among them (static/js/account-pages.js, pickable); else all of them.
+async function pickablePeople(users) {
+    return typeof AccountPages !== 'undefined' ? AccountPages.pickable(users) : (Array.isArray(users) ? users : []);
+}
+
+// Whether a share or a vault's access names people one by one only here (no department, no anyone with the link),
+// as far as the page knows now: the server refuses the others (static/js/account-pages.js, oneByOne).
+function sharingWithContactsOnly() {
+    return typeof AccountPages !== 'undefined' && AccountPages.oneByOne();
+}
+
+// What the share dialog says when no tag lets this person name people one by one (the server's own words).
+const SHARE_ONE_BY_ONE = 'Here people are shared with one by one, through their contacts: choose the people to share '
+    + 'with, not a department or anyone who has the link.';
+
 let _shareUserSearchTimer = null, _shareUserSearchSeq = 0;
 async function shareUserSearch(q) {
     q = (q || '').trim();
@@ -5314,7 +5575,8 @@ async function shareUserSearch(q) {
     if (!q) { results.replaceChildren(); return; }
     const seq = ++_shareUserSearchSeq;
     try {
-        const users = await apiRequest('/users/search?q=' + encodeURIComponent(q), { silent: true });
+        const found = await apiRequest('/users/search?q=' + encodeURIComponent(q), { silent: true });
+        const users = await pickablePeople(found);
         if (seq !== _shareUserSearchSeq) return;  // a newer keystroke superseded this result
         results.replaceChildren(...(users || []).slice(0, 8).map(u => {
             const row = _el('button', 'pick-row', u.username); row.type = 'button';
@@ -7176,7 +7438,99 @@ async function terminateTempCredSessions(username) {
 // USER MANAGEMENT — dense table with expandable rows, search & filters
 // ============================================================================
 
-const usersView = { users: [], groups: [], expanded: new Set() };
+const usersView = { users: [], groups: [], expanded: new Set(), total: 0, skip: 0, asked: 0, filtered: false,
+                    timer: null, focus: null, sort: null, focusSort: null };
+// The Users page shows a page of the accounts at a time, read from the server with the page's filters (GET /users
+// with limit, skip, search, role, status and group_id): never every account at once.
+const USERS_PAGE = 50;
+// The Users table's columns the server sorts by (GET /users sort), by the column's id: the others are worked out
+// from other records and keep no order of their own. Without a chosen column the server's order holds, newest first.
+const USERS_SORT_COLUMNS = { user: 'username', role: 'role', 'last-signin': 'last_sign_in', created: 'created' };
+
+// The column the Users table is sorted by, as {col, dir}, or null for the server's order. Remembered for the account
+// with the other tables' sorts (static/js/tables.js) when that is loaded, else for this page only; a remembered
+// column the server does not sort by counts as none.
+function usersSort() {
+    const kept = (window.Tables && typeof Tables.kept === 'function') ? Tables.kept('users') : usersView.sort;
+    return kept && Object.prototype.hasOwnProperty.call(USERS_SORT_COLUMNS, kept.col)
+        && (kept.dir === 'asc' || kept.dir === 'desc') ? { col: kept.col, dir: kept.dir } : null;
+}
+
+// A sortable header was chosen: its column ascending, or the other way when it is the column already sorted by (the
+// server's order is Created, newest first). Back to the first page, read again; the header keeps the focus.
+function usersSortBy(col) {
+    if (!Object.prototype.hasOwnProperty.call(USERS_SORT_COLUMNS, col)) return;
+    const now = usersSort() || { col: 'created', dir: 'desc' };
+    const dir = now.col === col && now.dir === 'asc' ? 'desc' : 'asc';
+    if (window.Tables && typeof Tables.keep === 'function') Tables.keep('users', col, dir);
+    else usersView.sort = { col, dir };
+    usersView.skip = 0;
+    usersView.focusSort = col;          // the header asked last: it, and not a pager button, has the focus back
+    usersView.focus = null;
+    clearTimeout(usersView.timer);
+    loadUsers();
+}
+
+// The table's sortable headers: a click, Enter or Space sorts by the column through the server; aria-sort says which
+// column and which way, the server's own order (newest first) included. Built on the drawn table each time.
+function usersSortHeaders(table) {
+    if (!table) return;
+    const now = usersSort() || { col: 'created', dir: 'desc' };
+    table.querySelectorAll('thead th[data-col]').forEach(th => {
+        const col = th.getAttribute('data-col');
+        if (!Object.prototype.hasOwnProperty.call(USERS_SORT_COLUMNS, col)) return;
+        th.classList.add('sortable');
+        th.setAttribute('data-sort-col', col);
+        th.setAttribute('tabindex', '0');
+        th.setAttribute('aria-sort', now.col === col ? (now.dir === 'desc' ? 'descending' : 'ascending') : 'none');
+        th.title = 'Sort by ' + th.textContent.trim();
+        th.addEventListener('click', () => usersSortBy(col));
+        th.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); usersSortBy(col); }
+        });
+        if (usersView.focusSort === col) th.focus();
+    });
+}
+
+// GET /users for the page the Users page shows: the filters as they stand, at usersView.skip. Whether any filter is
+// set rides along, so the page can tell "no users yet" from "none match".
+function usersPageQuery() {
+    const value = (id) => (document.getElementById(id)?.value || '').trim();
+    const params = new URLSearchParams({ limit: String(USERS_PAGE), skip: String(usersView.skip) });
+    const search = value('users-search');
+    const role = value('users-role-filter');
+    const group = value('users-group-filter');
+    const status = value('users-status-filter');
+    if (search) params.set('search', search);
+    if (role && role !== 'all') params.set('role', role);
+    if (status && status !== 'all') params.set('status', status);
+    if (group && group !== 'all') params.set('group_id', group);
+    const sort = usersSort();
+    if (sort) {
+        params.set('sort', USERS_SORT_COLUMNS[sort.col]);
+        params.set('dir', sort.dir);
+    }
+    return { path: '/users?' + params.toString(), filtered: !!(search || (role && role !== 'all')
+        || (status && status !== 'all') || (group && group !== 'all')) };
+}
+
+// A filter changed: back to the first page, read again (the search box after a short pause in typing).
+function usersFiltersChanged(typing) {
+    usersView.skip = 0;
+    usersView.focusSort = null;         // the person is in the filters now: no header takes the focus from them
+    usersView.focus = null;
+    clearTimeout(usersView.timer);
+    if (typing) usersView.timer = setTimeout(() => loadUsers(), 300);
+    else loadUsers();
+}
+
+// Another page of the same filters; ``from`` is the pager button that asked (it has the focus back once drawn).
+function usersGoToPage(skip, from) {
+    usersView.skip = Math.max(0, skip);
+    usersView.focus = from || null;
+    usersView.focusSort = null;
+    loadUsers();
+}
 
 // Load Users (Admin Only)
 async function loadUsers() {
@@ -7186,13 +7540,23 @@ async function loadUsers() {
     if (!container) return;
 
     container.innerHTML = '<div class="spinner"></div>';
+    const asked = ++usersView.asked;
 
     try {
-        const [users, groups] = await Promise.all([
-            apiRequest('/users'),
+        const query = usersPageQuery();
+        const [answer, groups] = await Promise.all([
+            apiRequest(query.path),
             apiRequest('/groups', { silent: true }).catch(() => [])
         ]);
-        usersView.users = users || [];
+        if (asked !== usersView.asked) return;            // a later page or filter has been asked for
+        usersView.users = Array.isArray(answer && answer.users) ? answer.users : [];
+        usersView.total = Number.isFinite(answer && answer.total) ? answer.total : usersView.users.length;
+        usersView.filtered = query.filtered;
+        if (!usersView.users.length && usersView.skip > 0 && usersView.total > 0) {
+            // The page asked for is past the end now (accounts went meanwhile): the last page there is.
+            usersView.skip = Math.floor((usersView.total - 1) / USERS_PAGE) * USERS_PAGE;
+            return loadUsers();
+        }
         usersView.groups = Array.isArray(groups) ? groups : [];
         populateUsersGroupFilter();
         renderUsersTable();
@@ -7210,6 +7574,9 @@ async function loadUsers() {
         loadCredentialRequests();
         loadSsoAdminRequests();
     } catch (error) {
+        if (asked !== usersView.asked) return;
+        usersView.focusSort = null;         // nothing was drawn: a later page takes no focus for this one
+        usersView.focus = null;
         console.error('Failed to load users:', error);
         container.innerHTML = `<div class="alert alert-error">Failed to load users: ${escapeHtml(error.message)}</div>`;
     }
@@ -7989,30 +8356,27 @@ function renderUsersTable() {
     const container = document.getElementById('users-list');
     if (!container) return;
 
-    const q = (document.getElementById('users-search')?.value || '').trim().toLowerCase();
-    const roleF = document.getElementById('users-role-filter')?.value || 'all';
-    const groupF = document.getElementById('users-group-filter')?.value || 'all';
-    const statusF = document.getElementById('users-status-filter')?.value || 'all';
-
-    const list = usersView.users.filter(u => {
-        if (roleF !== 'all' && u.role !== roleF) return false;
-        if (statusF === 'active' && !(u.is_active && !u.is_locked)) return false;
-        if (statusF === 'inactive' && u.is_active) return false;
-        if (statusF === 'locked' && !u.is_locked && !u.sign_in_block) return false;
-        if (groupF !== 'all' && !(u.groups || []).some(g => g.id === groupF)) return false;
-        if (q && !(u.username.toLowerCase().includes(q) || (u.email || '').toLowerCase().includes(q))) return false;
-        return true;
-    });
-
+    // The server has already narrowed and cut the list (GET /users with the page's filters): this draws the page.
+    const list = usersView.users;
     const countEl = document.getElementById('users-count');
-    if (countEl) countEl.textContent = `${list.length} of ${usersView.users.length}`;
+    if (countEl) countEl.textContent = usersPageCount();
 
-    if (usersView.users.length === 0) {
-        container.innerHTML = `<div class="card"><div class="card-body text-center text-secondary p-xl">${iconSvg('users', 'icon-lg')}<p class="mt-sm">No users yet — create your first user to get started.</p></div></div>`;
-        return;
-    }
     if (list.length === 0) {
-        container.innerHTML = `<div class="card"><div class="card-body text-center text-secondary p-xl">No users match your filters.</div></div>`;
+        const card = _el('div', 'card');
+        const body = _el('div', 'card-body text-center text-secondary p-xl');
+        if (usersView.filtered) {
+            body.textContent = 'No users match your filters.';
+        } else {
+            const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+            icon.setAttribute('class', 'icon icon-lg');
+            const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+            use.setAttribute('href', '#i-users');
+            icon.appendChild(use);
+            body.append(icon, _el('p', 'mt-sm', 'No users yet — create your first user to get started.'));
+        }
+        card.appendChild(body);
+        container.replaceChildren(card);
+        usersView.focusSort = null;
         return;
     }
 
@@ -8036,9 +8400,58 @@ function renderUsersTable() {
             </div>
         </div>`;
     attachUserListeners();
-    // Sortable headers, remembered for this account; the toggle column has no title and is skipped.
     const usersTable = container.querySelector('table');
-    if (usersTable && window.Tables) Tables.enhance(usersTable, { key: 'users' });
+    if (usersTable && window.People && typeof People.hydrate === 'function') People.hydrate(usersTable);
+    // The server sorts, one page or many, so the next page follows the column the table is sorted by.
+    usersSortHeaders(usersTable);
+    usersView.focusSort = null;
+    const pager = usersPager();
+    if (pager) {
+        container.appendChild(pager);
+        // The button that opened this page keeps the focus (it was redrawn); at an end, the one still in use.
+        if (usersView.focus) {
+            const buttons = Array.from(pager.querySelectorAll('button'));
+            const wanted = buttons.find(b => b.textContent === usersView.focus && !b.disabled)
+                || buttons.find(b => !b.disabled);
+            if (wanted) wanted.focus();
+        }
+    }
+    usersView.focus = null;
+}
+
+// "1-50 of 120": the accounts this page shows, of the ones that match the filters.
+function usersPageCount() {
+    const shown = usersView.users.length;
+    if (!shown) return `0 of ${usersView.total}`;
+    return `${usersView.skip + 1}–${usersView.skip + shown} of ${usersView.total}`;
+}
+
+// Previous and Next under the table, when the accounts that match fill more than one page; null when one page holds
+// them all. Built with DOM nodes. The count above the table (#users-count, a status) says which accounts a new page
+// shows.
+function usersPager() {
+    const pages = Math.ceil(usersView.total / USERS_PAGE);
+    if (pages <= 1) return null;
+    const at = Math.floor(usersView.skip / USERS_PAGE) + 1;
+    const nav = document.createElement('nav');
+    nav.className = 'users-pager flex items-center gap-sm mt-md';
+    nav.setAttribute('aria-label', 'Pages of users');
+    const button = (text, label, skip, enabled) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'btn btn-secondary btn-sm';
+        b.textContent = text;
+        b.setAttribute('aria-label', label);
+        b.disabled = !enabled;
+        b.addEventListener('click', () => usersGoToPage(skip, text));
+        return b;
+    };
+    const where = document.createElement('span');
+    where.className = 'text-sm text-secondary';
+    where.textContent = `Page ${at} of ${pages}`;
+    nav.append(button('Previous', 'Previous page of users', usersView.skip - USERS_PAGE, at > 1), where,
+               button('Next', 'Next page of users', usersView.skip + USERS_PAGE, at < pages));
+    return nav;
 }
 
 // Show an admin-minted password-reset link ONCE in a copyable overlay. The link is a single-use secret
@@ -8911,7 +9324,8 @@ function openUserSettingsModal() {
     const set = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
     set('us-username', currentUser.username || '');
     set('us-email-display', currentUser.email || '');
-    set('us-role', currentUser.role === 'admin' ? 'Administrator' : (currentUser.role || 'User'));
+    const heldRole = currentUser.held_role || currentUser.role;
+    set('us-role', heldRole === 'admin' ? 'Administrator' : (heldRole || 'User'));
     set('us-last-login', formatServerTime(currentUser.last_login));
 
     const isTemp = isScopedTemp || !!(sessionAccess && sessionAccess.is_scoped_temp);
@@ -9267,11 +9681,32 @@ async function togglePermission(userId, group, grant, cb) {
     }
 }
 
+// Where a person's limits and extras, and accounts, come from the host (DEPLOYMENT_PROFILE=personal, which GET
+// /settings reports as deployment_profile): the edit dialog sets none of them, and no account is made here (the
+// server refuses both: LIMITS_FROM_HOST, ACCOUNTS_FROM_HOST).
+function limitsFromHost() {
+    return !!(currentSettings && currentSettings.deployment_profile === 'personal');
+}
+
+// Whether accounts are made in the app here: known once the settings are read (a server that does not report a
+// profile makes them, as every release before the profile did).
+function accountsMadeHere() {
+    const known = !!currentSettings && Object.keys(currentSettings).length > 0;
+    return known && currentSettings.deployment_profile !== 'personal';
+}
+
+// Read the settings when the page has none yet (the edit dialog needs to know where limits are set).
+async function settingsKnown() {
+    if (currentSettings && Object.keys(currentSettings).length) return;
+    try { currentSettings = await apiRequest('/settings', { silent: true }) || {}; } catch (_) { /* as it was */ }
+}
+
 // Show edit user modal
 function showEditUserModal(userId) {
     // Find user data
     apiRequest(`/users/${userId}`)
-        .then(user => {
+        .then(async user => {
+            await settingsKnown();
             // Populate form with user data
             document.getElementById('edit-user-id').value = user.id;
             document.getElementById('edit-user-username').value = user.username;
@@ -9296,6 +9731,18 @@ function renderUserQuotaField(user) {
     const gb = document.getElementById('edit-user-quota-gb');
     const help = document.getElementById('edit-user-quota-help');
     if (!mode || !gb) return;
+    // Where limits are set from the host the control is not offered, and a line says who sets them.
+    const fromHost = limitsFromHost();
+    const group = document.getElementById('edit-user-storage-quota');
+    const note = document.getElementById('edit-user-limits-from-host');
+    if (group) group.hidden = fromHost;
+    if (note) note.hidden = !fromHost;
+    const dialog = document.getElementById('edit-user-modal');
+    if (dialog) {
+        // The line is read with the dialog when it opens, as its description, while it is shown.
+        if (fromHost) dialog.setAttribute('aria-describedby', 'edit-user-limits-from-host');
+        else dialog.removeAttribute('aria-describedby');
+    }
 
     const override = user.storage_quota_bytes;
     if (override === null || override === undefined) {
@@ -9308,13 +9755,16 @@ function renderUserQuotaField(user) {
         mode.value = 'custom';
         gb.value = String(_gbFromBytes(override));
     }
+    // As loaded: the save sends the quota only when the administrator changed it.
+    mode.dataset.loaded = mode.value;
+    gb.dataset.loaded = gb.value;
     gb.hidden = mode.value !== 'custom';
     mode.onchange = () => {
         gb.hidden = mode.value !== 'custom';
         if (mode.value === 'custom' && !gb.value) gb.value = '';
     };
 
-    if (help) {
+    if (help && !fromHost) {
         help.textContent = 'Loading storage usage…';
         apiRequest(`/users/${user.id}/storage`, { silent: true })
             .then(s => {
@@ -9481,18 +9931,15 @@ async function toggleUserStatus(userId, activate) {
 // ============================================================================
 
 // Load Groups & Roles view: department tree + role distribution overview.
-const groupsView = { groups: [], users: [], selectedId: null };
+const groupsView = { groups: [], selectedId: null };
 
 async function loadGroups() {
     // The departments page is the administrators': refused, and recorded, for anyone else.
     if (!currentUser || currentUser.role !== 'admin') return;
     try {
-        const [groups, users] = await Promise.all([
-            apiRequest('/groups', { silent: true }).catch(() => []),
-            apiRequest('/users')
-        ]);
+        // The people are not loaded here: the "Add members" dialog searches for them (renderAddMembersList).
+        const groups = await apiRequest('/groups', { silent: true }).catch(() => []);
         groupsView.groups = Array.isArray(groups) ? groups : [];
-        groupsView.users = users || [];
         renderGroupTree();
         if (groupsView.selectedId && groupsView.groups.some(g => g.id === groupsView.selectedId)) {
             openGroupDetail(groupsView.selectedId);
@@ -9651,10 +10098,16 @@ async function removeGroupMember(groupId, userId) {
 }
 
 // --- Searchable "Add members" modal (scales past a dropdown) ----------------
-const addMembersState = { groupId: null };
+// The people are searched in the administrators' directory as the administrator types (_adminUserRows), never
+// loaded all at once: a page of them for each search, members of the department left out. What is ticked is kept
+// across searches, so a person found by one search stays chosen when the next one does not show them.
+const addMembersState = { groupId: null, chosen: new Set(), asked: 0, timer: null };
+const ADD_MEMBERS_PAGE = 50;
 
 function openAddMembersModal(groupId) {
+    clearTimeout(addMembersState.timer);                  // a search typed into the last opening is not drawn
     addMembersState.groupId = groupId;
+    addMembersState.chosen = new Set();
     const modal = document.getElementById('add-members-modal');
     if (!modal) return;
     const search = document.getElementById('add-members-search');
@@ -9664,32 +10117,73 @@ function openAddMembersModal(groupId) {
     setTimeout(() => search && search.focus(), 60);
 }
 
-function renderAddMembersList(query) {
+function searchAddMembersSoon(query) {
+    clearTimeout(addMembersState.timer);
+    addMembersState.timer = setTimeout(() => renderAddMembersList(query), 250);
+}
+
+async function renderAddMembersList(query) {
     const listEl = document.getElementById('add-members-list');
     if (!listEl) return;
-    const q = (query || '').trim().toLowerCase();
+    const asked = ++addMembersState.asked;
+    const q = (query || '').trim();
+    const note = (text) => {
+        const box = document.createElement('div');
+        box.className = 'text-tertiary text-sm p-sm';
+        box.textContent = text;
+        listEl.replaceChildren(box);
+    };
+    let rows;
+    try {
+        rows = await _adminUserRows(q, ADD_MEMBERS_PAGE, { everyone: true });
+    } catch (e) {
+        if (asked === addMembersState.asked) note('The people could not be searched. Try again.');
+        return;
+    }
+    if (asked !== addMembersState.asked) return;            // a later search has been asked for
     const inGroup = groupsView.currentMemberIds || new Set();
-    const addable = groupsView.users.filter(u =>
-        !inGroup.has(u.id) &&
-        (!q || u.username.toLowerCase().includes(q) || (u.email || '').toLowerCase().includes(q))
-    );
+    const addable = rows.filter(u => !inGroup.has(u.id));
+    const cut = rows.length === ADD_MEMBERS_PAGE;         // more may match than this page holds
     if (!addable.length) {
-        listEl.innerHTML = `<div class="text-tertiary text-sm p-sm">${groupsView.users.length === (inGroup.size) ? 'Everyone is already a member.' : 'No users match your search.'}</div>`;
+        note(cut ? 'No one outside the department among the first ' + ADD_MEMBERS_PAGE + '. Type to find someone.'
+            : (q ? 'No one outside the department matches your search.' : 'No one else to add.'));
         updateAddMembersCount();
         return;
     }
-    listEl.innerHTML = addable.map(u => `
-        <label class="pick-row">
-            <input type="checkbox" value="${u.id}">
-            ${People.placeholder({ id: u.id, username: u.username }, { nameless: true })}
-            <div class="cell-user-text"><span class="cell-user-name">${escapeHtml(u.username)}</span><span class="cell-user-sub">${escapeHtml(u.email || '')}</span></div>
-            <span class="badge badge-${u.role}">${u.role}</span>
-        </label>`).join('');
+    const nodes = Array.from(addable, u => {
+        const row = document.createElement('label');
+        row.className = 'pick-row';
+        const box = document.createElement('input');
+        box.type = 'checkbox';
+        box.value = u.id;
+        box.checked = addMembersState.chosen.has(u.id);
+        const text = document.createElement('div');
+        text.className = 'flex flex-col flex-1 min-w-0';
+        const address = document.createElement('span');
+        address.className = 'text-tertiary text-sm';
+        address.textContent = u.email || '';
+        text.append(People.chip({ id: u.id, username: u.username }), address);
+        const role = document.createElement('span');
+        role.className = 'badge badge-' + (['admin', 'user', 'external'].includes(u.role) ? u.role : 'user');
+        role.textContent = u.role || '';
+        row.append(box, text, role);
+        return row;
+    });
+    if (cut) {
+        nodes.push(Object.assign(document.createElement('div'),
+            { className: 'text-tertiary text-sm p-sm', textContent: 'Showing the first ' + ADD_MEMBERS_PAGE
+                + '. Type to find someone else.' }));
+    }
+    listEl.replaceChildren(...nodes);
     updateAddMembersCount();
 }
 
-function updateAddMembersCount() {
-    const n = document.querySelectorAll('#add-members-list input:checked').length;
+function updateAddMembersCount(e) {
+    const box = e && e.target;
+    if (box && box.type === 'checkbox') {
+        if (box.checked) addMembersState.chosen.add(box.value); else addMembersState.chosen.delete(box.value);
+    }
+    const n = addMembersState.chosen.size;
     const countEl = document.getElementById('add-members-count');
     if (countEl) countEl.textContent = n ? `${n} selected` : '';
     const confirmBtn = document.getElementById('add-members-confirm');
@@ -9697,11 +10191,12 @@ function updateAddMembersCount() {
 }
 
 async function confirmAddMembers() {
-    const ids = Array.from(document.querySelectorAll('#add-members-list input:checked')).map(c => c.value);
+    const ids = Array.from(addMembersState.chosen);
     if (!ids.length || !addMembersState.groupId) return;
     try {
         await apiRequest(`/groups/${addMembersState.groupId}/members`, { method: 'POST', body: JSON.stringify({ user_ids: ids }) });
         showSuccess(`Added ${ids.length} member(s)`);
+        addMembersState.chosen = new Set();
         closeModal();
         await loadGroups();
     } catch (e) { showError('Failed to add members: ' + e.message); }
@@ -10072,6 +10567,21 @@ let appSocketReconnectTimer = null;   // single pending reconnect timer (coalesc
 // (app/core/monitor_feed.py). The tab then tries again after a minute, and nothing opens it sooner.
 const APP_SOCKET_REFUSED_CLOSE = 4429;
 let appSocketRefused = false;
+// Any other close: each try in a row waits about twice as long as the one before, from one to two seconds up to
+// half a minute to a minute, at a random point of its range, so the tabs of a server that restarted do not all come
+// back at the same moment. A socket that stayed open APP_SOCKET_STEADY_MS starts again from the shortest wait.
+const APP_SOCKET_RETRY_FIRST_MS = 2000;
+const APP_SOCKET_RETRY_MAX_MS = 60000;
+const APP_SOCKET_STEADY_MS = 30000;
+let appSocketRetries = 0;     // tries in a row since the socket last stayed open (or since sign-in)
+let appSocketOpenedAt = 0;    // when the current socket opened (0: it has not)
+
+// How long try number ``retries`` (0 for the first) waits, given a random number in [0, 1): half to all of the
+// first wait doubled ``retries`` times, never more than APP_SOCKET_RETRY_MAX_MS.
+function appSocketRetryDelay(retries, random) {
+    const ceiling = Math.min(APP_SOCKET_RETRY_MAX_MS, APP_SOCKET_RETRY_FIRST_MS * Math.pow(2, Math.min(retries, 16)));
+    return Math.round(ceiling * (0.5 + 0.5 * random));
+}
 
 // Tell the page how the socket is doing: the "dockvault:socket" event with detail.state one of
 // connecting, open, closed or error, and the latest in window.dockvaultSocketState for a page opened
@@ -10089,11 +10599,32 @@ function setAppSocketState(state) {
 function scheduleAppSocketReconnect(refused) {
     clearTimeout(appSocketReconnectTimer);
     appSocketRefused = refused === true;
+    const wait = appSocketRefused ? 60000 : appSocketRetryDelay(appSocketRetries, Math.random());
+    appSocketRetries += 1;
     appSocketReconnectTimer = setTimeout(() => {
         appSocketReconnectTimer = null;
         appSocketRefused = false;
         if (authToken) connectAppSocket();
-    }, appSocketRefused ? 60000 : 5000);
+    }, wait);
+}
+
+// The server sends a socket one catch-up frame when its process's subscription stands again after it was down
+// (app/core/live_feed.py): what was published meanwhile never reached the page. A socket that opens after one
+// that closed unplanned (a socket that fell behind and was closed, a server that restarted, a network that dropped,
+// a socket refused while the subscription was down: any open after a try) missed what was published while it was
+// closed in the same way. Either way the page fetches again what such frames would have refreshed
+// (appSocketCatchUp), once, at a random moment within APP_SOCKET_CATCH_UP_SPREAD_MS, so the tabs of one server do
+// not all ask at the same moment (the bell polls every minute anyway). Frames and opens that come while it waits
+// add nothing; a sign-out cancels it.
+const APP_SOCKET_CATCH_UP_SPREAD_MS = 30000;
+let appSocketCatchUpTimer = null;
+
+function appSocketCatchUpSoon() {
+    if (appSocketCatchUpTimer !== null) return;
+    appSocketCatchUpTimer = setTimeout(() => {
+        appSocketCatchUpTimer = null;
+        if (authToken) appSocketCatchUp();
+    }, Math.round(APP_SOCKET_CATCH_UP_SPREAD_MS * Math.random()));
 }
 
 function connectAppSocket() {
@@ -10118,10 +10649,14 @@ function connectAppSocket() {
             if (appSocket !== ws) return;   // superseded by a newer connect
             clearTimeout(appSocketReconnectTimer);
             appSocketReconnectTimer = null;
+            appSocketOpenedAt = Date.now();
             setAppSocketState('open');
             // The socket is the session cookie's: the first message names the session (never the URL), and the
             // server takes the cookie only for the session named.
             if (authToken) ws.send(JSON.stringify({ type: 'auth', session: sessionIdOf(authToken) }));
+            // An open that follows an unplanned close (a try after it): what was published meanwhile is fetched
+            // again. The first open of a sign-in has nothing to catch up.
+            if (appSocketRetries > 0) appSocketCatchUpSoon();
         };
         ws.onmessage = (event) => {
             try {
@@ -10138,6 +10673,9 @@ function connectAppSocket() {
             // tear down the healthy replacement 5s later).
             if (appSocket !== ws) return;
             setAppSocketState('closed');
+            // A socket that stayed open a while starts the waits again from the shortest.
+            if (appSocketOpenedAt && Date.now() - appSocketOpenedAt >= APP_SOCKET_STEADY_MS) appSocketRetries = 0;
+            appSocketOpenedAt = 0;
             scheduleAppSocketReconnect(!!event && event.code === APP_SOCKET_REFUSED_CLOSE);
         };
     } catch (error) {
@@ -10156,6 +10694,11 @@ function handleSocketFrame(data) {
             window.dispatchEvent(new CustomEvent('dockvault:activity',
                 { detail: { events: Array.isArray(data.events) ? data.events : [] } }));
         } catch (_) { /* a listener's fault is not the socket's */ }
+        return;
+    }
+    // The subscription was down and stands again: fetch again what the lost frames would have refreshed.
+    if (data.type === 'catch_up') {
+        appSocketCatchUpSoon();
         return;
     }
     const ev = data.event;
@@ -10203,6 +10746,10 @@ function closeAppSocket() {
     clearTimeout(appSocketReconnectTimer);
     appSocketReconnectTimer = null;
     appSocketRefused = false;
+    appSocketRetries = 0;
+    appSocketOpenedAt = 0;
+    clearTimeout(appSocketCatchUpTimer);
+    appSocketCatchUpTimer = null;
     if (appSocket) {
         const ws = appSocket;
         appSocket = null;          // first, so its onclose does not schedule a reconnect
@@ -10213,12 +10760,36 @@ function closeAppSocket() {
 
 // (Re)open the socket if it isn't open. A cheap no-op when it's connected; covers a socket that
 // dropped while the user was on a page, so live notifications keep working across navigation.
+// A try already waiting is left to its time (refused: a minute away), so moving between pages never
+// cuts the waits short. A socket still closing is left to its own close event: the server or the network
+// closed it (a connect replaces the socket it closes, and a sign-out forgets it first), and that event
+// reads why and schedules the try, its wait and the catch-up after it, as for any other close.
 function ensureAppSocket() {
-    if (!authToken || appSocketRefused) return;   // refused: its own retry is a minute away
+    if (!authToken || appSocketRefused || appSocketReconnectTimer !== null) return;
     const ws = appSocket;
-    if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
+    if (!ws || ws.readyState === WebSocket.CLOSED) {
         connectAppSocket();
     }
+}
+
+// What a catch-up frame fetches again (appSocketCatchUpSoon): what a lost notification frame would have
+// refreshed. The bell; the Notes list and the Users page when open; the notice banners, which check again;
+// and the Activity page, which reads what it missed (static/js/activity.js, on "dockvault:catch-up").
+// A temporary credential's session, scoped or not, is sent no notification frame and no catch-up, and refreshes
+// nothing here, after a catch-up frame or a socket that opened again alike.
+function appSocketCatchUp() {
+    if (!currentUser || isScopedTemp) return;
+    if (typeof sessionAccess !== 'undefined' && sessionAccess && sessionAccess.is_temp_session) return;
+    try { refreshNotifUnread(); } catch (_) {}
+    const notes = document.getElementById('notes-section');
+    if (notes && notes.classList.contains('active') && typeof loadNotes === 'function') {
+        try { loadNotes(); } catch (_) {}
+    }
+    try { refreshUsersAfterApprovalNotice(); } catch (_) {}
+    ['dockvault:recording-levels', 'dockvault:compliance-access', 'dockvault:auditor-right',
+        'dockvault:catch-up'].forEach((name) => {
+        try { window.dispatchEvent(new CustomEvent(name)); } catch (_) { /* a listener's fault is not ours */ }
+    });
 }
 
 // ============================================================================
@@ -10239,6 +10810,7 @@ const _NOTIF_TARGET_SECTION = { '#shared': 'shared', '#temp-creds': 'temp-creds'
 const _NOTIF_TARGET_OPEN = {
     '#profile': () => openUserSettingsModal(),
     '#settings/signin': () => _openSettingsTab('signin'),
+    '#settings/security': () => _openSettingsTab('security'),
 };
 // A notice about one vault opens it: "#vault/" and its id, nothing else (a zero-knowledge vault's name is
 // sealed, so a notice can only name it by id). The id is matched in full before it is used.
@@ -12378,15 +12950,51 @@ function renderShareTagDeptPicker() {
     );
 }
 
-// Per-user create-allowlist pickers (allowed_user_ids / blocked_user_ids). Search is server-side
-// (/users/search, scoped + rate-limited); the admin /users list is fetched once only to resolve the
-// stored ids of an existing tag into usernames for the chips. All rendering is textContent/DOM.
-async function loadShareTagUsers() {
-    try {
-        const users = await apiRequest('/users', { silent: true });
-        (Array.isArray(users) ? users : []).forEach(u => {
-            shareTagUsersById[u.id] = u.username || u.email || String(u.id).slice(0, 8);
+// The administrators' own directory, searched (the Users page's list): accounts whose username or email contains
+// the text (every account for an empty text), a page of at most ``limit``, as {id, username, email, role}. Active
+// and internal ones only, external ones left out by the server before the page is cut, unless ``everyone`` (a
+// department's members may be any account). The administration's pickers use it rather than the people's
+// /users/search, which the deployment's discovery policy can narrow to exact usernames or turn off.
+async function _adminUserRows(q, limit, options) {
+    const everyone = !!(options && options.everyone);
+    const rows = await apiRequest('/api/user-management/users?' + (everyone ? '' : 'is_active=true&internal_only=true&')
+        + 'limit=' + (limit || 10) + '&search=' + encodeURIComponent(q || ''), { silent: true });
+    return Array.from(Array.isArray(rows) ? rows : [], u => ({ id: String(u.id), username: u.username,
+                                                              email: u.email || '', role: u.role }));
+}
+
+async function _adminUserSearch(q, limit) {
+    return Array.from(await _adminUserRows(q, limit), u => ({ id: u.id, username: u.username }));
+}
+
+// The usernames of the accounts ``ids`` names, from the administrators' directory: what a picker that holds people
+// shows without loading every account. {id: username}; an id the directory does not know is left out. Asked
+// NAMES_PER_REQUEST at a time, so the address stays short enough for any proxy in front of the vault (each id is
+// about 41 characters of it).
+const NAMES_PER_REQUEST = 150;
+
+async function _adminUserNames(ids) {
+    const names = {};
+    const wanted = Array.from(new Set(Array.from(ids || [], String)));
+    for (let i = 0; i < wanted.length; i += NAMES_PER_REQUEST) {
+        const part = wanted.slice(i, i + NAMES_PER_REQUEST);
+        const rows = await apiRequest('/api/user-management/users?limit=' + part.length + '&'
+            + Array.from(part, id => 'ids=' + encodeURIComponent(id)).join('&'), { silent: true });
+        (Array.isArray(rows) ? rows : []).forEach(u => {
+            names[String(u.id)] = u.username || u.email || String(u.id).slice(0, 8);
         });
+    }
+    return names;
+}
+
+// Per-user create-allowlist pickers (allowed_user_ids / blocked_user_ids). Search is server-side
+// (the administrators' directory, _adminUserSearch); the stored ids of an existing tag are resolved into usernames
+// for the chips by naming them (_adminUserNames), never by loading every account. All rendering is textContent/DOM.
+async function loadShareTagUsers(ids) {
+    const unknown = Array.from(ids || [], String).filter(id => !(id in shareTagUsersById));
+    if (!unknown.length) return;
+    try {
+        Object.assign(shareTagUsersById, await _adminUserNames(unknown));
     } catch (_) { /* names fall back to the id */ }
 }
 
@@ -12445,7 +13053,7 @@ function _tagUserSearch(kind) {
     if (!host) return;
     const q = (_stEl(search)?.value || '').trim();
     if (q.length < 2) { host.replaceChildren(); _collapseTagUser(kind); return; }
-    apiRequest(`/users/search?q=${encodeURIComponent(q)}`, { silent: true }).then(users => {
+    _adminUserSearch(q).then(users => {
         if (seq !== _tagUserSearchSeq[kind]) return;  // a newer keystroke superseded this one
         _renderTagUserResults(kind, Array.isArray(users) ? users : []);
     }).catch(() => {
@@ -12573,9 +13181,10 @@ function openShareTagEditor(tag) {
     _collapseTagUser('allow'); _collapseTagUser('block');   // clear stale aria-expanded / aria-activedescendant on reopen
     _renderTagAllowChips();
     _renderTagBlockChips();
-    // resolve the stored ids of an existing tag into usernames (fetch the admin user list once)
+    // resolve the stored ids of an existing tag into usernames (those ids alone, asked of the directory)
     if (shareTagEditorAllowUserIds.length || shareTagEditorBlockUserIds.length) {
-        loadShareTagUsers().then(() => { _renderTagAllowChips(); _renderTagBlockChips(); });
+        loadShareTagUsers(shareTagEditorAllowUserIds.concat(shareTagEditorBlockUserIds))
+            .then(() => { _renderTagAllowChips(); _renderTagBlockChips(); });
     }
     _stSyncViewOnly();
     editor.style.display = '';
@@ -13367,7 +13976,7 @@ async function _testUserSearch(q) {
     if (q.length < 2) { results.replaceChildren(); search.setAttribute('aria-expanded', 'false'); return; }
     const seq = ++_testSearchSeq;
     try {
-        const data = await apiRequest('/users/search?q=' + encodeURIComponent(q), { silent: true });
+        const data = await _adminUserSearch(q);
         if (seq !== _testSearchSeq) return;   // drop a stale/out-of-order response
         results.replaceChildren();
         (data || []).slice(0, 8).forEach(u => {
@@ -13838,15 +14447,52 @@ async function openSendModal(t) {
     document.getElementById('email-send-modal-title').textContent = 'Send: ' + (t.name || 'template');
     document.getElementById('et-send-results').replaceChildren();
     document.getElementById('et-send-addresses').value = '';
-    const sel = document.getElementById('et-send-users'); sel.replaceChildren();
-    try {
-        const users = await apiRequest('/users', { silent: true });
-        (Array.isArray(users) ? users : []).filter(u => u.email).forEach(u => {
-            const o = document.createElement('option'); o.value = u.id;
-            o.textContent = u.username + ' <' + u.email + '>'; sel.appendChild(o);
-        });
-    } catch (e) {}
+    document.getElementById('et-send-users').replaceChildren();
+    const search = document.getElementById('et-send-users-search');
+    if (search) {
+        search.value = '';
+        search.oninput = () => {
+            clearTimeout(_sendUsersSearch.timer);
+            _sendUsersSearch.timer = setTimeout(() => searchSendUsers(search.value), 250);
+        };
+    }
+    await searchSendUsers('');
     document.getElementById('email-send-modal').classList.add('active');
+}
+
+// The people a template can be sent to: searched in the administrators' directory as the administrator types (a
+// page of at most SEND_USERS_PAGE, those with an address), never every account at once. The ones already chosen
+// stay in the list, chosen, whatever the next search finds.
+const _sendUsersSearch = { asked: 0, timer: null };
+const SEND_USERS_PAGE = 50;
+
+async function searchSendUsers(query) {
+    const sel = document.getElementById('et-send-users');
+    if (!sel) return;
+    const asked = ++_sendUsersSearch.asked;
+    let rows;
+    try {
+        rows = await _adminUserRows((query || '').trim(), SEND_USERS_PAGE, { everyone: true });
+    } catch (_) {
+        return;                                           // the list stays as it was
+    }
+    if (asked !== _sendUsersSearch.asked) return;         // a later search has been asked for
+    const kept = Array.from(sel.options).filter(o => o.selected);
+    const keptIds = new Set(Array.from(kept, o => o.value));
+    const found = Array.from(rows.filter(u => u.email && !keptIds.has(u.id)), u => {
+        const o = document.createElement('option');
+        o.value = u.id;
+        o.textContent = u.username + ' <' + u.email + '>';
+        return o;
+    });
+    sel.replaceChildren(...kept, ...found);
+    const help = document.getElementById('et-send-users-help');
+    if (help) {
+        help.textContent = rows.length === SEND_USERS_PAGE
+            ? 'Showing people with an address among the first ' + SEND_USERS_PAGE + ' found. Type more to narrow. '
+              + 'The ones you choose stay chosen when you search again.'
+            : 'Type to find people with an address. The ones you choose stay chosen when you search again.';
+    }
 }
 
 async function sendTemplateNow() {
@@ -22624,7 +23270,10 @@ async function loadVaultGroupAccess() {
         ]);
         const accessList = Array.isArray(access) ? access : [];
         const accessIds = new Set(accessList.map(a => a.group_id));
-        const addable = (Array.isArray(groups) ? groups : []).filter(g => !accessIds.has(g.id));
+        // Where people share only with their contacts no department is given access (the server refuses it).
+        if (typeof AccountPages !== 'undefined') await AccountPages.discoveryPolicy();
+        const oneByOne = sharingWithContactsOnly();
+        const addable = oneByOne ? [] : (Array.isArray(groups) ? groups : []).filter(g => !accessIds.has(g.id));
         // Department access rendered as the SAME .data-table as the per-user permissions table:
         // member count, an inline editable access level (the grant endpoint upserts), granted date,
         // and revoke. Member counts come from /groups (admin only) and degrade to a dash otherwise.
@@ -22667,8 +23316,17 @@ async function loadVaultGroupAccess() {
                 ? 'No departments exist yet. Create departments in the admin Groups area, then grant them access here.'
                 : 'No departments have access yet — only the owner and individually-added users can open this vault. Use “Add a department” above to grant a whole department access.'}</div>`;
         }
+        if (oneByOne && !accessList.length) body = '';      // no word of adding one: the note below says why
         el.replaceChildren();
         el.insertAdjacentHTML('beforeend', addRow + body);
+        if (oneByOne) {
+            // Said in the server's own words (app/core/contacts.py, CONTACTS_ONLY_DEPARTMENT).
+            const note = document.createElement('p');
+            note.className = 'text-tertiary text-sm p-sm vga-one-by-one';
+            note.textContent = 'Here people are given access one by one, through their contacts, so a department '
+                + 'cannot be given access.';
+            el.insertBefore(note, el.firstChild);
+        }
         const addBtn = document.getElementById('vga-add-btn');
         if (addBtn) addBtn.onclick = () => {
             const gid = document.getElementById('vga-group-select').value;
@@ -22678,6 +23336,8 @@ async function loadVaultGroupAccess() {
         // Inline access change — grant endpoint upserts, so re-POSTing updates in place (matches users).
         el.querySelectorAll('select.vga-level-select').forEach(sel => {
             sel.addEventListener('change', () => addVaultGroupAccess(sel.dataset.groupId, sel.value));
+            // A department's access is not changed where people are given access one by one: it may only go.
+            if (oneByOne) sel.disabled = true;
         });
         el.querySelectorAll('.vga-remove').forEach(b => { b.onclick = () => removeVaultGroupAccess(b.dataset.groupId); });
         el.querySelectorAll('.vga-members').forEach(b => { b.onclick = () => openGroupMembersModal(b.dataset.groupId, b.dataset.groupName); });
@@ -22787,7 +23447,7 @@ async function runVaultGrantSearch() {
         const gsel = document.getElementById('vault-grant-group-filter');
         const gid = gsel && gsel.value && gsel.value !== 'all' ? gsel.value : '';
         const url = `/users/search?q=${encodeURIComponent(q)}${gid ? `&group_id=${encodeURIComponent(gid)}` : ''}`;
-        const users = await apiRequest(url, { silent: true });
+        const users = await pickablePeople(await apiRequest(url, { silent: true }));
         if (seq !== vaultGrantSearchSeq) return;  // a newer search (or modal reopen) superseded this one
         vaultGrantState.results = (Array.isArray(users) ? users : []).filter(u => !vaultGrantState.excluded.has(u.id));
         renderVaultGrantList();
@@ -23495,72 +24155,6 @@ async function handleSetExpiry(e) {
     }
 }
 
-async function handleAddPermission(e) {
-    e.preventDefault();
-    
-    const userId = document.getElementById('permission-user-select').value;
-    const level = document.getElementById('permission-level-select').value;
-    
-    if (!userId) {
-        showError('Please select a user');
-        return;
-    }
-    
-    try {
-        // Zero-knowledge: wrap the DEK to the recipient. A keyless recipient returns {pending:true}
-        // (an invite is recorded) instead of throwing — we STILL create the membership row below
-        // (the server permits a keyless member); the wrapped key follows once they set up their key.
-        let pending = false;
-        if (isZkVault(state.currentVault)) {
-            const r = await zkShareVaultToUser(state.currentVault.id, userId);
-            pending = !!(r && r.pending);
-        }
-
-        await apiRequest(`/vaults/${state.currentVault.id}/permissions`, {
-            method: 'POST',
-            body: JSON.stringify({
-                user_id: userId,
-                level: level
-            })
-        });
-
-        if (pending) {
-            showWarning('User added — pending their encryption key setup. They can open the vault once they create their encryption key.');
-        } else {
-            showSuccess('Permission granted successfully');
-        }
-        closeModal('add-permission-modal');
-        document.getElementById('add-permission-form').reset();
-        await loadVaultPermissions();
-
-    } catch (error) {
-        console.error('Failed to add permission:', error);
-        showError(error.message || 'Failed to add permission');
-    }
-}
-
-async function loadUsersForPermission() {
-    try {
-        const users = await apiRequest('/users');
-        const select = document.getElementById('permission-user-select');
-        
-        if (!select) return;
-        
-        // Clear existing options except the first one
-        select.innerHTML = '<option value="">-- Select a user --</option>';
-        
-        users.forEach(user => {
-            // Don't show current user or vault owner
-            if (user.id !== state.currentVault.owner_id && user.id !== currentUser.id) {
-                select.innerHTML += `<option value="${user.id}">${escapeHtml(user.username)} (${escapeHtml(user.email || 'No email')})</option>`;
-            }
-        });
-    } catch (error) {
-        console.error('Failed to load users:', error);
-        showError(serverSaid(error, 'Failed to load users for permissions'));
-    }
-}
-
 // Open a modal by id (several handlers referenced openModal but it was undefined,
 // so vault settings/permission buttons silently threw and did nothing).
 // ---- Note-link tags manager (admin Settings -> Note Links) --------------------------------------
@@ -24102,7 +24696,17 @@ function _noteCard(n, received) {
 }
 
 // ---- "Shared (by me)" tab: a card per public note link ---------------------------------------
-const _NOTE_LINK_STATUS_LABEL = { active: 'Active', revoked: 'Revoked', expired: 'Expired', exhausted: 'Used up' };
+const _NOTE_LINK_STATUS_LABEL = { active: 'Active', revoked: 'Revoked', expired: 'Expired', exhausted: 'Used up',
+                                  paused: 'Paused' };
+
+// A link of the person's own the server shows paused because their account does not include public links
+// (paused_by_plan): its status says why. It answers nobody, and works again if the account includes them again.
+function _pausedByPlanTip(el, item) {
+    if (el && item && item.paused_by_plan) {
+        el.title = 'Paused: your account does not include public links. It works again if it does.';
+    }
+    return el;
+}
 
 function _fmtLinkExpiry(iso) {
     // parseServerTime reads the API's UTC timestamp correctly (the bare Date constructor would
@@ -24123,8 +24727,8 @@ function _noteLinkCard(l) {
     if (l.tag_icon) lead.appendChild(_svgIcon(l.tag_icon, 'icon-sm'));
     lead.appendChild(_el('span', 'text-secondary text-sm', l.tag_name || 'Link'));
     head.appendChild(lead);
-    head.appendChild(_el('span', 'badge ' + (l.status === 'active' ? 'badge-success' : 'badge-secondary'),
-        _NOTE_LINK_STATUS_LABEL[l.status] || l.status));
+    head.appendChild(_pausedByPlanTip(_el('span', 'badge ' + (l.status === 'active' ? 'badge-success' : 'badge-secondary'),
+        _NOTE_LINK_STATUS_LABEL[l.status] || l.status), l));
     body.appendChild(head);
     body.appendChild(_el('h3', 'text-base font-bold mt-sm note-link-title', l.title || 'Untitled note'));
     const secret = l.secret_kind === 'password' ? 'Password' : (l.secret_kind === 'pin' ? 'PIN' : 'No code');
@@ -24152,6 +24756,12 @@ function _noteLinkCard(l) {
             extend.addEventListener('click', () => openExtendExpiry('note', l.id, l.expires_at, 'this note link', () => loadNotes(), l.extend_ceiling));
             actions.appendChild(extend);
         }
+        const revoke = _el('button', 'btn btn-ghost btn-sm', 'Revoke');
+        revoke.type = 'button';
+        revoke.addEventListener('click', () => revokeNoteLink(l.id));
+        actions.appendChild(revoke);
+    } else if (l.paused_by_plan) {
+        // Paused by the account's plan: still the owner's to revoke for good.
         const revoke = _el('button', 'btn btn-ghost btn-sm', 'Revoke');
         revoke.type = 'button';
         revoke.addEventListener('click', () => revokeNoteLink(l.id));
@@ -24443,7 +25053,8 @@ function onNoteRecipientSearch() {
     if (q.length < 2) { results.replaceChildren(); return; }
     _noteSearchTimer = setTimeout(async () => {
         try {
-            const users = await apiRequest('/users/search?q=' + encodeURIComponent(q), { silent: true });
+            const users = await pickablePeople(await apiRequest('/users/search?q=' + encodeURIComponent(q),
+                { silent: true }));
             results.replaceChildren();
             (users || []).slice(0, 8).forEach(u => {
                 const row = _el('button', 'btn btn-ghost btn-sm', u.username || u.email || u.id);
@@ -24485,12 +25096,20 @@ function openNoteShare(id) {
     if (pubTile) pubTile.disabled = false;          // refined once the policy loads
     if (disabledNote) disabledNote.hidden = true;
     openModal('note-share-modal');
-    // Learn whether public links are enabled + which tags this user may create with.
+    // The markup's own sentence (the deployment's switch off), kept to say again when the server gives no reason.
+    if (disabledNote && disabledNote.dataset.switchedOff === undefined) {
+        disabledNote.dataset.switchedOff = disabledNote.textContent;
+    }
+    // Learn whether public links are enabled + which tags this user may create with. An account that does not include
+    // public links is offered no new one either, and told why; its links stay in its list, paused.
     apiRequest('/note-link-policy', { silent: true }).then(p => {
         state._noteLinkPolicy = p || { enabled: false, tags: [] };
-        const enabled = !!(p && p.enabled);
+        const enabled = !!(p && p.enabled) && !(p && p.entitled === false);
         if (pubTile) pubTile.disabled = !enabled;
-        if (disabledNote) disabledNote.hidden = enabled;
+        if (disabledNote) {
+            disabledNote.hidden = enabled;
+            if (!enabled) disabledNote.textContent = (p && p.reason) || disabledNote.dataset.switchedOff || '';
+        }
     }).catch(() => {
         state._noteLinkPolicy = { enabled: false, tags: [] };
         if (pubTile) pubTile.disabled = true;
@@ -24517,7 +25136,8 @@ async function openNotePublicLink(id) {
     sel.replaceChildren();
     const tags = policy.tags || [];
     if (!tags.length) {
-        const o = _el('option', '', policy.enabled ? 'No link types available to you' : 'Public links are turned off');
+        const o = _el('option', '', policy.reason
+            || (policy.enabled ? 'No link types available to you' : 'Public links are turned off'));
         o.value = '';
         sel.appendChild(o);
         _npEl('note-public-create').disabled = true;
@@ -24724,7 +25344,8 @@ async function openPublicFileLink(vaultId, targetType, targetId, targetName) {
     const tags = _pflTagsForTarget(targetType);
     const enabled = !!(state._pflPolicy && state._pflPolicy.enabled);
     if (!tags.length) {
-        const o = _el('option', '', enabled ? ('No link types allow ' + targetType + ' links') : 'Public file links are turned off');
+        const o = _el('option', '', (state._pflPolicy && state._pflPolicy.reason)
+            || (enabled ? ('No link types allow ' + targetType + ' links') : 'Public file links are turned off'));
         o.value = ''; sel.appendChild(o);
         _pflEl('pfl-create').disabled = true;
     } else {
@@ -24909,7 +25530,7 @@ function renderMyPublicLinks(links) {
         typeTd.appendChild(_el('span', '', l.tag_name || '—'));
         tr.appendChild(typeTd);
         tr.appendChild(_el('td', '', (l.target_type === 'folder' ? 'Folder' : 'File')));
-        tr.appendChild(_el('td', '', _PFL_STATUS_LABEL[l.status] || l.status));
+        tr.appendChild(_pausedByPlanTip(_el('td', '', _PFL_STATUS_LABEL[l.status] || l.status), l));
         tr.appendChild(_el('td', '', l.secret_kind === 'password' ? 'Password' : (l.secret_kind === 'pin' ? 'PIN' : 'None')));
         tr.appendChild(_el('td', '', _pflExpiryText(l)));
         tr.appendChild(_pflUsesCell(l));
@@ -24929,7 +25550,7 @@ function renderMyPublicLinks(links) {
             extend.addEventListener('click', () => openExtendExpiry('public', l.id, l.expires_at, 'this public link', () => loadMyPublicLinks(), l.extend_ceiling));
             actTd.appendChild(extend);
         }
-        if (l.status === 'active') {
+        if (l.status === 'active' || l.paused_by_plan) {
             const rv = _el('button', 'btn btn-ghost btn-sm', 'Revoke'); rv.type = 'button';
             rv.addEventListener('click', () => revokeMyPublicLink(l.id));
             actTd.appendChild(rv);
@@ -25072,7 +25693,9 @@ function _mbFromBytes(b) { return (b != null && b > 0) ? Math.round(b / _MB) : '
 function _mbShown(b) { return String(_mbFromBytes(b) || 0); }
 function _bytesFromMb(mb) { const n = parseInt(mb, 10); return Number.isFinite(n) && n > 0 ? n * _MB : null; }
 
-// Availability: feature on + at least one tag the user can create with. Toggles the nav item.
+// Availability: feature on + at least one tag the user can create with decides the "New upload link" control
+// (state._receiversEnabled). The nav item stays for whoever still has links there: an account that does not include
+// public links (its links show paused, beside the drop vaults holding what others sent it) or one whose links exist.
 // One question at a time per session: callers that ask while it is on its way share its answer (the sign-in and
 // the dashboard drawn beside it both ask). An answer that comes back for another token than the tab holds is
 // dropped (_askReceiverPolicy).
@@ -25100,10 +25723,36 @@ async function _askReceiverPolicy(asker) {
     state._receiverPolicy = policy || { enabled: false, tags: [] };
     const tags = (state._receiverPolicy.tags || []);
     state._receiversEnabled = !!state._receiverPolicy.enabled && tags.length > 0;
+    // The page is still this person's while they have links on it: one who may make none (their account does not
+    // include public links, or upload links were switched off) still reaches the links they have and the files that
+    // came in through them. Only the control that makes a new link follows the types they may use.
+    let shown = state._receiversEnabled || state._receiverPolicy.entitled === false;
+    if (!shown) {
+        try {
+            const mine = await apiRequest('/receivers', { silent: true });
+            shown = !!(mine && Array.isArray(mine.receivers) && mine.receivers.length);
+        } catch (_) { shown = false; }
+        if (authToken !== asker) return authToken ? refreshReceiverAvailability() : false;
+    }
     const nav = document.getElementById('nav-uploadlinks');
-    if (nav) nav.style.display = state._receiversEnabled ? '' : 'none';
+    if (nav) nav.style.display = shown ? '' : 'none';
+    _showReceiverCreateControl();
     navDecided('uploadlinks');
     return state._receiversEnabled;
+}
+
+// The Upload links page's "New upload link": offered only to whoever may make one; otherwise the reason the server
+// gave (an account that does not include public links, upload links switched off), when it gave one.
+function _showReceiverCreateControl() {
+    const policy = state._receiverPolicy || {};
+    const button = document.getElementById('receiver-new-btn');
+    if (button) button.hidden = !state._receiversEnabled;
+    const why = document.getElementById('receiver-new-reason');
+    if (why) {
+        const reason = state._receiversEnabled ? '' : (policy.reason || '');
+        why.textContent = reason;
+        why.hidden = !reason;
+    }
 }
 
 // ---- Owner: my receivers ------------------------------------------------------------------------
@@ -25138,7 +25787,7 @@ function renderReceiverVaults(receivers) {
         const head = document.createElement('div'); head.className = 'rc-vault-head';
         if (r.tag_icon) head.appendChild(_svgIcon(r.tag_icon, 'icon-sm'));
         const nm = document.createElement('div'); nm.className = 'rc-vault-name font-medium'; nm.textContent = r.label || 'Upload link'; head.appendChild(nm);
-        const st = document.createElement('span'); st.className = 'badge badge-' + (r.status === 'active' ? 'success' : 'secondary'); st.textContent = _RC_STATUS_LABEL[r.status] || r.status; head.appendChild(st);
+        const st = document.createElement('span'); st.className = 'badge badge-' + (r.status === 'active' ? 'success' : 'secondary'); st.textContent = _RC_STATUS_LABEL[r.status] || r.status; _pausedByPlanTip(st, r); head.appendChild(st);
         card.appendChild(head);
         // What the vault HOLDS, not what is in flight. This read reserved_bytes, which is refunded
         // the instant an upload finalizes — so it was zero whenever anyone looked, and the ring
@@ -25185,13 +25834,14 @@ function renderReceiverVaults(receivers) {
             again.title = 'Unlock your key and copy this upload link again';
             again.addEventListener('click', () => _showLinkAgain('receiver', r.id, '/u/'));
             actions.appendChild(again);
-        } else {
+        } else if (!r.paused_by_plan) {
+            // Not while the account does not include public links: a new address would be a new link.
             const replace = _el('button', 'btn btn-secondary btn-sm', 'Replace link'); replace.type = 'button';
             replace.title = 'Mint a new URL for this drop vault. The old one stops working.';
             replace.addEventListener('click', () => rcReplaceLink(r));
             actions.appendChild(replace);
         }
-        if ((r.status === 'active' || r.status === 'paused') && r.expires_at && _canExtendExpiry(r)) {
+        if ((r.status === 'active' || r.status === 'paused') && !r.paused_by_plan && r.expires_at && _canExtendExpiry(r)) {
             const extend = _el('button', 'btn btn-secondary btn-sm link-extend', 'Extend'); extend.type = 'button';
             extend.title = 'Move this upload link\u2019s expiry later';
             extend.addEventListener('click', () => openExtendExpiry('receiver', r.id, r.expires_at, 'this upload link', () => loadMyReceivers(), r.extend_ceiling));
@@ -25355,7 +26005,7 @@ function renderMyReceivers(receivers) {
         if (hex) { const dot = _el('span', 'nl-color-dot'); dot.style.background = hex; typeTd.appendChild(dot); }
         typeTd.appendChild(_el('span', '', r.tag_name || '—'));
         tr.appendChild(typeTd);
-        tr.appendChild(_el('td', '', _RC_STATUS_LABEL[r.status] || r.status));
+        tr.appendChild(_pausedByPlanTip(_el('td', '', _RC_STATUS_LABEL[r.status] || r.status), r));
         tr.appendChild(_el('td', '', r.secret_kind === 'password' ? 'Password' : (r.secret_kind === 'pin' ? 'PIN' : 'None')));
         tr.appendChild(_el('td', '', _rcExpiryText(r)));
         tr.appendChild(_el('td', '', (r.max_uploads != null) ? ((r.upload_count || 0) + '/' + r.max_uploads) : String(r.upload_count || 0)));
@@ -25413,7 +26063,8 @@ async function openReceiverCreate() {
     const sel = _rcEl('rc-tag'); sel.replaceChildren();
     const tags = policy.tags || [];
     if (!tags.length) {
-        const o = _el('option', '', policy.enabled ? 'No link types available to you' : 'Upload links are turned off');
+        const o = _el('option', '', policy.reason
+            || (policy.enabled ? 'No link types available to you' : 'Upload links are turned off'));
         o.value = ''; sel.appendChild(o); _rcEl('rc-create').disabled = true;
     } else {
         _rcEl('rc-create').disabled = false;
@@ -26019,8 +26670,10 @@ async function enterAuthedSession() {
         }
         const user = await resp.json();
         if (asked !== _sessionsEnded) return;
-        currentUser = user;
-        try { storage.setItem('currentUser', JSON.stringify(user)); } catch (_) {}
+        await askPageSurface();          // asked when the page loaded: the account as this page acts with it
+        if (asked !== _sessionsEnded) return;
+        currentUser = actingAccount(user);
+        try { storage.setItem('currentUser', JSON.stringify(currentUser)); } catch (_) {}
     } catch (e) {
         if (asked !== _sessionsEnded) return;
         // Couldn't reach the server to verify — fail safe to login rather than a
@@ -26178,18 +26831,50 @@ function applyNotesHidePref(prefs) {
 // account. No-op when logged out — the pre-login theme is a local-only default.
 // Exposed on window so theme.js's pickers can call it without importing app.js. A save still on its way is
 // kept in _preferenceSaves until it is answered: a sign-out ends the session only after it (_endServerSession).
-function saveUserPreference(patch) {
-    if (!authToken) return Promise.resolve();
-    const saving = fetch(`${API_BASE}/users/me/preferences`, {
+//
+// One PUT is on its way at a time, in the order the changes were made: the server keeps whichever PUT reaches it
+// last, so two sent together could land the other way round and leave the earlier value (two quick clicks on a
+// table header, each sending the whole sort). A change made while a PUT is on its way waits, merged key by key with
+// what already waits for the same session (the later value wins), and goes as one PUT once the one on its way is
+// answered or has failed. Its promise, and its place in _preferenceSaves, last until its own PUT is answered.
+const _preferencesWaiting = [];   // { token, patch, saved, answered }, oldest first
+let _preferencePutsOut = 0;
+
+function _putPreferences(save) {
+    _preferencePutsOut += 1;
+    fetch(`${API_BASE}/users/me/preferences`, {
         method: 'PUT',
         keepalive: true,
-        headers: { 'Content-Type': 'application/json', ...authHeaders(authToken) },
-        body: JSON.stringify(patch)
-    }).catch(() => {});   // best-effort; localStorage already holds the local copy
-    _preferenceSaves.add(saving);
-    saving.then(() => _preferenceSaves.delete(saving));
-    return saving;
+        headers: { 'Content-Type': 'application/json', ...authHeaders(save.token) },
+        body: JSON.stringify(save.patch)
+    }).catch(() => {})   // best-effort; localStorage already holds the local copy
+        .then((answer) => {
+            _preferencePutsOut -= 1;
+            save.answered(answer);
+            if (!_preferencePutsOut && _preferencesWaiting.length) _putPreferences(_preferencesWaiting.shift());
+        });
 }
+
+function saveUserPreference(patch) {
+    if (!authToken) return Promise.resolve();
+    const last = _preferencesWaiting[_preferencesWaiting.length - 1];
+    if (last && last.token === authToken) {
+        Object.assign(last.patch, patch);
+        return last.saved;
+    }
+    const save = { token: authToken, patch: Object.assign({}, patch) };
+    save.saved = new Promise((resolve) => { save.answered = resolve; });
+    _preferenceSaves.add(save.saved);
+    save.saved.then(() => _preferenceSaves.delete(save.saved));
+    if (_preferencePutsOut) _preferencesWaiting.push(save);
+    else _putPreferences(save);
+    return save.saved;
+}
+
+// A page that closes does not wait: what still waits is sent at once, keepalive, so it is not lost with the page.
+window.addEventListener('pagehide', () => {
+    while (_preferencesWaiting.length) _putPreferences(_preferencesWaiting.shift());
+});
 window.saveUserPreference = saveUserPreference;
 
 // ============================================================================
@@ -26769,27 +27454,31 @@ document.addEventListener('DOMContentLoaded', () => {
             // Storage quota: 'inherit' clears the override (null), 'unlimited' exempts the
             // account, a number sets an exact budget. A blank custom box is treated as
             // 'inherit' rather than 0, which would otherwise strand the account at no storage.
-            const quotaMode = (document.getElementById('edit-user-quota-mode') || {}).value;
+            const quotaSelect = document.getElementById('edit-user-quota-mode') || {};
+            const quotaBox = document.getElementById('edit-user-quota-gb') || {};
+            const quotaMode = quotaSelect.value;
             let storageQuotaGb = null;
             if (quotaMode === 'unlimited') {
                 storageQuotaGb = 'unlimited';
             } else if (quotaMode === 'custom') {
-                const raw = (document.getElementById('edit-user-quota-gb') || {}).value;
+                const raw = quotaBox.value;
                 storageQuotaGb = (raw === '' || raw === undefined || raw === null) ? null : Number(raw);
             }
+            // The quota is sent only when the administrator changed it: left as loaded, it stays as it is (where a
+            // person's limits are set from the host, the server refuses a save that names one).
+            const quotaChanged = quotaMode !== (quotaSelect.dataset || {}).loaded
+                || (quotaMode === 'custom' && quotaBox.value !== (quotaBox.dataset || {}).loaded);
+            // Clearing the box CLEARS the address, so send an explicit null rather
+            // than "". The backend distinguishes an omitted field (leave alone) from
+            // an explicit null (clear); "" is neither, and fails validation.
+            const changes = { email: email.trim() ? email.trim() : null, role, is_active: isActive };
+            // Where limits are set from the host none is ever sent: the rest of the dialog still saves.
+            if (quotaChanged && !limitsFromHost()) changes.storage_quota_gb = storageQuotaGb;
 
             try {
                 const r = await apiRequest(`/users/${userId}`, {
                     method: 'PATCH',
-                    body: JSON.stringify({
-                        // Clearing the box CLEARS the address, so send an explicit null rather
-                        // than "". The backend distinguishes an omitted field (leave alone) from
-                        // an explicit null (clear); "" is neither, and fails validation.
-                        email: email.trim() ? email.trim() : null,
-                        role,
-                        is_active: isActive,
-                        storage_quota_gb: storageQuotaGb
-                    })
+                    body: JSON.stringify(changes)
                 });
 
                 // An address change can be held for a second administrator; the rest was saved.
@@ -26865,17 +27554,12 @@ document.addEventListener('DOMContentLoaded', () => {
         setExpiryForm.addEventListener('submit', handleSetExpiry);
     }
 
-    const addPermissionForm = document.getElementById('add-permission-form');
-    if (addPermissionForm) {
-        addPermissionForm.addEventListener('submit', handleAddPermission);
-    }
-
     // ---- Users table: search/filter toolbar + expandable rows ----------------
     ['users-search', 'users-role-filter', 'users-group-filter', 'users-status-filter'].forEach(id => {
         const el = document.getElementById(id);
         if (el) {
-            const evt = el.tagName === 'SELECT' ? 'change' : 'input';
-            el.addEventListener(evt, () => renderUsersTable());
+            const typing = el.tagName !== 'SELECT';
+            el.addEventListener(typing ? 'input' : 'change', () => usersFiltersChanged(typing));
         }
     });
     const usersListEl = document.getElementById('users-list');
@@ -27012,7 +27696,9 @@ document.addEventListener('DOMContentLoaded', () => {
     });
     // Searchable "Add members" modal
     const addMembersSearch = document.getElementById('add-members-search');
-    if (addMembersSearch) addMembersSearch.addEventListener('input', () => renderAddMembersList(addMembersSearch.value));
+    if (addMembersSearch) {
+        addMembersSearch.addEventListener('input', () => searchAddMembersSoon(addMembersSearch.value));
+    }
     const addMembersListEl = document.getElementById('add-members-list');
     if (addMembersListEl) addMembersListEl.addEventListener('change', updateAddMembersCount);
     const addMembersConfirm = document.getElementById('add-members-confirm');

@@ -176,6 +176,7 @@ def _install_oldest(tmp_path_factory):
     volumes = stack_volumes(compose)
     refuse_volumes_in_use(volumes, project)
 
+    left = None
     try:
         up = compose("up", "-d")
         # vault-sftp waits on the API being healthy, so `up` already blocks on it: a released image
@@ -198,7 +199,8 @@ def _install_oldest(tmp_path_factory):
     finally:
         # Stop the project and remove ONLY the volumes named above. Never `down -v` and never a
         # prune -- both can reach unrelated volumes on this host.
-        tear_down(compose, volumes)
+        left = tear_down(compose, volumes, project)
+    assert not left, f"the stack left these behind: {left}"
 
 
 def _token(state):

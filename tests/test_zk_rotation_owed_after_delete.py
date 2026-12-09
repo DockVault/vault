@@ -198,10 +198,21 @@ def test_nothing_owed_reads_as_before(Session):
     assert vault.rotation_owed_epoch is None and E._rekey_owed(s, vault) is False
 
 
-def test_the_user_delete_records_what_is_owed_before_the_account_goes():
-    server = (ROOT / "app" / "api" / "api_server.py").read_text(encoding="utf-8")
-    start = server.index("async def delete_user(")
-    body = server[start:server.index("\n@app.", start)]
+def _deletion_body(path, start_text):
+    src = (ROOT / path).read_text(encoding="utf-8")
+    start = src.index(start_text)
+    ends = [i for i in (src.find("\n@app.", start), src.find("\ndef ", start + 1),
+                        src.find("\n# ----", start)) if i != -1]
+    return src[start:min(ends)]
+
+
+@pytest.mark.parametrize("path, start_text", [
+    ("app/api/api_server.py", "async def delete_user("),
+    # The server's operator's deletion of a person with their data, from the host.
+    ("app/core/host_accounts.py", "def delete_person("),
+])
+def test_the_user_delete_records_what_is_owed_before_the_account_goes(path, start_text):
+    body = _deletion_body(path, start_text)
     assert body.count("record_rotations_owed_by(db, user.id)") == 1
     assert body.count("db.delete(user)") == 1
     assert body.index("record_rotations_owed_by(db, user.id)") < body.index("db.delete(user)")
@@ -213,10 +224,13 @@ def test_the_user_delete_records_what_is_owed_before_the_account_goes():
     # so the record comes before the check, or a rotation for an administrator could deadlock with the delete.
     assert body.count("removes_last_admin(db, user)") == 1
     assert body.index("record_rotations_owed_by(db, user.id)") < body.index("removes_last_admin(db, user)")
-    # Every hard delete of an account goes through that route.
+
+
+def test_every_hard_delete_of_an_account_is_one_of_those():
     app_py = [p for p in (ROOT / "app").rglob("*.py")]
     deletes = [p for p in app_py if "db.delete(user)" in p.read_text(encoding="utf-8")]
-    assert deletes == [ROOT / "app" / "api" / "api_server.py"]
+    assert sorted(deletes) == sorted([ROOT / "app" / "api" / "api_server.py",
+                                      ROOT / "app" / "core" / "host_accounts.py"])
 
 
 def test_the_column_reaches_an_existing_deployment():

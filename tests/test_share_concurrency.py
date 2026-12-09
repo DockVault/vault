@@ -7,7 +7,7 @@ import subprocess
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
-from conftest import ApiClient, unique
+from conftest import ApiClient, audiences_of_a_tag, to_its_people, unique
 
 _DB = os.environ.get("VAULT_DB_CONTAINER", "vault-db")
 
@@ -25,16 +25,16 @@ def _enable_sharing(admin, on=True):
 
 def _tag(admin):
     r = admin.post("/share-tags", json={"name": unique("hctag"), "auto_enroll_new_users": True,
-                                        "allowed_audiences": ["anyone_internal"],
+                                        "allowed_audiences": audiences_of_a_tag("anyone_internal"),
                                         "max_recipients_cap": 100, "max_downloads_cap": 100})
     assert r.status_code == 200, r.text
     return r.json()
 
 
-def _make_share(admin, v, tag, **over):
+def _make_share(admin, v, tag, *people, **over):
     body = {"vault_id": v["id"], "tag_id": tag["id"], "target_type": "vault", "claim_audience": "anyone_internal"}
     body.update(over)
-    r = admin.post("/shares", json=body)
+    r = admin.post("/shares", json=to_its_people(body, *people))
     assert r.status_code == 200, r.text
     return r.json()
 
@@ -56,7 +56,7 @@ def test_concurrent_claims_never_exceed_max_recipients(admin):
     N, CAP = 8, 3
     users = [admin.create_user(role="user") for _ in range(N)]
     try:
-        share = _make_share(admin, v, _tag(admin), max_recipients=CAP)
+        share = _make_share(admin, v, _tag(admin), *(u["id"] for u in users), max_recipients=CAP)
         clients = []
         for u in users:
             c = ApiClient()
@@ -97,7 +97,7 @@ def test_concurrent_downloads_never_exceed_max_downloads(admin, temp_user):
                    files=[("files", ("f.txt", b"payload-bytes " * 50, "text/plain"))])
         fid = next(it["id"] for it in admin.get(f"/vaults/{v['id']}/files").json()["items"]
                    if it["name"] == "f.txt")
-        share = _make_share(admin, v, _tag(admin), max_downloads=CAP)
+        share = _make_share(admin, v, _tag(admin), temp_user["id"], max_downloads=CAP)
 
         base = ApiClient()
         base.login(temp_user["_username"], temp_user["_password"])

@@ -105,9 +105,12 @@ def get_managed_settings(current_user: User = Depends(require_interactive_admin)
             "pending": pending, "pending_chain": pending_chain, "archive": audit_archive.summary()}
 
 
-# Pages whose settings have a route of their own, with guards these routes know nothing of (the Sign-in page's
-# passkey settings: app/api/sign_in_settings_router.py, under its own fixed step-up). Neither listed nor written here.
-OWN_ROUTE_PAGES = ("signin",)
+# Pages whose settings have a route of their own, with guards these routes know nothing of: the Sign-in page's
+# passkey settings (app/api/sign_in_settings_router.py, under its own fixed step-up), and the Security page's
+# narrowing of where the administration can be reached from (app/api/admin_access_router.py, which refuses a save
+# that would keep out the administrator saving it, under its own fixed step-up). Neither listed nor written here.
+# The Security page's rate limits are listed keys another store keeps, which this list does not touch.
+OWN_ROUTE_PAGES = ("signin", "security")
 
 
 def listed_specs() -> list:

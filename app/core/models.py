@@ -273,6 +273,29 @@ class User(Base):
     # >= 0 is an exact budget. Admin-settable per account so one user can be given more (or
     # less) room than the deployment default without moving the default for everyone.
     storage_quota_bytes = Column(BigInteger, nullable=True)
+    # Per-account limits beside the storage budget (app/core/account_limits.py). vault_limit: how many vaults the
+    # account may own; NULL follows the deployment's 'max_vaults_per_user', -1 no limit, N >= 0 exactly N.
+    # file_size_limit_bytes: the largest file the account's vaults take, whoever sends it; NULL follows the
+    # deployment's file size, N bytes, never above MAX_FILE_SIZE_MB. Added to existing deployments by the
+    # lightweight migrations; a release that does not know them ignores them (the deployment's values apply).
+    vault_limit = Column(Integer, nullable=True)
+    file_size_limit_bytes = Column(BigInteger, nullable=True)
+    # The extras the account may have (app/core/account_limits.py): zero_knowledge_entitled, whether it may make
+    # zero-knowledge vaults (those it has stay usable either way); public_links_entitled, whether it may publish
+    # note, file and upload links (off, its links stop answering until it is on again). NULL follows the deployment's
+    # per-person default (on unless saved off), true or false is the account's own. Added to existing deployments by
+    # the lightweight migrations; a release that does not know them ignores them (everyone has both, where the
+    # deployment offers them).
+    zero_knowledge_entitled = Column(Boolean, nullable=True)
+    public_links_entitled = Column(Boolean, nullable=True)
+    # The person's own privacy (app/core/contacts.py), set by the person (PUT /account/privacy), never by an
+    # administrator and never kept with their display preferences: findable_by, who may find them (anyone, contacts,
+    # nobody); reachable_by, who may share with them or invite them (anyone who may find them, or contacts only).
+    # NULL follows the deployment's default (default_findable_by, default_reachable_by), and the deployment's policy
+    # is their ceiling. Added to existing deployments by the lightweight migrations; a release that does not know them
+    # ignores them (anyone finds anyone, as before).
+    findable_by = Column(String(16), nullable=True)
+    reachable_by = Column(String(16), nullable=True)
 
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
@@ -310,6 +333,9 @@ class User(Base):
     __table_args__ = (
         Index('idx_user_username', 'username'),
         Index('idx_user_email', 'email'),
+        # The active accounts, which the plan's places count (app/core/host_accounts.py, PLACES_INDEXES).
+        Index('idx_user_active', 'id', postgresql_where=text('is_active = true'),
+              sqlite_where=text('is_active = true')),
     )
 
 
@@ -418,6 +444,12 @@ class TemporaryCredential(Base):
     # See app/core/temp_cred_slot.py for the one shared slot predicate both caps use.
     slot_released_at = Column(DateTime, nullable=True)
 
+    # Whether administrator power applied to the session that made this credential (app/core/admin_power.py).
+    # False: made where it did not (on the user surface, or by a credential that had none), so a session of
+    # this credential has none, on any surface. NULL: made by an earlier release, as before. Nullable and
+    # added by the boot DDL.
+    minted_with_admin_power = Column(Boolean, nullable=True)
+
     # Optional creator note explaining why the credential was issued.
     note = Column(String(500), nullable=True)
     # Whether THIS temp credential may itself create further temp credentials.
@@ -447,6 +479,10 @@ class TemporaryCredential(Base):
     __table_args__ = (
         Index('idx_temp_cred_username', 'temp_username'),
         Index('idx_temp_cred_expires', 'expires_at'),
+        # An account's credentials, and the ones a temporary session made (GET /temp-creds/list), read by index
+        # (TEMP_CREDENTIAL_INDEXES below).
+        Index('idx_temp_cred_user', 'user_id'),
+        Index('idx_temp_cred_made_by', 'created_by_temp_credential_id'),
     )
 
 
@@ -768,6 +804,9 @@ class ActiveSession(Base):
     # NULL: written by an earlier release, and treated as a web session. Nullable and added by the boot
     # DDL, so an earlier release reads the table without it.
     channel = Column(String(8), nullable=True)
+    # The surface the session was signed in on: 'user', 'admin' or 'combined' (app/core/surfaces.py). Its
+    # tokens are taken only there. NULL: written by an earlier release. Nullable and added by the boot DDL.
+    surface = Column(String(8), nullable=True)
     # When this session entered the emailed code that releases the account's zero-knowledge key envelope
     # during the hold after an administrator changed the account's sign-in details (app/core/envelope_hold.py).
     # It releases this session only, and only for changes made before it. NULL: never released.
@@ -780,7 +819,20 @@ class ActiveSession(Base):
     __table_args__ = (
         Index('idx_session_token', 'session_token'),
         Index('idx_session_user', 'user_id'),
+        # A temporary credential's sessions (GET /temp-creds/list), read by index (TEMP_CREDENTIAL_INDEXES below).
+        Index('idx_session_temp_cred', 'temp_credential_id'),
     )
+
+
+# The indexes of the temporary credentials' lookups, made at the start when missing on a database an earlier
+# release built (app/api/api_server.py _run_lightweight_migrations); create_all makes them from the models above on
+# a new one. An earlier release does not know them: PostgreSQL keeps them up to date, and nothing of that release
+# reads or minds them.
+TEMP_CREDENTIAL_INDEXES = (
+    "CREATE INDEX IF NOT EXISTS idx_temp_cred_user ON temporary_credentials (user_id)",
+    "CREATE INDEX IF NOT EXISTS idx_temp_cred_made_by ON temporary_credentials (created_by_temp_credential_id)",
+    "CREATE INDEX IF NOT EXISTS idx_session_temp_cred ON active_sessions (temp_credential_id)",
+)
 
 
 class Vault(Base):
@@ -1360,12 +1412,17 @@ class SystemSetting(Base):
 
     A single row keyed 'global' holds the whole settings dict as JSON. Created
     automatically by init_db()/create_all() — no manual migration needed.
+
+    Every row is written through app/core/settings_store.py, which moves ``version`` on by one with each write;
+    with ``updated_at`` it is the stamp a process compares to its copy of the general settings. Nullable: an
+    earlier release writes its rows without it (its write still changes ``updated_at``).
     """
     __tablename__ = 'system_settings'
 
     key = Column(String(100), primary_key=True)
     value = Column(JSON, nullable=False, default=dict)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    version = Column(BigInteger, nullable=True)
 
 
 class AuditPrivacyPolicy(Base):
@@ -1750,10 +1807,43 @@ class AccountInvitation(Base):
     # any other invitation, and for one made before this column existed. Added to existing deployments
     # by the lightweight migrations; a release that does not know it ignores it.
     inviter_lineage = Column(JSON(none_as_null=True), nullable=True)   # None is stored as SQL NULL
+    # True for an invitation the server's operator made from the host (python -m app.core.host_operator invite):
+    # the way a person enters a deployment that has no administrator, so it stands whether or not the
+    # administrators' invitation switch (``invite_enabled``) is on (app/core/host_accounts.py). NULL for an
+    # administrator's invitation and for one made before this column existed. Added to existing deployments by
+    # the lightweight migrations; a release that does not know it holds such an invitation to the switch.
+    made_by_host = Column(Boolean, nullable=True)
+    # The limits and extras an invitation from the host grants the account it makes (``invite --entitlements``): the
+    # account's own values of the columns of users they name, {"storage_quota_bytes": N, "vault_limit": N,
+    # "file_size_limit_bytes": N, "zero_knowledge_entitled": true|false, "public_links_entitled": true|false},
+    # written onto the account in the acceptance's transaction (app/core/account_limits.py). NULL: the account follows
+    # the deployment's defaults. Added to existing deployments by the lightweight migrations; a release that does not
+    # know it makes the account with the defaults.
+    limits = Column(JSON(none_as_null=True), nullable=True)
+    # True when the server's operator named no username and the host drew ``username`` (``user-`` and eight hex
+    # digits, app/core/host_accounts.py): the person may then choose their own username when they accept (the same
+    # rules as sign-up), and the drawn one stays if they choose none. NULL for every other invitation, whose username
+    # is fixed. Added to existing deployments by the lightweight migrations; a release that does not know it keeps
+    # the drawn username.
+    username_drawn = Column(Boolean, nullable=True)
+    # How many usernames the person chose for such an invitation were counted: refused as taken, or tried at a
+    # provider's start, free or taken. At CHOSEN_USERNAME_REFUSALS_MAX (app/api/api_server.py) the choice closes: no
+    # newly chosen name is judged any more, and the invitation is accepted with the drawn one. Added to existing
+    # deployments by the lightweight migrations, 0 for every invitation; a release that does not know it offers no
+    # choice and leaves it at 0.
+    username_refusals = Column(Integer, nullable=False, default=0, server_default=text('0'))
 
     __table_args__ = (
         Index('idx_account_invitation_prefix', 'token_prefix'),
         Index('idx_account_invitation_username', 'username'),
+        # The invitations not yet used, which the plan's places count, and the lookup of the address one holds
+        # (app/core/host_accounts.py, PLACES_INDEXES).
+        Index('idx_account_invitation_unused', 'expires_at',
+              postgresql_where=text('accepted_at IS NULL AND revoked_at IS NULL'),
+              sqlite_where=text('accepted_at IS NULL AND revoked_at IS NULL')),
+        Index('idx_account_invitation_unused_email', text('lower(email)'),
+              postgresql_where=text('accepted_at IS NULL AND revoked_at IS NULL'),
+              sqlite_where=text('accepted_at IS NULL AND revoked_at IS NULL')),
     )
 
 
@@ -1850,6 +1940,49 @@ class NoticeLedger(Base):
     __table_args__ = (
         UniqueConstraint('user_id', 'dedup_key', name='uq_notice_ledger_user_dedup'),
         Index('idx_notice_ledger_created', 'created_at'),
+    )
+
+
+class Contact(Base):
+    """Two people who accepted each other as contacts (app/core/contacts.py): one row per pair, the two ids in a fixed
+    order (the smaller first, as PostgreSQL compares uuids and Python compares uuid.UUID), so a pair is stored once
+    and "are A and B contacts" is one probe of the primary key. Holds nothing but the two ids and when the pair was
+    made. No relationship: the database deletes the row with either account (ON DELETE CASCADE), as it deletes
+    notifications. A whole new table, created by create_all(), so it needs no lightweight-migration entry."""
+    __tablename__ = 'contacts'
+
+    user_a_id = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='CASCADE'), primary_key=True)
+    user_b_id = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='CASCADE'), primary_key=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+    __table_args__ = (
+        CheckConstraint('user_a_id < user_b_id', name='ck_contact_order'),
+        Index('idx_contact_b', 'user_b_id'),
+    )
+
+
+class ContactRequest(Base):
+    """One person's request to another to become contacts (app/core/contacts.py). It carries nothing but who asked
+    whom and when: no message, no text of any kind, by construction. ``state``: ``pending``; ``declined`` (the
+    requester still sees it as waiting, and cannot ask the same person again while it stands); ``withdrawn``, by its
+    requester, listed to nobody, whether it waited or had been declined (``decided_at``, set by a decline, says
+    which): asking again brings the same row back as it was, so a requester cannot tell a decline by withdrawing and
+    asking again. An accepted request is deleted as its contact is made. Written only for a request that was
+    delivered: a request to
+    someone who does not exist or who hides from the requester writes no row. The database deletes it with either
+    account. A whole new table, created by create_all(), so it needs no lightweight-migration entry."""
+    __tablename__ = 'contact_requests'
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    from_user_id = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='CASCADE'), nullable=False)
+    to_user_id = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='CASCADE'), nullable=False)
+    state = Column(String(16), nullable=False, default='pending')
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    decided_at = Column(DateTime, nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint('from_user_id', 'to_user_id', name='uq_contact_request_pair'),
+        Index('idx_contact_request_to', 'to_user_id', 'state'),
     )
 
 
@@ -2254,6 +2387,10 @@ _sa_event.listen(NoteLink, 'refresh', _decrypt_notelink_snapshot)
 _sa_event.listen(_SaSessionForNoteSeal, 'before_flush', _seal_note_content_before_flush)
 # The one after-commit dispatcher, installed with the models: before any session exists (see its docstring).
 from app.core import after_commit as _after_commit  # noqa: E402,F401
+# The rows that stop an earlier release on state it would open again, kept in step before each commit: installed with
+# the models, so in every process (app/core/rollback_markers.py).
+from app.core import rollback_markers as _rollback_markers  # noqa: E402
+_rollback_markers.install()
 
 
 class RateLimitRecord(Base):
@@ -3489,7 +3626,9 @@ class ComplianceCase(Base):
     number = Column(String(20), unique=True, nullable=True)
     status = Column(String(24), nullable=False, default='pending')
     purpose = Column(String(32), nullable=False)
-    legal_basis = Column(String(16), nullable=False)
+    # Wide enough for every basis app/core/case_rules.py accepts ('legitimate_interests' is 20); a database a release
+    # before 0.37.0 made has it at 16 until the start widens it (app/api/api_server.py, _run_lightweight_migrations).
+    legal_basis = Column(String(32), nullable=False)
     lia_reference = Column(String(255), nullable=True)
     special_category = Column(Boolean, nullable=False, default=False, server_default='false')
     art9_condition = Column(String(32), nullable=True)

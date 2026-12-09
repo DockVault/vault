@@ -11,6 +11,8 @@ blocks for a set time.
 import asyncio
 import concurrent.futures
 import contextvars
+import gc
+import logging
 import threading
 import time
 
@@ -22,8 +24,22 @@ from app.core import off_loop
 
 pytestmark = pytest.mark.unit
 
-BLOCK = 0.6           # how long the work blocks
+BLOCK = 2.0           # how long the work blocks
 TICK = 0.02           # how often the other request asks
+# The longest another request may wait for its turn while one call's work runs. A loop held by the work waits
+# as long as it is held; a loop that is free waits only for the machine to schedule it, which, with the pool's
+# threads started and the garbage collected before the measurement, took a few hundredths of a second here.
+ONE_CALL_ANSWERS_WITHIN = 0.25
+# While more calls than the pool has threads run, the gap between two turns of another request is a poor measure:
+# when 36 threads end at once each takes its turn before the loop's, and on a machine with more busy processes
+# than cores that took up to 0.65 s with nothing wrong. So this bound on the gap is wide, and the loop's own steps
+# are timed as well (asyncio's debug mode times each one): the step in which a call hands its work to the pool
+# takes well under a millisecond, and one that held the loop for even STEP_WITHIN would show in every call. A
+# machine with more busy processes than cores can take the loop's thread away in the middle of any step, which
+# here made up to half of those steps longer than STEP_WITHIN, so the test fails only when most of them are.
+BURST_ANSWERS_WITHIN = BLOCK / 2
+STEP_WITHIN = 0.008
+MOST = 3 / 4
 
 
 def _blocking(seconds=BLOCK, done=None):
@@ -31,6 +47,49 @@ def _blocking(seconds=BLOCK, done=None):
     if done is not None:
         done.append(threading.get_ident())
     return "stored"
+
+
+async def _quiet():
+    """What is not the work's to measure, done before the measurement: the pool's threads are started (a pool
+    starts each thread at the call that first needs it, on the calling thread, which here is the loop's; on a busy
+    machine 36 of them held it 1.3 s), and the garbage left by earlier tests is collected (a full collection holds
+    every thread)."""
+    await asyncio.gather(*(off_loop.run_to_end(time.sleep, 0.05) for _ in range(off_loop.pool_size())))
+    gc.collect()
+
+
+class _Steps(logging.Handler):
+    """The loop's own report of each step it ran and how long it took: (seconds, what ran)."""
+
+    def __init__(self):
+        super().__init__(logging.WARNING)
+        self.steps = []
+
+    def emit(self, record):
+        if record.msg == "Executing %s took %.3f seconds":
+            self.steps.append((record.args[1], str(record.args[0])))
+
+
+async def _timing_every_step():
+    """Have the running loop report every step it runs (debug mode, with no step too short to report); call
+    ``undo`` on the result to stop."""
+    loop = asyncio.get_running_loop()
+    loop.slow_callback_duration = 0
+    loop.set_debug(True)
+    steps = _Steps()
+    log = logging.getLogger("asyncio")
+    level, propagate = log.level, log.propagate
+    log.setLevel(logging.WARNING)
+    log.propagate = False                               # hundreds of reports, none of them a problem
+    log.addHandler(steps)
+
+    def undo():
+        loop.set_debug(False)
+        log.removeHandler(steps)
+        log.setLevel(level)
+        log.propagate = propagate
+    steps.undo = undo
+    return steps
 
 
 async def _ticker(stop, gaps):
@@ -45,6 +104,7 @@ async def _ticker(stop, gaps):
 
 def test_the_loop_answers_others_while_the_work_blocks():
     async def scenario():
+        await _quiet()
         stop, gaps, done = asyncio.Event(), [], []
         ticker = asyncio.create_task(_ticker(stop, gaps))
         await asyncio.sleep(TICK * 3)
@@ -59,7 +119,7 @@ def test_the_loop_answers_others_while_the_work_blocks():
     assert result == "stored"
     assert took >= BLOCK * 0.9, "the work did not run as long as it blocks"
     assert done and done[0] != loop_thread, "the work ran on the loop's own thread"
-    assert worst < BLOCK / 3, f"another request waited {worst:.3f} s for its turn while the work ran"
+    assert worst < ONE_CALL_ANSWERS_WITHIN, f"another request waited {worst:.3f} s for its turn while the work ran"
 
 
 def test_what_the_work_raises_comes_back_as_itself():
@@ -141,16 +201,28 @@ def test_calls_more_than_the_pool_has_threads_all_run_and_the_loop_still_answers
     n = off_loop.pool_size() + 4
 
     async def scenario():
-        stop, gaps = asyncio.Event(), []
-        ticker = asyncio.create_task(_ticker(stop, gaps))
-        results = await asyncio.gather(*(off_loop.run_to_end(_blocking, 0.2) for _ in range(n)))
-        stop.set()
-        await ticker
-        return results, max(gaps)
+        await _quiet()
+        timed = await _timing_every_step()
+        try:
+            stop, gaps = asyncio.Event(), []
+            ticker = asyncio.create_task(_ticker(stop, gaps))
+            results = await asyncio.gather(*(off_loop.run_to_end(_blocking, BLOCK) for _ in range(n)))
+            stop.set()
+            await ticker
+        finally:
+            timed.undo()
+        return results, max(gaps), timed.steps
 
-    results, worst = run_coroutine(scenario())
+    results, worst, steps = run_coroutine(scenario())
     assert results == ["stored"] * n
-    assert worst < 0.2
+    # A step after which a call is still running is one that handed its work to the pool and now waits for it.
+    handing_over = sorted(took for took, what in steps if "coro=<run_to_end() running at" in what)
+    assert len(handing_over) >= n, f"the loop reported {len(handing_over)} steps of {n} calls"
+    held = [took for took in handing_over if took > STEP_WITHIN]
+    middle = handing_over[len(handing_over) // 2]
+    assert len(held) < n * MOST, (f"{len(held)} of {n} calls held the loop longer than {STEP_WITHIN} s as they "
+                                  f"handed their work to the pool (the middle one took {middle:.4f} s)")
+    assert worst < BURST_ANSWERS_WITHIN, f"another request waited {worst:.3f} s for its turn while the work ran"
 
 
 class _Session:
@@ -248,8 +320,8 @@ def test_a_rollback_that_fails_does_not_hide_what_the_work_raised():
 
 
 def test_the_work_is_not_queued_behind_the_loops_default_executor():
-    """The /ws/monitor poller parks threads in the event loop's default executor for as long as it polls. Work run
-    here does not wait for them: it has a pool of its own."""
+    """Whatever parks threads in the event loop's default executor (each /ws/monitor socket's poll once did, for as
+    long as it polled), work run here does not wait for them: it has a pool of its own."""
     release = threading.Event()
     timer = threading.Timer(3.0, release.set)
 

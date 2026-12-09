@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 import requests
 
-from conftest import ApiClient, wait_out_breaker_cooldown
+from conftest import ApiClient, put_back_or_stop, wait_out_breaker_cooldown
 
 
 pytestmark = pytest.mark.integration
@@ -99,9 +99,9 @@ def test_live_class_budgets_are_independent_and_update_without_restart(admin):
         )
     finally:
         # The fresh editor has made exactly one default-class request under the low
-        # policy, so this second request remains inside the limit and restores the suite.
-        restored = editor.put("/settings", json=restore)
-        assert restored.status_code == 200, restored.text
+        # policy, so this second request remains inside the limit and restores the suite;
+        # refused by the limit all the same, it is tried again once the limit lets it.
+        put_back_or_stop(editor, restore, "The API rate-limit policy")
         admin.delete_user(traffic_user["id"])
         admin.delete_user(editor_user["id"])
 
@@ -150,7 +150,7 @@ def test_rate_limit_settings_validate_bounds_and_are_audited(admin):
             for row in rows
         )
     finally:
-        assert admin.put("/settings", json=restore).status_code == 200
+        put_back_or_stop(admin, restore, "The API rate-limit policy")
 
 
 def test_concurrent_requests_cannot_overshoot_the_budget(admin):
@@ -182,7 +182,7 @@ def test_concurrent_requests_cannot_overshoot_the_budget(admin):
         assert len(denied) == 18
         assert all(response.headers["X-RateLimit-Limit"] == "2" for response in responses)
     finally:
-        assert editor.put("/settings", json=restore).status_code == 200
+        put_back_or_stop(editor, restore, "The API rate-limit policy")
         admin.delete_user(traffic_user["id"])
         admin.delete_user(editor_user["id"])
 

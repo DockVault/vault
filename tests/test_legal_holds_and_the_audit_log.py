@@ -1062,7 +1062,7 @@ def test_the_turn_is_a_transaction_lock_shared_by_deletions_and_exclusive_for_a_
                       (_SET, {"lock": f"{wait}ms", "stmt": f"{wait + 10000}ms"}),
                       ("SELECT pg_advisory_xact_lock(:c, :k)", params), ("RELEASE", None),
                       (_SET, {"lock": "5s", "stmt": "5s"}),
-                      ("DELETE FROM system_settings WHERE key = :k", {"k": legal_holds.TURN_WANTED})]
+                      ("DELETE FROM system_settings WHERE system_settings.key = :k", {"k": legal_holds.TURN_WANTED})]
 
 
 @pytest.mark.parametrize("pgcode", ["55P03", "57014"])

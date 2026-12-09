@@ -410,7 +410,11 @@ def _live_sessions(db, now: datetime):
 def now_panel(db, now: datetime, transfers: dict) -> dict:
     """What is happening now: signed-in sessions (web and SFTP, from the sessions the vault keeps),
     the people and temporary credentials behind them, and the web transfers in progress (`transfers`,
-    from the web process's own count; SFTP transfers are not counted)."""
+    every web process's count, app/core/transfer_census.py; SFTP transfers are not counted). When the
+    other processes' counts could not be read, the transfers are this process's alone: `transfers_partial`
+    says so, and `transfer_processes` how many processes were counted. The administration on demand's own
+    process counts only the others, so there `transfer_processes` 0 (always with `transfers_partial`) means none
+    could be counted: the transfers are not known, never 0."""
     from sqlalchemy import distinct, func
     from app.core.models import ActiveSession
     sessions, people, temps = _live_sessions(db, now).with_entities(
@@ -427,13 +431,21 @@ def now_panel(db, now: datetime, transfers: dict) -> dict:
         "transfers_in_flight": int(transfers.get("in_flight", 0)),
         "transfers_waiting": int(transfers.get("waiting", 0)),
         "transfer_limit": transfers.get("limit"),
+        "transfers_partial": bool(transfers.get("partial")),
+        "transfer_processes": transfers.get("processes"),
     }
+
+
+# The surfaces a session may have been signed in on (app/core/surfaces.py), in the order they are listed.
+SESSION_SURFACES = ("user", "admin", "combined")
 
 
 def who_is_online(db, now: datetime) -> dict:
     """The people and temporary credentials behind the signed-in sessions, most recently active first,
     at most NOW_LIST of each: a person's username, their sessions, when the latest was last used and
-    from which address; a credential's name, its owner and when it was last used."""
+    from which address, and the surfaces their sessions were signed in on (``surfaces``: user, admin, combined; a
+    session from before sessions kept it is left out); a credential's name, its owner and when it was last
+    used, and whether the deployment serves the administration apart (``surfaces_split``)."""
     from sqlalchemy import func
     from app.core.models import ActiveSession, TemporaryCredential, User as _User
     live = _live_sessions(db, now)
@@ -445,15 +457,18 @@ def who_is_online(db, now: datetime) -> dict:
     people_total = people_q.count()
     people = people_q.order_by(func.max(ActiveSession.last_activity).desc(), _User.username).limit(NOW_LIST).all()
     latest_ip = {}
+    surfaces_of = {}
     if people:
         names = [p[0] for p in people]
-        for username, ip, _last in (live.filter(ActiveSession.temp_credential_id.is_(None))
-                                    .join(_User, _User.id == ActiveSession.user_id)
-                                    .filter(_User.username.in_(names))
-                                    .with_entities(_User.username, ActiveSession.ip_address,
-                                                   ActiveSession.last_activity)
-                                    .order_by(ActiveSession.last_activity.asc()).all()):
+        for username, ip, surface, _last in (live.filter(ActiveSession.temp_credential_id.is_(None))
+                                             .join(_User, _User.id == ActiveSession.user_id)
+                                             .filter(_User.username.in_(names))
+                                             .with_entities(_User.username, ActiveSession.ip_address,
+                                                            ActiveSession.surface, ActiveSession.last_activity)
+                                             .order_by(ActiveSession.last_activity.asc()).all()):
             latest_ip[username] = ip          # ascending, so the last one written is the latest
+            if surface in SESSION_SURFACES:
+                surfaces_of.setdefault(username, set()).add(surface)
     owner = _User
     temps = (live.filter(ActiveSession.temp_credential_id.isnot(None))
              .join(TemporaryCredential, TemporaryCredential.id == ActiveSession.temp_credential_id)
@@ -462,11 +477,17 @@ def who_is_online(db, now: datetime) -> dict:
                             func.max(ActiveSession.last_activity))
              .group_by(TemporaryCredential.temp_username, owner.username)
              .order_by(func.max(ActiveSession.last_activity).desc()).limit(NOW_LIST).all())
+    from app.core import surfaces as _surfaces
     return {
         "as_of": _iso(now),
+        # Whether the deployment serves the administration apart (ADMIN_SURFACE not combined): only then does a
+        # session's surface tell anything, and the page says it.
+        "surfaces_split": _surfaces.deployment_mode() != _surfaces.COMBINED,
         "online_total": int(people_total),
         "online_people": [{"username": u, "sessions": int(n), "last_active": _iso(last) if last else None,
-                           "ip_address": latest_ip.get(u)} for u, n, last in people],
+                           "ip_address": latest_ip.get(u),
+                           "surfaces": [x for x in SESSION_SURFACES if x in surfaces_of.get(u, ())]}
+                          for u, n, last in people],
         "temp_in_use": [{"name": name, "owner": who, "last_active": _iso(last) if last else None}
                         for name, who, last in temps],
     }

@@ -18,6 +18,7 @@ import logging
 from fastapi import FastAPI, Depends, HTTPException, status, Request, File as FastAPIFile, UploadFile, Header, WebSocket, WebSocketDisconnect, Response, Query
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import StreamingResponse, FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.exception_handlers import http_exception_handler as fastapi_http_exception_handler
@@ -49,12 +50,18 @@ from app.core.auth_offload import (
     auth_offload_slot, run_offloaded, FIRE_OFFLOOP_LIMIT, _offload_executor)
 from app.core.chunk_cleanup import fail_chunk_session
 from app.core.session_hash_utils import hash_session_token
+from app.core.paging import Page, page_of
+from app.core import paging
 from app.core.models import User, RoleEnum, PermissionEnum, VaultPermissionEnum, Vault, File, Folder, Group, user_groups, ChunkedUploadSession, UserPreference, ShareTag, Share, ShareClaim, RetiredObjectId, VaultStorageGrant, SchemaStep, NoteLinkTag, NoteLink, PublicLink, ReceiverTag, Receiver, ReceiverUploadSession, SecondFactorEnrollment, SecondFactorRecoveryCode, SecondFactorAction, PendingLogin
 from app.core import sharing_policy
 from app.core import note_link_policy
 from app.core import receiver_policy
 from app.core import storage_quota
+from app.core import account_limits
+from app.core import settings_store
+from app.core import contacts
 from app.core import file_expiry
+from app.core.admin_power import acts_as_admin, acts_as_interactive_admin, holds_admin_role, is_admin_role
 from app.core.last_admin import LAST_ADMIN_DETAIL, removes_last_admin
 from app.core.email_identity import (
     EMAIL_LOWER_UNIQUE_INDEX, email_in_use, find_email_collisions, normalize_email,
@@ -259,6 +266,16 @@ async def _http_exception_handler(request: StarletteRequest, exc: StarletteHTTPE
 
 LOCK_WAIT_RAN_OUT = "55P03"          # PostgreSQL's lock_not_available
 BUSY_TRY_AGAIN = "The vault is busy with this right now. Try again in a moment."
+
+
+def _busy_try_again() -> HTTPException:
+    """The busy answer a route raises itself when a turn it waits for was held for longer than it waits (a place's
+    turn, the zero-knowledge vaults' turn): the answer the handler below gives a statement whose wait ran out, 503
+    with the wait, in the vault's words. A sign-up, an invitation's acceptance and a sign-in answer in the sign-in's
+    own words instead (app/services/sign_in.py busy)."""
+    from app.core import sign_in_lockout
+    return HTTPException(status_code=503, detail=BUSY_TRY_AGAIN,
+                         headers={"Retry-After": str(sign_in_lockout.BUSY_RETRY_SECONDS)})
 
 
 def _route_for_a_log(request) -> str:
@@ -658,14 +675,13 @@ def _api_rate_limit_deployment_defaults() -> dict:
 
 def _load_stored_api_rate_limit_overrides() -> dict:
     from app.core.database import SessionLocal
-    from app.core.models import SystemSetting
 
     db = SessionLocal()
     try:
-        row = db.query(SystemSetting).filter(SystemSetting.key == "global").first()
+        blob = settings_store.global_settings(db)
         # A limit the deployment locked (SETTINGS_LOCKED_KEYS) keeps its deployment value.
         from app.core.rate_limit_settings import unlocked_overrides
-        return dict(unlocked_overrides(dict(row.value))) if row and row.value else {}
+        return dict(unlocked_overrides(blob)) if blob else {}
     finally:
         db.close()
 
@@ -674,6 +690,9 @@ def _load_stored_api_rate_limit_overrides() -> dict:
 # avoids per-request PostgreSQL reads; Settings writes replace it immediately, while the
 # bounded refresh propagates another worker's update. General API traffic preserves the
 # documented Redis-outage fail-open policy; dedicated login/vault/SFTP throttles are separate.
+# The one window on purpose (app/core/settings_store.py): a save in another process is in force here
+# within five seconds, not at the next request. A few seconds of the old limits is harmless, and asking
+# the settings' stamp would add a statement, and a connection, to every rate-limited request.
 _api_rate_limit_policy_cache = None
 if getattr(settings, 'rate_limit_api_enabled', True):
     from app.core.rate_limiter import (
@@ -797,6 +816,10 @@ class ClientIPMiddleware:
             reset_client_ip(token)
 
 
+# Where the administration may be reached from (ADMIN_ALLOWED_NETWORKS, ADMIN_ALLOWED_HOSTS): just inside the client
+# address, before anything reads the body, checks a session or counts the request (app/core/admin_access.py).
+from app.core.admin_access import AdminAccessMiddleware  # noqa: E402
+app.add_middleware(AdminAccessMiddleware)
 app.add_middleware(ClientIPMiddleware)
 
 # Host-header allowlist (opt-in). Empty ALLOWED_HOSTS => permissive ['*'] (a self-hosted vault's
@@ -866,6 +889,10 @@ app.include_router(activity_unlock_router)
 # Settings -> Sign-in: the passkey settings, under the fixed step-up admin.auth_policy.write.
 from app.api.sign_in_settings_router import router as sign_in_settings_router  # noqa: E402
 app.include_router(sign_in_settings_router)
+# Settings -> Security: where the administration can be reached from, as an administrator narrows the .env lists,
+# under the fixed step-up admin.admin_access.write.
+from app.api.admin_access_router import router as admin_access_router  # noqa: E402
+app.include_router(admin_access_router)
 # Single sign-on: the start, the provider's callback, a person's own identities (app/api/sso_router.py).
 from app.api.sso_router import router as sso_router  # noqa: E402
 app.include_router(sso_router)
@@ -966,11 +993,18 @@ class LoginResponse(BaseModel):
 
 def _login_answer(request, access_token: str, user, is_temporary: bool = False, is_scoped_temp: bool = False):
     """A sign-in's answer, LoginResponse: for the web app's page the session in its cookie and the marker in the
-    body, for any other client the token in the body (session_cookie.session_answer)."""
+    body, for any other client the token in the body (session_cookie.session_answer). A temporary credential's
+    sign-in leaves its owner's limits and extras out of the account it answers (OWNER_NUMBERS absent, not null):
+    its answer is sent as it is, never through the route's response model, which would put them back as null."""
     body = LoginResponse(access_token=access_token, user=UserResponse.model_validate(user),
                          is_temporary=is_temporary, is_scoped_temp=is_scoped_temp).model_dump(
         mode="json", by_alias=True, exclude={"access_token", "token_type"})
-    return session_answer(request, body, access_token)
+    if is_temporary:
+        body["user"] = {k: v for k, v in body["user"].items() if k not in OWNER_NUMBERS}
+    answer = session_answer(request, body, access_token)
+    if is_temporary and isinstance(answer, dict):
+        return JSONResponse(content=answer)
+    return answer
 
 
 # --- Name-field input hygiene (defence in depth) ---------------------------
@@ -993,6 +1027,10 @@ def _validate_new_username(v):
     Rejects control, format and other invisible characters (Unicode category C): an escape byte in a
     username acts on the terminal of whoever prints it (the host tool, a log viewer), and an invisible
     one makes two usernames look the same.
+    Rejects a space at the start or end, and any space character other than the plain one (a no-break space, a
+    thin space, ...): a page shows " bob", "bob " and "bob" alike, so each would read as the others. A plain
+    space inside a name ("Ada Lovelace") stays allowed. Refused, not trimmed: the name a person sees accepted is
+    the one they typed.
     NOT applied to LoginRequest, where an email is a legitimate identifier in email/either mode.
     Rejects a name that starts with "erased-", in any case: a per-person erase writes such placeholders into
     the audit log (app/core/person_erase.py), and an account named like one would read as their owner.
@@ -1010,6 +1048,8 @@ def _validate_new_username(v):
         raise ValueError("username may not contain '@'")
     if v is not None and any(unicodedata.category(ch).startswith('C') for ch in v):
         raise ValueError("username may not contain control or invisible characters")
+    if v is not None and (v != v.strip() or any(ch != ' ' and unicodedata.category(ch).startswith('Z') for ch in v)):
+        raise ValueError("username may not start or end with a space, or contain a space other than a plain one")
     return v
 
 
@@ -1063,9 +1103,17 @@ class InviteCreate(BaseModel):
 class InviteAccept(BaseModel):
     # Mass-assignment defense: the ONLY fields an invitee may supply. Username and role come from the
     # invitation ROW, never the request body — so role/is_active/is_locked/quota are structurally
-    # unrepresentable here. `email` is used only when the invitation carries no address.
+    # unrepresentable here. `email` is used only when the invitation carries no address. `username` only for an
+    # invitation whose username the host drew (username_drawn): the person's own choice, by the rules of sign-up; the
+    # drawn name stays when none is given. Any other invitation's username is fixed, and one sent is refused.
     password: str = Field(..., min_length=8)
     email: Optional[EmailStr] = None
+    username: Optional[str] = Field(default=None, min_length=3, max_length=50)
+
+    @field_validator('username')
+    @classmethod
+    def _clean_username(cls, v):
+        return _validate_new_username(v)
 
 
 class SignupRequest(BaseModel):
@@ -1106,6 +1154,15 @@ class UserUpdate(BaseModel):
     # account, or send a number >= 0 for an exact budget. JSON null is read as "inherit" too,
     # since that is what a cleared field in the admin UI means.
     storage_quota_gb: Optional[object] = None
+    # The account's own vault count and file size (app/core/account_limits.py), ADMIN-ONLY like the storage budget,
+    # each absent to leave it alone: vault_limit "inherit" (or null) for the deployment's, "unlimited", or a whole
+    # number from 0; file_size_limit_mb "inherit" (or null), or a whole number of MB up to MAX_FILE_SIZE_MB.
+    vault_limit: Optional[object] = None
+    file_size_limit_mb: Optional[object] = None
+    # The account's own extras (app/core/account_limits.py), ADMIN-ONLY on the same terms: true or false, or null for
+    # the deployment's per-person default; absent to leave it alone.
+    zero_knowledge_entitled: Optional[object] = None
+    public_links_entitled: Optional[object] = None
 
 
 class SelfUpdate(BaseModel):
@@ -1148,6 +1205,14 @@ class UserResponse(BaseModel):
     # -1 = exempt, otherwise an exact budget. The effective number (and what the account has
     # already allocated) comes from /users/{id}/storage.
     storage_quota_bytes: Optional[int] = None
+    # The account's own vault count (null = the deployment's, -1 = no limit) and file size in bytes (null = the
+    # deployment's), as PATCH /users/{id} sets them (app/core/account_limits.py).
+    vault_limit: Optional[int] = None
+    file_size_limit_bytes: Optional[int] = None
+    # The account's own extras (null = the deployment's per-person default), as PATCH /users/{id} sets them. What is in
+    # force comes from /users/{id}/plan.
+    zero_knowledge_entitled: Optional[bool] = None
+    public_links_entitled: Optional[bool] = None
     created_at: datetime
     last_login: Optional[datetime]
     groups: List[GroupBrief] = []
@@ -1916,6 +1981,14 @@ def _user_for_token(token, db) -> User:
             )
 
     if is_temporary and session_token:
+        # A personal deployment offers no temporary credential (app/core/deployment_profile.py): a session one opened
+        # before the switch is refused as an ended one, on its next request.
+        from app.core import deployment_profile as _profile_now
+        if _profile_now.sftp_closed():
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Session has been terminated. Please login again.",
+            )
         # Validate that the session is still active
         from app.core.models import ActiveSession, TemporaryCredential
         from datetime import timedelta
@@ -2049,6 +2122,11 @@ def _user_for_token(token, db) -> User:
         # Fail SAFE: a temp session (is_temporary + session_token) whose scope row can't be loaded must
         # still be flagged, so it can never fall through require_interactive_admin as an interactive admin.
         user._is_temp_session = bool(is_temporary and session_token)
+    # From outside ADMIN_ALLOWED_NETWORKS / ADMIN_ALLOWED_HOSTS no administrator power applies, also where a hop to
+    # another thread does not carry the request's context (app/core/admin_access.py).
+    from app.core import admin_access as _access
+    if _access.request_refused():
+        user._admin_power_withheld = True
     return user
 
 
@@ -2076,18 +2154,33 @@ def _audit_admin_denial(db, user, reason: str) -> None:
         pass
 
 
-async def require_admin(
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-) -> User:
-    """Dependency to require admin role."""
-    if current_user.role != RoleEnum.ADMIN:
+def _admin_or_403(db, current_user, *, interactive: bool = False):
+    """``current_user`` when administrator power applies to them in this request (app/core/admin_power.py), and,
+    with ``interactive``, they are not a temporary credential; otherwise the denial is recorded and a 403 raised.
+    The one check behind require_admin and require_interactive_admin here, in app/api/user_management_api.py and
+    in app/api/email_studio_router.py (each keeps its own dependency, for its own get_current_user)."""
+    if not acts_as_admin(current_user):
         _audit_admin_denial(db, current_user, "admin role required")
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Admin privileges required"
         )
+    if interactive and getattr(current_user, "_is_temp_session", False):
+        _audit_admin_denial(db, current_user,
+                            "interactive admin session required (temp credential rejected)")
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This action requires an interactive admin session, not a temporary credential.",
+        )
     return current_user
+
+
+async def require_admin(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> User:
+    """Dependency to require admin role."""
+    return _admin_or_403(db, current_user)
 
 
 async def require_interactive_admin(
@@ -2102,14 +2195,7 @@ async def require_interactive_admin(
     admin-minted temporary credential keeps the admin ROLE (get_current_user returns the
     real admin User and attach_scope does not downgrade role), so require_admin alone would
     let a tightly-scoped temp credential flip that boundary. Reject temp sessions here."""
-    if getattr(current_user, "_is_temp_session", False):
-        _audit_admin_denial(db, current_user,
-                            "interactive admin session required (temp credential rejected)")
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="This action requires an interactive admin session, not a temporary credential.",
-        )
-    return current_user
+    return _admin_or_403(db, current_user, interactive=True)
 
 
 async def require_interactive_user(
@@ -2289,6 +2375,31 @@ def _guarded_publish(channel: str, message: str) -> bool:
         return False
     try:
         redis_guard.timed_redis("_guarded_publish", lambda: redis_client.publish(channel, message))
+        _cache_guard_record_success()
+        return True
+    except Exception:
+        _cache_guard_record_failure(_t.time())
+        raise
+
+
+def _guarded_publish_many(channel: str, messages) -> bool:
+    """_guarded_publish for many messages on one channel, sent in one Redis round trip (a pipeline of PUBLISH
+    commands, each delivered as if published alone). Same guard, same answers."""
+    import time as _t
+    from app.core.database import redis_client
+    from app.services.auth_service import (
+        _cache_guard_is_open, _cache_guard_record_failure, _cache_guard_record_success,
+    )
+    if _cache_guard_is_open(_t.time()):
+        return False
+
+    def publish_all():
+        pipe = redis_client.pipeline(transaction=False)
+        for message in messages:
+            pipe.publish(channel, message)
+        return pipe.execute()
+    try:
+        redis_guard.timed_redis("_guarded_publish", publish_all)
         _cache_guard_record_success()
         return True
     except Exception:
@@ -2527,10 +2638,8 @@ def set_update_settings_endpoint(payload: dict, request: Request,
         raise HTTPException(status_code=400, detail="interval_minutes is required")
     minutes = update_check.clamp_interval_minutes(raw)
     row = db.query(SystemSetting).filter(SystemSetting.key == _UPDATE_SETTINGS_KEY).first()
-    if row is None:
-        db.add(SystemSetting(key=_UPDATE_SETTINGS_KEY, value={"interval_minutes": minutes}))
-    else:
-        row.value = {**(dict(row.value) if row.value else {}), "interval_minutes": minutes}
+    settings_store.write(db, _UPDATE_SETTINGS_KEY,
+                         {**(dict(row.value) if (row and row.value) else {}), "interval_minutes": minutes})
     db.commit()
     try:
         AuditLogger(db).log_action(action="update_settings_updated", status="success", user=current_user,
@@ -2602,6 +2711,13 @@ async def health_check():
         # wrong with it. The detail is in schema_steps, for someone with database access.
         "schema": schema,
     }
+    # Where the administration is served on demand only: whether it runs now, `off` or `running`, never until when
+    # (app/core/admin_on_demand.py, read from the launcher's state, no database). Not part of `status`: the
+    # administration stopping is never a reason to restart the vault.
+    from app.core import surfaces as surfaces_here
+    if surfaces_here.deployment_mode() == surfaces_here.ON_DEMAND:
+        from app.core import admin_on_demand
+        body["admin_surface"] = admin_on_demand.health_word()
 
     # An incomplete schema is the one state here that answers non-2xx, and the asymmetry is
     # deliberate.
@@ -3338,16 +3454,26 @@ def activity_summary(
     out = {"range": range_, "time_zone": zone_name, **band, "age_seconds": round(age, 1),
            "fresh_seconds": round(summary.fresh_for(range_, age), 1)}
     # Live sessions and transfers are an administrator's, not log review.
-    out["now"] = summary.now_panel(db, now, _activity_transfers()) if current_user.role == RoleEnum.ADMIN else None
+    out["now"] = summary.now_panel(db, now, _activity_transfers()) if acts_as_admin(current_user) else None
     return out
 
 
-def _activity_transfers() -> dict:
+def _process_transfers() -> dict:
     """The web transfers of this process: in the operations registry, holding the admission gate, and
     waiting for it, with the gate's limit. SFTP transfers are in another process and not counted."""
     stats = transfer_admission.stats()
     return {"in_progress": get_active_operations_count(), "in_flight": stats["in_flight"],
             "waiting": stats["waiting"] + stats["waiting_for_share"], "limit": stats["limit"]}
+
+
+def _activity_transfers() -> dict:
+    """The web transfers of the whole deployment: this process's and every other web process's, as each writes
+    them to Redis (app/core/transfer_census.py); this process's alone, marked partial, when Redis cannot say. The
+    administration on demand's own process (_serving_admin_on_demand) leaves itself out: it serves the
+    administration's networks alone, so its ceiling is not the one people wait for, and an administrator's own
+    transfers through it are not counted."""
+    from app.core import transfer_census
+    return transfer_census.deployment(_process_transfers(), count_own=not _serving_admin_on_demand())
 
 
 @app.get("/activity/now")
@@ -3664,11 +3790,10 @@ _DIRECTORY_SEARCH_SCOPES = ("deployment", "same_department")
 def _directory_search_scope(db: Session) -> str:
     """Org policy governing GET /users/search breadth: 'deployment' (default — any active,
     non-EXTERNAL account is findable by a vault sharer) or 'same_department' (only accounts sharing
-    at least one group/department with the caller). Unset/invalid -> 'deployment' (today's behavior)."""
-    from app.core.models import SystemSetting
-    row = db.query(SystemSetting).filter(SystemSetting.key == _SETTINGS_KEY).first()
-    val = (row.value or {}).get("directory_search_scope") if (row and row.value) else None
-    return val if val in _DIRECTORY_SEARCH_SCOPES else "deployment"
+    at least one group/department with the caller). Unset/invalid -> 'deployment' (today's behavior); under the
+    personal profile, 'deployment' (app/core/policy_settings.py)."""
+    from app.core import policy_settings
+    return policy_settings.search_scope(settings_store.global_settings(db))
 
 
 _GIB = 1024 ** 3
@@ -3692,9 +3817,7 @@ VAULT_SIZE_FLOOR_BYTES = 1 * _GIB
 
 def _settings_blob(db: Session) -> dict:
     """The global settings blob as a plain dict (empty when never saved)."""
-    from app.core.models import SystemSetting
-    row = db.query(SystemSetting).filter(SystemSetting.key == _SETTINGS_KEY).first()
-    return dict(row.value) if (row and row.value) else {}
+    return settings_store.global_settings(db)
 
 
 def _is_budget_exempt(user: User) -> bool:
@@ -3703,16 +3826,16 @@ def _is_budget_exempt(user: User) -> bool:
     "Full admin" = an interactive admin, NOT an admin-minted temp credential (which the codebase
     deliberately does not treat as a full admin — mirrors the require_interactive_admin gate), so a
     delegated credential can't over-consume the owner's account budget."""
-    return user.role == RoleEnum.ADMIN and not getattr(user, "_is_temp_session", False)
+    return acts_as_interactive_admin(user)
 
 
 # Default per-account storage budget (GB) when the deployment has not saved one. A fresh install
 # ships with a 50 GB per-account ceiling rather than unlimited, so no single
 # account can consume unbounded storage out of the box. An admin raises it, or sets 0 = unlimited.
-_DEFAULT_ACCOUNT_QUOTA_GB = 50
+_DEFAULT_ACCOUNT_QUOTA_GB = account_limits.DEFAULT_STORAGE_GB
 # Default per-account cap on OWNED vaults when the deployment has not saved one.
 # 0 = unlimited. Full admins are exempt.
-_DEFAULT_MAX_VAULTS_PER_USER = 50
+_DEFAULT_MAX_VAULTS_PER_USER = account_limits.DEFAULT_VAULTS
 
 
 def _account_quota_bytes(db: Session, user: User):
@@ -3721,12 +3844,9 @@ def _account_quota_bytes(db: Session, user: User):
     Per-account override first (users.storage_quota_bytes: NULL inherits, -1 exempts, >= 0 is an
     exact budget), otherwise the deployment default. When the deployment never saved a default the
     account gets the shipped _DEFAULT_ACCOUNT_QUOTA_GB (a stored 0 still means unlimited). A
-    budget-exempt identity has no budget at all — the per-vault ceiling still applies to them."""
-    if _is_budget_exempt(user):
-        return None
-    return storage_quota.account_quota_bytes(
-        getattr(user, "storage_quota_bytes", None),
-        _settings_blob(db).get("default_user_quota", _DEFAULT_ACCOUNT_QUOTA_GB))
+    budget-exempt identity has no budget at all — the per-vault ceiling still applies to them.
+    The one reading of it is app/core/account_limits.py's."""
+    return account_limits.effective_limits(db, user, exempt=_is_budget_exempt(user)).storage_bytes
 
 
 def _account_allocated_bytes(db: Session, user_id, exclude_vault_id=None) -> int:
@@ -3754,35 +3874,80 @@ def _max_allowed_vault_size_bytes(db: Session, owner: User, exclude_vault_id=Non
 
 
 def _max_vaults_per_user(db: Session) -> int:
-    """Per-user cap on OWNED vaults (0 = unlimited). Default _DEFAULT_MAX_VAULTS_PER_USER; the admin
-    tunes it in Settings -> Storage. Absent => the default; an explicit 0 => unlimited (distinct from
-    absent); a bool/negative/unparseable stored value falls back to the default (fail-safe)."""
-    raw = _settings_blob(db).get("max_vaults_per_user", _DEFAULT_MAX_VAULTS_PER_USER)
-    if isinstance(raw, bool):
-        return _DEFAULT_MAX_VAULTS_PER_USER
-    try:
-        n = int(raw)
-    except (TypeError, ValueError):
-        return _DEFAULT_MAX_VAULTS_PER_USER
-    return n if n >= 0 else _DEFAULT_MAX_VAULTS_PER_USER
+    """The deployment's per-person cap on OWNED vaults (0 = unlimited), as Settings -> Storage shows it. Default
+    _DEFAULT_MAX_VAULTS_PER_USER; the admin tunes it in Settings -> Storage. Absent => the default; an explicit 0 =>
+    unlimited (distinct from absent); a bool/negative/unparseable stored value falls back to the default
+    (fail-safe). A lock (SETTINGS_LOCKED_KEYS naming the group person_limits or the key) keeps the value saved."""
+    cap = account_limits.default_vaults(account_limits.defaults(_settings_blob(db))["vaults"])
+    return 0 if cap is None else cap
+
+
+def _vault_count_limits(db: Session, owner: User):
+    """The limits a vault's create holds its owner to: the vault count, the person's own or the deployment's. Full
+    admins are exempt (mirrors the account-budget exemption; an admin-minted temp credential is NOT a full admin)."""
+    return account_limits.effective_limits(db, owner, exempt=_is_budget_exempt(owner))
 
 
 def _enforce_vault_count(db: Session, owner: User) -> None:
-    """Reject (409) creating a vault past this account's per-user vault cap. Full admins are exempt
-    (mirrors the account-budget exemption; an admin-minted temp credential is NOT a full admin). Only
-    ACTIVE, OWNED vaults count (delete is a hard delete, so the count is exact)."""
-    if _is_budget_exempt(owner):
+    """Reject (409) creating a vault past this account's vault count: its own (users.vault_limit) or the deployment's
+    per-user cap. Full admins are exempt. Only ACTIVE, OWNED vaults count (delete is a hard delete, so the count is
+    exact). The early answer: the create asks again in its insert's transaction, under the owner's turn
+    (_create_in_turn), so two creates at once cannot both pass it."""
+    limits = _vault_count_limits(db, owner)
+    if limits.vaults is None:
         return
-    cap = _max_vaults_per_user(db)
-    if cap <= 0:
-        return
-    count = db.query(Vault).filter(
-        Vault.owner_id == owner.id, Vault.is_active == True).count()  # noqa: E712
-    if count >= cap:
+    count = account_limits.owned_vaults(db, owner.id)
+    if count >= limits.vaults:
         raise HTTPException(
             status_code=409,
-            detail=(f"You have reached the maximum of {cap} vault(s) per account. "
-                    f"Delete a vault or ask an administrator to raise the limit."))
+            detail=account_limits.vaults_refusal(limits.vaults, count,
+                                                 own_value=getattr(owner, "vault_limit", None) is not None,
+                                                 actor=owner))
+
+
+def _create_in_turn(db: Session, owner: User, size: int, vault_type: str = "standard") -> dict:
+    """VaultService.create_vault's hooks for a vault of ``size`` bytes that ``owner`` funds: ``recheck``, in the
+    insert's transaction just before the vault is added, takes the owner's turn (app/core/account_limits.py,
+    take_vault_turn) and asks the vault count (409, as _enforce_vault_count) and the allocation budget (400, as
+    _enforce_vault_size) again under it; ``with_vault`` writes the owner's grant in that same transaction, before its
+    commit. So two creates at once cannot together pass the count or the budget: the second counts the first's vault
+    and its grant. A refusal rolls the transaction back, letting the turn go. Nothing is read until the service calls
+    them.
+
+    For a zero-knowledge vault (``vault_type``) the recheck also reads again, under the turn, whether the owner's
+    account still includes zero-knowledge vaults (400, as _resolve_vault_type_for_create): a change of it takes the
+    same turn before it is written (set-entitlements, PATCH /users/{id}), so a create already past its first check
+    when the extra is turned off makes no vault once the change is answered. Last, it counts the deployment's
+    zero-knowledge vaults again against the plan's cap (400, as _enforce_zk_vault_cap) under the deployment's turn at
+    them, held to the commit: two people's creates at once cannot together pass it."""
+    def recheck():
+        refusal = account_limits.recheck_vault_count(db, owner, lambda: _vault_count_limits(db, owner))
+        if refusal:
+            raise HTTPException(status_code=409, detail=refusal)
+        if vault_type == "zero_knowledge" and not account_limits.recheck_entitled(db, owner,
+                                                                                  account_limits.ZERO_KNOWLEDGE):
+            db.rollback()
+            raise HTTPException(status_code=400, detail=(
+                account_limits.ZERO_KNOWLEDGE_NOT_HERE if account_limits.temporary(owner)
+                else account_limits.ZERO_KNOWLEDGE_NOT_INCLUDED))
+        try:
+            _enforce_vault_size(db, owner, size)
+            if vault_type == "zero_knowledge":
+                _recheck_zk_vault_cap(db)
+        except HTTPException:
+            db.rollback()
+            raise
+
+    def with_vault(vault):
+        _write_vault_grant(db, vault, owner.id, size)
+    return {"recheck": recheck, "with_vault": with_vault}
+
+
+def _take_allocation_turn(db: Session, actor: User) -> None:
+    """``actor``'s turn at the storage they allocate (app/core/account_limits.py, take_vault_turn), before a resize or
+    a funding locks its vault's row: a second one meanwhile, to another vault, asks the budget after this one's grant
+    is written."""
+    account_limits.take_vault_turn(db, actor.id)
 
 
 def _vault_grant_rows(db: Session, vault, commit: bool = True) -> list:
@@ -3884,7 +4049,11 @@ def _apply_vault_total(db: Session, vault, actor: User, requested_total: int) ->
     Growing spends the actor's budget; shrinking refunds it, but only down to what the actor
     personally contributed. The remainder belongs to other contributors and is theirs to
     reclaim, so an owner cannot shrink a shared vault by cancelling somebody else's storage.
+
+    In the actor's turn at what they allocate (_take_allocation_turn), taken before the vault's row: two resizes of
+    two vaults at once cannot together spend more than the actor's budget.
     """
+    _take_allocation_turn(db, actor)
     _lock_vault_for_allocation(db, vault)
     state = _vault_storage_state(db, vault, commit=False)
     mine = state["by_user"].get(actor.id, 0)
@@ -3920,12 +4089,13 @@ def _enforce_grant(db: Session, vault, actor: User, new_grant: int, *, current_g
 
 def _enforce_vault_size(db: Session, owner: User, requested_bytes: int, exclude_vault_id=None) -> None:
     """Reject a requested per-vault size_limit that exceeds the owner's available headroom (the
-    per-vault ceiling and/or the per-account budget). No-op when both are unlimited. The account
-    budget is a best-effort allocation (a SELECT-then-write, not a lock): two concurrent creates
-    can overshoot by at most one vault's declared size — the per-upload guard remains the atomic
-    backstop on ACTUAL bytes."""
+    per-vault ceiling and/or the per-account budget). No-op when both are unlimited. The early
+    answer: a create asks it again under the owner's turn, in the transaction that writes its
+    grant (_create_in_turn), so two creates at once cannot together spend past the budget."""
     cap = _max_allowed_vault_size_bytes(db, owner, exclude_vault_id)
     if cap is not None and requested_bytes > cap:
+        if account_limits.temporary(owner):
+            raise HTTPException(status_code=400, detail=account_limits.VAULT_TOO_LARGE_HERE)
         raise HTTPException(
             status_code=400,
             detail=(f"Requested vault size ({requested_bytes / _GIB:.2f} GB) exceeds the maximum size "
@@ -3938,12 +4108,76 @@ def _upload_policy(db: Session):
     ONE settings read. allowed=None means no file-type restriction. The max is the env per-file cap,
     lowered (never raised) by the admin 'max file size' setting."""
     from app.core import upload_policy
-    from app.core.models import SystemSetting
-    row = db.query(SystemSetting).filter(SystemSetting.key == _SETTINGS_KEY).first()
-    blob = (row.value or {}) if (row and row.value) else {}
+    blob = settings_store.global_settings(db)
     allowed = upload_policy.parse_allowed_exts(blob.get("allowed_file_types"))
-    env_bytes = settings.max_file_size_mb * 1024 * 1024
-    return allowed, upload_policy.effective_max_file_bytes(env_bytes, blob.get("max_file_size"))
+    return allowed, account_limits.deployment_file_size(blob=blob)
+
+
+def _settings_for_limits(db: Session) -> dict:
+    """The settings store's row for the person's-limits checks of this request: read once per transaction
+    (app/core/settings_store.py), so the checks that follow _upload_policy ask nothing more."""
+    return settings_store.global_settings(db)
+
+
+def _owner_file_size(db: Session, vault, deployment_max: int):
+    """(the largest file ``vault``'s owner's vaults take, the owner): the owner's own file size, else
+    ``deployment_max`` (_upload_policy's). Whoever sends the file, the owner's limit is the one (app/core/
+    account_limits.py). A vault without an owner to read keeps the deployment's."""
+    owner_id = getattr(vault, "owner_id", None)
+    if owner_id is None:
+        return deployment_max, None
+    owner = db.query(User).filter(User.id == owner_id).first()
+    if owner is None or not isinstance(owner, User):
+        return deployment_max, None
+    return account_limits.file_size_limit(owner.file_size_limit_bytes, account_limits.ceiling_bytes(),
+                                          deployment_max), owner
+
+
+def _file_size_detail(size: int, cap: int, owner, current_user, deployment_words: str) -> str:
+    """What a file over the owner's file size is told. The owner: the deployment's words when they follow the
+    deployment's file size (as it always said), else their own limit. Anyone else (a member): no number of the
+    owner's, in the same words whether or not the owner has a file size of their own
+    (account_limits.FILE_TOO_LARGE_FOR_VAULT). A vault with no owner to read: the deployment's words."""
+    if owner is None:
+        return deployment_words
+    if not account_limits.told_as_owner(current_user, owner):
+        return account_limits.FILE_TOO_LARGE_FOR_VAULT
+    if getattr(owner, "file_size_limit_bytes", None) is None:
+        return deployment_words
+    return account_limits.file_size_refusal(size, cap, own=True)
+
+
+def _refuse_over_owner_storage(db: Session, vault, add_bytes: int, current_user, *, anonymous_detail=None) -> None:
+    """Refuse (413), before anything of it is stored, a file the vaults of ``vault``'s owner have no room for under
+    the owner's storage limit, when the deployment counts stored bytes (app/core/account_limits.py, STORED_KEY; off
+    by default, and then this refuses nothing, as before). The early answer: the file's row is written under the
+    owner's turn, where it is asked again (VaultService._claim_room). ``anonymous_detail``: what an upload link's
+    sender is told instead of the owner's numbers.
+
+    With the switch off it costs nothing: it is read first, from the settings row the request read already
+    (_settings_for_limits), and nothing else is asked."""
+    owner_id = getattr(vault, "owner_id", None)
+    if owner_id is None or not add_bytes:
+        return
+    blob = _settings_for_limits(db)
+    if not account_limits.defaults(blob)["stored_counted"]:
+        return
+    owner = db.query(User).filter(User.id == owner_id).first()
+    if owner is None or not isinstance(owner, User):
+        return
+    limits = account_limits.effective_limits(db, owner, exempt=account_limits.exempt_where_they_sign_in(owner),
+                                             blob=blob)
+    if limits.stored_limit is None:
+        return
+    stored, given = account_limits.owned_room(db, owner.id)
+    room = int(limits.stored_limit) + given
+    if stored + int(add_bytes) > room:
+        if anonymous_detail is not None:
+            detail = anonymous_detail
+        else:
+            detail = account_limits.storage_refusal(
+                stored, room, int(add_bytes), own=account_limits.told_as_owner(current_user, owner))
+        raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail=detail)
 
 
 def _enforce_file_type(filename: str, allowed_exts) -> None:
@@ -3965,10 +4199,9 @@ def _enforce_file_type(filename: str, allowed_exts) -> None:
 def _setting_int(db: Session, key: str, default: int) -> int:
     """A positive-integer override from SystemSetting('global'), or `default` when absent / ≤0 /
     unparseable. Used to let the admin Settings UI tune the session-timeout without a redeploy."""
-    from app.core.models import SystemSetting
     try:
-        row = db.query(SystemSetting).filter(SystemSetting.key == _SETTINGS_KEY).first()
-        n = int((row.value or {}).get(key)) if (row and row.value) else 0
+        blob = settings_store.global_settings(db)
+        n = int(blob.get(key)) if blob else 0
         return n if n > 0 else default
     except (TypeError, ValueError):
         return default
@@ -3979,9 +4212,7 @@ def _validate_password_policy(db: Session, password: str) -> None:
     The API model already guarantees an 8-char floor; the stored policy can raise the minimum and add
     any complexity requirements the admin enabled. No-op when nothing beyond the floor is configured."""
     from app.core import password_policy
-    from app.core.models import SystemSetting
-    row = db.query(SystemSetting).filter(SystemSetting.key == _SETTINGS_KEY).first()
-    cfg = (row.value or {}) if (row and row.value) else {}
+    cfg = settings_store.global_settings(db)
     errs = password_policy.password_policy_errors(password, cfg)
     if errs:
         raise HTTPException(status_code=400, detail="Password must " + "; ".join(errs) + ".")
@@ -3992,9 +4223,7 @@ def _password_policy_view(db: Session) -> dict:
     acceptance form) so it can show the requirements. Same source + clamps as _validate_password_policy,
     so the displayed rules can never drift from the enforced ones."""
     from app.core import password_policy
-    from app.core.models import SystemSetting
-    row = db.query(SystemSetting).filter(SystemSetting.key == _SETTINGS_KEY).first()
-    cfg = (row.value or {}) if (row and row.value) else {}
+    cfg = settings_store.global_settings(db)
     return password_policy.password_policy_view(cfg)
 
 
@@ -4009,10 +4238,8 @@ def _password_policy_view(db: Session) -> dict:
 def _global_settings_blob(db: Session) -> dict:
     """The raw SystemSetting('global') value dict, or {} on absence/error (so the passcode resolvers
     fail closed)."""
-    from app.core.models import SystemSetting
     try:
-        row = db.query(SystemSetting).filter(SystemSetting.key == _SETTINGS_KEY).first()
-        return (row.value or {}) if (row and row.value) else {}
+        return settings_store.global_settings(db)
     except Exception:
         return {}
 
@@ -4221,28 +4448,22 @@ def _fire_action_email(db: Session, key: str, *, email, username=None, action_co
 
 def _email_change_requires_verification(db: Session) -> bool:
     """Effective org policy: does a self-service email change require an emailed one-time code?"""
-    from app.core.models import SystemSetting
     from app.core.account_policy import effective_account_policy
-    row = db.query(SystemSetting).filter(SystemSetting.key == _SETTINGS_KEY).first()
-    return bool(effective_account_policy(row.value if row else None)["email_change_requires_verification"])
+    return bool(effective_account_policy(settings_store.global_settings(db))["email_change_requires_verification"])
 
 
 def _email_change_otp_ttl_minutes(db: Session) -> int:
     """Configured lifetime (minutes) of the email-change verification code; effective policy default 5."""
-    from app.core.models import SystemSetting
     from app.core.account_policy import effective_account_policy
-    row = db.query(SystemSetting).filter(SystemSetting.key == _SETTINGS_KEY).first()
-    return int(effective_account_policy(row.value if row else None)["email_change_otp_ttl_minutes"])
+    return int(effective_account_policy(settings_store.global_settings(db))["email_change_otp_ttl_minutes"])
 
 
 def _login_identifier(db: Session) -> str:
     """Effective org policy: which identifier the login form accepts — 'username', 'email', or
     'either'. Always resolved through effective_account_policy so a settings hiccup or a hand-edited
     blob fails safe to 'username' and never breaks login or silently switches modes."""
-    from app.core.models import SystemSetting
     from app.core.account_policy import effective_account_policy
-    row = db.query(SystemSetting).filter(SystemSetting.key == _SETTINGS_KEY).first()
-    return effective_account_policy(row.value if row else None)["login_identifier"]
+    return effective_account_policy(settings_store.global_settings(db))["login_identifier"]
 
 
 def _signup_allowed() -> bool:
@@ -4251,9 +4472,9 @@ def _signup_allowed() -> bool:
     change it. False means no admin can turn self-signup on here; True (the default) leaves it to
     the admin's own switch, which is off by default. Read through get_branding() so a reload is
     seen (app.config re-exports the INSTANCE under the module's name, so `app.config.branding` is
-    not the module)."""
-    from app.config.branding import get_branding
-    return bool(getattr(get_branding(), "enable_signup", True))
+    not the module). Closed under the personal profile (app/core/policy_settings.py)."""
+    from app.core import policy_settings
+    return policy_settings.signup_allowed()
 
 
 def _account_policy(db: Session) -> dict:
@@ -4261,10 +4482,8 @@ def _account_policy(db: Session) -> dict:
     effective_account_policy so defaults fill in and the domain list is leniently normalized — never
     read the raw stored blob — and through the deployment's self-signup ceiling, so the login page,
     the signup endpoint and everything else that asks whether signup is on get the same answer."""
-    from app.core.models import SystemSetting
     from app.core.account_policy import effective_account_policy, apply_signup_ceiling
-    row = db.query(SystemSetting).filter(SystemSetting.key == _SETTINGS_KEY).first()
-    return apply_signup_ceiling(effective_account_policy(row.value if row else None), _signup_allowed())
+    return apply_signup_ceiling(effective_account_policy(settings_store.global_settings(db)), _signup_allowed())
 
 
 def _invite_pepper() -> str:
@@ -4309,14 +4528,27 @@ def _validate_settings_payload(payload: dict, db: Session) -> None:
         return
     if not isinstance(payload, dict):
         raise HTTPException(status_code=400, detail="Settings payload must be an object")
+    # What GET /settings computes beside the settings (what is in force or locked, what is configured:
+    # settings_registry.COMPUTED_KEYS, the list of what GET adds) is no setting: a whole-page save sends it back, and
+    # it is left out here, so the store never holds a copy that would look as if it had changed something.
+    from app.core import settings_registry as _registry
+    for _computed in _registry.COMPUTED_KEYS & set(payload):
+        payload.pop(_computed)
     # The settings registry's keys have their own store and route (app/core/settings_registry.py), and
     # the keys only .env sets have none: a copy saved here would never be read, and would look as if it
     # had changed something. Refused whatever the key's case.
-    from app.core import settings_registry as _registry
     for _key in payload:
         _why = _registry.settings_refusal(_key)
         if _why:
             raise HTTPException(status_code=400, detail=_why)
+    # The policies the deployment locked (SETTINGS_LOCKED_KEYS naming access_policy or a key, or the personal
+    # profile's: app/core/policy_settings.py) are taken only at the value in force, which a whole-page save sends back,
+    # and then left out, so what is saved stays as it was; any other value is refused.
+    from app.core import policy_settings as _policy_settings
+    try:
+        _policy_settings.settle(payload, lambda: _settings_blob(db))
+    except ValueError as _locked:
+        raise HTTPException(status_code=400, detail=str(_locked))
 
     # The recording levels keep a table of their own and are saved in Settings -> Activity and records, with
     # the password every time (app/api/recording_levels_router.py): the general settings never hold a copy,
@@ -4410,6 +4642,18 @@ def _validate_settings_payload(payload: dict, db: Session) -> None:
             status_code=400,
             detail="directory_search_scope must be 'deployment' or 'same_department'",
         )
+    # How people find each other and who may share with whom (app/core/contacts.py): each one of its values, and one
+    # the deployment locked only at the value it is held at (its .env value), which a whole-page save sends back.
+    # Under the personal profile one it pins is taken only at its value (or empty) and then left out, so what is
+    # saved stays exactly as it was (app/core/deployment_profile.py).
+    from app.core import deployment_profile as _profile
+    for _key in contacts.KEYS:
+        if _key in payload:
+            _why = contacts.settings_refusal(_key, payload[_key])
+            if _why:
+                raise HTTPException(status_code=400, detail=_why)
+            if _profile.pins(_key):
+                payload.pop(_key)
 
     # Storage quotas (GB). default_user_quota = the per-account budget an account spends by
     # ALLOCATING storage to vaults; max_vault_size = the per-vault ceiling. Both are enforced at
@@ -4419,6 +4663,26 @@ def _validate_settings_payload(payload: dict, db: Session) -> None:
             v = payload[gb_key]
             if isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0:
                 raise HTTPException(status_code=400, detail=f"{gb_key} must be a non-negative number of GB")
+    # Whether an account's storage quota bounds what the vaults it owns store too: a switch.
+    if account_limits.STORED_KEY in payload and not isinstance(payload[account_limits.STORED_KEY], bool):
+        raise HTTPException(status_code=400, detail=f"{account_limits.STORED_KEY} must be true or false")
+    # Whether an account with no answer of its own may make zero-knowledge vaults and publish public links: switches.
+    for _key in account_limits.ENTITLEMENT_KEYS:
+        if _key in payload and not isinstance(payload[_key], bool):
+            raise HTTPException(status_code=400, detail=f"{_key} must be true or false")
+    # The per-person defaults the deployment locked (SETTINGS_LOCKED_KEYS naming the group person_limits or a key; *
+    # does not cover them: app/core/account_limits.py) keep the value in force, the one saved. A whole-page save sends
+    # each back as the page shows it (an empty file size as 0, an unset quota as its default): a value that leaves the
+    # value in force as it is is taken, and left out, so what is saved stays exactly as it was. A change is refused
+    # rather than saved and ignored.
+    _locked_here = [k for k in account_limits.GROUP_KEYS if k in payload and account_limits.key_locked(k)]
+    if _locked_here:
+        _stored_blob = _settings_blob(db)
+        for _key in _locked_here:
+            if account_limits.in_force_unchanged(_key, payload[_key], _stored_blob):
+                payload.pop(_key)
+                continue
+            raise HTTPException(status_code=400, detail=f"{_key} is locked by the deployment")
     # Per-user vault-count cap (0 = unlimited).
     if "max_vaults_per_user" in payload and payload["max_vaults_per_user"] is not None:
         v = payload["max_vaults_per_user"]
@@ -4568,11 +4832,17 @@ async def get_settings(
     db: Session = Depends(get_db),
 ):
     """Return stored global settings (sensitive fields stripped)."""
-    from app.core.models import SystemSetting
-    row = db.query(SystemSetting).filter(SystemSetting.key == _SETTINGS_KEY).first()
-    data = dict(row.value) if row and row.value else {}
+    stored = settings_store.global_settings(db)
+    data = dict(stored)
     for k in _SETTINGS_SENSITIVE:
         data.pop(k, None)
+    # Under the personal profile, its values in place of what is saved (app/core/deployment_profile.py): what the
+    # page shows, and sends back, is what is in force.
+    from app.core import deployment_profile, policy_settings
+    data = deployment_profile.overlay(data)
+    data["deployment_profile"] = deployment_profile.current()
+    # Which of the policies of app/core/policy_settings.py are locked (SETTINGS_LOCKED_KEYS, or the profile).
+    data["access_policy_locked"] = policy_settings.locked_keys()
     # The two zero-knowledge switches AS SAVED (a never-saved zero-knowledge switch counts as on, so a save
     # that sends the object back cannot turn the auto-enabled feature off), what is in effect beside them,
     # and why they are locked when they cannot change anything now (app/core/zero_knowledge_rules.py). The
@@ -4599,8 +4869,24 @@ async def get_settings(
     # Report the EFFECTIVE per-account storage default (GB) and the per-user vault cap so the admin
     # toggles reflect the shipped defaults (50 GB / 50 vaults) even when never explicitly saved. A
     # stored 0 on either means "unlimited" and is preserved verbatim.
-    data["default_user_quota"] = _settings_blob(db).get("default_user_quota", _DEFAULT_ACCOUNT_QUOTA_GB)
+    # These and max_file_size are the per-person defaults (app/core/account_limits.py), each the value in force
+    # whether or not the deployment locks it (SETTINGS_LOCKED_KEYS naming the group person_limits or a key): a lock
+    # keeps the saved value, so the page shows it and sends it back unchanged. person_limits_locked names the locked
+    # ones.
+    _person_defaults = account_limits.defaults(_settings_blob(db))
+    data["default_user_quota"] = _person_defaults["storage"]
     data["max_vaults_per_user"] = _max_vaults_per_user(db)
+    # Whether the storage quota bounds what an account's vaults store too (off unless saved on).
+    data[account_limits.STORED_KEY] = _person_defaults["stored_counted"]
+    # Whether an account with no answer of its own may make zero-knowledge vaults and publish public links (on unless
+    # saved off).
+    for _column, _key in account_limits.ENTITLEMENT_DEFAULTS.items():
+        data[_key] = _person_defaults[_column]
+    data["person_limits_locked"] = [k for k in account_limits.GROUP_KEYS if account_limits.key_locked(k)]
+    # How people find each other and who may share with whom, each the value in force (a locked one its .env value),
+    # and which the deployment locked (app/core/contacts.py).
+    data.update(contacts.values_in_force(_settings_blob(db)))
+    data["discovery_locked"] = contacts.locked_keys()
     # The EFFECTIVE per-file SFTP upload limit (MB). A BUFFERED SFTP upload cannot exceed the RAM
     # staging tmpfs, so with streaming off the limit is min(the file-size limit,
     # SFTP_STAGING_TMPFS_MB) — which can be BELOW the web limit. Surface it so the admin sees why SFTP
@@ -4608,8 +4894,7 @@ async def get_settings(
     # a streaming upload never stages, exactly as the upload path applies _staging_capped_max only when
     # it is off), or the tmpfs is unbounded / not mounted (sftp_staging_tmpfs_mb is 0).
     from app.core import upload_policy as _uploadp
-    _eff_file_bytes = _uploadp.effective_max_file_bytes(
-        (settings.max_file_size_mb or 0) * 1024 * 1024, data.get("max_file_size"))
+    _eff_file_bytes = _person_defaults["file_size_bytes"]
     data["sftp_effective_max_file_mb"] = _uploadp.sftp_staging_cap_mb(
         _eff_file_bytes, settings.sftp_staging_tmpfs_mb or 0, settings.sftp_streaming_upload)
     # Overlay the EFFECTIVE Temporary Vault Passcode policy (incl. the ZK-in-scope toggle) so the
@@ -4637,13 +4922,13 @@ async def get_settings(
     # Under the deployment's self-signup ceiling, like every other reader; `signup_locked` tells the
     # tab to show the switch as unavailable rather than as an admin choice.
     from app.core.account_policy import effective_account_policy, apply_signup_ceiling
-    data.update(apply_signup_ceiling(effective_account_policy(row.value if row else None),
+    data.update(apply_signup_ceiling(effective_account_policy(stored),
                                      _signup_allowed()))
     data["signup_locked"] = not _signup_allowed()
     # Effective MFA policy (mode / required groups + users / allowed methods / email TTL / sftp policy),
     # defaults filled in, so the Accounts & Access -> Two-factor tab renders the real posture.
     from app.core import second_factor_policy as _sfpol_get
-    data.update(_sfpol_get.effective_policy(row.value if row else None))
+    data.update(_sfpol_get.effective_policy(stored))
     # Stored zero means "use deployment default"; expose those defaults separately so the UI
     # can explain the effective fallback without persisting it on an unrelated save.
     for key in _RATE_LIMIT_API_SETTING_KEYS:
@@ -4951,14 +5236,11 @@ async def update_settings(
     else:
         _enforce_step_up(db, current_user, request, "admin.settings.write")
     _validate_settings_payload(payload, db)
-    from app.core.models import SystemSetting
     # The settings this save merges into, locked until it commits, and the mail relay rule again on them: a
     # password saved while this save's step-up was being answered is never paired with this save's server. A
     # save that would change the SMTP settings, which another save changed after this one was checked and
     # confirmed, is refused: merged into them, a password sent alone would go to a server set meanwhile.
-    row = (db.query(SystemSetting).filter(SystemSetting.key == _SETTINGS_KEY)
-           .populate_existing().with_for_update().first())
-    existing = dict(row.value) if row and row.value else {}
+    existing = settings_store.fresh_global_settings(db, lock=True)
     relay_moved = _mail_relay_moved(existing, payload)
     if relay_moved:
         _refuse_mail_relay_change(db, current_user, request, "settings", relay_moved)
@@ -4980,10 +5262,7 @@ async def update_settings(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     merged = {**existing, **(payload or {})}
-    if row is None:
-        db.add(SystemSetting(key=_SETTINGS_KEY, value=merged))
-    else:
-        row.value = merged  # reassign so SQLAlchemy flags the JSON column dirty
+    settings_store.write(db, _SETTINGS_KEY, merged)
     # Mirror the BRAND fields into the effective-branding override row
     # SystemSetting('brand') (distinct from the 'global' settings row that
     # get_effective_branding merges over the env defaults) so the admin Settings
@@ -5092,10 +5371,7 @@ async def update_get_started(
     for key, stamp in allowed.items():
         if payload.get(key) is True:
             acks[stamp] = now
-    if row is None:
-        db.add(SystemSetting(key=_GET_STARTED_KEY, value=acks))
-    else:
-        row.value = acks
+    settings_store.write(db, _GET_STARTED_KEY, acks)
     db.commit()
     try:
         AuditLogger(db).log_action(action="get_started_updated", status="success", user=current_user,
@@ -5135,8 +5411,7 @@ async def send_test_email(
             headers={"Retry-After": str(retry_after_seconds(reset, 60))},
         )
 
-    row = db.query(SystemSetting).filter(SystemSetting.key == _SETTINGS_KEY).first()
-    cfg = dict(row.value) if row and row.value else {}
+    cfg = settings_store.global_settings(db)
     host = (cfg.get("smtp_server") or "").strip()
     from_email = (cfg.get("from_email") or "").strip()
     if not host or not from_email:
@@ -5242,10 +5517,7 @@ def _record_test_email_sent(db: Session) -> None:
         if acks.get("test_email_sent_at"):
             return
         acks["test_email_sent_at"] = datetime.utcnow().isoformat()
-        if row is None:
-            db.add(SystemSetting(key=_GET_STARTED_KEY, value=acks))
-        else:
-            row.value = acks
+        settings_store.write(db, _GET_STARTED_KEY, acks)
         db.commit()
     except Exception:  # noqa: BLE001 - the message was sent; the checklist reads the log as well
         db.rollback()
@@ -5302,10 +5574,7 @@ def _set_logs_settings(db, updates: dict) -> None:
     row = db.query(SystemSetting).filter(SystemSetting.key == LOGS_SETTINGS_KEY).first()
     existing = dict(row.value) if (row and row.value) else {}
     merged = {**existing, **(updates or {})}
-    if row is None:
-        db.add(SystemSetting(key=LOGS_SETTINGS_KEY, value=merged))
-    else:
-        row.value = merged
+    settings_store.write(db, LOGS_SETTINGS_KEY, merged)
 
 
 def _log_ceiling_on() -> bool:
@@ -5658,7 +5927,7 @@ async def create_invite(
     # account that accepts it descends from the same administrators even if the inviter is demoted or
     # deleted before then (app/core/admin_grants.py).
     inviter_lineage = None
-    if role == RoleEnum.ADMIN.value:
+    if is_admin_role(role):
         from app.core import admin_grants
         inviter_lineage = admin_grants.lineage_through(db, current_user.id)
     inv = AccountInvitation(
@@ -5667,6 +5936,9 @@ async def create_invite(
         expires_at=expires_at, created_by=current_user.id, inviter_lineage=inviter_lineage)
     db.add(inv)
     try:
+        # An invitation holds a place until it is used, revoked or expires: taken last, under the places' turn, so
+        # an account made meanwhile counts it and it counts that account.
+        _enforce_user_cap(db, own="invitation", written=True)
         db.commit()
     except IntegrityError:
         db.rollback()
@@ -5717,15 +5989,19 @@ async def create_invite(
 async def list_invites(
     current_user: User = Depends(require_interactive_admin),
     db: Session = Depends(get_db),
+    page: Optional[Page] = Depends(page_of),
 ):
-    """List invitations with server-derived status. Never returns the token hash or plaintext."""
+    """List invitations with server-derived status, newest first. Never returns the token hash or plaintext.
+    With ``limit`` a page of them (app/core/paging.py): ``{"invites": [...], "total", "skip", "limit"}``."""
+    page = paging.asked(page)
     from app.core.models import AccountInvitation
     now = datetime.utcnow()
-    rows = db.query(AccountInvitation).order_by(AccountInvitation.created_at.desc()).all()
+    query = db.query(AccountInvitation).order_by(AccountInvitation.created_at.desc(), AccountInvitation.id)
+    rows, total = paging.take(query, page) if page is not None else (query.all(), None)
     # Who invited, by name, for the pending list (an administrator reads it; the names are other accounts').
     inviter_ids = {i.created_by for i in rows if i.created_by}
     inviters = dict(db.query(User.id, User.username).filter(User.id.in_(inviter_ids)).all()) if inviter_ids else {}
-    return [{
+    out = [{
         "id": str(i.id), "username": i.username, "email": i.email, "role": i.role,
         "token_prefix": i.token_prefix, "status": _invite_status(i, now),
         "expires_at": i.expires_at.isoformat(),
@@ -5735,6 +6011,7 @@ async def list_invites(
         "created_by": str(i.created_by) if i.created_by else None,
         "created_by_username": inviters.get(i.created_by) if i.created_by else None,
     } for i in rows]
+    return out if page is None else paging.envelope("invites", out, total, page)
 
 
 def _invite_email_refusal(pol, email):
@@ -5814,6 +6091,8 @@ async def resend_invite(
     claimed = db.query(AccountInvitation).filter(
         AccountInvitation.id == inv.id, AccountInvitation.revoked_at.is_(None),
         AccountInvitation.accepted_at.is_(None)).update({AccountInvitation.revoked_at: now}, synchronize_session=False)
+    from app.core import rollback_markers
+    rollback_markers.mark(db, rollback_markers.INVITATIONS)  # written without the ORM: brought in line at the commit
     if claimed != 1:
         db.rollback()
         raise HTTPException(status_code=409, detail="This invitation was just sent again or changed; reload the list.")
@@ -5902,16 +6181,17 @@ async def revoke_invite(
 # ---------------------------------------------------------------------------
 def _resolve_valid_invite(db: Session, token: str):
     """Return the AccountInvitation iff it is presently claimable (pending — not revoked, not
-    accepted, not expired), else None. Fail CLOSED: any exception, disabled feature, unusable pepper,
-    wrong prefix, no match, or non-pending lifecycle -> None, so callers have ONE generic branch and
-    the surface is not an enumeration oracle. Mirrors require_log_pull_token: match the hash FIRST
-    (constant-time), evaluate lifecycle in Python AFTER — never filter lifecycle in SQL (an expired
-    row's absence would otherwise be distinguishable from a never-existed token)."""
+    accepted, not expired), else None. Fail CLOSED: any exception, disabled feature (for an
+    administrator's invitation: one the server's operator made from the host stands without it,
+    _invitation_switch_holds), unusable pepper, wrong prefix, no match, or non-pending lifecycle -> None,
+    so callers have ONE generic branch and the surface is not an enumeration oracle. Mirrors
+    require_log_pull_token: match the hash FIRST (constant-time), evaluate lifecycle in Python AFTER —
+    never filter lifecycle in SQL (an expired row's absence would otherwise be distinguishable from a
+    never-existed token)."""
     from app.core.models import AccountInvitation
     from app.core import invitations
     try:
-        if not _account_policy(db).get("invite_enabled"):
-            return None
+        policy = _account_policy(db)
         pepper = _invite_pepper()
         if not invitations.pepper_ok(pepper):
             return None
@@ -5923,10 +6203,19 @@ def _resolve_valid_invite(db: Session, token: str):
             if invitations.invite_tokens_match(token, pepper, r.token_hash):
                 if r.revoked_at is not None or r.accepted_at is not None or r.expires_at <= now:
                     return None
+                if _invitation_switch_holds(policy, r):
+                    return None
                 return r
         return None
     except Exception:  # noqa: BLE001 — fail closed, like require_log_pull_token
         return None
+
+
+def _invitation_switch_holds(policy, inv) -> bool:
+    """Whether the administrators' invitation switch keeps ``inv`` from being accepted now: the switch is off and
+    the invitation is an administrator's. One the server's operator made from the host (``made_by_host``) is how a
+    person enters a deployment that has no administrator (app/core/host_accounts.py): it stands either way."""
+    return not policy.get("invite_enabled") and not getattr(inv, "made_by_host", None)
 
 
 def _invitation_inviter_can_act(db: Session, inv, *, lock: bool = False) -> bool:
@@ -5940,7 +6229,7 @@ def _invitation_inviter_can_act(db: Session, inv, *, lock: bool = False) -> bool
     progress (which locks every administrator's row first) finishes before it is read, and one that
     starts later waits for the acceptance."""
     from app.core import credential_changes as cc
-    if inv.role != RoleEnum.ADMIN.value:
+    if not is_admin_role(inv.role):
         return True
     q = db.query(User).filter(User.id == inv.created_by)   # no row for a deleted inviter
     if lock:
@@ -6007,6 +6296,10 @@ async def get_invite(token: str, request: Request, db: Session = Depends(get_db)
         "expires_at": inv.expires_at.isoformat(),
         "providers": _sign_in_providers(db) if sso_sign_in.invitation_takes_a_provider(inv) else [],
         "origin": public_url.public_base_url() or None,
+        # Whether the person may choose their own username in place of ``username`` (one the host drew), with the
+        # password or through a provider (the ``username`` of the acceptance and of the provider's start): not once
+        # too many chosen names were counted (_username_choice_closed).
+        "username_choosable": bool(getattr(inv, "username_drawn", None)) and not _username_choice_closed(inv),
     }
 
 
@@ -6015,7 +6308,27 @@ async def accept_invite(token: str, payload: InviteAccept, request: Request,
                         db: Session = Depends(get_db)):
     """PUBLIC: redeem an invitation into a new account. Single-use under concurrency, mass-assignment
     proof (identity comes from the invite row, never the body), rate-limited per IP and per token
-    prefix, audited on every outcome. The account is NOT signed in — success lands at the login page."""
+    prefix, audited on every outcome. The account is NOT signed in — success lands at the login page.
+
+    A lock held for longer than the acceptance waits for it, wherever it waited (the inviter's row, a username or an
+    address a sign-up or another acceptance is writing at the same moment, the invitation's row), is answered busy
+    as the places' turn is: 503 with the wait, in the sign-in's words (app/services/sign_in.py busy), the
+    transaction rolled back so nothing is written, the invitation still usable, and the failure recorded."""
+    from sqlalchemy.exc import OperationalError
+    try:
+        return await _accept_invite(token, payload, request, db)
+    except OperationalError as waited:
+        if getattr(getattr(waited, "orig", None), "pgcode", None) != LOCK_WAIT_RAN_OUT:
+            raise
+        from app.core import invitations
+        from app.services import sign_in
+        db.rollback()
+        _audit_accept_failure(db, invitations.token_prefix(token), get_client_ip(request), reason="busy")
+        raise sign_in.busy() from waited
+
+
+async def _accept_invite(token: str, payload, request: Request, db: Session):
+    """accept_invite's work, with the session it was given."""
     import time as _t
     from app.core.models import AccountInvitation, RoleEnum, User
     from app.core import invitations
@@ -6110,10 +6423,21 @@ async def accept_invite(token: str, payload: InviteAccept, request: Request,
                 raise HTTPException(status_code=400, detail="That email address is already in use.")
         acct_email = body_email
 
-    # (e) Plan cap — invited accounts count too. Genericize the count-bearing cap message the same way
+    # (d2) The username: the invitation's, or for one whose username the host drew, the one the person chose. The
+    # invitation's own name sent back, byte for byte, is no choice (a form that sends what it showed).
+    account_username = inv.username
+    if payload.username is not None and payload.username != inv.username:
+        why = _chosen_username_answer(db, inv, payload.username, at=CHOSEN_AT_ACCEPTANCE)
+        if why is not None:
+            _audit_accept_failure(db, prefix, client_ip, reason=why)
+            raise HTTPException(status_code=400, detail=CHOSEN_USERNAME_WORDS[why])
+        account_username = payload.username
+
+    # (e) Plan cap — invited accounts count too, in the place the invitation holds. Judged here, before the password
+    # is hashed, and taken under the places' turn at (i). Genericize the count-bearing cap message the same way
     # self_signup does: this is a public surface and an invitee has no need for the exact cap/count.
     try:
-        _enforce_user_cap(db)
+        _enforce_user_cap(db, own="acceptance")
     except HTTPException:
         _audit_accept_failure(db, prefix, client_ip, reason="user_cap")
         raise HTTPException(status_code=503, detail="This invitation cannot be completed right now.")
@@ -6121,7 +6445,7 @@ async def accept_invite(token: str, payload: InviteAccept, request: Request,
     # (f) Build the user inline + flush (NO commit) so it lives in the same transaction as the claim.
     # The username==existing-email impersonation guard has no DB backstop, so re-run it here; the
     # username/email UNIQUE constraints cover the other collisions via IntegrityError on flush.
-    if email_in_use(db, inv.username):
+    if email_in_use(db, account_username):
         _audit_accept_failure(db, prefix, client_ip, reason="username_email_conflict")
         raise HTTPException(status_code=409, detail="This invitation cannot be completed.")
     try:
@@ -6129,9 +6453,11 @@ async def accept_invite(token: str, payload: InviteAccept, request: Request,
     except ValueError:
         _audit_accept_failure(db, prefix, client_ip, reason="bad_role")
         raise HTTPException(status_code=400, detail="This invitation cannot be completed.")
-    user = User(username=inv.username, email=acct_email,
+    # The limits an invitation from the host granted (invite --entitlements), set as the account is made.
+    user = User(username=account_username, email=acct_email,
                 password_hash=hash_password(payload.password),
-                role=role, created_by=inv.created_by)
+                role=role, created_by=inv.created_by,
+                **account_limits.granted_columns(getattr(inv, "limits", None)))
     if inv.email:
         # The administrator wrote this address into the invitation: the vault's own word that it is the person's.
         # An address the person typed here is their claim, and stays unconfirmed.
@@ -6142,6 +6468,12 @@ async def accept_invite(token: str, payload: InviteAccept, request: Request,
     except IntegrityError:
         db.rollback()
         _audit_accept_failure(db, prefix, client_ip, reason="race_conflict")
+        if account_username != inv.username and \
+                db.query(User.id).filter(User.username == account_username).first() is not None:
+            # A username the person chose, taken meanwhile by an acceptance or a sign-up at the same moment: said in
+            # sign-up's words for the same race (one of the two wins, the other is told nothing more). Another
+            # conflict (an address taken meanwhile) keeps the acceptance's own answer.
+            raise HTTPException(status_code=400, detail=CHOSEN_USERNAME_RACE_WORDS)
         raise HTTPException(status_code=409, detail="This invitation cannot be completed.")
 
     # (g) Atomic single-use claim: the invite must still be pending. rowcount==1, or nothing happened
@@ -6154,6 +6486,8 @@ async def accept_invite(token: str, payload: InviteAccept, request: Request,
                AccountInvitation.revoked_at.is_(None),
                AccountInvitation.expires_at > now)
         .values(accepted_at=now, accepted_user_id=user.id))
+    from app.core import rollback_markers
+    rollback_markers.mark(db, rollback_markers.INVITATIONS)  # written without the ORM: brought in line at the commit
     if res.rowcount != 1:
         db.rollback()
         _audit_accept_failure(db, prefix, client_ip, reason="claim_lost")
@@ -6165,27 +6499,36 @@ async def accept_invite(token: str, payload: InviteAccept, request: Request,
     # held the link, and could have accepted it themselves), for the two-administrator rule, with the
     # lineage the invitation kept when it was made, so an inviter demoted or deleted since does not
     # shorten it.
-    inviter = db.get(User, inv.created_by) if (role == RoleEnum.ADMIN and inv.created_by) else None
-    if role == RoleEnum.ADMIN:
+    inviter = db.get(User, inv.created_by) if (is_admin_role(role) and inv.created_by) else None
+    if is_admin_role(role):
         _record_admin_grant(db, user, by=inviter, by_name=inviter.username if inviter is not None
                             else "an administrator since deleted", inherited=inv.inviter_lineage)
 
-    # (i) One commit for the whole accept.
+    # (i) The place, taken last under the places' turn, then one commit for the whole accept. The account uses the
+    # place its invitation held: refused only when the active accounts, this one counted, would be more than the
+    # plan allows (an invitation made when invitations held no place).
     try:
+        _enforce_user_cap(db, own="acceptance", written=True, signing_in=True)
         db.commit()
     except IntegrityError:
         db.rollback()
         _audit_accept_failure(db, prefix, client_ip, reason="commit_conflict")
         raise HTTPException(status_code=409, detail="This invitation cannot be completed.")
+    except HTTPException as refused:
+        if refused.status_code == 503:
+            _audit_accept_failure(db, prefix, client_ip, reason="busy")
+            raise
+        _audit_accept_failure(db, prefix, client_ip, reason="user_cap")
+        raise HTTPException(status_code=503, detail="This invitation cannot be completed right now.")
 
     try:
         AuditLogger(db).log_action(
             action="account_invitation_accepted", status="success", user=user, ip_address=client_ip,
             resource_type="account_invitation", resource_id=str(inv.id),
-            details={"username": inv.username, "role": str(user.role), "token_prefix": prefix})
+            details={"username": account_username, "role": str(user.role), "token_prefix": prefix})
     except Exception:
         pass
-    if role == RoleEnum.ADMIN:
+    if is_admin_role(role):
         _announce_admin_granted(db, user, by_name=inviter.username if inviter is not None
                                 else "an administrator since deleted", how="invited")
 
@@ -6194,7 +6537,94 @@ async def accept_invite(token: str, payload: InviteAccept, request: Request,
 
     # Deliberately NOT auto-logged-in and NO token returned: an invitation link sitting in a mail
     # client's history must not become a live session.
-    return {"ok": True, "username": inv.username}
+    return {"ok": True, "username": account_username}
+
+
+# Why a username chosen at an invitation's acceptance is refused (the audit's reason), and what the person is told:
+# the words sign-up uses for a name that is taken.
+# What a chosen username taken at the same moment by another acceptance or a sign-up is told: sign-up's own words for
+# that race (self_signup).
+CHOSEN_USERNAME_RACE_WORDS = "That username or email is already in use."
+
+CHOSEN_USERNAME_WORDS = {
+    "username_not_choosable": "This invitation's username is set: it cannot be chosen.",
+    "username_taken": "That username is already taken.",
+    "username_email_conflict": "That username is already taken.",
+    "username_choice_closed": ("This invitation's username can no longer be chosen: accept it with the username it "
+                               "shows."),
+}
+
+# How many usernames chosen for one invitation may be counted before the choice closes. Each counted answer says
+# whether a name is in use, which the deployment tells nobody else who has no account; past this the invitation is
+# accepted with the username the host drew. Counted in the invitation's row (``username_refusals``), so a restart
+# keeps it and no setting of what is recorded drops it.
+CHOSEN_USERNAME_REFUSALS_MAX = 5
+# The refusals counted wherever the name is judged: those that say a name is in use.
+_CHOSEN_USERNAME_COUNTED = ("username_taken", "username_email_conflict")
+# Where a chosen username is judged (_chosen_username_answer's ``at``): the password acceptance, where a free name
+# makes the account and uses the invitation up, so only a name refused as taken is counted; a provider's start, where
+# a free name is answered with the provider's address and nothing is used up, so every name tried is counted; and
+# the completion through a provider, which judges again the name its start counted.
+CHOSEN_AT_ACCEPTANCE, CHOSEN_AT_START, CHOSEN_AT_COMPLETION = "acceptance", "start", "completion"
+
+
+def _username_choice_closed(inv) -> bool:
+    """Whether the invitation ``inv`` takes no chosen username any more: CHOSEN_USERNAME_REFUSALS_MAX of them were
+    counted."""
+    return (getattr(inv, "username_refusals", None) or 0) >= CHOSEN_USERNAME_REFUSALS_MAX
+
+
+def _chosen_username_answer(db, inv, chosen: str, *, at: str = CHOSEN_AT_ACCEPTANCE) -> Optional[str]:
+    """Why ``chosen`` cannot replace the username of the invitation ``inv`` (a key of CHOSEN_USERNAME_WORDS), or
+    None: what every place that takes a chosen username asks, ``at`` it (CHOSEN_AT_ACCEPTANCE, CHOSEN_AT_START or
+    CHOSEN_AT_COMPLETION). At the acceptance and at a provider's start, an invitation whose choice has closed
+    (_username_choice_closed) is answered so before the name is judged: the name is not looked up, so a free name and
+    a taken one then get the same answer. At the completion the name is the one its start counted, and it is judged
+    whatever the count says now. A name refused as taken is counted on the invitation, and at a provider's start every
+    name tried is, in an UPDATE committed before the answer; nothing of the caller's is pending then (each caller
+    judges the name before it writes anything), and the caller's own rollback afterwards does not undo it. Requests
+    at the same moment may each be judged on a count read before the others added theirs, so a few more names than
+    the limit can be judged; every one is still counted."""
+    if at not in (CHOSEN_AT_ACCEPTANCE, CHOSEN_AT_START, CHOSEN_AT_COMPLETION):
+        raise ValueError(at)
+    if not getattr(inv, "username_drawn", None):
+        return "username_not_choosable"
+    if at != CHOSEN_AT_COMPLETION and _username_choice_closed(inv):
+        return "username_choice_closed"
+    why = _chosen_username_refusal(db, inv, chosen)
+    if at == CHOSEN_AT_START or why in _CHOSEN_USERNAME_COUNTED:
+        from sqlalchemy import func
+        from app.core.models import AccountInvitation
+        counted = func.coalesce(AccountInvitation.username_refusals, 0) + 1      # a row from before the column: 0
+        (db.query(AccountInvitation).filter(AccountInvitation.id == inv.id)
+         .update({AccountInvitation.username_refusals: counted}, synchronize_session=False))
+        db.commit()
+    return why
+
+
+def _chosen_username_refusal(db, inv, chosen: str) -> Optional[str]:
+    """Why ``chosen`` cannot replace the username of the invitation ``inv`` at its acceptance (a key of
+    CHOSEN_USERNAME_WORDS), or None. Only an invitation whose username the host drew (``username_drawn``) takes one;
+    the rules are sign-up's (the form, InviteAccept and SsoStartRequest, read it as SignupRequest does): no account
+    has that username, compared byte for byte as sign-in compares it, nor that address; and, as the host's own
+    invitations are held, no other invitation still waiting has it. The drawn name of an invitation accepted under
+    another name is free again: it was random, and names nobody (the host's answer that gave it said what the
+    invitation was for, and tooling that kept it reads the account by its address or asks again). The name alone is
+    judged here: every place that takes one asks through _chosen_username_answer, which counts and closes."""
+    from app.core.email_identity import email_in_use
+    from app.core.models import AccountInvitation
+    if not getattr(inv, "username_drawn", None):
+        return "username_not_choosable"
+    if db.query(User.id).filter(User.username == chosen).first() is not None:
+        return "username_taken"
+    if email_in_use(db, chosen):
+        return "username_email_conflict"
+    now = datetime.utcnow()
+    other = (db.query(AccountInvitation.id)
+             .filter(AccountInvitation.username == chosen, AccountInvitation.id != inv.id,
+                     AccountInvitation.revoked_at.is_(None), AccountInvitation.accepted_at.is_(None),
+                     AccountInvitation.expires_at > now).first())
+    return "username_taken" if other is not None else None
 
 
 @app.get("/auth/policy")
@@ -6498,7 +6928,7 @@ def _reset_link_refusal(db: Session, r, target, *, lock: bool = False) -> Option
     last-administrator guard locks administrators): a promotion or demotion in progress finishes before
     they are read, and one that starts later waits until the link has been used."""
     from app.core import account_authority
-    from app.core.endpoint_permissions import endpoint_permission_denial
+    from app.core.endpoint_permissions import holds_groups_by_standing
     if not _reset_link_made_by_other(r):
         return None
     if lock:
@@ -6510,7 +6940,9 @@ def _reset_link_refusal(db: Session, r, target, *, lock: bool = False) -> Option
     else:
         maker = (db.query(User).filter(User.id == r.created_by).first()
                  if r.created_by is not None else None)
-    may_manage = maker is not None and endpoint_permission_denial(db, maker, "USER_MANAGE") is None
+    # The maker as they stand, not the power of the request that uses the link: a link an administrator made
+    # stands on whichever surface it is opened.
+    may_manage = maker is not None and holds_groups_by_standing(db, maker, "USER_MANAGE")
     return account_authority.link_refusal(maker, target, maker_may_manage_users=may_manage)
 
 
@@ -6840,6 +7272,11 @@ def _make_credential_change(db, kind, target, payload, *, actor_id, actor_name, 
         target.updated_at = datetime.now(timezone.utc)
         return {"old_email": old_email, "new_email": new_email}
     if kind == cc.SSH_KEY:
+        # An approval of a key asked for before the deployment took a profile that offers no SFTP adds nothing
+        # (app/core/deployment_profile.py).
+        from app.core import deployment_profile
+        if deployment_profile.sftp_closed():
+            raise HTTPException(status_code=403, detail=deployment_profile.SFTP_OFF)
         from app.core.models import UserSSHKey
         if db.query(UserSSHKey.id).filter(UserSSHKey.user_id == target.id,
                                           UserSSHKey.fingerprint == payload["fingerprint"]).first():
@@ -7403,7 +7840,7 @@ def _set_role(db, user, new_role, *, actor) -> list:
             details={"target_username": user.username, "old_role": old_role,
                      "new_role": getattr(new_role, "value", new_role), "removed": change["removed"],
                      "added": change["added"], "kept": change["kept"]}))
-    if old_role == RoleEnum.ADMIN.value:
+    if is_admin_role(old_role):
         # No longer an administrator: the account's password rule follows its providers again
         # (app/core/sso_only.py). Decided on the role as set here, which that settling leaves as set.
         from app.core import sso_only
@@ -8202,7 +8639,26 @@ async def self_signup(payload: SignupRequest, request: Request, db: Session = De
     rate-limited per IP AND per attempted username (both fail-closed), email domain-gated + ASCII-only,
     audited on every processed outcome (throttle 429/503 rejections are deliberately not audited, to
     avoid audit-row amplification during an attack). The account is NOT signed in — success returns to
-    the login page (mirrors invitation accept)."""
+    the login page (mirrors invitation accept).
+
+    A lock held for longer than the sign-up waits for it, wherever it waited (the username or the address another
+    sign-up or an acceptance is writing at the same moment: the account's insert waits on its unique index), is
+    answered busy as the places' turn is: 503 with the wait, in the sign-in's words (app/services/sign_in.py busy),
+    the transaction rolled back so nothing is written, and the failure recorded."""
+    from sqlalchemy.exc import OperationalError
+    try:
+        return await _self_signup(payload, request, db)
+    except OperationalError as waited:
+        if getattr(getattr(waited, "orig", None), "pgcode", None) != LOCK_WAIT_RAN_OUT:
+            raise
+        from app.services import sign_in
+        db.rollback()
+        _audit_signup_failure(db, payload.username, get_client_ip(request), reason="busy")
+        raise sign_in.busy() from waited
+
+
+async def _self_signup(payload: SignupRequest, request: Request, db: Session):
+    """self_signup's work, with the session it was given."""
     import time as _t
     from app.core.models import RoleEnum, User
     from app.core.email_identity import normalize_email, email_in_use
@@ -8278,7 +8734,8 @@ async def self_signup(payload: SignupRequest, request: Request, db: Session = De
 
     # (e) Plan cap. _enforce_user_cap's message names the exact user count and plan cap — fine for an
     # authenticated admin, but on this PUBLIC surface it would hand anonymous visitors a recon oracle.
-    # Swap it for a generic answer.
+    # Swap it for a generic answer. Judged here, before the password is hashed; taken under the places' turn
+    # before the commit below.
     try:
         _enforce_user_cap(db)
     except HTTPException:
@@ -8309,12 +8766,20 @@ async def self_signup(payload: SignupRequest, request: Request, db: Session = De
 
     grant_default_permissions_for_role(str(user.id), user.role, db, commit=False)
 
+    # The place, taken last under the places' turn and held to the commit: a second sign-up meanwhile counts this one.
     try:
+        _enforce_user_cap(db, written=True, signing_in=True)
         db.commit()
     except IntegrityError:
         db.rollback()
         _audit_signup_failure(db, uname, client_ip, reason="commit_conflict")
         raise HTTPException(status_code=409, detail="Account could not be created. Please try again.")
+    except HTTPException as refused:
+        if refused.status_code == 503:
+            _audit_signup_failure(db, uname, client_ip, reason="busy")
+            raise
+        _audit_signup_failure(db, uname, client_ip, reason="user_cap")
+        raise HTTPException(status_code=503, detail="Sign-ups are not available right now.")
 
     try:
         AuditLogger(db).log_action(
@@ -8550,10 +9015,9 @@ def _resolved_download_sink(request: Request, db: Session, user: User) -> dict:
     uvicorn saw plain HTTP. Loopback counts too, in every form the browsers accept (see
     :func:`_is_loopback_host`): they treat it as trustworthy.
     """
-    from app.core.models import SystemSetting, UserPreference
+    from app.core.models import UserPreference
 
-    row = db.query(SystemSetting).filter(SystemSetting.key == _SETTINGS_KEY).first()
-    org_policy = (row.value or {}).get("download_sink_policy") if row else None
+    org_policy = settings_store.global_settings(db).get("download_sink_policy")
 
     pref_row = db.query(UserPreference).filter(UserPreference.user_id == user.id).first()
     user_pref = (pref_row.preferences or {}).get("download_sink") if pref_row else None
@@ -8586,14 +9050,24 @@ async def get_zk_enabled(
           option instead of surfacing a create error.
       - file_expiry_enforced: whether this server deletes files when their expiry
           passes (ENFORCE_FILE_EXPIRY), so the UI does not promise a deletion an
-          operator has postponed."""
+          operator has postponed.
+      - entitled: whether the caller's account includes zero-knowledge vaults
+          (app/core/account_limits.py); left out for a temporary credential, which
+          reads only whether it may make one. zero_knowledge_enabled and must_use_zk are
+          this caller's (folded with it); the plan_* fields, max_zk_vaults and
+          zk_vault_count stay the deployment's, as the Settings page and the host's
+          zk-status read them."""
     allowed = _allowed_vault_types()
     zk_allowed = "zero_knowledge" in allowed
+    entitled = _zk_entitled(db, current_user)
     return {
         # Effective creatable state: ZK is offered only when both the plan/toggle enable
-        # it AND the allowlist permits it.
-        "zero_knowledge_enabled": _zk_enabled(db) and zk_allowed,
-        "must_use_zk": zk_allowed and _user_must_use_zk(db, current_user),
+        # it AND the allowlist permits it, and to a caller whose account includes it.
+        "zero_knowledge_enabled": _zk_enabled(db) and zk_allowed and entitled,
+        "must_use_zk": zk_allowed and entitled and _user_must_use_zk(db, current_user),
+        # The account's own extra: never to a temporary credential, which reads only whether it may make one
+        # (zero_knowledge_enabled), not what its owner's account includes.
+        **({} if account_limits.temporary(current_user) else {"entitled": entitled}),
         "plan_zero_knowledge": bool(settings.plan_zero_knowledge),
         # Whether the PLAN itself mandates zero-knowledge (Enterprise tier) — distinct from
         # the local admin 'force_zero_knowledge' toggle. Lets the Settings page show that the
@@ -8721,6 +9195,12 @@ async def mint_device_sync_credential_endpoint(
     key to PIN are returned together, so the device path needs no separate GET /sftp/host-key call
     (that endpoint is behind get_current_user, which a device principal cannot reach)."""
     from app.sftp.host_key import load_host_key
+    from app.core import deployment_profile
+
+    # A deployment that offers no SFTP answers before it looks for a host key (the mint refuses too).
+    if deployment_profile.sftp_closed():
+        raise HTTPException(status_code=403, detail={"reason": "sftp-not-offered",
+                                                     "message": deployment_profile.SFTP_OFF})
 
     # Read the host key FIRST and FAIL CLOSED if it is unavailable: never issue a credential whose
     # host key the desktop cannot pin — that would force a blind trust-on-first-use. Doing this
@@ -8783,6 +9263,8 @@ async def device_sync_preflight_endpoint(
     """A Device-Bearer "can I sync right now?" pre-flight: a typed answer about the CALLING device
     ONLY, so the desktop can decide -- before it attempts a mint -- whether to proceed, wait, back
     off, or ask for a grant, turning today's untyped mint-time 500 into a named 'server-not-ready'.
+    A deployment that offers no SFTP answers 'sftp-not-offered' with the mint's own message, ahead of
+    everything else (AuthService.device_sync_preflight holds the order).
 
     Non-enumerating BY CONSTRUCTION: it depends on get_current_device_principal, so an absent,
     malformed, unknown, foreign, or retired-past-grace secret meets the SAME 401 as every other
@@ -9416,6 +9898,17 @@ async def login(
         if login_request.username.startswith("temp_"):
             if pending is not None:
                 raise InvalidCredentialsError("Invalid username or password")
+            # The administration on demand takes sign-ins only from the accounts app/core/admin_run.py may_sign_in
+            # admits, never a temporary credential: one is refused like a wrong one, before it is checked, so a
+            # single-use credential is not spent here.
+            from app.core import admin_run as _admin_run
+            if _admin_run.signs_in_managers_only():
+                raise InvalidCredentialsError("Invalid username or password")
+            # Nor does a deployment that offers no SFTP, whose temporary credentials sign in nowhere
+            # (app/core/deployment_profile.py).
+            from app.core import deployment_profile as _profile_now
+            if _profile_now.sftp_closed():
+                raise InvalidCredentialsError("Invalid username or password")
             # Authenticate as temporary credential
             user, session_token = await run_offloaded(
                 auth_service.authenticate_temporary_credential,
@@ -9554,6 +10047,15 @@ def _temp_session_end(db, user) -> Optional[str]:
     return (min(ends).replace(microsecond=0).isoformat() + "Z") if ends else None
 
 
+def _serving_admin_on_demand() -> bool:
+    """Whether this process is the administration's own, where it is served on demand only (app/api/admin_server.py):
+    the web app it serves is there for a time-limited run of the administration, and offers no first-run welcome tour
+    there (static/js/welcome-tour.js)."""
+    from app.core import surfaces as surfaces_here
+    return surfaces_here.deployment_mode() == surfaces_here.ON_DEMAND \
+        and surfaces_here.current_surface() == surfaces_here.ADMIN
+
+
 @app.get("/auth/session")
 async def get_session_access(
     current_user: User = Depends(get_current_user),
@@ -9565,33 +10067,33 @@ async def get_session_access(
     scope permits, so the sidebar can hide pages the credential cannot use
     (fail-closed) instead of showing empty, 403-ing pages. The check mirrors
     require_endpoint_permission for a temp session EXACTLY: a section is granted
-    only if temp_session_allows_group() AND (the creating user is an admin OR the
-    creating user actually holds that endpoint group) — otherwise the nav would
-    advertise a page whose endpoints still 403. Only dashboard / vaults / temp-creds
-    are ever grantable to a temp credential; monitor / users / groups / settings are
-    admin surfaces (GROUP_PAGE '__deny__').
+    only if temp_session_allows_group() AND the creating user holds that endpoint group
+    as a request judges it (holds_groups: every group where administrator power applies,
+    the user role's defaults for an administrator's account where it does not, else the
+    groups granted) — otherwise the nav would advertise a page whose endpoints still 403.
+    Only dashboard / vaults / temp-creds are ever grantable to a temp credential;
+    monitor / users / groups / settings are admin surfaces (GROUP_PAGE '__deny__').
 
     Non-scoped sessions (regular users, admins, and legacy unscoped temp creds)
     return accessible_sections=null and keep their normal role/permission nav.
+
+    ``administration_elsewhere``: for an administrator's own session where the administration is not served to this
+    request, why (``own_address``: the user surface; ``not_from_here``: outside the access rule), else null; with
+    ``own_address``, ``admin_surface_url`` when ADMIN_SURFACE_URL is set.
     """
     from app.core.temp_scope import is_scoped, temp_session_allows_group
     scoped = is_scoped(current_user)
     sections = None
     if scoped:
-        # The creating user must also hold the group (unless admin) — same clamp
-        # require_endpoint_permission applies at request time.
-        creator_groups = None
-        if current_user.role != RoleEnum.ADMIN:
-            from app.core.models import UserEndpointPermission as UEP
-            creator_groups = {
-                row[0] for row in db.query(UEP.endpoint_group)
-                .filter(UEP.user_id == current_user.id).all()
-            }
+        # The creating user must also hold the group: the clamp require_endpoint_permission applies at request time
+        # (holds_groups), so an administrator's account where the administration is not served holds the user
+        # role's defaults here as it does there, whatever grants it keeps.
+        from app.core.endpoint_permissions import holds_groups
 
         def _grants(group: str) -> bool:
             if not temp_session_allows_group(current_user, group, {}):
                 return False
-            return creator_groups is None or group in creator_groups
+            return holds_groups(db, current_user, group)
 
         sections = [
             section
@@ -9607,7 +10109,16 @@ async def get_session_access(
         "is_scoped_temp": scoped,
         "role": current_user.role.value if current_user.role is not None else None,
         "accessible_sections": sections,
+        "admin_on_demand": _serving_admin_on_demand(),
     }
+    # An administrator's account where the administration is not served to this request: why (the web app says so
+    # in a line), and on the user surface the administration's own address when ADMIN_SURFACE_URL names one. Only
+    # ever told to such an account: nobody else learns the address.
+    from app.core import admin_power as power_here
+    elsewhere = power_here.administration_elsewhere(current_user)
+    resp["administration_elsewhere"] = elsewhere
+    if elsewhere == power_here.ON_ITS_OWN_ADDRESS and settings.admin_surface_url:
+        resp["admin_surface_url"] = settings.admin_surface_url
     if resp["is_temp_session"]:
         # When the credential itself ends: the page warns before that, and offers no renewal.
         resp["temp_ends_at"] = _temp_session_end(db, current_user)
@@ -9650,6 +10161,10 @@ async def create_temp_credentials(
     override the configured default lifetime. When omitted, the server defaults
     are used.
     """
+    # A personal deployment offers no SFTP, and a temporary credential is one (app/core/deployment_profile.py).
+    from app.core import deployment_profile
+    if deployment_profile.sftp_closed():
+        raise HTTPException(status_code=403, detail=deployment_profile.NO_TEMPORARY_CREDENTIALS)
     auth_service = AuthService(db)
     audit_logger = AuditLogger(db)
     client_ip = get_client_ip(request)
@@ -9752,39 +10267,36 @@ async def create_temp_credentials(
 async def list_temp_credentials(
     request: Request,
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    page: Optional[Page] = Depends(page_of),
 ) -> Response:
     """
-    List all temporary credentials for the current user (admin can see all).
-    Now includes decrypted password for active credentials within validity window.
-    Also includes active session information for each credential.
-    
+    List all temporary credentials for the current user (admin can see all), newest first.
+    Also includes active session information for each credential. With ``limit`` a page of them
+    (app/core/paging.py): ``{"credentials": [...], "total", "skip", "limit"}``.
+
     Performance: Supports ETag caching to reduce redundant data transfer.
     Returns 304 Not Modified when data unchanged.
     """
+    page = paging.asked(page)
     from app.core.models import TemporaryCredential, ActiveSession
     from datetime import datetime
     from app.core import temp_cred_slot
-    
+
     # A temp session (scoped OR legacy NULL-scope) sees only the credentials IT created —
     # never the whole deployment's, even though a NULL-scope temp cred keeps the admin role.
     # A degraded temp session whose cred id could not be loaded fails closed (empty).
     # Otherwise: admins see all, users see their own.
+    query = db.query(TemporaryCredential)
     if getattr(current_user, '_is_temp_session', False):
         _my_cred_id = getattr(current_user, '_temp_cred_id', None)
-        temp_creds = (
-            db.query(TemporaryCredential).filter(
-                TemporaryCredential.created_by_temp_credential_id == _my_cred_id
-            ).order_by(TemporaryCredential.created_at.desc()).all()
-            if _my_cred_id is not None else []
-        )
-    elif current_user.role == RoleEnum.ADMIN:
-        temp_creds = db.query(TemporaryCredential).order_by(TemporaryCredential.created_at.desc()).all()
-    else:
-        temp_creds = db.query(TemporaryCredential).filter(
-            TemporaryCredential.user_id == current_user.id
-        ).order_by(TemporaryCredential.created_at.desc()).all()
-    
+        query = (query.filter(TemporaryCredential.created_by_temp_credential_id == _my_cred_id)
+                 if _my_cred_id is not None else query.filter(sqlalchemy.false()))
+    elif not acts_as_admin(current_user):
+        query = query.filter(TemporaryCredential.user_id == current_user.id)
+    query = query.order_by(TemporaryCredential.created_at.desc(), TemporaryCredential.id)
+    temp_creds, total = paging.take(query, page) if page is not None else (query.all(), None)
+
     result = []
     now = datetime.now(timezone.utc)  # Use timezone-naive to match database
 
@@ -9799,18 +10311,26 @@ async def list_temp_credentials(
         for _d in db.query(Device.id, Device.label).filter(Device.id.in_(_device_ids)).all():
             _device_names[_d.id] = _d.label
 
-    for cred in temp_creds:
-        # Get active sessions for this credential (only those within grace period)
-        from datetime import timedelta
-        grace_minutes = int(os.getenv('TEMP_CRED_SESSION_GRACE_MINUTES', '65'))
-        grace_cutoff = datetime.now(timezone.utc) - timedelta(minutes=grace_minutes)
-        
-        active_sessions = db.query(ActiveSession).filter(
-            ActiveSession.temp_credential_id == cred.id,
-            ActiveSession.is_active == True,
+    # The live sessions of every listed credential (only those within the grace period), and the names of the
+    # accounts the credentials belong to, each in one query rather than one per credential.
+    from datetime import timedelta
+    grace_minutes = int(os.getenv('TEMP_CRED_SESSION_GRACE_MINUTES', '65'))
+    grace_cutoff = datetime.now(timezone.utc) - timedelta(minutes=grace_minutes)
+    _cred_ids = [c.id for c in temp_creds]
+    _sessions_of = {}
+    if _cred_ids:
+        for session in db.query(ActiveSession).filter(
+            ActiveSession.temp_credential_id.in_(_cred_ids),
+            ActiveSession.is_active == True,  # noqa: E712
             ActiveSession.last_activity > grace_cutoff  # Only sessions active within grace period
-        ).all()
-        
+        ).all():
+            _sessions_of.setdefault(session.temp_credential_id, []).append(session)
+    _owner_ids = {c.user_id for c in temp_creds if c.user_id is not None}
+    _owner_names = dict(db.query(User.id, User.username).filter(User.id.in_(_owner_ids)).all()) if _owner_ids else {}
+
+    for cred in temp_creds:
+        active_sessions = _sessions_of.get(cred.id, [])
+
         sessions_data = []
         for session in active_sessions:
             sessions_data.append({
@@ -9821,11 +10341,10 @@ async def list_temp_credentials(
                 'started_at': session.started_at.isoformat() + 'Z',
                 'last_activity': session.last_activity.isoformat() + 'Z'
             })
-        
         item = {
             'id': str(cred.id),
             'temp_username': cred.temp_username,
-            'username': cred.user.username if cred.user else 'Unknown',
+            'username': _owner_names.get(cred.user_id, 'Unknown'),
             'user_id': str(cred.user_id),
             # Append 'Z' to indicate UTC timezone for JavaScript
             'created_at': cred.created_at.isoformat() + 'Z',
@@ -9863,7 +10382,8 @@ async def list_temp_credentials(
     
     # Use conditional response with ETag to reduce traffic
     from app.core.response_hash_utils import handle_conditional_response
-    return handle_conditional_response(request, result)
+    return handle_conditional_response(
+        request, result if page is None else paging.envelope("credentials", result, total, page))
 
 
 
@@ -9895,7 +10415,7 @@ async def get_temp_credential_password(
     # non-admin may only read its own credential; a scoped temp session only those it
     # created. Defense-in-depth — retrieve_temp_password currently always returns None,
     # but if that ever changes this endpoint must not become a cross-user password IDOR.
-    if current_user.role != RoleEnum.ADMIN and temp_cred.user_id != current_user.id:
+    if not acts_as_admin(current_user) and temp_cred.user_id != current_user.id:
         raise HTTPException(status_code=403, detail="Access denied")
     _guard_temp_session_cred_mutation(current_user, temp_cred, 'view')
 
@@ -9974,10 +10494,6 @@ def _send_force_closes(items) -> None:
 
 
 _after_commit_work.handler(_FORCE_CLOSE_WORK, _send_force_closes)
-
-
-# The advisory lock class of an account's turn at its sessions ("ST"); the turn at signing in has its own.
-_SESSIONS_TURN_CLASS = 0x5354
 
 
 def _sessions_turn(db, user_id) -> None:
@@ -10163,7 +10679,7 @@ async def deactivate_temp_credential(
         raise HTTPException(status_code=404, detail="Temporary credential not found")
 
     # Users can only deactivate their own, admins can deactivate any
-    if current_user.role != RoleEnum.ADMIN and temp_cred.user_id != current_user.id:
+    if not acts_as_admin(current_user) and temp_cred.user_id != current_user.id:
         raise HTTPException(status_code=403, detail="Access denied")
     _guard_temp_session_cred_mutation(current_user, temp_cred, 'invalidate')
 
@@ -10202,7 +10718,7 @@ async def delete_temp_credential(
         raise HTTPException(status_code=404, detail="Temporary credential not found")
     
     # Users can only delete their own, admins can delete any
-    if current_user.role != RoleEnum.ADMIN and temp_cred.user_id != current_user.id:
+    if not acts_as_admin(current_user) and temp_cred.user_id != current_user.id:
         raise HTTPException(status_code=403, detail="Access denied")
     _guard_temp_session_cred_mutation(current_user, temp_cred, 'clear')
 
@@ -10440,7 +10956,7 @@ def _device_for_account_or_404(db, device_id, current_user):
     device = db.query(Device).filter(Device.id == device_id).first()
     if device is None:
         raise HTTPException(status_code=404, detail="Device not found")
-    if current_user.role != RoleEnum.ADMIN and device.user_id != current_user.id:
+    if not acts_as_admin(current_user) and device.user_id != current_user.id:
         raise HTTPException(status_code=404, detail="Device not found")
     return device
 
@@ -10625,7 +11141,7 @@ async def register_device_endpoint(
     # device cap by a small bounded amount — acceptable for a resource/DoS bound (not a security
     # invariant); strict enforcement would need a per-account lock or a DB constraint.
     cap = getattr(settings, "max_devices_per_user", 0) or 0
-    if cap > 0 and getattr(current_user, "role", None) != RoleEnum.ADMIN:
+    if cap > 0 and not acts_as_admin(current_user):
         active_devices = db.query(Device).filter(
             Device.user_id == current_user.id,
             Device.is_active == True,  # noqa: E712
@@ -10711,9 +11227,7 @@ async def grant_device_vault_endpoint(
     fingerprint = None
     if vault.password_hash:
         _rl_key = f"rate_limit:vault:{vault.id}:{current_user.id}"
-        _rl_limit = rate_limit_settings.effective(
-            "rate_limit_vault_attempts_admin" if current_user.role == RoleEnum.ADMIN
-            else "rate_limit_vault_attempts")
+        _rl_limit = rate_limit_settings.vault_attempts_limit(current_user)
         _rl_window = rate_limit_settings.effective("rate_limit_vault_window_seconds")
         # Shared fail-closed counter: Redis when healthy, the durable DB fallback during a Redis
         # outage — never a skip, which would leave the device password proof unthrottled.
@@ -10799,7 +11313,7 @@ async def terminate_temp_credential_sessions(
         raise HTTPException(status_code=404, detail="Temporary credential not found")
     
     # Users can only terminate sessions for their own credentials, admins can terminate any
-    if current_user.role != RoleEnum.ADMIN and temp_cred.user_id != current_user.id:
+    if not acts_as_admin(current_user) and temp_cred.user_id != current_user.id:
         raise HTTPException(status_code=403, detail="Access denied")
     _guard_temp_session_cred_mutation(current_user, temp_cred, 'invalidate')
 
@@ -10925,36 +11439,44 @@ async def storage_stats(
 # WebSocket Endpoint for Live Monitoring
 # ==============================================================================
 
-def _ws_session_invalid(session_token: str, user_id: str, is_temporary: bool) -> bool:
-    """Re-check, on a LIVE /ws/monitor socket, whether the session still stands, so the socket can be
-    closed promptly (the handshake only validates at CONNECT). Returns True when the socket should be torn
-    down: for exactly the sessions get_current_user refuses (app/core/live_session.py makes its checks), so
-    a logout, an ended or revoked session, a locked or deactivated account, and a temporary credential that
-    was switched off, finished, went idle past its grace or ran out (its validity window or its hard expiry)
-    each close it. A regular session's row can be inactive while the session is valid (superseded by
-    another sign-in, or idle): as for every other request, only `revoked` ends it, and the token's own end
-    (the handler's exp check) ends the socket. Fails OPEN (returns False) on a transient error so a DB blip
-    can't drop every live socket at once; the next cycle re-checks."""
+def _ws_sessions_ended(claims_list) -> list:
+    """Re-check, for every LIVE /ws/monitor socket of this process at once (app/core/live_feed.py asks every
+    CHECK_SECONDS), whether its session still stands, so the socket can be closed promptly (the handshake only
+    validates at CONNECT). For each socket's claims ({"sub", "session_token", "is_temporary"}), True when the socket
+    should be torn down: for exactly the sessions get_current_user refuses (app/core/live_session.py makes its
+    checks), so a logout, an ended or revoked session, a locked or deactivated account, and a temporary credential
+    that was switched off, finished, went idle past its grace or ran out (its validity window or its hard expiry)
+    each close it. A regular session's row can be inactive while the session is valid (superseded by another
+    sign-in, or idle): as for every other request, only `revoked` ends it, and the token's own end ends the socket.
+    One MGET asks the denylist about every socket and one statement the database (live_session.sessions_live).
+    Fails OPEN (nothing ends) on a transient error so a DB blip can't drop every live socket at once; the next
+    cycle re-checks."""
+    claims_list = list(claims_list)
     try:
         from app.core.database import SessionLocal
-        from app.core.live_session import session_is_live
+        from app.core.live_session import sessions_live
+        from app.services.auth_service import denylisted_tokens
+        denylisted = denylisted_tokens([claims.get("session_token") for claims in claims_list])
         db = SessionLocal()
         try:
-            return not session_is_live(db, {"sub": user_id, "session_token": session_token,
-                                            "is_temporary": bool(is_temporary)})
+            return [not live for live in sessions_live(db, claims_list, denylisted)]
         finally:
             db.close()
-    except Exception as e:
-        print(f"[WS] periodic session re-check error (ignored): {e}")
-        return False
+    except Exception as e:  # noqa: BLE001
+        print(f"[WS] periodic session re-check error (ignored): {type(e).__name__}")
+        return [False] * len(claims_list)
 
 
-def _ws_sees_activity(user_id: str, is_temporary: bool) -> bool:
+def _ws_sees_activity(user_id: str, is_temporary: bool, refused: bool = False) -> bool:
     """Whether a live socket's session may receive the Activity signal: an administrator's own
     interactive session, or an auditor's whose right is in force, the same rule as the Activity page
     (app/api/activity_viewer.py). A temporary credential is not, even an administrator's. Fails closed
-    on an error."""
-    if is_temporary:
+    on an error. Never where this process does not serve the administration (app/core/surfaces.py): there the
+    Activity page is not served, and neither is its signal, to an auditor either."""
+    from app.core.admin_power import administration_served_here
+    # ``refused``: the socket came from outside ADMIN_ALLOWED_NETWORKS / ADMIN_ALLOWED_HOSTS. Said explicitly, since
+    # this runs in a thread that does not carry the request's context (app/core/admin_access.py).
+    if is_temporary or refused or not administration_served_here():
         return False
     try:
         from app.core import auditor_rights
@@ -10965,12 +11487,96 @@ def _ws_sees_activity(user_id: str, is_temporary: bool) -> bool:
             user = db.query(_U).filter(_U.id == uuid.UUID(str(user_id))).first()
             if user is None:
                 return False
-            return user.role == RoleEnum.ADMIN or auditor_rights.auditor_live(db, user).live
+            return acts_as_admin(user) or auditor_rights.auditor_live(db, user).live
         finally:
             db.close()
     except Exception as e:  # noqa: BLE001
         print(f"[WS] activity access check failed (no signal): {type(e).__name__}")
         return False
+
+
+def _ws_handshake_check(session_token, is_temporary, user_id):
+    """The /ws/monitor handshake's checks of a token whose signature and end were verified, with
+    get_current_user's answers: the token is not denylisted, its session row stands (for a temporary credential,
+    an active one within its grace, whose credential is still in force), and the account is active and not
+    locked. Raises ValueError with the words the client is told; returns the temporary credential's id (None
+    for an ordinary session). Blocking (Redis and SQL): the handshake runs it in a thread, off the event loop."""
+    temporary_credential_id = None
+    from app.core.database import SessionLocal
+    from app.services.auth_service import is_token_denylisted, admin_locked
+    from app.core.models import ActiveSession as _WsAS, User as _WsUser
+    _wsdb = SessionLocal()
+    try:
+        if is_token_denylisted(session_token):
+            raise ValueError("Session terminated")
+        if not is_temporary:
+            _rev = _wsdb.query(_WsAS.revoked).filter(
+                _WsAS.session_token == hash_session_token(session_token)
+            ).first()
+            # One security answer, matching get_current_user: reject a token whose session row
+            # is ABSENT (fail closed) as well as one marked revoked. Every regular login
+            # inserts a session row, so a missing row means it was deleted or never existed —
+            # the handshake must not stream the fleet feed to it.
+            if _rev is None or _rev[0]:
+                raise ValueError("Session terminated")
+        else:
+            # Temp sessions: full parity with get_current_user, which bounds a temp session
+            # by an ACTIVE session row, the inactivity grace window, AND the credential's own
+            # deactivate_at/expires_at lifetime -- and fails CLOSED if the backing credential
+            # row is gone. Invalidating/deleting the credential flips ActiveSession.is_active
+            # to False (see _revoke_sessions); a credential minted with a validity window
+            # shorter than the token's life is refused past deactivate_at even while its
+            # session row is still nominally active. None of this denylists the token, so the
+            # handshake must re-derive it here rather than trust signature+exp alone.
+            # A personal deployment offers no temporary credential (app/core/deployment_profile.py).
+            from app.core import deployment_profile as _ws_profile
+            if _ws_profile.sftp_closed():
+                raise ValueError("Session terminated")
+            from app.core.models import TemporaryCredential as _WsTC
+            from datetime import timedelta as _wstd
+            _sess = _wsdb.query(_WsAS.last_activity, _WsAS.temp_credential_id).filter(
+                _WsAS.session_token == hash_session_token(session_token),
+                _WsAS.is_active == True,  # noqa: E712
+            ).first()
+            if _sess is None:
+                raise ValueError("Session terminated")
+            _grace = int(os.getenv("TEMP_CRED_SESSION_GRACE_MINUTES", "65"))
+            _cutoff = datetime.now(timezone.utc) - _wstd(minutes=_grace)
+            _la = _sess[0]
+            if _la is not None and _la.tzinfo is None:
+                _la = _la.replace(tzinfo=timezone.utc)
+            if _la is not None and _la < _cutoff:
+                raise ValueError("Session terminated")
+            # Fail closed: an active session whose backing credential row is gone must not
+            # authorize (it would otherwise run unscoped).
+            _tc = _wsdb.query(
+                _WsTC.deactivate_at, _WsTC.expires_at, _WsTC.slot_released_at, _WsTC.is_active
+            ).filter(_WsTC.id == _sess[1]).first()
+            if _tc is None:
+                raise ValueError("Session terminated")
+            temporary_credential_id = _sess[1]
+            # A credential whose connection has FINISHED (slot released on close) is
+            # done: the live-monitor socket must not open for it even within validity.
+            # Nor for one switched off: a switch-off that commits while its sign-in is
+            # still under way can leave that session's row active (live_session's
+            # checks refuse it too: the same answer, held case by case in
+            # tests/test_live_session.py).
+            if _tc[2] is not None or not _tc[3]:
+                raise ValueError("Session terminated")
+            _now = datetime.now(timezone.utc)
+            for _lim in (_tc[0], _tc[1]):
+                if _lim is None:
+                    continue
+                if _lim.tzinfo is None:
+                    _lim = _lim.replace(tzinfo=timezone.utc)
+                if _now > _lim:
+                    raise ValueError("Session terminated")
+        _wsuser = _wsdb.query(_WsUser).filter(_WsUser.id == uuid.UUID(user_id)).first()
+        if not _wsuser or not _wsuser.is_active or admin_locked(_wsuser):
+            raise ValueError("Account inactive or locked")
+    finally:
+        _wsdb.close()
+    return temporary_credential_id
 
 
 @app.websocket("/ws/monitor")
@@ -10989,16 +11595,15 @@ async def websocket_monitor_endpoint(websocket: WebSocket):
     the session cookie's when the cookie holds that session (app/core/session_cookie.py: socket_token).
     """
     import asyncio
-    from app.core.database import monitor_redis_client
-    from app.core.monitor_feed import MonitorFeed, SOCKET_REFUSED_CLOSE, SOCKET_SLOTS, TOO_MANY_SOCKETS, slot_key
-    import time as _ws_time
+    from app.core import live_feed as _live_feed
+    from app.core.monitor_feed import SOCKET_REFUSED_CLOSE, SOCKET_SLOTS, TOO_MANY_SOCKETS, slot_key
 
     # Accept the WebSocket connection
     await websocket.accept()
     # What this socket's place is counted against, once it holds one (given back in the finally below), and the
-    # socket's subscription, which a temporary credential's socket never has.
+    # socket as the process's live sockets hold it (left in the finally below).
     slot_of = None
-    feed = None
+    live = member = None
     temporary_credential_id = None
 
     try:
@@ -11060,72 +11665,10 @@ async def websocket_monitor_endpoint(websocket: WebSocket):
             token_exp = payload.get("exp")
             if not session_token:
                 raise ValueError("Invalid token payload")
-            from app.core.database import SessionLocal
-            from app.services.auth_service import is_token_denylisted, admin_locked
-            from app.core.models import ActiveSession as _WsAS, User as _WsUser
-            _wsdb = SessionLocal()
-            try:
-                if is_token_denylisted(session_token):
-                    raise ValueError("Session terminated")
-                if not is_temporary:
-                    _rev = _wsdb.query(_WsAS.revoked).filter(
-                        _WsAS.session_token == hash_session_token(session_token)
-                    ).first()
-                    # One security answer, matching get_current_user: reject a token whose session row
-                    # is ABSENT (fail closed) as well as one marked revoked. Every regular login
-                    # inserts a session row, so a missing row means it was deleted or never existed —
-                    # the handshake must not stream the fleet feed to it.
-                    if _rev is None or _rev[0]:
-                        raise ValueError("Session terminated")
-                else:
-                    # Temp sessions: full parity with get_current_user, which bounds a temp session
-                    # by an ACTIVE session row, the inactivity grace window, AND the credential's own
-                    # deactivate_at/expires_at lifetime -- and fails CLOSED if the backing credential
-                    # row is gone. Invalidating/deleting the credential flips ActiveSession.is_active
-                    # to False (see _revoke_sessions); a credential minted with a validity window
-                    # shorter than the token's life is refused past deactivate_at even while its
-                    # session row is still nominally active. None of this denylists the token, so the
-                    # handshake must re-derive it here rather than trust signature+exp alone.
-                    from app.core.models import TemporaryCredential as _WsTC
-                    from datetime import timedelta as _wstd
-                    _sess = _wsdb.query(_WsAS.last_activity, _WsAS.temp_credential_id).filter(
-                        _WsAS.session_token == hash_session_token(session_token),
-                        _WsAS.is_active == True,  # noqa: E712
-                    ).first()
-                    if _sess is None:
-                        raise ValueError("Session terminated")
-                    _grace = int(os.getenv("TEMP_CRED_SESSION_GRACE_MINUTES", "65"))
-                    _cutoff = datetime.now(timezone.utc) - _wstd(minutes=_grace)
-                    _la = _sess[0]
-                    if _la is not None and _la.tzinfo is None:
-                        _la = _la.replace(tzinfo=timezone.utc)
-                    if _la is not None and _la < _cutoff:
-                        raise ValueError("Session terminated")
-                    # Fail closed: an active session whose backing credential row is gone must not
-                    # authorize (it would otherwise run unscoped).
-                    _tc = _wsdb.query(
-                        _WsTC.deactivate_at, _WsTC.expires_at, _WsTC.slot_released_at
-                    ).filter(_WsTC.id == _sess[1]).first()
-                    if _tc is None:
-                        raise ValueError("Session terminated")
-                    temporary_credential_id = _sess[1]
-                    # A credential whose connection has FINISHED (slot released on close) is
-                    # done: the live-monitor socket must not open for it even within validity.
-                    if _tc[2] is not None:
-                        raise ValueError("Session terminated")
-                    _now = datetime.now(timezone.utc)
-                    for _lim in (_tc[0], _tc[1]):
-                        if _lim is None:
-                            continue
-                        if _lim.tzinfo is None:
-                            _lim = _lim.replace(tzinfo=timezone.utc)
-                        if _now > _lim:
-                            raise ValueError("Session terminated")
-                _wsuser = _wsdb.query(_WsUser).filter(_WsUser.id == uuid.UUID(user_id)).first()
-                if not _wsuser or not _wsuser.is_active or admin_locked(_wsuser):
-                    raise ValueError("Account inactive or locked")
-            finally:
-                _wsdb.close()
+            # The checks read Redis and the database: in a thread, so a slow answer holds this socket and
+            # nothing else on the event loop.
+            temporary_credential_id = await asyncio.get_running_loop().run_in_executor(
+                None, _ws_handshake_check, session_token, is_temporary, user_id)
 
         except ValueError as e:
             # Our own controlled auth-status messages (invalid payload / session terminated /
@@ -11168,104 +11711,81 @@ async def websocket_monitor_endpoint(websocket: WebSocket):
         # What this connection receives is decided per frame by app/core/socket_frames.py: the Activity
         # signal only for an administrator's own session, nudges and sign-in frames only for the
         # account they belong to, and nothing of the kind for a temporary credential. Whether the
-        # session may open the Activity page is re-checked with the session itself (below), so a
-        # demoted administrator stops receiving the signal.
+        # session may open the Activity page is re-checked with the session itself (app/core/live_feed.py),
+        # so a demoted administrator stops receiving the signal.
         from app.core import socket_frames as _socket_frames
+        from app.core import admin_access as _access
+        # Outside the rule: as the gate marked it, or as the rule judges its address and host now. The rule changes
+        # while the socket lives (an administrator's narrowing applies at once), so each re-check judges it again
+        # (judge_outside below); once outside, it stays outside.
+        _refused_outside = _access.request_refused() or _access.socket_refused(websocket)
         viewer = _socket_frames.Viewer(
             user_id=str(user_id), is_temporary=bool(is_temporary),
             sees_activity=await asyncio.get_event_loop().run_in_executor(
-                None, _ws_sees_activity, user_id, is_temporary))
+                None, _ws_sees_activity, user_id, is_temporary, _refused_outside))
 
-        # Subscribe to the Redis channels. Every call on the subscription goes through the feed, one at a time,
-        # and its own client (app/core/monitor_feed.py). A temporary credential's socket receives no frame of
-        # either channel (socket_frames.frame_for), so it subscribes to nothing and holds no connection. It answers
-        # keep-alives and closes when its session ends as get_current_user would end it (revoked or no longer
-        # active, idle past its grace, its credential switched off, finished or run out, its account locked), or
-        # when its token ends.
-        if not is_temporary:
-            feed = MonitorFeed(monitor_redis_client(), _socket_frames.CHANNELS)
-            await asyncio.get_event_loop().run_in_executor(None, feed.subscribe)
-        
+        # The process's live sockets share one Redis subscription, which forwards each socket its own frames, and one
+        # session check every five seconds, which closes each socket whose session get_current_user would refuse
+        # (signed out, revoked, its account locked or deactivated; a temporary credential's session no longer
+        # active, idle past its grace, or its credential switched off, finished or run out); the socket also closes
+        # at its token's end (app/core/live_feed.py). A temporary credential's socket receives no frame of either
+        # channel (socket_frames.frame_for), so it is given none and does not wait for the subscription; it answers
+        # keep-alives and closes as every socket does.
+        live = _live_feed.for_this_loop(sessions_ended=_ws_sessions_ended, sees_activity=_ws_sees_activity,
+                                        judge_outside=_access.socket_refused)
+        member = live.join(websocket, viewer, session_token=session_token, user_id=str(user_id),
+                           is_temporary=bool(is_temporary), refused_outside=_refused_outside, ends_at=token_exp)
+        if member.receives and not await live.subscribed():
+            raise RuntimeError("the live sockets' subscription is not standing")
+
         # Create tasks for sending and receiving
         async def send_events():
-            """Forward Redis pub/sub events to WebSocket client."""
-            # The handshake validates the session once; this socket is now app-wide and long-lived
-            # (its whole session, up to the token's exp), so re-check revocation periodically and tear
-            # it down promptly when the session is logged out / terminated / locked. Without this a
-            # revoked session (an admin's, streaming the whole fleet feed) would keep receiving events
-            # until natural expiry, and the "terminate sessions" control would not cut the live socket.
-            nonlocal viewer
-            # Re-checked every five seconds by the clock: a loop takes about a tenth of a second when the
-            # executor is free, and much longer when it is busy.
-            checked_at = _ws_time.monotonic()
+            """Forward this socket's frames to the WebSocket client, until the socket is to close."""
             while True:
+                frame = await member.next_frame()
+                if frame is None:
+                    return
                 try:
-                    # The token's own end closes the socket, whatever the session's row says.
-                    if token_exp and _ws_time.time() >= token_exp:
-                        break
-                    if _ws_time.monotonic() - checked_at >= 5:
-                        checked_at = _ws_time.monotonic()
-                        revoked = await asyncio.get_event_loop().run_in_executor(
-                            None, _ws_session_invalid, session_token, user_id, is_temporary)
-                        if revoked:
-                            print("[WS] session revoked/terminated; closing live socket")
-                            break
-                        if viewer.sees_activity and not await asyncio.get_event_loop().run_in_executor(
-                                None, _ws_sees_activity, user_id, is_temporary):
-                            viewer = viewer._replace(sees_activity=False)
-                    if feed is None:
-                        # Nothing to forward: wait as long as a poll would, then check again.
-                        await asyncio.sleep(0.11)
-                        continue
-                    # Get message from Redis (non-blocking with timeout)
-                    message = await asyncio.get_event_loop().run_in_executor(None, feed.poll, 0.1)
-
-                    if message and message['type'] == 'message':
-                        # The frame this connection may receive for the message, if any.
-                        frame = _socket_frames.frame_for(viewer, message.get('channel'),
-                                                         json.loads(message['data']))
-                        if frame is not None:
-                            await websocket.send_json(frame)
-
-                    await asyncio.sleep(0.01)  # Small delay to prevent busy loop
-
+                    await websocket.send_json(frame)
                 except Exception as e:
-                    print(f"Error forwarding event: {e}")
-                    break
-        
+                    print(f"Error forwarding event: {type(e).__name__}")
+                    return
+
         async def receive_messages():
             """Receive messages from WebSocket client (for keepalive/commands)."""
             while True:
                 try:
                     data = await websocket.receive_json()
-                    
+
                     # Handle ping/pong for keepalive
                     if data.get("type") == "ping":
                         await websocket.send_json({
                             "type": "pong",
                             "timestamp": datetime.now(timezone.utc).isoformat()
                         })
-                    
+
                 except WebSocketDisconnect:
                     break
                 except Exception as e:
                     print(f"Error receiving message: {e}")
                     break
-        
+
         # Run both tasks concurrently
         send_task = asyncio.create_task(send_events())
+        # The socket's end (its session's, its token's, or its falling too far behind) stops the sending at once.
+        member.sender = send_task
         receive_task = asyncio.create_task(receive_messages())
-        
+
         # Wait for either task to complete (usually due to disconnect)
         done, pending = await asyncio.wait(
             [send_task, receive_task],
             return_when=asyncio.FIRST_COMPLETED
         )
-        
+
         # Cancel remaining tasks
         for task in pending:
             task.cancel()
-        
+
     except WebSocketDisconnect:
         print(f"WebSocket disconnected for user {user_id if 'user_id' in locals() else 'unknown'}")
     except Exception as e:
@@ -11283,16 +11803,15 @@ async def websocket_monitor_endpoint(websocket: WebSocket):
         # The socket's slot first, so nothing below can keep it from being given back.
         if slot_of is not None:
             SOCKET_SLOTS.give_back(slot_of)
-        # Cleanup. The task that polled may be cancelled with a poll still running in its thread; the feed's
-        # close waits for that poll, and no later one touches the subscription.
+        # Then its place among the process's live sockets: its last frames, its session check and, with the last
+        # socket that receives frames, the subscription.
+        close_code = 1000
+        if member is not None:
+            close_code = member.close_code
+            live.leave(member)
+
         try:
-            if feed is not None:
-                await asyncio.get_event_loop().run_in_executor(None, feed.close)
-        except Exception:
-            pass
-        
-        try:
-            await websocket.close()
+            await websocket.close(code=close_code)
         except:
             pass
 
@@ -11312,17 +11831,25 @@ async def create_user(
     """
     Create a new user (admin only).
     """
+    # Under the personal profile accounts come only from the host command's invitations
+    # (app/core/deployment_profile.py): refused before any account is read or written (the step-up above is taken
+    # first).
+    from app.core import deployment_profile
+    if deployment_profile.is_personal():
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=deployment_profile.ACCOUNTS_FROM_HOST)
+
     auth_service = AuthService(db)
     audit_logger = AuditLogger(db)
     client_ip = get_client_ip(request)
 
-    # Plan cap on the number of user accounts in this deployment.
+    # Plan cap on the people in this deployment: judged here, before the password is hashed; the place is taken
+    # under the places' turn as the account is written (AuthService.create_user).
     _enforce_user_cap(db)
 
     # Admin password policy (min length + complexity) beyond the model's 8-char floor.
     _validate_password_policy(db, user_create.password)
 
-    is_admin_role = user_create.role == RoleEnum.ADMIN
+    creates_admin = is_admin_role(user_create.role)
 
     def _before_commit(u):
         # The administrator chose its password (app/core/password_origin.py). An administrator account
@@ -11330,7 +11857,7 @@ async def create_user(
         # administrator's approval of its maker's changes.
         from app.core import password_origin
         password_origin.set_by_other(u, current_user.id)
-        if is_admin_role:
+        if creates_admin:
             _record_admin_grant(db, u, by=current_user)
 
     try:
@@ -11348,7 +11875,7 @@ async def create_user(
         grant_default_permissions_for_role(str(new_user.id), new_user.role, db)
         
         audit_logger.log_user_created(new_user, current_user, client_ip)
-        if is_admin_role:
+        if creates_admin:
             _announce_admin_granted(db, new_user, by_name=current_user.username, how="created")
 
         # Optionally send the new account a welcome email (opt-in). Best-effort.
@@ -11363,16 +11890,118 @@ async def create_user(
         )
 
 
+def _load_groups_of(db: Session, users) -> None:
+    """Fill each of ``users``' groups (the view-only User.groups, ordered by name as it is) from one query for all of
+    them, as if each had been loaded, so reading them asks nothing more. One query however many: the relationship's
+    own batched load (selectinload) sends one per 500 accounts."""
+    from sqlalchemy.orm.attributes import set_committed_value
+    from app.core.models import Group, user_groups
+    if not users or not isinstance(db, Session):
+        return      # a stand-in for a session (some tests): each account's groups are read as before
+    held = {u.id: [] for u in users}
+    for user_id, group in (db.query(user_groups.c.user_id, Group)
+                           .join(Group, Group.id == user_groups.c.group_id)
+                           .filter(user_groups.c.user_id.in_(list(held)))
+                           .order_by(Group.name).all()):
+        held[user_id].append(group)
+    for user in users:
+        set_committed_value(user, "groups", held[user.id])
+
+
+USERS_STATUSES = ("active", "inactive", "locked")
+
+
+def _users_narrowed(db, query, *, search=None, role=None, status=None, group_id=None):
+    """GET /users' rows narrowed by the Users page's filters, each in the query, so a page and its total are of the
+    accounts that match: ``search`` (the username or the address contains it, case-insensitive, its wildcards taken
+    literally; SQLite folds the case of ASCII letters only, PostgreSQL of every letter), ``role``, ``status``
+    (``active``: active and not locked; ``inactive``: suspended; ``locked``: locked by an administrator, or held by
+    an automatic sign-in lock in force) and ``group_id`` (members of that department). A value a route called
+    directly leaves as its marker narrows nothing."""
+    from sqlalchemy import exists, func, or_
+    if isinstance(search, str) and search.strip():
+        pattern = f"%{_like_escape(search.strip().lower())}%"
+        query = query.filter(or_(func.lower(User.username).like(pattern, escape="\\"),
+                                 func.lower(func.coalesce(User.email, "")).like(pattern, escape="\\")))
+    if isinstance(role, RoleEnum):
+        query = query.filter(User.role == role)
+    if status == "active":
+        query = query.filter(User.is_active.is_(True), User.is_locked.isnot(True))
+    elif status == "inactive":
+        query = query.filter(User.is_active.isnot(True))
+    elif status == "locked":
+        from app.core.models import SignInLockout
+        now = datetime.utcnow()
+        held = exists().where(SignInLockout.user_id == User.id, SignInLockout.locked_at.isnot(None),
+                              or_(SignInLockout.locked_until.is_(None), SignInLockout.locked_until > now))
+        query = query.filter(or_(User.is_locked.is_(True), held))
+    if isinstance(group_id, uuid.UUID):
+        query = query.filter(exists().where(user_groups.c.user_id == User.id, user_groups.c.group_id == group_id))
+    return query
+
+
+# The columns of the Users table that GET /users sorts by, each one stored field: the name and the address in any
+# case, the role by its name, when the account was made and when it last signed in. The table's other columns
+# (status, sign-in methods, departments, second factor) are worked out from other rows and are not sorted here.
+USERS_SORTS = ("username", "email", "role", "created", "last_sign_in")
+
+
+def _users_order(sort, direction):
+    """The ORDER BY of GET /users sorted by ``sort`` (one of USERS_SORTS) in ``direction`` (asc or desc): an account
+    with nothing in the column (no address, never signed in) last either way, then the column, then the row's id in
+    the same direction, so accounts that tie on the column keep one order and a walk through the pages meets each
+    once. None when no sort was asked for (a route called directly passes its marker)."""
+    from sqlalchemy import String, cast, func
+    if not isinstance(sort, str) or sort not in USERS_SORTS:
+        return None
+    # The role by its name in every database: PostgreSQL would order its enum as the values were declared.
+    column = {"username": func.lower(User.username), "email": func.lower(User.email),
+              "role": cast(User.role, String), "created": User.created_at,
+              "last_sign_in": User.last_login}[sort]
+    order = [column.desc(), User.id.desc()] if direction == "desc" else [column.asc(), User.id.asc()]
+    # Only these can be empty; the name and the role never are.
+    return ([column.is_(None)] if sort in ("email", "created", "last_sign_in") else []) + order
+
+
 @app.get("/users", response_model=List[UserResponse])
 @require_endpoint_permission("USER_VIEW")
 async def list_users(
     current_user: User = Depends(require_interactive_admin),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    page: Optional[Page] = Depends(page_of),
+    search: Optional[str] = Query(None, max_length=128, description="The username or the address contains it."),
+    role: Optional[RoleEnum] = Query(None, description="Only this role."),
+    status_: Optional[str] = Query(None, alias="status", pattern="^(active|inactive|locked)$",
+                                   description="active (and not locked), inactive (suspended) or locked."),
+    group_id: Optional[uuid.UUID] = Query(None, description="Only the members of this department."),
+    sort: Optional[str] = Query(None, pattern="^(" + "|".join(USERS_SORTS) + ")$",
+                                description="The column to sort by; without it a page is newest first."),
+    dir_: Optional[str] = Query(None, alias="dir", pattern="^(asc|desc)$",
+                                description="asc (the default) or desc, with sort."),
 ):
     """
-    List all users (admin only).
+    List all users (admin only). With ``limit`` a page of them, newest first (app/core/paging.py):
+    ``{"users": [...], "total", "skip", "limit"}``, each row as in the whole list. ``search``, ``role``, ``status``
+    and ``group_id`` narrow the list, and a page's ``total`` is of the accounts that match (_users_narrowed): the
+    Users page asks for a page of what its filters show, not every account. ``sort`` (one of USERS_SORTS) and
+    ``dir`` order the list, a page or the whole of it, by that column (_users_order); ``dir`` alone changes
+    nothing.
     """
-    users = db.query(User).all()
+    page = paging.asked(page)
+    query = _users_narrowed(db, db.query(User), search=search, role=role,
+                            status=status_ if status_ in USERS_STATUSES else None, group_id=group_id)
+    order = _users_order(sort, dir_)
+    if order is not None:
+        query = query.order_by(*order)
+    if page is None:
+        users, total = query.all(), None
+    elif order is not None:
+        users, total = paging.take(query, page)
+    else:
+        users, total = paging.take(query.order_by(User.created_at.desc(), User.id), page)
+    user_ids = [u.id for u in users]
+    # Each account's groups (the list's groups column), in one more query, not one per account.
+    _load_groups_of(db, users)
     # The passkeys each account can use and the ones it cannot, in one query (the list's sign-in methods column).
     passkey_tally = _passkey_tally(db, [u.id for u in users])
     # And every passkey each holds, whatever the switch: what a reset of the second factor retires.
@@ -11384,10 +12013,10 @@ async def list_users(
     mfa_user_ids = {
         r[0]
         for r in db.query(SecondFactorEnrollment.user_id)
-        .filter(SecondFactorEnrollment.status == "active")
+        .filter(SecondFactorEnrollment.status == "active", SecondFactorEnrollment.user_id.in_(user_ids))
         .distinct()
         .all()
-    }
+    } if user_ids else set()
     # The last credential change each account had within the window, in one query, so an administrator
     # sees before acting that a further change would wait for a second administrator.
     from app.core import credential_changes as cc
@@ -11398,6 +12027,8 @@ async def list_users(
         User.id.in_({u.password_set_by for u in users if u.password_set_by is not None})).all())
     from app.services import sso_freshness
     freshness = sso_freshness.standing_of(db)
+    # Whether each lapsed account's password and passkeys are held to a provider, for all of them at once.
+    held = sso_freshness.held_among(db, [u for u in users if (freshness.get(str(u.id)) or {}).get("lapsed")])
     from app.services import sso_sign_in
     confirm_wanted = sso_sign_in.confirmed_address_wanted_among(db, users)
     from app.core import sso_only
@@ -11409,8 +12040,8 @@ async def list_users(
         standing = freshness.get(str(user.id))
         if standing is not None:
             # Whether the account's password and passkeys are held to the provider shown too: asked of a lapsed
-            # account alone (a query for it), and only a hold by that provider counts, since it is lifted there.
-            found = sso_freshness.held_to_a_provider(db, user) if standing.get("lapsed") else None
+            # account alone, and only a hold by that provider counts, since it is lifted there.
+            found = held.get(user.id) if standing.get("lapsed") else None
             standing = {**standing, "held": found is not None and found.provider_name == standing.get("provider")}
         item.sso_freshness = standing
         item.second_factor_enabled = user.id in mfa_user_ids
@@ -11439,16 +12070,28 @@ async def list_users(
             item.password_set_by_other = {"by": setters.get(user.password_set_by),
                                           "at": user.password_set_by_other_at.isoformat() + "Z"}
         result.append(item)
-    return result
+    if page is None:
+        return result
+    from fastapi.encoders import jsonable_encoder
+    return JSONResponse(content=jsonable_encoder(paging.envelope("users", result, total, page)))
+
+
+# The account's own limits and extras, which a temporary credential's answers leave out: it acts as its owner but
+# reads none of their numbers (GET /account/plan and GET /account/storage refuse it).
+OWNER_NUMBERS = frozenset({"storage_quota_bytes", "vault_limit", "file_size_limit_bytes", "zero_knowledge_entitled",
+                           "public_links_entitled"})
 
 
 @app.get("/users/me", response_model=UserResponse)
 async def get_current_user_info(current_user: User = Depends(get_current_user)):
     """
-    Get current user information.
+    Get current user information. A temporary credential's answer leaves out the owner's limits and extras
+    (OWNER_NUMBERS): the fields are absent, not null (null would mean "the deployment's default").
     """
     answer = UserResponse.model_validate(current_user)
     answer.email_confirmed = email_confirmation.confirmed(current_user)
+    if getattr(current_user, "_is_temp_session", False):
+        return JSONResponse(content=jsonable_encoder(answer, exclude=set(OWNER_NUMBERS)))
     return answer
 
 
@@ -11854,8 +12497,12 @@ _PREF_NOT_FOR_TEMP_SESSIONS = frozenset({"hide_note_text", "activity_page_size",
 
 # Preferences the app writes itself rather than picks from a list, each kept only when its value has the shape
 # given: the release at which an administrator last opened the Settings pages (written only by
-# POST /settings/catalogue/seen, app/api/settings_catalogue_router.py; PUT /users/me/preferences cannot set it).
-_PREF_PATTERNS = {"settings_seen": re.compile(r"\d{1,4}\.\d{1,4}\.\d{1,4}")}
+# POST /settings/catalogue/seen, app/api/settings_catalogue_router.py), and when the account first closed the web
+# app's welcome tour (written only by POST /users/me/welcome-tour/seen, below). PUT /users/me/preferences sets
+# neither.
+WELCOME_TOUR_SEEN = "welcome_tour_seen_at"
+_PREF_PATTERNS = {"settings_seen": re.compile(r"\d{1,4}\.\d{1,4}\.\d{1,4}"),
+                  WELCOME_TOUR_SEEN: re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")}
 
 
 def _tables_preference_ok(value) -> bool:
@@ -13538,7 +14185,7 @@ def _passkey_step_up_factor(db, user, request, body) -> str:
             if allowed and str(row.aaguid).lower() not in allowed:
                 raise _refuse("make_not_allowed", "This passkey's make is not on the vault's list for compliance "
                                                   "step-ups. Use another passkey or your authenticator app.")
-        if getattr(user, "role", None) != RoleEnum.ADMIN:
+        if not acts_as_admin(user):
             # Anyone but an administrator acts here by the auditor right: only a key the right was approved
             # (or last reconfirmed) with vouches, whichever compliance step the action is.
             grant = auditor_rights.open_grant(db, user.id)
@@ -13819,8 +14466,50 @@ async def update_my_preferences(
     return merged
 
 
+def _keep_welcome_tour_seen(db: Session, user_id, when: str) -> str:
+    """Keep ``when`` as the time the account first closed the welcome tour, unless one is kept already; answers the
+    time kept. Locks the row it merges into (as PUT /users/me/preferences does), so a preference saved meanwhile is
+    not lost, and leaves the other preferences as they are."""
+    row = db.query(UserPreference).filter(UserPreference.user_id == user_id).with_for_update().first()
+    stored = dict(row.preferences) if row is not None and isinstance(row.preferences, dict) else {}
+    kept = _sanitize_preferences(stored).get(WELCOME_TOUR_SEEN)
+    if kept:
+        return kept
+    stored[WELCOME_TOUR_SEEN] = when
+    if row is None:
+        db.add(UserPreference(user_id=user_id, preferences=stored))
+    else:
+        row.preferences = stored          # a new dict, so the change is tracked
+    return when
+
+
+@app.post("/users/me/welcome-tour/seen")
+def mark_welcome_tour_seen(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """The web app's welcome tour was closed (Skip, its close button, Escape or its last button): the time is kept
+    with the account's display preferences (``welcome_tour_seen_at``, read back by GET /users/me/preferences), so the
+    tour opens by itself once per account, on the first sign-in to the web app. The first time is kept; a later call
+    answers it. The account's own: a temporary credential is refused, as it is never shown the tour. A display
+    preference, like the skin, so not audited."""
+    if getattr(current_user, "_is_temp_session", False):
+        raise HTTPException(status_code=403, detail="A temporary credential has no welcome tour.")
+    when = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    kept = _keep_welcome_tour_seen(db, current_user.id, when)
+    try:
+        db.commit()
+    except IntegrityError:
+        # Another request made the account's row first: keep the time on it.
+        db.rollback()
+        kept = _keep_welcome_tour_seen(db, current_user.id, when)
+        db.commit()
+    return {WELCOME_TOUR_SEEN: kept}
+
+
 @app.get("/users/search")
 async def search_users(
+    request: Request,
     q: str = "",
     group_id: str = "",
     current_user: User = Depends(get_current_user),
@@ -13835,11 +14524,20 @@ async def search_users(
     >=2-char prefix, LIKE-wildcards escaped, result set capped, and rate-limited (fail-closed). This
     matches the existing /ecc/users/{id}/public-key scoping and feeds the share/grant picker for
     non-admin owners (who cannot read the admin-only /users list). Scoping the search to the
-    specific vault being shared (rather than the whole directory) is a possible future refinement."""
+    specific vault being shared (rather than the whole directory) is a possible future refinement.
+
+    The deployment's ``directory_discovery`` (app/core/contacts.py) decides how people are found. ``prefix`` (the
+    default) is the search above, except that each person's own "who may find me" holds: one who chose nobody is
+    found by nobody, one who chose contacts by their contacts only, and a temporary credential finds nobody through
+    its owner's contacts. ``exact_username`` and ``off``: _search_exact_username."""
     from app.api.ecc_router import _manages_any_vault
     from app.core.rate_limiter import rate_limiter as _rl
     from app.core.rate_limiter import RateLimiterUnavailable
     from sqlalchemy import or_
+
+    pol = contacts.policy(db)
+    if pol.discovery != contacts.PREFIX:
+        return await _search_exact_username(request, q, group_id, current_user, db, pol)
 
     q = (q or "").strip()
     if len(q) < 2:
@@ -13866,21 +14564,14 @@ async def search_users(
         )
 
     # Prefix match; escape the LIKE wildcards so a query like "%" can't sweep the directory.
-    esc = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    like = esc + "%"
-    query = db.query(User.id, User.username).filter(
-        User.is_active == True,  # noqa: E712
-        User.role != RoleEnum.EXTERNAL,
-        or_(User.username.ilike(like, escape="\\"), User.email.ilike(like, escape="\\")),
-    )
+    like = contacts.escape_like(q) + "%"
 
     # Org policy: 'same_department' limits discovery to accounts that share at least one group with
     # the caller (a caller in no groups therefore finds no one); 'deployment' (default) keeps the
     # whole-directory behavior. Applied uniformly — an interactive admin still has the /users list.
+    # A person's contacts find them whatever the department (app/core/contacts.py, visible).
     # The optional group_id narrows to ONE department the caller belongs to (a foreign group id
-    # yields no results — the join to the caller's memberships makes it fail closed either way).
-    from app.core.models import user_groups
-    from sqlalchemy import select as _select
+    # yields no results — the condition on the caller's memberships makes it fail closed either way).
     scope = _directory_search_scope(db)
     gid = None
     if group_id:
@@ -13888,21 +14579,84 @@ async def search_users(
             gid = uuid.UUID(str(group_id))
         except (ValueError, TypeError):
             return []  # an unparseable group filter matches nothing rather than sweeping the directory
-    if scope == "same_department" or gid is not None:
-        caller_group_ids = _select(user_groups.c.group_id).where(user_groups.c.user_id == current_user.id)
-        query = query.join(user_groups, User.id == user_groups.c.user_id)
-        if scope == "same_department":
-            query = query.filter(user_groups.c.group_id.in_(caller_group_ids))
-        if gid is not None:
-            # A specific-department filter is only honored for a group the caller belongs to, so it
-            # can't be used to enumerate a department the caller isn't in.
-            query = query.filter(
-                user_groups.c.group_id == gid,
-                user_groups.c.group_id.in_(caller_group_ids),
-            )
-        query = query.distinct()
-    rows = query.order_by(User.username).limit(10).all()
+    strangers = contacts.same_department(current_user.id) if scope == "same_department" else None
+    query = db.query(User.id, User.username).filter(
+        or_(User.username.ilike(like, escape="\\"), User.email.ilike(like, escape="\\")),
+        # Active, not external, and found by the caller under each person's own choice. A temporary credential
+        # finds nobody through its owner's contacts.
+        contacts.visible(current_user.id, pol, strangers=strangers,
+                         through_contacts=not getattr(current_user, "_is_temp_session", False)),
+    )
+    if gid is not None:
+        # A specific-department filter is only honored for a group the caller belongs to, so it
+        # can't be used to enumerate a department the caller isn't in.
+        query = query.filter(contacts.in_my_department(current_user.id, gid))
+    rows = query.order_by(User.username).limit(contacts.SEARCH_LIMIT).all()
     return [{"id": str(uid), "username": uname} for uid, uname in rows]
+
+
+def _charge_lookup(current_user, request) -> None:
+    """Charge a lookup of a person to the caller's address (its throttle subject: an IPv6 client's /64) and to their
+    account (app/core/contacts.py, LOOKUP_*), before anything is looked up: refused (429) past either, and while the
+    rate limiter cannot be reached (503), failing closed."""
+    from app.core.rate_limiter import rate_limiter as _rl, RateLimiterUnavailable
+    for ident, prefix in ((source_of(get_client_ip(request)), "contact_lookup_ip"),
+                          (str(current_user.id), "contact_lookup")):
+        try:
+            allowed, _, reset = _rl.check_rate_limit(identifier=ident, limit=contacts.LOOKUP_LIMIT,
+                                                     window=contacts.LOOKUP_WINDOW, prefix=prefix, fail_open=False)
+        except RateLimiterUnavailable:
+            raise HTTPException(status_code=503, detail="Looking people up is temporarily unavailable.")
+        if not allowed:
+            raise HTTPException(status_code=429, detail="Too many lookups; please slow down.",
+                                headers={"Retry-After": str(retry_after_seconds(reset, contacts.LOOKUP_WINDOW))})
+
+
+def _discovery(db, me_id):
+    """The discovery policy in force and the department scope a stranger must pass (None: none), from one read of the
+    settings."""
+    from app.core import policy_settings
+    blob = contacts.stored_settings(db)
+    scope = policy_settings.search_scope(blob)
+    return contacts.policy(blob=blob), (contacts.same_department(me_id) if scope == "same_department" else None)
+
+
+async def _search_exact_username(request, q, group_id, current_user, db, pol):
+    """GET /users/search under ``exact_username`` or ``off`` (app/core/contacts.py): never an email address, never a
+    prefix of a stranger's username. The account whose username is exactly ``q`` (byte for byte, as sign-in compares
+    it), when the caller may find it, then the caller's own contacts whose username starts with ``q`` as suggestions;
+    under ``off``, nothing. ``group_id`` narrows both to one department the caller is in, as the prefix search does
+    (one they are not in, or that does not read, finds nothing). A temporary credential is refused. The lookup's
+    limits are charged first, and the answer comes no sooner than the lookup's least time, whatever it is."""
+    from app.api.ecc_router import _manages_any_vault
+    started = contacts.clock()
+    try:
+        refusal = contacts.may_use(current_user)
+        if refusal:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=refusal)
+        _charge_lookup(current_user, request)
+        if not _manages_any_vault(db, current_user):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only a vault owner or manager may search for users to share with.",
+            )
+        if pol.discovery == contacts.OFF:
+            return []
+        narrow = ()
+        if group_id:
+            try:
+                narrow = (contacts.in_my_department(current_user.id, uuid.UUID(str(group_id))),)
+            except (ValueError, TypeError):
+                return []  # an unparseable group filter matches nothing, as under prefix
+        pol, strangers = _discovery(db, current_user.id)
+        text_ = q or ""
+        found = contacts.find_exact(db, current_user.id, text_, pol, strangers=strangers, narrow=narrow)
+        rows = [found] if found is not None else []
+        rows += [s for s in contacts.contact_suggestions(db, current_user.id, text_.strip(), pol, narrow=narrow)
+                 if found is None or s[0] != found[0]]
+        return [{"id": str(uid), "username": uname} for uid, uname in rows[:contacts.SEARCH_LIMIT]]
+    finally:
+        await contacts.answer_no_sooner(started)
 
 
 @app.get("/users/{user_id}", response_model=UserResponse)
@@ -13918,7 +14672,7 @@ async def get_user(
     # Own-or-admin, checked BEFORE the existence lookup to avoid an enumeration oracle (mirrors
     # user_management_api.get_user_detail — a non-admin granted USER_VIEW must not distinguish an
     # existing from a nonexistent user id).
-    if current_user.role != RoleEnum.ADMIN and current_user.id != user_id:
+    if not acts_as_admin(current_user) and current_user.id != user_id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Access denied"
@@ -13948,7 +14702,7 @@ async def get_user_storage(
     administrator would have to guess the origin of."""
     # Own-or-admin, checked BEFORE the existence lookup to avoid an enumeration oracle (mirrors
     # get_user above).
-    if current_user.role != RoleEnum.ADMIN and current_user.id != user_id:
+    if not acts_as_admin(current_user) and current_user.id != user_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
@@ -13965,12 +14719,31 @@ async def get_user_storage(
         "allocated_bytes": allocated,
         "available_bytes": storage_quota.account_headroom_bytes(quota, allocated),
         "default_quota_bytes": storage_quota.quota_setting_bytes(
-            _settings_blob(db).get("default_user_quota", _DEFAULT_ACCOUNT_QUOTA_GB)),
+            account_limits.defaults(_settings_blob(db))["storage"]),
         "budget_exempt": _is_budget_exempt(user),
         "quota_source": ("exempt" if _is_budget_exempt(user) else
                          "account" if override is not None else
                          "default" if quota is not None else "unlimited"),
     }
+
+
+@app.get("/users/{user_id}/plan")
+@require_endpoint_permission("USER_VIEW")
+async def get_user_plan(
+    user_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """One account's plan, for the administrators: what the host command's limits answers (app/core/
+    account_limits.py, plan_of), the administrator's exemption the account's where it signs in; what GET /account/plan
+    answers its owner, an administrator's own aside. Own-or-admin, checked before the account is looked up, as
+    /users/{id}/storage."""
+    if not acts_as_admin(current_user) and current_user.id != user_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+    return account_limits.plan_of(db, user)
 
 
 @app.patch("/users/{user_id}", response_model=UserResponse)
@@ -13994,7 +14767,7 @@ async def update_user(
     # session keeps role==ADMIN but must not wield admin power here: treat it as non-admin so the
     # admin-only branch (role/is_active/is_locked) AND any cross-user password reset are unreachable
     # by a temp credential — a temp admin acting on ANOTHER user fails this gate and gets 403.
-    is_admin = current_user.role == RoleEnum.ADMIN and not getattr(current_user, "_is_temp_session", False)
+    is_admin = acts_as_interactive_admin(current_user)
     is_self = current_user.id == user_id
 
     if not (is_admin or is_self):
@@ -14002,6 +14775,13 @@ async def update_user(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Access denied"
         )
+
+    # Under the personal profile a person's limits and extras are set from the host only
+    # (app/core/deployment_profile.py): a body that names any of them is refused before the account is read or
+    # anything of it written (the step-up above is taken first); one that names none of them goes on as everywhere.
+    from app.core import deployment_profile
+    if deployment_profile.PERSON_LIMIT_FIELDS & user_update.model_fields_set and deployment_profile.is_personal():
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=deployment_profile.LIMITS_FROM_HOST)
 
     user = db.query(User).filter(User.id == user_id).first()
 
@@ -14053,8 +14833,8 @@ async def update_user(
 
     # Nor may any change leave the deployment without an administrator who can act. Checked before
     # anything below touches the row, because the check reloads it under a lock.
-    if is_admin and user.role == RoleEnum.ADMIN and (
-            (user_update.role is not None and user_update.role != RoleEnum.ADMIN)
+    if is_admin and holds_admin_role(user) and (
+            (user_update.role is not None and not is_admin_role(user_update.role))
             or user_update.is_active is False or user_update.is_locked is True):
         if removes_last_admin(db, user):
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=LAST_ADMIN_DETAIL)
@@ -14121,7 +14901,7 @@ async def update_user(
     # confirmed already.
     if user_update.confirm_email is not None:
         refusal = _confirmation_refusal(db, user, is_self=is_self, is_admin=is_admin, named=user_update.confirm_email,
-                                        becomes_administrator=user_update.role == RoleEnum.ADMIN)
+                                        becomes_administrator=is_admin_role(user_update.role))
         if refusal is not None:
             raise refusal
         if not email_confirmation.confirmed(user):
@@ -14187,12 +14967,13 @@ async def update_user(
     taken_back = None
     lost = []
     permissions_removed = []
+    back_on = False   # an account brought back, which takes a place
     if is_admin:
         # An account demoted, deactivated or locked here loses its standing (_account_lost_standing)
         # before any of that is set: who was asked to approve its requests is read as it stands.
         from app.services.auth_service import admin_locked
-        for because, leaves in (("demoted", user_update.role is not None and user_update.role != RoleEnum.ADMIN
-                                 and user.role == RoleEnum.ADMIN),
+        for because, leaves in (("demoted", user_update.role is not None and not is_admin_role(user_update.role)
+                                 and holds_admin_role(user)),
                                 ("deactivated", user_update.is_active is False and user.is_active),
                                 ("locked", user_update.is_locked is True and not admin_locked(user))):
             if leaves:
@@ -14202,24 +14983,22 @@ async def update_user(
             changes['role'] = {'old': user.role.value, 'new': user_update.role.value}
             # Who made an administrator one is recorded with the change, for the two-administrator
             # rule; a demotion drops the record (app/core/admin_grants.py).
-            if user_update.role == RoleEnum.ADMIN and user.role != RoleEnum.ADMIN:
+            if is_admin_role(user_update.role) and not holds_admin_role(user):
                 _record_admin_grant(db, user, by=current_user)        # refuses an SSO-only account (409)
                 taken_back = _take_back_password_at_promotion(db, user, by=current_user)
                 admin_granted = True
-            elif user_update.role != RoleEnum.ADMIN and user.role == RoleEnum.ADMIN:
+            elif not is_admin_role(user_update.role) and holds_admin_role(user):
                 from app.core import admin_grants as _grants
                 _grants.forget(db, user.id)
             # Its permissions are reset to the new role's defaults with it (_set_role).
             permissions_removed = _set_role(db, user, user_update.role, actor=current_user)
         
         if user_update.is_active is not None:
-            # Reactivating a user consumes a seat, so enforce the plan's user cap on the
-            # inactive->active transition too. create_user is otherwise the only
-            # checkpoint, which an admin could sidestep by deactivating a user, creating
-            # a replacement (allowed — a seat freed up), then reactivating the original
-            # to land above the cap.
-            if user_update.is_active and not user.is_active:
-                _enforce_user_cap(db)
+            # Reactivating a user takes a place, so the plan's user cap holds on the
+            # inactive->active transition too: otherwise an admin could sidestep it by
+            # deactivating a user, creating a replacement (allowed — a place freed up), then
+            # reactivating the original to land above the cap. Taken last, before the commit.
+            back_on = bool(user_update.is_active) and not user.is_active
             changes['is_active'] = {'old': user.is_active, 'new': user_update.is_active}
             user.is_active = user_update.is_active
         
@@ -14261,8 +15040,41 @@ async def update_user(
                 raise HTTPException(status_code=400, detail=str(exc))
             changes['storage_quota_bytes'] = {'old': user.storage_quota_bytes, 'new': new_quota}
             user.storage_quota_bytes = new_quota
+        # The account's own vault count and file size, on the same terms (app/core/account_limits.py): admin-only,
+        # absent to leave alone, recorded with the rest of the change.
+        try:
+            if "vault_limit" in user_update.model_fields_set:
+                new_vaults = account_limits.admin_vaults(user_update.vault_limit)
+                changes['vault_limit'] = {'old': user.vault_limit, 'new': new_vaults}
+                user.vault_limit = new_vaults
+            if "file_size_limit_mb" in user_update.model_fields_set:
+                new_size = account_limits.admin_file_size(user_update.file_size_limit_mb,
+                                                          ceiling_mb=settings.max_file_size_mb)
+                changes['file_size_limit_bytes'] = {'old': user.file_size_limit_bytes, 'new': new_size}
+                user.file_size_limit_bytes = new_size
+            # And the account's own extras (true, false, or null for the deployment's per-person default), written in
+            # the person's turn at the vaults they own, held until the commit, as the host's set-entitlements writes
+            # them: a zero-knowledge create already under way reads the answer again under it (_create_in_turn).
+            if {"zero_knowledge_entitled", "public_links_entitled"} & user_update.model_fields_set:
+                account_limits.take_vault_turn(db, user.id)
+            if "zero_knowledge_entitled" in user_update.model_fields_set:
+                new_zk = account_limits.admin_entitlement(user_update.zero_knowledge_entitled,
+                                                          "zero_knowledge_entitled")
+                changes['zero_knowledge_entitled'] = {'old': user.zero_knowledge_entitled, 'new': new_zk}
+                user.zero_knowledge_entitled = new_zk
+            if "public_links_entitled" in user_update.model_fields_set:
+                new_links = account_limits.admin_entitlement(user_update.public_links_entitled,
+                                                             "public_links_entitled")
+                changes['public_links_entitled'] = {'old': user.public_links_entitled, 'new': new_links}
+                user.public_links_entitled = new_links
+        except account_limits.Refused as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
 
     user.updated_at = datetime.now(timezone.utc)
+    if back_on:
+        # The place an account brought back takes, last, under the places' turn held to the commit: after the
+        # account's sessions turn and its owner's vault turn above (the order of the locks, app/services/sign_in.py).
+        _enforce_user_cap(db, written=True)
     db.commit()
     db.refresh(user)
     if n_bl:
@@ -14338,7 +15150,7 @@ def _ssh_key_target_user(user_id, current_user, db, *, write=False):
     is_self = current_user.id == user_id
     is_temp = getattr(current_user, "_is_temp_session", False)
     if not is_self:
-        if current_user.role != RoleEnum.ADMIN:
+        if not acts_as_admin(current_user):
             raise HTTPException(status_code=403, detail="Access denied")
         if is_temp:
             raise HTTPException(
@@ -14400,7 +15212,11 @@ async def add_ssh_key(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Add an SSH public key authorizing this user's SFTP access (admin or self)."""
+    """Add an SSH public key authorizing this user's SFTP access (admin or self). Refused on a personal deployment,
+    which offers no SFTP (app/core/deployment_profile.py)."""
+    from app.core import deployment_profile
+    if deployment_profile.sftp_closed():
+        raise HTTPException(status_code=403, detail=deployment_profile.SFTP_OFF)
     from app.core.endpoint_permissions import check_endpoint_permission
     from app.core.models import UserSSHKey
     target = _ssh_key_target_user(user_id, current_user, db, write=True)
@@ -14767,6 +15583,14 @@ async def delete_user(
         hold_refusals.record(db, current_user, hold_refusals.ACCOUNT, keeping, target=user)
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=hold_refusals.account_text(keeping))
 
+    # A case's auditor keeps their account with the records of its cases, closed or not: the database refuses the
+    # delete (compliance_cases.auditor_id, ON DELETE RESTRICT), which would surface as an opaque 500. A plain read,
+    # before any row is locked below; the host's delete-person gives the same answer.
+    from app.core.host_accounts import auditor_refusal
+    audited = auditor_refusal(db, user)
+    if audited is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=audited)
+
     # Their zero-knowledge key rows go with the account, so the vaults whose current key they were given
     # record, before the delete and in its transaction, that they owe a rotation. This locks those vault
     # rows, and comes before the last-administrator check, which locks every administrator's row: vault
@@ -14785,7 +15609,7 @@ async def delete_user(
     _sessions_turn(db, user.id)
 
     # Never delete the last administrator who can act (see app/core/last_admin.py).
-    if user.role == RoleEnum.ADMIN and removes_last_admin(db, user):
+    if holds_admin_role(user) and removes_last_admin(db, user):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=LAST_ADMIN_DETAIL)
 
     # A user who still owns vaults can't be hard-deleted: Vault.owner_id is NOT NULL and the
@@ -14944,20 +15768,21 @@ async def create_group(
 async def get_group(
     group_id: uuid.UUID,
     current_user: User = Depends(require_interactive_admin),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    page: Optional[Page] = Depends(page_of),
 ):
-    """Group detail: members (with their per-group role) and direct sub-groups."""
+    """Group detail: members (with their per-group role, by username) and direct sub-groups. With ``limit`` a
+    page of the members (app/core/paging.py): the same detail with ``total`` (the members), ``skip`` and
+    ``limit``."""
+    page = paging.asked(page)
     from sqlalchemy import select
     group = db.query(Group).filter(Group.id == group_id).first()
     if not group:
         raise HTTPException(status_code=404, detail="Group not found")
     members_map, children_map = _group_counts(db)
-    rows = db.execute(
-        select(User, user_groups.c.group_role)
-        .join(user_groups, User.id == user_groups.c.user_id)
-        .where(user_groups.c.group_id == group_id)
-        .order_by(User.username)
-    ).all()
+    query = db.query(User, user_groups.c.group_role).join(user_groups, User.id == user_groups.c.user_id).filter(
+        user_groups.c.group_id == group_id).order_by(User.username, User.id)
+    rows, total = paging.take(query, page) if page is not None else (query.all(), None)
     members = [
         GroupMemberRef(id=u.id, username=u.username, email=u.email, role=u.role, group_role=gr or 'member')
         for (u, gr) in rows
@@ -14968,8 +15793,13 @@ async def get_group(
     ]
     base = _group_to_response(group, members_map, children_map)
     from app.services import sso_group_mappings
-    return GroupDetailResponse(**base.model_dump(), members=members, children=children,
-                               sso_group_mappings=sso_group_mappings.naming(db, group.id))
+    detail = GroupDetailResponse(**base.model_dump(), members=members, children=children,
+                                 sso_group_mappings=sso_group_mappings.naming(db, group.id))
+    if page is None:
+        return detail
+    from fastapi.encoders import jsonable_encoder
+    body = jsonable_encoder(detail)
+    return JSONResponse(content=paging.envelope("members", body.pop("members"), total, page, **body))
 
 
 @app.patch("/groups/{group_id}", response_model=GroupResponse)
@@ -15824,8 +16654,7 @@ def _may_extend(db, current_user, owner_id) -> bool:
     from app.core.temp_scope import is_scoped
     if is_scoped(current_user) or getattr(current_user, "_is_temp_session", False):
         return False
-    role = getattr(current_user.role, "value", current_user.role)
-    return owner_id == current_user.id or str(role) == RoleEnum.ADMIN.value
+    return owner_id == current_user.id or acts_as_admin(current_user)
 
 
 def _extend_expiry(db, request, current_user, *, item, kind, id_key, owner_id, body, ceiling,
@@ -15888,10 +16717,11 @@ def _ceiling(created_at, minutes=None, hours=None):
     return None
 
 
-def _link_type_for_extension(db, tag, kind: str, owner_id, enabled: bool):
+def _link_type_for_extension(db, tag, kind: str, owner_id, enabled: bool, caller=None):
     """What making a link checked, checked again before its expiry moves, as replacing an upload link's address
     does: the feature is on, the link's type (its tag) exists and is active, and its maker is still an account
-    that may publish links (_link_owner_if_live) and that the type admits. Returns the tag.
+    that may publish links (_link_owner_if_live) and that the type admits. Returns the tag. A maker whose account
+    does not include public links is refused in words for ``caller`` (the maker, or an administrator).
 
     The ceiling then follows the type's maximum as it is now: a link's policy is its tag's current one, so an
     administrator who shortens a type's maximum shortens how far its links can still be moved. A share keeps
@@ -15902,6 +16732,12 @@ def _link_type_for_extension(db, tag, kind: str, owner_id, enabled: bool):
         raise HTTPException(status_code=400, detail=f"This {kind}'s type no longer exists, so its expiry cannot be moved.")
     if not tag.is_active:
         raise HTTPException(status_code=400, detail=f"This {kind}'s type is inactive; it cannot be extended.")
+    owner = db.query(User).filter(User.id == owner_id).first()
+    if owner is not None and not _publishes_links(db, owner):
+        if account_limits.temporary(caller):
+            raise HTTPException(status_code=400, detail=account_limits.PUBLIC_LINKS_NOT_HERE)
+        raise HTTPException(status_code=400, detail=account_limits.public_links_refusal(
+            f"this {kind} cannot be extended", own=caller is not None and getattr(caller, "id", None) == owner_id))
     maker = _link_owner_if_live(db, owner_id)
     if maker is None:
         raise HTTPException(status_code=400, detail=(
@@ -15992,7 +16828,8 @@ async def extend_public_link(link_id: uuid.UUID, body: ExtendExpiryBody, request
         raise HTTPException(status_code=400, detail=f"Only an active public link can be extended; this one is {status}.")
     tag = _link_type_for_extension(
         db, db.query(NoteLinkTag).filter(NoteLinkTag.id == link.tag_id).first() if link.tag_id else None,
-        "public link", link.owner_id, note_link_policy.public_file_links_enabled(_global_settings_blob(db)))
+        "public link", link.owner_id, note_link_policy.public_file_links_enabled(_global_settings_blob(db)),
+        caller=current_user)
     ceiling = _ceiling(link.created_at, hours=tag.max_ttl_hours) if tag.max_ttl_hours else None
     details = _extend_expiry(db, request, current_user, item=link, kind="public link", id_key="link_id",
                              owner_id=link.owner_id, body=body, ceiling=ceiling)
@@ -16015,7 +16852,8 @@ async def extend_note_link(link_id: uuid.UUID, body: ExtendExpiryBody, request: 
         raise HTTPException(status_code=400, detail=f"Only an active note link can be extended; this one is {status}.")
     tag = _link_type_for_extension(
         db, db.query(NoteLinkTag).filter(NoteLinkTag.id == link.tag_id).first() if link.tag_id else None,
-        "note link", link.owner_id, note_link_policy.public_note_links_enabled(_global_settings_blob(db)))
+        "note link", link.owner_id, note_link_policy.public_note_links_enabled(_global_settings_blob(db)),
+        caller=current_user)
     ceiling = _ceiling(link.created_at, hours=tag.max_ttl_hours) if tag.max_ttl_hours else None
     details = _extend_expiry(db, request, current_user, item=link, kind="note link", id_key="link_id",
                              owner_id=link.owner_id, body=body, ceiling=ceiling)
@@ -16039,7 +16877,8 @@ async def extend_receiver(receiver_id: uuid.UUID, body: ExtendExpiryBody, reques
         raise HTTPException(status_code=400, detail=f"Only an active or paused upload link can be extended; this one is {status}.")
     tag = _link_type_for_extension(
         db, db.query(ReceiverTag).filter(ReceiverTag.id == r.tag_id).first() if r.tag_id else None,
-        "upload link", r.owner_id, receiver_policy.public_receivers_enabled(_global_settings_blob(db)))
+        "upload link", r.owner_id, receiver_policy.public_receivers_enabled(_global_settings_blob(db)),
+        caller=current_user)
     ceiling = _ceiling(r.created_at, hours=tag.max_ttl_hours) if tag.max_ttl_hours else None
     details = _extend_expiry(db, request, current_user, item=r, kind="upload link", id_key="receiver_id",
                              owner_id=r.owner_id, body=body, ceiling=ceiling)
@@ -16145,6 +16984,7 @@ async def create_note_link(
         raise HTTPException(status_code=403, detail="Notes are not available for temporary sessions")
     if not note_link_policy.public_note_links_enabled(_global_settings_blob(db)):
         raise HTTPException(status_code=403, detail="Public note links are disabled on this deployment.")
+    _refuse_without_public_links(db, current_user)
 
     note = db.query(Note).filter(Note.id == payload.note_id, Note.owner_id == current_user.id).first()
     if not note:
@@ -16239,7 +17079,9 @@ async def list_note_links(
         .order_by(NoteLink.created_at.desc()).all()
     tag_ids = {l.tag_id for l in links if l.tag_id}
     tags = {t.id: t for t in db.query(NoteLinkTag).filter(NoteLinkTag.id.in_(tag_ids)).all()} if tag_ids else {}
-    return {"links": [_notelink_public_dict(l, tags.get(l.tag_id)) for l in links]}
+    # Paused while the account does not include public links: they answer no one until it does again.
+    paused = bool(links) and not _publishes_links(db, current_user)
+    return {"links": [_shown_paused_by_plan(_notelink_public_dict(l, tags.get(l.tag_id)), paused) for l in links]}
 
 
 @app.get("/note-link-policy")
@@ -16254,12 +17096,19 @@ async def get_note_link_policy(
     floor and permit tightening. The create-allowlist internals are NEVER exposed.
 
     FAIL-CLOSED: feature off -> no tags; a temp-credential session can't create links -> no tags; a
-    user not permitted by a tag's create-allowlist never sees that tag."""
+    user not permitted by a tag's create-allowlist never sees that tag; an account that does not include
+    public links -> no tags. ``entitled`` says whether the caller's account includes public links (left out for a
+    temporary credential, which is told only whether it may make one), and ``reason`` why no tag is offered when
+    one of these says so (null otherwise)."""
     blob = _global_settings_blob(db)
     enabled = note_link_policy.public_note_links_enabled(blob)
     cap = note_link_policy.public_note_link_user_cap(blob)
-    if not enabled or _notes_denied_for_temp(current_user):
-        return {"enabled": enabled, "user_cap": cap, "tags": []}
+    entitled = _publishes_links(db, current_user, blob=blob)
+    reason = _link_policy_reason(enabled, entitled, _notes_denied_for_temp(current_user),
+                                 "Public note links are turned off on this deployment.")
+    if reason:
+        return _without_owners_extra({"enabled": enabled, "user_cap": cap, "tags": [], "entitled": entitled,
+                                      "reason": reason}, current_user)
     user_gids = [str(r[0]) for r in db.query(user_groups.c.group_id)
                  .filter(user_groups.c.user_id == current_user.id).all()]
     tags = []
@@ -16280,7 +17129,28 @@ async def get_note_link_policy(
             "password_require_alnum": bool(t.password_require_alnum),
             "max_uses_cap": t.max_uses_cap,
         })
-    return {"enabled": True, "user_cap": cap, "tags": tags}
+    return _without_owners_extra({"enabled": True, "user_cap": cap, "tags": tags, "entitled": True, "reason": None},
+                                 current_user)
+
+
+def _link_policy_reason(enabled: bool, entitled: bool, temporary: bool, switched_off: str) -> Optional[str]:
+    """Why a link policy answer offers no tag, for the web app to show, or None: the deployment's switch is off
+    (``switched_off``), the caller's account does not include public links, or the caller is a temporary session."""
+    if not enabled:
+        return switched_off
+    if temporary:
+        return "A temporary session cannot make links."
+    if not entitled:
+        return account_limits.PUBLIC_LINKS_REASON
+    return None
+
+
+def _without_owners_extra(answer: dict, current_user) -> dict:
+    """A link policy's answer, without ``entitled`` (what the owner's account includes) for a temporary credential:
+    it is told whether it may make a link (tags, reason), never its owner's extras."""
+    if account_limits.temporary(current_user):
+        answer.pop("entitled", None)
+    return answer
 
 
 @app.post("/note-links/{link_id}/revoke")
@@ -16352,19 +17222,27 @@ def _notelink_admin_dict(link, tag, owner) -> dict:
 async def admin_list_note_links(
     current_user: User = Depends(require_interactive_admin),
     db: Session = Depends(get_db),
+    page: Optional[Page] = Depends(page_of),
 ):
     """List ALL public note links across every user (interactive-admin), so an admin can audit and
     revoke exposures. Newest first, capped; each row carries the owner + tag + status (NEVER the body
-    snapshot)."""
+    snapshot).
+    With ``limit`` a page of them, newest first (app/core/paging.py): ``total`` is then how many there are in
+    all, ``capped`` false, ``skip`` and ``limit`` added, and ``page_active_count`` (the active rows of the page) in
+    place of ``active_count``."""
+    page = paging.asked(page)
     _CAP = 1000
-    links = db.query(NoteLink).order_by(NoteLink.created_at.desc()).limit(_CAP).all()
+    query = db.query(NoteLink).order_by(NoteLink.created_at.desc(), NoteLink.id)
+    links, total = paging.take(query, page) if page is not None else (query.limit(_CAP).all(), None)
     tag_ids = {l.tag_id for l in links if l.tag_id}
     owner_ids = {l.owner_id for l in links}
     tags = {t.id: t for t in db.query(NoteLinkTag).filter(NoteLinkTag.id.in_(tag_ids)).all()} if tag_ids else {}
     owners = {u.id: u for u in db.query(User).filter(User.id.in_(owner_ids)).all()} if owner_ids else {}
     active = sum(1 for l in links if _notelink_status(l) == "active")
-    return {"links": [_notelink_admin_dict(l, tags.get(l.tag_id), owners.get(l.owner_id)) for l in links],
-            "active_count": active, "total": len(links), "capped": len(links) >= _CAP}
+    rows = [_notelink_admin_dict(l, tags.get(l.tag_id), owners.get(l.owner_id)) for l in links]
+    if page is not None:
+        return paging.envelope("links", rows, total, page, page_active_count=active, capped=False)
+    return {"links": rows, "active_count": active, "total": len(links), "capped": len(links) >= _CAP}
 
 
 @app.post("/admin/note-links/{link_id}/revoke")
@@ -16407,6 +17285,8 @@ async def admin_revoke_all_note_links(
                    _or(NoteLink.max_uses.is_(None), NoteLink.use_count < NoteLink.max_uses))
             .values(revoked=True))
     res = db.execute(stmt)
+    from app.core import rollback_markers
+    rollback_markers.mark(db, rollback_markers.LINKS)     # written without the ORM: brought in line at the commit
     db.commit()
     n = res.rowcount or 0
     try:
@@ -16773,6 +17653,8 @@ def _publiclink_refund_use(db, link_id, vault_id, file_id, reason: str, client_i
         res = db.execute(_sa_update(PublicLink)
                          .where(PublicLink.id == link_id, PublicLink.use_count > 0)
                          .values(use_count=PublicLink.use_count - 1))
+        from app.core import rollback_markers
+        rollback_markers.mark(db, rollback_markers.LINKS)     # a use given back may make the link live again
         db.commit()
         refunded = (res.rowcount or 0) == 1
     except Exception:
@@ -16878,10 +17760,42 @@ def _link_owner_if_live(db, owner_id):
 
     Automatic locks live in their own table now (app/core/sign_in_lockout.py) and never set
     is_locked, so only an administrator's lock, or a timed one left from before they moved, is on
-    the account row; the timed one has an end and is ignored here like any automatic lock."""
+    the account row; the timed one has an end and is ignored here like any automatic lock.
+
+    Nor when the owner's account does not include public links (app/core/account_limits.py): the
+    link answers as a missing one, and answers again when the account includes them again."""
     from app.core.link_owner import may_publish
     owner = db.query(User).filter(User.id == owner_id).first()
-    return owner if may_publish(owner) else None
+    return owner if may_publish(owner, db) else None
+
+
+def _publishes_links(db, user, blob: Optional[dict] = None) -> bool:
+    """Whether ``user``'s account includes public links (note, file and upload links): its own answer, else the
+    deployment's per-person default (app/core/account_limits.py). Asked after the deployment's own switch."""
+    return account_limits.entitled(db, user, account_limits.PUBLIC_LINKS, blob=blob)
+
+
+def _refuse_without_public_links(db, user, what: Optional[str] = None) -> None:
+    """Refuse (403) making a public link, or a new address for one (``what`` names it), for a person whose account
+    does not include public links, in words for that person; asked after the deployment's switch, as making one
+    asks it."""
+    if not _publishes_links(db, user):
+        if account_limits.temporary(user):
+            raise HTTPException(status_code=403, detail=account_limits.PUBLIC_LINKS_NOT_HERE)
+        raise HTTPException(status_code=403, detail=(
+            account_limits.public_links_refusal(what, own=True) if what
+            else account_limits.PUBLIC_LINKS_NOT_INCLUDED))
+
+
+def _shown_paused_by_plan(item: dict, paused: bool, live=("active",)) -> dict:
+    """An owner's list entry of a link (``item``, with its ``status``) for an owner whose account does not include
+    public links (``paused``): a link that would answer (its status one of ``live``) is shown paused, with
+    ``paused_by_plan`` saying why; one revoked, expired or used up keeps its status. Every entry carries the field."""
+    by_plan = bool(paused and item.get("status") in live)
+    item["paused_by_plan"] = by_plan
+    if by_plan:
+        item["status"] = "paused"
+    return item
 
 
 def _publiclink_resolve_live(db, link):
@@ -17005,6 +17919,7 @@ async def create_public_link(
         raise HTTPException(status_code=403, detail="A temporary session cannot create public links.")
     if not note_link_policy.public_file_links_enabled(_global_settings_blob(db)):
         raise HTTPException(status_code=403, detail="Public file links are disabled on this deployment.")
+    _refuse_without_public_links(db, current_user)
 
     tt = (payload.target_type or "").lower()
     if tt not in ("file", "folder"):
@@ -17137,7 +18052,9 @@ async def list_public_links(
         .order_by(PublicLink.created_at.desc()).all()
     tag_ids = {l.tag_id for l in links if l.tag_id}
     tags = {t.id: t for t in db.query(NoteLinkTag).filter(NoteLinkTag.id.in_(tag_ids)).all()} if tag_ids else {}
-    return {"links": [_publiclink_public_dict(l, tags.get(l.tag_id)) for l in links]}
+    # Paused while the account does not include public links: they answer no one until it does again.
+    paused = bool(links) and not _publishes_links(db, current_user)
+    return {"links": [_shown_paused_by_plan(_publiclink_public_dict(l, tags.get(l.tag_id)), paused) for l in links]}
 
 
 # ---- Owner-encrypted re-copy of a link's URL token ("Show link again") --------------------------
@@ -17268,12 +18185,17 @@ async def get_public_link_policy(
     enabled, the shared per-user cap + remaining, and ONLY the tags this user may create FILE/FOLDER
     links with (each tag lists which target kinds it permits). FAIL-CLOSED: feature off -> no tags;
     a temp session -> no tags; a tag whose allowlist excludes the user, or that permits neither file nor
-    folder, is dropped."""
+    folder, is dropped; an account that does not include public links -> no tags. ``entitled`` and ``reason`` as
+    GET /note-link-policy answers them."""
     blob = _global_settings_blob(db)
     enabled = note_link_policy.public_file_links_enabled(blob)
     cap = note_link_policy.public_note_link_user_cap(blob)
-    if not enabled or getattr(current_user, "_is_temp_session", False):
-        return {"enabled": enabled, "user_cap": cap, "remaining": 0, "tags": []}
+    entitled = _publishes_links(db, current_user, blob=blob)
+    reason = _link_policy_reason(enabled, entitled, getattr(current_user, "_is_temp_session", False),
+                                 "Public file links are turned off on this deployment.")
+    if reason:
+        return _without_owners_extra({"enabled": enabled, "user_cap": cap, "remaining": 0, "tags": [],
+                                      "entitled": entitled, "reason": reason}, current_user)
     remaining = max(0, cap - _publiclink_active_count(db, current_user.id))
     user_gids = _user_group_ids(db, current_user.id)
     tags = []
@@ -17298,7 +18220,8 @@ async def get_public_link_policy(
             "password_require_alnum": bool(t.password_require_alnum),
             "max_uses_cap": t.max_uses_cap,
         })
-    return {"enabled": True, "user_cap": cap, "remaining": remaining, "tags": tags}
+    return _without_owners_extra({"enabled": True, "user_cap": cap, "remaining": remaining, "tags": tags,
+                                  "entitled": True, "reason": None}, current_user)
 
 
 @app.post("/public-links/{link_id}/revoke")
@@ -17358,19 +18281,27 @@ async def delete_public_link(
 async def admin_list_public_links(
     current_user: User = Depends(require_interactive_admin),
     db: Session = Depends(get_db),
+    page: Optional[Page] = Depends(page_of),
 ):
     """List ALL public file/folder links across every user (interactive-admin), so an admin can audit
     and revoke exposures. Newest first, capped; each row carries owner/vault/target/tag/status/counters
-    (NEVER a token or URL)."""
+    (NEVER a token or URL).
+    With ``limit`` a page of them, newest first (app/core/paging.py): ``total`` is then how many there are in
+    all, ``capped`` false, ``skip`` and ``limit`` added, and ``page_active_count`` (the active rows of the page) in
+    place of ``active_count``."""
+    page = paging.asked(page)
     _CAP = 1000
-    links = db.query(PublicLink).order_by(PublicLink.created_at.desc()).limit(_CAP).all()
+    query = db.query(PublicLink).order_by(PublicLink.created_at.desc(), PublicLink.id)
+    links, total = paging.take(query, page) if page is not None else (query.limit(_CAP).all(), None)
     tag_ids = {l.tag_id for l in links if l.tag_id}
     owner_ids = {l.owner_id for l in links}
     tags = {t.id: t for t in db.query(NoteLinkTag).filter(NoteLinkTag.id.in_(tag_ids)).all()} if tag_ids else {}
     owners = {u.id: u for u in db.query(User).filter(User.id.in_(owner_ids)).all()} if owner_ids else {}
     active = sum(1 for l in links if _notelink_status(l) == "active")
-    return {"links": [_publiclink_admin_dict(l, tags.get(l.tag_id), owners.get(l.owner_id)) for l in links],
-            "active_count": active, "total": len(links), "capped": len(links) >= _CAP}
+    rows = [_publiclink_admin_dict(l, tags.get(l.tag_id), owners.get(l.owner_id)) for l in links]
+    if page is not None:
+        return paging.envelope("links", rows, total, page, page_active_count=active, capped=False)
+    return {"links": rows, "active_count": active, "total": len(links), "capped": len(links) >= _CAP}
 
 
 @app.post("/admin/public-links/{link_id}/revoke")
@@ -17413,6 +18344,8 @@ async def admin_revoke_all_public_links(
                    _or(PublicLink.max_uses.is_(None), PublicLink.use_count < PublicLink.max_uses))
             .values(revoked=True))
     res = db.execute(stmt)
+    from app.core import rollback_markers
+    rollback_markers.mark(db, rollback_markers.LINKS)     # written without the ORM: brought in line at the commit
     db.commit()
     n = res.rowcount or 0
     try:
@@ -18185,6 +19118,7 @@ async def create_receiver(
         raise HTTPException(status_code=403, detail="A temporary session cannot create upload links.")
     if not receiver_policy.public_receivers_enabled(_global_settings_blob(db)):
         raise HTTPException(status_code=403, detail="Upload links are disabled on this deployment.")
+    _refuse_without_public_links(db, current_user)
 
     tag = db.query(ReceiverTag).filter(ReceiverTag.id == payload.tag_id).first()
     if not tag or not tag.is_active:
@@ -18202,6 +19136,8 @@ async def create_receiver(
     if _receiver_active_count(db, current_user.id) >= cap:
         raise HTTPException(status_code=409,
                             detail=f"You have reached your limit of {cap} active upload links. Revoke one first.")
+    # The drop vault below is the person's own, and counts toward their vault count as any vault they own does.
+    _enforce_vault_count(db, current_user)
 
     overrides = payload.model_dump(exclude_unset=True)
     for k in ("tag_id", "label", "message"):
@@ -18254,11 +19190,12 @@ async def create_receiver(
             vault_type="standard",
             size_limit=int(total_bytes),
             expire_files_after_days=pol["retention_days"],
+            # The vault count and the budget asked again in the owner's turn, the grant written with the vault.
+            **_create_in_turn(db, current_user, int(total_bytes)),
         )
     except (ValueError, IntegrityError):
         db.rollback()
         raise HTTPException(status_code=500, detail="Could not create the upload-link vault.")
-    _write_vault_grant(db, vault, current_user.id, int(total_bytes))
 
     receiver = Receiver(
         owner_id=current_user.id, vault_id=vault.id, tag_id=tag.id, label=(payload.label or None),
@@ -18315,8 +19252,14 @@ async def list_receivers(
         db.query(File.vault_id, _func.count(File.id)).filter(File.vault_id.in_(vault_ids), file_expiry.live_clause())
         .group_by(File.vault_id).all()
     ) if vault_ids else {}
+    # Paused while the account does not include public links: they take no upload until it does again. One the owner
+    # paused shows so too, its own pause kept (paused) for when the account does.
+    paused = bool(rows) and not _publishes_links(db, current_user)
     return {"receivers": [
-        _receiver_public_dict(r, tags.get(r.tag_id), stored.get(r.vault_id) or 0, held.get(r.vault_id, 0)) for r in rows
+        _shown_paused_by_plan(
+            _receiver_public_dict(r, tags.get(r.tag_id), stored.get(r.vault_id) or 0, held.get(r.vault_id, 0)),
+            paused, live=("active", "paused"))
+        for r in rows
     ]}
 
 
@@ -18327,12 +19270,18 @@ async def get_receiver_policy(
 ):
     """Effective receiver policy for the CURRENT user — non-admin readable, so the create-receiver UI can
     shape its controls. FAIL-CLOSED: feature off -> no tags; a temp session -> no tags; a tag whose
-    allowlist excludes the user is dropped. v1 hides confidential-floor tags (not creatable yet)."""
+    allowlist excludes the user is dropped. v1 hides confidential-floor tags (not creatable yet). An account
+    that does not include public links -> no tags; ``entitled`` and ``reason`` as GET /note-link-policy answers
+    them."""
     blob = _global_settings_blob(db)
     enabled = receiver_policy.public_receivers_enabled(blob)
     cap = receiver_policy.public_receiver_user_cap(blob)
-    if not enabled or getattr(current_user, "_is_temp_session", False):
-        return {"enabled": enabled, "user_cap": cap, "remaining": 0, "tags": []}
+    entitled = _publishes_links(db, current_user, blob=blob)
+    reason = _link_policy_reason(enabled, entitled, getattr(current_user, "_is_temp_session", False),
+                                 "Upload links are turned off on this deployment.")
+    if reason:
+        return _without_owners_extra({"enabled": enabled, "user_cap": cap, "remaining": 0, "tags": [],
+                                      "entitled": entitled, "reason": reason}, current_user)
     remaining = max(0, cap - _receiver_active_count(db, current_user.id))
     user_gids = _user_group_ids(db, current_user.id)
     tags = []
@@ -18358,7 +19307,8 @@ async def get_receiver_policy(
             "max_total_bytes_cap": t.max_total_bytes_cap,
             "retention_max_days": t.retention_max_days, "retention_default_days": t.retention_default_days,
         })
-    return {"enabled": True, "user_cap": cap, "remaining": remaining, "tags": tags}
+    return _without_owners_extra({"enabled": True, "user_cap": cap, "remaining": remaining, "tags": tags,
+                                  "entitled": True, "reason": None}, current_user)
 
 
 @app.post("/receivers/{receiver_id}/pause")
@@ -18420,6 +19370,8 @@ async def replace_receiver_link(
     # switched upload links off must not keep issuing live URLs for the links that already exist.
     if not receiver_policy.public_receivers_enabled(_global_settings_blob(db)):
         raise HTTPException(status_code=403, detail="Upload links are disabled on this deployment.")
+    # And the account must still include public links (app/core/account_limits.py): a replacement is a new link.
+    _refuse_without_public_links(db, current_user, what="this upload link's address cannot be replaced")
     r = db.query(Receiver).filter(Receiver.id == receiver_id,
                                   Receiver.owner_id == current_user.id).first()
     if not r:
@@ -18576,18 +19528,26 @@ async def set_receiver_retention(
 async def admin_list_receivers(
     current_user: User = Depends(require_interactive_admin),
     db: Session = Depends(get_db),
+    page: Optional[Page] = Depends(page_of),
 ):
     """List ALL receivers across every user (interactive-admin) so an admin can audit and revoke them.
-    Newest first, capped; each row carries owner/vault/tag/status/counters (NEVER a token)."""
+    Newest first, capped; each row carries owner/vault/tag/status/counters (NEVER a token).
+    With ``limit`` a page of them, newest first (app/core/paging.py): ``total`` is then how many there are in
+    all, ``capped`` false, ``skip`` and ``limit`` added, and ``page_active_count`` (the active rows of the page) in
+    place of ``active_count``."""
+    page = paging.asked(page)
     _CAP = 1000
-    rows = db.query(Receiver).order_by(Receiver.created_at.desc()).limit(_CAP).all()
+    query = db.query(Receiver).order_by(Receiver.created_at.desc(), Receiver.id)
+    rows, total = paging.take(query, page) if page is not None else (query.limit(_CAP).all(), None)
     tag_ids = {r.tag_id for r in rows if r.tag_id}
     owner_ids = {r.owner_id for r in rows}
     tags = {t.id: t for t in db.query(ReceiverTag).filter(ReceiverTag.id.in_(tag_ids)).all()} if tag_ids else {}
     owners = {u.id: u for u in db.query(User).filter(User.id.in_(owner_ids)).all()} if owner_ids else {}
     active = sum(1 for r in rows if _receiver_status(r) == "active")
-    return {"receivers": [_receiver_admin_dict(r, tags.get(r.tag_id), owners.get(r.owner_id)) for r in rows],
-            "active_count": active, "total": len(rows), "capped": len(rows) >= _CAP}
+    listed = [_receiver_admin_dict(r, tags.get(r.tag_id), owners.get(r.owner_id)) for r in rows]
+    if page is not None:
+        return paging.envelope("receivers", listed, total, page, page_active_count=active, capped=False)
+    return {"receivers": listed, "active_count": active, "total": len(rows), "capped": len(rows) >= _CAP}
 
 
 @app.post("/admin/receivers/{receiver_id}/revoke")
@@ -18926,13 +19886,20 @@ async def open_receiver_upload_session(
     _allowed_exts, _deploy_max_file = _upload_policy(db)
     _enforce_file_type(fname, _allowed_exts)
 
-    # Per-file cap: the receiver's max_file_bytes (if set) AND the deployment ceiling.
-    per_file_cap = _deploy_max_file
-    if receiver.max_file_bytes:
-        per_file_cap = min(per_file_cap, int(receiver.max_file_bytes))
-    if size > per_file_cap:
+    # Per-file cap: the receiver's max_file_bytes (if set) AND the file size of the link's vault's owner (their own,
+    # else the deployment's: app/core/account_limits.py). The sender is told the link's own maximum, which its maker
+    # set for them, and never the owner's number (account_limits.FILE_TOO_LARGE_FOR_VAULT).
+    per_file_cap, _size_owner = _owner_file_size(db, vault, _deploy_max_file)
+    if receiver.max_file_bytes and size > int(receiver.max_file_bytes):
         raise HTTPException(status_code=413,
-                            detail=f"File exceeds the maximum size of {per_file_cap // (1024 * 1024)} MB.")
+                            detail=f"File exceeds the maximum size of {int(receiver.max_file_bytes) // (1024 * 1024)} "
+                                   f"MB.")
+    if size > per_file_cap:
+        raise HTTPException(status_code=413, detail=account_limits.FILE_TOO_LARGE_FOR_VAULT)
+    # The owner's storage limit on what their vaults store; the sender is told of the link's space, never of the
+    # owner's numbers.
+    _refuse_over_owner_storage(db, vault, size, None,
+                               anonymous_detail="This upload would exceed the link's remaining space.")
     _enforce_deployment_storage_quota(db, size)
     _enforce_free_space(size)
 
@@ -19239,7 +20206,7 @@ async def receiver_complete_upload(
                     return ctx.get_checksum(), ctx.get_total_size()
             except StorageLimitExceeded as refused:
                 # The storage volume reached the free space it keeps as the file was written.
-                raise _no_room(refused, "This upload would exceed the link's space.") from None
+                raise _no_room(refused, "This upload would exceed the link's space.", anonymous=True) from None
 
         def _record(final_checksum, final_size):
             if final_size != session.total_size:
@@ -19261,7 +20228,7 @@ async def receiver_complete_upload(
                     file_info=file_info, total_size=final_size, checksum=final_checksum,
                     replace_same_name=False, rename_on_clash=True)
             except StorageLimitExceeded as refused:
-                raise _no_room(refused, "This upload would exceed the link's space.") from None
+                raise _no_room(refused, "This upload would exceed the link's space.", anonymous=True) from None
 
         try:
             final_checksum, final_size = await off_loop.run_to_end_on_session(db, _assemble)
@@ -19402,42 +20369,34 @@ def _user_group_ids(db: Session, user_id) -> list:
 
 
 def _share_eligible_ids(db: Session, current_user: User, user_ids) -> set:
-    """The ids among ``user_ids`` that ``current_user`` could reach through the recipient picker (GET
-    /users/search): active, non-EXTERNAL accounts, and -- when the org sets
-    directory_search_scope='same_department' -- accounts sharing a department with them. An interactive admin
-    is not department-scoped (they have the unrestricted /users directory). As strings."""
-    ids = [u for u in user_ids if u]
-    if not ids:
-        return set()
-    from sqlalchemy import select as _select
-    q = db.query(User.id).filter(
-        User.id.in_(ids),
-        User.is_active == True,  # noqa: E712
-        User.role != RoleEnum.EXTERNAL,
-    )
-    if getattr(current_user, "role", None) != RoleEnum.ADMIN and _directory_search_scope(db) == "same_department":
-        caller_gids = _select(user_groups.c.group_id).where(user_groups.c.user_id == current_user.id)
-        q = q.join(user_groups, User.id == user_groups.c.user_id).filter(
-            user_groups.c.group_id.in_(caller_gids)).distinct()
-    return {str(r[0]) for r in q.all()}
+    """The ids among ``user_ids`` that ``current_user`` may push a share to (app/core/contacts.py, may_reach):
+    active, non-EXTERNAL accounts, and -- when the org sets directory_search_scope='same_department' -- accounts
+    sharing a department with them, that the deployment's discovery policy and each person's own choice let them
+    reach (with nothing set, every such account). An administrator acting with administrator power is bound by
+    neither the department nor the policy (they have the unrestricted /users directory). As strings, from one
+    statement."""
+    return contacts.may_reach(db, current_user, [u for u in user_ids if u], contacts.policy(db), standing=True,
+                              scope=_directory_search_scope(db))
+
+
+# The one answer of POST /shares for named people any of whom it may not push to: nobody by that id, someone out of
+# reach, switched off or external alike, never saying which or how many.
+_SHARE_RECIPIENTS_REFUSED = "One or more selected recipients aren't eligible to receive this share."
 
 
 def _validate_share_audience_users(db: Session, current_user: User, aud_users: list) -> None:
-    """A direct-push 'users' audience must be limited to recipients the creator could actually reach
-    through the recipient picker (GET /users/search): active, non-EXTERNAL accounts, and — when the org
-    sets directory_search_scope='same_department' — accounts sharing a department with the creator.
-    Existence is already checked by _validate_ids_exist; this applies the SAME eligibility filter the
-    picker applies, so a crafted POST /shares can't push a share to a user the picker would never
-    surface (an out-of-scope, EXTERNAL, or inactive account). An interactive admin is NOT
-    department-scoped — they have the unrestricted /users directory — mirroring /users/search. Fail-
-    closed: any ineligible id is rejected with a non-enumerating 400 (the specific ids are not echoed)."""
+    """A direct-push 'users' audience must be limited to recipients the creator may reach (_share_eligible_ids):
+    active, non-EXTERNAL accounts, in the creator's department under directory_search_scope='same_department', and
+    within the discovery policy and each person's own choice (app/core/contacts.py), so a crafted POST /shares can't
+    push a share to a user the picker would never surface. An administrator acting with administrator power is not
+    department-scoped or bound by the policy. One statement, and one non-enumerating 400 for the whole request when
+    any id is not one it may push to: unknown, out of reach, inactive or external answer alike, and the ids are not
+    echoed or counted."""
     if not aud_users:
         return
     eligible = _share_eligible_ids(db, current_user, aud_users)
     if any(str(u) not in eligible for u in aud_users):
-        raise HTTPException(
-            status_code=400,
-            detail="One or more selected recipients aren't eligible to receive this share.")
+        raise HTTPException(status_code=400, detail=_SHARE_RECIPIENTS_REFUSED)
 
 
 def _share_effective_status(share: Share) -> str:
@@ -19448,11 +20407,56 @@ def _share_effective_status(share: Share) -> str:
     return share.status
 
 
-def _share_dict(db: Session, share: Share, claim_counts: dict = None, tags: dict = None) -> dict:
+def _share_target_names(db: Session, shares) -> dict:
+    """The names a list of shares shows, for all of them at once: {"vault": {id: name}, "folder": {id: name},
+    "file": {id: original name}}, a file only while it is live, in three queries at most (what _share_dict and
+    _shared_with_me_dict read one share at a time).
+
+    Whole rows are loaded, never the name columns alone: a standard vault keeps these names sealed at rest
+    (enc_name, with the plain column NULL), and only loading a whole row opens them."""
+    vault_ids = {s.vault_id for s in shares if s.vault_id}
+    folder_ids = {s.target_folder_id for s in shares if s.target_type == "folder" and s.target_folder_id}
+    file_ids = {s.target_file_id for s in shares if s.target_type == "file" and s.target_file_id}
+    names = {"vault": {}, "folder": {}, "file": {}}
+    if vault_ids:
+        names["vault"] = {v.id: v.name for v in db.query(Vault).filter(Vault.id.in_(vault_ids)).all()}
+    if folder_ids:
+        names["folder"] = {f.id: f.name for f in db.query(Folder).filter(Folder.id.in_(folder_ids)).all()}
+    if file_ids:
+        names["file"] = {x.id: x.original_name for x in db.query(File).filter(
+            File.id.in_(file_ids), file_expiry.live_clause()).all()}
+    return names
+
+
+def _share_names_of(db: Session, share: Share, names: Optional[dict]):
+    """(vault name, target name) of ``share``: from ``names`` (_share_target_names) when the list loaded them,
+    else read here."""
+    if names is not None:
+        target = None
+        if share.target_type == "folder" and share.target_folder_id:
+            target = names["folder"].get(share.target_folder_id)
+        elif share.target_type == "file" and share.target_file_id:
+            target = names["file"].get(share.target_file_id)
+        return names["vault"].get(share.vault_id), target
+    vault = db.query(Vault).filter(Vault.id == share.vault_id).first()
+    target_name = None
+    if share.target_type == "folder" and share.target_folder_id:
+        f = db.query(Folder).filter(Folder.id == share.target_folder_id).first()
+        target_name = f.name if f else None
+    elif share.target_type == "file" and share.target_file_id:
+        x = db.query(File).filter(File.id == share.target_file_id,
+                                  file_expiry.live_clause()).first()
+        target_name = x.original_name if x else None
+    return (vault.name if vault else None), target_name
+
+
+def _share_dict(db: Session, share: Share, claim_counts: dict = None, tags: dict = None,
+                names: Optional[dict] = None) -> dict:
     """Creator-facing view of a share ('Shared by me'). NEVER includes the link token (shown once at
     create); only whether a link exists. `claim_counts` is an optional precomputed {share_id: count} map
     so a list view avoids an N+1 COUNT per share; `tags` an optional preloaded {tag_id: ShareTag} map for
-    the same reason (the tag's maximum lifetime gives the share's extend ceiling)."""
+    the same reason (the tag's maximum lifetime gives the share's extend ceiling); `names` the list's
+    names (_share_target_names), for the same reason."""
     if claim_counts is not None:
         claim_count = claim_counts.get(str(share.id), 0)
     else:
@@ -19468,19 +20472,11 @@ def _share_dict(db: Session, share: Share, claim_counts: dict = None, tags: dict
     # later tag rename/deactivation); target_name is the folder/file name (Standard-vault plaintext
     # the creator authored). vault_name for the item label.
     tag_name = (share.tag_policy_snapshot or {}).get("tag_name") if isinstance(share.tag_policy_snapshot, dict) else None
-    vault = db.query(Vault).filter(Vault.id == share.vault_id).first()
-    target_name = None
-    if share.target_type == "folder" and share.target_folder_id:
-        f = db.query(Folder).filter(Folder.id == share.target_folder_id).first()
-        target_name = f.name if f else None
-    elif share.target_type == "file" and share.target_file_id:
-        x = db.query(File).filter(File.id == share.target_file_id,
-                                  file_expiry.live_clause()).first()
-        target_name = x.original_name if x else None
+    vault_name, target_name = _share_names_of(db, share, names)
     return {
         "id": str(share.id),
         "vault_id": str(share.vault_id),
-        "vault_name": vault.name if vault else None,
+        "vault_name": vault_name,
         "tag_id": str(share.tag_id),
         "tag_name": tag_name,
         "target_name": target_name,
@@ -19583,12 +20579,16 @@ async def create_share(
     # --- Audience within the tag's allowed audiences ---
     if payload.claim_audience not in sharing_policy.normalize_audiences(tag.allowed_audiences):
         raise HTTPException(status_code=400, detail=f"This tag does not allow the '{payload.claim_audience}' audience.")
+    # With share_with_contacts_only, a share names its people one by one, each a contact: an audience that names
+    # nobody to check (a department, anyone inside who has the link) is refused (app/core/contacts.py).
+    if payload.claim_audience != "users" and contacts.bound_to_contacts(current_user, contacts.policy(db)):
+        raise HTTPException(status_code=403, detail=contacts.CONTACTS_ONLY_AUDIENCE)
     aud_users = [str(x) for x in (payload.audience_user_ids or [])]
     aud_depts = [str(x) for x in (payload.audience_department_ids or [])]
     if payload.claim_audience == "users":
         if not aud_users:
             raise HTTPException(status_code=400, detail="Select at least one user for a user-audience share.")
-        _validate_ids_exist(db, User, aud_users, "audience_user_ids")
+        # One check and one answer: nobody by that id and someone it may not reach are refused alike.
         _validate_share_audience_users(db, current_user, aud_users)
         aud_depts = []
     elif payload.claim_audience == "departments":
@@ -19725,7 +20725,8 @@ async def list_my_shares(
         counts = {str(sid): c for sid, c in rows}
     tag_ids = {s.tag_id for s in shares if s.tag_id}
     tags = {t.id: t for t in db.query(ShareTag).filter(ShareTag.id.in_(tag_ids)).all()} if tag_ids else {}
-    return [_share_dict(db, s, claim_counts=counts, tags=tags) for s in shares]
+    names = _share_target_names(db, shares)
+    return [_share_dict(db, s, claim_counts=counts, tags=tags, names=names) for s in shares]
 
 
 def _load_manageable_share(db: Session, share_id, current_user: User) -> Share:
@@ -19736,7 +20737,7 @@ def _load_manageable_share(db: Session, share_id, current_user: User) -> Share:
     share = db.query(Share).filter(Share.id == share_id).first()
     if not share:
         raise HTTPException(status_code=404, detail="Share not found.")
-    if share.creator_id != current_user.id and current_user.role != RoleEnum.ADMIN:
+    if share.creator_id != current_user.id and not acts_as_admin(current_user):
         raise HTTPException(status_code=403, detail="Only the share's creator or an admin can manage it.")
     return share
 
@@ -19801,20 +20802,23 @@ async def list_share_claims(
     share_id: uuid.UUID,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    page: Optional[Page] = Depends(page_of),
 ):
     """The recipients who have claimed a share, for the creator's (or an admin's) management view —
     so they can see usage and kick a specific recipient. Creator/admin only (via _load_manageable_share,
     which also blocks temp sessions). Returns per-recipient id/username + download usage + revoked flag;
-    no tokens."""
+    no tokens. In the order they claimed it; with ``limit`` a page of them (app/core/paging.py):
+    ``{"claims": [...], "total", "skip", "limit"}``."""
+    page = paging.asked(page)
     share = _load_manageable_share(db, share_id, current_user)
-    rows = (
+    query = (
         db.query(ShareClaim, User.username)
         .join(User, User.id == ShareClaim.user_id)
         .filter(ShareClaim.share_id == share.id)
-        .order_by(ShareClaim.claimed_at.asc())
-        .all()
+        .order_by(ShareClaim.claimed_at.asc(), ShareClaim.id)
     )
-    return [{
+    rows, total = paging.take(query, page) if page is not None else (query.all(), None)
+    out = [{
         "user_id": str(c.user_id),
         "username": username,
         "download_count": c.download_count,
@@ -19823,6 +20827,7 @@ async def list_share_claims(
         "claimed_at": c.claimed_at.isoformat() if c.claimed_at else None,
         "last_access_at": c.last_access_at.isoformat() if c.last_access_at else None,
     } for c, username in rows]
+    return out if page is None else paging.envelope("claims", out, total, page)
 
 
 def _share_claim_dict(claim: ShareClaim, share: Share) -> dict:
@@ -19978,13 +20983,13 @@ async def claim_pushed_share(
 
 
 def _shared_with_me_dict(db: Session, claim: ShareClaim, share: Share,
-                         sharer_names: Optional[dict] = None) -> dict:
+                         sharer_names: Optional[dict] = None, names: Optional[dict] = None) -> dict:
     """Recipient-facing card for the 'Shared with me' tab. Describes the shared item (vault name +
     target kind/name) + the effective status so an expired/revoked card can show its reason, and the
     recipient's own download usage. NEVER includes the link token or any creator/allowlist internals.
     Standard vaults only, so the target name is server-visible plaintext the recipient may already
     list. `sharer_names` maps creator ids to usernames, loaded once by the list for all its cards;
-    without it the one sharer is looked up here."""
+    without it the one sharer is looked up here. `names` the list's names (_share_target_names), the same way."""
     if claim.revoked or share.status == "revoked":
         st = "revoked"
     elif _share_effective_status(share) == "expired":
@@ -19996,15 +21001,7 @@ def _shared_with_me_dict(db: Session, claim: ShareClaim, share: Share,
     # card shows just the kind + the reason.
     vault_name = target_name = None
     if st == "active":
-        vault = db.query(Vault).filter(Vault.id == share.vault_id).first()
-        vault_name = vault.name if vault else None
-        if share.target_type == "folder" and share.target_folder_id:
-            f = db.query(Folder).filter(Folder.id == share.target_folder_id).first()
-            target_name = f.name if f else None
-        elif share.target_type == "file" and share.target_file_id:
-            x = db.query(File).filter(File.id == share.target_file_id,
-                                      file_expiry.live_clause()).first()
-            target_name = x.original_name if x else None
+        vault_name, target_name = _share_names_of(db, share, names)
     return {
         "claim_id": str(claim.id),
         "share_id": str(share.id),
@@ -20095,7 +21092,11 @@ async def list_shared_with_me(
     # The sharers' names for every card in one query, not one query per card.
     creator_ids = {share.creator_id for _claim, share in rows if share.creator_id}
     sharer_names = dict(db.query(User.id, User.username).filter(User.id.in_(creator_ids)).all()) if creator_ids else {}
-    out = [_shared_with_me_dict(db, claim, share, sharer_names) for claim, share in rows]
+    # And the names the active cards show, for all of them at once (an inactive card shows none).
+    names = _share_target_names(db, [share for claim, share in rows
+                                     if not claim.revoked and share.status != "revoked"
+                                     and _share_effective_status(share) != "expired"])
+    out = [_shared_with_me_dict(db, claim, share, sharer_names, names) for claim, share in rows]
 
     # Direct push: active named-audience shares addressed to this user that they haven't claimed appear
     # as 'available' cards. Narrowed SERVER-SIDE via JSONB @> containment (GIN-indexed) so we fetch only
@@ -20144,42 +21145,50 @@ def _notify_users(user_ids, ntype: str, title: str, body: str = None,
     same key is also written to the notice ledger (NoticeLedger), in the same savepoint and first, so
     the notice is given once even after the person dismisses it: a dismissal deletes the notification
     row, never the ledger's. Returns the ids of the users a notification was written for (none after a
-    failure), so a caller can send an email only to the people the deduplicated notice reached."""
+    failure), so a caller can send an email only to the people the deduplicated notice reached.
+
+    The rows for all the people are written together (app/core/notification_rows.py): the same rows, keys and
+    skips as one savepoint per person gave, in statements that do not grow with the people."""
     from app.core.database import get_db_context
-    from app.core.models import Notification, NoticeLedger
+    from app.core import notification_rows
     ids = [str(u) for u in dict.fromkeys(user_ids) if u]  # de-dup + drop falsy, preserve order
     if not ids:
         return []
-    notified = []
     try:
         with get_db_context() as db:
-            for uid in ids:
-                dedup = f"{dedup_prefix}:{uid}" if dedup_prefix else None
-                try:
-                    with db.begin_nested():
-                        if once and dedup:
-                            db.add(NoticeLedger(user_id=uid, dedup_key=dedup))
-                        db.add(Notification(user_id=uid, type=ntype, title=title, body=body,
-                                            target=target, dedup_key=dedup))
-                    notified.append(uid)
-                except IntegrityError:
-                    pass  # dedup collision -> this user was already notified for this event
+            notified = [str(uid) for uid in notification_rows.write(
+                db, ids, ntype=ntype, title=title, body=body, target=target, dedup_prefix=dedup_prefix,
+                once=once)]
         # Live nudge over the activity socket so the recipient's bell (and an open target section,
         # e.g. Notes) updates WITHOUT a page refresh. One event per recipient, owner_user_id set to
         # them, so the /ws/monitor per-user filter delivers it only to that recipient. The nudge
         # carries NO title/body — the client re-fetches via its authenticated endpoints — so it is
         # safe even on the admin-visible feed. Best-effort AND droppable: the durable row above is what
-        # matters, so the nudge fires OFF the loop (shed under a saturated queue), never blocking or
-        # failing the caller. _fire_offloop runs it inline when there is no running loop.
-        for uid in notified:
-            _fire_offloop(broadcast_event,
-                          {"event": {"type": "notification", "notification_type": ntype,
-                                     "target": target, "owner_user_id": str(uid)}},
-                          include_metrics=False)
+        # matters, so the nudges go OFF the loop together, in one round trip (_nudge_notified), never
+        # blocking or failing the caller. _fire_offloop runs it inline when there is no running loop.
+        if notified:
+            _fire_offloop(_nudge_notified, notified, ntype, target)
     except Exception as e:
         print(f"⚠ notification write skipped: {type(e).__name__}")
         return []
     return notified
+
+
+def _nudge_notified(user_ids, ntype: str, target: Optional[str]) -> None:
+    """The live nudge of each of ``user_ids`` (the frame broadcast_event sends for a notification, one per person),
+    published together in one Redis round trip (a pipeline) behind the same guard. Best-effort: never raises."""
+    from app.core import socket_frames as _socket_frames
+    try:
+        frames = []
+        for uid in user_ids:
+            event_data = {"event": {"type": "notification", "notification_type": ntype, "target": target,
+                                    "owner_user_id": str(uid)}}
+            if _socket_frames.worth_publishing(event_data):
+                frames.append(json.dumps(event_data))
+        if frames:
+            _guarded_publish_many("activity_events", frames)
+    except Exception as e:
+        print(f"Error broadcasting event: {e}")
 
 
 def _notification_dict(n) -> dict:
@@ -20375,32 +21384,42 @@ def _get_owned_note(db, current_user, note_id):
 async def list_notes(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    page: Optional[Page] = Depends(page_of),
 ):
-    """My notes: the ones I authored plus received copies I have adopted. Favourites first."""
+    """My notes: the ones I authored plus received copies I have adopted. Favourites first, then the latest
+    changed. With ``limit`` a page of them (app/core/paging.py): ``{"notes": [...], "total", "skip", "limit"}``."""
+    page = paging.asked(page)
     from app.core.models import Note
     if _notes_denied_for_temp(current_user):
-        return {"notes": []}
-    rows = (db.query(Note)
-            .filter(Note.owner_id == current_user.id, Note.adopted.is_(True))
-            .order_by(Note.is_favorite.desc(), Note.updated_at.desc())
-            .all())
-    return {"notes": [_note_dict(n) for n in rows]}
+        return {"notes": []} if page is None else paging.envelope("notes", [], 0, page)
+    query = (db.query(Note)
+             .filter(Note.owner_id == current_user.id, Note.adopted.is_(True))
+             .order_by(Note.is_favorite.desc(), Note.updated_at.desc(), Note.id))
+    if page is None:
+        return {"notes": [_note_dict(n) for n in query.all()]}
+    rows, total = paging.take(query, page)
+    return paging.envelope("notes", [_note_dict(n) for n in rows], total, page)
 
 
 @app.get("/notes/received")
 async def list_received_notes(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    page: Optional[Page] = Depends(page_of),
 ):
-    """Notes other users sent me that I have not adopted yet ("sent to me")."""
+    """Notes other users sent me that I have not adopted yet ("sent to me"), newest first. With ``limit`` a page
+    of them (app/core/paging.py): ``{"notes": [...], "total", "skip", "limit"}``."""
+    page = paging.asked(page)
     from app.core.models import Note
     if _notes_denied_for_temp(current_user):
-        return {"notes": []}
-    rows = (db.query(Note)
-            .filter(Note.owner_id == current_user.id, Note.adopted.is_(False))
-            .order_by(Note.created_at.desc())
-            .all())
-    return {"notes": [_note_dict(n) for n in rows]}
+        return {"notes": []} if page is None else paging.envelope("notes", [], 0, page)
+    query = (db.query(Note)
+             .filter(Note.owner_id == current_user.id, Note.adopted.is_(False))
+             .order_by(Note.created_at.desc(), Note.id))
+    if page is None:
+        return {"notes": [_note_dict(n) for n in query.all()]}
+    rows, total = paging.take(query, page)
+    return paging.envelope("notes", [_note_dict(n) for n in rows], total, page)
 
 
 @app.post("/notes")
@@ -20512,8 +21531,11 @@ async def send_note(
     src = _get_owned_note(db, current_user, note_id)
     if str(body.recipient_user_id) == str(current_user.id):
         raise HTTPException(status_code=400, detail="You cannot send a note to yourself")
-    recipient = db.query(User).filter(User.id == body.recipient_user_id).first()
-    if not recipient or not recipient.is_active or recipient.role == RoleEnum.EXTERNAL:
+    # Active, not external, and someone the sender may reach (app/core/contacts.py), from one statement: nobody by
+    # that id and someone out of reach are the same 404.
+    recipient = contacts.reachable_account(db, current_user, body.recipient_user_id, contacts.policy(db),
+                                           standing=True)
+    if recipient is None:
         raise HTTPException(status_code=404, detail="Recipient not found")
     sender_name = current_user.username or (current_user.email or "Someone")
     copy = Note(owner_id=recipient.id, title=src.title, body=src.body,
@@ -20729,9 +21751,7 @@ def _zk_enabled(db) -> bool:
     if zk_rules.plan_forces():
         return True
     try:
-        from app.core.models import SystemSetting
-        row = db.query(SystemSetting).filter(SystemSetting.key == _SETTINGS_KEY).first()
-        val = (row.value or {}) if (row and row.value) else {}
+        val = settings_store.global_settings(db)
         return zk_rules.enabled(val, _allowed_vault_types())
     except Exception:  # noqa: BLE001
         # Plan grants ZK; fail toward the entitlement (the confidentiality-safe direction),
@@ -20753,10 +21773,9 @@ def _user_must_use_zk(db, user) -> bool:
     so the user is never boxed into 'must use ZK but ZK is off'."""
     plan_force = zk_rules.plan_forces()
     try:
-        from app.core.models import SystemSetting, user_groups
+        from app.core.models import user_groups
         from sqlalchemy import select
-        row = db.query(SystemSetting).filter(SystemSetting.key == _SETTINGS_KEY).first()
-        val = (row.value or {}) if (row and row.value) else {}
+        val = settings_store.global_settings(db)
         # The administrators' force holds only where the plan lets zero-knowledge vaults be made at all
         # (a plan that includes them, with a cap that is not 0) and their zero-knowledge switch is on (never
         # saved counts as on). Saved before the plan dropped zero-knowledge, it would otherwise refuse a
@@ -20775,6 +21794,14 @@ def _user_must_use_zk(db, user) -> bool:
         return not (allowed & user_gids)
     except Exception:  # noqa: BLE001
         return bool(plan_force)
+
+
+def _zk_entitled(db, user) -> bool:
+    """Whether ``user``'s account includes zero-knowledge vaults (users.zero_knowledge_entitled, else the deployment's
+    per-person default: app/core/account_limits.py). Asked after the deployment's own answer (_zk_enabled, the
+    allowed types), never folded into it: the host's zk-status and the Settings page read those as the
+    deployment's."""
+    return account_limits.entitled(db, user, account_limits.ZERO_KNOWLEDGE)
 
 
 def _zk_vault_count(db) -> int:
@@ -20822,35 +21849,71 @@ def _deployment_storage_refusal(used: int, cap_bytes: int) -> HTTPException:
     )
 
 
-def _no_room(refused: StorageLimitExceeded, vault_detail: str) -> HTTPException:
+def _no_room(refused: StorageLimitExceeded, vault_detail: str, *, anonymous: bool = False) -> HTTPException:
     """The 413 for a file finalize_streaming_upload found no room for: the deployment's answer, or
     `vault_detail` for the vault's size limit (each upload path words its own); a 507 for a storage volume left
-    with less than the free space it keeps (refused as the file was written or stored)."""
+    with less than the free space it keeps (refused as the file was written or stored). Over the vault owner's
+    storage limit or file size (app/core/account_limits.py) the sentence finalize gave, in the sender's terms; an
+    upload link's sender (``anonymous``) is told nothing of the owner: `vault_detail`, or that the file is larger
+    than the vault takes (no number: the owner's file size is the owner's)."""
     if refused.kind == 'disk':
         return _disk_full_refusal(str(refused))
     if refused.kind == 'deployment':
         return _deployment_storage_refusal(refused.used, refused.cap)
+    if refused.kind == 'file_size':
+        detail = account_limits.FILE_TOO_LARGE_FOR_VAULT if anonymous else str(refused)
+        return HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail=detail)
+    if refused.kind == 'account' and not anonymous:
+        return HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail=str(refused))
     return HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail=vault_detail)
 
 
-def _enforce_user_cap(db) -> None:
-    """Plan cap on the number of user accounts in this deployment (settings.plan_max_users).
-    -1 (or None) = unlimited; 0 = block ALL new users (a 'freeze' an operator can set via
-    the per-account override); N = up to N. Counts active users and rejects creation past
-    the cap (matching the ZK-vault cap convention). The deployment's own admin counts
-    toward it (so cap=1 = the owner only). Permissive default (-1) leaves dev/un-gated
-    deployments unrestricted."""
+def _enforce_user_cap(db, *, own: str = "account", written: bool = False, short_wait: bool = True,
+                      signing_in: bool = False) -> None:
+    """Plan cap on the people in this deployment (settings.plan_max_users): -1 (or None) = unlimited; 0 = block
+    ALL new users (a 'freeze' an operator can set via the per-account override); N = up to N. A place is an active
+    account or an invitation not yet used, and the deployment's own admin counts toward it (so cap=1 = the owner
+    only). Permissive default (-1) leaves dev/un-gated deployments unrestricted. One check for every path that makes
+    an account, brings one back or makes an invitation (app/core/host_accounts.py check_a_place, which says what
+    ``own`` and ``written`` mean).
+
+    ``written``: called last, once the path's own work is done: the places' turn is taken with a web route's short
+    wait and held until the commit, and the places counted under it. Full, the transaction is rolled back and the
+    400 below raised; a wait that ran out is rolled back and answered busy: 503 with the wait, in the vault's words
+    (_busy_try_again), or, ``signing_in`` (a sign-up, an invitation's acceptance, a first sign-in through a
+    provider), in the sign-in's words (app/services/sign_in.py busy).
+    Not ``written``: the same judgment with no turn, said before the work (a refusal before a password is hashed),
+    or where nothing is written.
+
+    ``short_wait`` False: the turn waits the connection's own lock timeout (app/core/database.py), for a caller that
+    runs off the server's loop (the host's reactivation); a wait that runs out even so is answered busy the same."""
+    from app.core import host_accounts
+    from app.services import sign_in
+    from sqlalchemy.exc import OperationalError
     cap = settings.plan_max_users
-    if cap is None or cap < 0:
-        return  # unlimited (-1); cap==0 falls through and blocks every create (freeze)
-    from app.core.models import User
-    count = db.query(User).filter(User.is_active == True).count()  # noqa: E712
-    if count >= cap:
+    try:
+        host_accounts.check_a_place(db, cap, own=own, written=written,
+                                    wait=sign_in.with_a_short_wait if written and short_wait else None)
+    except host_accounts.NoPlace as full:
+        if written:
+            db.rollback()
+        if own == host_accounts.INVITATION:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(f"This deployment has no place left for another person: your plan allows up to {full.cap} "
+                        f"user account(s), and {full.accounts} active account(s) and {full.pending} invitation(s) "
+                        f"waiting to be used take them all. Revoke an invitation or deactivate a user."),
+            ) from full
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=(f"Your plan allows up to {cap} user account(s) and you already have "
-                    f"{count}. Upgrade your plan or deactivate a user."),
-        )
+            detail=(f"Your plan allows up to {full.cap} user account(s) and you already have "
+                    f"{full.taken}. Upgrade your plan or deactivate a user."),
+        ) from full
+    except OperationalError as exc:
+        if not written or getattr(getattr(exc, "orig", None), "pgcode", None) != LOCK_WAIT_RAN_OUT:
+            raise
+        db.rollback()
+        raise (sign_in.busy() if signing_in else _busy_try_again()) from exc
 
 
 def _enforce_zk_vault_cap(db) -> None:
@@ -20868,6 +21931,31 @@ def _enforce_zk_vault_cap(db) -> None:
             detail=(f"Your plan allows up to {cap} zero-knowledge vault(s) and you already "
                     f"have {count}. Upgrade your plan or delete an existing one."),
         )
+
+
+def _recheck_zk_vault_cap(db) -> None:
+    """In a zero-knowledge vault's create, last before the vault is added (_create_in_turn): take the deployment's
+    turn at its zero-knowledge vaults (app/core/account_limits.py, take_zero_knowledge_turn), held until the commit,
+    and count them again under it (_enforce_zk_vault_cap). A second create meanwhile, by anyone, waits and counts
+    the first's vault. With no cap nothing is counted, so no turn is taken.
+
+    The create is answered on the server's loop, so the turn is waited for as a web route waits for a lock
+    (app/services/sign_in.py with_a_short_wait), not the connection's full lock timeout: held longer, the
+    transaction is rolled back and the create answered busy (503 with Retry-After, in the vault's words:
+    _busy_try_again), with nothing written."""
+    cap = settings.plan_max_zk_vaults
+    if cap is None or cap < 0:
+        return
+    from app.services import sign_in
+    from sqlalchemy.exc import OperationalError
+    try:
+        sign_in.with_a_short_wait(db, lambda: account_limits.take_zero_knowledge_turn(db))
+    except OperationalError as exc:
+        if getattr(getattr(exc, "orig", None), "pgcode", None) != LOCK_WAIT_RAN_OUT:
+            raise
+        db.rollback()
+        raise _busy_try_again() from exc
+    _enforce_zk_vault_cap(db)
 
 
 def _check_create_vault_type(db: Session, current_user: User, requested: Optional[str]) -> str:
@@ -20907,6 +21995,11 @@ def _resolve_vault_type_for_create(current_user: User, requested: Optional[str],
     The operator-set, admin-irreversible allowed-vault-types allowlist
     (_allowed_vault_types) is the hard outer gate: a type the deployment's policy
     forbids is never creatable, whatever the local toggles say.
+
+    The creator's account must include zero-knowledge vaults too (_zk_entitled): asked after the
+    deployment's answer and before its cap, so a person whose account does not include them is told
+    so, and nothing of the deployment's count. The force to use zero-knowledge applies only to a
+    person whose account includes them: the others make standard vaults, never left with no type.
     """
     requested = (requested or "standard").strip().lower()
     if requested not in VAULT_TYPES:
@@ -20923,12 +22016,17 @@ def _resolve_vault_type_for_create(current_user: User, requested: Optional[str],
                 status_code=400,
                 detail="Zero-knowledge vaults are not enabled on this deployment.",
             )
+        if not _zk_entitled(db, current_user):
+            raise HTTPException(status_code=400, detail=(
+                account_limits.ZERO_KNOWLEDGE_NOT_HERE if account_limits.temporary(current_user)
+                else account_limits.ZERO_KNOWLEDGE_NOT_INCLUDED))
         _enforce_zk_vault_cap(db)
         return "zero_knowledge"
     # requested == 'standard'
     # Only force zero-knowledge when it is actually a permitted type — otherwise a
-    # standard-only allowlist and a force-ZK policy would deadlock every create.
-    if "zero_knowledge" in allowed and _user_must_use_zk(db, current_user):
+    # standard-only allowlist and a force-ZK policy would deadlock every create — and only on a
+    # person whose account includes it, for the same reason.
+    if "zero_knowledge" in allowed and _user_must_use_zk(db, current_user) and _zk_entitled(db, current_user):
         raise HTTPException(
             status_code=400,
             detail="This organization requires zero-knowledge vaults. Choose the Zero-knowledge type.",
@@ -20949,7 +22047,12 @@ async def account_storage(
     current allocation doesn't count against it).
 
     quota_source names where the budget came from, so the UI can say "set for your account" rather
-    than implying every account has the same one."""
+    than implying every account has the same one.
+
+    A temporary credential is refused (403), as on GET /account/plan: it never reads its owner's numbers."""
+    if getattr(current_user, "_is_temp_session", False):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="A temporary credential cannot read its owner's storage.")
     ceiling = storage_quota.quota_setting_bytes(_settings_blob(db).get("max_vault_size"))
     is_full_admin = _is_budget_exempt(current_user)
     quota = _account_quota_bytes(db, current_user)
@@ -20964,6 +22067,410 @@ async def account_storage(
                          "account" if override is not None else
                          "default" if quota is not None else "unlimited"),
     }
+
+
+@app.get("/account/plan")
+async def account_plan(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """The current account's plan: its limits in force for the request (``limits``: ``storage_bytes``, ``vaults``,
+    null for no limit, ``file_size_bytes``), whether an administrator's exemption applies (``exempt``), what it uses
+    (``use``: ``storage_bytes`` allocated, ``vaults`` owned, ``stored_bytes`` stored in them), whether the storage limit
+    counts what is stored (``stored_bytes_counted``), its extras (``entitlements`` in force, ``entitled`` whether or
+    not the deployment offers each: ``zero_knowledge``, ``public_links``) and its own values (``own``: null follows the
+    deployment's default). The answer the host command's ``limits`` gives (app/core/account_limits.py, plan_of), but
+    with the exemption a vault's create and resize hold the caller to (_is_budget_exempt), so an administrator's
+    plan says what applies where they are signed in now; for anyone else the two answers are the same.
+    A temporary credential is refused, as on the privacy and contacts routes below and GET /account/storage; GET
+    /users/me and the sign-in's answer leave its owner's limits out of the account, and a size refusal tells it what a
+    member is told (account_limits.told_as_owner)."""
+    if getattr(current_user, "_is_temp_session", False):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="A temporary credential cannot read its owner's plan.")
+    return account_limits.plan_of(db, current_user, exempt=_is_budget_exempt(current_user))
+
+
+# ---------------------------------------------------------------------------
+# Privacy and contacts (app/core/contacts.py): who may find a person and share with them, set by the person, and the
+# contacts people make by asking and accepting. Every route is the person's own; a temporary credential is refused
+# (it must never change its owner's privacy or contacts, nor learn them).
+# ---------------------------------------------------------------------------
+
+class PrivacyUpdate(BaseModel):
+    # Only the fields sent change; null (or "default") puts the deployment's default back.
+    findable_by: Optional[str] = None
+    reachable_by: Optional[str] = None
+
+
+class ContactRequestCreate(BaseModel):
+    # A request names the person by their username, typed exactly, and carries nothing else.
+    username: str = Field(..., min_length=1, max_length=255)
+
+
+def _contacts_refusal(current_user) -> None:
+    """Refuse (403) a caller who may not use contacts: a temporary credential, an external account."""
+    why = contacts.may_use(current_user)
+    if why:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=why)
+
+
+def _privacy_refusal(current_user) -> None:
+    if getattr(current_user, "_is_temp_session", False):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="A temporary credential cannot read or change its owner's privacy.")
+
+
+def _forget_notice(user_id, dedup_key: str) -> None:
+    """Delete ``user_id``'s notification with ``dedup_key`` (a request answered or withdrawn leaves none in their
+    bell), in a session of its own. Best-effort."""
+    from app.core.database import get_db_context
+    from app.core.models import Notification
+    try:
+        with get_db_context() as s:
+            s.query(Notification).filter(Notification.user_id == user_id, Notification.dedup_key == dedup_key) \
+                .delete(synchronize_session=False)
+    except Exception as exc:  # noqa: BLE001 -- the answer stands; the notice stays until dismissed
+        print(f"⚠ a contact notice was not removed: {type(exc).__name__}")
+
+
+@app.get("/discovery-policy")
+async def discovery_policy(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """How people find each other on this deployment, for what the web app offers: ``directory_discovery``
+    (``prefix``, ``exact_username`` or ``off``), ``share_with_contacts_only``, the shortest text a prefix search
+    takes, and ``one_by_one``: whether the contacts rule binds the caller for what names nobody one by one (a share to
+    a department or to anyone inside by link, a vault's access for a department), which is then refused
+    (contacts.bound_to_contacts: share_with_contacts_only, or default_reachable_by contacts, for anyone not acting with
+    administrator power)."""
+    pol = contacts.policy(db)
+    return {**contacts.policy_answer(pol), "one_by_one": contacts.bound_to_contacts(current_user, pol)}
+
+
+@app.get("/account/privacy")
+async def account_privacy(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """The current account's privacy: its own ``findable_by`` (who may find it: ``anyone``, ``contacts``,
+    ``nobody``) and ``reachable_by`` (who may share with it or invite it: ``anyone`` who may find it, or
+    ``contacts``), each null for the deployment's ``default``; what is ``in_force`` under the deployment's policy
+    (under ``off`` nobody finds anyone; with share_with_contacts_only only contacts may share), the policy, and the
+    choices. ``reachable_by`` is about people one by one: it does not take the person out of a department an
+    administrator placed them in, and what is shared with that department, or a vault it is given, reaches them as
+    it reaches every member. Someone who already shares a vault with them keeps what that vault lets them do (their
+    level changed, their pending key, the vault's next key)."""
+    _privacy_refusal(current_user)
+    return contacts.privacy_answer(current_user, contacts.policy(db))
+
+
+@app.put("/account/privacy")
+async def update_account_privacy(
+    payload: PrivacyUpdate,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Set the current account's own ``findable_by`` and ``reachable_by`` (a field left out keeps its value; null
+    or "default" puts the deployment's default back). Any of the choices may be saved: the deployment's policy
+    stays their ceiling, and a choice above it waits for the policy to allow it. Recorded as ``privacy_changed``.
+    ``reachable_by`` contacts does not take the person out of a department an administrator placed them in: what is
+    shared with that department, or a vault it is given, still reaches them."""
+    _privacy_refusal(current_user)
+    # The account's row in this request's session, as PATCH /users/me reads it.
+    user = db.query(User).filter(User.id == current_user.id).first()
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    changes = {}
+    for column in (contacts.FINDABLE_COLUMN, contacts.REACHABLE_COLUMN):
+        if column not in payload.model_fields_set:
+            continue
+        try:
+            value = contacts.read_choice(column, getattr(payload, column))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        old = getattr(user, column, None)
+        if value != old:
+            changes[column] = {"old": old, "new": value}
+    # Each column by its name (never a field named at run time): neither is a standing of the account.
+    if "findable_by" in changes:
+        user.findable_by = changes["findable_by"]["new"]
+    if "reachable_by" in changes:
+        user.reachable_by = changes["reachable_by"]["new"]
+    if changes:
+        db.commit()
+        try:
+            AuditLogger(db).log_action(action="privacy_changed", status="success", user=user,
+                                       ip_address=get_client_ip(request), resource_type="user",
+                                       resource_id=str(user.id), details={"changes": changes})
+        except Exception:  # noqa: BLE001 -- the change stands without its row, as a profile change does
+            pass
+        db.refresh(user)
+    return contacts.privacy_answer(user, contacts.policy(db))
+
+
+@app.get("/contacts/lookup")
+async def lookup_contact(
+    request: Request,
+    username: str = Query("", max_length=255),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """The account named exactly ``username`` (byte for byte, as sign-in compares it) that the caller may find, to
+    make a contact with: ``[{"id", "username"}]``, or ``[]``. Never an email address, never a prefix, and nobody
+    under ``off``. Whether nobody has that name, or it is hidden from the caller, suspended or external, the answer
+    is the same ``[]`` from the same one statement, no sooner than the lookup's least time; the caller need not
+    manage a vault. Limited per account and per address, charged first and failing closed."""
+    started = contacts.clock()
+    try:
+        _contacts_refusal(current_user)
+        _charge_lookup(current_user, request)
+        pol, strangers = _discovery(db, current_user.id)
+        found = contacts.find_exact(db, current_user.id, username, pol, strangers=strangers)
+        return [{"id": str(found[0]), "username": found[1]}] if found is not None else []
+    finally:
+        await contacts.answer_no_sooner(started)
+
+
+@app.get("/contacts")
+async def list_contacts(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    page: Optional[Page] = Depends(page_of),
+):
+    """The caller's contacts that are active, by username: ``{"contacts": [{"id", "username", "since"}]}``. A
+    suspended contact is left out until it is active again. With ``limit`` a page of them (app/core/paging.py):
+    ``{"contacts": [...], "total", "skip", "limit"}``."""
+    page = paging.asked(page)
+    _contacts_refusal(current_user)
+    if page is None:
+        return {"contacts": contacts.contacts_of(db, current_user.id)}
+    listed, total = contacts.contacts_of(db, current_user.id, page)
+    return paging.envelope("contacts", listed, total, page)
+
+
+@app.delete("/contacts/{user_id}")
+async def remove_contact(
+    user_id: uuid.UUID,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Remove ``user_id`` from the caller's contacts (both sides lose it). What the two may do because they were
+    contacts stops for anything new; what was given before stays. A contact whose account is suspended answers as
+    one that is gone (404). Recorded as ``contact_removed``."""
+    _contacts_refusal(current_user)
+    if not contacts.remove(db, current_user.id, user_id):
+        raise HTTPException(status_code=404, detail="No such contact.")
+    try:
+        AuditLogger(db).log_action(action="contact_removed", status="success", user=current_user,
+                                   ip_address=get_client_ip(request), resource_type="user", resource_id=str(user_id),
+                                   details={"target_user_id": str(user_id)})
+    except Exception:  # noqa: BLE001
+        pass
+    return {"status": "removed"}
+
+
+@app.get("/contacts/requests")
+async def list_contact_requests(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """The caller's contact requests: ``incoming`` (waiting for the caller, from active accounts) and ``outgoing``
+    (the caller's, to active accounts, each shown as waiting until it is answered by an acceptance: a declined one
+    too)."""
+    _contacts_refusal(current_user)
+    return contacts.requests_of(db, current_user.id)
+
+
+@app.post("/contacts/requests", status_code=202)
+async def send_contact_request(
+    payload: ContactRequestCreate,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Ask the person named exactly ``username`` to become contacts. Anyone the caller may find may be asked (the
+    lookup's rule, app/core/contacts.py). The answer is ``{"status": "sent"}`` whatever came of it, no sooner than
+    the lookup's least time: delivered; not delivered because nobody has that name, they hide from the caller, are
+    suspended or external, or have too many requests waiting (then nothing names them: no row, no notice, and the
+    record of the request names no target); asked already; a request the caller withdrew, back as it was; contacts
+    already; or contacts now, because they had asked the caller first. The caller's own record of it (which they read
+    on their dashboard) says ``sent`` whatever came of it; the request's id, kept beside it where only administrators
+    read it, is there when a request was stored. Limited per account by the hour and the day, charged first and
+    failing closed; a caller with too many requests waiting is told so (409). Only a first delivery tells its target,
+    in the app (and by email, when an administrator turned that email on), naming only the caller's username."""
+    started = contacts.clock()
+    try:
+        _contacts_refusal(current_user)
+        _charge_contact_request(current_user)
+        waiting = contacts.waiting_from(db, current_user.id)
+        if waiting >= contacts.PENDING_CAP:
+            raise HTTPException(status_code=409, detail=contacts.TOO_MANY_WAITING.format(n=waiting))
+        pol, strangers = _discovery(db, current_user.id)
+        found = contacts.find_exact(db, current_user.id, payload.username, pol, strangers=strangers)
+        if found is None:
+            delivery = contacts.Delivery(contacts.NOT_DELIVERED)
+        else:
+            delivery = contacts.deliver(db, current_user.id, found[0])
+        # The caller reads their own rows (the dashboard's feed shows a person's details, never a row's resource): one
+        # word whatever came of it, and nothing that names the target, not whom, not the name typed. The stored
+        # request's id goes where only administrators read it.
+        try:
+            AuditLogger(db).log_action(action="contact_request_sent", status="success", user=current_user,
+                                       ip_address=get_client_ip(request), resource_type="contact_request",
+                                       resource_id=str(delivery.request_id) if delivery.request_id else None,
+                                       details={"outcome": contacts.SENT})
+        except Exception:  # noqa: BLE001 -- the request stands without its row
+            pass
+        if delivery.outcome == contacts.DELIVERED:
+            _notify_users([found[0]], contacts.NOTICE_REQUEST,
+                          title=f"{current_user.username} wants to add you as a contact",
+                          body="Open Contacts to accept or decline.", target=contacts.NOTICE_TARGET,
+                          dedup_prefix=f"contact_request:{delivery.request_id}")
+            target = db.query(User.email, User.username).filter(User.id == found[0]).first()
+            if target is not None and target[0]:
+                _fire_action_email_bulk(db, contacts.EMAIL_ACTION, [(target[0], target[1])],
+                                        {"change": f"{current_user.username} asked to add you as a contact."})
+        elif delivery.outcome == contacts.BECAME_CONTACTS:
+            # The target had asked the caller first: this answers their request (and the caller's own earlier one,
+            # if any, goes from the target's bell).
+            _forget_notice(current_user.id, f"contact_request:{delivery.request_id}:{current_user.id}")
+            if delivery.dropped is not None:
+                _forget_notice(found[0], f"contact_request:{delivery.dropped}:{found[0]}")
+            _notify_users([found[0]], contacts.NOTICE_ACCEPTED,
+                          title=f"{current_user.username} accepted your contact request", body="You are now contacts.",
+                          target=contacts.NOTICE_TARGET, dedup_prefix=f"contact_accepted:{delivery.request_id}")
+        return {"status": "sent"}
+    finally:
+        await contacts.answer_no_sooner(started)
+
+
+def _charge_contact_request(current_user) -> None:
+    """Charge a contact request to the caller's account, by the hour and by the day (app/core/contacts.py), before
+    the target is looked up: refused (429) past either, and while the rate limiter cannot be reached (503)."""
+    from app.core.rate_limiter import rate_limiter as _rl, RateLimiterUnavailable
+    for limit, window, prefix in ((contacts.REQUEST_HOUR_LIMIT, contacts.HOUR, "contact_request_hour"),
+                                  (contacts.REQUEST_DAY_LIMIT, contacts.DAY, "contact_request_day")):
+        try:
+            allowed, _, reset = _rl.check_rate_limit(identifier=str(current_user.id), limit=limit, window=window,
+                                                     prefix=prefix, fail_open=False)
+        except RateLimiterUnavailable:
+            raise HTTPException(status_code=503, detail="Contact requests are temporarily unavailable.")
+        if not allowed:
+            raise HTTPException(status_code=429, detail="Too many contact requests; try again later.",
+                                headers={"Retry-After": str(retry_after_seconds(reset, window))})
+
+
+@app.post("/contacts/requests/{request_id}/accept")
+async def accept_contact_request(
+    request_id: uuid.UUID,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Accept a request sent to the caller (waiting, or one the caller declined) from an active account: the two
+    become contacts, the request goes, and its requester is told in the app. Recorded as
+    ``contact_request_accepted``."""
+    _contacts_refusal(current_user)
+    requester = contacts.accept(db, current_user.id, request_id)
+    if requester is None:
+        raise HTTPException(status_code=404, detail="No such contact request.")
+    _forget_notice(current_user.id, f"contact_request:{request_id}:{current_user.id}")
+    _notify_users([requester], contacts.NOTICE_ACCEPTED,
+                  title=f"{current_user.username} accepted your contact request", body="You are now contacts.",
+                  target=contacts.NOTICE_TARGET, dedup_prefix=f"contact_accepted:{request_id}")
+    try:
+        AuditLogger(db).log_action(action="contact_request_accepted", status="success", user=current_user,
+                                   ip_address=get_client_ip(request), resource_type="contact_request",
+                                   resource_id=str(request_id),
+                                   details={"target_user_id": str(requester), "request_id": str(request_id)})
+    except Exception:  # noqa: BLE001
+        pass
+    return {"status": "accepted", "user_id": str(requester)}
+
+
+@app.post("/contacts/requests/{request_id}/decline")
+async def decline_contact_request(
+    request_id: uuid.UUID,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Decline a request waiting for the caller. Its requester is not told: they still see it as waiting, and cannot
+    ask the caller again while it stands. One declined already, or answered or withdrawn meanwhile, answers as one that
+    does not exist (404), and nothing is recorded. Recorded as ``contact_request_declined``."""
+    _contacts_refusal(current_user)
+    requester = contacts.decline(db, current_user.id, request_id)
+    if requester is None:
+        raise HTTPException(status_code=404, detail="No such contact request.")
+    _forget_notice(current_user.id, f"contact_request:{request_id}:{current_user.id}")
+    try:
+        AuditLogger(db).log_action(action="contact_request_declined", status="success", user=current_user,
+                                   ip_address=get_client_ip(request), resource_type="contact_request",
+                                   resource_id=str(request_id),
+                                   details={"target_user_id": str(requester), "request_id": str(request_id)})
+    except Exception:  # noqa: BLE001
+        pass
+    return {"status": "declined"}
+
+
+@app.delete("/contacts/requests/{request_id}")
+async def withdraw_contact_request(
+    request_id: uuid.UUID,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Withdraw a request the caller sent: it leaves their list and its target's, kept as withdrawn whether it waited
+    or had been declined, so asking again brings it back as it was and the caller learns nothing of a decline. One
+    withdrawn already, accepted meanwhile, or to an account that is suspended answers as one that does not exist
+    (404), and nothing is recorded. Recorded as ``contact_request_withdrawn``."""
+    _contacts_refusal(current_user)
+    target = contacts.withdraw(db, current_user.id, request_id)
+    if target is None:
+        raise HTTPException(status_code=404, detail="No such contact request.")
+    _forget_notice(target, f"contact_request:{request_id}:{target}")
+    try:
+        AuditLogger(db).log_action(action="contact_request_withdrawn", status="success", user=current_user,
+                                   ip_address=get_client_ip(request), resource_type="contact_request",
+                                   resource_id=str(request_id),
+                                   details={"target_user_id": str(target), "request_id": str(request_id)})
+    except Exception:  # noqa: BLE001
+        pass
+    return {"status": "withdrawn"}
+
+
+def _size_for_create(db: Session, user: User, size_limit_gb) -> int:
+    """The size a new vault gets, in bytes, checked against the per-vault ceiling and the account's budget
+    (_enforce_vault_size): ``size_limit_gb`` when the caller says, else DEFAULT_VAULT_SIZE_GB. A size out of range
+    is refused first (a sub-nanogigabyte value truncates to 0, which every upload guard reads as UNLIMITED; a huge
+    value overflows the BigInteger column and 500s).
+
+    The default is bounded by what this person may have, not enforced against it. A caller who named no size did not
+    ask for the default; on a deployment whose per-vault ceiling (or the account's remaining budget) is under the
+    default, refusing them for a number they never typed made every size-less create fail — the API, the desktop
+    app, anything not filling in the dialog. Only an EXPLICIT request above the cap is a mistake worth refusing.
+
+    Bounded, but not without a floor. An account with a few megabytes of budget left would otherwise get a vault of
+    a few megabytes, silently, where it used to be told. Under the floor the default stands and the usual "exceeds
+    the maximum available" refusal follows.
+
+    Not bounded for a temporary credential: a vault sized to what is left would tell it its owner's remaining budget.
+    It gets the default, or the neutral refusal when the default does not fit; a size it names still works."""
+    if size_limit_gb:
+        requested = int(size_limit_gb * _GIB)
+    else:
+        cap = None if account_limits.temporary(user) else _max_allowed_vault_size_bytes(db, user)
+        requested = (min(DEFAULT_VAULT_SIZE_BYTES, cap) if cap is not None and cap >= VAULT_SIZE_FLOOR_BYTES
+                     else DEFAULT_VAULT_SIZE_BYTES)
+    if requested <= 0 or requested > _INT64_MAX:
+        raise HTTPException(status_code=400,
+                            detail=f"Vault size must be between 1 byte and {_INT64_MAX / _GIB:.0f} GB")
+    _enforce_vault_size(db, user, requested)
+    return requested
 
 
 @app.post("/vaults", response_model=VaultResponse)
@@ -20988,30 +22495,7 @@ async def create_vault(
     # Per-user vault-count cap: a single account cannot create unbounded vaults.
     _enforce_vault_count(db, current_user)
 
-    # Per-vault size: DEFAULT_VAULT_SIZE_GB when the caller does not say. Reject a size out of range (a sub-nanogigabyte value
-    # truncates to 0, which every upload guard reads as UNLIMITED; a huge value overflows the
-    # BigInteger column and 500s) BEFORE the quota check, then enforce the ceiling / account budget.
-    #
-    # The default is bounded by what this person may have, not enforced against it. A caller who
-    # named no size did not ask for the default; on a deployment whose per-vault ceiling (or the account's
-    # remaining budget) is under the default, refusing them for a number they never typed made
-    # every size-less create fail — the API, the desktop app, anything not filling in the dialog.
-    # Only an EXPLICIT request above the cap is a mistake worth refusing.
-    #
-    # Bounded, but not without a floor. An account with a few megabytes of budget left would
-    # otherwise get a vault of a few megabytes, silently, where it used to be told. Under the
-    # floor the default stands and the usual "exceeds the maximum available" refusal follows.
-    if vault_create.size_limit_gb:
-        requested_size = int(vault_create.size_limit_gb * _GIB)
-    else:
-        cap = _max_allowed_vault_size_bytes(db, current_user)
-        requested_size = (min(DEFAULT_VAULT_SIZE_BYTES, cap)
-                          if cap is not None and cap >= VAULT_SIZE_FLOOR_BYTES
-                          else DEFAULT_VAULT_SIZE_BYTES)
-    if requested_size <= 0 or requested_size > _INT64_MAX:
-        raise HTTPException(status_code=400,
-                            detail=f"Vault size must be between 1 byte and {_INT64_MAX / _GIB:.0f} GB")
-    _enforce_vault_size(db, current_user, requested_size)
+    requested_size = _size_for_create(db, current_user, vault_create.size_limit_gb)
 
     # File expiry, given in days here: at most 100 years (create_vault checks it too, but its
     # ValueError would surface below as a server error).
@@ -21157,6 +22641,11 @@ async def create_vault(
             enc_name=_enc_name,
             enc_description=_enc_description,
             name_key_version=_name_key_version,
+            # The vault count and the allocation budget asked again in the owner's turn, and the vault's
+            # storage-allocation ledger opened in the insert's transaction: the creator funds the whole initial
+            # size out of their own budget, and is therefore the one who can later reclaim it. A zero-knowledge
+            # vault's creator is asked again there whether their account still includes them.
+            **_create_in_turn(db, current_user, requested_size, vault_type),
         )
     except (ValueError, IntegrityError) as exc:
         # Losing the race between the check above and this insert should look to a caller
@@ -21171,11 +22660,6 @@ async def create_vault(
             raise HTTPException(status_code=409,
                                 detail="That vault id is already in use.") from exc
         raise
-
-    # Open the vault's storage-allocation ledger: the creator funds the whole initial size out
-    # of their own budget, and is therefore the one who can later reclaim it.
-    _write_vault_grant(db, vault, current_user.id, requested_size)
-    db.commit()
 
     # Zero-knowledge vaults: the DEK is generated AND wrapped IN THE BROWSER to the
     # owner's own public key; the owner's wrapped copy is supplied here. The server
@@ -21269,13 +22753,14 @@ async def create_vault(
     return VaultResponse(**vault_dict)
 
 
-def _may_see_vault_members(db, vault, current_user, members_group_ok: bool) -> bool:
+def _may_see_vault_members(db, vault, current_user, members_group_ok: bool, *, manages=None) -> bool:
     """Whether the caller may know who has access to `vault` -- the same rule as the vault's member
     list (GET /vaults/{id}/permissions): the VAULT_PERMISSIONS endpoint group (`members_group_ok`, a
     property of the caller decided once per request by endpoint_permission_denial), the
     vault.see_permissions capability for a scoped temp session, and being its owner, a manager or a
     global admin. Asked without side effects, once per row of the vault list, so a caller who may not
-    is never logged as refused just for loading the list."""
+    is never logged as refused just for loading the list. ``manages``: whether the caller is a Manager of the
+    vault, when the caller already read it (a list reads them all at once), else read here."""
     from app.core.temp_scope import require_cap
     if not members_group_ok:
         return False
@@ -21283,6 +22768,8 @@ def _may_see_vault_members(db, vault, current_user, members_group_ok: bool) -> b
         require_cap(current_user, vault.id, "vault.see_permissions")
     except HTTPException:
         return False
+    if manages is not None:
+        return _is_vault_owner_or_admin(vault, current_user) or manages
     return _can_manage_vault(db, vault, current_user)
 
 
@@ -21348,13 +22835,16 @@ async def list_vaults(
 
     # Which of these are the dedicated drop vault behind an upload link (receiver)? Those "throwaway"
     # vaults are managed from the Upload Links page, so the client can keep them out of the main vault
-    # list. One query, flagged per row below.
+    # list. One query over the listed vaults alone, flagged per row below.
     from app.core.models import Receiver as _Receiver
+    _listed_ids = [v.id for v in vaults]
     _receiver_vault_ids = {
         r[0] for r in db.execute(
-            _select(_Receiver.vault_id).where(_Receiver.vault_id.isnot(None))
+            _select(_Receiver.vault_id).where(_Receiver.vault_id.in_(_listed_ids))
         ).fetchall()
-    }
+    } if _listed_ids else set()
+    # The caller's permissions on every listed vault, in a few queries for the whole list.
+    _perms_by_vault = permission_service.get_vault_permissions_many(current_user, _listed_ids)
 
     from app.core.temp_scope import scope_ids as _scope_ids
     _fnr = _force_no_remember_vault_password(db)
@@ -21367,12 +22857,13 @@ async def list_vaults(
     _access_counts = _vault_access_counts(db, [
         v for v in vaults
         if _scope_ids(current_user, v.id) is None
-        and _may_see_vault_members(db, v, current_user, _members_group_ok)
+        and _may_see_vault_members(db, v, current_user, _members_group_ok,
+                                   manages=bool((_perms_by_vault.get(v.id) or {}).get('manage')))
     ])
 
     result = []
     for vault in vaults:
-        perms = permission_service.get_vault_permissions(current_user, vault.id)
+        perms = _perms_by_vault.get(vault.id)
         # Suppress the whole-vault aggregates for a per-file/folder-scoped credential on this vault
         # (see get_vault) so it can't count/measure files outside its scope.
         _id_scoped = _scope_ids(current_user, vault.id) is not None
@@ -21698,7 +23189,7 @@ async def delete_vault(
         # READ first with no admin special-case, so the admin arm here only covers an admin who
         # is a MEMBER of the vault; a tenant-wide "admin deletes any vault" would need a
         # pre-get_vault admin bypass (a separate product decision, out of scope). Fails closed.
-        if vault.owner_id != current_user.id and current_user.role != RoleEnum.ADMIN:
+        if vault.owner_id != current_user.id and not acts_as_admin(current_user):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Only the vault owner or an admin can delete this vault"
@@ -21998,7 +23489,7 @@ async def change_vault_password(
         vault = vault_service.get_vault(vault_id, current_user, current_password, require_password=True)
         
         # SECURITY: Only vault owner or admin can change password
-        if vault.owner_id != current_user.id and current_user.role != RoleEnum.ADMIN:
+        if vault.owner_id != current_user.id and not acts_as_admin(current_user):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Only vault owner can change password"
@@ -22112,6 +23603,10 @@ async def update_vault_settings(
         updated_fields = []
         
         if 'size_limit' in settings_update:
+            if account_limits.temporary(current_user):
+                # As PUT /vaults/{id}/storage: an allocation is the owner's, and its refusals tell the owner's numbers.
+                raise HTTPException(status_code=403, detail="A temporary credential cannot change storage "
+                                                            "allocation; use an interactive session.")
             size_limit = settings_update['size_limit']
             # A null would clear the cap to "unlimited", bypassing the per-vault ceiling AND the
             # account budget — reject it (the field is a bounded quota now, not a clearable option).
@@ -22219,7 +23714,11 @@ def _vault_storage_payload(db: Session, vault, current_user: User) -> dict:
     """The vault's storage picture for one viewer: the totals everyone may see, the viewer's own
     allocation and how far they could raise it, and — only for people who administer the vault —
     the itemised contributor list. A plain member has no business knowing whose budget paid for
-    the vault, so they get the totals and their own row and nothing else."""
+    the vault, so they get the totals and their own row and nothing else. A temporary credential gets the vault's
+    own size alone: nothing of its owner's account (quota, allocation, what is left, an exemption)."""
+    if account_limits.temporary(current_user):
+        return {"vault_id": str(vault.id), "size_limit": int(vault.size_limit or 0),
+                "used_bytes": int(vault.total_size_bytes or 0), "can_contribute": False}
     state = _vault_storage_state(db, vault)
     mine = state["by_user"].get(current_user.id, 0)
     others = state["total"] - mine
@@ -22332,8 +23831,10 @@ async def set_vault_storage(
                 status_code=400,
                 detail="This vault backs an upload link; its size is fixed by the link.")
 
-    # Take the vault's row lock first, so a second contributor writing at the same moment cannot
-    # compute a total that omits this one. Held until the commit below.
+    # Take the caller's turn at what they allocate, then the vault's row lock, so a second contributor writing at the
+    # same moment cannot compute a total that omits this one, and the caller funding two vaults at once cannot spend
+    # their budget twice. Held until the commit below.
+    _take_allocation_turn(db, current_user)
     _lock_vault_for_allocation(db, vault)
     state = _vault_storage_state(db, vault, commit=False)
     mine = state["by_user"].get(current_user.id, 0)
@@ -22370,7 +23871,7 @@ async def set_vault_storage(
 # vault, rotate key, change password) remain owner-only at their own endpoints.
 
 def _is_vault_owner_or_admin(vault, current_user) -> bool:
-    return vault.owner_id == current_user.id or current_user.role == RoleEnum.ADMIN
+    return vault.owner_id == current_user.id or acts_as_admin(current_user)
 
 
 def _vault_member_manages(db, vault_id, user_id) -> bool:
@@ -22587,13 +24088,17 @@ async def list_vault_permissions(
                     UserKeyPair.user_id.in_(member_ids)).all()
             }
 
+        # Under exact_username or off, or with share_with_contacts_only, the viewer sees the email addresses of their
+        # own contacts only (and their own); the others by username (app/core/contacts.py, emails_shown).
+        shown = contacts.emails_shown(db, current_user, [row.user_id for row in result], contacts.policy(db))
+
         permissions = []
         for row in result:
             has_key = row.user_id in keyed_user_ids
             permissions.append({
                 "user_id": row.user_id,
                 "username": row.username,
-                "email": row.email,
+                "email": row.email if shown is None or str(row.user_id) in shown else None,
                 "read_permission": row.read_permission,
                 "write_permission": row.write_permission,
                 "delete_permission": row.delete_permission,
@@ -22669,8 +24174,12 @@ async def grant_vault_permission(
         # authz-vs-key separation, and metadata is ZK-encrypted / deletion is a normal delete
         # grant, so there is no plaintext exposure to prevent.)
 
-        # Check if user exists
-        user = db.query(User).filter(User.id == permission.user_id).first()
+        # The person, when the caller may reach them (app/core/contacts.py: the caller's own contacts, a manager's
+        # not the owner's), from one statement: nobody by that id and someone out of reach are the same 404. The
+        # answer below names them only then. A member of this vault, whose level this changes, is reached already
+        # (the member list shows them to whoever may change it).
+        user = contacts.reachable_account(db, current_user, permission.user_id, contacts.policy(db),
+                                          standing=contacts.ONCE_SET, exempt=contacts.member_of(vault_id))
         if not user:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -22994,6 +24503,10 @@ async def grant_vault_group_access(
             detail="Zero-knowledge vaults can't be shared with a department. "
                    "Share with individual users instead so their key is provisioned.",
         )
+    # With share_with_contacts_only, access goes to people one by one, each a contact; a department is not one
+    # (app/core/contacts.py). Refused before the department is looked up.
+    if contacts.bound_to_contacts(current_user, contacts.policy(db)):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=contacts.CONTACTS_ONLY_DEPARTMENT)
     # The department's row is locked for the rest of the request, as POST /groups/{id}/members
     # locks it: a concurrent request that adds the caller to this department waits for this one and
     # then sees this grant, and the reverse, so the two cannot pass the self-access check below
@@ -23842,8 +25355,9 @@ async def upload_file(
         # before it is fully buffered to transient disk, WITHOUT wrongly rejecting a legitimate
         # multi-file upload on its aggregate size. Read the admin upload policy (allowed types +
         # effective max) ONCE here; this multipart path is standard-only (ZK is rejected above), so
-        # the file-type allowlist always applies.
+        # the file-type allowlist always applies. The largest file is the vault owner's, whoever sends it.
         _allowed_exts, _max_upload_bytes = _upload_policy(db)
+        _max_upload_bytes, _size_owner = _owner_file_size(db, vault, _max_upload_bytes)
 
         # Parse folder_id if provided
         folder_uuid = uuid.UUID(folder_id) if folder_id else None
@@ -24139,7 +25653,10 @@ async def upload_file(
                         if bytes_uploaded + len(chunk) > _max_upload_bytes:
                             raise HTTPException(
                                 status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-                                detail=f"File '{upload_file.filename}' exceeds the maximum size of {_max_upload_bytes // (1024 * 1024)}MB",
+                                detail=_file_size_detail(
+                                    bytes_uploaded + len(chunk), _max_upload_bytes, _size_owner, current_user,
+                                    f"File '{upload_file.filename}' exceeds the maximum size of "
+                                    f"{_max_upload_bytes // (1024 * 1024)}MB"),
                             )
 
                         # Write and encrypt chunk immediately, off the event loop
@@ -24176,6 +25693,9 @@ async def upload_file(
                     # transfer stream. Inside the stream context so a 413 here unwinds
                     # the partial encrypted file (matches the per-vault abort pattern).
                     _enforce_deployment_storage_quota(db, final_size)
+                    # And the vault owner's storage limit on what their vaults store, with the same true
+                    # size (app/core/account_limits.py); finalize asks it again under the owner's turn.
+                    _refuse_over_owner_storage(db, vault, final_size, current_user)
 
                     # And the PER-VAULT ceiling, on the same terms and for the same two
                     # reasons. Both guards above it consume `vault_current_size`, read once
@@ -24935,6 +26455,8 @@ async def init_chunked_upload(
     # Standard uploads are the inverse: a plaintext name is required.
     is_zk = _is_zk_vault(vault)
     _allowed_exts, _max_file_bytes = _upload_policy(db)
+    # The largest file is the vault owner's, whoever sends it (app/core/account_limits.py).
+    _max_file_bytes, _size_owner = _owner_file_size(db, vault, _max_file_bytes)
     if is_zk:
         if not body.enc_name or not body.name_bi:
             raise HTTPException(
@@ -24986,9 +26508,12 @@ async def init_chunked_upload(
             )
 
     if body.total_size > _max_file_bytes:
-        raise HTTPException(status_code=413, detail=f"File exceeds maximum size of {_max_file_bytes // (1024 * 1024)}MB")
+        raise HTTPException(status_code=413, detail=_file_size_detail(
+            body.total_size, _max_file_bytes, _size_owner, current_user,
+            f"File exceeds maximum size of {_max_file_bytes // (1024 * 1024)}MB"))
     if vault.size_limit and (vault.total_size_bytes or 0) + body.total_size > vault.size_limit:
         raise HTTPException(status_code=413, detail="File would exceed the vault size limit")
+    _refuse_over_owner_storage(db, vault, body.total_size, current_user)   # the owner's storage limit
     _enforce_deployment_storage_quota(db, body.total_size)   # deployment-wide stored-bytes limit
     _enforce_free_space(body.total_size)                     # the free space the storage volume keeps
 
@@ -25633,6 +27158,16 @@ async def _complete_chunked_upload(vault_id, session_id, request, current_user, 
             },
         )
 
+    # The vault owner's file size and storage limit, asked again before the file is assembled: either may have been
+    # lowered since the upload started (app/core/account_limits.py). Finalize asks both again, under the owner's
+    # turn, as the row is written. The staged chunks stay, as for any refusal at the finish.
+    _size_cap, _size_owner = _owner_file_size(db, vault, _upload_policy(db)[1])
+    if session.total_size > _size_cap:
+        raise HTTPException(status_code=413, detail=_file_size_detail(
+            session.total_size, _size_cap, _size_owner, current_user,
+            f"File exceeds maximum size of {_size_cap // (1024 * 1024)}MB"))
+    _refuse_over_owner_storage(db, vault, session.total_size, current_user)
+
     # Re-validate the destination folder still exists (may have been deleted).
     folder_uuid = session.folder_id
     if folder_uuid:
@@ -25801,8 +27336,8 @@ async def _complete_chunked_upload(vault_id, session_id, request, current_user, 
             # holds the vault from the checks above, and without it the epoch compared below
             # would be the one read before the lock -- so the rotation this guard exists to
             # catch would sail straight past it. The deployment's storage turn comes first, as every
-            # finish takes it before its vault's row (VaultService.take_storage_turn).
-            vault_service.take_storage_turn()
+            # finish takes it before its vault's row (VaultService.take_storage_turn), and the owner's with it.
+            vault_service.take_storage_turn(owner_of=vault)
             locked_vault = (db.query(Vault).populate_existing()
                             .filter(Vault.id == vault_id).with_for_update().first())
             current_epoch = getattr(locked_vault, 'dek_version', 1) or 1
@@ -27062,9 +28597,9 @@ async def get_file_info(
         can_download = _has_vault_cap(current_user, vault_id, "file.download")
         _is_temp = bool(getattr(current_user, "_is_temp_session", False))
         _is_share = str(vault_id) in (getattr(current_user, "_share_vault_scope", None) or {})
-        if can_download and not _is_temp and not _is_share and getattr(current_user, "role", None) != RoleEnum.ADMIN:
-            from app.core.endpoint_permissions import _user_has_required_groups
-            if not _user_has_required_groups(db, current_user.id, "FILE_DOWNLOAD"):
+        if can_download and not _is_temp and not _is_share and not acts_as_admin(current_user):
+            from app.core.endpoint_permissions import holds_groups
+            if not holds_groups(db, current_user, "FILE_DOWNLOAD"):
                 can_download = False
         if can_download:
             try:
@@ -28202,6 +29737,30 @@ async def get_dashboard_stats(
     )
 
 
+@app.get("/dashboard/summary")
+@require_endpoint_permission("DASHBOARD_VIEW")
+async def get_dashboard_summary(
+    current_user: User = Depends(require_interactive_admin),
+    db: Session = Depends(get_db),
+):
+    """The administrators' dashboard's counts, each counted by the database, so the dashboard need not load every
+    account, temporary credential and invitation to show three numbers: ``users`` (every account, as GET /users
+    lists them), ``temporary_credentials_active`` (the active ones of GET /temp-creds/list, which shows an
+    administrator every one) and ``invitations_pending`` (GET /invites' pending ones: not revoked, not accepted,
+    not expired). Admin only, like each of those lists."""
+    from sqlalchemy import func
+    from app.core.models import AccountInvitation, TemporaryCredential
+    now = datetime.utcnow()
+    return {
+        "users": int(db.query(func.count(User.id)).scalar() or 0),
+        "temporary_credentials_active": int(db.query(func.count(TemporaryCredential.id)).filter(
+            TemporaryCredential.is_active.is_(True)).scalar() or 0),
+        "invitations_pending": int(db.query(func.count(AccountInvitation.id)).filter(
+            AccountInvitation.revoked_at.is_(None), AccountInvitation.accepted_at.is_(None),
+            AccountInvitation.expires_at > now).scalar() or 0),
+    }
+
+
 def _end_web_session(db, session_token: str, user_id=None):
     """End the session behind ``session_token`` (the plain value inside a token) at once. Returns (its row, or
     None when there is none, or it is not ``user_id``'s; whether this call ended it). Commits.
@@ -28301,7 +29860,9 @@ def _renewal_terms(db, user, old: dict, now: datetime = None):
     if _login_second_factor_in_effect(db, user) and not shown:
         raise HTTPException(status_code=403, detail="Signing in now needs your second factor; sign in again.")
     timeout = timedelta(minutes=_setting_int(db, "session_timeout", settings.jwt_access_token_expire_minutes))
-    return auth_time, min(now + timeout, limit_end)
+    # On the administration on demand a renewal ends no later than the run (app/core/admin_run.py).
+    from app.core import admin_run
+    return auth_time, admin_run.cap(min(now + timeout, limit_end))
 
 
 def _renewed_token(user, old: dict, session_token: str, auth_time: int, expires_at: datetime, now: datetime = None) -> str:
@@ -28637,7 +30198,12 @@ async def get_monitoring_metrics(
         # no trace but a 503 in the access log.
         active_operations = get_active_operations_count()
         transfers = transfer_admission.stats()
-        
+        # The live sockets this process holds open, how many of them receive frames, and what their one shared
+        # subscription is doing (subscribed, connecting, down, or idle with none open): app/core/live_feed.py. This
+        # process's only: with the administration on demand (app/api/admin_server.py), its own process answers.
+        from app.core import live_feed as _live_feed
+        live_sockets = _live_feed.stats()
+
         # Total files
         total_files = db.query(func.count(File.id)).scalar() or 0
         
@@ -28657,6 +30223,9 @@ async def get_monitoring_metrics(
             "transfersAdmitted": transfers["admitted"],
             "transfersRefused": transfers["refused"],
             "transfersRefusedOverShare": transfers["refused_over_share"],
+            "liveSockets": live_sockets["open"],
+            "liveSocketsReceiving": live_sockets["receiving"],
+            "liveFeed": live_sockets["subscription"],
             "totalFiles": total_files
             # Timestamp removed: Including timestamp prevents ETag caching since it changes every request
             # Frontend can add timestamp when displaying if needed
@@ -28691,7 +30260,7 @@ async def cancel_operation(
         requester_id=str(current_user.id),
         requester_temp_credential_id=getattr(current_user, "_temp_cred_id", None),
         # A temp credential is not a full admin: it may cancel only its own operations.
-        is_admin=(current_user.role == RoleEnum.ADMIN and not getattr(current_user, "_is_temp_session", False)),
+        is_admin=acts_as_interactive_admin(current_user),
     ):
         # Broadcast cancellation event with operation_id
         broadcast_event({
@@ -28924,10 +30493,7 @@ async def get_user_permissions(
     from app.core.api_catalog import GRANTABLE_API_CATALOG
     from app.core.endpoint_permissions import get_user_permissions as get_perms
 
-    is_interactive_admin = (
-        current_user.role == RoleEnum.ADMIN
-        and not getattr(current_user, "_is_temp_session", False)
-    )
+    is_interactive_admin = acts_as_interactive_admin(current_user)
     if not is_interactive_admin and current_user.id != user_id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -28946,8 +30512,12 @@ async def get_user_permissions(
         permission["endpoint_group"]
         for permission in permissions
     })
-    if target_user.role == RoleEnum.ADMIN:
+    if acts_as_admin(target_user):
         granted_groups = list(GRANTABLE_API_CATALOG)
+    elif holds_admin_role(target_user):
+        # An administrator where administration is not served: what they hold here, the user role's defaults.
+        from app.core.endpoint_permissions import role_default_groups
+        granted_groups = role_default_groups(RoleEnum.USER)
 
     return UserPermissionsResponse(
         user_id=target_user.id,
@@ -29105,6 +30675,7 @@ async def cleanup_expired_sessions():
 
     It runs on the event loop, so nothing that can take long belongs here: every timed deletion of records
     is a job of the pruner (app/core/retention.py), which runs on a thread of its own."""
+    from app.core import one_at_a_time
     from app.core.models import ActiveSession
     from app.core.database import get_db_context
 
@@ -29116,7 +30687,10 @@ async def cleanup_expired_sessions():
             grace_minutes = int(os.getenv('TEMP_CRED_SESSION_GRACE_MINUTES', '65'))
             grace_cutoff = datetime.now(timezone.utc) - timedelta(minutes=grace_minutes)
 
-            with get_db_context() as db:
+            # One process of the deployment at a time (app/core/one_at_a_time.py): another's pass is this one's.
+            with one_at_a_time.turn(one_at_a_time.SESSION_CLEANUP) as mine, get_db_context() as db:
+                if not mine:
+                    continue
                 # Auto-unlock accounts whose failed-login lockout TTL has elapsed (locked_until
                 # in the past). authenticate_user also unlocks on the spot, but this clears the
                 # flag proactively so the inline is_locked checks (SFTP key auth, etc.) see it.
@@ -29171,6 +30745,19 @@ async def cleanup_expired_sessions():
                 except Exception as e:
                     db.rollback()
                     print(f"⚠ sso administrator request expiry failed: {type(e).__name__}")
+
+                # A run of the administration on demand whose process stopped without closing it (killed, wedged):
+                # its record is closed once its heartbeat is old, with its row and the end of its sessions
+                # (app/core/admin_run.py). Only where the administration is served on demand.
+                try:
+                    from app.core import admin_run
+                    if admin_run.on_demand():
+                        closed_run = admin_run.close_if_stale(db)
+                        if closed_run:
+                            print(f"🧹 Closed a run of the administration on demand that stopped beating ({closed_run})")
+                except Exception as e:
+                    db.rollback()
+                    print(f"⚠ the administration's record could not be checked: {type(e).__name__}")
 
                 # Backstop for the connection-close slot release: a SIGKILLed sync connection leaves
                 # its credential's slot unreleased. Release the slots of credentials past their
@@ -29392,18 +30979,12 @@ def _seed_default_settings(bootstrap_status):
         return
     try:
         from app.core.database import get_db_context
-        from app.core.models import SystemSetting
         with get_db_context() as db:
-            row = db.query(SystemSetting).filter(SystemSetting.key == _SETTINGS_KEY).first()
-            blob = dict(row.value) if (row and row.value) else {}
+            blob = settings_store.fresh_global_settings(db)
             added = settings_bootstrap.settings_to_add(blob)
             if not added:
                 return
-            merged = {**blob, **added}
-            if row:
-                row.value = merged   # reassign so SQLAlchemy flags the JSON column dirty
-            else:
-                db.add(SystemSetting(key=_SETTINGS_KEY, value=merged))
+            settings_store.write(db, _SETTINGS_KEY, {**blob, **added})
             print(f"[OK] Seeded {len(added)} fresh-install settings: {', '.join(sorted(added))}")
     except Exception as e:
         print(f"⚠ Fresh-install settings seeding skipped: {e}")
@@ -29657,6 +31238,18 @@ AUDIT_PRIVACY_POLICIES_DDL = (
 )
 
 
+def _temp_credential_indexes() -> tuple:
+    """The statements that make the indexes of the temporary credentials' lookups when missing (app/core/models.py)."""
+    from app.core import models
+    return models.TEMP_CREDENTIAL_INDEXES
+
+
+def _places_indexes() -> tuple:
+    """The statements that make the indexes of the plan's places when missing (app/core/host_accounts.py)."""
+    from app.core import host_accounts
+    return host_accounts.PLACES_INDEXES
+
+
 def _run_lightweight_migrations():
     """Idempotent column additions for existing tables. create_all() only creates
     missing TABLES, not missing COLUMNS, so new columns on existing tables must be
@@ -29761,6 +31354,10 @@ def _run_lightweight_migrations():
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS privacy_seen_version INTEGER",
             # The passkeys an auditor grant was approved with (see AuditorGrant in models.py). Nullable.
             "ALTER TABLE auditor_grants ADD COLUMN IF NOT EXISTS approved_credential_ids JSON",
+            # A case's legal basis, made at 16 characters by releases before 0.37.0, which refused every case and
+            # hold on 'legitimate_interests' (20) on PostgreSQL. Widening a varchar rewrites nothing, and repeating
+            # it is a no-op; an older release reads and writes the wider column as before.
+            "ALTER TABLE compliance_cases ALTER COLUMN legal_basis TYPE VARCHAR(32)",
             # Whether a passkey was registered under direct attestation (see WebAuthnCredential in models.py).
             "ALTER TABLE webauthn_credentials ADD COLUMN IF NOT EXISTS attested BOOLEAN NOT NULL DEFAULT FALSE",
             # The address a passkey was made at (see WebAuthnCredential in models.py). For a database whose table
@@ -29884,6 +31481,22 @@ END $$;""",
             # An administrator's invitation keeps its inviter's lineage from the moment it is made, for
             # the two-administrator rule (app/core/admin_grants.py). Nullable, for the same reason.
             "ALTER TABLE account_invitations ADD COLUMN IF NOT EXISTS inviter_lineage JSON",
+            # An invitation the server's operator made from the host stands without the administrators'
+            # invitation switch (app/core/host_accounts.py). Nullable, for the same reason.
+            "ALTER TABLE account_invitations ADD COLUMN IF NOT EXISTS made_by_host BOOLEAN",
+            # The limits an invitation from the host grants its account (app/core/account_limits.py). Nullable.
+            "ALTER TABLE account_invitations ADD COLUMN IF NOT EXISTS limits JSON",
+            # An invitation whose username the host drew lets the person choose theirs at acceptance
+            # (app/core/host_accounts.py). Nullable.
+            "ALTER TABLE account_invitations ADD COLUMN IF NOT EXISTS username_drawn BOOLEAN",
+            # How many usernames chosen for such an invitation were counted (_chosen_username_answer). 0
+            # by default, so a release that does not know it still writes an invitation.
+            "ALTER TABLE account_invitations ADD COLUMN IF NOT EXISTS username_refusals INTEGER NOT NULL DEFAULT 0",
+            # The indexes of the plan's places (the active accounts, the invitations not yet used) and of the
+            # address an invitation waiting holds: create_all builds them on a fresh database, this on an existing
+            # one. Idempotent.
+            *_places_indexes(),
+            *_temp_credential_indexes(),
             # A held credential change keeps what its approval rule read when it was held
             # (credential_changes.snapshot). For a database whose table an earlier build of this
             # release made; create_all builds it with the column everywhere else. Nullable.
@@ -30032,6 +31645,22 @@ END $$;""",
             "ALTER TABLE folders ADD COLUMN IF NOT EXISTS name_key_version INTEGER",
             # Per-account storage budget (NULL inherits the deployment default, -1 exempts).
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS storage_quota_bytes BIGINT",
+            # Each row's version, moved on by every write (app/core/settings_store.py). Nullable, so an earlier
+            # release writes its rows without naming it; such a write still changes updated_at, which the stamp a
+            # process compares to its copy of the general settings holds too.
+            "ALTER TABLE system_settings ADD COLUMN IF NOT EXISTS version BIGINT",
+            # A person's own vault count and file size (NULL follows the deployment's defaults;
+            # app/core/account_limits.py). Nullable, so an earlier release writes its rows without naming them.
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS vault_limit INTEGER",
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS file_size_limit_bytes BIGINT",
+            # A person's own extras, zero-knowledge vaults and public links (NULL follows the deployment's
+            # per-person default; app/core/account_limits.py). Nullable, for the same reason.
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS zero_knowledge_entitled BOOLEAN",
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS public_links_entitled BOOLEAN",
+            # A person's own privacy: who may find them and who may share with them (NULL follows the
+            # deployment's defaults; app/core/contacts.py). Nullable, for the same reason.
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS findable_by VARCHAR(16)",
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS reachable_by VARCHAR(16)",
             # Email becomes optional. This ALTER is what makes an UPGRADED install match a fresh
             # one: create_all() only ever creates tables, so without this line the model would say
             # nullable while every existing deployment kept NOT NULL -- and creating an email-less
@@ -30198,6 +31827,10 @@ END $$;""",
             "ALTER TABLE receivers ADD COLUMN IF NOT EXISTS token_enc_for VARCHAR(16)",
             "ALTER TABLE public_links ADD COLUMN IF NOT EXISTS message TEXT",
             "ALTER TABLE note_public_links ADD COLUMN IF NOT EXISTS message TEXT",
+            # The surface a session was signed in on, and whether administrator power applied where a temporary
+            # credential was made (see both in models.py). Nullable, no default; an older release ignores them.
+            "ALTER TABLE active_sessions ADD COLUMN IF NOT EXISTS surface VARCHAR(8)",
+            "ALTER TABLE temporary_credentials ADD COLUMN IF NOT EXISTS minted_with_admin_power BOOLEAN",
         ]
         with get_db_context() as db:
             recorder = _SchemaStepRecorder(db)
@@ -30458,6 +32091,66 @@ def _release_finished_cred_slots():
             print(f"[OK] Released {released} finished credential slot(s) on upgrade")
     except Exception as e:  # noqa: BLE001 -- best-effort lifecycle migration, never block boot
         print(f"⚠ credential-slot release backfill skipped: {e}")
+
+
+def _end_sessions_on_a_new_surface_mode():
+    """At the first start that serves the administration another way (ADMIN_SURFACE): end every session
+    (app/core/surface_mode.py). Never stops the start: a token made for the other way is refused either way."""
+    try:
+        from app.core.database import get_db_context
+        from app.core.surface_mode import end_sessions_on_a_new_mode
+        with get_db_context() as db:
+            ended = end_sessions_on_a_new_mode(db)
+        if ended is not None:
+            print(f"[OK] Administration served as {settings.admin_surface} from this start: {ended} session(s) ended")
+    except Exception as e:  # noqa: BLE001 -- the tokens are refused by their audience anyway
+        print(f"⚠ Sessions of the earlier way of serving not ended ({type(e).__name__})")
+
+
+def _record_the_deployment_profile(bootstrap_status):
+    """Each start records the DEPLOYMENT_PROFILE it runs (app/core/deployment_profile.py): the first start that runs
+    another says so in Activity, and one that leaves personal warns, here, what opens again. A database with no record
+    ran standard, unless this start made it (``bootstrap_status``: it seeded the first administrator, or the database
+    holds no account). Never stops the start: the profile in force is the .env's, never the record's."""
+    from app.core import deployment_profile
+    from app.core.database import get_db_context
+    from app.core.settings_bootstrap import should_seed_settings
+    # The warning is built before the record is written (the record changes none of the values it names), apart from
+    # it: a warning that cannot be built is said so, and the record is still written.
+    warning = None
+    try:
+        with get_db_context() as db:
+            if deployment_profile.recorded(db) == deployment_profile.PERSONAL and not deployment_profile.is_personal():
+                warning = deployment_profile.reopened(db)
+    except Exception as e:  # noqa: BLE001
+        print(f"⚠ What a start that leaves {deployment_profile.ENV}=personal opens again could not be read "
+              f"({type(e).__name__})")
+    try:
+        with get_db_context() as db:
+            new_database = should_seed_settings(bootstrap_status) or db.query(User.id).first() is None
+            changed = deployment_profile.record(db, new_database=new_database)
+    except Exception as e:  # noqa: BLE001
+        print(f"⚠ The deployment profile of this start was not recorded ({type(e).__name__})")
+        return
+    if changed is not None:
+        print(f"[OK] {deployment_profile.ENV} is {changed[1]} from this start (the last start ran {changed[0]})")
+        if warning and changed[0] == deployment_profile.PERSONAL:
+            print(f"⚠ {warning}")
+
+
+def _close_an_administration_left_open():
+    """A run of the administration on demand never outlives the launcher's start that ran it: at the start, close a
+    run's record another start left open, with its Activity row and the end of its sessions (app/core/admin_run.py).
+    Never stops the start: that run's tokens are refused anyway, by their run."""
+    try:
+        from app.core import admin_run
+        from app.core.database import get_db_context
+        with get_db_context() as db:
+            reason = admin_run.close_left_open(db, boot=admin_run.current_boot())
+        if reason:
+            print(f"[OK] The administration on demand left open by an earlier start was closed ({reason})")
+    except Exception as e:  # noqa: BLE001
+        print(f"⚠ A run of the administration left open by an earlier start was not closed ({type(e).__name__})")
 
 
 def _confirm_invited_addresses():
@@ -30792,68 +32485,199 @@ def _say_the_passkeys_made_at_another_address() -> None:
         print(f"⚠ passkeys made at another address were not counted: {e}")
 
 
+async def _stop_live_sockets() -> None:
+    """At the server's end: its live sockets close, and their shared subscription and session check stop
+    (app/core/live_feed.py). Never keeps the server from stopping."""
+    from app.core import live_feed
+    try:
+        await asyncio.wait_for(live_feed.stop(), 5.0)
+    except Exception as e:  # noqa: BLE001
+        print(f"⚠ the live sockets did not stop cleanly ({type(e).__name__})")
+
+
+@asynccontextmanager
+async def _on_demand_administration_lifespan(app: FastAPI):
+    """The start and the end of the administration's own process on demand (app/api/admin_server.py).
+
+    It does none of the start's database work and runs no background loop: the web process does both, and this one
+    starts only once the schema is marked ready for its version (app/core/one_at_a_time.py). The owners' notices of a
+    step taken here are sent after its commit by one pass of their own (app/core/owner_notices.py, serve_wakes), not
+    at the web process's next poll. It makes the checks every process makes for itself, and keeps the settings and the
+    recording levels fresh as every process does. Then, before its port is bound, it opens its run's record in one
+    transaction with the "started" row and the end of every earlier session of the admin surface; if that fails, it
+    never serves. As it stops it closes the record with its reason, in one transaction with the end of its sessions and
+    the matching row (app/core/admin_run.py), then waits a few seconds for a notices' pass under way."""
+    from app.core import admin_run, one_at_a_time
+    run = admin_run.current()
+    if run is None:
+        raise RuntimeError("the administration on demand serves only the run its launcher handed it")
+    initialize_runtime()
+    from app.core.data_requirements import check_at_startup, running_version
+    check_at_startup("admin")
+    version = running_version()
+    ready = await asyncio.to_thread(one_at_a_time.wait_until_ready, version,
+                                    timeout=admin_run.READY_WAIT_SECONDS)
+    if not ready:
+        raise RuntimeError(f"the schema is not marked ready for {version or 'this version'}: the web process has not "
+                           "finished its start")
+    from app.core.health import refresh_schema_state
+    refresh_schema_state(recorded=True)
+    from app.core import audit_privacy
+    audit_privacy.start()
+    _verify_encryption_key_canary()
+    from app.core.admin_password_hygiene import scrub_bootstrap_password_source
+    scrub_bootstrap_password_source("already-bootstrapped")
+    _assert_step_up_boot_contract()
+    _install_access_log_redaction()
+    from app.core import settings_registry
+    settings_registry.start()
+    from app.core import owner_notices
+    owner_notices.serve_wakes()
+    from app.core import admin_access_settings
+    for _warning in admin_access_settings.start_warnings():
+        print(f"⚠ {_warning}")
+    from app.core import audit_integrity
+    from app.core.database import _require_engine
+    try:
+        await asyncio.to_thread(audit_integrity.read_at_start, _require_engine())
+    except Exception as e:  # noqa: BLE001 -- never stops the start
+        print(f"⚠ The audit log's integrity chain was not read at the start ({type(e).__name__})")
+    # The record, its row and the end of the earlier sessions, in one transaction: raises (and nothing serves) when
+    # any of them cannot be written, or when the launcher asked it to stop while it started (then nothing is opened).
+    ended = await asyncio.to_thread(admin_run.open_unless_stopped, run, port=settings.admin_api_port)
+    print(f"[OK] The administration on demand opened until {run.until.strftime('%Y-%m-%dT%H:%M:%SZ')}: "
+          f"{ended} earlier session(s) ended")
+    # The heartbeat: a beat that finds the record closed stops the process (app/core/admin_run.py, beat_forever).
+    beat_task = asyncio.create_task(admin_run.beat_forever(run))
+    try:
+        yield
+    finally:
+        beat_task.cancel()
+        try:
+            await beat_task
+        except asyncio.CancelledError:
+            pass
+        try:
+            closed = await asyncio.to_thread(admin_run.close_now, run)
+            print(f"[OK] The administration on demand closed ({admin_run.stop_reason(run)})" if closed else
+                  "The administration's record was already closed")
+        except Exception as e:  # noqa: BLE001 -- its tokens end with the run; the backstops close the record
+            print(f"⚠ The administration's record was not closed ({type(e).__name__})")
+        # A pass sending owners' notices: a few seconds to finish, so a stop seldom sends a message twice.
+        if not await asyncio.to_thread(owner_notices.stop_serving_wakes):
+            print("⚠ A pass sending owners' notices was still running at the stop; the web process sends what is left")
+        await _stop_live_sockets()
+        settings_registry.stop()
+        audit_privacy.stop()
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Lifespan event handler for startup and shutdown."""
+    # The administration's own process on demand starts and ends its own way: none of the start's work below, no loop.
+    from app.core import surfaces as surfaces_at_start
+    if surfaces_at_start.current_surface() == surfaces_at_start.ADMIN:
+        async with _on_demand_administration_lifespan(app):
+            yield
+        return
     # Startup
     initialize_runtime()
     # Before anything touches the database: a newer release may have changed it in a way this one
     # cannot read. Raises, and the start stops, unless ALLOW_START_ON_NEWER_DATA is set.
     from app.core.data_requirements import check_at_startup as _check_data_requirements
     _check_data_requirements("web")
-    init_db()
-    print("Database initialized")
-    # Whether the database lets this role open what the pools may open at the transfer ceiling (said, never refused).
-    from app.core.database import report_connection_room
-    report_connection_room()
-    recorded = _run_lightweight_migrations()
-    # After the replay, so the remembered value describes what this boot actually achieved.
-    from app.core.health import refresh_schema_state
-    print(f"Schema state: {refresh_schema_state(recorded=recorded)}")
-    # The recording levels, before anything below writes an audit row: version 1 written on a new database,
-    # the stored levels brought within the .env limits, the policy in force read and kept fresh in the
-    # background (app/core/audit_privacy.py).
-    from app.core import audit_privacy
-    audit_privacy.start()
-    # The SFTP host key, written here so a split layout's SFTP container can mount the keys volume read-only.
-    from app.sftp.host_key import ensure_host_key
-    ensure_host_key(settings.sftp_host_key_path)
-    _verify_encryption_key_canary()     # refuse to boot under a mismatched ENCRYPTION_KEY, BEFORE any seal migration
-    _rehash_plaintext_session_tokens()  # hash any legacy plaintext session tokens at rest (no logout)
-    _backfill_note_content()            # seal any legacy plaintext note/link content at rest
-    _backfill_encrypted_names()
-    _backfill_file_checksums()          # seal any legacy plaintext file content checksums at rest
-    _purge_audit_log_names()            # strip residual plaintext names from legacy audit-log rows
-    _backfill_notelink_tokens()         # hash legacy plaintext note-link tokens at rest
-    _relabel_name_index_keys()          # name-index-key rows: the label that names their bytes
-    _release_finished_cred_slots()      # free cap slots of credentials finished before this upgrade
-    _confirm_invited_addresses()        # once: addresses an invitation carried are confirmed for their accounts
-    _settle_privileged_provider_only_accounts()   # an administrator flagged provider-only by an earlier release
-    _add_name_uniqueness()  # after backfill so freshly-sealed name_bi values are indexed
-    _admin_bootstrap_status = _seed_admin_user()
-    # Once the admin is bootstrapped, ADMIN_PASSWORD is spent: drop it (remove a writable mounted
-    # ADMIN_PASSWORD_FILE, clear it from this process's env, or warn) so a plaintext admin password
-    # is not retained. Fail-safe -- never breaks boot.
-    from app.core.admin_password_hygiene import scrub_bootstrap_password_source
-    scrub_bootstrap_password_source(_admin_bootstrap_status)
-    # Fresh-install settings BEFORE the tag seeders, so a brand-new deployment has the features
-    # switched on when their starter tags are written. Gated on the bootstrap status, so an
-    # existing deployment is not touched — see _seed_default_settings.
-    _seed_default_settings(_admin_bootstrap_status)
-    _seed_default_share_tags(_admin_bootstrap_status)  # after the admin exists, so seed tags can record it as creator
-    _seed_default_note_link_tags(_admin_bootstrap_status)  # public-note-link starter tags (inert until enabled)
-    _seed_default_receiver_tags(_admin_bootstrap_status)  # receiver (upload-link) starter tags (inert until enabled)
-    _seed_second_factor_actions()  # the second-factor step-up policy matrix (one row per catalog key)
-    _assert_step_up_boot_contract()  # fail boot if any catalog action ships ungatable
-    _backfill_default_permissions()
-    _seed_default_email_profile()
-    # Accounts, and invitations still waiting, that an older release let take a name the server writes into the
-    # records for itself: every active administrator is told once (app/core/person_erase.py). They keep working.
-    from app.core import person_erase as _person_erase
-    _person_erase.report_server_named()
+    # The start's database work runs one process at a time across the deployment, and a process that waited while
+    # another did it for this version skips it (app/core/one_at_a_time.py); one that could not read the mark before
+    # it waited does it. The checks every process makes for itself run either way.
+    from app.core import one_at_a_time
+    from app.core.data_requirements import running_version
+    _version = running_version()
+    _mark_before = one_at_a_time.read_mark()
+    with one_at_a_time.turn(one_at_a_time.BOOT, wait=True):
+        _boot_done = one_at_a_time.done_since(_mark_before, _version)
+        if _boot_done:
+            print(f"Database: the start's work for {_version} was done by another process")
+        else:
+            init_db()
+            print("Database initialized")
+        # Whether the database lets this role open what the pools may open at the transfer ceiling (said, never refused).
+        from app.core.database import report_connection_room
+        report_connection_room()
+        recorded = True if _boot_done else _run_lightweight_migrations()
+        # After the replay, so the remembered value describes what this boot actually achieved.
+        from app.core.health import refresh_schema_state
+        print(f"Schema state: {refresh_schema_state(recorded=recorded)}")
+        # The recording levels, before anything below writes an audit row: version 1 written on a new database,
+        # the stored levels brought within the .env limits, the policy in force read and kept fresh in the
+        # background (app/core/audit_privacy.py).
+        from app.core import audit_privacy
+        audit_privacy.start()
+        # The SFTP host key, written here so a split layout's SFTP container can mount the keys volume read-only.
+        from app.sftp.host_key import ensure_host_key
+        ensure_host_key(settings.sftp_host_key_path)
+        _verify_encryption_key_canary()     # refuse to boot under a mismatched ENCRYPTION_KEY, BEFORE any seal migration
+        if _boot_done:
+            # Done by the process that seeded or found the first administrator: this one has it too.
+            _admin_bootstrap_status = "already-bootstrapped"
+        else:
+            _rehash_plaintext_session_tokens()  # hash any legacy plaintext session tokens at rest (no logout)
+            _backfill_note_content()            # seal any legacy plaintext note/link content at rest
+            _backfill_encrypted_names()
+            _backfill_file_checksums()          # seal any legacy plaintext file content checksums at rest
+            _purge_audit_log_names()            # strip residual plaintext names from legacy audit-log rows
+            _backfill_notelink_tokens()         # hash legacy plaintext note-link tokens at rest
+            _relabel_name_index_keys()          # name-index-key rows: the label that names their bytes
+            _release_finished_cred_slots()      # free cap slots of credentials finished before this upgrade
+            _confirm_invited_addresses()        # once: addresses an invitation carried are confirmed for their accounts
+            _settle_privileged_provider_only_accounts()   # an administrator flagged provider-only by an earlier release
+            _add_name_uniqueness()  # after backfill so freshly-sealed name_bi values are indexed
+            _admin_bootstrap_status = _seed_admin_user()
+        # Once the admin is bootstrapped, ADMIN_PASSWORD is spent: drop it (remove a writable mounted
+        # ADMIN_PASSWORD_FILE, clear it from this process's env, or warn) so a plaintext admin password
+        # is not retained. Fail-safe -- never breaks boot.
+        from app.core.admin_password_hygiene import scrub_bootstrap_password_source
+        scrub_bootstrap_password_source(_admin_bootstrap_status)
+        if not _boot_done:
+            # Fresh-install settings BEFORE the tag seeders, so a brand-new deployment has the features
+            # switched on when their starter tags are written. Gated on the bootstrap status, so an
+            # existing deployment is not touched — see _seed_default_settings.
+            _seed_default_settings(_admin_bootstrap_status)
+            _seed_default_share_tags(_admin_bootstrap_status)  # after the admin exists, so seed tags can record it as creator
+            _seed_default_note_link_tags(_admin_bootstrap_status)  # public-note-link starter tags (inert until enabled)
+            _seed_default_receiver_tags(_admin_bootstrap_status)  # receiver (upload-link) starter tags (inert until enabled)
+            _seed_second_factor_actions()  # the second-factor step-up policy matrix (one row per catalog key)
+        _assert_step_up_boot_contract()  # fail boot if any catalog action ships ungatable
+        if not _boot_done:
+            _backfill_default_permissions()
+            _seed_default_email_profile()
+            # Accounts, and invitations still waiting, that an older release let take a name the server writes into
+            # the records for itself: every active administrator is told once (app/core/person_erase.py). They keep
+            # working.
+            from app.core import person_erase as _person_erase
+            _person_erase.report_server_named()
+            # A start that serves the administration another way than the last one ends every session: no token
+            # still in use is taken any more (app/core/surface_mode.py). Their refusal never waits for this.
+            _end_sessions_on_a_new_surface_mode()
+            # The deployment profile this start runs is recorded; a start that runs another says so in Activity, and
+            # one that leaves personal warns what opens again (app/core/deployment_profile.py).
+            _record_the_deployment_profile(_admin_bootstrap_status)
+            # A run of the administration on demand another start left open is closed (app/core/admin_run.py).
+            _close_an_administration_left_open()
+            # While this release holds state an earlier one would open again (the records just written, .env, the
+            # settings, the people's rows), an earlier release must not start on this data
+            # (app/core/rollback_markers.py). Never raises; the pruner's passes check it again.
+            from app.core import rollback_markers
+            rollback_markers.check_at_start()
+            try:
+                one_at_a_time.mark_ready(_version)
+            except Exception as e:  # noqa: BLE001 -- the mark only spares a waiting process the work; never stops the start
+                print(f"⚠ The schema-ready mark was not written ({type(e).__name__})")
 
     # Start background task for session cleanup
     cleanup_task = asyncio.create_task(cleanup_expired_sessions())
+    # This process's web transfers, written to Redis for the Activity page's count of the whole deployment.
+    from app.core import transfer_census
+    census_task = asyncio.create_task(transfer_census.run_forever(_process_transfers))
     print("[OK] Session cleanup task started")
 
     # File expiry. First, before the sweep can run: take the deadline off the files in vaults whose
@@ -30915,6 +32739,11 @@ async def lifespan(app: FastAPI):
     # values, and keep them fresh in the background so no request reads them from the database.
     from app.core import settings_registry
     settings_registry.start()
+    # What is wrong with an administrator's narrowing of where the administration can be reached from (lists that
+    # share nothing with .env, a stored list that no longer reads, one the lock sets aside), now that it is loaded.
+    from app.core import admin_access_settings
+    for _warning in admin_access_settings.start_warnings():
+        print(f"⚠ {_warning}")
     _say_the_passkeys_made_at_another_address()
 
     # The audit log's integrity chain, read before the first request: which audit days are archived, the waiting
@@ -30949,11 +32778,17 @@ async def lifespan(app: FastAPI):
         await expiry_task
     except asyncio.CancelledError:
         pass
+    census_task.cancel()
+    try:
+        await census_task
+    except asyncio.CancelledError:
+        pass
     retention_task.cancel()
     try:
         await retention_task
     except asyncio.CancelledError:
         pass
+    await _stop_live_sockets()
     settings_registry.stop()
     audit_privacy.stop()
 
@@ -30966,6 +32801,18 @@ static_dir = str(PROJECT_ROOT / "static")
 if os.path.exists(static_dir):
     app.mount("/static", StaticFiles(directory=static_dir), name="static")
 
+# Where the deployment serves the administration on demand only, this process's surface (the user surface) does not
+# register the administration's routes: each answers 404 like a path that does not exist (app/core/surfaces.py).
+# Every route is in place by now.
+from app.core import surfaces as _surfaces  # noqa: E402
+_unserved_routes = _surfaces.drop_unserved_routes(app)
+if _unserved_routes:
+    print(f"Surface {_surfaces.current_surface()}: {_unserved_routes} administration routes are not served here")
+# A request from outside ADMIN_ALLOWED_NETWORKS / ADMIN_ALLOWED_HOSTS is not matched by any administration route it
+# reaches (app/core/admin_access.py): the router answers it as a deployment without them would.
+from app.core import admin_access as _admin_access  # noqa: E402
+_admin_access.hide_from_refused(app)
+
 
 def _should_warn_plaintext_transport(use_https, environment, trusted_proxies):
     """True when serving plaintext HTTP on a reachable (non-development) deploy with no TLS-terminating
@@ -30976,42 +32823,19 @@ def _should_warn_plaintext_transport(use_https, environment, trusted_proxies):
             and not (trusted_proxies or "").strip())
 
 
-if __name__ == "__main__":
-    import uvicorn
+def uvicorn_options(*, host: str, port: int) -> dict:
+    """How this app is served by uvicorn, the web process's way and the administration's own process's (app/api/
+    admin_server.py) alike: the address, the log level, TLS when API_USE_HTTPS, and the server's own settings below."""
     from app.core import websocket_guard
-
-    # Configure SSL if enabled
     ssl_config = {}
     if settings.api_use_https:
         ssl_config = {
             "ssl_keyfile": settings.api_ssl_keyfile,
             "ssl_certfile": settings.api_ssl_certfile,
         }
-        print(f"🔒 HTTPS enabled")
-        print(f"📁 Certificate: {settings.api_ssl_certfile}")
-        print(f"🔑 Private Key: {settings.api_ssl_keyfile}")
-
-    # --- Warn (do NOT brick) on a plaintext listener outside local development ---
-    # The default/trial compose binds this to loopback, but a self-rolled `docker run`, or a compose
-    # edited to publish on 0.0.0.0, could expose the plaintext API — login credentials and bearer
-    # tokens would then cross the network in cleartext. Terminate TLS in-process (API_USE_HTTPS=true
-    # + certs) or front the app with an HTTPS reverse proxy (set TRUSTED_PROXIES).
-    # What the trusted-proxy set does that an operator may not expect: TRUST_ALL_PROXIES, and a range
-    # that covers the Docker gateway (a range no longer trusts it; app/core/net_utils.py).
-    from app.core.net_utils import trust_warnings
-    for _warning in trust_warnings():
-        print(f"\n⚠️  WARNING: {_warning}")
-
-    if _should_warn_plaintext_transport(settings.api_use_https, settings.environment, settings.trusted_proxies):
-        print("\n⚠️  WARNING: serving PLAINTEXT HTTP with ENVIRONMENT != development and no TRUSTED_PROXIES set.")
-        print("   Login credentials and bearer tokens cross the network in cleartext if this port is")
-        print("   reachable off-host. Enable TLS (API_USE_HTTPS=true) or front the app with an HTTPS")
-        print("   reverse proxy (deploy/docker-compose.secure.yml / 'python3 dockvault.py setup' do this for you).")
-
-    uvicorn.run(
-        app,
-        host=settings.api_host,
-        port=settings.api_port,
+    return dict(
+        host=host,
+        port=port,
         log_level=settings.log_level.lower(),
         # Do not advertise the server software. uvicorn adds its `Server:` header at the transport
         # layer, below the app, so a response-header middleware cannot strip it — it has to be turned
@@ -31028,3 +32852,33 @@ if __name__ == "__main__":
         **websocket_guard.server_options(),
         **ssl_config
     )
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    if settings.api_use_https:
+        print(f"🔒 HTTPS enabled")
+        print(f"📁 Certificate: {settings.api_ssl_certfile}")
+        print(f"🔑 Private Key: {settings.api_ssl_keyfile}")
+
+    # --- Warn (do NOT brick) on a plaintext listener outside local development ---
+    # The default/trial compose binds this to loopback, but a self-rolled `docker run`, or a compose
+    # edited to publish on 0.0.0.0, could expose the plaintext API — login credentials and bearer
+    # tokens would then cross the network in cleartext. Terminate TLS in-process (API_USE_HTTPS=true
+    # + certs) or front the app with an HTTPS reverse proxy (set TRUSTED_PROXIES).
+    # What the trusted-proxy set does that an operator may not expect: TRUST_ALL_PROXIES, and a range
+    # that covers the Docker gateway (a range no longer trusts it; app/core/net_utils.py).
+    from app.core.net_utils import trust_warnings
+    for _warning in trust_warnings():
+        print(f"\n⚠️  WARNING: {_warning}")
+    for _warning in _admin_access.warnings():
+        print(f"\n⚠️  WARNING: {_warning}")
+
+    if _should_warn_plaintext_transport(settings.api_use_https, settings.environment, settings.trusted_proxies):
+        print("\n⚠️  WARNING: serving PLAINTEXT HTTP with ENVIRONMENT != development and no TRUSTED_PROXIES set.")
+        print("   Login credentials and bearer tokens cross the network in cleartext if this port is")
+        print("   reachable off-host. Enable TLS (API_USE_HTTPS=true) or front the app with an HTTPS")
+        print("   reverse proxy (deploy/docker-compose.secure.yml / 'python3 dockvault.py setup' do this for you).")
+
+    uvicorn.run(app, **uvicorn_options(host=settings.api_host, port=settings.api_port))

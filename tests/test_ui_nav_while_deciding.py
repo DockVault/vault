@@ -305,6 +305,11 @@ def test_a_reload_on_upload_links_comes_back_to_it_and_to_the_dashboard_once_the
     # it is no request of the reloaded page, as above: let it finish first.
     page.wait_for_load_state("networkidle", timeout=15000)
     assert admin.put("/settings", json={"public_receivers_enabled": False}).status_code in (200, 204)
+    # Switched off, the item still asks for the account's links once: it stays for a person who still has some.
+    # This account is answered that it has none, whatever links earlier tests left it, so the item goes.
+    page.route("**/receivers", lambda route: route.fulfill(
+        status=200, content_type="application/json", body='{"receivers": []}')
+        if route.request.method == "GET" else route.continue_())
     del asked[:]
     page.reload()
     expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
@@ -314,7 +319,8 @@ def test_a_reload_on_upload_links_comes_back_to_it_and_to_the_dashboard_once_the
     expect(page.locator("#nav-uploadlinks")).to_be_attached()
     expect(page.locator("#nav-uploadlinks")).to_be_hidden()
     page.wait_for_timeout(1000)
-    assert not asked, f"a page that is switched off was asked for: {asked}"
+    # The item's one question, and nothing of the page: opened, it would ask for the list again.
+    assert asked == ["GET /receivers"], f"a page that is switched off was asked for: {asked}"
 
 
 @pytest.fixture(scope="module")

@@ -1,7 +1,7 @@
 """Direct push: a share addressed to named users/departments auto-appears as an 'available' card in
 the recipient's shared-with-me list and can be claimed BY ID (no link token), audience-gated.
 """
-from conftest import ApiClient, unique
+from conftest import ApiClient, personal, refused_by_link_where_shared_one_by_one, unique
 
 
 def _enable_sharing(admin, on=True):
@@ -63,6 +63,11 @@ def test_anyone_internal_share_is_link_only(admin, temp_user_client):
     _enable_sharing(admin, True)
     v = admin.create_vault(name=unique("dpai"))
     try:
+        if personal():
+            # Where a share names its people one by one, a share to anyone who has its link is not made at all.
+            refused_by_link_where_shared_one_by_one(admin, {"vault_id": v["id"], "tag_id": _tag(admin)["id"],
+                                                            "target_type": "vault"})
+            return
         share = _make_share(admin, v, _tag(admin), claim_audience="anyone_internal")
         # an anyone_internal share is NOT a direct push -> not surfaced as available...
         assert share["id"] not in _swm(temp_user_client)

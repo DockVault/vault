@@ -22,7 +22,7 @@ import pytest
 
 from _account_change_helpers import API, DB, in_api_container, notifications, psql, signed_in
 from _owner_notice_helpers import mail_to, owner_with_vault, sender_held, sending_to_sink, wait_for
-from conftest import ADMIN_USER, unique
+from conftest import ADMIN_USER, MAKER_NOT_RECORDED, PASSWORD_THEIR_OWN, personal, unique
 
 pytestmark = pytest.mark.integration
 
@@ -91,9 +91,14 @@ def test_an_administrators_grant_tells_the_owner_in_its_own_transaction_and_by_e
         [n] = _access_notices(owner_c)
         assert n["target"] == f"#vault/{vid}" and n["title"] == SUBJECT
         assert f"{ADMIN_USER} gave {x['_username']} read and write access to one of your vaults." in n["body"]
-        assert f"by {ADMIN_USER}" in n["body"] and f"its password was set by {ADMIN_USER}" in n["body"]
         [mail] = mail_to(owner["email"], SUBJECT)
-        assert x["_username"] in mail["text"] and "not by them" in mail["text"]
+        if personal():
+            # A person invited from the host: no account made them, and they chose their own password.
+            assert MAKER_NOT_RECORDED in n["body"] and PASSWORD_THEIR_OWN in n["body"], n["body"]
+            assert x["_username"] in mail["text"] and PASSWORD_THEIR_OWN in mail["text"], mail["text"]
+        else:
+            assert f"by {ADMIN_USER}" in n["body"] and f"its password was set by {ADMIN_USER}" in n["body"]
+            assert x["_username"] in mail["text"] and "not by them" in mail["text"]
     assert wait_for(lambda: _outbox_rows(owner["id"])[0][0] == "sent")
     # The bell, not the compliance banner: "Access to my vaults" counts no notice of it.
     assert owner_c.get("/me/compliance-access").json()["unseen"] == []

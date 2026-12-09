@@ -437,7 +437,7 @@ def test_the_routes_select_the_case_and_record_before_sending(monkeypatch):
 def test_the_summary_tells_only_an_administrator_what_is_happening_now():
     import inspect
     source = inspect.getsource(api.activity_summary)
-    assert 'out["now"] = summary.now_panel(db, now, _activity_transfers()) if current_user.role == RoleEnum.ADMIN ' \
+    assert 'out["now"] = summary.now_panel(db, now, _activity_transfers()) if acts_as_admin(current_user) ' \
            'else None' in source
 
 

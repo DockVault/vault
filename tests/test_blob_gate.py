@@ -71,6 +71,16 @@ CLASSIFIED = {
     ("app/sftp/host_key.py", "_write_in_place"): (["os.unlink"], NOT_CONTENT),
     ("app/services/encrypted_file_storage.py", "EncryptedFileStorage.secure_delete"): (
         ["storage_path.unlink", "storage_path.unlink"], SECURE_DELETE),
+    # The administration on demand's run directory under /tmp (app/core/admin_on_demand.py): made afresh at the
+    # launcher's start, the requests it takes, a partial one left over, the serving mark of a run that ended.
+    ("app/core/admin_on_demand.py", "prepare_run_dir"): (["shutil.rmtree", "os.unlink"], NOT_CONTENT),
+    ("app/core/admin_on_demand.py", "write_whole"): (["os.unlink"], NOT_CONTENT),
+    ("app/core/admin_on_demand.py", "withdraw_request"): (["os.unlink"], NOT_CONTENT),
+    ("app/core/admin_on_demand.py", "Supervisor._clear"): (["os.unlink"], NOT_CONTENT),
+    ("app/core/admin_on_demand.py", "Supervisor._take_requests"): (["os.unlink"], NOT_CONTENT),
+    ("app/core/admin_on_demand.py", "Supervisor._drop_if_old"): (["os.unlink"], NOT_CONTENT),
+    ("app/core/admin_on_demand.py", "Supervisor._handle"): (["os.unlink"], NOT_CONTENT),
+    ("app/core/admin_on_demand.py", "Supervisor._is_a_request_file"): (["os.rmdir", "os.unlink"], NOT_CONTENT),
 }
 
 DESTRUCTIVE = {"unlink", "rmtree", "secure_delete", "rmdir", "removedirs"}

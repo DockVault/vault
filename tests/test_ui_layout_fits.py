@@ -15,6 +15,7 @@ from playwright.sync_api import Page, expect
 from _settings_ui import is_phone, open_drawer, open_settings_page
 from conftest import ApiClient, BASE_URL, unique
 from _ui_hand_over import replaced
+from _users_ui import search_users
 
 pytestmark = pytest.mark.ui
 
@@ -92,23 +93,27 @@ def no_saved_sort(admin):
 
 @pytest.fixture
 def older_and_newer(admin):
-    """Two accounts made a second apart, named so that their names sort the other way round from their ages."""
-    older = admin.create_user(username="zzz" + unique("")[1:9], role="user")
+    """Two accounts made a second apart, named so that their names sort the other way round from their ages, with
+    one token in both: the Users page's search shows the two alone. The page shows 50 accounts at a time, and oldest
+    first the two newest accounts are on the last page of a stack with more than 50."""
+    token = unique("")[1:9]
+    older = admin.create_user(username="zzz" + token, role="user")
     time.sleep(1.2)
-    newer = admin.create_user(username="aaa" + unique("")[1:9], role="user")
+    newer = admin.create_user(username="aaa" + token, role="user")
     try:
-        yield older, newer
+        yield older, newer, token
     finally:
         admin.delete_user(older["id"])
         admin.delete_user(newer["id"])
 
 
 def test_a_sort_on_a_time_column_is_kept_by_its_id_across_a_redraw(page: Page, admin, admin_creds, no_saved_sort, older_and_newer):
-    older, newer = older_and_newer
+    older, newer, token = older_and_newer
     _login(page, admin_creds["username"], admin_creds["password"])
     _section(page, "users")
     table = page.locator("#users-list table")
     expect(table).to_be_visible(timeout=15000)
+    search_users(page, token, 2)            # the two alone, both on the one page, whichever way they are sorted
     rows = "#users-list tbody tr.exp-row"
     created = table.locator('thead th[data-col="created"]')
     created.click()
@@ -127,6 +132,7 @@ def test_a_sort_on_a_time_column_is_kept_by_its_id_across_a_redraw(page: Page, a
     _section(page, "users")
     created = page.locator('#users-list table thead th[data-col="created"]')
     expect(created).to_have_attribute("aria-sort", "descending", timeout=15000)
+    expect(page.locator("#users-count")).to_have_text("1–2 of 2")       # the search is kept while away
     a, b = _row_order(page, rows, [older["id"], newer["id"]])
     assert b < a, "the redrawn table keeps the remembered order"
 

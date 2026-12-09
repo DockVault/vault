@@ -21,6 +21,7 @@ import pytest
 
 from conftest import BASE_URL, unique
 from _account_change_helpers import psql
+from _settings_rows import set_value
 
 pytestmark = pytest.mark.integration
 
@@ -53,7 +54,7 @@ def _stored_settings():
 def _remove_stored(keys):
     """Remove keys from the stored settings, as if they had never been set (no route removes one)."""
     removed = "".join(f" - '{k}'" for k in keys)
-    psql(f"UPDATE system_settings SET value = (value::jsonb{removed})::json WHERE key = 'global'")
+    psql(set_value(f"(value::jsonb{removed})::json"))     # the stamp moved, so the stack sees it
 
 
 def _restore(admin, snap):

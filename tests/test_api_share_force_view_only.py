@@ -2,7 +2,7 @@
 the creator's request. A share created under such a tag is view-only (download denied) even when the
 creator explicitly asks for a downloadable one; and the contradictory force+disallow combo is rejected.
 """
-from conftest import ApiClient, unique
+from conftest import ApiClient, to_its_people, unique
 
 
 def _enable(admin):
@@ -46,14 +46,15 @@ def test_force_view_only_requires_allow_view_only(admin):
                        json={"force_view_only": True, "allow_view_only": False}).status_code == 400
 
 
-def test_force_view_only_overrides_creator_request(admin):
+def test_force_view_only_overrides_creator_request(admin, temp_user):
     _enable(admin)
     v = admin.create_vault(name=unique("fvov"))
     tag = _force_tag(admin).json()  # force_view_only + allow_custom=True (creator may customize other limits)
     try:
         # The creator explicitly asks for a DOWNLOADABLE share; the tag forces view-only anyway.
-        r = admin.post("/shares", json={"vault_id": v["id"], "tag_id": tag["id"], "target_type": "vault",
-                                        "claim_audience": "anyone_internal", "view_only": False})
+        r = admin.post("/shares", json=to_its_people({"vault_id": v["id"], "tag_id": tag["id"], "target_type": "vault",
+                                                      "claim_audience": "anyone_internal", "view_only": False},
+                                                     temp_user["id"]))
         assert r.status_code == 200, r.text
         assert r.json()["view_only"] is True
     finally:
@@ -81,15 +82,16 @@ def test_force_view_only_recipient_cannot_download(admin):
         admin.delete_vault(v["id"])
 
 
-def test_default_view_only_still_overridable_when_not_forced(admin):
+def test_default_view_only_still_overridable_when_not_forced(admin, temp_user):
     """Control: with force_view_only OFF and allow_custom ON, a creator can still turn a
     default-view-only tag's share into a downloadable one (the force flag is what removes that ability)."""
     _enable(admin)
     v = admin.create_vault(name=unique("fvctl"))
     tag = _force_tag(admin, force_view_only=False, default_view_only=True).json()
     try:
-        r = admin.post("/shares", json={"vault_id": v["id"], "tag_id": tag["id"], "target_type": "vault",
-                                        "claim_audience": "anyone_internal", "view_only": False})
+        r = admin.post("/shares", json=to_its_people({"vault_id": v["id"], "tag_id": tag["id"], "target_type": "vault",
+                                                      "claim_audience": "anyone_internal", "view_only": False},
+                                                     temp_user["id"]))
         assert r.status_code == 200, r.text
         assert r.json()["view_only"] is False  # creator overrode the default (allowed, since not forced)
     finally:

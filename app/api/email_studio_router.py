@@ -27,7 +27,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, defer, joinedload
 
 from app.core.database import get_db
-from app.core.models import EmailAction, EmailProfile, EmailResource, EmailTemplate, RoleEnum, User
+from app.core.models import EmailAction, EmailProfile, EmailResource, EmailTemplate, User
 from app.core import email_sanitize, email_send, fixed_step_up, mail_relay
 from app.core.mail_relay import REFUSED_ACTION as RELAY_CHANGE_REFUSED
 from app.core.email_actions import LOCKED, SPEC_BY_KEY
@@ -59,12 +59,8 @@ async def require_admin(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> User:
-    if current_user.role != RoleEnum.ADMIN:
-        from app.api.api_server import _audit_admin_denial
-        _audit_admin_denial(db, current_user, "admin role required")
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN, detail="Admin privileges required")
-    return current_user
+    from app.api.api_server import _admin_or_403
+    return _admin_or_403(db, current_user)
 
 
 async def require_interactive_admin(
@@ -72,15 +68,8 @@ async def require_interactive_admin(
     db: Session = Depends(get_db),
 ) -> User:
     """Admin, and NOT a temporary-credential session — the Email Studio is an org-policy surface."""
-    if getattr(current_user, "_is_temp_session", False):
-        from app.api.api_server import _audit_admin_denial
-        _audit_admin_denial(db, current_user,
-                            "interactive admin session required (temp credential rejected)")
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="This action requires an interactive admin session, not a temporary credential.",
-        )
-    return current_user
+    from app.api.api_server import _admin_or_403
+    return _admin_or_403(db, current_user, interactive=True)
 
 
 # Router-level gate: EVERY route below requires an interactive admin session. Individual routes that

@@ -11,6 +11,8 @@
 //       text does not hold every typed word; an existing input can be given instead. `facets: [{col, label}]`
 //       adds one small select per named column, listing the values its cells hold, that keeps only the rows
 //       with the chosen value; the search and the facets narrow the table together.
+//   Tables.kept(key), Tables.keep(key, col, dir)
+//       The sort remembered under `key`, read and set by a table the server sorts (the Users page).
 //   Tables.reset()
 //       Forgets every remembered sort (sign-out: the next account on this tab starts from its own).
 //   Tables.setDensity('comfortable' | 'compact'), Tables.density()
@@ -53,6 +55,19 @@
         const text = JSON.stringify(load());
         try { localStorage.setItem(KEY, text); } catch (_) {}
         if (typeof saveUserPreference === 'function' && text.length <= 2000) saveUserPreference({ tables: text });
+    }
+
+    // The sort remembered under `key` as {col, dir}, or null; and remembering one, for a table the server sorts
+    // (the Users page) rather than this library.
+    function kept(key) {
+        const e = key ? load()[key] : null;
+        return e ? { col: e.col, dir: e.dir } : null;
+    }
+
+    function keep(key, col, dir) {
+        if (!key || typeof col !== 'string' || !COL_ID.test(col) || (dir !== 'asc' && dir !== 'desc')) return;
+        load()[key] = { col, dir };
+        save();
     }
 
     // Nothing remembered: the next account on this tab starts from what its own preferences say.
@@ -337,5 +352,5 @@
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
     else start();
 
-    window.Tables = { enhance, sortTable, filterTable, setDensity, density, applyPreferences, reset };
+    window.Tables = { enhance, sortTable, filterTable, setDensity, density, applyPreferences, reset, kept, keep };
 })();

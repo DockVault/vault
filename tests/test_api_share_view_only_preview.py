@@ -13,7 +13,7 @@ import subprocess
 
 import pytest
 
-from conftest import unique
+from conftest import audiences_of_a_tag, to_its_people, unique
 
 _DB = os.environ.get("VAULT_DB_CONTAINER", "vault-db")
 NAMES_AND_SIZES = "This share shows names and sizes only"
@@ -47,7 +47,8 @@ def sharing(admin):
 
 
 def _tag(admin, **over):
-    body = {"name": unique("vptag"), "auto_enroll_new_users": True, "allowed_audiences": ["anyone_internal"],
+    body = {"name": unique("vptag"), "auto_enroll_new_users": True,
+            "allowed_audiences": audiences_of_a_tag("anyone_internal"),
             "max_recipients_cap": 10, "allow_view_only": True}
     body.update(over)
     r = admin.post("/share-tags", json=body)
@@ -56,11 +57,11 @@ def _tag(admin, **over):
     return r.json()
 
 
-def _share(admin, vault, tag, **over):
+def _share(admin, vault, tag, *people, **over):
     body = {"vault_id": vault["id"], "tag_id": tag["id"], "target_type": "vault",
             "claim_audience": "anyone_internal", "view_only": True}
     body.update(over)
-    r = admin.post("/shares", json=body)
+    r = admin.post("/shares", json=to_its_people(body, *people))
     assert r.status_code == 200, r.text
     s = r.json()
     s["_id"] = s.get("id") or s.get("share_id")
@@ -87,12 +88,12 @@ def test_a_tag_made_without_the_field_lets_view_only_recipients_view_files_and_a
     assert off["view_only_preview"] is False
 
 
-def test_a_view_only_share_under_a_tag_with_the_switch_off_shows_names_and_sizes_only(admin, sharing,
+def test_a_view_only_share_under_a_tag_with_the_switch_off_shows_names_and_sizes_only(admin, sharing, temp_user,
                                                                                     temp_user_client):
     vault = admin.create_vault(name=unique("vpoff"))
     try:
         fid = _upload(admin, vault["id"], "plan.txt", b"the plan")
-        share = _share(admin, vault, _tag(admin, view_only_preview=False))
+        share = _share(admin, vault, _tag(admin, view_only_preview=False), temp_user["id"])
         # The share copied the switch, in its own column and in the record of the tag it was made under.
         assert share["view_only_preview"] is False
         assert _psql(f"SELECT view_only_preview::text || ':' || (tag_policy_snapshot->>'view_only_preview') "
@@ -113,12 +114,12 @@ def test_a_view_only_share_under_a_tag_with_the_switch_off_shows_names_and_sizes
         admin.delete_vault(vault["id"])
 
 
-def test_a_view_only_share_under_a_tag_with_the_switch_on_is_viewed_and_never_downloaded(admin, sharing,
+def test_a_view_only_share_under_a_tag_with_the_switch_on_is_viewed_and_never_downloaded(admin, sharing, temp_user,
                                                                                         temp_user_client):
     vault = admin.create_vault(name=unique("vpon"))
     try:
         fid = _upload(admin, vault["id"], "plan.txt", b"the plan")
-        share = _share(admin, vault, _tag(admin, view_only_preview=True))
+        share = _share(admin, vault, _tag(admin, view_only_preview=True), temp_user["id"])
         assert share["view_only_preview"] is True
         assert _psql(f"SELECT view_only_preview::text || ':' || (tag_policy_snapshot->>'view_only_preview') "
                      f"FROM shares WHERE id='{share['_id']}'") == "true:true"
@@ -132,18 +133,18 @@ def test_a_view_only_share_under_a_tag_with_the_switch_on_is_viewed_and_never_do
         admin.delete_vault(vault["id"])
 
 
-def test_switching_a_tag_on_later_leaves_a_share_made_before_closed(admin, sharing, temp_user_client):
+def test_switching_a_tag_on_later_leaves_a_share_made_before_closed(admin, sharing, temp_user, temp_user_client):
     vault = admin.create_vault(name=unique("vplater"))
     try:
         fid = _upload(admin, vault["id"], "plan.txt", b"the plan")
         tag = _tag(admin, view_only_preview=False)
-        share = _share(admin, vault, tag)
+        share = _share(admin, vault, tag, temp_user["id"])
         _claimed(temp_user_client, share)
         assert admin.patch(f"/share-tags/{tag['id']}", json={"view_only_preview": True}).status_code == 200
         p = _preview(temp_user_client, vault, fid)
         assert p.status_code == 403 and NAMES_AND_SIZES in p.json()["detail"], p.text
         # Shared again under the tag as it is now, the file is viewed.
-        again = _share(admin, vault, tag)
+        again = _share(admin, vault, tag, temp_user["id"])
         assert again["view_only_preview"] is True
         _claimed(temp_user_client, again)
         assert _preview(temp_user_client, vault, fid).status_code == 200
@@ -151,13 +152,13 @@ def test_switching_a_tag_on_later_leaves_a_share_made_before_closed(admin, shari
         admin.delete_vault(vault["id"])
 
 
-def test_a_share_that_reads_its_column_default_is_refused_the_preview(admin, sharing, temp_user_client):
+def test_a_share_that_reads_its_column_default_is_refused_the_preview(admin, sharing, temp_user, temp_user_client):
     # Made under a tag with the switch on, then given the column's default, as every share that existed before the
     # upgrade has: the preview is refused.
     vault = admin.create_vault(name=unique("vpold"))
     try:
         fid = _upload(admin, vault["id"], "plan.txt", b"the plan")
-        share = _share(admin, vault, _tag(admin, view_only_preview=True))
+        share = _share(admin, vault, _tag(admin, view_only_preview=True), temp_user["id"])
         _claimed(temp_user_client, share)
         assert _preview(temp_user_client, vault, fid).status_code == 200
         _psql(f"UPDATE shares SET view_only_preview = DEFAULT WHERE id='{share['_id']}'")
@@ -169,11 +170,11 @@ def test_a_share_that_reads_its_column_default_is_refused_the_preview(admin, sha
         admin.delete_vault(vault["id"])
 
 
-def test_a_share_that_allows_downloads_previews_whatever_the_switch_says(admin, sharing, temp_user_client):
+def test_a_share_that_allows_downloads_previews_whatever_the_switch_says(admin, sharing, temp_user, temp_user_client):
     vault = admin.create_vault(name=unique("vpdl"))
     try:
         fid = _upload(admin, vault["id"], "plan.txt", b"the plan")
-        share = _share(admin, vault, _tag(admin, view_only_preview=False), view_only=False)
+        share = _share(admin, vault, _tag(admin, view_only_preview=False), temp_user["id"], view_only=False)
         _claimed(temp_user_client, share)
         assert _preview(temp_user_client, vault, fid).status_code == 200
         assert temp_user_client.get(f"/vaults/{vault['id']}/files/{fid}/download").status_code == 200
@@ -181,20 +182,20 @@ def test_a_share_that_allows_downloads_previews_whatever_the_switch_says(admin, 
         admin.delete_vault(vault["id"])
 
 
-def test_a_share_is_viewable_only_when_its_maker_was_not_told_otherwise(admin, sharing):
+def test_a_share_is_viewable_only_when_its_maker_was_not_told_otherwise(admin, sharing, temp_user):
     # The share dialog says what view-only gives from the tags it read when it opened, and sends that with the
     # share. The tag may have been switched on since: what the maker was shown wins.
     vault = admin.create_vault(name=unique("vpshown"))
     try:
         tag = _tag(admin, view_only_preview=True)
-        assert _share(admin, vault, tag, view_only_preview_shown=False)["view_only_preview"] is False
-        assert _share(admin, vault, tag, view_only_preview_shown=True)["view_only_preview"] is True
+        assert _share(admin, vault, tag, temp_user["id"], view_only_preview_shown=False)["view_only_preview"] is False
+        assert _share(admin, vault, tag, temp_user["id"], view_only_preview_shown=True)["view_only_preview"] is True
         # A caller that says nothing gets the tag's switch as it is.
-        assert _share(admin, vault, tag)["view_only_preview"] is True
+        assert _share(admin, vault, tag, temp_user["id"])["view_only_preview"] is True
         off = _tag(admin, view_only_preview=False)
-        assert _share(admin, vault, off)["view_only_preview"] is False
+        assert _share(admin, vault, off, temp_user["id"])["view_only_preview"] is False
         # Being told the files can be viewed does not open a share the tag does not allow.
-        assert _share(admin, vault, off, view_only_preview_shown=True)["view_only_preview"] is False
+        assert _share(admin, vault, off, temp_user["id"], view_only_preview_shown=True)["view_only_preview"] is False
     finally:
         admin.delete_vault(vault["id"])
 
@@ -205,36 +206,37 @@ def test_the_upgrade_gave_both_columns_a_default_off():
     assert out.splitlines() == ["share_tags:false:NO", "shares:false:NO"], out
 
 
-def test_a_share_its_maker_was_shown_as_view_only_stays_view_only(admin, sharing):
+def test_a_share_its_maker_was_shown_as_view_only_stays_view_only(admin, sharing, temp_user):
     # The dialog read a tag that forced view-only; an administrator stopped forcing it before the share was made.
     # What the maker was shown wins, and it only ever narrows.
     vault = admin.create_vault(name=unique("voshown"))
     try:
         free = _tag(admin, allow_custom=False, default_view_only=False, force_view_only=False)
-        assert _share(admin, vault, free, view_only=None, view_only_shown=True)["view_only"] is True
-        assert _share(admin, vault, free, view_only=None)["view_only"] is False
+        assert _share(admin, vault, free, temp_user["id"], view_only=None, view_only_shown=True)["view_only"] is True
+        assert _share(admin, vault, free, temp_user["id"], view_only=None)["view_only"] is False
         forced = _tag(admin, force_view_only=True)
-        assert _share(admin, vault, forced, view_only=None, view_only_shown=False)["view_only"] is True
+        assert _share(admin, vault, forced, temp_user["id"], view_only=None, view_only_shown=False)["view_only"] is True
         # A tag that makes its shares view-only by its default stays so, whatever the dialog says.
-        assert _share(admin, vault, _tag(admin, allow_custom=False, default_view_only=True), view_only=None,
-                      view_only_shown=False)["view_only"] is True
+        assert _share(admin, vault, _tag(admin, allow_custom=False, default_view_only=True), temp_user["id"],
+                      view_only=None, view_only_shown=False)["view_only"] is True
         # A tag that no longer allows view-only refuses a share its maker was shown as view-only, and makes none.
         before = {s["id"] for s in admin.get("/shares").json()}
         no_vo = _tag(admin, allow_view_only=False)
-        r = admin.post("/shares", json={"vault_id": vault["id"], "tag_id": no_vo["id"], "target_type": "vault",
-                                        "claim_audience": "anyone_internal", "view_only_shown": True})
+        r = admin.post("/shares", json=to_its_people({"vault_id": vault["id"], "tag_id": no_vo["id"],
+                                                      "target_type": "vault", "claim_audience": "anyone_internal",
+                                                      "view_only_shown": True}, temp_user["id"]))
         assert r.status_code == 409, r.text
         assert r.json()["detail"] == "this tag does not allow view-only shares", r.text
         assert {s["id"] for s in admin.get("/shares").json()} == before
         # A share its maker was not shown as view-only is made on that tag as before.
-        assert _share(admin, vault, no_vo, view_only=None, view_only_shown=False)["view_only"] is False
-        assert _share(admin, vault, no_vo, view_only=None)["view_only"] is False
+        assert _share(admin, vault, no_vo, temp_user["id"], view_only=None, view_only_shown=False)["view_only"] is False
+        assert _share(admin, vault, no_vo, temp_user["id"], view_only=None)["view_only"] is False
         # The record of the share made says whether it is viewable.
-        made = _share(admin, vault, _tag(admin, view_only_preview=False))
+        made = _share(admin, vault, _tag(admin, view_only_preview=False), temp_user["id"])
         assert _psql("SELECT details->>'view_only_preview' FROM audit_logs WHERE action='share_created' "
                      f"AND details->>'share_id'='{made['_id']}'") == "false"
         # A downloadable share's record does not say: its recipients may view and download its files.
-        loose = _share(admin, vault, _tag(admin, view_only_preview=False), view_only=False)
+        loose = _share(admin, vault, _tag(admin, view_only_preview=False), temp_user["id"], view_only=False)
         assert loose["view_only"] is False
         assert _psql("SELECT (details::jsonb ? 'view_only_preview')::text || ':' || (details->>'view_only') FROM audit_logs "
                      f"WHERE action='share_created' AND details->>'share_id'='{loose['_id']}'") == "false:false"

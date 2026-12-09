@@ -11,9 +11,13 @@ account quotas. These tests pin the properties that makes worth having:
 """
 import pytest
 
-from conftest import ApiClient, unique
+from conftest import ApiClient, host_command, personal, unique
 
 GIB = 1024 ** 3
+
+# The people of the running test. Where each person's limits are set from the host (a personal deployment: the
+# default per person is pinned there), what a test sets as the default for every account is set for each of them.
+_PEOPLE = []
 
 
 def _client_for(user) -> ApiClient:
@@ -31,10 +35,34 @@ def _upload(client, vault_id, name, content):
                        files=[("files", (name, content, "text/plain"))])
 
 
+def _storage_from_the_host(person, gigabytes):
+    """Set ``person``'s storage limit (GB) from the host, as such a deployment sets it."""
+    name = person["_username"]
+    code, answer = host_command("set-limits", "--username", name, "--confirm-username", name,
+                                "--storage-gb", str(gigabytes))
+    assert code == 0, answer
+
+
 def _set_quotas(admin, default_user_quota, max_vault_size):
+    if personal():
+        r = admin.put("/settings", json={"max_vault_size": max_vault_size})
+        assert r.status_code in (200, 204), r.text
+        for person in _PEOPLE:
+            _storage_from_the_host(person, default_user_quota)
+        return
     r = admin.put("/settings", json={"default_user_quota": default_user_quota,
                                      "max_vault_size": max_vault_size})
     assert r.status_code in (200, 204), r.text
+
+
+def _person(admin):
+    """A person of the test; where limits are set from the host, with roomy storage, as the shared instance is left
+    after each test elsewhere."""
+    u = admin.create_user(role="user")
+    if personal():
+        _storage_from_the_host(u, 1000)
+        _PEOPLE.append(u)
+    return u
 
 
 @pytest.fixture(autouse=True)
@@ -42,26 +70,27 @@ def _generous_quotas(admin):
     """Leave the shared instance with roomy quotas after every test, so a failure mid-test can't
     strand a restriction that breaks the next file."""
     yield
+    _PEOPLE.clear()             # the test's people are deleted by now: their own limits went with them
     _set_quotas(admin, 1000, 1000)
 
 
 @pytest.fixture
 def owner(admin):
-    u = admin.create_user(role="user")
+    u = _person(admin)
     yield u
     admin.delete_user(u["id"])
 
 
 @pytest.fixture
 def manager(admin):
-    u = admin.create_user(role="user")
+    u = _person(admin)
     yield u
     admin.delete_user(u["id"])
 
 
 @pytest.fixture
 def reader(admin):
-    u = admin.create_user(role="user")
+    u = _person(admin)
     yield u
     admin.delete_user(u["id"])
 

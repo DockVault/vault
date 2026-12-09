@@ -8,7 +8,11 @@ The order (app/services/sign_in.py, "The order of the locks"):
 2. a provider's row (``sso_providers``, read under a lock or written);
 3. the account's turn at its sessions (a transaction-scoped advisory lock);
 4. the account's row (``users``, read under a lock or written);
-5. a row of ``credential_changes`` or of ``auditor_grants`` (read under a lock or written).
+5. a row of ``credential_changes`` or of ``auditor_grants`` (read under a lock or written);
+6. the deployment's turn at its places (an advisory lock: app/core/host_accounts.py take_the_places_turn), or at its
+   zero-knowledge vaults (app/core/account_limits.py take_zero_knowledge_turn);
+7. the turn at a row that stops an earlier release (an advisory lock: app/core/rollback_markers.py, taken just before
+   the commit), several in the order of their keys: the last lock its transaction takes.
 
 A transaction may skip any of them and may take one it already holds again. It is out of order when it takes
 
@@ -17,7 +21,10 @@ A transaction may skip any of them and may take one it already holds again. It i
   ``auditor_grants``;
 - the turn at its sessions of an account whose row it holds, or after a row of ``credential_changes`` or
   ``auditor_grants``;
-- an account's row it does not hold yet after a row of ``credential_changes`` or ``auditor_grants``.
+- an account's row it does not hold yet after a row of ``credential_changes`` or ``auditor_grants``;
+- any of these, or the other of the deployment's two turns, after the deployment's turn at its places or at its
+  zero-knowledge vaults: nothing is locked after either but a row's turn;
+- anything after a row's turn, but the turn at a row of a higher key.
 
 Two transactions that each keep to this cannot wait for each other in a ring over these locks. The rows a foreign
 key reads when a row that names an account is inserted are not counted: they wait for nothing here, because every
@@ -41,9 +48,17 @@ import traceback
 
 SIGN_IN_TURN, PROVIDER_ROW, SESSIONS_TURN, ACCOUNT_ROW, CHANGE_ROW = (
     "sign-in turn", "provider row", "sessions turn", "account row", "change row")
-ORDER = (SIGN_IN_TURN, PROVIDER_ROW, SESSIONS_TURN, ACCOUNT_ROW, CHANGE_ROW)
-# The advisory lock classes of the two turns (app/core/sign_in_lockout.py, app/api/api_server.py).
-ADVISORY = {0x5349: SIGN_IN_TURN, 0x5354: SESSIONS_TURN}
+PLACES_TURN, ZERO_KNOWLEDGE_TURN = "places turn", "zero-knowledge vaults turn"
+ROW_TURN = "a stopping row's turn"
+ORDER = (SIGN_IN_TURN, PROVIDER_ROW, SESSIONS_TURN, ACCOUNT_ROW, CHANGE_ROW, PLACES_TURN, ZERO_KNOWLEDGE_TURN, ROW_TURN)
+# The deployment's turns: nothing is locked after either, the other of the two included, but a row's turn; and
+# nothing after a row's turn but a row's of a higher key.
+LAST = (PLACES_TURN, ZERO_KNOWLEDGE_TURN, ROW_TURN)
+# The advisory lock classes of the turns (app/core/sign_in_lockout.py, app/api/api_server.py,
+# app/core/host_accounts.py PLACES_LOCK, app/core/account_limits.py ZERO_KNOWLEDGE_LOCK,
+# app/core/rollback_markers.py LOCK_CLASS).
+ADVISORY = {0x5349: SIGN_IN_TURN, 0x5354: SESSIONS_TURN, 0x6976: PLACES_TURN, 0x7a6b: ZERO_KNOWLEDGE_TURN,
+            0x6762: ROW_TURN}
 ANY = "*"                        # a lock whose row the statement does not name: it stands for every row
 
 _LOCKING_READ = re.compile(r"\bFOR\s+(NO\s+KEY\s+UPDATE|UPDATE|SHARE)\b", re.I)
@@ -53,6 +68,11 @@ _TABLES = (("users", ACCOUNT_ROW), ("sso_providers", PROVIDER_ROW), ("credential
 
 def _key(value) -> str:
     return str(value).replace("-", "").lower()
+
+
+def _number(key) -> int:
+    """A row's key as its number (a row's turn is keyed by its place); -1 for one that is not."""
+    return int(key) if str(key).isdigit() else -1
 
 
 def _row_keys(table, statement, parameters) -> list:
@@ -74,8 +94,10 @@ def locks_of(statement, parameters) -> list:
     text = statement if isinstance(statement, str) else str(statement)
     if "pg_advisory_xact_lock" in text:
         if isinstance(parameters, dict):
-            kind = ADVISORY.get(parameters.get("cls"))
-            key = parameters.get("account", parameters.get("key"))
+            # The class and the key by the names the application gives them: cls and account or key (the turns of
+            # an account), c and k (the deployment's turns).
+            kind = ADVISORY.get(parameters.get("cls", parameters.get("c")))
+            key = parameters.get("account", parameters.get("key", parameters.get("k")))
             if kind is not None and key is not None:
                 return [(kind, _key(key))]
         return []
@@ -105,12 +127,16 @@ class Held:
         """The held locks that should have come after (kind, key); empty when the acquisition is in order."""
         if self.holds(kind, key):
             return []
-        later = [(k, j) for k, j in self.locks if ORDER.index(k) > ORDER.index(kind)]
+        if kind == ROW_TURN:
+            # The last of all: only a row's turn of a higher key held before it is out of order.
+            return [(k, j) for k, j in self.locks if k == ROW_TURN and _number(j) > _number(key)]
+        later = [(k, j) for k, j in self.locks if ORDER.index(k) > ORDER.index(kind) or k in LAST]
         if kind in (SIGN_IN_TURN, SESSIONS_TURN):
             # A turn is one account's: another account's row or turn held before it starts no ring with it. A
-            # provider's row and a row of credential_changes belong to no account and always count.
+            # provider's row, a row of credential_changes and the deployment's turns belong to no account and
+            # always count.
             later = [(k, j) for k, j in later
-                     if k in (PROVIDER_ROW, CHANGE_ROW) or j in (key, ANY) or key == ANY]
+                     if k in (PROVIDER_ROW, CHANGE_ROW) + LAST or j in (key, ANY) or key == ANY]
         return later
 
     def take(self, kind, key) -> list:

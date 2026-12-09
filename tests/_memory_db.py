@@ -5,7 +5,8 @@ which rows an UPDATE changes, which rows a DELETE removes. A recording fake that
 results cannot fail when a filter is dropped from a query; this one can, because it evaluates the
 SQLAlchemy criteria the code under test builds against the rows it holds, the way the database would
 for the small set of expressions these paths use: comparisons, IS [NOT] NULL, IN (a list or a
-``select()``), AND, OR, true/false, with SQL's three-valued logic.
+``select()``), AND, OR, true/false, with SQL's three-valued logic; and an UPDATE that counts a
+column up (``n = n + 1``, or ``n = coalesce(n, 0) + 1``).
 
 Rows are plain objects (``types.SimpleNamespace`` is enough) filed under their model class::
 
@@ -21,11 +22,12 @@ Anything this does not model raises, so a test never passes by accident on an ex
 ignored. ``info`` and ``get_transaction()`` (a new token after each commit and rollback) answer as a
 session's do. There is no ``get_bind()``: code that asks for the database's dialect is given one by the test.
 """
+import copy
 import operator
 
 from sqlalchemy.exc import InternalError, OperationalError
 from sqlalchemy.orm.attributes import InstrumentedAttribute
-from sqlalchemy.sql import elements, operators
+from sqlalchemy.sql import elements, functions, operators
 from sqlalchemy.sql.selectable import ScalarSelect, Select
 
 _COMPARE = {
@@ -127,6 +129,14 @@ class MemoryDB:
             return True
         if isinstance(expr, elements.False_):
             return False
+        if isinstance(expr, elements.BinaryExpression) and expr.operator is operators.add:
+            # A column counted up (SET n = n + 1); NULL plus anything is NULL, as in SQL.
+            left, right = self.value(expr.left, row), self.value(expr.right, row)
+            return None if left is None or right is None else left + right
+        if isinstance(expr, functions.FunctionElement) and expr.name == "coalesce":
+            # The first of its arguments that is not NULL, as in SQL.
+            values = (self.value(arg, row) for arg in expr.clauses.clauses)
+            return next((v for v in values if v is not None), None)
         if isinstance(expr, ScalarSelect):
             expr = expr.element
         if isinstance(expr, Select):
@@ -177,39 +187,44 @@ class MemoryDB:
 
 
 class MemoryQuery:
+    """A query whose builders return a new query and leave the one they were called on as it was, as SQLAlchemy's
+    do. A query that changed in place would let code that drops a builder's result (``q.filter(...)`` on a line of
+    its own) pass here and fail against the database."""
+
     def __init__(self, db, entities):
         self.db, self.entities = db, entities
-        self.criteria, self.order, self.lock, self.limit_n, self.unique = [], [], None, None, False
+        self.criteria, self.order, self.lock, self.limit_n, self.unique = (), (), None, None, False
+        self.offset_n = None
         first = entities[0]
         self.model = first if isinstance(first, type) else first.class_
         self.columns = None if isinstance(first, type) else [e.key for e in entities]
 
+    def _with(self, **changes):
+        q = copy.copy(self)
+        for name, value in changes.items():
+            setattr(q, name, value)
+        return q
+
     def filter(self, *criteria):
-        self.criteria.extend(criteria)
-        return self
+        return self._with(criteria=self.criteria + criteria)
 
     def order_by(self, *cols):
-        self.order.extend(cols)
-        return self
+        return self._with(order=self.order + cols)
 
     def with_for_update(self, **kw):
-        self.lock = kw
-        return self
+        return self._with(lock=kw)
 
     def populate_existing(self):
-        return self
+        return self._with()
 
     def distinct(self):
-        self.unique = True
-        return self
+        return self._with(unique=True)
 
     def limit(self, n):
-        self.limit_n = n
-        return self
+        return self._with(limit_n=n)
 
     def offset(self, n):
-        self.offset_n = n
-        return self
+        return self._with(offset_n=n)
 
     def _matching(self):
         self.db.usable()
@@ -263,6 +278,8 @@ class MemoryQuery:
                 key = (col.key if hasattr(col, "key") else col)
                 if isinstance(new, InstrumentedAttribute):
                     new = getattr(r, new.key)          # col = col: left as it is
+                elif isinstance(new, elements.BinaryExpression) and new.operator is operators.add:
+                    new = self.db.value(new, r)        # col = col + n: counted up from the row's own value
                 setattr(r, key, new)
         self.db.log.append(("update", self.model, len(rows)))
         return len(rows)

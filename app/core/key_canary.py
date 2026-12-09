@@ -40,7 +40,8 @@ def verify_or_seed_key_canary(db) -> str:
         # version, so the current key is trusted for this one boot (the migrations are loss-safe
         # regardless); on a fresh DB there is nothing to protect yet.
         token = _fernet().encrypt(_CANARY_PLAINTEXT).decode("ascii")
-        db.add(SystemSetting(key=_CANARY_KEY, value={"ct": token, "v": 1}))
+        from app.core import settings_store
+        settings_store.write(db, _CANARY_KEY, {"ct": token, "v": 1})
         db.commit()
         return "seeded"
 

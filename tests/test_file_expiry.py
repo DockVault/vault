@@ -537,6 +537,9 @@ def test_the_loop_survives_a_pass_that_raises(monkeypatch):
         return 0
 
     monkeypatch.setattr(file_expiry, "sweep_once", flaky)
+    # Each pass takes its turn (app/core/one_at_a_time.py), here on a stand-in database: this process's lock alone.
+    from sqlalchemy import create_engine
+    monkeypatch.setattr(file_expiry.one_at_a_time, "_engine", lambda engine: create_engine("sqlite://"))
 
     async def body():
         task = asyncio.create_task(file_expiry.run_forever(interval_seconds=0.01, cleared=True))
@@ -622,8 +625,8 @@ _READ_PATHS = [
     (API, "async def _serve_public_link_download(", 1),   # the download route's body, for both grant forms
     (API, "async def create_share(", 1),
     (API, "def _claim_resolved_share(", 1),
-    (API, "def _share_dict(", 1),
-    (API, "def _shared_with_me_dict(", 1),
+    (API, "def _share_target_names(", 1),           # a list's names, all at once
+    (API, "def _share_names_of(", 1),               # one share's names when no list loaded them
     (API, "def _shared_available_dict(", 2),        # not offered, and no name
     (SFTP, "    def _resolve_file(", 1),             # stat, open, remove, rename
     (SFTP, "    def list_folder(", 1),
@@ -640,6 +643,15 @@ def test_each_read_path_consults_the_rule(src, head, times):
     body = _function(src, head)
     uses = body.count("file_expiry.live_clause()") + body.count("file_expiry.is_expired(")
     assert uses == times, f"{head.strip()} consults file expiry {uses} time(s), expected {times}"
+
+
+def test_a_shares_card_takes_its_names_from_the_paths_that_consult_the_rule():
+    """The creator's and the recipient's cards name the shared file only through _share_names_of (the list's names,
+    _share_target_names, or one read of its own), each of which consults the rule above."""
+    for head in ("def _share_dict(", "def _shared_with_me_dict("):
+        body = _function(API, head)
+        assert body.count("_share_names_of(db, share, names)") == 1, head
+        assert "File" not in body.replace("_share_names_of", ""), head
 
 
 def test_the_download_lookups_answer_404_before_any_bytes_or_budget():

@@ -2,7 +2,7 @@
 editable custom override, resolved fail-safe. The deployment value is never writable."""
 import pytest
 
-from conftest import ApiClient, BASE_URL  # noqa: F401
+from conftest import ApiClient, BASE_URL, put_back_or_stop  # noqa: F401
 
 pytestmark = pytest.mark.integration
 
@@ -53,7 +53,7 @@ def test_custom_override_persists_and_clears_without_touching_deployment(admin):
         r2 = _rows(admin)[key]
         assert r2["custom"] is None and r2["effective"] == dep
     finally:
-        admin.put("/settings", json={key: 0})
+        put_back_or_stop(admin, {key: 0}, "The vault unlock throttle's custom value")
 
 
 def test_out_of_bounds_custom_is_refused(admin):

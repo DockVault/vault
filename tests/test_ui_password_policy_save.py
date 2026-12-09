@@ -22,6 +22,8 @@ import subprocess
 import pytest
 from playwright.sync_api import Page, expect
 
+from _settings_rows import ensure_row, set_json
+
 pytestmark = pytest.mark.ui
 
 POLICY_KEYS = ("require_uppercase", "require_lowercase", "require_numbers", "require_special")
@@ -106,20 +108,14 @@ def policy_absent():
         # the bug lived in, so skipping here would have skipped exactly the case worth testing.
         # Create an empty one instead: absent row and row-without-these-keys are the same thing to
         # the reader, and this way the test runs on a fresh deployment.
-        _psql("INSERT INTO system_settings (key, value) VALUES ('global', '{}') "
-              "ON CONFLICT (key) DO NOTHING")
+        _psql(ensure_row())
         before = _psql("SELECT value FROM system_settings WHERE key = 'global'") or "{}"
     stripped = json.loads(before)
     for key in POLICY_KEYS:
         stripped.pop(key, None)
-    _psql("UPDATE system_settings SET value = %s WHERE key = 'global'"
-          % _sql_literal(json.dumps(stripped)))
+    _psql(set_json(json.dumps(stripped)))      # with the stamp moved, or the stack never sees it
     yield
-    _psql("UPDATE system_settings SET value = %s WHERE key = 'global'" % _sql_literal(before))
-
-
-def _sql_literal(text):
-    return "'" + text.replace("'", "''") + "'"
+    _psql(set_json(before))
 
 
 def test_an_unset_policy_renders_unchecked(page: Page, admin, admin_creds, policy_absent):

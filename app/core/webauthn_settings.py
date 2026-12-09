@@ -37,6 +37,7 @@ from datetime import datetime, timedelta
 from typing import Optional, Tuple
 
 from app.core import settings_registry as registry
+from app.core.admin_power import is_admin_role
 
 GROUP = "webauthn"
 PAGE = "signin"                 # the Settings section's slot for how people sign in
@@ -705,18 +706,14 @@ def _removed(db) -> dict:
 def record_algorithm_change(db, old_names, new_names, *, now: Optional[datetime] = None) -> None:
     """Remember when an algorithm left the allowed list (and forget it when it returns), in the caller's
     transaction, so a key of that algorithm stays usable for ALG_GRACE_DAYS."""
-    from app.core.models import SystemSetting
+    from app.core import settings_store
     now = now or datetime.utcnow()
     removed = _removed(db)
     for name in set(old_names or ()) - set(new_names or ()):
         removed[name] = now.isoformat()
     for name in set(new_names or ()):
         removed.pop(name, None)
-    row = db.query(SystemSetting).filter(SystemSetting.key == ALG_REMOVED_KEY).first()
-    if row is None:
-        db.add(SystemSetting(key=ALG_REMOVED_KEY, value=json.dumps(removed)))
-    else:
-        row.value = json.dumps(removed)
+    settings_store.write(db, ALG_REMOVED_KEY, json.dumps(removed))
 
 
 def algorithm_usable(db, cose_alg: int, *, now: Optional[datetime] = None) -> Tuple[bool, bool]:
@@ -822,8 +819,8 @@ def save_refusal(db, key: str, value, *, settings_now: Optional[dict] = None) ->
                 "plain docker restart keeps the old .env), and try again.")
     if key == ALLOWED_AAGUIDS and proposed[ATTESTATION] != DIRECT:
         return "A list of allowed authenticator makes proves nothing without direct attestation: turn that on first."
-    on_administrators = required and "admin" in (proposed[REQUIRED_ROLES] or ())
-    if key == REQUIRED_ROLES and "admin" in (current[REQUIRED_ROLES] or ()):
+    on_administrators = required and any(is_admin_role(r) for r in (proposed[REQUIRED_ROLES] or ()))
+    if key == REQUIRED_ROLES and any(is_admin_role(r) for r in (current[REQUIRED_ROLES] or ())):
         on_administrators = False              # another role was added: nothing new is asked of administrators
     if key in (MODE, REQUIRED_ROLES, GRACE_DAYS, REQUIRE_UV) and on_administrators:
         why = _last_administrator_refusal(db, int(proposed[GRACE_DAYS]), verification=bool(proposed[REQUIRE_UV]))

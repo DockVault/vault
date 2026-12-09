@@ -40,6 +40,7 @@ def purge_audit_log_names(db) -> int:
 
     # Mark done EVEN when nothing needed purging, so the table is never scanned again. In the same
     # transaction as the updates: they persist together or not at all.
-    db.add(SystemSetting(key=_MARKER_KEY, value={"rows": rows_updated}))
+    from app.core import settings_store
+    settings_store.write(db, _MARKER_KEY, {"rows": rows_updated})
     db.commit()
     return rows_updated

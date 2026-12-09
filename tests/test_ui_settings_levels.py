@@ -439,11 +439,11 @@ def test_locked_settings_fold_into_the_providers_list_on_their_page(page: Page, 
     expect(page.locator('#retention-groups .retention-row[data-key="audit_hot_days"]')).to_be_attached(timeout=10000)
     fold = page.locator("#settings-tab-records > .settings-provider-fold")
     expect(fold).to_be_visible()
-    expect(fold.locator("summary")).to_have_text("Set by your provider (2)")
+    expect(fold.locator("summary.settings-provider-summary")).to_have_text("Set by your provider (2)")
     assert fold.evaluate("d => d.open") is False
     item = fold.locator('.settings-provider-item[data-fold-key="audit_hot_days"]')
     expect(item).to_be_hidden()
-    fold.locator("summary").click()
+    fold.locator("summary.settings-provider-summary").click()
     expect(item).to_be_visible()
     expect(item).to_contain_text("Keep audit rows uncompressed for")
     expect(item.locator(".settings-provider-value")).to_have_text("120 days")
@@ -459,8 +459,8 @@ def test_locked_settings_fold_into_the_providers_list_on_their_page(page: Page, 
     expect(page.locator("#recording-levels-card")).to_be_hidden()
     assert page.evaluate(_VISIBLE_ADVANCED, "records") == count
     _tab(page, "security")
-    expect(page.locator("#settings-tab-security > .settings-provider-fold summary")).to_have_text(
-        "Set by your provider (1)")
+    expect(page.locator("#settings-tab-security > .settings-provider-fold > summary.settings-provider-summary")
+           ).to_have_text("Set by your provider (1)")
     expect(page.locator('#rate-limit-settings .rl-row[data-key="rate_limit_vault_attempts"]')).to_be_attached(
         timeout=10000)
     count = _present_count(page, "security")
@@ -485,8 +485,8 @@ def test_the_fold_lists_what_the_deployment_locked(page: Page, levels_admin, adm
         if name == "records":
             expect(page.locator("#retention-groups .retention-row").first).to_be_attached(timeout=10000)
         fold = page.locator(f"#settings-tab-{name} > .settings-provider-fold")
-        expect(fold.locator("summary")).to_have_text(f"Set by your provider ({len(mine)})")
-        fold.locator("summary").click()
+        expect(fold.locator("summary.settings-provider-summary")).to_have_text(f"Set by your provider ({len(mine)})")
+        fold.locator("summary.settings-provider-summary").click()
         for e in mine:
             expect(fold.locator(f'.settings-provider-item[data-fold-key="{e["key"]}"] .settings-provider-reason')
                    ).to_have_text(e["reason"])
@@ -520,7 +520,7 @@ def test_locked_single_sign_on_keeps_its_card_and_is_listed_in_the_fold(page: Pa
     expect(card).not_to_have_class(re.compile(r"\bsetting-folded\b"))
     fold = page.locator("#settings-tab-signin > .settings-provider-fold")
     expect(fold).to_be_visible()
-    fold.locator("summary").click()
+    fold.locator("summary.settings-provider-summary").click()
     item = fold.locator('.settings-provider-item[data-fold-key="sso"]')
     expect(item).to_contain_text("Single sign-on providers")
     expect(item.locator(".settings-provider-value")).to_have_text("The providers are kept as they are.")
@@ -614,7 +614,7 @@ def test_nothing_is_wider_than_a_phone(page: Page, levels_admin, skin):
             expect(page.locator("#retention-groups .retention-row").first).to_be_attached(timeout=10000)
         fold = page.locator(f"#settings-tab-{name} > .settings-provider-fold")
         if fold.is_visible():
-            fold.locator("summary").click()
+            fold.locator("summary.settings-provider-summary").click()
         page.wait_for_load_state("networkidle")
         width = page.evaluate("() => document.documentElement.scrollWidth")
         if width > PHONE["width"] + 1:

@@ -152,10 +152,14 @@ _TOP_KEYS = {"schema_version", "about", "kinds", "advisories", "versions", "edge
 # support ends SUPPORT_DAYS days after the first release of the first line from ONE_LINE_FROM on that
 # follows it. Before that, a line was promised at least
 # SUPPORT_MONTHS after the next line's first release; that promise still holds for a line no line
-# from ONE_LINE_FROM on follows yet, so a matrix written under it stays valid.
+# from ONE_LINE_FROM on follows yet, so a matrix written under it stays valid. From NEWEST_ONLY_FROM
+# on, and until 1.0, only the newest release is supported: a line followed first by a line from
+# NEWEST_ONLY_FROM on ends on the day that line's first release ships, with no days after it. A line
+# followed first by an earlier line keeps the SUPPORT_DAYS it was promised.
 _FIRST_SUPPORTED_LINE = "0.33"
 ONE_LINE_FROM = "0.36"
 SUPPORT_DAYS = 30
+NEWEST_ONLY_FROM = "0.37"
 SUPPORT_MONTHS = 6
 _LINE_RE = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", re.ASCII)
 _LINE_KEYS = {"security_fixes_until"}
@@ -656,7 +660,9 @@ def _validate_lines(lines: object, versions: dict, advisories: dict) -> None:
     release has those days to upgrade, and no line has more. Never earlier either, except for a line
     two or more back when the rule began whose earlier promise, SUPPORT_MONTHS after the next line's
     first release, ended sooner: it ends no earlier than that promise. A line that no line from
-    ONE_LINE_FROM on follows yet keeps the earlier promise. And an advisory that leaves the newest
+    ONE_LINE_FROM on follows yet keeps the earlier promise. A line that a line from NEWEST_ONLY_FROM
+    on follows first has no days at all: it ends on the day that line's first release ships, never
+    later and never earlier. And an advisory that leaves the newest
     release of a line affected while that line was still supported (on the advisory's `published`
     date) must say what to do meanwhile: while a line is supported its operators need a fix or a
     mitigation, and without a fix the mitigation is all they have.
@@ -709,8 +715,10 @@ def _validate_lines(lines: object, versions: dict, advisories: dict) -> None:
             if one_line:
                 first = min(by_line[one_line[0]], key=_sort_key)
                 first_released = versions[first]["released"]
+                newest_only = _sort_key(one_line[0] + ".0") >= _sort_key(NEWEST_ONLY_FROM + ".0")
+                days = 0 if newest_only else SUPPORT_DAYS
                 cutoff = (datetime.date.fromisoformat(first_released)
-                          + datetime.timedelta(days=SUPPORT_DAYS))
+                          + datetime.timedelta(days=days))
         except ValueError as exc:
             raise UpgradeMatrixError(f"lines[{line}]: {exc}") from exc
         months_promise = (f"lines[{line}].security_fixes_until is {date}, but {start} was released on "
@@ -719,14 +727,20 @@ def _validate_lines(lines: object, versions: dict, advisories: dict) -> None:
         if not one_line:
             _require(ends >= promised, months_promise)
             continue
+        rule = (f"from {NEWEST_ONLY_FROM} on, until 1.0, only the newest release is supported: a line ends "
+                f"the day the next minor release ships" if newest_only else
+                f"from {ONE_LINE_FROM} on a line's support ends {SUPPORT_DAYS} days after the next minor "
+                f"release")
         _require(ends <= cutoff,
-                 f"lines[{line}].security_fixes_until is {date}, but from {ONE_LINE_FROM} on a line's "
-                 f"support ends {SUPPORT_DAYS} days after the next minor release: {first} was released "
+                 f"lines[{line}].security_fixes_until is {date}, but {rule}: {first} was released "
                  f"on {first_released}, so {line} ends on {cutoff.isoformat()}")
         if one_line[0] != later[0] and promised < cutoff:
             _require(ends >= promised, months_promise)
         else:
             _require(ends >= cutoff,
+                     f"lines[{line}].security_fixes_until is {date}, but {rule}: {first} was released "
+                     f"on {first_released}, so {line} is supported until {cutoff.isoformat()}"
+                     if newest_only else
                      f"lines[{line}].security_fixes_until is {date}, but {first} was released on "
                      f"{first_released}, so the promise of {SUPPORT_DAYS} days after it runs to "
                      f"{cutoff.isoformat()}")

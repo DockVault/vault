@@ -40,6 +40,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Iterable, Optional
 
+from app.core.admin_power import acts_as_admin
 from app.core import after_commit
 from app.core import case_rules as rules
 from app.core import compliance_settings as cs
@@ -198,11 +199,6 @@ def ancestry(db, folder_id) -> list:
     return chain
 
 
-def is_admin(user) -> bool:
-    from app.core.models import RoleEnum
-    return getattr(user, "role", None) == RoleEnum.ADMIN
-
-
 def is_auditor_of(case, person) -> bool:
     return person is not None and str(getattr(person, "id", "")) == str(case.auditor_id)
 
@@ -228,7 +224,7 @@ def approver_refusal(db, case, person, now: Optional[datetime] = None) -> Option
     """Why the administrator ``person`` may not approve, turn down, extend or close ``case`` as the independent
     second person, or None (app/core/case_eligibility.py)."""
     from app.core import case_eligibility
-    if not is_admin(person):
+    if not acts_as_admin(person):
         return NOT_ALLOWED
     return case_eligibility.approver_refusal(db, case, person, now)
 
@@ -723,7 +719,7 @@ def objection_refusal(db, case, person) -> Optional[str]:
     administrator recording one for an owner."""
     if rules.step_refusal(case.status, rules.OBJECTION):
         return rules.NOT_NOW
-    if is_admin(person) or owns_a_vault_in(db, case, person):
+    if acts_as_admin(person) or owns_a_vault_in(db, case, person):
         return None
     return NOT_ALLOWED
 
@@ -937,7 +933,7 @@ def may_see(db, case, viewer) -> bool:
     it tells them, and nothing at all when they own none of its vaults."""
     if is_auditor_of(case, viewer):
         return True
-    return is_admin(viewer) and not concerns(db, case, viewer)
+    return acts_as_admin(viewer) and not concerns(db, case, viewer)
 
 
 def _open(case, column: str, field: str) -> Optional[str]:
@@ -962,7 +958,7 @@ def case_view(db, case, viewer, *, now: Optional[datetime] = None, detail: bool 
     from app.core import legal_holds
     from app.core.models import ComplianceCasePerson, User
     now = now or utcnow()
-    admin = is_admin(viewer)
+    admin = acts_as_admin(viewer)
     own = is_auditor_of(case, viewer)
     eligible = admin and not light and approver_refusal(db, case, viewer, now) is None
     people = db.query(ComplianceCasePerson).filter(ComplianceCasePerson.case_id == case.id).all()

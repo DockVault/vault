@@ -193,11 +193,11 @@ def test_no_budget_is_keyed_on_a_raw_address(scanned):
 # stops reaching source_of fails here even if the scan's raw-address rules no longer see it.
 KEYED_ON_THE_SUBJECT = {
     ("app/api/api_server.py", "get_invite", "check_rate_limit"),
-    ("app/api/api_server.py", "accept_invite", "check_rate_limit"),
+    ("app/api/api_server.py", "_accept_invite", "check_rate_limit"),                # accept_invite's body
     ("app/api/api_server.py", "forgot_password", "check_rate_limit"),
     ("app/api/api_server.py", "get_reset", "check_rate_limit"),
     ("app/api/api_server.py", "do_reset", "check_rate_limit"),
-    ("app/api/api_server.py", "self_signup", "check_rate_limit"),
+    ("app/api/api_server.py", "_self_signup", "check_rate_limit"),                  # self_signup's body
     ("app/api/api_server.py", "second_factor_login_verify", "check_rate_limit"),
     ("app/api/api_server.py", "second_factor_step_up", "check_rate_limit"),
     ("app/api/api_server.py", "redeem_note_link", "check_rate_limit"),
@@ -485,16 +485,23 @@ def _routes():
         (A.passkey_second_factor_verify,
          {"body": A.PasskeyAssertionRequest(challenge_id="c" * 32, credential={}), "principal": (user, None)},
          ["sf_login_verify"]),
+        # A lookup of a person by username (app/core/contacts.py): its address's budget beside its account's.
+        (A.lookup_contact, {"username": "bob", "current_user": user}, ["contact_lookup_ip"]),
     ]
 
 
 # A budget that sits in a helper is tested through every route that calls the helper.
 HELPERS = {"_serve_public_link_download": {"download_public_link"},
+           "_accept_invite": {"accept_invite"},
+           "_self_signup": {"self_signup"},
            "_passkey_limit_challenge": {"passkey_sign_in_options"},
-           "_passkey_challenge_for": {"passkey_step_up_options", "passkey_second_factor_options"}}
+           "_passkey_challenge_for": {"passkey_step_up_options", "passkey_second_factor_options"},
+           # GET /users/search outside prefix charges the same budgets (search_users is kept per account below).
+           "_charge_lookup": {"lookup_contact", "search_users"}}
 # Budgets of a signed-in account kept per account, not per client: each has its own test.
-# (The code that confirms an account's own address: tests/test_email_confirmation_admin.py.)
-PER_ACCOUNT = {"search_users", "passkey_register_options", "_email_confirmation_limit"}
+# (The code that confirms an account's own address: tests/test_email_confirmation_admin.py; a contact request's hour
+# and day: tests/test_contacts.py.)
+PER_ACCOUNT = {"search_users", "passkey_register_options", "_email_confirmation_limit", "_charge_contact_request"}
 
 
 def _route_keys(monkeypatch, fn, kwargs, address):

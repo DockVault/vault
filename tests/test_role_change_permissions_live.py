@@ -12,7 +12,7 @@ import json
 import pytest
 import requests
 
-from conftest import ApiClient, BASE_URL
+from conftest import ApiClient, BASE_URL, kept_out_of_the_administration, personal
 from _account_change_helpers import own_password, psql
 
 pytestmark = pytest.mark.integration
@@ -101,6 +101,23 @@ def _reset_rows(user_id):
     return rows.split("\n") if rows else []
 
 
+def _made_admin_by_a_change():
+    """The reset rows an account made an administrator has before any change of the test's. On a personal
+    deployment it is invited from the host as a user and made an administrator afterwards, a change of role that
+    removed nothing; elsewhere it is made one, with none."""
+    return ["[]"] if personal() else []
+
+
+def _no_reset_link(client, user_id):
+    """``client``'s account, which may manage no one, makes no reset link for ``user_id``: refused (403). On a
+    personal deployment the administration does not let it in, and the web address serves no such route."""
+    r = client.post(f"/users/{user_id}/reset-link")
+    if personal():
+        kept_out_of_the_administration(client, r)
+    else:
+        assert r.status_code == 403, r.text
+
+
 @pytest.mark.parametrize("route", sorted(ROUTES))
 def test_a_demoted_administrator_loses_the_permission_to_manage_users(admin, accounts, route):
     bob = accounts("admin")
@@ -111,11 +128,10 @@ def test_a_demoted_administrator_loses_the_permission_to_manage_users(admin, acc
     _change_role(admin, route, bob["id"], "user")
 
     assert _groups(bob["id"]) == [], "the administrator's defaults outlived the demotion"
-    assert _reset_rows(bob["id"]) == ['["USER_MANAGE", "USER_VIEW"]']
+    assert _reset_rows(bob["id"]) == _made_admin_by_a_change() + ['["USER_MANAGE", "USER_VIEW"]']
     # The former administrator can make no reset link now, for anyone...
     erin = accounts("user")
-    r = _signed_in(bob).post(f"/users/{erin['id']}/reset-link")
-    assert r.status_code == 403, r.text
+    _no_reset_link(_signed_in(bob), erin["id"])
     # ...and the one made before the demotion is refused when used, exactly as an unknown one.
     use = _use(token)
     assert (use.status_code, use.json().get("detail")) == (404, UNKNOWN), use.text
@@ -149,12 +165,12 @@ def test_an_administrator_made_an_external_user_keeps_no_permission(admin, accou
     _change_role(admin, route, bob["id"], "external")
 
     assert _held(bob["id"]) == [], "an external user holds no permission nobody granted them"
-    (removed,) = _reset_rows(bob["id"])
+    *made, removed = _reset_rows(bob["id"])
+    assert made == _made_admin_by_a_change(), made
     assert json.loads(removed) == held
     # No reset link for another external account now...
     yves = accounts("external")
-    r = _signed_in(bob).post(f"/users/{yves['id']}/reset-link")
-    assert r.status_code == 403, r.text
+    _no_reset_link(_signed_in(bob), yves["id"])
     # ...and the one made before is refused when used, because its maker may no longer manage users.
     use = _use(token)
     assert (use.status_code, use.json().get("detail")) == (404, UNKNOWN), use.text
@@ -174,8 +190,7 @@ def test_a_promotion_and_a_demotion_come_back_to_a_users_permissions(admin, acco
     assert _groups(carol["id"]) == []
     assert _reset_rows(carol["id"]) == ["[]", '["USER_MANAGE", "USER_VIEW"]']
     dave = accounts("user")
-    r = _signed_in(carol).post(f"/users/{dave['id']}/reset-link")
-    assert r.status_code == 403, r.text
+    _no_reset_link(_signed_in(carol), dave["id"])
 
 
 @pytest.mark.parametrize("route", sorted(ROUTES))

@@ -41,18 +41,34 @@ def test_the_lifespan_read_here_is_the_one_the_app_starts_with():
     assert code.co_filename.replace("\\", "/").endswith("app/api/api_server.py") and code.co_firstlineno == started
 
 
-def test_the_start_installs_the_filter_before_serving_and_unconditionally():
-    body = _lifespan().body
+def _function(name):
+    found = [n for n in ast.walk(ast.parse(SOURCE)) if isinstance(n, ast.AsyncFunctionDef) and n.name == name]
+    assert len(found) == 1
+    return found[0]
+
+
+def _installed_before_serving(body):
+    """Whether ``body`` calls the installer in a statement of its own at its top level (not under an if or a try
+    that could skip it), before the statement that hands the app over to serve requests."""
     serving = next(i for i, stmt in enumerate(body) if any(isinstance(n, ast.Yield) for n in ast.walk(stmt)))
-    # A statement of its own at the top of the lifespan (not under an if or a try that could skip it), before the
-    # statement that hands the app over to serve requests.
     calls = [i for i, stmt in enumerate(body) if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call)
              and isinstance(stmt.value.func, ast.Name) and stmt.value.func.id == "_install_access_log_redaction"]
-    assert len(calls) == 1 and calls[0] < serving, (calls, serving)
-    # And nowhere else is it called, so the start is where it happens.
+    return len(calls) == 1 and calls[0] < serving
+
+
+def test_the_start_installs_the_filter_before_serving_and_unconditionally():
+    # The web process's start, after the branch that hands the administration's own process on demand to its start
+    # (that branch ends in a return); and that start too.
+    body = _lifespan().body
+    branch = next(i for i, stmt in enumerate(body) if isinstance(stmt, ast.If)
+                  and "_on_demand_administration_lifespan" in ast.unparse(stmt))
+    assert isinstance(body[branch].body[-1], ast.Return)
+    assert _installed_before_serving(body[branch + 1:])
+    assert _installed_before_serving(_function("_on_demand_administration_lifespan").body)
+    # And nowhere else is it called, so the starts are where it happens.
     called = [n for n in ast.walk(ast.parse(SOURCE)) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
               and n.func.id == "_install_access_log_redaction"]
-    assert len(called) == 1
+    assert len(called) == 2
 
 
 def test_the_installer_puts_one_filter_on_the_access_log_and_a_line_there_is_masked():

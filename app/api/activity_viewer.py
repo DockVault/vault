@@ -24,7 +24,8 @@ from sqlalchemy.orm import Session
 
 from app.api.user_management_api import get_current_user
 from app.core.database import get_db
-from app.core.models import RoleEnum, User
+from app.core.admin_power import acts_as_admin
+from app.core.models import User
 
 QUIET = timedelta(minutes=10)
 VIEWED = "auditor_events_viewed"
@@ -34,14 +35,10 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
-def is_admin(user) -> bool:
-    return getattr(user, "role", None) == RoleEnum.ADMIN
-
-
 def reads_by_right(db, user, now: Optional[datetime] = None) -> bool:
     """Whether ``user`` reads the log through the auditor right (not as an administrator), with it in force."""
     from app.core import auditor_rights
-    return not is_admin(user) and auditor_rights.auditor_live(db, user, now).live
+    return not acts_as_admin(user) and auditor_rights.auditor_live(db, user, now).live
 
 
 def note_events_viewed(db, user, now: Optional[datetime] = None) -> bool:
@@ -73,7 +70,7 @@ def require_activity_viewer(current_user: User = Depends(get_current_user), db: 
         _audit_admin_denial(db, current_user, "interactive session required (temp credential rejected)")
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                             detail="This needs an interactive session, not a temporary credential.")
-    if is_admin(current_user):
+    if acts_as_admin(current_user):
         return current_user
     if reads_by_right(db, current_user):
         note_events_viewed(db, current_user)

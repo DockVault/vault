@@ -1,10 +1,12 @@
 """The one after-commit dispatcher (app/core/after_commit.py).
 
 A step queues what it wants done after its transaction commits; the handler of its kind receives it once the
-outermost transaction commits, and nothing does when it ends any other way. Its listeners are added once, with the
-models, before any session exists: a listener added to the Session class while a commit runs its listeners made
-that commit raise ("deque mutated during iteration") after the rows were already in the database, which is what
-happened when a module that listened on its own was first imported inside another module's notice delivery.
+outermost transaction commits, and nothing does when it ends any other way. A savepoint released before that hands
+nothing over (SQLAlchemy calls the listener for a release too), and work queued inside a savepoint that rolls back
+goes with it. Its listeners are added once, with the models, before any session exists: a listener added to the
+Session class while a commit runs its listeners made that commit raise ("deque mutated during iteration") after the
+rows were already in the database, which is what happened when a module that listened on its own was first imported
+inside another module's notice delivery.
 """
 import ast
 import os
@@ -15,8 +17,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import create_engine, text
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy import Column, Integer, create_engine, event, text
+from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
 from _bare_api_env import set_bare_api_env
 
@@ -67,6 +69,159 @@ def test_only_the_end_of_the_outermost_transaction_drops_the_work(db, got):
     assert after_commit.pending(db, "test-kind") == [1]
     after_commit._after_transaction_end(db, SimpleNamespace(parent=None))
     assert after_commit.pending(db, "test-kind") == []
+
+
+@pytest.fixture
+def steps(tmp_path):
+    """A session on a database file with a table for the step's rows, and the engine, so another connection can
+    read what is committed."""
+    engine = create_engine(f"sqlite:///{tmp_path / 'steps.db'}")
+    with engine.begin() as c:
+        c.execute(text("CREATE TABLE steps (id INTEGER PRIMARY KEY)"))
+    session = sessionmaker(bind=engine)()
+    yield session, engine
+    session.close()
+    engine.dispose()
+
+
+def _release_a_savepoint(session):
+    """What the rollback markers do inside every commit that moves one (app/core/rollback_markers.py): a savepoint,
+    released."""
+    if session.in_nested_transaction():
+        return
+    point = session.begin_nested()
+    session.execute(text("SELECT 1"))
+    point.commit()
+
+
+def test_a_savepoint_released_inside_the_commit_hands_nothing_over_before_the_rows_can_be_read(steps, monkeypatch):
+    db, engine = steps
+    seen = []
+
+    def handle(items):
+        with engine.connect() as other:
+            seen.append((list(items), other.execute(text("SELECT count(*) FROM steps")).scalar()))
+    monkeypatch.setitem(after_commit._HANDLERS, "test-kind", handle)
+    event.listen(db, "before_commit", _release_a_savepoint)
+    db.execute(text("INSERT INTO steps (id) VALUES (1)"))
+    after_commit.later(db, "test-kind", "told")
+    db.commit()
+    assert seen == [(["told"], 1)]
+
+
+def test_a_commit_that_fails_after_a_savepoint_was_released_hands_nothing_over(steps, got):
+    db, _engine = steps
+
+    def release_then_fail(session):
+        if session.in_nested_transaction():
+            return
+        _release_a_savepoint(session)
+        raise RuntimeError("the commit failed")
+    event.listen(db, "before_commit", release_then_fail)
+    db.execute(text("INSERT INTO steps (id) VALUES (1)"))
+    after_commit.later(db, "test-kind", "told")
+    with pytest.raises(RuntimeError, match="the commit failed"):
+        db.commit()
+    assert got == []
+    db.rollback()
+    assert after_commit.pending(db, "test-kind") == []
+    event.remove(db, "before_commit", release_then_fail)
+    db.execute(text("SELECT 1"))
+    db.commit()
+    assert got == []
+
+
+def test_a_released_savepoint_hands_nothing_over_and_its_work_waits_for_the_commit(db, got):
+    point = db.begin_nested()
+    after_commit.later(db, "test-kind", "inside")
+    point.commit()
+    assert got == [] and after_commit.pending(db, "test-kind") == ["inside"]
+    db.commit()
+    assert got == ["inside"]
+
+
+def test_work_queued_inside_a_savepoint_that_rolls_back_is_dropped_with_it(db, got):
+    after_commit.later(db, "test-kind", "before")
+    point = db.begin_nested()
+    after_commit.later(db, "test-kind", "inside")
+    point.rollback()
+    after_commit.later(db, "test-kind", "after")
+    assert after_commit.pending(db, "test-kind") == ["before", "after"]
+    db.commit()
+    assert got == ["before", "after"]
+
+
+def test_work_released_into_a_savepoint_goes_with_that_savepoint_when_it_rolls_back(db, got):
+    kept = db.begin_nested()
+    inner = db.begin_nested()
+    after_commit.later(db, "test-kind", "kept")
+    inner.commit()
+    kept.commit()
+    dropped = db.begin_nested()
+    inner = db.begin_nested()
+    after_commit.later(db, "test-kind", "dropped")
+    inner.commit()
+    assert after_commit.pending(db, "test-kind") == ["kept", "dropped"]
+    dropped.rollback()
+    assert got == [] and after_commit.pending(db, "test-kind") == ["kept"]
+    db.commit()
+    assert got == ["kept"]
+
+
+@pytest.mark.parametrize("around_ends, handed_over", [("rollback", []), ("commit", ["in the flush"])])
+def test_a_savepoint_opened_during_a_flush_hands_its_work_to_the_savepoint_around_the_flush(got, around_ends,
+                                                                                             handed_over):
+    """A savepoint opened while a flush runs (from a flush listener) has the flush's own subtransaction as its
+    parent, which is not a savepoint: its work still belongs to the savepoint around the flush, and goes with it when
+    that one rolls back. Mutation: the release giving the work to its immediate parent's level (the transaction): the
+    rollback case caught."""
+    class Base(DeclarativeBase):
+        pass
+
+    class Row(Base):
+        __tablename__ = "rows"
+        id = Column(Integer, primary_key=True)
+
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    db = sessionmaker(bind=engine)()
+    opened = []
+
+    def during_the_flush(session, _context):
+        if opened:
+            return
+        point = session.begin_nested()
+        opened.append(point.parent.nested)
+        after_commit.later(session, "test-kind", "in the flush")
+        point.commit()
+    try:
+        db.execute(text("SELECT 1"))
+        around = db.begin_nested()
+        event.listen(db, "after_flush", during_the_flush)
+        db.add(Row(id=1))
+        db.flush()
+        assert opened == [False]
+        assert got == [] and after_commit.pending(db, "test-kind") == ["in the flush"]
+        getattr(around, around_ends)()
+        db.commit()
+        assert got == handed_over
+    finally:
+        db.close()
+        engine.dispose()
+
+
+def test_each_kind_gets_its_items_in_the_order_queued_whatever_savepoint_they_were_queued_in(db, monkeypatch):
+    calls = []
+    monkeypatch.setitem(after_commit._HANDLERS, "test-kind", lambda items: calls.append(("test-kind", list(items))))
+    monkeypatch.setitem(after_commit._HANDLERS, "test-other", lambda items: calls.append(("test-other", list(items))))
+    after_commit.later(db, "test-kind", 1)
+    point = db.begin_nested()
+    after_commit.later(db, "test-other", "a")
+    after_commit.later(db, "test-kind", 2)
+    point.commit()
+    after_commit.later(db, "test-kind", 3)
+    db.commit()
+    assert calls == [("test-kind", [1, 2, 3]), ("test-other", ["a"])]
 
 
 def test_a_failing_handler_is_reported_and_neither_undoes_the_commit_nor_stops_the_others(db, got, monkeypatch,

@@ -43,15 +43,21 @@ def due(db, now: Optional[datetime] = None, within_hours: int = WINDOW_HOURS) ->
     """Everything that expires within ``within_hours``, still works and was made for longer than that, as
     dicts the caller tells about: kind (share | public_link | note_link | receiver), id, owner_id, title,
     expires_at, target (the page in the web app that manages it). A link whose owner may no longer publish
-    (deactivated, or locked by an administrator: app/core/link_owner.py) is dead and is not reminded."""
+    (deactivated, locked by an administrator, or an account that does not include public links:
+    app/core/link_owner.py) is dead and is not reminded."""
     from app.core.models import Share, PublicLink, NoteLink, Receiver, NoteLinkTag, User
     from app.core.link_owner import may_publish
+    from app.core.account_limits import stored_settings
 
     live_owner = {}
+    settings_read = []
 
     def owner_live(owner_id) -> bool:
         if owner_id not in live_owner:
-            live_owner[owner_id] = may_publish(db.query(User).filter(User.id == owner_id).first())
+            if not settings_read:
+                settings_read.append(stored_settings(db))   # the per-person default, read once for the pass
+            live_owner[owner_id] = may_publish(db.query(User).filter(User.id == owner_id).first(), db,
+                                               blob=settings_read[0])
         return live_owner[owner_id]
 
     now = now or datetime.utcnow()
@@ -178,12 +184,15 @@ def _pool() -> ThreadPoolExecutor:
 async def run_forever(tell: Callable[[dict], bool], interval_seconds: float = INTERVAL_SECONDS) -> None:
     """The web process's reminder loop: :func:`sweep_once` every ``interval_seconds`` on a thread of its
     own. Survives any error; ends only when cancelled."""
+    from app.core import one_at_a_time
     from app.core.safe_log import safe_event
     loop = asyncio.get_running_loop()
     while True:
         await asyncio.sleep(interval_seconds)
         try:
-            await loop.run_in_executor(_pool(), sweep_once, tell)
+            # One process of the deployment at a time (app/core/one_at_a_time.py).
+            await loop.run_in_executor(_pool(), one_at_a_time.run_alone, one_at_a_time.EXPIRY_REMINDERS, sweep_once,
+                                       tell)
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001

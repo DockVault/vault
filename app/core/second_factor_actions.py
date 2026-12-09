@@ -93,6 +93,11 @@ FIXED_STEP_UP_ACTIONS: dict = {
     # account for as long as it is kept, through a change of password and a sign-out of every session, so the
     # session that adds one gives the password again, plus any second factor the account has enrolled.
     OWN_SSH_KEY_ADD: ("Add an SSH key to your account", "password_always"),
+    # Where the administration can be reached from (app/api/admin_access_router.py): an administrator's narrowing of
+    # ADMIN_ALLOWED_NETWORKS and ADMIN_ALLOWED_HOSTS, a security setting, so it has a step-up of its own that the
+    # matrix cannot switch off. The password every time plus any second factor the account has enrolled, as for
+    # how people sign in.
+    "admin.admin_access.write": ("Change where the administration can be reached from", "password_always"),
 }
 
 # The steps of compliance access (app/api/compliance_router.py), each under the compliance policy: the password

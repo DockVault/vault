@@ -185,7 +185,7 @@ API_CATALOG = {
                 function_name="list_users",
                 description="List all users in the system",
                 role_requirement=RoleRequirement.ADMIN,
-                ui_widgets=["users-table", "users-list", "permission-user-select"]
+                ui_widgets=["users-table", "users-list"]
             ),
             APIEndpoint(
                 method="GET",
@@ -284,6 +284,15 @@ API_CATALOG = {
                 description="Get dashboard statistics (admin only shows all stats)",
                 role_requirement=RoleRequirement.ADMIN,
                 ui_widgets=["stat-users", "stat-temp-creds", "events-feed"]
+            ),
+            APIEndpoint(
+                method="GET",
+                path="/dashboard/summary",
+                function_name="get_dashboard_summary",
+                description="Get the dashboard's counts of accounts, active temporary credentials and pending "
+                            "invitations (admin only)",
+                role_requirement=RoleRequirement.ADMIN,
+                ui_widgets=["stat-users", "stat-temp-creds"]
             ),
         ]
     ),

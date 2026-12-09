@@ -14,6 +14,7 @@ from sqlalchemy import and_, or_, case, func, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from fastapi import HTTPException, status
+from app.core.admin_power import acts_as_admin
 from app.core.models import (
     User, TemporaryCredential, ActiveSession, AuditLog,
     RateLimitRecord, RoleEnum, Vault
@@ -27,7 +28,7 @@ from app.core.session_hash_utils import hash_session_token
 from app.core.database import redis_client, get_db_context
 from app.core.safe_log import safe_event
 from app.core.config import settings
-from app.core import rate_limit_settings, sign_in_lockout, vault_attempt_throttle
+from app.core import rate_limit_settings, sign_in_lockout, surfaces, vault_attempt_throttle
 from app.core.temp_cred_slot import outstanding_conditions
 
 
@@ -151,6 +152,31 @@ def is_token_denylisted(session_token: str) -> bool:
     except Exception:
         _cache_guard_record_failure(time.time())
         return False
+
+
+def denylisted_tokens(session_tokens) -> list:
+    """is_token_denylisted for many tokens at once, one answer per token, in one MGET: the live sockets of a process
+    ask it together every five seconds (app/core/live_feed.py). The same answers: a denylist key is only ever written
+    by denylist_token, as a string, so MGET finds a value exactly where EXISTS finds the key. The same guard, read and
+    never written beyond its own memory, and the same failure: OPEN, every answer False."""
+    tokens = list(session_tokens)
+    answers = [False] * len(tokens)
+    asked = [i for i, token in enumerate(tokens) if token]
+    if not asked:
+        return answers
+    if _cache_guard_is_open(time.time()):
+        return answers  # guard open: these checks fail open anyway, so skip the stall
+    from app.core import redis_guard
+    keys = [f"denylist:session:{hash_session_token(tokens[i])}" for i in asked]
+    try:
+        values = redis_guard.timed_redis("denylisted_tokens", lambda: redis_client.mget(keys))
+        _cache_guard_record_success()
+    except Exception:
+        _cache_guard_record_failure(time.time())
+        return answers
+    for i, value in zip(asked, values):
+        answers[i] = value is not None
+    return answers
 
 
 # --- Account lockout (time-boxed auto-unlock) ------------------------------
@@ -441,6 +467,7 @@ class AuthService:
         role: RoleEnum = RoleEnum.USER,
         created_by: Optional[uuid.UUID] = None,
         before_commit=None,
+        takes_a_place: bool = True,
     ) -> User:
         """
         Create a new user account.
@@ -448,6 +475,11 @@ class AuthService:
         ``before_commit``, when given, is called with the new account after it is written and before
         the commit, so what the caller records about it (who made it an administrator) lands in the
         same transaction or not at all.
+
+        ``takes_a_place``: the account takes one of the places the plan allows (PLAN_MAX_USERS), last,
+        under the places' turn and held to the commit (app/api/api_server.py _enforce_user_cap); refused,
+        nothing is written. Only the first administrator, made at the start from the configuration, is
+        made without one.
 
         Args:
             username: Unique username
@@ -517,9 +549,14 @@ class AuthService:
             email_confirmation.confirm(user)
         
         self.db.add(user)
+        self.db.flush()
         if before_commit is not None:
-            self.db.flush()
             before_commit(user)
+        if takes_a_place:
+            from app.core.config import settings
+            if settings.plan_max_users is not None and int(settings.plan_max_users) >= 0:
+                from app.api.api_server import _enforce_user_cap
+                _enforce_user_cap(self.db, written=True)
         self.db.commit()
         self.db.refresh(user)
         
@@ -692,6 +729,13 @@ class AuthService:
         # Credentials are valid — now enforce account state. (The distinct exception type is
         # for audit / internal handling; the endpoint surfaces a generic message.) A right password is
         # never a guess, so nothing was counted for it.
+        # On the administration on demand only those admin_run.may_sign_in admits sign in
+        # (app/core/admin_run.py): anyone else gets the answer a wrong password gets, before anything of a
+        # sign-in is written (its last sign-in, its other sessions ended, a session of its own).
+        from app.core import admin_run
+        if not admin_run.may_sign_in(self.db, user):
+            self.db.commit()
+            raise InvalidCredentialsError(admin_run.NOT_A_MANAGER_REASON)
         if getattr(user, "sso_only", False):
             # The account signs in only through its identity provider (app/core/sso_only.py). Judged after the
             # hash check so the door's timing says nothing; the same generic answer, the reason in the audit log.
@@ -766,6 +810,12 @@ class AuthService:
             RateLimitExceededError: If rate limit exceeded
             SessionLimitExceededError: If max sessions reached
         """
+        # A deployment that offers no SFTP signs in no temporary credential, one made before it took the
+        # profile included: refused like a wrong one, before it is looked up, so nothing is spent
+        # (app/core/deployment_profile.py).
+        from app.core import deployment_profile
+        if deployment_profile.sftp_closed():
+            raise InvalidCredentialsError("Invalid temporary credentials")
         # Resolve the credential FIRST so a KNOWN one is throttled in its OWN bucket, not the shared
         # IP/username login bucket — a looping sync client must not spend the human's login budget
         # (that was the defect). Moving the lookup ahead of the throttle opens no unthrottled spray
@@ -986,6 +1036,11 @@ class AuthService:
         Returns:
             Dictionary with temporary credentials information
         """
+        # A deployment that offers no SFTP makes no temporary credential, through any route
+        # (app/core/deployment_profile.py).
+        from app.core import deployment_profile
+        if deployment_profile.sftp_closed():
+            raise HTTPException(status_code=403, detail=deployment_profile.NO_TEMPORARY_CREDENTIALS)
         from app.services import sso_freshness
         lapse = sso_freshness.lapsed(self.db, user_id)
         if lapse is not None:
@@ -1066,12 +1121,9 @@ class AuthService:
 
         # Org policy: may a zero-knowledge vault be in a temp credential's scope at all? Read once here
         # and reused below (the selected-mode per-vault loop + the passcode block).
+        from app.core import settings_store
         from app.core import temp_passcode_policy as _tpp
-        from app.core.models import SystemSetting as _PolSS
-        _pol_row = self.db.query(_PolSS).filter(_PolSS.key == 'global').first()
-        _pol_raw = _pol_row.value if _pol_row is not None else {}
-        if not isinstance(_pol_raw, dict):
-            _pol_raw = {}
+        _pol_raw = settings_store.global_settings(self.db)
         _tp_policy = _tpp.effective_policy(_pol_raw)
 
         # Per-user cap on ACTIVE temporary credentials: a single account cannot
@@ -1087,8 +1139,7 @@ class AuthService:
         _max_temp = _tp_policy.get("max_temp_creds_per_user", 0)
         if _max_temp > 0:
             _owner = self.db.query(User).filter(User.id == user_id).first()
-            _exempt = (_owner is not None
-                       and getattr(_owner, "role", None) == RoleEnum.ADMIN)
+            _exempt = _owner is not None and acts_as_admin(_owner)
             if not _exempt:
                 # Serialize concurrent mints for THIS user across the cap COUNT and the INSERT+commit
                 # below (no commit intervenes), so two at the boundary cannot both pass. A
@@ -1101,6 +1152,7 @@ class AuthService:
                 self.db.execute(
                     _sql_text("SELECT pg_advisory_xact_lock(:cls, hashtext(:uid))"),
                     {"cls": _TEMP_CRED_CAP_ADVISORY_CLASS, "uid": str(user_id)})
+                settings_store.forget(self.db)
                 _active_temp = self.db.query(TemporaryCredential).filter(
                     TemporaryCredential.user_id == user_id,
                     *outstanding_conditions(TemporaryCredential, datetime.utcnow()),
@@ -1325,10 +1377,7 @@ class AuthService:
                 # (vault, account) counter get_vault uses, so the mint proof is not an unthrottled
                 # brute-force surface (reachable only by a member, after the pre-check above).
                 _rl_key = f"rate_limit:vault:{plan['vault_id']}:{user_id}"
-                _rl_limit = rate_limit_settings.effective(
-                    "rate_limit_vault_attempts_admin"
-                    if (minting_user and minting_user.role == RoleEnum.ADMIN)
-                    else "rate_limit_vault_attempts")
+                _rl_limit = rate_limit_settings.vault_attempts_limit(minting_user)
                 _rl_window = rate_limit_settings.effective("rate_limit_vault_window_seconds")
                 # Shared fail-closed counter: Redis when healthy, the durable DB fallback during a
                 # Redis outage — never a skip, which would leave the mint password proof unthrottled.
@@ -1450,6 +1499,7 @@ class AuthService:
         # Redis is written only after the relational state is complete.
         temp_cred = TemporaryCredential(
             user_id=user_id,
+            minted_with_admin_power=self._minted_with_admin_power(user_id, created_by_temp_credential_id),
             temp_username=temp_username,
             credential_hash=credential_hash,
             password_shown=True,  # User receives password in this response (never stored for re-reveal)
@@ -1545,6 +1595,11 @@ class AuthService:
         over SFTP.
 
         Returns the credential dict (shown once). The route adds the host key + host/port."""
+        # A deployment that offers no SFTP mints no sync credential either (app/core/deployment_profile.py).
+        from app.core import deployment_profile
+        if deployment_profile.sftp_closed():
+            raise HTTPException(status_code=403, detail={"reason": "sftp-not-offered",
+                                                         "message": deployment_profile.SFTP_OFF})
         from app.core.models import Device, DeviceGrant, TempCredentialVaultAccess
         from app.core.temp_scope import expand_vault_caps, normalize_scope
 
@@ -1669,6 +1724,7 @@ class AuthService:
 
         temp_cred = TemporaryCredential(
             user_id=device.user_id,
+            minted_with_admin_power=self._minted_with_admin_power(device.user_id, None),
             temp_username=temp_username,
             credential_hash=credential_hash,
             password_shown=True,
@@ -1715,6 +1771,19 @@ class AuthService:
             'vault_id': str(vault.id),
             'warning': '⚠️ COPY THIS PASSWORD NOW - It cannot be retrieved later!',
         }
+
+    def _minted_with_admin_power(self, account_id, parent_credential_id) -> bool:
+        """Whether administrator power applies to the session making a credential for ``account_id`` now: the
+        account's, on this surface, and its parent credential's when a credential makes one (a credential made
+        without it passes none on)."""
+        owner = self.db.query(User).filter(User.id == account_id).first()
+        if owner is None or not acts_as_admin(owner):
+            return False
+        if parent_credential_id is not None:
+            parent = self.db.query(TemporaryCredential).filter(TemporaryCredential.id == parent_credential_id).first()
+            if parent is not None and parent.minted_with_admin_power is False:
+                return False
+        return True
 
     def retrieve_temp_password(self, temp_username: str) -> Optional[str]:
         """Temporary-credential passwords are bcrypt-hashed one-way and are
@@ -1808,6 +1877,9 @@ class AuthService:
         transaction (a renewal commits the new session and the end of the old one together). No cache entry is
         made for a row that may never exist."""
         session_token = generate_session_token()
+        # On the administration on demand a session ends no later than its run (app/core/admin_run.py).
+        from app.core import admin_run
+        expires_at = admin_run.cap(expires_at)
 
         # Store the token's SHA-256 hash at rest, not the token itself: a database read then yields
         # no usable session credential. The plaintext is returned to the caller (and embedded in the
@@ -1819,8 +1891,9 @@ class AuthService:
             ip_address=ip_address,
             expires_at=expires_at,
             channel=channel,
+            surface=surfaces.current_surface(),
         )
-        
+
         # The committed row is the session: every request reads it by the token's hash. Nothing keeps a
         # copy of it in Redis.
         self.db.add(session)
@@ -1862,10 +1935,10 @@ class AuthService:
         (the env value) when absent / non-positive / unreadable. Lets the admin Settings UI tune the
         login limits without a redeploy. FAILS SAFE to `default` so a settings-read hiccup (e.g. a
         pre-migration DB) can never break login."""
-        from app.core.models import SystemSetting
+        from app.core import settings_store
         try:
-            row = self.db.query(SystemSetting).filter(SystemSetting.key == "global").first()
-            n = int((row.value or {}).get(key)) if (row and row.value) else 0
+            blob = settings_store.global_settings(self.db)
+            n = int(blob.get(key)) if blob else 0
             return n if n > 0 else default
         except Exception:  # noqa: BLE001 — fail safe to the env default; login must not break
             return default
@@ -1947,6 +2020,7 @@ class AuthService:
     # existence (the auth resolver already collapses unknown/foreign/retired-past-grace secrets to
     # one 401 before any of this runs). Precedence is documented on device_sync_preflight.
     PREFLIGHT_OK = "ok"
+    PREFLIGHT_SFTP_NOT_OFFERED = "sftp-not-offered"
     PREFLIGHT_SERVER_NOT_READY = "server-not-ready"
     PREFLIGHT_GRANT_NEEDED = "grant-needed"
     PREFLIGHT_CAP_REACHED = "cap-reached"
@@ -1982,23 +2056,32 @@ class AuthService:
         stays a pure DB+peek reader. Precedence, most-blocking first, so the desktop is told the ONE
         thing to act on:
 
-          1. server-not-ready -- the deployment is degraded (breaker open / host key missing / DB
+          1. sftp-not-offered -- the deployment offers no SFTP at all (app/core/deployment_profile.py),
+             in the mint's own words: the reason and message its 403 carries. It will never sync, so
+             it comes ahead of server-not-ready: such a deployment may have no host key, which would
+             otherwise read as a transient fault and keep the desktop waiting for a sync that never
+             comes. The same for every caller, so it says nothing about this device.
+          2. server-not-ready -- the deployment is degraded (breaker open / host key missing / DB
              down). Transient infra beats any authz answer: never send a device chasing a grant it
              already holds, or hammering, while the server cannot serve. Replaces today's untyped 500.
-          2. grant-needed     -- this device has ZERO active grants, so there is nothing to sync. It
+          3. grant-needed     -- this device has ZERO active grants, so there is nothing to sync. It
              reveals only the device's own grant COUNT (already visible to it via /device/grants):
              it names no vault and never says whether any vault exists, so it leaks no more than the
              mint's own 'no-grant', which is identical for a missing and for an ungranted vault.
-          3. cap-reached      -- the device is at its per-device outstanding-credential cap; another
+          4. cap-reached      -- the device is at its per-device outstanding-credential cap; another
              mint would 409. A HARDER stop than a rate limit (slots free only as creds are spent or
              expire), and the honest answer when throttled SFTP auth has let unspent creds pile up
              against the cap -- so it is reported AHEAD of rate-limited, the signal the desktop backs
              off minting on.
-          4. rate-limited     -- the device's SFTP-auth bucket is over its limit; carries the DEVICE
+          5. rate-limited     -- the device's SFTP-auth bucket is over its limit; carries the DEVICE
              bucket's own retry-after (never the IP bucket's).
-          5. ok               -- has a grant, under the cap, under the rate limit, server ready.
+          6. ok               -- has a grant, under the cap, under the rate limit, server ready.
         """
+        from app.core import deployment_profile
         from app.core.models import DeviceGrant
+
+        if deployment_profile.sftp_closed():
+            return {"status": self.PREFLIGHT_SFTP_NOT_OFFERED, "message": deployment_profile.SFTP_OFF}
 
         if not server_ready:
             return {"status": self.PREFLIGHT_SERVER_NOT_READY}

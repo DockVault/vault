@@ -21,7 +21,7 @@ import pytest
 
 from _account_change_helpers import psql
 from _auditor_helpers import compliance_receipt, run_pass, two_admins
-from conftest import ZK_ENC_NAME_STUB, create_zk_vault, ensure_ecc_keypair, post_zk, unique
+from conftest import ZK_ENC_NAME_STUB, create_zk_vault, ensure_ecc_keypair, personal, post_zk, unique
 
 pytestmark = pytest.mark.integration
 
@@ -364,7 +364,11 @@ def test_a_custodians_account_is_kept_while_the_cases_hold_stands(admin):
             # The owner of the held vault is no custodian: her account is refused for the vault she owns, not
             # by the hold.
             r = admin.delete_user(olga["id"])
-            assert r.status_code == 409 and "owns 1 vault" in r.json()["detail"], r.text
+            if personal():
+                # A person is deleted from the host with their data there: what keeps her is the hold on her vault.
+                assert r.status_code == 409 and f"under a legal hold until case {number}" in r.json()["detail"], r.text
+            else:
+                assert r.status_code == 409 and "owns 1 vault" in r.json()["detail"], r.text
             assert _blocked(cid, "account") == "1"
 
             # The auditor closes the case: the hold is released, having kept nothing, and the account goes.

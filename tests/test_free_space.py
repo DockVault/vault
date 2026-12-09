@@ -179,6 +179,30 @@ def test_a_volume_whose_free_space_cannot_be_read_is_not_judged_and_said_once(vo
                     "are not held to MIN_FREE_SPACE_GB while it cannot"]
 
 
+def test_the_tests_are_not_held_to_the_free_space_of_the_disk_they_run_on(monkeypatch):
+    """The other unit tests store files on this machine's disk, and the default floor is up to 20 GB of it: on a
+    machine with less free they were refused, whatever they tested. So the run starts with the floor off
+    (tests/conftest.py); a run whose environment sets MIN_FREE_SPACE_GB keeps that value. Here the disk is nearly
+    full and nothing but the run's own settings is asked."""
+    import os
+    from app.core.config import settings
+    if "MIN_FREE_SPACE_GB" in os.environ:
+        pytest.skip("this run's environment sets MIN_FREE_SPACE_GB")
+    monkeypatch.setattr(free_space.shutil, "disk_usage", lambda path: Usage(100 * GIB, 100 * GIB - MB, MB))
+    assert settings.min_free_space_gb == 0
+    assert free_space.short_of(10 * MB) is None
+
+
+def test_the_floor_set_in_the_settings_is_the_one_kept(monkeypatch):
+    """The other floor tests give the floor to free_space directly; this one sets MIN_FREE_SPACE_GB in the
+    settings, as a deployment does, and only the disk's figures are stood in for."""
+    from app.core.config import settings
+    monkeypatch.setattr(settings, "min_free_space_gb", 5)
+    monkeypatch.setattr(free_space.shutil, "disk_usage", lambda path: Usage(100 * GIB, 94 * GIB, 6 * GIB))
+    assert free_space.short_of(GIB) is None
+    assert free_space.short_of(GIB + 1) == free_space.Room(free=6 * GIB, floor=5 * GIB, total=100 * GIB)
+
+
 def test_the_refusal_says_the_free_space_and_the_floor():
     text = free_space.refusal_text(free_space.Room(free=3 * GIB, floor=5 * GIB, total=100 * GIB))
     assert text.startswith("The server's storage is nearly full: 3.00 GB is free, and it keeps at least 5.00 GB "

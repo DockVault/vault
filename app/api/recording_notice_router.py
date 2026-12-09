@@ -10,10 +10,10 @@
     POST /privacy/recording/seen         the account has read the notice of a version: the banner goes, and an
                                          audit row records it. Reading is recorded, not consent.
 
-The public notice is computed at most once a minute per process, so a flood of requests does not reach the
-database, and the general request limit applies to it like any other route. Every route is a plain ``def`` with
-a statement timeout. A temporary credential has no banner and cannot mark the notice read: it is not the account
-holder.
+The public notice is built for each request from what is in force (recording_notice.notice: never a copy that
+trails what is recorded), and the general request limit applies to it like any other route. Every route is a plain
+``def`` with a statement timeout. A temporary credential has no banner and cannot mark the notice read: it is not
+the account holder.
 """
 from __future__ import annotations
 

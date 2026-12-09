@@ -41,6 +41,7 @@ def backfill_notelink_token_hashes(db) -> int:
 
     # Mark done even when nothing needed migrating, so the table is never scanned again. Same
     # transaction as the updates: they persist together or not at all.
-    db.add(SystemSetting(key=_MARKER_KEY, value={"rows": len(pending)}))
+    from app.core import settings_store
+    settings_store.write(db, _MARKER_KEY, {"rows": len(pending)})
     db.commit()
     return len(pending)

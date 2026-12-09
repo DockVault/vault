@@ -34,6 +34,8 @@ from pathlib import Path
 import pytest
 import requests
 
+from conftest import personal
+
 pytestmark = pytest.mark.characterization
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -193,7 +195,12 @@ def test_the_live_health_body_reports_a_schema_state(base_url):
     """
     response = requests.get("%s/health" % base_url, timeout=10)
     body = response.json()
-    assert set(body) == {"status", "database", "redis", "sftp", "storage", "schema"}, (
+    keys = {"status", "database", "redis", "sftp", "storage", "schema"}
+    if personal():
+        # The administration runs on demand there: /health also says whether it runs now, one word.
+        assert body.get("admin_surface") in ("running", "off"), body
+        keys = keys | {"admin_surface"}
+    assert set(body) == keys, (
         "/health now reports %s" % sorted(body))
     assert body["schema"] in ("complete", "incomplete", "partial", "unknown")
     if body["schema"] == "incomplete":

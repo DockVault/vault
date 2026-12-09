@@ -80,12 +80,14 @@ def _ai():
 # --------------------------------------------------------------------------- what an erased row keeps
 
 def route_templates() -> frozenset:
-    """The route templates of the running web app (an endpoint an erased row may keep), or none outside it."""
+    """The route templates of the running web app (an endpoint an erased row may keep), or none outside it. Those it
+    registered, also where its surface does not serve some (app/core/surfaces.py): an erase keeps the same on each."""
     module = sys.modules.get("app.api.api_server")
     app = getattr(module, "app", None) if module is not None else None
     if app is None:
         return frozenset()
-    return frozenset(getattr(r, "path", None) for r in getattr(app, "routes", []) if getattr(r, "path", None))
+    from app.core.surfaces import registered_templates
+    return registered_templates(app)
 
 
 def holds(value, name: str) -> bool:

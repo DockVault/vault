@@ -201,12 +201,16 @@ def test_the_shipped_default_leaves_room_for_many_tabs_behind_one_address():
     set_bare_api_env()
     from app.core.config import Settings
     fields = Settings.model_fields
-    # A tab reconnects no faster than every 5 s (static/js/app.js scheduleAppSocketReconnect): 12 a minute.
+    # A tab's tries in a row wait at least 1 s, 2 s, 4 s, 8 s, 16 s and then 30 s (static/js/app.js
+    # appSocketRetryDelay; tests/test_app_socket_retry.py): at most six in a minute, fewer than the twelve the limit
+    # was first sized for (one every 5 s), so the default still leaves room for ten tabs behind one address.
     assert fields["rate_limit_ws_connect"].default >= 10 * 12
     assert fields["rate_limit_ws_connect_window"].default == 60
     app_js = (ROOT / "static" / "js" / "app.js").read_text(encoding="utf-8")
     reconnect = app_js.split("function scheduleAppSocketReconnect(refused)", 1)[1].split("\n}", 1)[0]
-    assert "}, appSocketRefused ? 60000 : 5000);" in reconnect
+    assert "const wait = appSocketRefused ? 60000 : appSocketRetryDelay(appSocketRetries, Math.random());" in reconnect
+    assert "}, wait);" in reconnect
+    assert "const APP_SOCKET_RETRY_FIRST_MS = 2000;" in app_js and "const APP_SOCKET_RETRY_MAX_MS = 60000;" in app_js
 
 
 def _js_function(app_js, head):
@@ -215,7 +219,7 @@ def _js_function(app_js, head):
 
 def test_a_socket_refused_for_too_many_connections_waits_a_minute_and_nothing_opens_it_sooner():
     # The server closes a socket past the account's limit with 4429 (app/core/monitor_feed.py). The tab then
-    # schedules its one retry a minute away; any other close keeps its 5 s.
+    # schedules its one retry a minute away; any other close waits as its back-off says.
     set_bare_api_env()
     from app.core.monitor_feed import SOCKET_REFUSED_CLOSE
     app_js = (ROOT / "static" / "js" / "app.js").read_text(encoding="utf-8")
@@ -228,13 +232,13 @@ def test_a_socket_refused_for_too_many_connections_waits_a_minute_and_nothing_op
     assert "appSocketRefused = refused === true;" in reconnect
     timer = reconnect.split("setTimeout(() => {", 1)[1]
     assert timer.index("appSocketRefused = false;") < timer.index("connectAppSocket();")
-    # Navigation (ensureAppSocket) does not open it while the minute runs; signing out, or a direct connect at
-    # sign-in, clears the wait.
+    # Navigation (ensureAppSocket) does not open it while the minute runs, nor while any other wait runs; signing
+    # out, or a direct connect at sign-in, clears the wait.
     ensure = _js_function(app_js, "function ensureAppSocket() {")
-    assert ensure.lstrip().startswith("if (!authToken || appSocketRefused) return;")
+    assert ensure.lstrip().startswith("if (!authToken || appSocketRefused || appSocketReconnectTimer !== null) return;")
     assert "appSocketRefused = false;" in _js_function(app_js, "function closeAppSocket() {")
     assert "appSocketRefused = false;" in connect.split("const protocol", 1)[0]
-    # The only other call (a socket that could not be made) schedules the 5 s retry.
+    # The only other call (a socket that could not be made) schedules the backed-off retry.
     calls = [c.split(")", 1)[0] for c in app_js.split("scheduleAppSocketReconnect(")[1:]]
     assert sorted(calls) == sorted(["refused", "", "!!event && event.code === APP_SOCKET_REFUSED_CLOSE"]), calls
 
@@ -378,22 +382,39 @@ def test_the_largest_sign_in_message_the_page_sends_fits_twice_over():
     assert "ws.send(JSON.stringify({ type: 'auth', session: sessionIdOf(authToken) }))" in app_js
 
 
+def _calls(path, name):
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    return [node for node in ast.walk(tree) if isinstance(node, ast.Call) and ast.unparse(node.func) == name]
+
+
 def test_the_server_is_started_with_them():
-    """The one place the web app's server starts (run_combined.py and every compose file run
-    `python -m app.api.api_server`) passes the options to uvicorn.run."""
-    tree = ast.parse((ROOT / "app" / "api" / "api_server.py").read_text(encoding="utf-8"))
-    runs = [node for node in ast.walk(tree) if isinstance(node, ast.Call)
-            and ast.unparse(node.func) == "uvicorn.run"]
-    assert len(runs) == 1, "expected exactly one uvicorn.run"
-    spread = [ast.unparse(k.value) for k in runs[0].keywords if k.arg is None]
+    """The two places the web app's server starts pass the options to uvicorn, through the one helper that holds
+    them: the web process (run_combined.py and every compose file run `python -m app.api.api_server`, whose one
+    uvicorn.run spreads it) and the administration's own process on demand (app/api/admin_server.py, whose one
+    uvicorn.Config spreads it)."""
+    api_server = ROOT / "app" / "api" / "api_server.py"
+    (helper,) = [node for node in ast.walk(ast.parse(api_server.read_text(encoding="utf-8")))
+                 if isinstance(node, ast.FunctionDef) and node.name == "uvicorn_options"]
+    (built,) = [node for node in ast.walk(helper) if isinstance(node, ast.Call) and ast.unparse(node.func) == "dict"]
+    spread = [ast.unparse(k.value) for k in built.keywords if k.arg is None]
     assert "websocket_guard.server_options()" in spread, spread
-    named = {k.arg for k in runs[0].keywords if k.arg}
+    named = {k.arg for k in built.keywords if k.arg}
     assert not named & {"ws_max_size", "ws_per_message_deflate"}, "set in two places"
+    starts = {api_server: ("uvicorn.run", "uvicorn_options(host=settings.api_host, port=settings.api_port)"),
+              ROOT / "app" / "api" / "admin_server.py": (
+                  "uvicorn.Config", "api.uvicorn_options(host=LISTEN_HOST, port=settings.admin_api_port)")}
+    for path, (how, options) in starts.items():
+        runs = _calls(path, how)
+        assert len(runs) == 1, f"expected exactly one {how} in {path.name}"
+        assert options in [ast.unparse(k.value) for k in runs[0].keywords if k.arg is None], path.name
+        named = {k.arg for k in runs[0].keywords if k.arg}
+        assert not named & {"ws_max_size", "ws_per_message_deflate", "proxy_headers", "server_header"}, \
+            "set in two places"
     # Nothing starts the server another way, which would miss the options.
-    starts_uvicorn = re.compile(r'uvicorn\.run\(|-m",?\s*"?uvicorn|\buvicorn\s+app[.:]|\["uvicorn"')
+    starts_uvicorn = re.compile(r'uvicorn\.run\(|uvicorn\.Config\(|-m",?\s*"?uvicorn|\buvicorn\s+app[.:]|\["uvicorn"')
     entries = [ROOT / name for name in ("run_combined.py", "Dockerfile", "docker-entrypoint.py",
                                          "deploy/docker-compose.yml", "deploy/docker-compose.secure.yml")]
-    entries += [p for p in (ROOT / "app").rglob("*.py") if p.name != "api_server.py"]
+    entries += [p for p in (ROOT / "app").rglob("*.py") if p.name not in ("api_server.py", "admin_server.py")]
     for path in entries:
         assert not starts_uvicorn.search(path.read_text(encoding="utf-8")), path
     assert '_spawn("app.api.api_server", "web")' in (ROOT / "run_combined.py").read_text(encoding="utf-8")

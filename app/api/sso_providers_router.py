@@ -28,6 +28,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.api.user_management_api import require_interactive_admin
+from app.core.admin_power import is_admin_role
 from app.core import fixed_step_up, sso_presets, sso_settings
 from app.core.database import get_db
 from app.core.models import SsoProvider, User
@@ -898,7 +899,7 @@ def _mapping_words(shown: dict) -> str:
     gives = []
     if shown["department"]:
         gives.append(f"the department {shown['department']['name']}")
-    if shown["role"] == "admin":
+    if is_admin_role(shown["role"]):
         gives.append("a request for the administrator role, which another administrator decides")
     elif shown["role"]:
         gives.append(f"the role {shown['role']}")
@@ -997,7 +998,7 @@ def change_group_mapping(provider_id: str, mapping_id: str, body: Dict[str, Any]
             _record(db, "sso_group_mapping_changed", user=current_user, ip=api.get_client_ip(request), row_id=row.id,
                     details=_mapping_record(row, shown, changed=sorted(changes), changes=changes))
             # The group it had is mapped to the administrator role no more: the requests that group opened end.
-            if was_role == "admin" and (mapping.role != "admin" or mapping.provider_group != was_group):
+            if is_admin_role(was_role) and (not is_admin_role(mapping.role) or mapping.provider_group != was_group):
                 ended = _end_the_requests_of(db, row, was_group, user=current_user, ip=api.get_client_ip(request))
         db.commit()
     except (providers.Invalid, providers.Conflict) as exc:
@@ -1007,7 +1008,8 @@ def change_group_mapping(provider_id: str, mapping_id: str, body: Dict[str, Any]
     # The group it had gave the administrator role and gives it no more: who was approved through it keeps the
     # role, ungoverned by the provider's groups from here on.
     kept = (sso_groups.kept_by_the_end_of_a_mapping(db, row, was_group)
-            if changes and was_role == "admin" and (shown["role"] != "admin" or shown["provider_group"] != was_group)
+            if changes and is_admin_role(was_role) and (not is_admin_role(shown["role"])
+                                                       or shown["provider_group"] != was_group)
             else 0)
     if changes:
         _tell_administrators(current_user.username, "A single sign-on group mapping was changed", (
@@ -1047,12 +1049,12 @@ def remove_group_mapping(provider_id: str, mapping_id: str, request: Request,
             details=_mapping_record(row, shown))
     touched = [mapping.department_id]
     ended = (_end_the_requests_of(db, row, mapping.provider_group, user=current_user, ip=api.get_client_ip(request))
-             if mapping.role == "admin" else [])
+             if is_admin_role(mapping.role) else [])
     db.delete(mapping)
     db.commit()
     leaving = sso_groups.may_leave(db, row, touched)
     kept = (sso_groups.kept_by_the_end_of_a_mapping(db, row, shown["provider_group"])
-            if shown["role"] == "admin" else 0)
+            if is_admin_role(shown["role"]) else 0)
     _tell_administrators(current_user.username, "A single sign-on group mapping was removed", (
         f"{current_user.username} removed the mapping of the group {shown['provider_group']} of the single sign-on "
         f"provider {row.name} (it gave {_mapping_words(shown)}). Nobody's department or role was changed by that."

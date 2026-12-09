@@ -12,6 +12,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 from sqlalchemy import func, desc, select
 
+from app.core.admin_power import acts_as_interactive_admin, holds_admin_role
 from app.core.database import get_db
 from app.core.models import User, Vault, vault_members, TemporaryCredential, AuditLog, ActiveSession, RoleEnum
 from app.core.endpoint_permissions import require_endpoint_permission
@@ -36,7 +37,7 @@ async def get_current_user(
     Delegates to the ONE hardened dependency (api_server.get_current_user) so there is a single
     source of truth for authentication: the token denylist + durable ActiveSession.revoked check,
     temp-session is_active/grace/lifetime validation, account_locked, and attach_scope (which sets
-    _is_temp_session — read by _is_interactive_admin below). The previous bespoke copy OMITTED the
+    _is_temp_session — read by acts_as_interactive_admin, app/core/admin_power.py). The previous bespoke copy OMITTED the
     temp-session lifetime + account_locked checks, so a deactivated/locked temp credential kept
     reading the dashboard aggregates until its token expired.
 
@@ -45,12 +46,6 @@ async def get_current_user(
     """
     from app.api.api_server import get_current_user as _hardened_get_current_user
     return await _hardened_get_current_user(credentials, db)
-
-
-def _is_interactive_admin(user) -> bool:
-    """A real admin session, excluding admin-minted temporary credentials (a temp cred is a scoped
-    delegation, not a full interactive admin)."""
-    return user.role == RoleEnum.ADMIN and not getattr(user, "_is_temp_session", False)
 
 
 @router.get("/stats")
@@ -71,7 +66,7 @@ async def get_dashboard_stats(
     """
     stats = {}
     
-    if _is_interactive_admin(current_user):
+    if acts_as_interactive_admin(current_user):
         # Admin sees everything
         stats["vaults"] = db.query(Vault).count()
         stats["users"] = db.query(User).filter(User.is_active == True).count()
@@ -85,7 +80,8 @@ async def get_dashboard_stats(
         total_storage = db.query(func.sum(Vault.total_size_bytes)).scalar() or 0
         stats["storage_mb"] = round(total_storage / (1024 * 1024), 2)
         
-    elif current_user.role in (RoleEnum.USER, RoleEnum.ADMIN) and not getattr(current_user, "_is_temp_session", False):
+    elif ((current_user.role == RoleEnum.USER or holds_admin_role(current_user))
+          and not getattr(current_user, "_is_temp_session", False)):
         # A regular USER sees only their OWN statistics — never deployment-wide.
         # A temporary credential is EXCLUDED here even though it carries the minting admin's ADMIN
         # role + user_id: the owner-aggregate storage/file-count below is keyed on that shared
@@ -175,7 +171,7 @@ async def get_recent_events(
 
     query = db.query(AuditLog).order_by(desc(AuditLog.timestamp))
 
-    if not _is_interactive_admin(current_user):
+    if not acts_as_interactive_admin(current_user):
         # Non-admin interactive users only see their own events, never the deployment-wide trail.
         query = query.filter(AuditLog.user_id == current_user.id)
 
@@ -215,22 +211,20 @@ async def get_active_connections(
     
     Performance: Supports ETag caching for connection list.
     """
-    if not _is_interactive_admin(current_user):
+    if not acts_as_interactive_admin(current_user):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Only admins can view active connections"
         )
     
-    # Get only ACTIVE sessions (is_active == True)
+    # Get only ACTIVE sessions (is_active == True), each with its account's username in the same query
     # Sessions are marked inactive by the cleanup task if last_activity is too old
-    sessions = db.query(ActiveSession).filter(
-        ActiveSession.is_active == True
+    rows = db.query(ActiveSession, User.username).outerjoin(User, User.id == ActiveSession.user_id).filter(
+        ActiveSession.is_active == True  # noqa: E712
     ).order_by(desc(ActiveSession.last_activity)).limit(10).all()
-    
+
     connections = []
-    for session in sessions:
-        user = db.query(User).filter(User.id == session.user_id).first()
-        
+    for session, username in rows:
         # Calculate session duration, handling both timezone-aware and naive datetimes
         session_duration = 0
         if session.started_at:
@@ -241,9 +235,10 @@ async def get_active_connections(
         
         connections.append({
             "id": str(session.id),
-            "username": user.username if user else "Unknown",
+            "username": username if username is not None else "Unknown",
             "is_temporary": session.temp_credential_id is not None,
             "ip_address": session.ip_address,
+            "surface": session.surface,
             "created_at": session.started_at.isoformat() if session.started_at else None,
             "last_activity": session.last_activity.isoformat() if session.last_activity else None,
             "session_duration_minutes": session_duration

@@ -14,7 +14,7 @@ import subprocess
 
 import pytest
 
-from conftest import ApiClient, unique
+from conftest import ApiClient, audiences_of_a_tag, to_its_people, unique
 
 _DB = os.environ.get("VAULT_DB_CONTAINER", "vault-db")
 
@@ -92,12 +92,14 @@ def test_a_capped_shares_preview_is_counted_as_a_preview(admin, temp_user_client
     vault = admin.create_vault(name=unique("capped"))
     try:
         file_id = _upload(admin, vault["id"], unique("deck") + ".txt", b"the deck" * 10)
-        tag = admin.post("/share-tags", json={"name": unique("once"), "allowed_audiences": ["anyone_internal"],
+        tag = admin.post("/share-tags", json={"name": unique("once"),
+                                              "allowed_audiences": audiences_of_a_tag("anyone_internal"),
                                               "max_downloads_cap": 5, "max_recipients_cap": 10,
                                               "auto_enroll_new_users": True})
         assert tag.status_code == 200, tag.text
-        share = admin.post("/shares", json={"vault_id": vault["id"], "tag_id": tag.json()["id"], "target_type": "vault",
-                                            "claim_audience": "anyone_internal", "max_downloads": 1})
+        share = admin.post("/shares", json=to_its_people({"vault_id": vault["id"], "tag_id": tag.json()["id"],
+                                                          "target_type": "vault", "claim_audience": "anyone_internal",
+                                                          "max_downloads": 1}, temp_user["id"]))
         assert share.status_code == 200, share.text
         assert temp_user_client.post("/shares/claim", json={"token": share.json()["link_token"]}).status_code == 200
         before = _actions(file_id)

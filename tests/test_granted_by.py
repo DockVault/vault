@@ -43,7 +43,7 @@ def test_department_rows_carry_the_granter_from_one_lookup():
 def test_shared_with_me_names_the_sharers_with_one_query():
     lister = _function(API, "async def list_shared_with_me(")
     assert "db.query(User.id, User.username).filter(User.id.in_(creator_ids))" in lister
-    assert "_shared_with_me_dict(db, claim, share, sharer_names)" in lister
+    assert "_shared_with_me_dict(db, claim, share, sharer_names, names)" in lister
     card = _function(API, "def _shared_with_me_dict(")
     assert "sharer_names.get(share.creator_id)" in card
 

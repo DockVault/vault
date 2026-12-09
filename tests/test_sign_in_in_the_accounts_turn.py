@@ -571,11 +571,13 @@ def test_a_sign_in_waits_a_short_time_for_its_turn_and_the_transaction_gets_its_
     assert source.count("_sessions_turn(") == 1
 
 
-@pytest.mark.parametrize("route, first", [
-    ("update_user", "_blacklist_user_vault_keys(db, user.id, current_user.id)"),
-    ("toggle_user_active", "_blacklist_user_vault_keys(db, user.id, current_user.id)"),
-    ("toggle_user_locked", 'raise HTTPException(status_code=400, detail="Cannot lock your own account")')])
-def test_the_other_routes_that_lock_or_turn_off_an_account_take_its_turn_before_its_rows(route, first):
+@pytest.mark.parametrize("route, first, actor", [
+    ("update_user", "_blacklist_user_vault_keys(db, user.id, current_user.id)", "current_user"),
+    # The active switch's deactivation, which the server's operator's suspend runs too.
+    ("set_account_active", "_blacklist_user_vault_keys(db, user.id, actor.id)", "actor"),
+    ("toggle_user_locked", 'raise HTTPException(status_code=400, detail="Cannot lock your own account")',
+     "current_user")])
+def test_the_other_routes_that_lock_or_turn_off_an_account_take_its_turn_before_its_rows(route, first, actor):
     """PUT /api/user-management/users/{id} and the two switches: the vault rows a deactivation locks come first,
     then the account's turn, then the administrators' rows, then the rows that go with the account's standing (its
     auditor right, its open requests), then the ending of its sessions. Taken where the sessions are ended, the
@@ -584,7 +586,7 @@ def test_the_other_routes_that_lock_or_turn_off_an_account_take_its_turn_before_
     from app.api import user_management_api as um
     source = inspect.getsource(getattr(um, route))
     steps = (first, "_sessions_turn(db, user.id)", "removes_last_admin(db, user)",
-             "_account_lost_standing(db, user, actor=current_user, because=", "_revoke_sessions(db, user_id=user.id")
+             f"_account_lost_standing(db, user, actor={actor}, because=", "_revoke_sessions(db, user_id=user.id")
     assert all(step in source for step in steps), [step for step in steps if step not in source]
     order = [source.index(step) for step in steps]
     assert order == sorted(order), order

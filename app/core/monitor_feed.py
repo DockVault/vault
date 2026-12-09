@@ -1,13 +1,6 @@
-"""One live socket's subscription to the Redis channels it forwards (the /ws/monitor endpoint).
+"""How many live sockets (the /ws/monitor endpoint) one account may hold open in one server process.
 
-A redis-py PubSub is not safe across threads, and the socket calls it from executor threads: the subscription,
-a poll every tenth of a second, and the teardown. Cancelling the task that polls does not stop a poll already
-running in its thread.
-
-So every call goes through one lock: close() never runs beside a poll in flight, it runs once, and a poll or a
-subscribe that starts after it touches nothing, so nothing uses the subscription's connection once it is back in
-its pool. The subscription is also made from a client of its own (database.monitor_redis_client), whose
-connections the rest of the server never takes.
+What the sockets receive, and the one subscription and the one session check they share, are app/core/live_feed.py.
 """
 import threading
 
@@ -17,8 +10,8 @@ import threading
 SOCKETS_PER_ACCOUNT = 10
 # How many all the temporary credentials of one account may hold together, in one server process, besides each
 # credential's own SOCKETS_PER_ACCOUNT: an account with many credentials holds no more than this many of their
-# sockets. Such a socket subscribes to nothing (it receives no frame), so it holds no connection of the live
-# sockets' pool and is not among its MONITOR_MAX_CONNECTIONS; it costs a task and the 5-second session check.
+# sockets. Such a socket receives no frame, so it is given none (app/core/live_feed.py); it costs a task and its
+# place in the session check every five seconds.
 TEMPORARY_SOCKETS_PER_ACCOUNT = 20
 _TEMPORARY_TOTAL = "temporary-credentials-of:"
 
@@ -83,39 +76,3 @@ class SocketSlots:
 # The process's own count, shared by every socket the server opens.
 SOCKET_SLOTS = SocketSlots()
 
-
-class MonitorFeed:
-    """The subscription of one socket, used from any thread, one call at a time."""
-
-    def __init__(self, client, channels):
-        self._lock = threading.Lock()
-        self._channels = tuple(channels)
-        self._pubsub = client.pubsub()
-        self._closed = False
-
-    def subscribe(self) -> None:
-        with self._lock:
-            if not self._closed:
-                self._pubsub.subscribe(*self._channels)
-
-    def poll(self, timeout: float):
-        """The next message, or None (nothing within `timeout` seconds, or the feed is closed)."""
-        with self._lock:
-            if self._closed:
-                return None
-            return self._pubsub.get_message(True, timeout)
-
-    def close(self) -> None:
-        """Unsubscribe and close, once: after a poll in flight has finished, and before any later one."""
-        with self._lock:
-            if self._closed:
-                return
-            self._closed = True
-            try:
-                self._pubsub.unsubscribe()
-            except Exception:
-                pass
-            try:
-                self._pubsub.close()
-            except Exception:
-                pass

@@ -9,7 +9,7 @@ ahead of the 403 would itself reveal which ids are real.
 """
 import pytest
 
-from conftest import unique
+from conftest import remove_device_after_test, unique
 from _device_boundary_helpers import register_device, temp_login
 
 pytestmark = pytest.mark.integration
@@ -75,6 +75,7 @@ def test_an_interactive_owner_still_manages_devices(admin, temp_vault):
     reg = admin.post("/devices", json={"label": unique("mybox")})
     assert reg.status_code in (200, 201), reg.text
     dev = reg.json()
+    remove_device_after_test(admin, dev["device_id"])
     assert dev.get("secret"), "registering a device must still return its secret to the owner"
     try:
         assert admin.post(f"/devices/{dev['device_id']}/grants",

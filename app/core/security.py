@@ -1421,22 +1421,39 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -
         Encoded JWT token string
     """
     to_encode = data.copy()
-    
+    # The settings this process runs with, before anything below reads them: the surface (and so the audience) is
+    # read from them, and until the runtime is started they hold only the defaults (a combined deployment), so a
+    # process that mints first (a script, a one-off command) would mint for the wrong surface.
+    runtime = _runtime_settings()
+
     if expires_delta:
         expire = datetime.now(timezone.utc) + expires_delta
     else:
-        expire = datetime.now(timezone.utc) + timedelta(
-            minutes=_runtime_settings().jwt_access_token_expire_minutes
-        )
-    
+        expire = datetime.now(timezone.utc) + timedelta(minutes=runtime.jwt_access_token_expire_minutes)
+
     to_encode.update({"exp": expire, "iat": datetime.now(timezone.utc)})
-    
+    # The surface this token is minted on is its audience, whatever the caller passed: verify_access_token takes
+    # it only on a surface of the same kind (app/core/surfaces.py). A combined surface's token carries none.
+    from app.core import surfaces
+    surface = surfaces.current_surface()
+    if not surfaces.mints_tokens(surface):
+        raise RuntimeError("no token is minted on a surface app/core/surfaces.py does not know")
+    audience = surfaces.token_audience(surface)
+    if audience is None:
+        to_encode.pop("aud", None)
+    else:
+        to_encode["aud"] = audience
+    # On the administration on demand, the token belongs to the run that minted it and ends no later than the run
+    # (app/core/admin_run.py); anywhere else nothing changes.
+    from app.core import admin_run
+    admin_run.bind(to_encode)
+
     encoded_jwt = jwt.encode(
         to_encode,
-        _runtime_settings().jwt_secret_key,
-        algorithm=_runtime_settings().jwt_algorithm
+        runtime.jwt_secret_key,
+        algorithm=runtime.jwt_algorithm
     )
-    
+
     return encoded_jwt
 
 
@@ -1463,7 +1480,8 @@ def verify_access_token(token: str) -> Optional[dict]:
 
     Returns:
         Decoded token data if valid, None otherwise. A token longer than MAX_ACCESS_TOKEN_LENGTH
-        is None without being decoded.
+        is None without being decoded, and so is one minted for another surface (its audience,
+        app/core/surfaces.py: accepts_audience).
     """
     if isinstance(token, (str, bytes)) and len(token) > MAX_ACCESS_TOKEN_LENGTH:
         return None
@@ -1474,13 +1492,19 @@ def verify_access_token(token: str) -> Optional[dict]:
             token,
             _runtime_settings().jwt_secret_key,
             algorithms=[_runtime_settings().jwt_algorithm],
-            options={"require": ["exp"]},
+            options={"require": ["exp"], "verify_aud": False},   # the audience is checked below, by the surface
         )
-        return payload
     except (jwt.PyJWTError, RecursionError):
         # PyJWT before 2.14.0 let the RecursionError from a header nested deeper than the stack out
         # of jwt.decode. Such a token is invalid like any other, whatever the library does.
         return None
+    from app.core import admin_run, surfaces
+    if not surfaces.accepts_audience(surfaces.current_surface(), payload.get("aud")):
+        return None
+    # The administration on demand takes only its own run's tokens: one from an earlier run is refused there.
+    if not admin_run.takes(payload):
+        return None
+    return payload
 
 
 def verify_access_token_for_sign_out(token: str) -> Optional[dict]:
@@ -1491,7 +1515,8 @@ def verify_access_token_for_sign_out(token: str) -> Optional[dict]:
     (app/core/rate_limiter.py: sign_out_session_of). A sign-out also follows a session that has run
     out, and ending the session then still matters: its row stays listed as signed in until it is
     ended. The signature, the algorithm and the length limit are checked exactly as
-    verify_access_token checks them; only the expiry is not. Never use it to let a request in."""
+    verify_access_token checks them; the expiry and the surface the token was minted on are not
+    (ending a session lets nobody in). Never use it to let a request in."""
     if isinstance(token, (str, bytes)) and len(token) > MAX_ACCESS_TOKEN_LENGTH:
         return None
     try:
@@ -1499,7 +1524,7 @@ def verify_access_token_for_sign_out(token: str) -> Optional[dict]:
             token,
             _runtime_settings().jwt_secret_key,
             algorithms=[_runtime_settings().jwt_algorithm],
-            options={"verify_exp": False, "require": ["exp"]},
+            options={"verify_exp": False, "verify_aud": False, "require": ["exp"]},
         )
     except (jwt.PyJWTError, RecursionError):
         return None

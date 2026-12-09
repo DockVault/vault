@@ -17,6 +17,13 @@ If a running child exits, this launcher terminates the other and exits non-zero 
 container's restart policy recreates the whole thing — rather than silently running
 degraded with one half down (the image HEALTHCHECK only probes the HTTP /health).
 
+Where the deployment serves the administration on demand only (ADMIN_SURFACE=on_demand), this
+launcher also runs the administration's own process when the server's operator asks for it from
+the host, for the time asked, and stops it at that time or when asked
+(app/core/admin_on_demand.py). That process is not one of the two above: its exit never takes the
+container down, and it is never started again by itself. No other way of running the vault (the
+split profile, a command of its own) can start it.
+
 The dev stack and the bundle composer run the two processes as separate containers by
 overriding the command, so this default-CMD launcher does not affect them.
 """
@@ -33,9 +40,13 @@ import time
 import urllib.request
 
 from app.core.data_requirements import DATABASE_WAIT_SECONDS
+from app.core import admin_on_demand
 
 # (target, Popen) for each supervised child.
 _PROCS: list = []
+
+# The administration on demand (admin_on_demand.Supervisor), where the deployment serves it so; None otherwise.
+_ADMIN = None
 
 #: How long SFTP waits for the API to be ready. The API's start first waits up to
 #: DATABASE_WAIT_SECONDS for a database it cannot reach yet (after a host restart the database starts
@@ -186,6 +197,63 @@ def _spawn(target: str, label: str) -> None:
     _PROCS.append((target, p))
 
 
+ADMIN_TARGET = "app.api.admin_server"
+
+
+def _spawn_admin(extra_env: dict, target: str = ADMIN_TARGET):
+    """Start the administration's own process, as _spawn starts a child (its lines tagged ``[admin]``), with
+    ``extra_env`` over this launcher's environment and its standard input a pipe it takes its stop on. Not in _PROCS:
+    its exit never stops the container."""
+    env = dict(os.environ)
+    env.update(extra_env)
+    env["PYTHONUNBUFFERED"] = "1"
+    argv = [sys.executable, target] if target.endswith(".py") else [sys.executable, "-m", target]
+    p = subprocess.Popen(
+        argv,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        env=env,
+        text=True,
+        bufsize=1,
+        encoding="utf-8",
+        errors="replace",
+    )
+    threading.Thread(target=_pump, args=("admin", p.stdout), daemon=True).start()
+    return p
+
+
+def mark_boot() -> str:
+    """Give this start of the launcher an id of its own, for the children: a run of the administration on demand
+    records the start it belongs to, and the web process's start closes a run another start left open. Written every
+    time, over whatever the environment held. Must run BEFORE the first _spawn. Returns it."""
+    import secrets
+    boot = secrets.token_hex(16)
+    os.environ[admin_on_demand.BOOT_ENV] = boot
+    return boot
+
+
+def start_admin_on_demand(boot: str):
+    """The administration on demand's supervisor, where ADMIN_SURFACE=on_demand and its run directory could be made
+    afresh; None otherwise (then the host command finds no launcher to ask, and says so)."""
+    global _ADMIN
+    _ADMIN = None
+    if not admin_on_demand.on_demand(os.environ):
+        return None
+    problem = admin_on_demand.prepare_run_dir(admin_on_demand.RUN_DIR)
+    if problem:
+        print(f"[run_combined] the administration on demand cannot be started here: {problem}", flush=True)
+        return None
+    try:
+        port = int(admin_on_demand.env_value(os.environ, "ADMIN_API_PORT", "8001").strip())
+    except ValueError:
+        port = 8001
+    _ADMIN = admin_on_demand.Supervisor(admin_on_demand.RUN_DIR, ceiling=admin_on_demand.ceiling_minutes(os.environ),
+                                        port=port, boot=boot, spawn=_spawn_admin, ready=_api_answers)
+    _ADMIN.tick()      # the state, at once: the host command reads it to know a launcher runs
+    return _ADMIN
+
+
 def mark_sink_active() -> bool:
     """Tell the children that a log sink is actually being written, and where.
 
@@ -278,6 +346,19 @@ def _wait_api_ready(timeout: float = API_READY_SECONDS) -> bool:
     only start after the full timeout (the schema gate defeated). Verification is off — this is
     a same-container liveness probe against a possibly self-signed / public-SAN cert, not a
     trust decision (mirrors the image HEALTHCHECK)."""
+    deadline = _clock() + timeout
+    while _clock() < deadline:
+        # Stop early if the API process already died — the supervise loop will handle it.
+        if _PROCS and _PROCS[0][1].poll() is not None:
+            return False
+        if _api_answers(timeout=3):
+            return True
+        _sleep(1)
+    return False
+
+
+def _api_answers(timeout: float = 1.0) -> bool:
+    """One probe of the API's /health: whether it answers 200 (its start, the schema step included, is done)."""
     https = _truthy(os.environ.get("API_USE_HTTPS"))
     url = ("https" if https else "http") + "://localhost:8000/health"
     ctx = None
@@ -286,22 +367,23 @@ def _wait_api_ready(timeout: float = API_READY_SECONDS) -> bool:
         ctx = ssl.create_default_context()
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
-    deadline = _clock() + timeout
-    while _clock() < deadline:
-        # Stop early if the API process already died — the supervise loop will handle it.
-        if _PROCS and _PROCS[0][1].poll() is not None:
-            return False
-        try:
-            with urllib.request.urlopen(url, timeout=3, context=ctx) as r:
-                if r.status == 200:
-                    return True
-        except Exception:  # noqa: BLE001 — not up yet
-            pass
-        _sleep(1)
-    return False
+    try:
+        with urllib.request.urlopen(url, timeout=timeout, context=ctx) as r:
+            return r.status == 200
+    except Exception:  # noqa: BLE001 — not up yet
+        return False
 
 
 def _terminate_all() -> None:
+    procs = list(_PROCS)
+    admin = None
+    if _ADMIN is not None:
+        try:
+            admin = _ADMIN.shutdown()      # SIGTERM: it closes its run as it exits
+        except Exception:  # noqa: BLE001
+            admin = None
+    if admin is not None:
+        procs.append(("admin", admin))
     for _label, p in _PROCS:
         if p.poll() is None:
             try:
@@ -309,10 +391,10 @@ def _terminate_all() -> None:
             except Exception:  # noqa: BLE001
                 pass
     deadline = time.monotonic() + 10
-    for _label, p in _PROCS:
+    for _label, p in procs:
         while p.poll() is None and time.monotonic() < deadline:
             time.sleep(0.2)
-    for _label, p in _PROCS:
+    for _label, p in procs:
         if p.poll() is None:
             try:
                 p.kill()
@@ -337,6 +419,9 @@ def main() -> None:
     mark_sink_active()
     mark_sftp_in_container()
     mark_combined_sftp()
+    boot = mark_boot()
+    # The administration on demand's run directory, made afresh before any child starts.
+    admin = start_admin_on_demand(boot)
     # Start the API first — its lifespan runs the schema create/migrations the SFTP
     # server relies on.
     _spawn("app.api.api_server", "web")
@@ -344,11 +429,15 @@ def main() -> None:
         # Wait for the API to be ready (schema migrated) before starting SFTP, so an
         # early SFTP client can't hit a not-yet-migrated DB. Bounded; falls through on
         # timeout (SFTP fails closed on DB errors rather than serving wrong data).
-        if not _wait_api_ready():
+        if _wait_api_ready():
+            if admin is not None:
+                admin.note_ready()
+        else:
             print("[run_combined] API not ready within timeout; starting SFTP anyway", flush=True)
         _spawn("app.sftp.sftp_server", "sftp")
     # Supervise: if a running child exits, take the whole container down so it restarts
-    # (don't limp along with only one half running).
+    # (don't limp along with only one half running). The administration on demand is looked
+    # after in the same loop, at least once a second; its exit stops nothing else.
     while True:
         for label, p in _PROCS:
             rc = p.poll()
@@ -357,7 +446,11 @@ def main() -> None:
                       flush=True)
                 _terminate_all()
                 sys.exit(rc if rc != 0 else 1)
-        time.sleep(2)
+        if admin is not None:
+            admin.tick()
+            time.sleep(0.5)
+        else:
+            time.sleep(2)
 
 
 if __name__ == "__main__":

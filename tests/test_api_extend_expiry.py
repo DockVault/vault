@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from conftest import ApiClient, unique
+from conftest import ApiClient, audiences_of_a_tag, personal, to_its_people, unique
 
 pytestmark = pytest.mark.integration
 
@@ -42,7 +42,8 @@ def sharing_on(admin):
 
 
 def test_a_share_is_extended_within_its_tags_ceiling_and_recorded(admin, admin_creds, sharing_on):
-    tag = admin.post("/share-tags", json={"name": unique("ext"), "allowed_audiences": ["anyone_internal"],
+    tag = admin.post("/share-tags", json={"name": unique("ext"),
+                                          "allowed_audiences": audiences_of_a_tag("anyone_internal"),
                                           "max_recipients_cap": 10, "auto_enroll_new_users": True,
                                           "max_lifetime_minutes": 10 * 24 * 60, "default_lifetime_minutes": 24 * 60}).json()
     owner = admin.create_user(role="user")
@@ -51,8 +52,9 @@ def test_a_share_is_extended_within_its_tags_ceiling_and_recorded(admin, admin_c
     cx = ApiClient(); cx.login(other["_username"], other["_password"])
     v = co.create_vault(name=unique("ext"))
     try:
-        share = co.post("/shares", json={"vault_id": v["id"], "tag_id": tag["id"], "target_type": "vault",
-                                         "claim_audience": "anyone_internal", "lifetime_minutes": 24 * 60}).json()
+        share = co.post("/shares", json=to_its_people({"vault_id": v["id"], "tag_id": tag["id"], "target_type": "vault",
+                                                       "claim_audience": "anyone_internal",
+                                                       "lifetime_minutes": 24 * 60}, admin.user["id"])).json()
         before = _parse(share["expires_at"])
         # Later, within the ceiling: accepted, the dict comes back with the new expiry and the ceiling.
         r = co.post(f"/shares/{share['id']}/extend", json={"expires_at": _iso(before + timedelta(days=3))})
@@ -68,11 +70,19 @@ def test_a_share_is_extended_within_its_tags_ceiling_and_recorded(admin, admin_c
         # Someone else: the uniform 404. An administrator: allowed, and the record says so.
         assert cx.post(f"/shares/{share['id']}/extend", json={"expires_at": _iso(before + timedelta(days=5))}).status_code == 404
         r = admin.post(f"/shares/{share['id']}/extend", json={"expires_at": _iso(before + timedelta(days=5))})
-        assert r.status_code == 200, r.text
-        assert set(r.json()) == {"id", "expires_at", "ceiling"}, r.json()   # nothing of the maker's share
+        rows_wanted = 2
+        if personal():
+            # A share is managed at the web address alone, where an administrator acts as a person: the uniform 404,
+            # and nothing recorded for the administrator.
+            assert r.status_code == 404 and "Not found" in r.text, r.text
+            rows_wanted = 1
+        else:
+            assert r.status_code == 200, r.text
+            assert set(r.json()) == {"id", "expires_at", "ceiling"}, r.json()   # nothing of the maker's share
         rows = _psql("SELECT details::text FROM audit_logs WHERE action='share_extended' "
                      f"AND details::text LIKE '%{share['id']}%' ORDER BY timestamp")
-        assert rows.count("\n") + 1 == 2 and '"by_admin": true' in rows and '"new_expiry"' in rows
+        assert rows.count("\n") + 1 == rows_wanted and '"new_expiry"' in rows, rows
+        assert ('"by_admin": true' in rows) is (not personal()), rows
         # A revoked share cannot be extended.
         assert co.post(f"/shares/{share['id']}/revoke").status_code == 200
         assert co.post(f"/shares/{share['id']}/extend", json={"expires_at": _iso(before + timedelta(days=6))}).status_code == 400
@@ -169,7 +179,8 @@ def test_an_administrator_who_extends_another_persons_note_link_gets_no_content(
 
 
 def test_a_share_whose_maker_lost_the_vault_cannot_be_extended(admin, sharing_on):
-    tag = admin.post("/share-tags", json={"name": unique("lost"), "allowed_audiences": ["anyone_internal"],
+    tag = admin.post("/share-tags", json={"name": unique("lost"),
+                                          "allowed_audiences": audiences_of_a_tag("anyone_internal"),
                                           "max_recipients_cap": 10, "auto_enroll_new_users": True,
                                           "max_lifetime_minutes": 10 * 24 * 60, "default_lifetime_minutes": 24 * 60}).json()
     maker = admin.create_user(role="user")
@@ -177,8 +188,9 @@ def test_a_share_whose_maker_lost_the_vault_cannot_be_extended(admin, sharing_on
     v = admin.create_vault(name=unique("lostv"))
     try:
         assert admin.post(f"/vaults/{v['id']}/permissions", json={"user_id": maker["id"], "level": "read"}).status_code == 200
-        share = cm.post("/shares", json={"vault_id": v["id"], "tag_id": tag["id"], "target_type": "vault",
-                                         "claim_audience": "anyone_internal", "lifetime_minutes": 24 * 60})
+        share = cm.post("/shares", json=to_its_people({"vault_id": v["id"], "tag_id": tag["id"], "target_type": "vault",
+                                                       "claim_audience": "anyone_internal",
+                                                       "lifetime_minutes": 24 * 60}, admin.user["id"]))
         assert share.status_code == 200, share.text
         later = _iso(_parse(share.json()["expires_at"]) + timedelta(days=2))
         assert admin.delete(f"/vaults/{v['id']}/permissions/{maker['id']}").status_code == 200
@@ -186,23 +198,31 @@ def test_a_share_whose_maker_lost_the_vault_cannot_be_extended(admin, sharing_on
         r = cm.post(f"/shares/{share.json()['id']}/extend", json={"expires_at": later})
         assert r.status_code == 400 and "no longer has access" in r.text, r.text
         r = admin.post(f"/shares/{share.json()['id']}/extend", json={"expires_at": later})
-        assert r.status_code == 400 and "no longer has access" in r.text, r.text
+        if personal():
+            # A share is managed at the web address alone, where an administrator acts as a person: the uniform 404.
+            assert r.status_code == 404 and "Not found" in r.text, r.text
+        else:
+            assert r.status_code == 400 and "no longer has access" in r.text, r.text
     finally:
         admin.delete_vault(v["id"])
         admin.delete_user(maker["id"])
 
 
-def test_an_expired_share_stays_expired_and_a_locked_lifetime_or_a_widened_type_does_not_move(admin, sharing_on):
-    tag = admin.post("/share-tags", json={"name": unique("exp"), "allowed_audiences": ["anyone_internal"],
+def test_an_expired_share_stays_expired_and_a_locked_lifetime_or_a_widened_type_does_not_move(admin, sharing_on,
+                                                                                               temp_user):
+    tag = admin.post("/share-tags", json={"name": unique("exp"),
+                                          "allowed_audiences": audiences_of_a_tag("anyone_internal"),
                                           "max_recipients_cap": 10, "auto_enroll_new_users": True,
                                           "max_lifetime_minutes": 2 * 24 * 60, "default_lifetime_minutes": 24 * 60}).json()
-    locked = admin.post("/share-tags", json={"name": unique("lock"), "allowed_audiences": ["anyone_internal"],
+    locked = admin.post("/share-tags", json={"name": unique("lock"),
+                                             "allowed_audiences": audiences_of_a_tag("anyone_internal"),
                                              "max_recipients_cap": 10, "auto_enroll_new_users": True, "allow_custom": False,
                                              "max_lifetime_minutes": 10 * 24 * 60, "default_lifetime_minutes": 24 * 60}).json()
     v = admin.create_vault(name=unique("expv"))
     try:
-        share = admin.post("/shares", json={"vault_id": v["id"], "tag_id": tag["id"], "target_type": "vault",
-                                            "claim_audience": "anyone_internal", "lifetime_minutes": 24 * 60}).json()
+        share = admin.post("/shares", json=to_its_people({"vault_id": v["id"], "tag_id": tag["id"],
+                                                          "target_type": "vault", "claim_audience": "anyone_internal",
+                                                          "lifetime_minutes": 24 * 60}, temp_user["id"])).json()
         # The type is widened afterwards: the share keeps the ceiling it was made under.
         assert admin.patch(f"/share-tags/{tag['id']}", json={"max_lifetime_minutes": 20 * 24 * 60}).status_code == 200
         r = admin.post(f"/shares/{share['id']}/extend", json={"expires_at": _iso(datetime.utcnow() + timedelta(days=10))})
@@ -214,8 +234,9 @@ def test_an_expired_share_stays_expired_and_a_locked_lifetime_or_a_widened_type_
         r = admin.post(f"/shares/{share['id']}/extend", json={"expires_at": _iso(datetime.utcnow() + timedelta(hours=40))})
         assert r.status_code == 400 and "active share" in r.text, r.text
         # A type whose makers cannot choose a lifetime gives them no extension either.
-        fixed = admin.post("/shares", json={"vault_id": v["id"], "tag_id": locked["id"], "target_type": "vault",
-                                            "claim_audience": "anyone_internal"}).json()
+        fixed = admin.post("/shares", json=to_its_people({"vault_id": v["id"], "tag_id": locked["id"],
+                                                          "target_type": "vault", "claim_audience": "anyone_internal"},
+                                                         temp_user["id"])).json()
         r = admin.post(f"/shares/{fixed['id']}/extend", json={"expires_at": _iso(datetime.utcnow() + timedelta(days=3))})
         assert r.status_code == 400 and "sets the lifetime" in r.text, r.text
     finally:
@@ -224,7 +245,8 @@ def test_an_expired_share_stays_expired_and_a_locked_lifetime_or_a_widened_type_
 
 def test_a_long_extension_needs_the_second_factor_of_an_enrolled_account(admin, sharing_on):
     from _sf_helpers import enroll_totp, step_up_receipt
-    tag = admin.post("/share-tags", json={"name": unique("far"), "allowed_audiences": ["anyone_internal"],
+    tag = admin.post("/share-tags", json={"name": unique("far"),
+                                          "allowed_audiences": audiences_of_a_tag("anyone_internal"),
                                           "max_recipients_cap": 10, "auto_enroll_new_users": True,
                                           "max_lifetime_minutes": 90 * 24 * 60, "default_lifetime_minutes": 24 * 60}).json()
     maker = admin.create_user(role="user")
@@ -232,8 +254,9 @@ def test_a_long_extension_needs_the_second_factor_of_an_enrolled_account(admin, 
     v = cm.create_vault(name=unique("farv"))
     try:
         _secret, codes = enroll_totp(maker, cm)
-        share = cm.post("/shares", json={"vault_id": v["id"], "tag_id": tag["id"], "target_type": "vault",
-                                         "claim_audience": "anyone_internal", "lifetime_minutes": 24 * 60}).json()
+        share = cm.post("/shares", json=to_its_people({"vault_id": v["id"], "tag_id": tag["id"], "target_type": "vault",
+                                                       "claim_audience": "anyone_internal",
+                                                       "lifetime_minutes": 24 * 60}, admin.user["id"])).json()
         # Within a week: nothing asked of the same enrolled account.
         r = cm.post(f"/shares/{share['id']}/extend", json={"expires_at": _iso(datetime.utcnow() + timedelta(days=3))})
         assert r.status_code == 200, r.text

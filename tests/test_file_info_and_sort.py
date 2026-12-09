@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import Page, expect
 
-from conftest import ADMIN_USER, ApiClient, unique
+from conftest import ADMIN_USER, ApiClient, audiences_of_a_tag, to_its_people, unique
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -159,23 +159,23 @@ def _enable_sharing(admin, on=True):
 
 def _share_tag(admin, **over):
     body = {"name": unique("fitag"), "auto_enroll_new_users": True,
-            "allowed_audiences": ["anyone_internal"], "max_recipients_cap": 10}
+            "allowed_audiences": audiences_of_a_tag("anyone_internal"), "max_recipients_cap": 10}
     body.update(over)
     r = admin.post("/share-tags", json=body)
     assert r.status_code == 200, r.text
     return r.json()
 
 
-def _make_share(admin, v, tag, **over):
+def _make_share(admin, v, tag, *people, **over):
     body = {"vault_id": v["id"], "tag_id": tag["id"], "target_type": "vault",
             "claim_audience": "anyone_internal"}
     body.update(over)
-    r = admin.post("/shares", json=body)
+    r = admin.post("/shares", json=to_its_people(body, *people))
     assert r.status_code == 200, r.text
     return r.json()
 
 
-def test_share_recipient_does_not_see_member_usernames(admin, temp_user_client):
+def test_share_recipient_does_not_see_member_usernames(admin, temp_user, temp_user_client):
     """A share recipient is a real account (not a temp session), so an is_scoped()-only gate leaked
     the uploader/modifier usernames to them. They must come back null on BOTH the listing and /info.
     A downloadable share still gets the hash (it can download the file)."""
@@ -184,7 +184,7 @@ def test_share_recipient_does_not_see_member_usernames(admin, temp_user_client):
     try:
         content = b"shared-and-owned"
         fid = _upload(admin, v["id"], "shared.txt", content)
-        share = _make_share(admin, v, _share_tag(admin))
+        share = _make_share(admin, v, _share_tag(admin), temp_user["id"])
         assert temp_user_client.post("/shares/claim", json={"token": share["link_token"]}).status_code == 200
 
         items = temp_user_client.get(f"/vaults/{v['id']}/files").json()["items"]
@@ -229,7 +229,7 @@ def test_a_temporary_credential_is_told_no_usernames_by_the_listing_or_info(admi
         admin.post(f"/temp-creds/{cred['temp_username']}/delete")
 
 
-def test_view_only_share_recipient_gets_no_hash(admin, temp_user_client):
+def test_view_only_share_recipient_gets_no_hash(admin, temp_user, temp_user_client):
     """A view-only share can list the items, not download them (nor open them: the preview reads through
     the download path). The content hash is a fingerprint they could not compute themselves, so /info
     must withhold it (and the usernames)."""
@@ -238,7 +238,7 @@ def test_view_only_share_recipient_gets_no_hash(admin, temp_user_client):
     try:
         fid = _upload(admin, v["id"], "vo.txt", b"view only bytes")
         tag = _share_tag(admin, allow_view_only=True)
-        share = _make_share(admin, v, tag, view_only=True)
+        share = _make_share(admin, v, tag, temp_user["id"], view_only=True)
         assert temp_user_client.post("/shares/claim", json={"token": share["link_token"]}).status_code == 200
 
         info = temp_user_client.get(f"/vaults/{v['id']}/files/{fid}/info")

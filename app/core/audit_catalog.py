@@ -115,6 +115,10 @@ ACTIONS: Tuple[AuditAction, ...] = (
     AuditAction("second_factor_recovery_used", "sign_in", "Signed in with a recovery code", "notice"),
     AuditAction("step_up_password_failed", "sign_in", "Password re-check refused", "warning"),
     AuditAction("terminate_session", "sign_in", "Session ended remotely", "notice"),
+    # At the first start that serves the administration another way (ADMIN_SURFACE): the row's details give the old
+    # and the new way, and how many sessions ended (terminated_count).
+    AuditAction("sessions_ended_for_surface_change", "sign_in", "Every session ended: administration moved",
+                "warning", automatic=True),
     # Accounts
     AuditAction("account_invitation_accept_failed", "accounts", "Invitation could not be accepted", "warning"),
     AuditAction("account_invitation_accepted", "accounts", "Account created from an invitation", "notice"),
@@ -161,6 +165,8 @@ ACTIONS: Tuple[AuditAction, ...] = (
     # A start gives an account a permission its role gained by default in a newer release, once.
     AuditAction("permission_default_granted", "accounts", "New role default permission granted", "notice",
                 automatic=True),
+    # A person changed who may find them or share with them (app/core/contacts.py): the values before and after.
+    AuditAction("privacy_changed", "accounts", "Own privacy changed", "info"),
     AuditAction("role_changed", "accounts", "User role changed", "notice"),
     AuditAction("self_account_update", "accounts", "Own account details changed", "notice"),
     AuditAction("ssh_key_add", "accounts", "SSH key added", "notice"),
@@ -210,6 +216,13 @@ ACTIONS: Tuple[AuditAction, ...] = (
     AuditAction("note_deleted", "notes", "Note deleted", "notice"),
     AuditAction("note_updated", "notes", "Note edited", "info"),
     # Internal shares
+    # Contacts (app/core/contacts.py). A request's row says what came of it (its outcome); one that was not delivered
+    # names no target.
+    AuditAction("contact_removed", "shares", "Contact removed", "info"),
+    AuditAction("contact_request_accepted", "shares", "Contact request accepted", "info"),
+    AuditAction("contact_request_declined", "shares", "Contact request declined", "info"),
+    AuditAction("contact_request_sent", "shares", "Contact request sent", "info"),
+    AuditAction("contact_request_withdrawn", "shares", "Contact request withdrawn", "info"),
     AuditAction("note_send", "shares", "Note sent to a member", "info"),
     AuditAction("permission_revoked", "shares", "Share recipient removed", "notice"),
     AuditAction("share_claimed", "shares", "Share accepted", "info"),
@@ -373,6 +386,18 @@ ACTIONS: Tuple[AuditAction, ...] = (
     AuditAction("receiver_tag_updated", "administration", "Upload-link tag changed", "notice"),
     # A managed setting (app/core/settings_registry.py): the row carries the values before and after.
     AuditAction("setting_changed", "administration", "Managed setting changed", "notice"),
+    # The administration on demand (app/core/admin_run.py): started and stopped by the server's operator from the
+    # host, or ended on its own (its time up, or its process ended otherwise: the row's reason says which). Each row
+    # gives the run's id and how many sessions of the administration ended (terminated_count); the start, its minutes,
+    # its end and its port.
+    AuditAction("admin_surface_started", "administration", "Administration opened on demand", "warning"),
+    AuditAction("admin_surface_stopped", "administration", "Administration on demand closed", "notice"),
+    AuditAction("admin_surface_ended", "administration", "Administration on demand ended (time up, or it stopped)",
+                "notice", automatic=True),
+    # At the first start that runs another DEPLOYMENT_PROFILE (app/core/deployment_profile.py): the row's details
+    # give the old profile and the new.
+    AuditAction("deployment_profile_changed", "administration", "Deployment profile changed", "warning",
+                automatic=True),
     # A change that deletes records sooner waits (app/core/setting_changes.py): asked for, cancelled by any
     # administrator (or kept at the value in force), and applied by the server once it is due.
     AuditAction("setting_change_applied", "administration", "Waiting setting change applied", "warning",
@@ -395,6 +420,10 @@ ACTIONS: Tuple[AuditAction, ...] = (
     # administrator's account (or one above their role): refused (app/core/account_authority.py).
     AuditAction("account_change_refused_role", "security", "Change to a higher role's account refused",
                 "warning"),
+    # A request from outside ADMIN_ALLOWED_NETWORKS / ADMIN_ALLOWED_HOSTS that would have reached an administration
+    # route (app/core/admin_access.py): answered as a path that does not exist; at most one row per source in a while.
+    AuditAction("admin_access_refused_outside", "security",
+                "Administration refused: outside the allowed networks or hosts", "warning"),
     AuditAction("admin_access_denied", "security", "Admin-only action refused", "warning"),
     AuditAction("device_access_denied", "security", "Device management refused", "warning"),
     AuditAction("device_secret_reuse_revoke", "security", "Old device key reused, device revoked", "warning"),

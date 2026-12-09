@@ -9,6 +9,8 @@ The account page's answers from the server are stood in for (what the server ans
 tests/test_email_confirmation_admin.py and tests/test_api_email_confirmation_live.py); the administrator's
 confirmation goes to the running vault.
 """
+from urllib.parse import urlparse
+
 import pytest
 from playwright.sync_api import Page, expect
 
@@ -132,19 +134,28 @@ def test_an_administrator_confirms_on_the_users_page_an_address_a_person_typed(p
         if r.status_code == 202 or (r.status_code == 200 and r.json().get("email") != typed):
             pytest.skip("this stack asks for an emailed code before an address changes")
         assert r.status_code == 200, r.text
-        sent = []
+        sent, marked = [], []
+
+        def mark(row):
+            if isinstance(row, dict) and row.get("id") == made["id"]:
+                row["email_confirm_wanted"] = not row.get("email_confirmed")
+                marked.append(row["email_confirm_wanted"])
 
         def users(route):
             if route.request.method == "PATCH":
                 sent.append(route.request.post_data_json)
                 return route.continue_()
             response = route.fetch()
-            rows = response.json()
-            for row in rows if isinstance(rows, list) else []:
-                row["email_confirm_wanted"] = row.get("id") == made["id"] and not row.get("email_confirmed")
-            route.fulfill(response=response, json=rows)
-        page.route("**/users", users)
-        page.route(f"**/users/{made['id']}", users)
+            answer = response.json()
+            # The Users page asks for a page of accounts ({"users": [...], "total": n}); the list without a page,
+            # and one account, are answered as a list and as the account itself.
+            rows = answer.get("users") if isinstance(answer, dict) and "users" in answer else answer
+            for row in rows if isinstance(rows, list) else [rows]:
+                mark(row)
+            route.fulfill(response=response, json=answer)
+        # Any query string: the page adds its page, filters and sort to GET /users.
+        page.route(lambda url: urlparse(url).path.endswith("/users"), users)
+        page.route(lambda url: urlparse(url).path.endswith(f"/users/{made['id']}"), users)
         _login(page, driver["_username"], driver["_password"])
         page.evaluate("document.querySelector('.sidebar-item[data-section=\"users\"]').click()")
         expect(page.locator("#users-section")).to_be_visible(timeout=10000)
@@ -152,6 +163,7 @@ def test_an_administrator_confirms_on_the_users_page_an_address_a_person_typed(p
         row = page.locator(f'.exp-row[data-id="{made["id"]}"]')
         expect(row).to_have_count(1, timeout=10000)
         row.click()
+        assert True in marked, "the stand-in never saw the account's row in an answer to the Users page"
         note = page.locator(f'.credential-change-note[data-user-id="{made["id"]}"]')
         expect(note).to_contain_text("Email address not confirmed")
         button = page.locator(f'.confirm-email-btn[data-user-id="{made["id"]}"]')

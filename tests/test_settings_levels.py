@@ -62,9 +62,31 @@ def test_both_levels_are_used_and_most_settings_are_advanced():
 
 def test_the_managed_settings_are_on_their_page_and_the_rate_limits_on_security():
     # The records page holds the managed settings; the sign-in page holds how people sign in (the passkey settings,
-    # written through their own route).
-    assert {spec.page for spec in reg.all_specs()} == {reg.MANAGED_PAGE, "signin"} and reg.MANAGED_PAGE == "records"
-    assert {listed.page for listed in reg.all_listed()} == {"security"}
+    # written through their own route); the security page holds where the administration can be reached from (its
+    # narrowing of the .env lists, written through its own route too).
+    assert {spec.page for spec in reg.all_specs()} == {reg.MANAGED_PAGE, "signin", "security"}
+    assert reg.MANAGED_PAGE == "records"
+    assert {spec.key for spec in reg.all_specs() if spec.page == "security"} == {
+        "admin_access_networks", "admin_access_hosts"}
+    # The rate limits are listed on the security page; the per-person defaults (app/core/account_limits.py) where
+    # their fields always were, the storage quota and the vault count on Storage, the file size on General, and the
+    # switch that makes the storage quota count what is stored on Storage; the defaults of the two extras beside the
+    # deployment's own switches for them, zero-knowledge on SFTP & Encryption and public links on Public Links; how
+    # people find each other (app/core/contacts.py) on Sharing, beside the directory search scope; the policies the
+    # lock may name (app/core/policy_settings.py) where their fields always were.
+    assert {(listed.page, listed.group) for listed in reg.all_listed()} == {
+        ("security", "rate_limits"), ("storage", "person_limits"), ("general", "person_limits"),
+        ("sftp", "person_limits"), ("notelinks", "person_limits"), ("sharing", "discovery"),
+        ("accounts", "access_policy"), ("sharing", "access_policy"), ("sftp", "access_policy"),
+        ("notelinks", "access_policy"), ("uploadlinks", "access_policy")}
+    assert {listed.key: listed.page for listed in reg.all_listed() if listed.group == "person_limits"} == {
+        "default_user_quota": "storage", "max_vaults_per_user": "storage", "max_file_size": "general",
+        "storage_counts_stored_bytes": "storage", "default_zero_knowledge_entitled": "sftp",
+        "default_public_links_entitled": "notelinks"}
+    # Locked as the rate limits are: an .env value each, and * covers them.
+    assert {(listed.key, listed.env, listed.by_star) for listed in reg.all_listed() if listed.group == "discovery"} == {
+        ("directory_discovery", "DIRECTORY_DISCOVERY", True), ("share_with_contacts_only", "SHARE_WITH_CONTACTS_ONLY", True),
+        ("default_findable_by", "DEFAULT_FINDABLE_BY", True), ("default_reachable_by", "DEFAULT_REACHABLE_BY", True)}
 
 
 def test_the_records_page_draws_every_group_of_its_settings():
@@ -374,10 +396,23 @@ def test_every_marked_setting_is_a_registry_entry_on_that_page(markup):
 
 def test_every_field_and_lock_group_is_on_its_page(markup):
     marked = {key for key, _ in markup.settings}
-    static = {f.key for f in reg.all_fields()} | {g.name for g in reg.all_lock_groups()}
+    # The per-person defaults are listed keys of the general settings store whose fields the pages' markup draws,
+    # under the key the store and the lock name them by. The switch that makes the storage quota count what is stored,
+    # and the defaults of the two extras, have no field yet (saved through PUT /settings; listed by the pages when
+    # locked).
+    in_markup = {e.key for e in reg.all_listed() if e.group == "person_limits"} - {
+        "storage_counts_stored_bytes", "default_zero_knowledge_entitled", "default_public_links_entitled"}
+    assert in_markup == {"default_user_quota", "max_vaults_per_user", "max_file_size"}
+    # The policies the lock may name (app/core/policy_settings.py) are listed keys whose fields the markup draws too.
+    policies = {e.key for e in reg.all_listed() if e.group == "access_policy"}
+    assert policies == {"invite_enabled", "signup_enabled", "sharing_enabled", "directory_search_scope",
+                        "public_note_links_enabled", "public_file_links_enabled", "public_receivers_enabled",
+                        "zero_knowledge_enabled"}
+    in_markup |= policies
+    static = {f.key for f in reg.all_fields()} | {g.name for g in reg.all_lock_groups()} | in_markup
     assert static - marked == set()
     # The rows of the managed settings and the rate limits are drawn by the page's scripts, not the markup.
-    assert not marked & ({s.key for s in reg.all_specs()} | {e.key for e in reg.all_listed()})
+    assert not marked & ({s.key for s in reg.all_specs()} | {e.key for e in reg.all_listed()} - in_markup)
     assert marked == static
 
 

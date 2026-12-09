@@ -197,6 +197,7 @@ def _boot_stack(tmp_path_factory, image, prefix):
     volumes = stack_volumes(compose)
     refuse_volumes_in_use(volumes, project)
 
+    left = None
     try:
         up = compose("up", "-d")
         # As in the other drill: sftp waits on the API's health, so `up` blocks and an image that
@@ -217,7 +218,8 @@ def _boot_stack(tmp_path_factory, image, prefix):
     finally:
         # Stop the project and remove ONLY the volumes named above. Never `down -v` and never a
         # prune -- both can reach unrelated volumes on this host.
-        tear_down(compose, volumes)
+        left = tear_down(compose, volumes, project)
+    assert not left, f"the stack left these behind: {left}"
 
 
 def _login(base_url, username, password):

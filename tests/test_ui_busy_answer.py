@@ -116,7 +116,6 @@ document.body.appendChild(intervalField);
 function scheduleUpdatePoll() {}
 """, "await saveUpdateInterval();"),
     "openGroupMembersModal": ("Could not load department members.", "", "await openGroupMembersModal('g-1', 'Sales');"),
-    "loadUsersForPermission": ("Failed to load users for permissions", "", "await loadUsersForPermission();"),
     "renameVaultItem": ("Failed to rename item", r"""
 const state = { currentFiles: [], currentVault: { id: 'v-1', has_password: false } };
 async function showRenameDialog() { return 'new name.txt'; }

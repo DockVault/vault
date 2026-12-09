@@ -7,7 +7,7 @@ claim reflected in the creator's claim_count) for each audience.
 import os
 import subprocess
 
-from conftest import ApiClient, unique
+from conftest import ApiClient, refused_by_link_where_shared_one_by_one, to_its_people, unique
 
 _DB = os.environ.get("VAULT_DB_CONTAINER", "vault-db")
 
@@ -30,19 +30,26 @@ def _tag(admin, **over):
     return r.json()
 
 
-def _make_share(admin, v, tag, **over):
-    body = {"vault_id": v["id"], "tag_id": tag["id"], "target_type": "vault", "claim_audience": "anyone_internal"}
-    body.update(over)
-    r = admin.post("/shares", json=body)
+def _body(v, tag, **over):
+    return {"vault_id": v["id"], "tag_id": tag["id"], "target_type": "vault", "claim_audience": "anyone_internal",
+            **over}
+
+
+def _make_share(admin, v, tag, *people, **over):
+    """A share of ``v``, to anyone inside who has its link unless ``over`` says otherwise; where a share names its
+    people one by one, to ``people`` (conftest.to_its_people)."""
+    r = admin.post("/shares", json=to_its_people(_body(v, tag, **over), *people))
     assert r.status_code == 200, r.text
     return r.json()  # includes the show-once link_token
 
 
-def test_claim_anyone_internal_idempotent_and_counted(admin, temp_user_client):
+def test_claim_anyone_internal_idempotent_and_counted(admin, temp_user, temp_user_client):
     _enable_sharing(admin, True)
     v = admin.create_vault(name=unique("clv"))
     try:
-        share = _make_share(admin, v, _tag(admin))
+        tag = _tag(admin)
+        refused_by_link_where_shared_one_by_one(admin, _body(v, tag))
+        share = _make_share(admin, v, tag, temp_user["id"])
         r = temp_user_client.post("/shares/claim", json={"token": share["link_token"]})
         assert r.status_code == 200, r.text
         claim = r.json()
@@ -97,12 +104,12 @@ def test_claim_departments_audience_enforced(admin, temp_user, temp_user_client)
         admin.delete(f"/groups/{g['id']}")
 
 
-def test_claim_max_recipients_enforced(admin, temp_user_client):
+def test_claim_max_recipients_enforced(admin, temp_user, temp_user_client):
     _enable_sharing(admin, True)
     v = admin.create_vault(name=unique("clm"))
     u2 = admin.create_user(role="user")
     try:
-        share = _make_share(admin, v, _tag(admin), max_recipients=1)
+        share = _make_share(admin, v, _tag(admin), temp_user["id"], u2["id"], max_recipients=1)
         assert temp_user_client.post("/shares/claim", json={"token": share["link_token"]}).status_code == 200
         c2 = ApiClient()
         c2.login(u2["_username"], u2["_password"])
@@ -118,7 +125,7 @@ def test_revoked_claim_is_not_reopened(admin, temp_user, temp_user_client):
     _enable_sharing(admin, True)
     v = admin.create_vault(name=unique("clrv"))
     try:
-        share = _make_share(admin, v, _tag(admin))
+        share = _make_share(admin, v, _tag(admin), temp_user["id"])
         assert temp_user_client.post("/shares/claim", json={"token": share["link_token"]}).status_code == 200
         # the creator kicks this recipient (single-recipient revoke); re-claiming must NOT reactivate it
         _psql(f"UPDATE share_claims SET revoked=true WHERE share_id='{share['id']}' AND user_id='{temp_user['id']}'")
@@ -130,11 +137,11 @@ def test_revoked_claim_is_not_reopened(admin, temp_user, temp_user_client):
         admin.delete_vault(v["id"])
 
 
-def test_claim_refused_if_vault_becomes_zk(admin, temp_user_client):
+def test_claim_refused_if_vault_becomes_zk(admin, temp_user, temp_user_client):
     _enable_sharing(admin, True)
     v = admin.create_vault(name=unique("clzk"))
     try:
-        share = _make_share(admin, v, _tag(admin))
+        share = _make_share(admin, v, _tag(admin), temp_user["id"])
         _psql(f"UPDATE vaults SET type='zero_knowledge' WHERE id='{v['id']}'")
         assert temp_user_client.post("/shares/claim", json={"token": share["link_token"]}).status_code == 403
         _psql(f"UPDATE vaults SET type='standard' WHERE id='{v['id']}'")  # restore so teardown works
@@ -142,14 +149,14 @@ def test_claim_refused_if_vault_becomes_zk(admin, temp_user_client):
         admin.delete_vault(v["id"])
 
 
-def test_claim_expired_and_revoked_share_gone(admin, temp_user_client):
+def test_claim_expired_and_revoked_share_gone(admin, temp_user, temp_user_client):
     _enable_sharing(admin, True)
     v = admin.create_vault(name=unique("cle"))
     try:
-        s1 = _make_share(admin, v, _tag(admin))
+        s1 = _make_share(admin, v, _tag(admin), temp_user["id"])
         _psql(f"UPDATE shares SET expires_at = now() - interval '1 hour' WHERE id='{s1['id']}'")
         assert temp_user_client.post("/shares/claim", json={"token": s1["link_token"]}).status_code == 410
-        s2 = _make_share(admin, v, _tag(admin))
+        s2 = _make_share(admin, v, _tag(admin), temp_user["id"])
         _psql(f"UPDATE shares SET status='revoked' WHERE id='{s2['id']}'")
         assert temp_user_client.post("/shares/claim", json={"token": s2["link_token"]}).status_code == 410
     finally:
@@ -172,11 +179,11 @@ def test_claim_refused_for_temp_session_and_sharing_off(admin, temp_user_client)
         admin.delete_vault(v["id"])
 
 
-def test_claim_refused_if_vault_gains_password(admin, temp_user_client):
+def test_claim_refused_if_vault_gains_password(admin, temp_user, temp_user_client):
     _enable_sharing(admin, True)
     v = admin.create_vault(name=unique("clpw"))
     try:
-        share = _make_share(admin, v, _tag(admin))
+        share = _make_share(admin, v, _tag(admin), temp_user["id"])
         # a vault password added AFTER the share was created must not be opened by a claim (defense-in-depth)
         _psql(f"UPDATE vaults SET password_hash='x' WHERE id='{v['id']}'")
         assert temp_user_client.post("/shares/claim", json={"token": share["link_token"]}).status_code == 403

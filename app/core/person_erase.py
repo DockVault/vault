@@ -695,6 +695,9 @@ COVERAGE: Dict[str, str] = {
     "shares": DELETED, "share_claims": DELETED, "user_keypairs": DELETED, "vault_member_keys": DELETED,
     "vault_member_index_keys": DELETED, "zk_share_invites": DELETED, "zk_key_proof_challenges": DELETED,
     "public_links": DELETED, "note_public_links": DELETED, "receivers": DELETED, "user_preferences": DELETED,
+    # A person's contacts and contact requests hold the two accounts' ids and dates only, no name, and go with
+    # either account (app/core/contacts.py).
+    "contacts": DELETED, "contact_requests": DELETED,
     "groups": "group names and descriptions an administrator writes; no deleted person's name is kept there",
     "vault_key_proofs": IDS_ONLY, "vault_storage_grants": IDS_ONLY, "vault_key_history": IDS_ONLY,
     "vaults": "names and descriptions sealed at rest; the owner's id (an account that owns a vault cannot be "

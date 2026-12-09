@@ -316,27 +316,81 @@ def test_a_share_copies_its_tags_switch_unless_its_maker_was_told_otherwise():
     assert ShareCreate(**base, view_only_preview_shown=False).view_only_preview_shown is False
 
 
-def test_a_share_its_maker_was_shown_as_view_only_is_never_made_downloadable():
-    import ast
-    from pathlib import Path
-    src = (Path(__file__).resolve().parents[1] / "app" / "api" / "api_server.py").read_text(encoding="utf-8")
-    fn = next(n for n in ast.walk(ast.parse(src)) if isinstance(n, ast.AsyncFunctionDef) and n.name == "create_share")
-    body = ast.unparse(fn)
-    narrowed = "if payload.view_only_shown is True:\n        limits['view_only'] = True"
-    assert narrowed in body
-    # After the tag's limits are resolved, and before the share is made from them.
-    assert body.index("sharing_policy.resolve_share_limits(") < body.index(narrowed) < body.index("share = Share(")
-    # A tag that no longer allows view-only refuses such a share, with the sentence a view-only request on it gets,
-    # before the tag's limits are resolved.
-    refused = ("if payload.view_only_shown is True and (not tag.allow_view_only):\n"
-               "        raise HTTPException(status_code=409, detail='this tag does not allow view-only shares')")
-    assert refused in body
-    assert body.index(refused) < body.index("sharing_policy.resolve_share_limits(")
+def _make_share(db, owner, v, tag_fields, **payload):
+    """A whole-vault share made by ``owner`` through the create route's own handler, under a tag with
+    ``tag_fields``: (the share's row, None), or (None, (status, detail)) when the route refuses it."""
+    from _async_run import run_coroutine
+    from app.api import api_server as api
+    from types import SimpleNamespace
+    tag = m.ShareTag(name=f"t-{uuid.uuid4().hex[:8]}", allowed_audiences=["anyone_internal"],
+                     allowed_user_ids=[str(owner.id)], **tag_fields)
+    db.add(tag)
+    db.commit()
+    handler = api.create_share
+    while hasattr(handler, "__wrapped__"):              # the route's own body, past its step-up check
+        handler = handler.__wrapped__
+    request = SimpleNamespace(headers={}, client=SimpleNamespace(host="192.0.2.10"), url=SimpleNamespace(path="/"),
+                              method="POST", state=SimpleNamespace())
+    body = api.ShareCreate(vault_id=v.id, tag_id=tag.id, target_type="vault", claim_audience="anyone_internal",
+                           **payload)
+    try:
+        made = run_coroutine(handler(payload=body, request=request, current_user=owner, db=db))
+    except api.HTTPException as refused:
+        assert not db.query(m.Share).filter(m.Share.tag_id == tag.id).all(), "a refused share was stored"
+        return None, (refused.status_code, refused.detail)
+    db.expire_all()                                     # the stored row, not the handler's object in the session
+    return db.get(m.Share, uuid.UUID(str(made["id"]))), None
+
+
+# What the share dialog showed its maker (view_only_shown) only ever narrows a share: a share shown as view-only is
+# made view-only whatever the request and the tag's defaults say, and one shown as downloadable is made as the tag
+# and the request say, never wider.
+@pytest.mark.parametrize("tag_fields, payload, expected", [
+    # Shown as view-only on a tag whose default is downloadable: view-only, asked for or not.
+    ({"default_view_only": False}, {"view_only_shown": True}, True),
+    ({"default_view_only": False}, {"view_only_shown": True, "view_only": False}, True),
+    # A tag that ignores what the maker asks for (no custom limits) still gives a view-only share.
+    ({"default_view_only": False, "allow_custom": False}, {"view_only_shown": True}, True),
+    # Shown as downloadable: the tag and the request decide, and a view-only result stays view-only.
+    ({"force_view_only": True}, {"view_only_shown": False}, True),
+    ({"default_view_only": True}, {"view_only_shown": False}, True),
+    ({"default_view_only": False}, {"view_only_shown": False, "view_only": True}, True),
+    ({"default_view_only": False}, {"view_only_shown": False}, False),
+    # Nothing said about the dialog: the tag and the request decide.
+    ({"default_view_only": False}, {}, False),
+    ({"default_view_only": False}, {"view_only": True}, True),
+], ids=["shown-view-only", "shown-view-only-asked-downloadable", "shown-view-only-locked-tag",
+        "shown-downloadable-forced-tag", "shown-downloadable-view-only-default", "shown-downloadable-asked-view-only",
+        "shown-downloadable", "unsaid", "unsaid-asked-view-only"])
+def test_what_the_maker_was_shown_only_ever_narrows_the_share(db, tag_fields, payload, expected):
+    owner, _reader, v, _f = _people(db)
+    share, refused = _make_share(db, owner, v, tag_fields, **payload)
+    assert refused is None, refused
+    assert share.view_only is expected
+
+
+def test_a_share_shown_as_view_only_on_a_tag_that_no_longer_allows_it_is_refused(db):
+    """The tag changed while the dialog was open: neither a view-only share nor a downloadable one is what the tag
+    and the maker now agree on, so nothing is made, with the sentence a view-only request on that tag gets."""
+    owner, _reader, v, _f = _people(db)
+    share, refused = _make_share(db, owner, v, {"allow_view_only": False}, view_only_shown=True)
+    assert share is None
+    assert refused == (409, "this tag does not allow view-only shares")
+    # What the web app sends when the tag lets its maker choose: view-only asked for as well as shown. Refused
+    # with 409 too, before the request's own limits are checked: as a 400 the web app would show the sentence
+    # bare instead of reloading the tags and saying what changed.
+    share, refused = _make_share(db, owner, v, {"allow_view_only": False}, view_only_shown=True, view_only=True)
+    assert share is None
+    assert refused == (409, "this tag does not allow view-only shares")
     from app.core import sharing_policy
     _, err = sharing_policy.resolve_share_limits({"allow_view_only": False, "allow_custom": True}, {"view_only": True})
-    assert err == "this tag does not allow view-only shares"
-    # Only ever narrowed: nothing sets view_only to False from what the maker was shown.
-    assert "view_only_shown is False" not in body and "limits['view_only'] = False" not in body
+    assert err == refused[1]
+    # Shown as downloadable on the same tag: made, downloadable.
+    share, refused = _make_share(db, owner, v, {"allow_view_only": False}, view_only_shown=False)
+    assert refused is None and share.view_only is False
+
+
+def test_a_request_that_does_not_say_what_was_shown_reads_as_unsaid():
     from app.api.api_server import ShareCreate
     base = {"vault_id": str(uuid.uuid4()), "tag_id": str(uuid.uuid4()), "target_type": "vault",
             "claim_audience": "anyone_internal"}

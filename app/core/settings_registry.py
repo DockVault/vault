@@ -98,7 +98,8 @@ SPEC_MODULES: tuple[str, ...] = ("app.core.rate_limit_settings", "app.core.setti
                                  "app.core.audit_privacy", "app.core.compliance_settings", "app.core.audit_integrity",
                                  "app.core.audit_archive", "app.core.person_erase", "app.core.working_records",
                                  "app.core.settings_pages", "app.core.audit_rewrite", "app.core.webauthn_settings",
-                                 "app.core.sso_settings")
+                                 "app.core.sso_settings", "app.core.admin_access_settings",
+                                 "app.core.account_limits", "app.core.contacts", "app.core.policy_settings")
 
 # Keys that only .env sets and that no registry spec describes. PUT /settings refuses them too (settings_refusal),
 # so a settings save can never look as if it had changed one: nothing reads them from the settings store.
@@ -106,8 +107,25 @@ SPEC_MODULES: tuple[str, ...] = ("app.core.rate_limit_settings", "app.core.setti
 #   ZK_ENVELOPE_HOLD_DAYS: how many days after an administrator changed an account's sign-in details its
 #     encryption key is released to a browser only after an emailed code (app/core/envelope_hold.py).
 #   AUDIT_CHAIN_KEY, AUDIT_CHAIN_HEAD_FILE: the audit chain's key and where the server keeps the chain's head.
+#   ADMIN_ALLOWED_NETWORKS, ADMIN_ALLOWED_HOSTS: where the administration may be reached from
+#     (app/core/admin_access.py). An administrator narrows them in Settings, Security, through settings of their
+#     own (app/core/admin_access_settings.py), never by writing these names.
+#   DEPLOYMENT_PROFILE: what kind of deployment this is (app/core/deployment_profile.py). GET /settings names it
+#     (COMPUTED_KEYS, spelled ``deployment_profile``); a save that sends that back is taken and stores nothing.
 ENV_ONLY_KEYS: frozenset[str] = frozenset({"ZK_KEY_PROOF_ENFORCE", "ZK_ENVELOPE_HOLD_DAYS", "AUDIT_CHAIN_KEY",
-                                           "AUDIT_CHAIN_HEAD_FILE"})
+                                           "AUDIT_CHAIN_HEAD_FILE", "ADMIN_ALLOWED_NETWORKS",
+                                           "ADMIN_ALLOWED_HOSTS", "DEPLOYMENT_PROFILE"})
+
+# The keys GET /settings computes and adds beside the settings it reads: what is in force or locked, what the
+# deployment allows or has configured. None is a setting. GET adds each of them, and PUT /settings leaves each out,
+# spelled exactly so, unsaved: a whole-page save sends them back, and a copy in the store would look as if it had
+# changed something. (Three more views GET adds, the rate limits the deployment sets, are refused by PUT /settings
+# outright, as they always were.) DEPLOYMENT_PROFILE in any other spelling is refused, as a key only .env sets.
+COMPUTED_KEYS: frozenset[str] = frozenset({
+    "deployment_profile", "access_policy_locked", "zero_knowledge_in_effect", "force_zero_knowledge_in_effect",
+    "zero_knowledge_switches_locked", "deployment_storage_max_gb", "deployment_storage_limit_bytes",
+    "deployment_storage_used_bytes", "person_limits_locked", "discovery_locked", "sftp_effective_max_file_mb",
+    "signup_locked", "smtp_configured", "public_address_configured", "brand_assets_missing"})
 
 # How prominently the Settings pages show a setting: essential ones on the page, advanced ones behind "Show
 # advanced settings (N)". The rule: essential is what most administrators change in their first month.
@@ -176,7 +194,9 @@ class SettingSpec:
 @dataclass(frozen=True)
 class ListedKey:
     """A setting another store keeps, listed so that SETTINGS_LOCKED_KEYS can name it. ``env`` names the .env
-    setting that gives its value while it is locked, and ``shown`` says that value in words."""
+    setting that gives its value while it is locked, and ``shown`` says that value in words. ``by_star``: whether
+    ``*`` locks it; False for one that is locked only when its key or its group is named (the per-person defaults,
+    app/core/account_limits.py, which keep their saved value while locked)."""
     key: str
     group: str
     label: str = ""
@@ -186,6 +206,7 @@ class ListedKey:
     help: str = ""
     env: str = ""
     shown: Optional[Callable[[], str]] = field(default=None, compare=False)
+    by_star: bool = True
 
 
 @dataclass(frozen=True)
@@ -274,8 +295,10 @@ def _check_placing(key: str, level: str, since: str, page: str) -> None:
 
 
 def register_listed(key: str, *, group: str, level: str, since: str, page: str, label: str = "",
-                    help: str = "", env: str = "", shown: Optional[Callable[[], str]] = None) -> ListedKey:
-    """List a setting another store keeps, so that the lock can name it (and its group)."""
+                    help: str = "", env: str = "", shown: Optional[Callable[[], str]] = None,
+                    by_star: bool = True) -> ListedKey:
+    """List a setting another store keeps, so that the lock can name it (and its group). ``by_star=False``: ``*``
+    does not lock it, only its key or its group named."""
     if not _name_is_valid(key) or not _name_is_valid(group):
         raise ValueError(f"a listed key and its group are lower-case letters, digits and underscores: "
                          f"{key!r}, {group!r}")
@@ -283,7 +306,7 @@ def register_listed(key: str, *, group: str, level: str, since: str, page: str, 
         raise ValueError(f"{key} is registered twice")
     _check_placing(key, level, since, page)
     entry = ListedKey(key=key, group=group, label=label, level=level, since=since, page=page, help=help,
-                      env=env, shown=shown)
+                      env=env, shown=shown, by_star=by_star)
     _LISTED[key] = entry
     return entry
 
@@ -395,15 +418,17 @@ def is_new(since: str, current: str, seen: Optional[str] = None) -> bool:
 
 
 def refused_settings_keys() -> frozenset[str]:
-    """The keys PUT /settings refuses, whatever their case: every registered key and ENV_ONLY_KEYS."""
+    """The keys PUT /settings refuses, whatever their case: every registered key and ENV_ONLY_KEYS, but a key GET
+    /settings computes (COMPUTED_KEYS), spelled as GET spells it: that one is left out unsaved, never refused."""
     _load_spec_modules()
-    return frozenset(_SPECS) | frozenset(k.lower() for k in ENV_ONLY_KEYS)
+    return (frozenset(_SPECS) | frozenset(k.lower() for k in ENV_ONLY_KEYS)) - COMPUTED_KEYS
 
 
 def settings_refusal(key) -> Optional[str]:
     """Why PUT /settings refuses ``key``, whatever its case, or None when it takes it. A key only .env sets
-    is managed by the deployment environment; a registered key is a managed setting, saved by its own route."""
-    if not isinstance(key, str):
+    is managed by the deployment environment; a registered key is a managed setting, saved by its own route. A key
+    GET /settings computes, spelled as GET spells it, is not refused: the save leaves it out (COMPUTED_KEYS)."""
+    if not isinstance(key, str) or key in COMPUTED_KEYS:
         return None
     name = key.lower()
     if name in {k.lower() for k in ENV_ONLY_KEYS}:
@@ -574,16 +599,22 @@ def is_locked(spec: SettingSpec, settings=None) -> bool:
     return "*" in tokens or spec.key in tokens or bool(spec.group and spec.group.lower() in tokens)
 
 
-def _tokens_lock(tokens: frozenset, key: str, group: str) -> bool:
-    return "*" in tokens or key in tokens or bool(group and group.lower() in tokens)
+def _tokens_lock(tokens: frozenset, key: str, group: str, by_star: bool = True) -> bool:
+    return (by_star and "*" in tokens) or key in tokens or bool(group and group.lower() in tokens)
 
 
-def listed_locked(key: str, settings=None) -> bool:
-    """Whether the deployment has locked the listed setting ``key`` (by its key, its group or ``*``). A key
-    nobody listed is never locked here."""
+def listed_locked(key: str, settings=None, *, profile: bool = True) -> bool:
+    """Whether the deployment has locked the listed setting ``key`` (by its key, its group or, unless it was listed
+    with ``by_star=False``, ``*``), or its profile pins it (DEPLOYMENT_PROFILE=personal: app/core/deployment_profile.py,
+    beside whatever SETTINGS_LOCKED_KEYS names; ``profile=False`` sets the profile aside). A key nobody listed is never
+    locked here."""
     _load_spec_modules()
     entry = _LISTED.get(key)
-    return entry is not None and _tokens_lock(locked_tokens(settings), entry.key, entry.group)
+    if entry is None:
+        return False
+    from app.core import deployment_profile
+    return (_tokens_lock(locked_tokens(settings), entry.key, entry.group, entry.by_star)
+            or (profile and deployment_profile.pins(entry.key, settings)))
 
 
 def group_locked(name: str, settings=None) -> bool:
@@ -761,6 +792,13 @@ def stamp() -> Optional[int]:
     return _cache.stamp
 
 
+def held() -> dict:
+    """This process's copy of the stored values, key -> (value, version), as it stands: the object itself, which a
+    refresh replaces whole when anything changed and never alters in place. A caller that caches what it worked out
+    from the copy compares this object (``is``) to tell whether the copy moved since. Read it, never change it."""
+    return _cache.rows
+
+
 def start(session_factory=None, *, interval: float = REFRESH_SECONDS, load_now: bool = True) -> threading.Thread:
     """At a process's start: refuse to go on while the specs cannot be honoured, load the stored values,
     and keep them fresh on a daemon thread. Says which SETTINGS_LOCKED_KEYS entries name nothing.
@@ -801,8 +839,6 @@ def store(db, key: str, value, *, by_id=None, by_name: Optional[str] = None, now
     clears it, so the deployment's value applies again. It does not commit: the caller commits, with the
     audit row of the change, and then calls refresh(). Raises SettingRefused for a key nobody registered,
     a setting the panel may not change or the deployment has locked, and an invalid value."""
-    from sqlalchemy import func, text
-    from app.core.models import ManagedSetting
     spec = spec_for(key)
     if spec is None:
         raise SettingRefused(f"{key} is not a setting the panel manages")
@@ -814,6 +850,24 @@ def store(db, key: str, value, *, by_id=None, by_name: Optional[str] = None, now
         why = check_value(spec, value)
         if why is not None:
             raise SettingRefused(why)
+    return _write(db, key, value, by_id=by_id, by_name=by_name, now=now)
+
+
+def clear(db, key: str, *, by_name: Optional[str], now: Optional[datetime] = None) -> int:
+    """Clear the administrators' stored value for ``key`` in ``db``'s transaction (None, with a new version, so
+    the deployment's value applies again) and return its version: the host's way back, for the server's operator
+    (app/core/host_operator.py). Unlike store() it ignores the deployment's lock and whether the panel may change
+    the setting: a lock sets a stored value aside without removing it, and the value comes back when the lock is
+    lifted, so the host must be able to remove it while the lock stands. It only ever writes None. It does not
+    commit. Raises SettingRefused for a key nobody registered."""
+    if spec_for(key) is None:
+        raise SettingRefused(f"{key} is not a setting the panel manages")
+    return _write(db, key, None, by_id=None, by_name=by_name, now=now)
+
+
+def _write(db, key: str, value, *, by_id, by_name: Optional[str], now: Optional[datetime]) -> int:
+    from sqlalchemy import func, text
+    from app.core.models import ManagedSetting
     if db.bind is not None and db.bind.dialect.name == "postgresql":
         # Versions are one sequence across the table, so that the highest one moves on every change. Two
         # stores at once would otherwise read the same highest version.

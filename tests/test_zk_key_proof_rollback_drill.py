@@ -41,7 +41,10 @@ from conftest import (
     host_cannot_take_a_stack, post_zk, put_zk, zk_chunked_upload,
 )
 
-pytestmark = [pytest.mark.integration, pytest.mark.docker, pytest.mark.slow, pytest.mark.disruptive]
+# The deadline bounds the walk alone (func_only), so it never cuts the teardown short; the stack's own commands
+# each have a timeout of their own.
+pytestmark = [pytest.mark.integration, pytest.mark.docker, pytest.mark.slow, pytest.mark.disruptive,
+              pytest.mark.timeout(1800, method="signal", func_only=True)]
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 IMAGE = "ghcr.io/dockvault/vault:%s"
@@ -142,6 +145,7 @@ def _boot_on_the_candidate(tmp_path_factory):
     override(candidate)
     volumes = stack_volumes(compose)
     refuse_volumes_in_use(volumes, project)
+    left = None
     try:
         up = compose("up", "-d")
         boot = wait_healthy() if up.returncode == 0 else "never started"
@@ -153,7 +157,8 @@ def _boot_on_the_candidate(tmp_path_factory):
         yield {"base": f"http://127.0.0.1:{port}", "env": env, "psql": psql, "switch_to": switch_to,
                "candidate": candidate}
     finally:
-        tear_down(compose, volumes)
+        left = tear_down(compose, volumes, project)
+    assert not left, f"the drill left these behind: {left}"
 
 
 def _admin(state):

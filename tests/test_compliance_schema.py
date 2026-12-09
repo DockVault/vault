@@ -156,14 +156,44 @@ def test_the_case_index_is_built_in_the_background_and_never_at_start():
 
 def test_the_new_tables_are_new_so_create_all_builds_them_and_no_start_statement_alters_them():
     """The tables were new in 0.34.0, so that release built them whole. 0.36.0 adds one column to auditor_grants
-    (the passkeys an auditor right was approved with), which a deployment on 0.34.0 gets at start-up; nothing else
-    alters these tables at start."""
+    (the passkeys an auditor right was approved with), which a deployment on 0.34.0 gets at start-up, and 0.37.0
+    widens compliance_cases.legal_basis to the model's width; nothing else alters these tables at start."""
     source = (ROOT / "app" / "api" / "api_server.py").read_text(encoding="utf-8")
-    allowed = {"auditor_grants": {"approved_credential_ids"}}
+    added = {"auditor_grants": {"approved_credential_ids"}}
+    widened = {"compliance_cases": {"legal_basis"}}
     for table in TABLES:
         for statement in re.findall(rf"ALTER TABLE (?:IF EXISTS )?{table}\b[^\n\"]*", source):
             columns = set(re.findall(r"ADD COLUMN IF NOT EXISTS (\w+)", statement))
-            assert columns and columns <= allowed.get(table, set()), (table, statement)
+            retyped = set(re.findall(r"ALTER COLUMN (\w+) TYPE VARCHAR\(\d+\)", statement))
+            assert columns or retyped, (table, statement)
+            assert columns <= added.get(table, set()) and retyped <= widened.get(table, set()), (table, statement)
+
+
+def _accepted_values():
+    """Every value the case rules accept for a column of compliance_cases, by column (app/core/case_rules.py: the
+    same lists serve legal holds)."""
+    from app.core import case_rules
+    return {"purpose": case_rules.PURPOSES, "legal_basis": case_rules.LEGAL_BASES,
+            "art9_condition": case_rules.ART9_CONDITIONS}
+
+
+def test_every_value_the_case_rules_accept_fits_its_column():
+    """SQLite stores a string of any length, so a value longer than its column passes every offline test and fails
+    on PostgreSQL alone: 'legitimate_interests' (20) in a String(16) refused every case and hold on that basis."""
+    columns = _columns("compliance_cases")
+    for column, values in _accepted_values().items():
+        width = columns[column].type.length
+        too_long = [v for v in values if len(v) > width]
+        assert not too_long, (column, width, too_long)
+
+
+def test_the_start_widens_a_legal_basis_an_older_release_made_to_the_models_width():
+    """A database made before 0.37.0 has legal_basis at 16; create_all never changes a table it has, so the start's
+    statement is what widens it, to exactly the model's width (a fresh install and an upgraded one hold one
+    schema)."""
+    source = (ROOT / "app" / "api" / "api_server.py").read_text(encoding="utf-8")
+    widths = re.findall(r'"ALTER TABLE compliance_cases ALTER COLUMN legal_basis TYPE VARCHAR\((\d+)\)"', source)
+    assert widths == [str(_columns("compliance_cases")["legal_basis"].type.length)], widths
 
 
 # --------------------------------------------------------------------------- case numbers

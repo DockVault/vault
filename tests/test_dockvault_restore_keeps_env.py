@@ -115,6 +115,31 @@ def _kept_files(tmp_path):
     return sorted(p.name for p in tmp_path.iterdir() if p.name.startswith(".env."))
 
 
+def test_a_restored_env_the_vault_refuses_ends_with_how_to_finish_and_not_with_a_running_deployment(
+        tmp_path, monkeypatch, capsys):
+    """By the time the restored deployment starts, restore has stopped the one that ran: a refusal of the restored
+    .env says it was not started and what is left to do, never that the deployment keeps running."""
+    (tmp_path / ".env").write_bytes(_env_bytes(HERE))
+    steps, finishing = [], []
+    tool = _tool(tmp_path, monkeypatch, steps)
+    services = json.dumps({"services": {"vault": {"image": "ghcr.io/dockvault/vault:v0.36.1", "environment": {}}}})
+
+    class _Answer:
+        def __init__(self, stdout):
+            self.returncode, self.stdout, self.stderr = 0, stdout, ""
+    monkeypatch.setattr(tool, "_run_dc", lambda *a, **k: _Answer(services if "config" in a else ""))
+    monkeypatch.setattr(dv, "image_start_refusals", lambda *a, **k: ["RUN_SFTP=1 is refused here"])
+    monkeypatch.setattr(tool, "_start_secure_stack", lambda: tool._refuse_what_the_vault_refuses())
+    monkeypatch.setattr(tool, "_say_how_to_finish", lambda *a: finishing.append(a))
+    with pytest.raises(SystemExit) as exc:
+        _restore(tool, _bundle(tmp_path, _env_bytes(HERE)))
+    said = _said(capsys)
+    assert exc.value.code == 1 and "The vault would not start: RUN_SFTP=1 is refused here" in said, said
+    assert ("restored, but the vault refuses to start on the restored .env (the line is named above), so the "
+            "restored deployment was not started") in said, said
+    assert "keeps running" not in said and len(finishing) == 1, said
+
+
 def _go_back_command(kept):
     arg = '"%s"' % kept if any(c.isspace() for c in str(kept)) else str(kept)
     return ("python dockvault.py volumes --non-interactive --action repoint --target-prefix %s --env-source %s"

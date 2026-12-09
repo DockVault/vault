@@ -33,6 +33,7 @@ from __future__ import annotations
 import uuid
 from typing import Optional
 
+from app.core.admin_power import is_admin_role
 from app.core import sso_policy
 from app.services.sso_providers import Conflict, Invalid
 
@@ -165,7 +166,8 @@ def judge(db, row, *, provider_group=UNSET, department_id=UNSET, role=UNSET, map
     # The administrator role: judged when it is asked for, or kept on a mapping whose group changes. A mapping
     # that has it already and only changes its department is left alone, so it can still be edited while the
     # provider's setting is off (it raises nothing meanwhile, and the page says so).
-    asks_admin = wanted == "admin" and (mapping is None or mapping.role != "admin" or group != mapping.provider_group)
+    asks_admin = is_admin_role(wanted) and (mapping is None or not is_admin_role(mapping.role)
+                                          or group != mapping.provider_group)
     if asks_admin:
         refusal = admin_refusal(row)
         if refusal is not None:
@@ -233,7 +235,7 @@ def public(db, row, mapping, *, refusal=UNSET) -> dict:
                   if mapping.department_id is not None else None)
     if refusal is UNSET:
         refusal = admin_refusal(row)
-    idle = refusal if mapping.role == "admin" else None
+    idle = refusal if is_admin_role(mapping.role) else None
     return {
         "id": str(mapping.id), "provider_group": mapping.provider_group,
         "department": ({"id": str(department.id), "name": department.name} if department is not None else None),

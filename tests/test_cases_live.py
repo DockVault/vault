@@ -41,14 +41,19 @@ def world(admin):
         try:
             yield {"admins": admins, "uma": (uma, uma_c, codes), "olga": (olga, olga_c, vid), "cases": made}
         finally:
-            for cid in made:
-                psql(f"UPDATE legal_hold_vaults SET released_at = now() WHERE case_id = '{cid}' AND released_at IS NULL")
-            for table in ("held_files", "held_folders", "held_name_history"):
-                psql(f"DELETE FROM {table} WHERE vault_id = '{vid}'")
-            for cid in made:
-                psql(f"DELETE FROM compliance_cases WHERE id = '{cid}'")
-            in_api_container("from app.core import legal_hold_marker\nlegal_hold_marker.check_at_start()\n")
+            _forget(made, vid)
             forget_grants(uma["id"])
+
+
+def _forget(case_ids, vid):
+    """Release and remove the cases ``case_ids``, with their holds and what they kept of the vault ``vid``."""
+    for cid in case_ids:
+        psql(f"UPDATE legal_hold_vaults SET released_at = now() WHERE case_id = '{cid}' AND released_at IS NULL")
+    for table in ("held_files", "held_folders", "held_name_history"):
+        psql(f"DELETE FROM {table} WHERE vault_id = '{vid}'")
+    for cid in case_ids:
+        psql(f"DELETE FROM compliance_cases WHERE id = '{cid}'")
+    in_api_container("from app.core import legal_hold_marker\nlegal_hold_marker.check_at_start()\n")
 
 
 def _ask(world, **extra):
@@ -159,6 +164,28 @@ BEGIN RAISE EXCEPTION 'injected fault'; END $$ LANGUAGE plpgsql;
 CREATE TRIGGER test_refuse_compliance_notice BEFORE INSERT ON notifications
 FOR EACH ROW WHEN (NEW.type = 'compliance_access') EXECUTE FUNCTION test_refuse_compliance_notice();
 """
+
+
+def test_a_case_on_legitimate_interests_is_kept_on_postgres(world):
+    """'legitimate_interests' is the longest basis the rules accept (20 characters); a column made too narrow for it
+    refused every such case with a 500 on PostgreSQL alone, since SQLite keeps a string of any length."""
+    case = _ask(world, legal_basis="legitimate_interests", lia_reference="LIA-2026-014")
+    assert case["legal_basis"] == "legitimate_interests", case
+    assert psql(f"SELECT legal_basis FROM compliance_cases WHERE id = '{case['id']}'") == "legitimate_interests"
+
+
+def test_a_request_tells_its_approver_once(world):
+    """A request is first checked in a savepoint that is always rolled back, then made for real. The check's notice
+    goes with that savepoint (app/core/after_commit.py), so the independent administrator is told once that a case
+    waits; before, the check's notice was handed over as well and they were told twice."""
+    bob, _c, _codes = _as(world, "bob")
+
+    def told():
+        return int(psql(f"SELECT count(*) FROM notifications WHERE user_id = '{bob['id']}' "
+                        "AND title = 'A case waits for approval'"))
+    before = told()
+    _ask(world)
+    assert told() - before == 1
 
 
 def test_a_fault_in_the_owners_notice_fails_the_approval_and_nothing_is_given(world):
@@ -332,22 +359,28 @@ def test_an_administrator_the_case_names_sees_nothing_of_it_pending_or_active(wo
     from _account_change_helpers import second_admin
     with second_admin(admin, independent=True) as (otto, otto_c):
         case = _ask(world, named_user_ids=[otto["id"]], hold=True)
-        for when in ("pending", "active"):
-            assert case["id"] not in {c["id"] for c in otto_c.get("/compliance/cases").json()["cases"]}, when
-            assert otto_c.get(f"/compliance/cases/{case['id']}").status_code == 404, when
-            assert case["id"] not in {c["id"] for c in otto_c.get("/compliance/holds").json()["cases"]}, when
-            r = otto_c.post(f"/compliance/cases/{case['id']}/approve", headers={"If-Match": '"1"'})
-            assert r.status_code == 404 and "concerns" not in r.text, when
-            assert otto_c.post(f"/compliance/cases/{case['id']}/hold/confirm").status_code == 404, when
-            if when == "pending":
-                _bob, bob_c, _ = _as(world, "bob")
-                assert bob_c.get(f"/compliance/cases/{case['id']}").status_code == 200
-                assert _approve(world, "bob", case["id"], 1).status_code == 200
-        assert otto_c.get("/me/compliance-access").json()["cases"] == []
-        assert psql(f"SELECT count(*) FROM audit_logs WHERE user_id = '{otto['id']}' AND status = 'failure' "
-                    f"AND resource_id = '{case['id']}'") == "0"
-        assert psql(f"SELECT count(*) FROM notifications WHERE user_id = '{otto['id']}' "
-                    "AND title = 'Case approved'") == "0"
+        try:
+            for when in ("pending", "active"):
+                assert case["id"] not in {c["id"] for c in otto_c.get("/compliance/cases").json()["cases"]}, when
+                assert otto_c.get(f"/compliance/cases/{case['id']}").status_code == 404, when
+                assert case["id"] not in {c["id"] for c in otto_c.get("/compliance/holds").json()["cases"]}, when
+                r = otto_c.post(f"/compliance/cases/{case['id']}/approve", headers={"If-Match": '"1"'})
+                assert r.status_code == 404 and "concerns" not in r.text, when
+                assert otto_c.post(f"/compliance/cases/{case['id']}/hold/confirm").status_code == 404, when
+                if when == "pending":
+                    _bob, bob_c, _ = _as(world, "bob")
+                    assert bob_c.get(f"/compliance/cases/{case['id']}").status_code == 200
+                    assert _approve(world, "bob", case["id"], 1).status_code == 200
+            assert otto_c.get("/me/compliance-access").json()["cases"] == []
+            assert psql(f"SELECT count(*) FROM audit_logs WHERE user_id = '{otto['id']}' AND status = 'failure' "
+                        f"AND resource_id = '{case['id']}'") == "0"
+            assert psql(f"SELECT count(*) FROM notifications WHERE user_id = '{otto['id']}' "
+                        "AND title = 'Case approved'") == "0"
+        finally:
+            # The case goes before otto does. Deleting a person with their data from the host (delete-person, the
+            # only deletion a deployment that serves people alone has) is refused while an open case names them;
+            # an administrator's deletion here refuses only the custodian of a held case.
+            _forget([case["id"]], world["olga"][2])
 
 
 def test_an_administrator_the_proposer_made_may_not_approve_the_auditors_case(world, admin):

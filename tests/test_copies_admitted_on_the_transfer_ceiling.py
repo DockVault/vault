@@ -507,6 +507,10 @@ def test_the_web_server_asks_at_its_start_whether_the_pools_fit(monkeypatch):
         raise AssertionError("the start went on without asking whether the pools fit")
 
     monkeypatch.setattr(S, "initialize_runtime", lambda *a, **k: calls.append("runtime"))
+    # The start's lock, on a stand-in database (no PostgreSQL here: the lock is this process's alone).
+    from sqlalchemy import create_engine
+    from app.core import one_at_a_time
+    monkeypatch.setattr(one_at_a_time, "_engine", lambda engine: create_engine("sqlite://"))
     monkeypatch.setattr(data_requirements, "check_at_startup", lambda who: calls.append(("newer data", who)))
     monkeypatch.setattr(S, "init_db", lambda: calls.append("tables"))
     monkeypatch.setattr(database, "report_connection_room", room)

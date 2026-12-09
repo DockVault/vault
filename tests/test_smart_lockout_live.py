@@ -143,7 +143,10 @@ def test_an_automatic_lock_keeps_sessions_and_devices_an_administrators_lock_doe
     reset_sign_in_throttle()
     session = signed_in(temp_user)
     vault = session.create_vault(name=unique("lockout"))
-    device = register_device(session)
+    # Not removed when the test ends: an administrator's lock below ends this account's sessions, so it
+    # cannot delete the device then; deleting the account (temp_user) takes the device with it, once the
+    # account's vault is gone (an account that owns a vault is not deleted).
+    device = register_device(session, remove=False)
     grant(session, device["device_id"], vault["id"])
     transport, sftp = _sftp_session(name, pw)
     ws = _ws_open(session.token)
@@ -181,7 +184,15 @@ def test_an_automatic_lock_keeps_sessions_and_devices_an_administrators_lock_doe
             except Exception:  # noqa: BLE001
                 pass
         admin.patch(f"/users/{uid}", json={"is_locked": False})
-        admin.delete_vault(vault["id"])
+        # The vault is its owner's to delete: an administrator who is no member of it may not. Signed in again
+        # once unlocked, the owner deletes it, so temp_user's teardown can delete the account and the device.
+        try:
+            reset_sign_in_throttle()
+            gone = signed_in(temp_user).delete_vault(vault["id"])
+        except Exception as exc:  # noqa: BLE001 -- told below, unless the test failed first
+            gone = exc
+    assert getattr(gone, "status_code", None) in (200, 204), (
+        f"the vault was not deleted: {getattr(gone, 'status_code', gone)} {getattr(gone, 'text', '')[:300]}")
 
 
 def _gen_rsa():

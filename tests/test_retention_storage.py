@@ -281,6 +281,42 @@ def test_an_install_with_rows_from_before_this_release_is_told_what_changed(env)
         assert rs.existing_install(db, env.st) is True
 
 
+class _View:
+    """A chain view frozen at a first row's hour and a genesis seal's time."""
+
+    def __init__(self, first_row_hour, genesis_at):
+        self.position, self._hour, self._at = 1, first_row_hour, genesis_at
+
+    def first_hour(self):
+        return self._hour
+
+    def at(self, seq):
+        assert seq == 1
+        return self._at
+
+
+class _State:
+    def __init__(self, view):
+        self.view = view
+
+    def trusted(self, fn):
+        return fn(self.view)
+
+
+@pytest.mark.parametrize("genesis_at, expected", [
+    (datetime(2026, 12, 7, 4, 20), False),               # the first rows and the chain begun in the same hour
+    (datetime(2026, 12, 7, 5, 0, 30), False),            # the first row at 04:59, the chain begun at 05:00:30
+    (datetime(2026, 12, 7, 6, 0, 30), True),             # rows from two hours before the chain began
+    (datetime(2026, 12, 17, 5, 0, 30), True),            # an install that ran for days before this release
+])
+def test_the_first_row_and_the_chains_start_are_compared_in_whole_hours(genesis_at, expected):
+    # The first row is known to its hour (04:00); the chain's start to the microsecond. Compared as they are, a fresh
+    # install whose first minutes crossed the hour read as one that ran before. Mutations: the start not cut to its
+    # hour (05:00:30 reads True) or the hour of grace taken away (05:00:30 reads True): each caught here.
+    view = _View(datetime(2026, 12, 7, 4, 0), genesis_at)
+    assert rs.existing_install(None, _State(view)) is expected
+
+
 def test_an_install_that_started_with_this_release_is_not(env):
     env.run_until_sealed()                                       # genesis on an empty log
     env.clock.advance(hours=3)
