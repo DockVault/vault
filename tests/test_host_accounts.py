@@ -793,11 +793,12 @@ def _counts(engine, md):
         return {t.name: c.execute(sa.select(sa.func.count()).select_from(t)).scalar() for t in md.sorted_tables}
 
 
-def test_the_rows_deleted_at_once_are_the_rows_a_vaults_own_deletion_deletes(world, tmp_path):
-    """The same database twice: one vault deleted as its owner deletes it (VaultService.delete_vault, the ORM's
-    cascades), and as the host's deletion of a person deletes it (delete_vaults_rows_at_once). Every table that names
-    a vault, a folder or a file holds a row of the deleted vault and one of a vault that stays. Afterwards every
-    table holds the same number of rows in both, and the rows of the deleted vault are gone."""
+def test_the_rows_deleted_at_once_are_the_rows_the_orms_cascades_delete(world, tmp_path):
+    """The same database twice: one vault deleted by the ORM's cascades (the Vault object deleted from a session),
+    and as the host's deletion of a person deletes it (delete_vaults_rows_at_once). Every table that names a vault, a
+    folder or a file holds a row of the deleted vault and one of a vault that stays. Afterwards every table holds
+    the same number of rows in both, and the rows of the deleted vault are gone (row for row, with the tables that
+    name those tables' rows too: tests/test_vault_rows_deleted_alike.py)."""
     import shutil as _shutil
     from app.core.authorization import PermissionService
     from app.services.vault_service import VaultService
@@ -823,7 +824,8 @@ def test_the_rows_deleted_at_once_are_the_rows_a_vaults_own_deletion_deletes(wor
     at_once = sa.create_engine(f"sqlite:///{copy}")
     sa.event.listen(at_once, "connect", lambda connection, _record: connection.execute("PRAGMA foreign_keys=ON"))
     with world.factory() as db:
-        VaultService(db, PermissionService(db)).delete_vault(vaults["goes"], db.get(m.User, owner))
+        db.delete(db.get(m.Vault, vaults["goes"]))
+        db.commit()
     with sessionmaker(bind=at_once)() as db:
         VaultService(db, PermissionService(db)).delete_vaults_rows_at_once([vaults["goes"]], "olga")
         db.commit()

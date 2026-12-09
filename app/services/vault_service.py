@@ -1192,8 +1192,9 @@ class VaultService:
         self._destroy_vault_dir(vault_id)
 
     def delete_vault_rows(self, vault_id: uuid.UUID, user: User) -> None:
-        """delete_vault's rows: the vault and everything it holds, by the ORM's cascades, committed. The
-        vault's directory stays for the caller to remove through the gate, after the commit."""
+        """delete_vault's rows: the vault and everything it holds, in a few statements
+        (delete_vaults_rows_at_once), committed. The vault's directory stays for the caller to remove
+        through the gate, after the commit."""
         vault = self.db.query(Vault).filter(Vault.id == vault_id).first()
         
         if not vault:
@@ -1212,21 +1213,24 @@ class VaultService:
         # FAILED commit would zombify the whole vault (rows survive, files gone). After a successful
         # commit the dir is safely orphaned and best-effort removed. The database refuses to delete a
         # vault a legal hold keeps anything of (app/core/kept_tables.py); the directory's removal
-        # checks it again.
-        kept_tables.mark_deletes(self.db, "deleted", user)
-        self.db.delete(vault)
+        # checks it again. In a few statements, not through the ORM's cascades, which load and delete
+        # the vault's files and folders a row at a time: seconds for every few thousand files, all of
+        # them on the event loop of the request that deletes it.
+        self.delete_vaults_rows_at_once([vault_id], user)
         self.db.commit()
 
     def delete_vaults_rows_at_once(self, vault_ids, actor) -> None:
         """The rows of ``vault_ids`` and everything they hold, in the caller's transaction and in three statements:
         their files, their folders, then the vaults, with the rest (members and their keys, links, shares, upload
         links, grants, favourites, unfinished uploads) by the database's own cascades, which every table that names
-        a vault, a folder or a file has. delete_vault deletes the same rows through the ORM's cascades, a file at a
-        time, which takes seconds for every few thousand files (tests/test_host_accounts.py compares the two table
-        by table). Deleted as by ``actor`` (an account, or a name: what a kept row records, kept_tables.mark_deletes);
-        a legal hold refuses it as it refuses delete_vault (the vaults trigger). Nothing on the disk: once the caller
-        has committed, it removes each vault's directory with remove_vault_dir. For the server's operator deleting a
-        person with their data (app/core/host_accounts.py). The session holds nothing of these vaults afterwards."""
+        a vault, a folder or a file has. The ORM's cascades (the Vault object deleted from a session) delete the same
+        rows, a file at a time, which takes seconds for every few thousand files (tests/test_vault_rows_deleted_alike.py
+        and its PostgreSQL twin compare the two row by row). Deleted as by ``actor`` (an account, or a name: what a
+        kept row records, kept_tables.mark_deletes); a legal hold refuses it (the vaults trigger, as the statement
+        runs). Nothing on the disk: once the caller has committed, it removes each vault's directory with
+        remove_vault_dir, or through vault_dir_removal. For the deletion of a vault (delete_vault_rows) and the
+        server's operator deleting a person with their data (app/core/host_accounts.py). The session holds nothing
+        of these vaults afterwards."""
         from sqlalchemy import delete
         ids = list(vault_ids)
         if not ids:

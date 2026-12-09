@@ -6,6 +6,9 @@ app/api/api_server.py) and the legal hold's kept tables and triggers installed a
 The seeded database is the template of the others: the ORM's cascades delete the vault's rows in one copy, each
 deletion under test in a copy of its own, and every table of each copy must hold the reference's rows (the time a
 retired id was written read as whether it was).
+
+A vault a legal hold keeps is refused alike: by each way, the vaults trigger refuses its deletion with the hint the
+deletion of a vault answers 409 for (hold_refusals.is_trigger_refusal), and once rolled back every row is there.
 """
 import secrets
 import shutil
@@ -27,6 +30,7 @@ import _vault_rows as vr  # noqa: E402
 from _throwaway_pg import reclaim_stale  # noqa: E402
 from test_deleted_vault_dirs_pg import _retire_trigger_statements  # noqa: E402
 from test_host_accounts import _person  # noqa: E402
+from app.core import hold_refusals  # noqa: E402
 from app.core import models as m  # noqa: E402
 
 pytestmark = [pytest.mark.unit, pytest.mark.docker]
@@ -130,3 +134,41 @@ def test_a_vaults_rows_deleted_are_the_rows_the_orms_cascades_delete_row_for_row
     finally:
         _drop(pg, copy, name)
     assert vr.unlike(pg.by_the_orm, by_it) == {}
+
+
+REFUSED = {"by_the_orms_cascades": vr.by_the_orms_cascades, **vr.DELETIONS}
+
+
+def _hold(engine, vault_id, auditor):
+    """A legal hold on ``vault_id``: a case and its hold row (no foreign key to the vault, as a hold outlives it)."""
+    case_id = uuid.uuid4()
+    with engine.begin() as c:
+        c.execute(text("INSERT INTO compliance_cases (id, status, purpose, legal_basis, lia_reference, auditor_id, "
+                       "auditor_username, justification_enc, owner_note_enc, hold_requested, access_days, "
+                       "requested_at, created_at, updated_at) VALUES (:id, 'hold_only', 'litigation_hold', "
+                       "'legal_obligation', 'LIA-1', :auditor, 'uma', 'sealed', 'sealed', true, 0, now(), now(), "
+                       "now())"), {"id": case_id, "auditor": auditor})
+        c.execute(text("INSERT INTO legal_hold_vaults (case_id, vault_id, placed_by_username, placed_at) "
+                       "VALUES (:c, :v, 'a', now())"), {"c": case_id, "v": vault_id})
+
+
+@pytest.mark.parametrize("deletion", sorted(REFUSED))
+def test_a_held_vaults_rows_are_refused_alike_and_none_goes(pg, deletion):
+    """A hold placed on the vault after the deletion of a vault asked (hold_refusals.vault_keeping): its rows go in a
+    few statements, so the vaults trigger refuses as the statement runs, not at the commit, as it does through the
+    ORM's cascades. Each way raises what is_trigger_refusal reads as the trigger's refusal, and nothing is deleted."""
+    name = "held_" + uuid.uuid4().hex[:12]
+    copy = _copy_of_the_seeded(pg, name)
+    try:
+        _hold(copy, pg.goes, pg.owner)
+        held = vr.every_row(copy)
+        with sessionmaker(bind=copy)() as db:
+            with pytest.raises(Exception) as refused:
+                REFUSED[deletion](db, pg.goes, db.get(m.User, pg.owner))
+            db.rollback()
+        after = vr.every_row(copy)
+    finally:
+        _drop(pg, copy, name)
+    assert hold_refusals.is_trigger_refusal(refused.value), repr(refused.value)
+    assert len(held["legal_hold_vaults"]) == 1
+    assert vr.unlike(held, after) == {}

@@ -23127,7 +23127,9 @@ async def delete_vault(
         # Delete via the service so the on-disk encrypted blobs are removed too — the
         # route previously did a bare db.delete() that left {storage}/{vault_id}/ orphaned on
         # disk forever (disk-exhaustion DoS + broken secure-delete). The service re-checks
-        # owner-or-admin and cascade-deletes the DB rows, committed.
+        # owner-or-admin and deletes the DB rows, committed, in a few statements whatever the vault
+        # holds (VaultService.delete_vaults_rows_at_once, the database's cascades): through the ORM's
+        # cascades, a file at a time, a large vault's rows held the event loop for seconds.
         vault_service.delete_vault_rows(vault_id, current_user)
 
         # Recorded as soon as the rows are gone: what follows waits for the disk, and a request stopped while
