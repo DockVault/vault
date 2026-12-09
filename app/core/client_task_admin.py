@@ -131,7 +131,8 @@ def _unit_view(task, row, state, people, vaults) -> dict:
         "items_done": row.items_done, "items_total": row.items_total, "attempts": row.attempts,
         "last_error_code": row.last_error_code, "consented_at": _iso(row.consented_at),
         "started": _iso(row.created_at), "updated": _iso(row.updated_at), "finished": _iso(row.completed_at),
-        "started_by_administrator": row.trigger_actor_id is not None,
+        # An administrator's task is only ever started by one: still so once that account is deleted.
+        "started_by_administrator": row.trigger_actor_id is not None or task.trigger == ct.ADMIN,
     }
 
 

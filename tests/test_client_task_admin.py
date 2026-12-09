@@ -550,6 +550,17 @@ def test_holding_a_unit_that_dropped_after_failing_counts_its_failures_again(wor
     assert (row["mode"], row["attempts"], row["last_error_code"]) == (None, 0, "wrap.failed")
 
 
+def test_a_unit_started_by_an_administrator_says_so_after_their_account_is_deleted(world, page, tasks):
+    made, _done = tasks
+    bob = _person(world, "bob")
+    _unit(world, made["admin"], user_id=bob)
+    _unit(world, made["consent"], user_id=bob)
+    with world.factory() as s:
+        units = cta.overview(s)["units"]
+    assert {(u["key"], u["started_by_administrator"]) for u in units} == {("test.admin", True),
+                                                                           ("test.consent", False)}
+
+
 def test_the_page_is_hidden_on_the_activity_page_until_the_app_has_a_handler():
     html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
     assert ('<button type="button" class="btn btn-secondary btn-sm act-client-tasks-btn"\n'
