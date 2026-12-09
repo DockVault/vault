@@ -322,6 +322,45 @@ def test_the_remover_refuses_a_link_handed_to_it_on_every_platform(world, monkey
     assert (world.outside / "keep.txt").read_bytes() == b"not the vault's"
 
 
+def _swap_for_a_file(world, path):
+    shutil.rmtree(path)
+    path.write_bytes(b"a file")
+
+
+def _swap_for_a_link(world, path):
+    shutil.rmtree(path)
+    try:
+        os.symlink(world.outside, path, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        if sys.platform != "win32":
+            pytest.skip("no directory symlinks here")
+        import _winapi
+        _winapi.CreateJunction(str(world.outside), str(path))
+
+
+@pytest.mark.parametrize("swap", [_swap_for_a_file, _swap_for_a_link], ids=["a file", "a link"])
+def test_an_entry_swapped_after_the_scan_is_never_handed_to_the_gate(world, monkeypatch, swap):
+    """The scan found a deleted vault's directory; while the pass read the ledger it became something else. The entry
+    is looked at again just before the gate is asked, so the gate is never asked and nothing counts as left.
+    Mutation: that second look left out: the gate asked about the swapped entry; caught."""
+    vid, path = world.deleted()
+    real = dvd._ledger
+
+    def ledger_then_swap(db, ids):
+        found = real(db, ids)
+        swap(world, path)
+        return found
+
+    monkeypatch.setattr(dvd, "_ledger", ledger_then_swap)
+    done = world.sweep()
+    assert world.asked == []
+    assert (done.dirs_removed, done.dirs_left, done.dirs_waiting) == (0, 0, 0)
+    assert os.path.lexists(path) and world.rows() == []
+    if path.is_file():
+        assert path.read_bytes() == b"a file"
+    assert (world.outside / "keep.txt").read_bytes() == b"not the vault's"
+
+
 # --------------------------------------------------------------------------- the gate
 
 def test_a_held_vaults_directory_stays_and_goes_once_the_hold_is_released(world):
