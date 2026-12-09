@@ -1,0 +1,272 @@
+"""An administrator's deletion of a person an open compliance case holds is refused (409) with what the web app needs
+to offer something else, and with nothing of the case for an administrator who may not read it (app/api/api_server.py
+delete_user and _kept_by_a_case; app/core/host_accounts.py; app/core/hold_refusals.py).
+
+An open case holds the person when a legal hold of theirs stands (they are its custodian) or an open case is about
+them or a vault they own. The answer then says so beside its sentence: ``reason`` held_by_case, and ``held_by_case``
+with ``may_disable`` (whether this administrator may disable the account instead, as PATCH /users/{id} would let
+them) and, only for an administrator who may read every case that holds the person (app/core/cases.py, may_see: one
+a case does not concern), ``cases``: each one's id and number. To one a case concerns (it names them, or covers a
+vault they own) the sentence says that an open case holds the person, and the answer says nothing else of the case:
+not its number, id or status, whom else it names, or which vaults it covers.
+
+A case's auditor's account, and one a released hold keeps until its purge, are refused as before with no such keys
+(no open case holds them); their sentences name the case only to an administrator who may read it.
+tests/test_users_page_disable_instead.py runs the Users page's side; tests/test_deleting_a_case_auditor.py and
+tests/test_hold_refusals.py the sentences as a reader is told them.
+"""
+import asyncio
+import inspect
+import json
+import uuid
+from datetime import datetime, timedelta
+from types import SimpleNamespace
+
+import pytest
+from fastapi import HTTPException
+
+from _bare_api_env import set_bare_api_env
+
+set_bare_api_env()
+
+from app.api import api_server as S  # noqa: E402
+from app.core import hold_refusals as hr  # noqa: E402
+from app.core import host_accounts  # noqa: E402
+from app.core import models as m  # noqa: E402
+from _async_run import run_coroutine  # noqa: E402
+
+pytestmark = pytest.mark.unit
+
+NOW = datetime(2026, 11, 2, 10, 0)
+DELETE_USER = inspect.unwrap(S.delete_user)
+VAULT_NAME = "Quarterly accounts"
+OTHER_VAULT_NAME = "Board minutes"
+
+
+@pytest.fixture
+def db():
+    from _kept_db import kept_database
+    with kept_database() as (make, _engine):
+        session = make()
+        yield session
+        session.close()
+
+
+@pytest.fixture(autouse=True)
+def clock(monkeypatch):
+    monkeypatch.setattr(hr, "_now", lambda: NOW)
+
+
+def _user(db, name, role=m.RoleEnum.USER, *, active=True):
+    u = m.User(username=name, email=f"{name}@example.test", password_hash="x", role=role, is_active=active,
+               is_locked=False)
+    db.add(u)
+    db.commit()
+    return u
+
+
+def _vault(db, owner, name):
+    v = m.Vault(id=uuid.uuid4(), name=name, owner_id=owner.id)
+    db.add(v)
+    db.commit()
+    return v
+
+
+@pytest.fixture
+def world(db, monkeypatch):
+    """root deletes; bea audits the cases; cy is the person they are about; olga owns a vault, root another."""
+    monkeypatch.setattr(S, "get_client_ip", lambda request: "10.0.0.9")
+    root, bea = _user(db, "root", m.RoleEnum.ADMIN), _user(db, "bea", m.RoleEnum.ADMIN)
+    olga = _user(db, "olga")
+    return SimpleNamespace(db=db, root=root, bea=bea, olga=olga, vault=_vault(db, olga, VAULT_NAME),
+                           roots=_vault(db, root, OTHER_VAULT_NAME))
+
+
+def _case(w, number, status, *, about=(), vaults=()):
+    """An open case bea audits, naming ``about`` (people) and covering ``vaults``."""
+    case = m.ComplianceCase(id=uuid.uuid4(), number=number, status=status, purpose="litigation_hold",
+                            legal_basis="legal_obligation", justification_enc="sealed", owner_note_enc="sealed",
+                            auditor_id=w.bea.id, auditor_username=w.bea.username, requested_at=NOW,
+                            created_at=NOW, updated_at=NOW)
+    w.db.add(case)
+    w.db.flush()
+    for person, why in about:
+        w.db.add(m.ComplianceCasePerson(case_id=case.id, user_id=person.id, why=why))
+    for vault in vaults:
+        w.db.add(m.ComplianceCaseVault(case_id=case.id, vault_id=vault.id, vault_type_at_approval="standard",
+                                       owner_id_at_approval=vault.owner_id))
+    w.db.commit()
+    return case
+
+
+def _hold(w, case, vault, *, released=None, purge_after=None):
+    w.db.add(m.LegalHoldVault(case_id=case.id, vault_id=vault.id, placed_by_username="bea", placed_at=NOW,
+                              released_at=released, purge_after=purge_after))
+    w.db.commit()
+
+
+def _concerning_root(w, how):
+    """What makes a case concern root: it names root, or covers a vault root owns."""
+    if how == "named":
+        return dict(about=[(w.root, "named")])
+    return dict(vaults=[w.roots])
+
+
+def _refused(w, target):
+    with pytest.raises(HTTPException) as refused:
+        run_coroutine(DELETE_USER(user_id=target.id, current_user=w.root, db=w.db, request=None))
+    w.db.expire_all()
+    assert w.db.get(m.User, target.id) is not None, "nothing was deleted"
+    return refused.value
+
+
+def _answer(exc) -> dict:
+    """The answer as the server writes it (its handler of refusals)."""
+    response = asyncio.run(S._http_exception_handler(None, exc))
+    assert response.status_code == exc.status_code
+    return json.loads(response.body)
+
+
+def _nothing_of(answer: dict, case, *more):
+    text = json.dumps(answer)
+    for word in (case.number, str(case.id), case.status, "bea", VAULT_NAME, OTHER_VAULT_NAME, "root", "olga",
+                 "litigation") + more:
+        assert word not in text, (word, text)
+
+
+# --------------------------------------------------------------------------- an open case about the person
+
+@pytest.mark.parametrize("status", ["pending", "active", "suspended"])
+def test_a_reader_is_told_which_case_holds_the_person_and_may_disable_instead(world, status):
+    cy = _user(world.db, "cy")
+    case = _case(world, "C-2026-0041", status, about=[(cy, "named")], vaults=[world.vault])
+    refused = _refused(world, cy)
+    expected = host_accounts.IN_A_CASE.format(name="cy", case="compliance case C-2026-0041", status=status)
+    assert refused.status_code == 409 and refused.detail == expected
+    assert _answer(refused) == {"detail": expected, "reason": "held_by_case", "held_by_case": {
+        "may_disable": True, "cases": [{"id": str(case.id), "number": "C-2026-0041"}]}}
+
+
+@pytest.mark.parametrize("how", ["named", "owner"])
+def test_an_administrator_the_case_concerns_is_told_an_open_case_holds_the_person_and_nothing_of_it(world, how):
+    """Mutation: the case named to an administrator who may not read it (cases_named_for answering every case):
+    caught."""
+    cy = _user(world.db, "cy")
+    concern = _concerning_root(world, how)
+    case = _case(world, "C-2026-0042", "active", about=[(cy, "named")] + concern.get("about", []),
+                 vaults=[world.vault] + concern.get("vaults", []))
+    refused = _refused(world, cy)
+    expected = ("cy or a vault cy owns is in an open compliance case: the account cannot be deleted while the case "
+                "is open. Nothing was deleted.")
+    assert refused.detail == expected == host_accounts.IN_AN_OPEN_CASE.format(name="cy")
+    answer = _answer(refused)
+    assert answer == {"detail": expected, "reason": "held_by_case", "held_by_case": {"may_disable": True}}
+    _nothing_of(answer, case)
+
+
+def test_a_pending_case_without_a_number_is_named_to_a_reader_as_one_waiting(world):
+    cy = _user(world.db, "cy")
+    case = _case(world, None, "pending", about=[(cy, "named")])
+    refused = _refused(world, cy)
+    assert refused.detail == host_accounts.IN_A_CASE.format(
+        name="cy", case="a compliance case waiting for approval", status="pending")
+    assert _answer(refused)["held_by_case"] == {"may_disable": True, "cases": [{"id": str(case.id), "number": None}]}
+
+
+# --------------------------------------------------------------------------- a hold of the person's that stands
+
+def test_a_reader_is_told_the_custodians_case(world):
+    cy = _user(world.db, "cy")
+    case = _case(world, "C-2026-0043", "hold_only", about=[(cy, "custodian")])
+    _hold(world, case, world.vault)
+    refused = _refused(world, cy)
+    expected = ("This person is the custodian of case C-2026-0043, whose legal hold stands: the account cannot be "
+                "deleted until the hold ends.")
+    assert refused.detail == expected
+    assert _answer(refused) == {"detail": expected, "reason": "held_by_case", "held_by_case": {
+        "may_disable": True, "cases": [{"id": str(case.id), "number": "C-2026-0043"}]}}
+
+
+@pytest.mark.parametrize("how", ["named", "owner"])
+def test_an_administrator_the_hold_concerns_is_told_a_case_holds_the_custodian_and_nothing_of_it(world, how):
+    cy = _user(world.db, "cy")
+    concern = _concerning_root(world, how)
+    case = _case(world, "C-2026-0044", "hold_only", about=[(cy, "custodian")] + concern.get("about", []),
+                 vaults=concern.get("vaults", []))
+    _hold(world, case, world.vault)
+    refused = _refused(world, cy)
+    expected = ("This person is the custodian of a case, whose legal hold stands: the account cannot be deleted "
+                "until the hold ends.")
+    assert refused.detail == expected
+    answer = _answer(refused)
+    assert answer == {"detail": expected, "reason": "held_by_case", "held_by_case": {"may_disable": True}}
+    _nothing_of(answer, case)
+
+
+def test_two_cases_hold_the_person_and_one_concerns_the_administrator_none_is_named(world):
+    cy = _user(world.db, "cy")
+    readable = _case(world, "C-2026-0045", "hold_only", about=[(cy, "custodian")])
+    hidden = _case(world, "C-2026-0046", "hold_only", about=[(cy, "custodian"), (world.root, "named")])
+    _hold(world, readable, world.vault)
+    _hold(world, hidden, world.vault)
+    answer = _answer(_refused(world, cy))
+    assert answer["held_by_case"] == {"may_disable": True}
+    _nothing_of(answer, readable)
+    _nothing_of(answer, hidden)
+
+
+# --------------------------------------------------------------------------- may the administrator disable instead
+
+def test_an_account_already_disabled_is_not_offered_to_be_disabled(world):
+    cy = _user(world.db, "cy", active=False)
+    _case(world, "C-2026-0047", "active", about=[(cy, "named")])
+    assert _answer(_refused(world, cy))["held_by_case"]["may_disable"] is False
+
+
+def test_an_administrator_is_offered_to_be_disabled_unless_they_are_the_last_who_can_act(world, monkeypatch):
+    ann = _user(world.db, "ann", m.RoleEnum.ADMIN)
+    _case(world, "C-2026-0048", "active", about=[(ann, "named")])
+    assert _answer(_refused(world, ann))["held_by_case"]["may_disable"] is True
+    assert S._may_disable_instead(world.db, world.root, ann) is True
+    for other in (world.root, world.bea):
+        other.is_active = False
+    world.db.commit()
+    assert S._may_disable_instead(world.db, world.root, ann) is False, "the last administrator who can act"
+
+
+def test_one_who_may_not_administer_the_account_is_not_offered_to_disable_it(world):
+    cy = _user(world.db, "cy")
+    helper = _user(world.db, "hal")
+    assert S._may_disable_instead(world.db, helper, cy) is False
+    assert S._may_disable_instead(world.db, world.root, world.root) is False, "never one's own account"
+
+
+# --------------------------------------------------------------------------- refusals that are not an open case's hold
+
+def test_a_case_auditors_account_is_refused_as_before_with_the_case_named_only_to_a_reader(world):
+    case = _case(world, "C-2026-0049", "closed", about=[(world.root, "named")])
+    refused = _refused(world, world.bea)
+    assert type(refused) is HTTPException and refused.status_code == 409
+    assert refused.detail == ("bea is the auditor of a compliance case: an auditor's account is kept with the "
+                              "records of its cases. Nothing was deleted.")
+    assert case.number not in refused.detail
+
+
+def test_a_custodian_a_released_hold_keeps_until_its_purge_is_refused_as_before(world):
+    cy = _user(world.db, "cy")
+    case = _case(world, "C-2026-0050", "closed", about=[(cy, "custodian")])
+    _hold(world, case, world.vault, released=NOW - timedelta(days=1), purge_after=NOW + timedelta(days=9))
+    world.db.add(m.HeldFile(id=uuid.uuid4(), vault_id=world.vault.id, storage_path=f"{world.vault.id}/x",
+                            size_bytes=1, kept_reason="deleted", kept_at=NOW, purge_after=NOW + timedelta(days=9)))
+    world.db.commit()
+    refused = _refused(world, cy)
+    assert type(refused) is HTTPException
+    assert refused.detail.startswith("This person is the custodian of case C-2026-0050, whose legal hold kept")
+
+
+def test_the_host_command_says_what_it_said(world):
+    """delete-person's sentence is the host's, whoever the case concerns."""
+    cy = _user(world.db, "cy")
+    _case(world, "C-2026-0051", "active", about=[(cy, "named"), (world.root, "named")])
+    assert host_accounts.case_refusal(world.db, cy, []) == host_accounts.IN_A_CASE.format(
+        name="cy", case="compliance case C-2026-0051", status="active")

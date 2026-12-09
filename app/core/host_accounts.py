@@ -77,6 +77,11 @@ IN_A_CASE = ("{name} or a vault {name} owns is in {case}, which is {status}: the
              "case is open." + NOTHING_DELETED)
 AN_AUDITOR = ("{name} is the auditor of {case}: an auditor's account is kept with the records of its cases."
               + NOTHING_DELETED)
+# IN_A_CASE for an administrator who may not read the case (cases.may_see): neither the case nor its status named.
+IN_AN_OPEN_CASE = ("{name} or a vault {name} owns is in an open compliance case: the account cannot be deleted while "
+                   "the case is open." + NOTHING_DELETED)
+# The case named in AN_AUDITOR for an administrator who may not read it.
+SOME_CASE = "a compliance case"
 
 
 class Refused(Exception):
@@ -581,7 +586,35 @@ def case_refusal(db, user, vault_ids) -> Optional[str]:
     if in_the_way is None:
         return None
     sentence, case = in_the_way
-    return sentence.format(name=user.username, case=_case_name(case), status=case.status)
+    return case_sentence(user, sentence, case, named=True)
+
+
+def cases_named_for(db, viewer, case_ids) -> Optional[list]:
+    """The cases ``case_ids`` (None for a kept row that names no case is passed over) as ``viewer`` may be told of
+    them, [(id, number)], when ``viewer`` may read every one of them (app/core/cases.py, may_see: the case's auditor,
+    or an administrator it does not concern); None when there is one they may not read, or one that is not found:
+    then no case is named to them, by its number or otherwise."""
+    from app.core import cases
+    from app.core.models import ComplianceCase
+    named = []
+    for case_id in case_ids:
+        if case_id is None:
+            continue
+        case = db.get(ComplianceCase, case_id)
+        if case is None or not cases.may_see(db, case, viewer):
+            return None
+        named.append((case.id, case.number))
+    return named
+
+
+def case_sentence(user, sentence: str, case, *, named: bool) -> str:
+    """case_refusal's sentence (``sentence``: IN_A_CASE or AN_AUDITOR, for ``case``), naming the case and its status
+    only when ``named``: for an administrator who may not read the case, one that names neither."""
+    if named:
+        return sentence.format(name=user.username, case=_case_name(case), status=case.status)
+    if sentence == IN_A_CASE:
+        return IN_AN_OPEN_CASE.format(name=user.username)
+    return sentence.format(name=user.username, case=SOME_CASE)
 
 
 def case_in_the_way(db, user_id, vault_ids) -> Optional[tuple]:

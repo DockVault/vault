@@ -207,11 +207,15 @@ def key_versions_text(keeping: Keeping, *, name_cases: bool = True) -> str:
             "versions are kept until then, so they can still be opened.")
 
 
-def account_text(keeping: Keeping) -> str:
+def account_text(keeping: Keeping, *, named: bool = True) -> str:
+    """Why the account cannot be deleted, naming the cases by their numbers unless ``named`` is False (for an
+    administrator who may not read every one of them: "a case")."""
+    standing = keeping.standing if named else []
+    waiting = keeping.waiting if named else []
     if keeping.standing:
-        return (f"This person is the custodian of {_cases_text(keeping.standing)}, whose legal hold stands: the "
+        return (f"This person is the custodian of {_cases_text(standing)}, whose legal hold stands: the "
                 "account cannot be deleted until the hold ends.")
-    return (f"This person is the custodian of {_cases_text(keeping.waiting)}, whose legal hold kept files, folders "
+    return (f"This person is the custodian of {_cases_text(waiting)}, whose legal hold kept files, folders "
             f"or names that wait for their purge: the account cannot be deleted {_until(keeping)}.")
 
 

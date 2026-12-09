@@ -240,6 +240,15 @@ async def _authorization_error_handler(request: StarletteRequest, exc: Authoriza
     return JSONResponse(status_code=status_code, content={"detail": str(exc)})
 
 
+class RefusedWithMore(HTTPException):
+    """A refusal whose answer says more than its ``detail``: ``more``'s keys beside it, as given (each a key a caller
+    reads, such as a reason of its own). Raised as any HTTPException; the handler below writes the answer."""
+
+    def __init__(self, status_code: int, detail, more: dict):
+        super().__init__(status_code=status_code, detail=detail)
+        self.more = dict(more)
+
+
 @app.exception_handler(StarletteHTTPException)
 async def _http_exception_handler(request: StarletteRequest, exc: StarletteHTTPException):
     """Render HTTPExceptions with FastAPI's default behaviour, EXCEPT sanitize any 500 detail.
@@ -261,6 +270,9 @@ async def _http_exception_handler(request: StarletteRequest, exc: StarletteHTTPE
                      "error_id": error_id},
             headers=getattr(exc, "headers", None),
         )
+    if isinstance(exc, RefusedWithMore):
+        return JSONResponse(status_code=exc.status_code, content={**exc.more, "detail": exc.detail},
+                            headers=getattr(exc, "headers", None))
     return await fastapi_http_exception_handler(request, exc)
 
 
@@ -15525,6 +15537,47 @@ async def deny_credential_request(
             "request": _credential_request_dict(change, target.username, current_user.id)}
 
 
+# A deletion refused because a compliance case keeps the account. Its sentence names the cases (their numbers, a
+# case's status) only to an administrator who may read every one of them (app/core/cases.py, may_see): one a case
+# concerns is told that a case keeps the account, and nothing of the case. When an open case holds the person (a legal
+# hold of theirs stands, or an open case is about them or a vault they own), the answer says so for the web app
+# (``reason``: held_by_case) with ``held_by_case``: ``may_disable``, whether the administrator may disable the
+# account instead (PATCH /users/{id}, is_active false, which checks it all again), and ``cases``, [{id, number}],
+# only for one who may read them all.
+HELD_BY_CASE = "held_by_case"
+
+
+def _may_disable_instead(db, actor, user) -> bool:
+    """Whether disabling ``user``'s account (PATCH /users/{id}, is_active false) would be open to ``actor``, as that
+    route decides it: the account active and somebody else's, ``actor`` an administrator in their own session whose
+    role is not below the account's, and an administrator's account not the last that can act (read here without the
+    locks the route takes; it asks again under them)."""
+    from app.core import account_authority
+    from app.core.last_admin import is_last_able_admin
+    if not getattr(user, "is_active", False) or user.id == getattr(actor, "id", None):
+        return False
+    if not acts_as_interactive_admin(actor) or account_authority.refusal(actor, user) is not None:
+        return False
+    if holds_admin_role(user):
+        admins = db.query(User).filter(User.role == RoleEnum.ADMIN).all()
+        return not is_last_able_admin(admins, user.id)
+    return True
+
+
+def _kept_by_a_case(db, actor, user, case_ids, sentence, *, held: bool) -> HTTPException:
+    """The 409 for a deletion of ``user`` that the cases ``case_ids`` keep: ``sentence(named)``, the cases named only
+    when ``actor`` may read every one of them; with ``held`` (an open case holds the person), the keys above."""
+    from app.core import host_accounts
+    named = host_accounts.cases_named_for(db, actor, case_ids)
+    detail = sentence(named is not None)
+    if not held:
+        return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=detail)
+    more = {"may_disable": _may_disable_instead(db, actor, user)}
+    if named:
+        more["cases"] = [{"id": str(case_id), "number": number} for case_id, number in named]
+    return RefusedWithMore(status.HTTP_409_CONFLICT, detail, {"reason": HELD_BY_CASE, HELD_BY_CASE: more})
+
+
 @app.post("/users/{user_id}/delete")
 @require_endpoint_permission("USER_MANAGE")
 @require_step_up("admin.user.manage")
@@ -15559,7 +15612,9 @@ async def delete_user(
     keeping = hold_refusals.custodian_keeping(db, user.id)
     if keeping is not None:
         hold_refusals.record(db, current_user, hold_refusals.ACCOUNT, keeping, target=user)
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=hold_refusals.account_text(keeping))
+        raise _kept_by_a_case(db, current_user, user, [case_id for case_id, _n in keeping.cases()],
+                              lambda named: hold_refusals.account_text(keeping, named=named),
+                              held=bool(keeping.standing))
 
     # A compliance case keeps the account, as it does for the host's delete-person, in the same sentences: the person
     # is a case's auditor, closed or not (the database would refuse the delete, compliance_cases.auditor_id ON DELETE
@@ -15568,11 +15623,14 @@ async def delete_user(
     # is gone). Plain reads, before any row is locked below, under the turn of holds and deletions taken above: a
     # case is opened, and a hold placed, in that turn taken exclusively, so none naming the account commits between
     # this check and the delete, and one that committed before the turn was granted is read here.
-    from app.core.host_accounts import case_refusal
+    from app.core import host_accounts
     owned_ids = [vid for (vid,) in db.query(Vault.id).filter(Vault.owner_id == user.id).order_by(Vault.id).all()]
-    kept_by_a_case = case_refusal(db, user, owned_ids)
-    if kept_by_a_case is not None:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=kept_by_a_case)
+    in_the_way = host_accounts.case_in_the_way(db, user.id, owned_ids)
+    if in_the_way is not None:
+        sentence, case = in_the_way
+        raise _kept_by_a_case(db, current_user, user, [case.id],
+                              lambda named: host_accounts.case_sentence(user, sentence, case, named=named),
+                              held=sentence == host_accounts.IN_A_CASE)
 
     # Their zero-knowledge key rows go with the account, so the vaults whose current key they were given
     # record, before the delete and in its transaction, that they owe a rotation. This locks those vault

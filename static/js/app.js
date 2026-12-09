@@ -1159,6 +1159,8 @@ async function _apiRequestNow(endpoint, options = {}) {
             }
             // A form's refusal of one value names it: the caller draws the sentence under that field.
             if (detail && typeof detail === 'object' && typeof detail.field === 'string') err.field = detail.field;
+            // A deletion an open compliance case holds: what the administrator may do instead (offerDisableInstead).
+            if (data && data.held_by_case && typeof data.held_by_case === 'object') err.heldByCase = data.held_by_case;
             throw err;
         }
 
@@ -10012,8 +10014,38 @@ async function deleteUser(userId, username) {
         showSuccess('User deleted successfully');
         await loadUsers();
     } catch (error) {
+        if (error && error.status === 409 && error.reason === 'held_by_case') {
+            await offerDisableInstead(userId, username, error);
+            return;
+        }
         showError('Failed to delete user: ' + error.message);
     }
+}
+
+// A deletion refused because an open compliance case holds the person: the refusal in the server's words and, when
+// the server says this administrator may disable the account (held_by_case.may_disable), a "Disable instead" button
+// that turns the account off as its edit does (PATCH /users/{id}, is_active false), with that request's own checks
+// and confirmation of identity. Without that, the refusal alone. Returns whether the account was disabled.
+async function offerDisableInstead(userId, username, refusal) {
+    const held = refusal.heldByCase || {};
+    if (held.may_disable !== true) {
+        showError('Failed to delete user: ' + refusal.message);
+        return false;
+    }
+    const disable = await showConfirm(
+        `${refusal.message} You can disable the account instead: ${username} can no longer sign in, and the ` +
+        'account stays for the case.',
+        `"${username}" cannot be deleted`, null, 'Disable instead');
+    if (!disable) return false;
+    try {
+        await apiRequest(`/users/${userId}`, { method: 'PATCH', body: JSON.stringify({ is_active: false }) });
+    } catch (error) {
+        showError('Failed to disable user: ' + error.message);
+        return false;
+    }
+    showSuccess(`${username} is disabled`);
+    await loadUsers();
+    return true;
 }
 
 // Create User Modal

@@ -142,6 +142,6 @@ def test_a_closed_case_about_a_person_does_not_keep_their_account(world):
 
 def test_the_route_asks_before_it_locks_any_row():
     source = inspect.getsource(S.delete_user)
-    asked = source.index("case_refusal(db, user, owned_ids)")
+    asked = source.index("host_accounts.case_in_the_way(db, user.id, owned_ids)")
     assert source.index("hold_refusals.custodian_keeping(db, user.id)") < asked
     assert asked < source.index("record_rotations_owed_by(db, user.id)") < source.index("db.delete(user)")

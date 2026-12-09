@@ -1,0 +1,180 @@
+"""The Users page, when an administrator's deletion of a person is refused because an open compliance case holds
+them (409, ``reason``: held_by_case; app/api/api_server.py delete_user): the refusal in the server's words and, when
+the answer says this administrator may disable the account (``held_by_case.may_disable``), a "Disable instead"
+button. The button turns the account off as the account's edit does (PATCH /users/{id} with is_active false, that
+route's own checks and confirmation of identity, through apiRequest), and the list is read again, the person shown
+disabled. Without ``may_disable``, the refusal alone. Any other refusal of a deletion is shown as before.
+
+The page's own functions (deleteUser, offerDisableInstead, and the request helper that reads the answer) are run by
+Node; tests/test_a_deletion_an_open_case_holds.py covers the answer the server gives.
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+pytestmark = pytest.mark.unit
+
+ROOT = Path(__file__).resolve().parent.parent
+APP_JS = ROOT / "static" / "js" / "app.js"
+REFUSAL = ("cy or a vault cy owns is in compliance case C-2026-0041, which is active: the account cannot be deleted "
+           "while the case is open. Nothing was deleted.")
+
+
+def _function(js, name):
+    found = re.search(rf"\n(?:async )?function {re.escape(name)}\(", js)
+    assert found, name
+    start = found.start() + 1
+    return js[start:js.index("\n}\n", start) + 3]
+
+
+PRELUDE = r"""
+const asked = [], confirms = [], toasts = [];
+let answers = {}, confirming = [], listed = 0;
+global.apiRequest = async (path, options) => {
+    const method = (options || {}).method || 'GET';
+    asked.push({ path, method, body: (options || {}).body ? JSON.parse(options.body) : null });
+    const answer = answers[method + ' ' + path];
+    if (answer instanceof Error) throw answer;
+    return answer === undefined ? {} : answer;
+};
+const showConfirm = async (message, title, input, label) => {
+    confirms.push({ message, title, label: label || null });
+    return confirming.length ? confirming.shift() : true;
+};
+const showSuccess = (m) => toasts.push(['success', m]);
+const showError = (m) => toasts.push(['error', m]);
+const showWarning = (m) => toasts.push(['warning', m]);
+const loadUsers = async () => { listed += 1; };
+function refused(heldByCase, reason = 'held_by_case', status = 409) {
+    const err = new Error(%(refusal)s);
+    err.status = status;
+    err.reason = reason;
+    if (heldByCase !== undefined) err.heldByCase = heldByCase;
+    return err;
+}
+const out = (value) => console.log(JSON.stringify(value));
+""".replace("%(refusal)s", json.dumps(REFUSAL))
+
+
+def _node(scenario, functions=("deleteUser", "offerDisableInstead"), prelude=PRELUDE):
+    node = shutil.which("node")
+    assert node, "Node is required: the page's own code must not be skipped"
+    js = APP_JS.read_text(encoding="utf-8")
+    script = (prelude + "".join(_function(js, n) for n in functions)
+              + "(async () => {\n" + scenario + "\n})().catch((e) => { console.error(e); process.exit(1); });\n")
+    done = subprocess.run([node, "-"], input=script, capture_output=True, text=True, encoding="utf-8", timeout=60,
+                          cwd=str(ROOT), env=dict(os.environ, TZ="UTC"))
+    assert done.returncode == 0, done.stdout + done.stderr
+    return json.loads(done.stdout.strip().splitlines()[-1])
+
+
+SEEN = "out({ asked, confirms, toasts, listed });"
+
+
+def test_an_administrator_who_may_disable_is_offered_disable_instead_and_it_disables_the_account():
+    got = _node(r"""
+answers['POST /users/u-cy/delete'] = refused({ may_disable: true, cases: [{ id: 'c1', number: 'C-2026-0041' }] });
+await deleteUser('u-cy', 'cy');
+""" + SEEN)
+    assert [a["path"] for a in got["asked"]] == ["/users/u-cy/delete", "/users/u-cy"]
+    assert got["asked"][1] == {"path": "/users/u-cy", "method": "PATCH", "body": {"is_active": False}}
+    offer = got["confirms"][2]
+    assert offer["label"] == "Disable instead" and offer["title"] == '"cy" cannot be deleted'
+    assert offer["message"].startswith(REFUSAL)
+    assert "You can disable the account instead: cy can no longer sign in" in offer["message"]
+    assert got["toasts"] == [["success", "cy is disabled"]]
+    assert got["listed"] == 1, "the list is read again, the person shown disabled"
+
+
+def test_the_offer_declined_disables_nothing():
+    got = _node(r"""
+answers['POST /users/u-cy/delete'] = refused({ may_disable: true });
+confirming = [true, true, false];
+await deleteUser('u-cy', 'cy');
+""" + SEEN)
+    assert [a["method"] for a in got["asked"]] == ["POST"]
+    assert got["confirms"][2]["label"] == "Disable instead"
+    assert got["toasts"] == [] and got["listed"] == 0
+
+
+@pytest.mark.parametrize("held", ["{ may_disable: false }", "{}", "undefined", "{ may_disable: 'yes' }"],
+                         ids=["may_not_disable", "nothing_said", "no_keys", "not_a_yes"])
+def test_without_may_disable_the_refusal_is_shown_and_no_button_is_offered(held):
+    """Mutation: the button offered whatever may_disable says: caught."""
+    got = _node(f"answers['POST /users/u-cy/delete'] = refused({held});\nawait deleteUser('u-cy', 'cy');\n" + SEEN)
+    assert [c["label"] for c in got["confirms"]] == [None, None], "only the two confirmations of the deletion"
+    assert [a["method"] for a in got["asked"]] == ["POST"]
+    assert got["toasts"] == [["error", "Failed to delete user: " + REFUSAL]] and got["listed"] == 0
+
+
+@pytest.mark.parametrize("other", ["refused({ may_disable: true }, 'held_by_case', 403)",
+                                   "refused({ may_disable: true }, null)",
+                                   "refused(undefined, 'something_else')"],
+                         ids=["not_a_409", "no_reason", "another_reason"])
+def test_any_other_refusal_of_a_deletion_is_shown_as_before(other):
+    got = _node(f"answers['POST /users/u-cy/delete'] = {other};\nawait deleteUser('u-cy', 'cy');\n" + SEEN)
+    assert len(got["confirms"]) == 2 and [a["method"] for a in got["asked"]] == ["POST"]
+    assert got["toasts"] == [["error", "Failed to delete user: " + REFUSAL]]
+
+
+def test_a_disable_the_route_refuses_is_said_and_the_list_is_left_alone():
+    got = _node(r"""
+answers['POST /users/u-cy/delete'] = refused({ may_disable: true });
+const no = new Error('Cannot deactivate the last administrator who can act.');
+no.status = 400;
+answers['PATCH /users/u-cy'] = no;
+await deleteUser('u-cy', 'cy');
+""" + SEEN)
+    assert [a["method"] for a in got["asked"]] == ["POST", "PATCH"]
+    said = "Failed to disable user: Cannot deactivate the last administrator who can act."
+    assert got["toasts"] == [["error", said]]
+    assert got["listed"] == 0
+
+
+def test_a_deletion_that_goes_through_is_unchanged():
+    got = _node("await deleteUser('u-cy', 'cy');\n" + SEEN)
+    assert [a["method"] for a in got["asked"]] == ["POST"] and len(got["confirms"]) == 2
+    assert got["toasts"] == [["success", "User deleted successfully"]] and got["listed"] == 1
+
+
+# --------------------------------------------------------------------------- the answer as the page reads it
+
+REQUEST = r"""
+var authToken = 'token-1', _sessionsEnded = 0;
+const API_BASE = '/api';
+let served = null;
+global.fetch = async () => ({
+    status: served.status, ok: served.status < 300, statusText: 'Conflict',
+    headers: { get: (name) => (name.toLowerCase() === 'content-type' ? 'application/json' : null) },
+    text: async () => JSON.stringify(served.body),
+});
+console.log = () => {};
+console.error = () => {};
+const out = (value) => process.stdout.write(JSON.stringify(value) + '\n');
+"""
+
+
+def test_the_request_helper_hands_the_page_what_the_answer_says_of_the_case():
+    """The keys the server sends beside the sentence reach the page as the refusal it branches on."""
+    got = _node(r"""
+const seen = [];
+for (const body of [
+    { detail: 'Refused.', reason: 'held_by_case', held_by_case: { may_disable: true } },
+    { detail: 'Refused.', reason: 'held_by_case', held_by_case: { may_disable: false } },
+    { detail: 'Refused.' },
+]) {
+    served = { status: 409, body };
+    try { await _apiRequestNow('/users/u-cy/delete', { method: 'POST' }); seen.push('answered'); }
+    catch (e) { seen.push([e.message, e.status, e.reason === undefined ? null : e.reason,
+                           e.heldByCase === undefined ? null : e.heldByCase]); }
+}
+out(seen);
+""", functions=("_apiRequestNow",), prelude=REQUEST)
+    assert got == [["Refused.", 409, "held_by_case", {"may_disable": True}],
+                   ["Refused.", 409, "held_by_case", {"may_disable": False}],
+                   ["Refused.", 409, None, None]]
