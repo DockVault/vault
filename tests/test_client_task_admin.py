@@ -591,10 +591,21 @@ def test_the_page_reads_at_most_its_limit_of_units_and_says_so(world, page, task
     with world.factory() as s:
         whole = cta.overview(s)
     monkeypatch.setattr(cta, "MAX_OVERVIEW_UNITS", 2)
+    asked = []
     with world.factory() as s:
-        cut = cta.overview(s)
+        def seen(_conn, _cursor, statement, parameters, _context, _many):
+            if m.ClientTaskProgress.__tablename__ in statement:
+                asked.append((statement, parameters))
+        sa.event.listen(s.get_bind(), "before_cursor_execute", seen)
+        try:
+            cut = cta.overview(s)
+        finally:
+            sa.event.remove(s.get_bind(), "before_cursor_execute", seen)
     assert (len(whole["units"]), whole["truncated"]) == (3, False)
     assert (len(cut["units"]), cut["truncated"], cut["max_units"]) == (2, True, 2)
+    # The database is asked for one more than the limit, not for every unit.
+    [(_statement, parameters)] = [a for a in asked if "LIMIT" in a[0].upper()]
+    assert 3 in tuple(parameters)
 
 
 def test_the_page_read_after_an_action_runs_under_the_statement_limit_again(world, page, tasks, monkeypatch):
