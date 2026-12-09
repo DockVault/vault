@@ -27,6 +27,8 @@ A task definition (:class:`ClientTask`):
 - ``step_up``: the step-up a person needs to start or force it, or None (app/core/second_factor_actions.py).
 - ``derive_done``: whether a unit is done, read by the server from the rows it stores, never from what a client
   reports: ``derive_done(db, user_id=..., vault_id=...)``.
+- ``says``, ``why`` and ``meanwhile``: what the person reads on the standard view, each one plain line: what
+  DockVault is doing, why, and what works meanwhile. The app says something general for one left empty.
 
 Progress is kept per unit in ``client_task_progress`` (app/core/models.py, ClientTaskProgress): display and resume
 data only. A client's report of "done" never decides access; ``derive_done`` does.
@@ -101,6 +103,8 @@ KEY = re.compile(r"^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$")
 MAX_KEY_LENGTH = 64
 _STEP_NAME = re.compile(r"^[a-z][a-z0-9]*(?:[-_][a-z0-9]+)*$")
 _ROUTE = re.compile(r"^(?:GET|POST|PUT|PATCH|DELETE) /[A-Za-z0-9_./{}-]*$")
+# The longest line of what the person reads of a task (says, why, meanwhile).
+MAX_TEXT_LENGTH = 200
 
 
 @dataclass(frozen=True)
@@ -134,6 +138,9 @@ class ClientTask:
     step_up: Optional[str] = None
     deadline: Optional[Deadline] = None
     modes: Tuple[str, ...] = field(default=())
+    says: str = ""
+    why: str = ""
+    meanwhile: str = ""
 
     @property
     def ident(self) -> Tuple[str, int]:
@@ -263,6 +270,10 @@ def definition_problems(task: ClientTask) -> List[str]:
         problems.append(f"{name}: an administrator starts it, so it needs a step-up")
     if not callable(task.derive_done):
         problems.append(f"{name}: derive_done is not callable")
+    for field_name in ("says", "why", "meanwhile"):
+        value = getattr(task, field_name)
+        if not isinstance(value, str) or len(value) > MAX_TEXT_LENGTH or value != " ".join(value.split()):
+            problems.append(f"{name}: {field_name} is not one line of at most {MAX_TEXT_LENGTH} characters")
     return problems
 
 
@@ -415,6 +426,7 @@ def describe(task: ClientTask, row, *, generation=None, now=None) -> dict:
         "id": str(row.id), "key": task.key, "version": task.version, "trigger": task.trigger, "scope": task.scope,
         "mode": effective_mode(task, row), "needs": list(task.needs), "access_before_done": task.access_before_done,
         "steps": [{"name": s.name, "routes": list(s.routes)} for s in task.steps],
+        "text": {"says": task.says, "why": task.why, "meanwhile": task.meanwhile},
         "deadline": ({"days": task.deadline.days, "then_blocking": task.deadline.then_blocking}
                      if task.deadline else None),
         "vault_id": str(row.vault_id) if row.vault_id else None,

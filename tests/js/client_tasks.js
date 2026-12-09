@@ -7,9 +7,10 @@
 //   load <entries-file>    evaluate the script with the lines of that file between its marker lines, as a
 //                          browser would load it, and print {ok, listed, found} or {ok: false, error}; `found` is
 //                          whether handlerFor finds each listed key and version, and not the next version
-//   scenario <file>        run the scenario module in that file: it exports async ({ClientTasks, server, flush})
-//                          and returns what to print. Prints {ok, result, console} or {ok: false, error, console};
-//                          `console` is everything written to the console meanwhile
+//   scenario <file>        run the scenario module in that file: it exports async ({ClientTasks, ClientTaskViews,
+//                          server, flush}) and returns what to print (ClientTaskViews: static/js/client_task_views.js,
+//                          loaded without a page, for what it shows as data). Prints {ok, result, console} or
+//                          {ok: false, error, console}; `console` is everything written to the console meanwhile
 //
 // The entries name their function `runForTest`, which the harness defines for the script to find.
 //
@@ -27,6 +28,7 @@ const path = require('path');
 const vm = require('vm');
 
 const SCRIPT = path.resolve(__dirname, '../../static/js/client_tasks.js');
+const VIEWS = path.resolve(__dirname, '../../static/js/client_task_views.js');
 const BEGIN = '// @@ begin client task handlers\n';
 const END = '// @@ end client task handlers\n';
 const LEASE_PATH = /^\/client-tasks\/([^/]+)\/lease$/;
@@ -106,7 +108,8 @@ for (const level of ['log', 'info', 'warn', 'error', 'debug']) {
         } else if (mode === 'scenario') {
             const ClientTasks = require(SCRIPT);
             const scenario = require(path.resolve(arg));
-            const result = await scenario({ ClientTasks, server, flush });
+            const ClientTaskViews = require(VIEWS);
+            const result = await scenario({ ClientTasks, ClientTaskViews, server, flush });
             process.stdout.write(JSON.stringify({ ok: true, result, console: written }));
         } else {
             process.stderr.write(`unknown mode ${mode}\n`);

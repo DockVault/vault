@@ -19,6 +19,8 @@
  * failure of that request (an older server answers 404) is let go the same way. For each unit listed it then:
  *
  * - leaves alone a task this app has no handler for: it is "needs-update" (the app needs an update), never failed;
+ * - asks first when the task needs the person's yes (trigger "consent") and has none: it is "asking" until
+ *   ClientTasks.answer(id, 'now') runs it, or "later" after ClientTasks.answer(id, 'later'), until the next sign-in;
  * - waits, saying for what, while a need is not met here (the key is locked, a capability is missing);
  * - takes the unit's lease, renews it while it runs, and runs the handler from the unit's cursor;
  * - writes each item through ctx.item(): the write, then its read-back, and only when the read-back holds is the old
@@ -31,7 +33,13 @@
  * - reports "done" when the handler returns; the server decides whether it is.
  *
  * What it knows is in ClientTasks.state(), and each change of it goes to ClientTasks.subscribe() listeners and to
- * a "dockvault:client-tasks" event on window (its detail the same state), for the views that show it.
+ * a "dockvault:client-tasks" event on window (its detail the same state), for the views that show it
+ * (static/js/client_task_views.js). Each task there says whether it holds the person on the standard view
+ * (`blocks`) and, when it does not although it would, why (`dropped`): "update" (the app needs an update),
+ * "failures" (it failed three times in a row) or "needs" (a need this person cannot meet here: a capability or a
+ * version this app lacks, or an unlock they said they cannot do, ClientTasks.cannotMeet(id)). Nothing ever holds
+ * the person for those. ClientTasks.retry() runs the list again, and ClientTasks.clear() forgets it all at a
+ * sign-out.
  */
 'use strict';
 
@@ -162,7 +170,18 @@ const ClientTasks = (() => {
     }
 
     const FINISHED = ['done', 'skipped', 'cancelled'];
-    const ACTIVE = ['pending', 'running'];
+    // A blocking task holds the person while it is in one of these; a task asking for a yes holds them too.
+    const HOLDS_WHILE = ['pending', 'running', 'waiting', 'failed'];
+    // Failures in a row after which a task never holds the person again (the server moves it to the background).
+    const MAX_FAILURES = 3;
+    // The needs a person can meet in this app: unlock the key, be online.
+    const MEETABLE = ['unlocked-key', 'online'];
+
+    function textOf(task) {
+        const t = task && typeof task.text === 'object' && task.text ? task.text : {};
+        const line = (v) => (typeof v === 'string' ? v : '');
+        return { says: line(t.says), why: line(t.why), meanwhile: line(t.meanwhile) };
+    }
 
     function createRunner(config) {
         const byIdent = index(config.handlers || []);
@@ -172,6 +191,12 @@ const ClientTasks = (() => {
         let running = false;
         let current = null;
         let again = null;
+        // What the person said on this page, by unit id, until the sign-out: "now" or "later" to a task asking for
+        // their yes, and that they cannot meet a task's need here.
+        let answers = Object.create(null);
+        let unmeetable = Object.create(null);
+        // The last sign-in's or unlock's environment, for an answer or a retry on this page.
+        let lastEnv = null;
 
         function handlerFor(key, version) {
             const ident = `${key}@${version}`;
@@ -187,12 +212,31 @@ const ClientTasks = (() => {
             return out;
         }
 
+        // Why a task that would hold the person does not, or null.
+        function droppedWhy(v) {
+            if (v.status === 'needs-update') return 'update';
+            if (v.attempts >= MAX_FAILURES) return 'failures';
+            if (v.status === 'waiting' && (unmeetable[v.id] || !MEETABLE.includes(v.waitingFor))) return 'needs';
+            return null;
+        }
+
+        function holds(v, dropped) {
+            if (dropped) return false;
+            if (v.status === 'asking') return true;
+            return v.mode === 'blocking' && HOLDS_WHILE.includes(v.status);
+        }
+
         function state() {
-            const tasks = Array.from(views, (v) => Object.assign({}, v));
+            const tasks = Array.from(views, (v) => {
+                const t = Object.assign({}, v, { needs: v.needs.slice(), text: Object.assign({}, v.text) });
+                t.dropped = droppedWhy(v);
+                t.blocks = holds(v, t.dropped);
+                return t;
+            });
             return {
                 running,
                 tasks,
-                blocking: tasks.some((t) => t.mode === 'blocking' && ACTIVE.includes(t.status)),
+                blocking: tasks.some((t) => t.blocks),
                 needsUpdate: tasks.some((t) => t.status === 'needs-update'),
             };
         }
@@ -224,6 +268,8 @@ const ClientTasks = (() => {
                 vaultId: task.vault_id || null, status: task.state, waitingFor: null,
                 itemsDone: task.items_done || 0, itemsTotal: task.items_total == null ? null : task.items_total,
                 attempts: task.attempts || 0, lastErrorCode: task.last_error_code || null, mismatch: false,
+                trigger: task.trigger || null, needs: Array.isArray(task.needs) ? task.needs.slice() : [],
+                accessBeforeDone: task.access_before_done || null, text: textOf(task),
             };
         }
 
@@ -373,6 +419,10 @@ const ClientTasks = (() => {
                     update(view, { status: 'needs-update' });
                     continue;
                 }
+                if (task.trigger === 'consent' && !task.consented_at && answers[task.id] !== 'now') {
+                    update(view, { status: answers[task.id] === 'later' ? 'later' : 'asking' });
+                    continue;
+                }
                 const need = unmetNeed(task, env);
                 if (need) {
                     update(view, { status: 'waiting', waitingFor: need });
@@ -402,6 +452,7 @@ const ClientTasks = (() => {
         function at(moment, options) {
             const env = environment(options);
             if (typeof env.request !== 'function') return Promise.resolve();
+            lastEnv = env;
             if (current) {
                 again = env;
                 return current;
@@ -422,14 +473,53 @@ const ClientTasks = (() => {
             return current;
         }
 
+        // Run the list again with the last sign-in's environment: a retry, or a task the person said yes to.
+        function rerun(moment) {
+            if (!lastEnv || !lastEnv.live()) return Promise.resolve();
+            return at(moment, lastEnv);
+        }
+
+        function find(id) {
+            return views.find((v) => v.id === id) || null;
+        }
+
+        // The person's answer to a task asking for their yes: "now" runs it, "later" leaves it until the next
+        // sign-in.
+        function answer(id, choice) {
+            const view = find(id);
+            if (!view || (choice !== 'now' && choice !== 'later')) return Promise.resolve();
+            answers[id] = choice;
+            if (choice === 'later') {
+                if (view.status === 'asking') update(view, { status: 'later' });
+                return Promise.resolve();
+            }
+            return rerun('answer');
+        }
+
+        // The person cannot meet what the task waits for here (they cannot unlock): it never holds them on this
+        // page.
+        function cannotMeet(id) {
+            const view = find(id);
+            if (!view || unmeetable[id]) return;
+            unmeetable[id] = true;
+            notify();
+        }
+
+        function retry() {
+            return rerun('retry');
+        }
+
         // Forget what this page knows, at a sign-out.
         function clear() {
             const had = views.length > 0;
             views = [];
+            answers = Object.create(null);
+            unmeetable = Object.create(null);
+            lastEnv = null;
             if (had) notify();
         }
 
-        return Object.freeze({ handlerFor, listed, at, state, subscribe, clear });
+        return Object.freeze({ handlerFor, listed, at, state, subscribe, clear, answer, cannotMeet, retry });
     }
 
     // The page's own requests: the session's token, the server's answer read as JSON when it is, nothing logged.
@@ -461,7 +551,8 @@ const ClientTasks = (() => {
 
     return Object.freeze({
         handlerFor: runner.handlerFor, listed: runner.listed, at, state: runner.state,
-        subscribe: runner.subscribe, clear: runner.clear, createRunner,
+        subscribe: runner.subscribe, clear: runner.clear, answer: runner.answer, cannotMeet: runner.cannotMeet,
+        retry: runner.retry, createRunner,
     });
 })();
 

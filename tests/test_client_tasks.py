@@ -127,6 +127,10 @@ def test_a_task_listed_twice_fails_the_contract():
     ({"step_up": "admin.nothing.write"}, "unknown step-up"),
     ({"trigger": ct.ADMIN}, "an administrator starts it, so it needs a step-up"),
     ({"derive_done": None}, "derive_done is not callable"),
+    ({"says": "Two\nlines."}, "says is not one line"),
+    ({"why": "x" * 201}, "why is not one line"),
+    ({"meanwhile": None}, "meanwhile is not one line"),
+    ({"says": " Spaced around. "}, "says is not one line"),
 ])
 def test_a_definition_out_of_its_set_fails_the_contract(changes, said):
     assert ct.definition_problems(_task()) == []
@@ -139,7 +143,9 @@ def test_what_a_definition_may_be():
     # step-up the vault knows; each scope and each way an item opens meanwhile.
     good = [_task(trigger=ct.CONSENT, modes=(ct.BLOCKING,), deadline=ct.Deadline(days=30, then_blocking=True)),
             _task(trigger=ct.ADMIN, step_up="admin.settings.write", mode=ct.BLOCKING),
-            _task(deadline=ct.Deadline(days=1))]
+            _task(deadline=ct.Deadline(days=1)),
+            _task(says="DockVault adds a newer kind of key to your account.", why="x" * 200,
+                  meanwhile="Everything keeps working.")]
     good += [_task(scope=s) for s in ct.SCOPES] + [_task(access_before_done=a) for a in ct.ACCESS_BEFORE_DONE]
     for task in good:
         assert ct.definition_problems(task) == [], task

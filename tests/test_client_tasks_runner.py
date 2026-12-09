@@ -552,7 +552,10 @@ module.exports = async ({ ClientTasks, server }) => {
     assert during["running"] is True and during["blocking"] is True and during["needsUpdate"] is True
     assert [t["status"] for t in during["tasks"]] == ["needs-update", "running"]
     assert set(during["tasks"][1]) == {"id", "key", "version", "scope", "mode", "vaultId", "status", "waitingFor",
-                                       "itemsDone", "itemsTotal", "attempts", "lastErrorCode", "mismatch"}
+                                       "itemsDone", "itemsTotal", "attempts", "lastErrorCode", "mismatch",
+                                       "trigger", "needs", "accessBeforeDone", "text", "dropped", "blocks"}
+    assert during["tasks"][1]["blocks"] is True and during["tasks"][0]["blocks"] is False
+    assert during["tasks"][0]["dropped"] == "update" and during["tasks"][1]["dropped"] is None
     assert after["running"] is False and after["blocking"] is False
     assert [t["status"] for t in after["tasks"]] == ["needs-update", "done"]
     assert {e[0] for e in out["result"]["events"]} == {"dockvault:client-tasks"}

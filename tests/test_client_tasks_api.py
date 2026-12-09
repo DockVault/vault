@@ -4,6 +4,7 @@ app/core/client_tasks.py), offline on SQLite.
 The catalog ships empty, so each test registers its own tasks (the ``catalog`` fixture). The lease taken by two apps
 at once on a real PostgreSQL is in tests/test_client_tasks_pg.py: SQLite runs one writer at a time and hides it.
 """
+import dataclasses
 import json
 import uuid
 from datetime import datetime, timedelta
@@ -158,6 +159,22 @@ def test_the_list_holds_the_persons_units_and_those_of_their_vaults_and_never_a_
     status, taken = _lease(world, ada, uuid.UUID(vault_unit["id"]), generation=1)
     assert status == 200
     assert taken["lease"] not in json.dumps(_mine(world, ada)) and taken["lease"] not in json.dumps(_mine(world, bob))
+
+
+def test_the_list_carries_what_the_person_reads_of_each_task(world, catalog, clock, monkeypatch):
+    tasks, _ = catalog
+    worded = dataclasses.replace(tasks["user"], says="DockVault adds a newer kind of key to your account.",
+                                 why="Newer versions of DockVault read it.", meanwhile="Everything keeps working.")
+    monkeypatch.setattr(ct, "CATALOG", (worded, tasks["vault"]))
+    ada = _person(world, "ada")
+    owned = _vault(world, ada, "a")
+    _start(world, worded, user_id=ada)
+    _start(world, tasks["vault"], vault_id=owned)
+    texts = {t["key"]: t["text"] for t in _mine(world, ada)}
+    assert texts == {"test.mine": {"says": "DockVault adds a newer kind of key to your account.",
+                                   "why": "Newer versions of DockVault read it.",
+                                   "meanwhile": "Everything keeps working."},
+                     "test.vault": {"says": "", "why": "", "meanwhile": ""}}
 
 
 def test_a_unit_in_a_vault_leaves_the_list_and_its_turn_when_the_vault_is_no_longer_theirs(world, catalog, clock):

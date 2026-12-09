@@ -4024,6 +4024,8 @@ function logout(how, reason) {
     isScopedTemp = false;
     showAdministrationElsewhere(null);   // the line said to this administrator goes with them
     if (window.AccountPages) AccountPages.sessionKnown(null);   // and the person's own pages, emptied
+    // What this page knew of the changes this person's browser makes to their stored data, and what shows them.
+    if (typeof ClientTasks !== 'undefined') { try { ClientTasks.clear(); } catch (_) {} }
     zkResetKeys();  // drop the in-memory ECC private key + per-vault DEKs
     // An unlock of the account key (or its setup, change, recovery export or restore) still running belongs to this
     // person: it stops at its next step without keeping the key, and the next person's first unlock is their own, not
