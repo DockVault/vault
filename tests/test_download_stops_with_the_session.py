@@ -30,7 +30,8 @@ def _object(head: str) -> str:
     return APP[start:APP.index("\n};\n", start) + 4]
 
 
-DOWNLOAD = _function("async function _downloadFile(fileId, fileName) {")
+# The download, and the headers it sends its request with.
+DOWNLOAD = _function("function authHeaders(token) {") + _function("async function _downloadFile(fileId, fileName) {")
 SINK = _function("async function dvOpenDownloadSink({ filename, size, mime }) {")
 ZK_STREAM = _function("async function zkTryStreamedDownload(")
 PROGRESS = _object("const downloadProgress = {")

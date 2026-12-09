@@ -452,7 +452,8 @@ class HeldSignIn:
     """The server's side of a sign-in that is held step by step, stood in for at the page's requests: a grace that
     has run out cannot be made on a running vault, so the holds are answered here. The registration options are the
     account's own from the vault (the device makes a real key), and the last answer carries a real session of the
-    account, so the page ends signed in. ``seen`` is every request, in order, with the token it carried."""
+    account (its cookie and its marker), so the page ends signed in. ``seen`` is every request, in order, with the
+    token it carried."""
 
     def __init__(self, page: Page, user, *, first, after_code=None):
         from conftest import ApiClient
@@ -462,7 +463,7 @@ class HeldSignIn:
         self.options = self.fresh_options()
         self.seen = []
         self.sent = None
-        self.verify_answer = (201, {"passkey": {"id": "k"}, "access_token": self.api.token, "token_type": "bearer"})
+        self.verify_answer = self.signed_in
 
         def bearer(route):
             return (route.request.headers.get("authorization") or "").replace("Bearer ", "")
@@ -482,12 +483,19 @@ class HeldSignIn:
         def verify(route):
             self.sent = route.request.post_data_json or {}
             self.seen.append(("verify", bearer(route)))
-            route.fulfill(status=self.verify_answer[0], json=self.verify_answer[1])
+            status, body = self.verify_answer() if callable(self.verify_answer) else self.verify_answer
+            route.fulfill(status=status, json=body)
 
+        self.page = page
         page.route("**/auth/login", login)
         page.route("**/auth/second-factor/verify", code)
         page.route("**/users/me/passkeys/register/options", options)
         page.route("**/users/me/passkeys/register/verify", verify)
+
+    def signed_in(self):
+        """The answer to the new key: the passkey, and the session it opens for the page (its cookie and marker)."""
+        from conftest import page_sign_in
+        return 201, {"passkey": {"id": "k"}, **page_sign_in(self.page, self.user)}
 
     def fresh_options(self):
         r = self.api.post("/users/me/passkeys/register/options", json={"current_password": self.user["_password"]})
@@ -598,7 +606,7 @@ def test_an_account_with_no_factor_sets_its_required_passkey_up_after_the_passwo
     expect(page.locator("#login-second-factor [role=alert]")).to_have_text(refusal, timeout=10000)
     expect(page.locator("#sf-passkey-enroll")).to_be_enabled()
     expect(page.locator("#dashboard-screen")).to_be_hidden()
-    held.verify_answer = (201, {"passkey": {"id": "k"}, "access_token": held.api.token, "token_type": "bearer"})
+    held.verify_answer = held.signed_in
     held.options = held.fresh_options()
     page.click("#sf-passkey-enroll")
     expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)

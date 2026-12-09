@@ -304,6 +304,20 @@ async def largest_file_bytes(ask=None) -> int:
 SESSION_ENDED_BODY = json.dumps({"detail": "Your session has ended. Please sign in again."}).encode()
 SESSION_ENDED_HEADERS = [(b"www-authenticate", b"Bearer"),
                          (b"clear-site-data", b'"cache", "cookies", "storage"')]
+# A session that has run out keeps the browser's cookies, as get_current_user answers it (app/core/security.py:
+# token_ran_out): the sign-out that follows needs the session cookie to end the session's row.
+SESSION_RAN_OUT_HEADERS = [(b"www-authenticate", b"Bearer"),
+                           (b"clear-site-data", b'"cache", "storage"')]
+
+
+def _session_ended_headers(authorization):
+    """The headers of the 401 for a session that is over: one that ran out keeps the browser's cookies."""
+    from app.core.live_session import bearer_token
+    from app.core.security import token_ran_out
+    token = bearer_token(authorization)
+    return SESSION_RAN_OUT_HEADERS if token and token_ran_out(token) else SESSION_ENDED_HEADERS
+
+
 SESSION_UNCHECKED_BODY = json.dumps(
     {"detail": "Your sign-in could not be checked just now. Try again in a moment."}).encode()
 SESSION_UNCHECKED_HEADERS = [(b"retry-after", b"5")]
@@ -345,6 +359,7 @@ class BodyLimitMiddleware:
             await self.app(scope, receive, send)
             return
         declared = authorization = None
+        has_cookie = False
         chunked = False
         for key, value in scope.get("headers") or ():
             if key == b"content-length":
@@ -353,6 +368,14 @@ class BodyLimitMiddleware:
                 chunked = b"chunked" in value.lower()
             elif key == b"authorization":
                 authorization = value
+            elif key == b"cookie":
+                has_cookie = True
+        if authorization is None and has_cookie:
+            # The web app's page sends its session in this vault's session cookie, not in a header.
+            from app.core.session_cookie import cookie_token_of_scope
+            token = cookie_token_of_scope(scope)
+            if token:
+                authorization = b"Bearer " + token.encode("latin-1", "ignore")
         length = None
         if declared is not None:
             try:
@@ -373,7 +396,7 @@ class BodyLimitMiddleware:
             else:
                 state = await (self.caller or live_session.caller_state)(authorization)
                 if state == live_session.ENDED:
-                    await _answer(send, 401, SESSION_ENDED_BODY, SESSION_ENDED_HEADERS)
+                    await _answer(send, 401, SESSION_ENDED_BODY, _session_ended_headers(authorization))
                     return
                 if state == live_session.UNKNOWN:
                     await _answer(send, 503, SESSION_UNCHECKED_BODY, SESSION_UNCHECKED_HEADERS)

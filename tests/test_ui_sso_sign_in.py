@@ -14,7 +14,7 @@ import pytest
 import requests
 from playwright.sync_api import Page, expect
 
-from conftest import ApiClient
+from conftest import page_sign_in
 
 pytestmark = pytest.mark.ui
 
@@ -65,7 +65,8 @@ class Stand:
 
         def finish(route):
             self.finishes.append((route.request.url, route.request.post_data_json or {}))
-            status, body = self.finish_answer or (401, {"detail": "This sign-in code is not valid; start again."})
+            answer = self.finish_answer() if callable(self.finish_answer) else self.finish_answer
+            status, body = answer or (401, {"detail": "This sign-in code is not valid; start again."})
             route.fulfill(status=status, json=body)
         page.route("**/auth/finish", finish)
         page.route("**/users/me/identities/finish", finish)
@@ -102,7 +103,7 @@ def test_a_sign_in_through_a_provider_leaves_the_page_and_comes_back_into_the_ap
     errors = []
     page.on("pageerror", lambda exc: errors.append(str(exc)))
     stand = Stand(page, base_url)
-    stand.finish_answer = (200, ApiClient(base_url).login(fresh_user["_username"], fresh_user["_password"]))
+    stand.finish_answer = lambda: (200, page_sign_in(page, fresh_user))   # the session the page is given
     _sign_in_screen(page)
     buttons = page.locator("#sso-sign-in .sso-sign-in-btn")
     expect(buttons).to_have_text(["Company sign-in", "Contractors"], timeout=15000)      # the administrator's order
@@ -178,7 +179,7 @@ def test_a_start_the_server_refuses_is_said_on_the_sign_in_screen(page: Page, ba
 
 def test_a_link_an_organisation_hands_out_starts_its_provider_at_once(page: Page, base_url, fresh_user):
     stand = Stand(page, base_url, providers=[])          # a provider that has no button on the sign-in page
-    stand.finish_answer = (200, ApiClient(base_url).login(fresh_user["_username"], fresh_user["_password"]))
+    stand.finish_answer = lambda: (200, page_sign_in(page, fresh_user))   # the session the page is given
     page.goto(f"/?sso={PROVIDER}")
     expect(page.locator("#dashboard-screen")).to_be_visible(timeout=20000)
     assert stand.starts[0][0].endswith(f"/auth/sso/{PROVIDER}/start") and stand.proof_matches()
@@ -532,8 +533,8 @@ class Wizard:
 
         def acknowledge(route):
             self.acknowledged.append(route.request.headers.get("authorization"))
-            route.fulfill(status=200, json={"enrolled": True, "method": "totp", "token_type": "bearer",
-                                             "access_token": (session or {}).get("access_token")})
+            route.fulfill(status=200, json={"enrolled": True, "method": "totp",
+                                             "session": session()["session"] if session else None})
         page.route("**/users/me/second-factor/recovery/acknowledge", acknowledge)
 
 
@@ -547,7 +548,7 @@ def test_a_second_factor_is_set_up_after_a_provider_with_no_password_asked_and_e
     page.on("pageerror", lambda exc: errors.append(str(exc)))
     stand = Stand(page, base_url)
     stand.finish_answer = _held_for_a_set_up(["totp"])
-    wizard = Wizard(page, session=ApiClient(base_url).login(fresh_user["_username"], fresh_user["_password"]))
+    wizard = Wizard(page, session=lambda: page_sign_in(page, fresh_user))
     _sign_in_screen(page)
     page.locator("#sso-sign-in .sso-sign-in-btn").first.click()
     box = page.locator("#login-second-factor")

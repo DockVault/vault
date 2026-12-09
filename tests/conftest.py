@@ -89,6 +89,25 @@ MAIL_RELAY_STEP_UP = "admin.mail_relay.write"
 MAIL_RELAY_TEST_SENDS = ("/email/profiles/test", "/settings/test-email")
 
 
+# Adding an SSH key to your own account asks for the password every time, and for the second factor too when the
+# account has one (the fixed step-up account.ssh_key.add).
+OWN_SSH_KEY_STEP_UP = "account.ssh_key.add"
+
+
+def asks_for_the_password_alone_to_add_your_own_key(response) -> bool:
+    """Whether ``response`` is the refusal that asks for the own-key step-up, with the password as all it needs
+    (the account has no second factor: an account that has one is asked for that as well)."""
+    if response.status_code != 403:
+        return False
+    try:
+        body = response.json()
+    except ValueError:
+        return False
+    detail = body.get("detail") if isinstance(body, dict) else None
+    return (isinstance(detail, dict) and detail.get("action") == OWN_SSH_KEY_STEP_UP
+            and detail.get("reason") == "step_up_required" and detail.get("methods") == ["password"])
+
+
 def asks_for_the_mail_relay_step_up(response) -> bool:
     """Whether ``response`` is the refusal that asks for the mail server settings' step-up."""
     if response.status_code != 403:
@@ -663,6 +682,15 @@ class ApiClient:
     # is left alone. A test that wants to see the refusal sets ``answers_mail_relay_step_up`` to False.
     answers_mail_relay_step_up = True
 
+    # -- the own SSH key's step-up -------------------------------------------
+    # Adding an SSH key to your own account asks for the password every time (account.ssh_key.add), and many tests
+    # add a key to reach SFTP. A client signed in with a password answers that refusal as the page's prompt is
+    # answered: it confirms with its password and sends the request once more with the receipt. Only an account
+    # with no second factor is answered (the password is all it is asked for); an account with one, a step-up
+    # limit reached (429) and every other answer reach the test as they came. A test that wants to see the
+    # refusal sets ``answers_own_ssh_key_step_up`` to False.
+    answers_own_ssh_key_step_up = True
+
     def _answered(self, verb, path, timeout, kw):
         answering = bool(self.answers_mail_relay_step_up and self._credentials
                          and "X-Second-Factor" not in (kw.get("headers") or {}))
@@ -674,7 +702,24 @@ class ApiClient:
         r = getattr(self.session, verb)(self._url(path), timeout=timeout, **kw)
         if answering and asks_for_the_mail_relay_step_up(r):
             return self._with_the_mail_relay_receipt(verb, path, timeout, kw) or r
+        if (self.answers_own_ssh_key_step_up and self._credentials and verb == "post"
+                and "X-Second-Factor" not in (kw.get("headers") or {})
+                and asks_for_the_password_alone_to_add_your_own_key(r)):
+            # Not `or r`: a Response is falsy when its status is 4xx/5xx, and the answer with the receipt (a 400 for
+            # a malformed key, say) is the one that stands.
+            retried = self._with_the_own_ssh_key_receipt(path, timeout, kw)
+            return r if retried is None else retried
         return r
+
+    def _with_the_own_ssh_key_receipt(self, path, timeout, kw):
+        """The key's request sent once more with a receipt this client earned with its password, or None when the
+        step-up is refused (the refusal then stands)."""
+        step = self.session.post(self._url("/auth/second-factor/step-up"), timeout=30, json={
+            "action": OWN_SSH_KEY_STEP_UP, "method": "password", "code": self._credentials[1]})
+        if step.status_code != 200:
+            return None
+        headers = {**(kw.get("headers") or {}), "X-Second-Factor": step.json()["receipt"]}
+        return self.session.post(self._url(path), timeout=timeout, **{**kw, "headers": headers})
 
     def _with_the_mail_relay_receipt(self, verb, path, timeout, kw):
         """The request sent with a receipt this client earned with its password, or None when the password is
@@ -2960,6 +3005,20 @@ def delete_accounts_this_run_left(client, record: MadeAccounts) -> list:
 def _tell_of_accounts_left(left, how):
     if left:
         _warn(f"accounts {how} were not deleted: " + "; ".join(left))
+
+
+def page_sign_in(page, user) -> dict:
+    """Sign `user` in as the web app's page does (X-Requested-With), through the page's own browser: the session's
+    cookie goes into that browser and the answer's body carries the session's marker ("session"), never its token.
+    A stand-in for a server answer that opens a session for the page (a provider's finish, a passkey set up at a
+    sign-in) answers with this body, so the page goes on with a session its cookie holds. Call it when the stand-in
+    answers, not before the page loads: a cookie set earlier would be in the browser before the page's own sign-in."""
+    r = page.request.post("/auth/login", headers={"X-Requested-With": "XMLHttpRequest"},
+                          data={"username": user["_username"], "password": user["_password"]})
+    assert r.ok, r.text()
+    body = r.json()
+    assert body.get("session") and not body.get("access_token"), body
+    return body
 
 
 # ---------------------------------------------------------------------------

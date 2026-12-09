@@ -269,7 +269,7 @@ def _sign_in_check(status: int, body) -> list:
 const SIGN_OUT_THIS_TAB = 'this-tab';
 const storage = { setItem() {}, getItem() { return null; }, removeItem() {} };
 async function applyServerPreferences() { return true; }      // the page reloads here: nothing more is drawn
-""" + _function("_refusesTheSession") + _function("enterAuthedSession") + f"""
+""" + _function("authHeaders") + _function("_refusesTheSession") + _function("enterAuthedSession") + f"""
 (async () => {{
     globalThis.fetch = async (url) => {{ sent.push({{ url }}); return {{ status: {status}, ok: {str(200 <= status < 300).lower()},
         headers: {{ get: () => null }}, json: async () => {{ const b = {json.dumps(body)}; if (b === null) throw new SyntaxError('html'); return b; }} }}; }};

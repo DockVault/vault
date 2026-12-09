@@ -18,7 +18,8 @@ import time
 import pytest
 from playwright.sync_api import Page, expect
 
-from _sign_out_helpers import expired_copy, session_row, shipped_auth_limit
+from _sign_out_helpers import expired_copy, session_row, shipped_auth_limit, tab_session
+from conftest import BASE_URL
 from _ui_hand_over import TourCheck, in_the_background, mark_old, sign_in_on_the_tab, wait_replaced
 
 pytestmark = pytest.mark.ui
@@ -39,7 +40,7 @@ def _tabs_of_one_session(page: Page, account):
     it would sign its tab out on its own."""
     checks = [TourCheck(page)]
     sign_in_on_the_tab(page, account)
-    token = page.evaluate("() => authToken")
+    token = tab_session(page)
     tabs = [page]
     for _ in range(TABS - 1):
         tab = page.context.new_page()
@@ -49,7 +50,7 @@ def _tabs_of_one_session(page: Page, account):
         tabs.append(tab)
     for check in checks:
         check.wait()
-    assert [t.evaluate("() => authToken") for t in tabs] == [token] * TABS
+    assert [t.evaluate("() => authToken") for t in tabs] == [token.marker] * TABS
     for t in tabs:
         t.evaluate("() => { clearInterval(notifPollTimer); }")
     # As in a browser in use, the other tabs are behind the first, without the focus; but the last, the one in front
@@ -80,13 +81,14 @@ def _all_signed_out(tabs):
     assert [t.evaluate("() => authToken") for t in tabs] == [None] * TABS
 
 
-def _ended(token, seconds=15):
+def _ended(session, seconds=15):
+    """Wait until the server shows the session (a TabSession) ended."""
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
-        if session_row(token) == "f|t":
+        if session_row(session.token) == "f|t":
             return
         time.sleep(0.2)
-    raise AssertionError(f"the session was not ended on the server: {session_row(token)}")
+    raise AssertionError(f"the session was not ended on the server: {session_row(session.token)}")
 
 
 def _sign_in_again(page: Page, account):
@@ -117,7 +119,7 @@ def test_the_sign_out_button_with_many_tabs_open_leaves_the_sign_in_that_follows
         assert login.status == 200, f"the sign-in after the sign-out was refused: {login.status} {login.text()[:160]}"
         expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
         assert len(sign_outs) == 1, f"{len(sign_outs)} sign-outs sent for one session"
-        assert sign_outs[0].headers.get("authorization") == f"Bearer {token}"
+        assert sign_outs[0].headers.get("x-dv-session") == token.sid
         # The tab that signed out asks at once, and so does a told tab replaced while it is the one in front (at most
         # one tab can be): two at most, whatever the number of tabs.
         assert len(policies) <= 2, f"the sign-in screen's policy was asked for {len(policies)} times"
@@ -125,11 +127,13 @@ def test_the_sign_out_button_with_many_tabs_open_leaves_the_sign_in_that_follows
 
 def test_a_session_that_runs_out_in_many_tabs_leaves_the_sign_in_that_follows_its_budget(page: Page, admin, ana):
     tabs, token = _tabs_of_one_session(page, ana)
-    expired = expired_copy(token)
+    expired = expired_copy(token.token)
     with shipped_auth_limit(admin) as limit:
         seen = _auth_requests(page)
-        for t in tabs:                            # the session's token runs out in every tab
-            t.evaluate("(x) => { authToken = x; }", expired)
+        # The session's token runs out, for every tab: the browser's cookie holds it, expired.
+        page.context.add_cookies([{"name": token.cookie_name, "value": expired, "url": BASE_URL, "httpOnly": True,
+                                   "sameSite": "Strict"}])
+        for t in tabs:
             mark_old(t)
         # The first tab's next request is refused: it signs out, and tells the others.
         page.evaluate("() => { apiRequest('/users/me').catch(() => {}); }")
@@ -142,7 +146,7 @@ def test_a_session_that_runs_out_in_many_tabs_leaves_the_sign_in_that_follows_it
         assert login.status == 200, f"the sign-in after the expiry was refused: {login.status} {login.text()[:160]}"
         expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
         assert len(sign_outs) == 1, f"{len(sign_outs)} sign-outs sent for one session"
-        assert sign_outs[0].headers.get("authorization") == f"Bearer {expired}"
+        assert sign_outs[0].headers.get("x-dv-session") == token.sid
         # The tab that signed out asks at once, and so does a told tab replaced while it is the one in front (at most
         # one tab can be): two at most, whatever the number of tabs.
         assert len(policies) <= 2, f"the sign-in screen's policy was asked for {len(policies)} times"

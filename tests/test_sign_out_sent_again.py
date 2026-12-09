@@ -45,6 +45,7 @@ SHIPPED = "".join(_line(f"const {name} =") for name in (
     "_signOutsOver", "SIGN_OUT_REPLACE_CAP_MS",
 )) + "".join(_fn(name) for name in (
     "_endServerSession", "_sendSignOut", "_signOutAgain", "_retryAfterMs", "_tokenClaims", "_signOutOver",
+    "authHeaders",
 )) + _block("window.addEventListener('online',")
 
 HARNESS = """

@@ -37,7 +37,10 @@ ACTIVITY = (ROOT / "static" / "js" / "activity.js").read_text(encoding="utf-8")
 def _section() -> str:
     start = APP.index("let appSocket = null;")
     head = APP.index("function ensureAppSocket() {", start)
-    return APP[start:APP.index("\n}\n", head) + 3]
+    section = APP[start:APP.index("\n}\n", head) + 3]
+    # The socket's first message names the session with the page's sessionIdOf: lifted verbatim with it.
+    named = APP.index("function sessionIdOf(marker) {")
+    return APP[named:APP.index("\n}\n", named) + 3] + section
 
 
 HARNESS = r"""

@@ -286,7 +286,7 @@
     function post(path, params, signal) {
         return fetch(API_BASE + path, {
             method: 'POST',
-            headers: Object.assign({ Authorization: `Bearer ${authToken}`, 'Content-Type': 'application/json' }, unlockHeader(), caseHeader()),
+            headers: Object.assign({ ...authHeaders(authToken), 'Content-Type': 'application/json' }, unlockHeader(), caseHeader()),
             body: JSON.stringify(bodyOf(params)),
             signal,
         });
@@ -424,7 +424,7 @@
         let resp;
         try {
             resp = SEARCHES[base] && typedIn(params) ? await post(SEARCHES[base], params)
-                : await fetch(API_BASE + path, { headers: Object.assign({ Authorization: `Bearer ${authToken}` }, unlockHeader(), caseHeader()) });
+                : await fetch(API_BASE + path, { headers: Object.assign({ ...authHeaders(authToken) }, unlockHeader(), caseHeader()) });
         } catch (err) {
             if (asked !== S) return dropped();
             throw err;
@@ -4907,7 +4907,7 @@
         let info = typeof sessionAccess !== 'undefined' ? sessionAccess : null;
         if (!info) {
             try {
-                const r = await fetch(`${API_BASE}/auth/session`, { headers: { Authorization: `Bearer ${authToken}` } });
+                const r = await fetch(`${API_BASE}/auth/session`, { headers: { ...authHeaders(authToken) } });
                 if (r.ok) info = await r.json();
             } catch (_) { info = null; }
         }
@@ -4919,7 +4919,7 @@
     async function auditorLive() {
         if (window.complianceAuditorLive === true) return true;
         try {
-            const r = await fetch(`${API_BASE}/compliance/me`, { headers: { Authorization: `Bearer ${authToken}` } });
+            const r = await fetch(`${API_BASE}/compliance/me`, { headers: { ...authHeaders(authToken) } });
             if (!r.ok) return false;
             const me = await r.json();
             return !!(me && me.grant && me.grant.live);

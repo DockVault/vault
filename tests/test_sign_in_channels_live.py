@@ -70,7 +70,11 @@ def person(admin):
     name, password = account["_username"], account["_password"]
     web = _web(name, password)
     pkey = paramiko.RSAKey.generate(2048)
-    r = web.post(f"{BASE_URL}/users/{account['id']}/ssh-keys",
+    # Adding your own key asks for your password again (the account has no second factor: the password is all).
+    step = web.post(f"{BASE_URL}/auth/second-factor/step-up", timeout=30,
+                    json={"action": "account.ssh_key.add", "method": "password", "code": password})
+    assert step.status_code == 200, step.text
+    r = web.post(f"{BASE_URL}/users/{account['id']}/ssh-keys", headers={"X-Second-Factor": step.json()["receipt"]},
                  json={"name": "channels", "public_key": f"{pkey.get_name()} {pkey.get_base64()}"})
     assert r.status_code == 200, r.text
     vault = f"ch{uuid.uuid4().hex[:8]}"

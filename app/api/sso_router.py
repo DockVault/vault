@@ -1,8 +1,9 @@
 """Single sign-on routes: starting a sign-in or a link, the provider's callback, and a person's own identities.
 
 Public: ``POST /auth/sso/{provider_id}/start`` answers the authorization URL the web app navigates to (a POST
-answering a URL rather than a redirecting GET: the vault is bearer-only, so the session-bound variants could never
-be browser navigations, and one shape serves all); ``GET /auth/sso/{provider_id}/callback`` is where the provider
+answering a URL rather than a redirecting GET: the session-bound variants need the page's session headers
+(X-Requested-With, its session's id; app/core/session_cookie.py), which a browser navigation does not send, and one
+shape serves all); ``GET /auth/sso/{provider_id}/callback`` is where the provider
 sends the browser back, and it ends in a redirect to the web app with a one-time code in the fragment
 (``/#sso=<code>``), or a reason (``/#sso-error=<reason>``); the web app redeems the code at ``POST /auth/finish``.
 Signed in: a person's identities, a start that links a new one (under the account.second_factor step-up, in a
@@ -1862,10 +1863,11 @@ def _session_claims(request) -> dict:
     """The current session's token claims (``amr``, ``mfa_at``), or an empty dict."""
     from app.core.security import verify_access_token
     try:
-        auth = request.headers.get("Authorization") or ""
-        if not auth.lower().startswith("bearer "):
+        from app.core.session_cookie import token_of
+        token = token_of(request)[0]
+        if not token:
             return {}
-        return verify_access_token(auth.split(None, 1)[1].strip()) or {}
+        return verify_access_token(token) or {}
     except Exception:      # noqa: BLE001
         return {}
 

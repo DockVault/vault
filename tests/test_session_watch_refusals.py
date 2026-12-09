@@ -196,7 +196,7 @@ def test_a_renewal_that_comes_back_after_the_sign_out_is_ended_on_the_server():
     out = _node("""
 let release;
 route = (url) => url.endsWith('/auth/session/extend')
-    ? new Promise((r) => { release = () => r(answer(200, { access_token: renewed })); })
+    ? new Promise((r) => { release = () => r(answer(200, { session: renewed })); })
     : Promise.resolve(answer(200, {}));
 SessionWatch.armAt(Date.now() + 30000);
 SessionWatch.show();
@@ -283,7 +283,7 @@ def test_a_refusal_while_this_tabs_renewal_is_on_its_way_waits_for_it():
     out = _node("""
 let release;
 route = (url) => url.endsWith('/auth/session/extend')
-    ? new Promise((r) => { release = () => r(answer(200, { access_token: renewed })); })
+    ? new Promise((r) => { release = () => r(answer(200, { session: renewed })); })
     : Promise.resolve(answer(200, {}));
 SessionWatch.armAt(Date.now() + 30000);
 SessionWatch.show();

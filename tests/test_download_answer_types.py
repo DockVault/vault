@@ -569,12 +569,23 @@ def test_the_stored_type_goes_out_as_it_is_only_to_a_signed_in_user():
         defaults = dict(zip([a.arg for a in signed_in.args.args][-len(signed_in.args.defaults):],
                             [ast.unparse(d) for d in signed_in.args.defaults]))
         assert defaults["current_user"] == "Depends(get_current_user)", route
-    # ... and that user comes from a bearer header, which a page's markup cannot send.
+    # ... and that user comes from a header, which a page's markup cannot send: a bearer header, or the session's
+    # cookie only together with the session's id in X-DV-Session (a link, a picture or a form sends the cookie alone).
     current = _function(tree, "get_current_user")
     credentials = dict(zip([a.arg for a in current.args.args][-len(current.args.defaults):],
                            [ast.unparse(d) for d in current.args.defaults]))
-    assert "Depends(security)" in credentials.values()
-    assert isinstance(S.security, S.HTTPBearer)
+    assert "Depends(session_security)" in credentials.values()
+    assert isinstance(S.session_security, S.HTTPBearer)
+    from starlette.requests import Request
+    from fastapi import HTTPException
+    alone = Request({"type": "http", "method": "GET", "path": "/files/f/download", "scheme": "https",
+                     "server": ("vault", 443), "query_string": b"", "client": ("203.0.113.9", 1),
+                     "headers": [(b"host", b"vault"), (b"cookie", b"__Host-dv_session=the-token")]})
+    from app.core.session_cookie import cookie_token
+    assert cookie_token(alone) == "the-token"       # the vault's own cookie, read ...
+    with pytest.raises(HTTPException) as refused:   # ... and not enough on its own
+        run_coroutine(S.session_security(alone))
+    assert refused.value.status_code == 401
     # The case route's two answers are typed by its own use of the list.
     case = ast.parse((API / "compliance_router.py").read_text(encoding="utf-8"))
     media = [n for n in ast.walk(_function(case, "case_file_content")) if isinstance(n, ast.Assign)

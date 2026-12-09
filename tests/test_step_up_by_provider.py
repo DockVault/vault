@@ -22,9 +22,9 @@ pytestmark = pytest.mark.unit
 
 ROOT = Path(__file__).resolve().parent.parent
 APP_JS = ROOT / "static" / "js" / "app.js"
-_SHIPPED = ("_el", "_sfError", "_stepUpSettle", "_noteProviderConfirmation", "_providerConfirmationFor",
-            "_stepUpMeetsFactor", "_stepUpByProvider", "requestStepUpReceipt", "_buildProviderStepUp",
-            "_buildStepUpBody", "_ssoResume")
+_SHIPPED = ("_el", "authHeaders", "_sfError", "_stepUpSettle", "_noteProviderConfirmation",
+            "_providerConfirmationFor", "_stepUpMeetsFactor", "_stepUpByProvider", "requestStepUpReceipt",
+            "_buildProviderStepUp", "_buildStepUpBody", "_ssoResume")
 _STATE = ("_stepUpResolve", "_stepUpDrawn", "_stepUpAsks", "_providerConfirmation")
 
 

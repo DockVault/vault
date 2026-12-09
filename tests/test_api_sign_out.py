@@ -27,6 +27,9 @@ route ends the session as logout does and answers without that header. What is h
   follows from the same address, nor the account's other auth requests, and the sign-outs sent with any other
   token of the account (one that has run out, one signed out, a second-factor pending token, a temporary
   credential's) never use up the sign-out of the account's live session;
+- a sign-in from the web app's page ends the session its browser's cookie held before (whoever's: the cookie it
+  replaces was the browser's only copy of that token), recorded as that session's sign-out; a sign-in of a script
+  ends nothing;
 - POST /api/logout keeps its answer for its callers.
 
 tests/test_ui_sign_out_ends_session.py holds the web app's side: every sign-out path calls this route.
@@ -532,6 +535,56 @@ def test_a_session_that_has_ended_is_refused_without_clear_site_data(admin, pers
     other = signed_in(person)
     run_out = _as(_expired_copy(other.token), "GET", "/users/me")
     assert run_out.status_code == 401 and _clears_site_data(run_out), dict(run_out.headers)
+    # A session that has run out keeps the browser's cookies: the web app's sign-out that follows needs the session
+    # cookie to end the session's row. A token this server never signed still clears them.
+    assert run_out.headers.get("Clear-Site-Data") == '"cache", "storage"', dict(run_out.headers)
+    forged = _as("x.y.z", "GET", "/users/me")
+    assert forged.status_code == 401 and forged.headers.get("Clear-Site-Data") == '"cache", "cookies", "storage"', \
+        dict(forged.headers)
+
+
+PAGE = {"X-Requested-With": "XMLHttpRequest"}
+
+
+def _page_sign_in(browser, account, page=True):
+    """Sign `account` in through the requests.Session `browser`, which keeps and sends cookies as a browser does: as
+    the web app's page does (its token in the cookie), or, `page` false, as a script does. Returns the session's
+    token: the cookie's, or the body's."""
+    r = browser.post(f"{BASE_URL}/auth/login", headers=PAGE if page else {}, timeout=30,
+                     json={"username": account["_username"], "password": account["_password"]})
+    assert r.status_code == 200, r.text
+    if not page:
+        return r.json()["access_token"]
+    assert "access_token" not in r.json()
+    (token,) = [c.value for c in browser.cookies if c.name.startswith("dv_session")]
+    return token
+
+
+def test_a_sign_in_from_the_page_ends_the_session_its_browsers_cookie_held(admin, person):
+    ben = admin.create_user()
+    try:
+        browser = requests.Session()
+        anas = _page_sign_in(browser, person)
+        assert _row(anas) == "t|f"
+        before = _sign_outs_recorded(person["id"])
+        # A script's sign-in through the same browser leaves the cookie, and the session it holds, alone.
+        _page_sign_in(browser, ben, page=False)
+        assert _row(anas) == "t|f", "a script's sign-in ended the session of the browser's cookie"
+        # ben signs in on the page in the same browser: the cookie is his now, and ana's session is ended, as her
+        # sign-out would have ended it (the page could no longer send that sign-out: its cookie is gone).
+        bens = _page_sign_in(browser, ben)
+        assert _claims(bens)["session_token"] != _claims(anas)["session_token"]
+        assert _row(anas) == "f|t", "the session the browser's cookie held was left live"
+        assert _sign_outs_recorded(person["id"]) == before + 1
+        assert _row(bens) == "t|f"
+        assert redis_cli("EXISTS", _denylisted(anas)) == "1", "the replaced session's token is not in the denylist"
+        # A sign-in of the same account on the page replaces its own earlier session the same way.
+        before_ben = _sign_outs_recorded(ben["id"])
+        again = _page_sign_in(browser, ben)
+        assert _row(bens) == "f|t" and _row(again) == "t|f"
+        assert _sign_outs_recorded(ben["id"]) == before_ben + 1
+    finally:
+        admin.delete_user(ben["id"])
 
 
 def test_api_logout_keeps_its_answer_for_its_callers(person):

@@ -55,7 +55,9 @@ from cryptography.hazmat.primitives import serialization
 from datetime import datetime, timezone, timedelta
 
 router = APIRouter(tags=["ECC - Elliptic Curve Cryptography"])
-security_scheme = HTTPBearer()
+# A session: an Authorization header, or the web app's session cookie (app/core/session_cookie.py).
+from app.core.session_cookie import SessionBearer  # noqa: E402
+security_scheme = SessionBearer()
 
 # The owner reset's step-up: fixed in code, so the admin's matrix cannot switch it off (it needs the owner's
 # second factor whenever one is enrolled). Registered at import so the boot contract sees it guarded.

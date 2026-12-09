@@ -100,14 +100,16 @@ def test_the_account_answer_leaves_the_owners_numbers_out_for_a_temporary_creden
 
 def test_a_temporary_credentials_sign_in_answer_leaves_them_out_too(db):
     ada = _person(db, storage=5 * 1024 ** 3, vaults=2, file_size=50 * MB, zk=True, links=False)
-    answer = api.LoginResponse(access_token="t", user=api.UserResponse.model_validate(ada), is_temporary=True,
-                               is_scoped_temp=False)
-    body = json.loads(api._sign_in_answer(answer, temporary=True).body)
+    from starlette.requests import Request
+    script = Request({"type": "http", "method": "POST", "path": "/auth/login", "headers": [], "query_string": b"",
+                      "scheme": "http", "server": ("vault", 80)})   # no X-Requested-With: the token in the body
+    body = json.loads(api._login_answer(script, "t", ada, is_temporary=True).body)
     assert body["access_token"] == "t" and body["is_temporary"] is True and body["user"]["username"] == "ada"
     assert not set(api.OWNER_NUMBERS) & set(body["user"])
-    own = api._sign_in_answer(answer, temporary=False)
-    assert own is answer and own.user.vault_limit == 2, "the owner's own sign-in answers as before"
-    assert "return _sign_in_answer(answer, temporary=outcome.is_temporary)" in inspect.getsource(api.login)
+    own = api._login_answer(script, "t", ada)
+    assert own["access_token"] == "t" and own["user"]["vault_limit"] == 2, "the owner's own sign-in answers as before"
+    assert "_login_answer(request, outcome.access_token, user, is_temporary=outcome.is_temporary" in inspect.getsource(
+        api.login)
 
 
 def test_a_file_over_the_owners_size_is_refused_in_a_members_words(db):

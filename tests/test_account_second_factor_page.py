@@ -29,8 +29,8 @@ ROOT = Path(__file__).resolve().parent.parent
 APP_JS = ROOT / "static" / "js" / "app.js"
 # Your account's two-factor section, as shipped; a name that is not in app.js is left out (and its test fails on what
 # the page does, not on a missing name).
-_SHIPPED = ("_el", "_sfError", "renderAccount2FA", "account2FASetup", "_account2FAPasskeys", "account2FADisable",
-            "renderEnrollmentWizard")
+_SHIPPED = ("_el", "authHeaders", "_sfError", "renderAccount2FA", "account2FASetup", "_account2FAPasskeys",
+            "account2FADisable", "renderEnrollmentWizard")
 
 
 def _function(js, name):
