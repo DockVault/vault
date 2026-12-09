@@ -1,0 +1,360 @@
+"""The crypto policy settings, offline (app/core/crypto_policy.py).
+
+Ten settings only .env sets, each registered with the settings registry at level advanced, so the panel lists it
+and SETTINGS_LOCKED_KEYS can name it or its group, and a value the policy refuses stops the start, naming the .env
+line. Their defaults are what the vault writes today. Each rule reads the suite registry, so a suite or a wrap level
+added to the registry is taken with no change to the policy. Nothing reads the settings to choose what to write in
+this release: no module imports the policy. The settings are in config.py, documented in .env.example, written and
+kept by dockvault.py, and said by its status.
+"""
+import ast
+import copy
+import importlib.util
+import json
+import types
+from pathlib import Path
+
+import pytest
+
+from _bare_api_env import set_bare_api_env
+
+set_bare_api_env()
+
+from app.core import crypto_policy as cp  # noqa: E402
+from app.core import crypto_suites  # noqa: E402
+from app.core import settings_registry as reg  # noqa: E402
+from app.core.config import Settings  # noqa: E402
+from test_crypto_suites_new_entry import DUMMY_WRAP  # noqa: E402
+
+pytestmark = pytest.mark.unit
+
+ROOT = Path(__file__).resolve().parent.parent
+REGISTRY_FILE = ROOT / "docs" / "crypto-suites.json"
+
+# What each setting is by default, as .env writes it.
+ENV_DEFAULTS = {
+    cp.ALLOWED_SUITES: "default", cp.PREFERRED_WRAP_SUITE: "p384-v2", cp.MIN_WRAP_SUITE: "p384-v2",
+    cp.REQUIRE_PQ_FOR_NEW_VAULTS: "false", cp.REWRAP: "off", cp.REQUIRED_KEY_SUITES: "default",
+    cp.ENVELOPE_KDF_COST: "600000", cp.PQ_EXPERIMENTAL: "off", cp.PQ_VAULT_OPT_IN: "owners-and-admins",
+    cp.PROFILE: "default",
+}
+
+DUMMY_KEY = {
+    "id": "0x0107", "name": "dv-key-dummy-v9", "kind": "key", "status": "allowed",
+    "summary": "A key type no build has, added only by a test.",
+    "components": [{"role": "kem", "alg": "dummy"}], "source": ["app/core/crypto_suites.py"],
+}
+DUMMY_LEVEL = {"name": "dummy-v9", "post_quantum": True, "summary": "A wrap level no build has, added by a test.",
+               "suites": [DUMMY_WRAP["name"]]}
+
+
+@pytest.fixture
+def env(monkeypatch):
+    """The deployment's settings at their defaults, which a test changes; no stored values."""
+    settings = Settings.model_construct()
+    settings.settings_locked_keys = ""
+    monkeypatch.setattr(reg, "_cache", reg._Cache())
+    monkeypatch.setattr(reg, "_deployment_settings", lambda: settings)
+    for key in cp.KEYS:
+        monkeypatch.delenv(key.upper(), raising=False)
+    return settings
+
+
+def _crypto_problems():
+    return [p for p in reg.check_contract() if "CRYPTO_" in p or "crypto_" in p]
+
+
+def _refused(key, value) -> str:
+    """Why the policy refuses ``value`` of ``key``, given as .env gives it, or ''."""
+    spec = reg.spec_for(key)
+    why = reg.check_value(spec, reg._from_env(spec, value))
+    return why or ""
+
+
+def _dummy_registry():
+    """The shipped registry with a key type, a direct wrap and a post-quantum wrap level no build has."""
+    data = json.loads(REGISTRY_FILE.read_text(encoding="utf-8"))
+    for suite in (DUMMY_KEY, DUMMY_WRAP):
+        data["suites"].append(copy.deepcopy(suite))
+    data["suites"].sort(key=lambda s: int(s["id"], 16))
+    data["wrap_order"].append(copy.deepcopy(DUMMY_LEVEL))
+    return crypto_suites.parse_registry(data)
+
+
+def _dockvault():
+    spec = importlib.util.spec_from_file_location("dockvault_crypto_policy", ROOT / "dockvault.py")
+    dv = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(dv)
+    return dv
+
+
+# --------------------------------------------------------------------------- the settings
+
+def test_there_are_ten_and_each_is_registered_set_only_in_env_lockable_and_advanced(env):
+    assert len(cp.KEYS) == 10 and set(cp.KEYS) == set(ENV_DEFAULTS)
+    for key in cp.KEYS:
+        spec = reg.spec_for(key)
+        assert spec is not None, key
+        assert (spec.env, spec.editable, spec.lockable, spec.group) == (key, reg.ENV_ONLY, True, cp.GROUP), key
+        assert (spec.level, spec.page, spec.since) == (reg.ADVANCED, reg.MANAGED_PAGE, "0.38.0"), key
+        assert spec.label and spec.help, key
+        assert reg.check_value(spec, spec.default) is None, key
+        assert reg._from_env(spec, Settings.model_fields[key].default) == spec.default, key
+        assert reg.resolve(key) == spec.default, key
+    assert reg.SPEC_MODULES[-1] == "app.core.crypto_policy"
+    assert {s.key for s in reg.all_specs() if s.group == cp.GROUP} == set(cp.KEYS)
+
+
+def test_the_defaults_are_the_suites_the_vault_writes_today(env):
+    r = crypto_suites.REGISTRY
+    policy = cp.current()
+    assert _crypto_problems() == []
+    # Every suite the vault may write today, and nothing it only reads or has reserved.
+    assert set(policy.allowed_suites) == {s.name for s in r.suites if s.status in ("preferred", "allowed")}
+    assert {"dv-wrap-direct-p384-gcm-v2", "dv-jwt-hs384"} <= set(policy.allowed_suites)
+    assert not {"dv-wrap-direct-p384-aeskw-v1", "dv-wrap-direct-mlkem1024-p384-v3"} & set(policy.allowed_suites)
+    assert policy.required_key_suites == ("dv-key-p384",)
+    # The wrap level new wraps use, and the floor, are the level of the wraps the vault writes.
+    assert policy.preferred_wrap_level == policy.min_wrap_level == "p384-v2"
+    written = {s.name for kind in ("wrap-direct", "wrap-team", "wrap-teampriv", "wrap-index", "wrap-linktoken")
+               for s in r.preferred(kind)}
+    assert set(r.wrap_level("p384-v2").suites) == written
+    assert policy.envelope_kdf_cost == 600000 == r.by_name("dv-envkdf-pbkdf2-sha256").params["iterations"]
+    assert cp.kdf_writer_floor() == 600000
+    assert (policy.require_pq_for_new_vaults, policy.rewrap, policy.pq_experimental) == (False, "off", "off")
+    assert (policy.pq_vault_opt_in, policy.profile) == ("owners-and-admins", "default")
+    assert policy.in_effect is False and cp.IN_EFFECT is False
+    assert (cp.ENVELOPE_V2_WRITER, cp.SIGNED_KEY_BUNDLES) == (False, False)
+
+
+def test_the_report_names_each_setting_its_value_and_where_it_came_from(env, monkeypatch):
+    monkeypatch.setenv("CRYPTO_PROFILE", "cnsa2")
+    env.crypto_profile = "cnsa2"
+    report = cp.report()
+    assert report["in_effect"] is False
+    assert [row["env"] for row in report["settings"]] == [key.upper() for key in cp.KEYS]
+    rows = {row["key"]: row for row in report["settings"]}
+    assert (rows[cp.PROFILE]["value"], rows[cp.PROFILE]["source"]) == ("cnsa2", reg.SOURCE_ENV)
+    assert (rows[cp.REWRAP]["value"], rows[cp.REWRAP]["source"]) == ("off", reg.SOURCE_DEFAULT)
+    assert report["required_key_suites"] == ["dv-key-p384"]
+    assert report["wrap_levels"] == ["p384-v1", "p384-v2", "mlkem1024-p384-v3"]
+    assert report["envelope_kdf_floor"] == 600000
+
+
+# --------------------------------------------------------------------------- each refusal
+
+ALL_ALLOWED = ",".join(s.name for s in crypto_suites.REGISTRY.suites if s.status in ("preferred", "allowed"))
+REFUSED = [
+    (cp.ALLOWED_SUITES, "", "names no suite"),
+    (cp.ALLOWED_SUITES, "default,dv-jwt-hs256", "default stands alone"),
+    (cp.ALLOWED_SUITES, ALL_ALLOWED + ",dv-nothing", "dv-nothing is not a suite of the registry"),
+    (cp.ALLOWED_SUITES, ALL_ALLOWED + ",dv-jwt-hs384", "names dv-jwt-hs384 twice"),
+    (cp.ALLOWED_SUITES, ALL_ALLOWED + ",dv-wrap-direct-p384-aeskw-v1",
+     "dv-wrap-direct-p384-aeskw-v1 is legacy-read-only"),
+    (cp.ALLOWED_SUITES, ALL_ALLOWED + ",dv-wrap-direct-mlkem1024-p384-v3",
+     "dv-wrap-direct-mlkem1024-p384-v3 is reserved"),
+    (cp.ALLOWED_SUITES, ALL_ALLOWED.replace("dv-jwt-hs256,", ""), "leaves out dv-jwt-hs256"),
+    (cp.PREFERRED_WRAP_SUITE, "p384-v9", "must name a wrap level of the registry: p384-v1, p384-v2"),
+    (cp.PREFERRED_WRAP_SUITE, "p384-v1", "holds dv-wrap-direct-default-label, which is legacy-read-only"),
+    (cp.PREFERRED_WRAP_SUITE, "mlkem1024-p384-v3", "holds dv-wrap-direct-mlkem1024-p384-v3, which is reserved"),
+    (cp.MIN_WRAP_SUITE, "P384-V2", "must name a wrap level"),
+    (cp.REQUIRE_PQ_FOR_NEW_VAULTS, True, "no post-quantum wrap level is usable"),
+    (cp.REWRAP, "on-unlock", "can only be off: this release has no re-wrap job"),
+    (cp.REWRAP, "admin-run", "can only be off: this release has no re-wrap job"),
+    (cp.REWRAP, "sometimes", "must be one of off, on-unlock, admin-run"),
+    (cp.REQUIRED_KEY_SUITES, "", "names no suite"),
+    (cp.REQUIRED_KEY_SUITES, "default,dv-key-p384", "default stands alone"),
+    (cp.REQUIRED_KEY_SUITES, "dv-key-p384,dv-key-p384", "names dv-key-p384 twice"),
+    (cp.REQUIRED_KEY_SUITES, "dv-key-p384,dv-wrap-direct-p384-gcm-v2", "is not a key type of the registry"),
+    (cp.REQUIRED_KEY_SUITES, "dv-key-p384,dv-key-pure-mlkem768", "dv-key-pure-mlkem768 is reserved"),
+    (cp.ENVELOPE_KDF_COST, 599999, "must be at least 600000, the registry's floor"),
+    (cp.ENVELOPE_KDF_COST, 10_000_001, "must be at most 10000000"),
+    (cp.ENVELOPE_KDF_COST, True, "must be a whole number"),
+    (cp.PQ_EXPERIMENTAL, "allow", "needs the version-2 private-key envelope's writer and signed key bundles"),
+    (cp.PQ_EXPERIMENTAL, "on", "must be one of off, allow"),
+    (cp.PQ_VAULT_OPT_IN, "everyone", "must be one of owners-and-admins, admins-only"),
+    (cp.PROFILE, "CNSA2", "must be one of default, cnsa2"),
+]
+
+
+@pytest.mark.parametrize("key,value,why", REFUSED)
+def test_each_refusal_is_said_in_plain_words_and_stops_the_start_naming_the_env_line(env, key, value, why):
+    assert why in _refused(key, value), _refused(key, value)
+    setattr(env, key, value)
+    problems = _crypto_problems()
+    assert [p for p in problems if p.startswith(f"{key.upper()} is not valid (") and why in p], problems
+    # The value in force stays the default until .env is fixed; the server does not start meanwhile.
+    assert reg.deployment_value(reg.spec_for(key), env)[0] == reg.spec_for(key).default
+    with pytest.raises(reg.SettingsContractError, match=key.upper()):
+        reg.start(session_factory=lambda: pytest.fail("the start went past the contract"), load_now=False)
+
+
+ACCEPTED = [
+    (cp.ALLOWED_SUITES, ALL_ALLOWED), (cp.ALLOWED_SUITES, ALL_ALLOWED.replace(",dv-jwt-hs384", "")),
+    (cp.MIN_WRAP_SUITE, "p384-v1"), (cp.REQUIRE_PQ_FOR_NEW_VAULTS, False), (cp.REQUIRED_KEY_SUITES, "dv-key-p384"),
+    (cp.ENVELOPE_KDF_COST, 600000), (cp.ENVELOPE_KDF_COST, 10_000_000), (cp.PQ_VAULT_OPT_IN, "admins-only"),
+    (cp.PROFILE, "cnsa2"),
+]
+
+
+@pytest.mark.parametrize("key,value", ACCEPTED)
+def test_a_value_the_policy_takes_starts(env, key, value):
+    """The control for the refusals: the same checks take a valid value of each kind."""
+    assert _refused(key, value) == ""
+    setattr(env, key, value)
+    assert _crypto_problems() == []
+
+
+def test_a_floor_above_the_preferred_level_is_refused_together(env):
+    env.crypto_min_wrap_suite = "mlkem1024-p384-v3"
+    assert _refused(cp.MIN_WRAP_SUITE, "mlkem1024-p384-v3") == ""          # each alone is a level...
+    assert _crypto_problems() == ["CRYPTO_MIN_WRAP_SUITE (mlkem1024-p384-v3) is above CRYPTO_PREFERRED_WRAP_SUITE "
+                                  "(p384-v2): a writer could write no new wrap"]
+    env.crypto_min_wrap_suite = "p384-v2"                                   # ...and at the preferred one it starts
+    assert _crypto_problems() == []
+
+
+def test_the_post_quantum_switch_waits_for_both_the_envelope_writer_and_signed_key_bundles(env, monkeypatch):
+    for writer, bundles in ((True, False), (False, True)):
+        monkeypatch.setattr(cp, "ENVELOPE_V2_WRITER", writer)
+        monkeypatch.setattr(cp, "SIGNED_KEY_BUNDLES", bundles)
+        assert "signed key bundles" in _refused(cp.PQ_EXPERIMENTAL, "allow")
+    monkeypatch.setattr(cp, "ENVELOPE_V2_WRITER", True)
+    monkeypatch.setattr(cp, "SIGNED_KEY_BUNDLES", True)
+    assert _refused(cp.PQ_EXPERIMENTAL, "allow") == ""
+
+
+# --------------------------------------------------------------------------- a suite no build has
+
+def test_a_suite_and_a_wrap_level_added_to_the_registry_are_taken_with_no_change_to_the_policy(env, monkeypatch):
+    source = (ROOT / "app" / "core" / "crypto_policy.py").read_bytes()
+    monkeypatch.setattr(cp, "REGISTRY", _dummy_registry())
+    # The new suites are allowed by default, and by name.
+    assert {DUMMY_WRAP["name"], DUMMY_KEY["name"]} <= set(cp.default_allowed())
+    assert _refused(cp.ALLOWED_SUITES, ",".join(cp.default_allowed())) == ""
+    # The new level ranks above the levels before it, and writers may choose it: every suite of it is allowed.
+    assert cp.wrap_levels()[-1] == "dummy-v9"
+    assert _refused(cp.PREFERRED_WRAP_SUITE, "dummy-v9") == ""
+    env.crypto_preferred_wrap_suite = env.crypto_min_wrap_suite = "dummy-v9"
+    assert _crypto_problems() == []
+    # It is post-quantum and usable, so new vaults may require post-quantum wraps.
+    assert cp.pq_level_usable() and _refused(cp.REQUIRE_PQ_FOR_NEW_VAULTS, True) == ""
+    # An allowed list without its suite leaves the preferred level with a suite no writer may write.
+    env.crypto_allowed_suites = ",".join(n for n in cp.default_allowed() if n != DUMMY_WRAP["name"])
+    assert _crypto_problems() == [f"CRYPTO_PREFERRED_WRAP_SUITE (dummy-v9) holds {DUMMY_WRAP['name']}, which "
+                                  "CRYPTO_ALLOWED_SUITES does not allow"]
+    # A new key type waits for the version-2 envelope's writer, and is taken once it ships.
+    both = f"dv-key-p384,{DUMMY_KEY['name']}"
+    assert "needs the version-2 private-key envelope" in _refused(cp.REQUIRED_KEY_SUITES, both)
+    assert "leaves out dv-key-p384" in _refused(cp.REQUIRED_KEY_SUITES, DUMMY_KEY["name"])
+    monkeypatch.setattr(cp, "ENVELOPE_V2_WRITER", True)
+    assert _refused(cp.REQUIRED_KEY_SUITES, both) == ""
+    assert (ROOT / "app" / "core" / "crypto_policy.py").read_bytes() == source
+
+
+# --------------------------------------------------------------------------- read and reported only
+
+def _imports_of_the_policy(path: Path):
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import) and any(a.name == "app.core.crypto_policy" for a in node.names):
+            yield node.lineno
+        elif isinstance(node, ast.ImportFrom) and (
+                node.module == "app.core.crypto_policy"
+                or (node.module == "app.core" and any(a.name == "crypto_policy" for a in node.names))):
+            yield node.lineno
+
+
+def test_no_module_reads_the_policy_to_choose_what_to_write():
+    """In this release the settings are checked and reported only: the settings registry loads the module by name,
+    and nothing imports it. A writer that reads it belongs to the release that makes them take effect."""
+    found = [f"{p.relative_to(ROOT).as_posix()}:{line}" for p in sorted((ROOT / "app").rglob("*.py"))
+             if "__pycache__" not in p.parts for line in _imports_of_the_policy(p)]
+    assert not found, found
+    probe = ROOT / "tests" / "test_crypto_policy.py"
+    assert list(_imports_of_the_policy(probe)), "the scan sees an import of the policy"
+
+
+# --------------------------------------------------------------------------- config, .env.example, dockvault.py
+
+def test_the_settings_are_configured_documented_and_written_and_kept_by_the_tool(monkeypatch):
+    dv = _dockvault()
+    monkeypatch.setattr(dv, "tighten_secret_file", lambda _path: True)
+    example = (ROOT / ".env.example").read_text(encoding="utf-8")
+    assert {f for f in Settings.model_fields if f.startswith("crypto_")} == set(cp.KEYS)
+    assert [cfg for cfg, _name, _default in dv.CRYPTO_ENV_KEYS] == list(cp.KEYS)
+    for cfg, name, default in dv.CRYPTO_ENV_KEYS:
+        assert name == cfg.upper()
+        field_default = Settings.model_fields[cfg].default
+        assert default == ENV_DEFAULTS[cfg] == (str(field_default).lower() if isinstance(field_default, bool)
+                                                else str(field_default)), cfg
+        assert example.count(f"\n# {name}={default}\n") == 1, name
+    given = {"CRYPTO_PROFILE": "cnsa2", "CRYPTO_MIN_WRAP_SUITE": "p384-v1", "CRYPTO_ENVELOPE_KDF_COST": "900000",
+             "CRYPTO_PQ_VAULT_OPT_IN": "admins-only"}
+    lines = dv.build_env_lines({**dv.new_set_config(given, "prefix-1", "dep-1"), "server_name": "localhost"})
+    written = dv.parse_env("\n".join(lines))
+    assert {k: written.get(k) for k in given} == given
+    names = {name for _cfg, name, _default in dv.CRYPTO_ENV_KEYS}
+    assert not [k for k in names if k in written and k not in given]
+    for kept in ({}, {name: default for _cfg, name, default in dv.CRYPTO_ENV_KEYS}):
+        plain = dv.build_env_lines({**dv.new_set_config(kept, "prefix-1", "dep-1"), "server_name": "localhost"})
+        assert not [line for line in plain if line.split("=")[0] in names]
+
+
+def test_the_env_example_says_they_take_effect_with_the_post_quantum_writer():
+    example = (ROOT / ".env.example").read_text(encoding="utf-8")
+    section = example[example.index("# Crypto policy."):]
+    assert "They take effect with the post-quantum writer" in section
+    assert "none of them changes what the vault writes" in section
+
+
+def _status(monkeypatch, tmp_path, dv, env):
+    printed = []
+    monkeypatch.setattr("builtins.print", lambda *a, **k: printed.append(" ".join(str(x) for x in a)))
+    tool = dv.DockVault.__new__(dv.DockVault)
+    tool.pal = types.SimpleNamespace(paint=lambda text, colour=None: "%s|%s" % (colour, text))
+    tool.root = str(tmp_path)
+    (tmp_path / ".env").write_text("COMPOSE_PROFILES=combined\n", encoding="utf-8")
+    monkeypatch.setattr(tool, "_load_env", lambda: dict(env, ALLOWED_HOSTS="vault.example.com"))
+    monkeypatch.setattr(tool, "_run_dc", lambda *a, **k: None)
+    monkeypatch.setattr(tool, "_passkey_addresses", lambda: None)
+    monkeypatch.setattr(dv, "cert_self_issued", lambda path: False)
+    monkeypatch.setattr(dv, "docker_available", lambda: (True, ""))
+    tool._print_status("combined")
+    return [line.split("|", 1) for line in printed if "|" in line and "Crypto policy" in line]
+
+
+def test_status_says_nothing_of_the_policy_when_env_sets_none_of_it(monkeypatch, tmp_path):
+    assert _status(monkeypatch, tmp_path, _dockvault(), {}) == []
+
+
+def test_status_says_which_lines_env_sets_and_that_they_are_reported_only(monkeypatch, tmp_path):
+    lines = _status(monkeypatch, tmp_path, _dockvault(), {"CRYPTO_PROFILE": "cnsa2", "CRYPTO_REWRAP": "off"})
+    assert lines == [["grey", "  Crypto policy: set in .env: CRYPTO_REWRAP=off, CRYPTO_PROFILE=cnsa2. Checked and "
+                              "reported only in this release: they take effect with the post-quantum writer."]]
+
+
+def test_status_says_in_red_a_switch_the_vault_refuses_to_start_with(monkeypatch, tmp_path):
+    lines = _status(monkeypatch, tmp_path, _dockvault(), {"CRYPTO_REWRAP": "on-unlock"})
+    assert lines[0] == ["red", "  Crypto policy: CRYPTO_REWRAP=on-unlock in .env is not a value this release takes "
+                               "(off): the vault refuses to start with it."]
+    assert lines[1][0] == "grey" and len(lines) == 2
+
+
+@pytest.mark.parametrize("name", sorted(_dockvault().CRYPTO_STATUS_CHOICES))
+def test_the_switch_values_status_takes_are_the_ones_the_vault_starts_with(name):
+    dv = _dockvault()
+    key = name.lower()
+    spec = reg.spec_for(key)
+    candidates = {"", "x", "Off", "off", "true", "false", "False", "0", "1", "yes", "no", *map(str, spec.choices)}
+    for raw in sorted(candidates):
+        said_red = any(colour == "red" for _text, colour in dv.crypto_policy_status_lines({name: raw}))
+        if spec.kind == "bool":
+            try:
+                value = Settings(**{key: raw}).model_dump()[key]
+            except Exception:
+                value = None
+            vault_takes = value is not None and _refused(key, value) == ""
+        else:
+            vault_takes = _refused(key, raw) == ""
+        assert said_red == (not vault_takes), (name, raw)

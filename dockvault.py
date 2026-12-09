@@ -1136,6 +1136,56 @@ def sftp_kex_status_line(env, profiles):
     return SFTP_KEX_STATUS_WORDS[str(env.get("SFTP_KEX_POLICY") or "default").strip().lower()]
 
 
+# The crypto policy (app/core/crypto_policy.py), set only in .env (see .env.example), as (config key, .env name, the
+# vault's default): written only when they differ from the default, and kept across a fresh volume set. In this
+# release the vault checks and reports them, and nothing else: they take effect with the post-quantum writer.
+CRYPTO_ENV_KEYS = (
+    ("crypto_allowed_suites", "CRYPTO_ALLOWED_SUITES", "default"),
+    ("crypto_preferred_wrap_suite", "CRYPTO_PREFERRED_WRAP_SUITE", "p384-v2"),
+    ("crypto_min_wrap_suite", "CRYPTO_MIN_WRAP_SUITE", "p384-v2"),
+    ("crypto_require_pq_for_new_vaults", "CRYPTO_REQUIRE_PQ_FOR_NEW_VAULTS", "false"),
+    ("crypto_rewrap", "CRYPTO_REWRAP", "off"),
+    ("crypto_required_key_suites", "CRYPTO_REQUIRED_KEY_SUITES", "default"),
+    ("crypto_envelope_kdf_cost", "CRYPTO_ENVELOPE_KDF_COST", "600000"),
+    ("crypto_pq_experimental", "CRYPTO_PQ_EXPERIMENTAL", "off"),
+    ("crypto_pq_vault_opt_in", "CRYPTO_PQ_VAULT_OPT_IN", "owners-and-admins"),
+    ("crypto_profile", "CRYPTO_PROFILE", "default"),
+)
+# The values of the crypto policy's switches this release starts with: any other refuses to start. The suite names,
+# the wrap levels and the work factor the vault checks against its suite registry (docs/crypto-suites.json) itself.
+CRYPTO_STATUS_CHOICES = {
+    "CRYPTO_REQUIRE_PQ_FOR_NEW_VAULTS": ("false",),
+    "CRYPTO_REWRAP": ("off",),
+    "CRYPTO_PQ_EXPERIMENTAL": ("off",),
+    "CRYPTO_PQ_VAULT_OPT_IN": ("owners-and-admins", "admins-only"),
+    "CRYPTO_PROFILE": ("default", "cnsa2"),
+}
+# What a switch read as false may be written as in .env (the vault reads a true or false value so, in any case).
+_CRYPTO_FALSE = ("false", "0", "no", "off", "f", "n")
+
+
+def crypto_policy_status_lines(env):
+    """What status says about the crypto policy, as [(text, colour)]: nothing when .env sets none of it; a red line
+    for each switch set to a value this release refuses to start with; then which lines .env sets, and that they are
+    checked and reported only. Pure: ``env`` is the parsed .env."""
+    env = env or {}
+    named = [(name, str(env.get(name) or "").strip()) for _cfg, name, _default in CRYPTO_ENV_KEYS if name in env]
+    if not named:
+        return []
+    lines = []
+    for name, value in named:
+        choices = CRYPTO_STATUS_CHOICES.get(name)
+        if choices is None:
+            continue
+        taken = value.lower() in _CRYPTO_FALSE if choices == ("false",) else value in choices
+        if not taken:
+            lines.append(("%s=%s in .env is not a value this release takes (%s): the vault refuses to start with "
+                          "it." % (name, value, ", ".join(choices)), "red"))
+    lines.append(("set in .env: %s. Checked and reported only in this release: they take effect with the "
+                  "post-quantum writer." % ", ".join("%s=%s" % pair for pair in named), "grey"))
+    return lines
+
+
 
 def admin_surface_status_line(env):
     """What status says about how the vault serves its administration, as (text, colour), or None for the default
@@ -1368,6 +1418,10 @@ def build_env_lines(cfg):
         bare("ADMIN_HOST_PORT", _admin_host)
     # And how much container output Docker keeps, same rule.
     for _cfg_key, _env_name, _default in CONTAINER_LOG_ENV_KEYS:
+        if str(cfg.get(_cfg_key) or "").strip() not in ("", _default):
+            bare(_env_name, str(cfg[_cfg_key]).strip())
+    # And the crypto policy, same rule.
+    for _cfg_key, _env_name, _default in CRYPTO_ENV_KEYS:
         if str(cfg.get(_cfg_key) or "").strip() not in ("", _default):
             bare(_env_name, str(cfg[_cfg_key]).strip())
     # A dedicated pepper for account-invitation token hashes. Always written so invitation hashes are
@@ -3238,6 +3292,9 @@ def new_set_config(current_env, new_prefix, new_id):
            for cfg_key, env_name, _default in ADMIN_SURFACE_ENV_KEYS},
         # And the port on this host the administration on demand is published on.
         "admin_host_port": (current_env.get("ADMIN_HOST_PORT") or "").strip() or None,
+        # And the crypto policy.
+        **{cfg_key: (current_env.get(env_name) or "").strip() or None
+           for cfg_key, env_name, _default in CRYPTO_ENV_KEYS},
         "invite_token_pepper": (current_env.get("INVITE_TOKEN_PEPPER") or "").strip() or gen_hex(32),
         # A new set is new data: its audit fingerprints get a key of their own, and so does its audit chain.
         "audit_fingerprint_key": gen_hex(32),
@@ -6874,6 +6931,8 @@ class DockVault:
             running = self._admin_status_quietly() if admin_on_demand(admin) else None
             if running:
                 print(pal.paint("  Administration now: " + running[0], running[1]))
+        for crypto_text, crypto_colour in crypto_policy_status_lines(env):
+            print(pal.paint("  Crypto policy: " + crypto_text, crypto_colour))
         try:
             self._run_dc("ps", capture=False, timeout=30)
         except (OSError, subprocess.SubprocessError):

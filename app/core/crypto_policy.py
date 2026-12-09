@@ -1,0 +1,365 @@
+"""The deployment's crypto policy: ten settings that only .env sets, checked against the suite registry.
+
+Each setting is registered with the settings registry (app/core/settings_registry.py), at level advanced, in the
+group ``crypto_policy``: the panel lists it with the value in force, SETTINGS_LOCKED_KEYS can name it or the group,
+and a value this module refuses stops the start, naming the .env line, as every registered setting's does.
+
+    CRYPTO_ALLOWED_SUITES              the suites the vault may write: ``default`` (every preferred and allowed suite
+                                       of the registry), or a comma list of suite names.
+    CRYPTO_PREFERRED_WRAP_SUITE        the wrap level writers choose, a name in the registry's ordered list of wrap
+                                       levels (``wrap_order``). Default p384-v2, the version-2 P-384 wraps.
+    CRYPTO_MIN_WRAP_SUITE              the lowest wrap level a new wrap may be written at, a name in the same list,
+                                       never above the preferred one. Default p384-v2.
+    CRYPTO_REQUIRE_PQ_FOR_NEW_VAULTS   true or false; true is refused while no post-quantum wrap level is usable.
+    CRYPTO_REWRAP                      off; on-unlock and admin-run are refused: this release has no re-wrap job.
+    CRYPTO_REQUIRED_KEY_SUITES         the key types every member's client holds: ``default`` (the registry's
+                                       preferred key types), or a comma list. One beyond those is refused while the
+                                       version-2 private-key envelope has no writer.
+    CRYPTO_ENVELOPE_KDF_COST           the work factor for new version-2 private-key envelopes, never below the
+                                       registry's writer floor (the iterations of the preferred envelope-kdf suite).
+    CRYPTO_PQ_EXPERIMENTAL             off or allow; allow is refused while the version-2 envelope has no writer and
+                                       signed key bundles are not on.
+    CRYPTO_PQ_VAULT_OPT_IN             owners-and-admins or admins-only: who may turn the experimental wraps on for a
+                                       vault.
+    CRYPTO_PROFILE                     default or cnsa2.
+
+In this release the settings are checked and reported, and nothing else: no writer, route or stored value reads
+them. They take effect with the post-quantum writer. ``current()`` gives their values in force, resolved against
+the registry, and ``report()`` the same as plain data for a report.
+
+Every rule reads the registry this module holds (REGISTRY), never a list of its own, so a suite or a wrap level
+added to the registry file is taken here with no change to this module.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Optional, Tuple
+
+from app.core import crypto_suites
+from app.core import settings_registry as registry
+
+# The registry the rules read. A test may give this module another one.
+REGISTRY = crypto_suites.REGISTRY
+
+# What this build can write beyond what the registry says. A release that ships one turns it on here, in the same
+# change that ships it.
+ENVELOPE_V2_WRITER = False
+SIGNED_KEY_BUNDLES = False
+
+# Whether anything reads these settings to choose what to write. Not in this release.
+IN_EFFECT = False
+
+GROUP = "crypto_policy"
+SINCE = "0.38.0"
+
+ALLOWED_SUITES = "crypto_allowed_suites"
+PREFERRED_WRAP_SUITE = "crypto_preferred_wrap_suite"
+MIN_WRAP_SUITE = "crypto_min_wrap_suite"
+REQUIRE_PQ_FOR_NEW_VAULTS = "crypto_require_pq_for_new_vaults"
+REWRAP = "crypto_rewrap"
+REQUIRED_KEY_SUITES = "crypto_required_key_suites"
+ENVELOPE_KDF_COST = "crypto_envelope_kdf_cost"
+PQ_EXPERIMENTAL = "crypto_pq_experimental"
+PQ_VAULT_OPT_IN = "crypto_pq_vault_opt_in"
+PROFILE = "crypto_profile"
+
+KEYS: tuple = (ALLOWED_SUITES, PREFERRED_WRAP_SUITE, MIN_WRAP_SUITE, REQUIRE_PQ_FOR_NEW_VAULTS, REWRAP,
+               REQUIRED_KEY_SUITES, ENVELOPE_KDF_COST, PQ_EXPERIMENTAL, PQ_VAULT_OPT_IN, PROFILE)
+
+# A list setting's value that stands for the registry's own choice.
+DEFAULT = "default"
+# The wrap level this build writes, the default of the preferred level and of the floor.
+DEFAULT_WRAP_LEVEL = "p384-v2"
+OFF = "off"
+REWRAP_CHOICES = (OFF, "on-unlock", "admin-run")
+ALLOW = "allow"
+PQ_EXPERIMENTAL_CHOICES = (OFF, ALLOW)
+PQ_VAULT_OPT_IN_CHOICES = ("owners-and-admins", "admins-only")
+PROFILE_CHOICES = ("default", "cnsa2")
+# The most work a new envelope may ask a browser for: about seventeen times the floor.
+KDF_COST_MAX = 10_000_000
+
+# The statuses a writer may choose.
+WRITABLE = ("preferred", "allowed")
+# The kinds the rules name: the key types, and the key derivation of a private-key envelope.
+KEY_KIND = "key"
+ENVELOPE_KDF_KIND = "envelope-kdf"
+
+
+def _registry():
+    return REGISTRY
+
+
+def _suites(kind: Optional[str] = None):
+    suites = _registry().suites
+    return tuple(s for s in suites if kind is None or s.kind == kind)
+
+
+def default_allowed() -> Tuple[str, ...]:
+    """What ``default`` allows: every preferred and allowed suite of the registry, in its order."""
+    return tuple(s.name for s in _suites() if s.status in WRITABLE)
+
+
+def default_key_suites() -> Tuple[str, ...]:
+    """What ``default`` requires: the registry's preferred key types."""
+    return tuple(s.name for s in _suites(KEY_KIND) if s.status == "preferred")
+
+
+def kdf_writer_floor() -> Optional[int]:
+    """The registry's floor for a new envelope's work factor: the iterations of the preferred envelope-kdf suite,
+    or None when the registry gives none."""
+    for s in _suites(ENVELOPE_KDF_KIND):
+        value = s.params.get("iterations")
+        if s.status == "preferred" and isinstance(value, int) and not isinstance(value, bool):
+            return value
+    return None
+
+
+def wrap_levels() -> Tuple[str, ...]:
+    return tuple(level.name for level in _registry().wrap_order)
+
+
+def pq_level_usable() -> bool:
+    """Whether a post-quantum wrap level could be written: every suite of it preferred or allowed."""
+    reg = _registry()
+    return any(level.post_quantum and all(reg.by_name(n).status in WRITABLE for n in level.suites)
+               for level in reg.wrap_order)
+
+
+def _named(value) -> Tuple[str, ...]:
+    return tuple(value) if isinstance(value, (list, tuple)) else ()
+
+
+def resolve_allowed(value) -> Tuple[str, ...]:
+    """The suites a value of CRYPTO_ALLOWED_SUITES names, ``default`` resolved."""
+    names = _named(value)
+    return default_allowed() if names == (DEFAULT,) else names
+
+
+def resolve_key_suites(value) -> Tuple[str, ...]:
+    """The key types a value of CRYPTO_REQUIRED_KEY_SUITES names, ``default`` resolved."""
+    names = _named(value)
+    return default_key_suites() if names == (DEFAULT,) else names
+
+
+# --------------------------------------------------------------------------- one setting at a time
+
+def _list_problem(key: str, value) -> Optional[str]:
+    names = _named(value)
+    if not names:
+        return f"{key} names no suite: give {DEFAULT}, or suite names separated by commas"
+    if DEFAULT in names and names != (DEFAULT,):
+        return f"{key}: {DEFAULT} stands alone, never beside suite names"
+    seen = set()
+    for name in names:
+        if name in seen:
+            return f"{key} names {name} twice"
+        seen.add(name)
+    return None
+
+
+def allowed_problem(value) -> Optional[str]:
+    """Why CRYPTO_ALLOWED_SUITES cannot be ``value``, or None."""
+    why = _list_problem(ALLOWED_SUITES, value)
+    if why is not None or _named(value) == (DEFAULT,):
+        return why
+    reg = _registry()
+    known = {s.name for s in reg.suites}
+    for name in _named(value):
+        if name not in known:
+            return f"{ALLOWED_SUITES}: {name} is not a suite of the registry"
+        status = reg.by_name(name).status
+        if status not in WRITABLE:
+            return (f"{ALLOWED_SUITES}: {name} is {status}, and only a preferred or allowed suite may be "
+                    "written")
+    for s in reg.suites:
+        if s.status == "preferred" and s.name not in _named(value):
+            return (f"{ALLOWED_SUITES} leaves out {s.name}, which this build writes for {s.kind}: a writer "
+                    "would have no suite of its own to choose")
+    return None
+
+
+def level_problem(key: str, value) -> Optional[str]:
+    """Why ``value`` names no wrap level, or None."""
+    if not isinstance(value, str) or value not in wrap_levels():
+        return f"{key} must name a wrap level of the registry: {', '.join(wrap_levels())}"
+    return None
+
+
+def preferred_level_problem(value) -> Optional[str]:
+    """Why CRYPTO_PREFERRED_WRAP_SUITE cannot be ``value``, or None: a level a writer cannot write is refused."""
+    why = level_problem(PREFERRED_WRAP_SUITE, value)
+    if why is not None:
+        return why
+    reg = _registry()
+    for name in reg.wrap_level(value).suites:
+        status = reg.by_name(name).status
+        if status not in WRITABLE:
+            return (f"{PREFERRED_WRAP_SUITE}: the level {value} holds {name}, which is {status}, and a writer "
+                    "writes only a preferred or allowed suite")
+    return None
+
+
+def min_level_problem(value) -> Optional[str]:
+    return level_problem(MIN_WRAP_SUITE, value)
+
+
+def require_pq_problem(value) -> Optional[str]:
+    if value is True and not pq_level_usable():
+        return (f"{REQUIRE_PQ_FOR_NEW_VAULTS} cannot be true: no post-quantum wrap level is usable in this "
+                "release, so no new vault could be made")
+    return None
+
+
+def rewrap_problem(value) -> Optional[str]:
+    if value != OFF:
+        return f"{REWRAP} can only be {OFF}: this release has no re-wrap job"
+    return None
+
+
+def key_suites_problem(value) -> Optional[str]:
+    """Why CRYPTO_REQUIRED_KEY_SUITES cannot be ``value``, or None."""
+    why = _list_problem(REQUIRED_KEY_SUITES, value)
+    if why is not None or _named(value) == (DEFAULT,):
+        return why
+    keys = {s.name: s for s in _suites(KEY_KIND)}
+    for name in _named(value):
+        if name not in keys:
+            return f"{REQUIRED_KEY_SUITES}: {name} is not a key type of the registry"
+        if not keys[name].usable:
+            return f"{REQUIRED_KEY_SUITES}: {name} is reserved, and nothing makes such a key"
+    for name in default_key_suites():
+        if name not in _named(value):
+            return f"{REQUIRED_KEY_SUITES} leaves out {name}, the key type every member holds"
+    extra = [n for n in _named(value) if n not in default_key_suites()]
+    if extra and not ENVELOPE_V2_WRITER:
+        return (f"{REQUIRED_KEY_SUITES}: {extra[0]} needs the version-2 private-key envelope, which this "
+                "release does not write")
+    return None
+
+
+def kdf_cost_problem(value) -> Optional[str]:
+    floor = kdf_writer_floor()
+    if floor is None:
+        return f"{ENVELOPE_KDF_COST}: the registry gives no writer floor to check it against"
+    if isinstance(value, int) and not isinstance(value, bool) and value < floor:
+        return f"{ENVELOPE_KDF_COST} must be at least {floor}, the registry's floor for a new envelope"
+    return None
+
+
+def pq_experimental_problem(value) -> Optional[str]:
+    if value == ALLOW and not (ENVELOPE_V2_WRITER and SIGNED_KEY_BUNDLES):
+        return (f"{PQ_EXPERIMENTAL} cannot be {ALLOW}: it needs the version-2 private-key envelope's writer and "
+                "signed key bundles, which this release does not have")
+    return None
+
+
+# --------------------------------------------------------------------------- the settings
+
+def _spec(key: str, kind: str, default, label: str, help: str, **kw) -> registry.SettingSpec:
+    # Advanced, beside the other settings only .env sets: few deployments change them.
+    return registry.register(registry.SettingSpec(
+        key=key, kind=kind, default=default, env=key, editable=registry.ENV_ONLY, lockable=True, group=GROUP,
+        label=label, help=help, since=SINCE, level=registry.ADVANCED, page=registry.MANAGED_PAGE,
+        step_up=registry.MANAGED_STEP_UP, **kw))
+
+
+_LATER = "Recorded and reported only in this release: it takes effect with the post-quantum writer."
+
+_spec(ALLOWED_SUITES, "list", [DEFAULT], "Suites the vault may write", validate=allowed_problem,
+      help=f"{DEFAULT}: every preferred and allowed suite of the registry. {_LATER}")
+_spec(PREFERRED_WRAP_SUITE, "str", DEFAULT_WRAP_LEVEL, "Wrap level new wraps use",
+      validate=preferred_level_problem, help=_LATER)
+_spec(MIN_WRAP_SUITE, "str", DEFAULT_WRAP_LEVEL, "Lowest wrap level for a new wrap", validate=min_level_problem,
+      help=f"Never above the preferred level. {_LATER}")
+_spec(REQUIRE_PQ_FOR_NEW_VAULTS, "bool", False, "New vaults need post-quantum wraps", validate=require_pq_problem,
+      help=f"Refused while no post-quantum wrap level is usable. {_LATER}")
+_spec(REWRAP, "enum", OFF, "Re-wrap existing keys", choices=REWRAP_CHOICES, validate=rewrap_problem,
+      help=f"Only off in this release. {_LATER}")
+_spec(REQUIRED_KEY_SUITES, "list", [DEFAULT], "Key types every member holds", validate=key_suites_problem,
+      help=f"{DEFAULT}: the registry's preferred key types. {_LATER}")
+_spec(ENVELOPE_KDF_COST, "int", 600000, "Work factor of a new key envelope", maximum=KDF_COST_MAX,
+      validate=kdf_cost_problem, unit="iterations",
+      help=f"Never below the registry's floor for a new envelope. {_LATER}")
+_spec(PQ_EXPERIMENTAL, "enum", OFF, "Experimental post-quantum wraps", choices=PQ_EXPERIMENTAL_CHOICES,
+      validate=pq_experimental_problem,
+      help=f"allow lets a vault opt in. Refused until the release that can write them. {_LATER}")
+_spec(PQ_VAULT_OPT_IN, "enum", "owners-and-admins", "Who may opt a vault in", choices=PQ_VAULT_OPT_IN_CHOICES,
+      help=_LATER)
+_spec(PROFILE, "enum", "default", "Crypto profile", choices=PROFILE_CHOICES, help=_LATER)
+
+
+@registry.register_contract(beyond_chain_inputs=True)
+def _contract(settings) -> list:
+    """What in .env makes the crypto policy settings contradict each other, in plain words. Each setting on its
+    own is checked by its spec; this checks them together, once each is valid."""
+    def value(key):
+        spec = registry.spec_for(key)
+        raw = registry._from_env(spec, getattr(settings, key, spec.default))
+        return None if registry.check_value(spec, raw) is not None else raw
+
+    problems = []
+    preferred, floor, allowed = value(PREFERRED_WRAP_SUITE), value(MIN_WRAP_SUITE), value(ALLOWED_SUITES)
+    reg = _registry()
+    if preferred is not None and floor is not None and reg.wrap_position(floor) > reg.wrap_position(preferred):
+        problems.append(f"CRYPTO_MIN_WRAP_SUITE ({floor}) is above CRYPTO_PREFERRED_WRAP_SUITE ({preferred}): "
+                        "a writer could write no new wrap")
+    if preferred is not None and allowed is not None:
+        left_out = [n for n in reg.wrap_level(preferred).suites if n not in resolve_allowed(allowed)]
+        if left_out:
+            problems.append(f"CRYPTO_PREFERRED_WRAP_SUITE ({preferred}) holds {left_out[0]}, which "
+                            "CRYPTO_ALLOWED_SUITES does not allow")
+    return problems
+
+
+# --------------------------------------------------------------------------- the values in force
+
+@dataclass(frozen=True)
+class Policy:
+    """The values in force, each list resolved against the registry. ``in_effect`` says whether anything reads
+    them to choose what to write."""
+    allowed_suites: Tuple[str, ...]
+    preferred_wrap_level: str
+    min_wrap_level: str
+    require_pq_for_new_vaults: bool
+    rewrap: str
+    required_key_suites: Tuple[str, ...]
+    envelope_kdf_cost: int
+    pq_experimental: str
+    pq_vault_opt_in: str
+    profile: str
+    in_effect: bool = IN_EFFECT
+
+
+def current() -> Policy:
+    """The crypto policy in force, as the settings registry resolves each setting."""
+    def get(key):
+        return registry.resolve(key)
+    return Policy(
+        allowed_suites=resolve_allowed(get(ALLOWED_SUITES)),
+        preferred_wrap_level=get(PREFERRED_WRAP_SUITE),
+        min_wrap_level=get(MIN_WRAP_SUITE),
+        require_pq_for_new_vaults=get(REQUIRE_PQ_FOR_NEW_VAULTS),
+        rewrap=get(REWRAP),
+        required_key_suites=resolve_key_suites(get(REQUIRED_KEY_SUITES)),
+        envelope_kdf_cost=get(ENVELOPE_KDF_COST),
+        pq_experimental=get(PQ_EXPERIMENTAL),
+        pq_vault_opt_in=get(PQ_VAULT_OPT_IN),
+        profile=get(PROFILE),
+        in_effect=IN_EFFECT,
+    )
+
+
+def report() -> dict:
+    """The policy in force as plain data, with the .env name of each setting and the value it was given."""
+    policy = current()
+    rows = {row["key"]: row for row in registry.describe(KEYS)}
+    return {
+        "in_effect": policy.in_effect,
+        "settings": [{"key": key, "env": key.upper(), "value": rows[key]["value"], "source": rows[key]["source"]}
+                     for key in KEYS],
+        "allowed_suites": list(policy.allowed_suites),
+        "required_key_suites": list(policy.required_key_suites),
+        "wrap_levels": list(wrap_levels()),
+        "envelope_kdf_floor": kdf_writer_floor(),
+    }

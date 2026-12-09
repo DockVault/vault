@@ -21,7 +21,7 @@ const CryptoSuites = (() => {
     const STATUSES = Object.freeze([
         'preferred', 'allowed', 'legacy-read-only', 'deprecated', 'disabled', 'experimental', 'reserved',
     ]);
-    const TOP_FIELDS = ['schema_version', 'about', 'kinds', 'suites'];
+    const TOP_FIELDS = ['schema_version', 'about', 'kinds', 'suites', 'wrap_order'];
     const KIND_FIELDS = ['name', 'single_writer', 'summary'];
     const SUITE_REQUIRED = ['id', 'name', 'kind', 'status', 'summary', 'components'];
     // How a wrap suite seals to its recipient's key (the Python reader says more).
@@ -29,6 +29,7 @@ const CryptoSuites = (() => {
     const SUITE_OPTIONAL = ['label', 'label_field', 'key_suite', 'body', 'params', 'source'];
     const COMPONENT_REQUIRED = ['role', 'alg'];
     const COMPONENT_FIELDS = ['role', 'alg', 'spec'];
+    const LEVEL_FIELDS = ['name', 'post_quantum', 'summary', 'suites'];
     const MAX_NAME_LENGTH = 64;
     const MAX_LABEL_LENGTH = 50;
 
@@ -213,11 +214,49 @@ const CryptoSuites = (() => {
         };
     }
 
-    function buildView(schemaVersion, kinds, suites) {
+    // The ordered list of wrap levels, lowest first (the Python reader says more). Each names wraps to a
+    // key, and each wrap is in one level at most.
+    function parseWrapOrder(data, suites) {
+        if (!Array.isArray(data)) fail('wrap_order must be a list');
+        const byName = new Map(suites.map(s => [s.name, s]));
+        const seenLevels = new Set();
+        const placed = new Map();
+        return Object.freeze(data.map((obj, index) => {
+            let where = `wrap_order[${index}]`;
+            fields(obj, where, LEVEL_FIELDS, LEVEL_FIELDS);
+            const name = text(obj.name, `${where}.name`);
+            if (!KIND.test(name)) fail(`${where}.name ${q(name)} is not a lowercase, hyphenated word`);
+            where = `wrap level ${q(name)}`;
+            if (seenLevels.has(name)) fail(`${where} is listed twice`);
+            seenLevels.add(name);
+            if (typeof obj.post_quantum !== 'boolean') fail(`${where}: post_quantum must be true or false`);
+            const summary = text(obj.summary, `${where}.summary`);
+            const names = obj.suites;
+            if (!Array.isArray(names) || names.length === 0) fail(`${where}.suites must be a non-empty list`);
+            for (const suiteName of names) {
+                const suite = typeof suiteName === 'string' && byName.has(suiteName) ? byName.get(suiteName) : null;
+                if (suite === null) fail(`${where}: ${q(suiteName)} is not a suite`);
+                if (!suite.kind.startsWith('wrap-') || suite.key_suite === null) {
+                    fail(`${where}: ${q(suiteName)} does not wrap to a key`);
+                }
+                if (placed.has(suiteName)) {
+                    fail(`${where}: ${q(suiteName)} is ranked in ${q(placed.get(suiteName))} too`);
+                }
+                placed.set(suiteName, name);
+            }
+            return Object.freeze({
+                name, post_quantum: obj.post_quantum, summary, suites: Object.freeze(names.slice()),
+            });
+        }));
+    }
+
+    function buildView(schemaVersion, kinds, suites, wrapOrder) {
         const kindsByName = new Map(kinds.map(k => [k.name, k]));
         const byId = new Map(suites.map(s => [s.id, s]));
         const byName = new Map(suites.map(s => [s.name, s]));
         const byLabel = new Map(suites.filter(s => s.label !== null).map(s => [s.label, s]));
+        const levels = new Map(wrapOrder.map(w => [w.name, w]));
+        const levelOf = new Map(wrapOrder.flatMap(w => w.suites.map(name => [name, w])));
         const lookup = (map, key) => {
             if (!map.has(key)) throw new RangeError(String(key));
             return map.get(key);
@@ -241,10 +280,19 @@ const CryptoSuites = (() => {
             ofKind,
             preferred,
             labels,
+            wrapOrder,
+            wrapLevel: name => lookup(levels, name),
+            // The place of a level in the ordered list, from 0, the lowest.
+            wrapPosition: name => wrapOrder.indexOf(lookup(levels, name)),
+            // The level a wrap suite ranks in, or null for a suite the list does not rank.
+            wrapLevelOf: name => (levelOf.has(name) ? levelOf.get(name) : null),
             canonical: () => ({
                 schema_version: schemaVersion,
                 kinds: kinds.map(k => ({ name: k.name, single_writer: k.single_writer, summary: k.summary })),
                 suites: suites.map(canonicalSuite),
+                wrap_order: wrapOrder.map(w => ({
+                    name: w.name, post_quantum: w.post_quantum, summary: w.summary, suites: w.suites.slice(),
+                })),
                 derived: Object.fromEntries(kinds.map(k => [k.name, {
                     preferred: preferred(k.name).map(s => s.name),
                     labels: labels(k.name).slice(),
@@ -313,7 +361,9 @@ const CryptoSuites = (() => {
             }
         }
 
-        return buildView(version, kinds, suites);
+        const wrapOrder = parseWrapOrder(data.wrap_order, suites);
+
+        return buildView(version, kinds, suites, wrapOrder);
     }
 
     // The registry this script was built with: docs/crypto-suites.json, copied byte for byte between
@@ -984,6 +1034,40 @@ const CryptoSuites = (() => {
       "components": [{"role": "signature", "alg": "ECDSA P-256 with SHA-256", "spec": "RFC 7518 section 3.4; FIPS 186-5"}, {"role": "hash", "alg": "SHA-256", "spec": "OpenID Connect Core 1.0: at_hash and c_hash"}],
       "params": {"jose_alg": "ES256"},
       "source": ["app/services/oidc_client.py"]
+    }
+  ],
+  "wrap_order": [
+    {
+      "name": "p384-v1", "post_quantum": false,
+      "summary": "First-generation P-384 wraps, read and never written. A default-labelled direct wrap ranks here.",
+      "suites": [
+        "dv-wrap-direct-default-label",
+        "dv-wrap-direct-p384-aeskw-v1",
+        "dv-wrap-team-p384-aeskw-v1",
+        "dv-wrap-teampriv-p384-gcm-v1"
+      ]
+    },
+    {
+      "name": "p384-v2", "post_quantum": false,
+      "summary": "Version-2 wraps to a P-384 key: a DVZ2 header, ECDH, HKDF and AES-256-GCM. What this build writes.",
+      "suites": [
+        "dv-wrap-direct-p384-gcm-v2",
+        "dv-wrap-team-p384-gcm-v2",
+        "dv-wrap-teampriv-p384-gcm-v2",
+        "dv-wrap-index-p384-gcm-v2",
+        "dv-wrap-linktoken-p384-gcm-v2"
+      ]
+    },
+    {
+      "name": "mlkem1024-p384-v3", "post_quantum": true,
+      "summary": "Reserved for the hybrid wraps to an ML-KEM-1024 and P-384 key. Nothing reads or writes them.",
+      "suites": [
+        "dv-wrap-direct-mlkem1024-p384-v3",
+        "dv-wrap-team-mlkem1024-p384-v3",
+        "dv-wrap-teampriv-mlkem1024-p384-v3",
+        "dv-wrap-index-mlkem1024-p384-v3",
+        "dv-wrap-linktoken-mlkem1024-p384-v3"
+      ]
     }
   ]
 }

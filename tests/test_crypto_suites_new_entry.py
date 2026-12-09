@@ -253,3 +253,21 @@ def test_a_generation_constant_whose_suite_lost_its_label_stops_the_key_wrap_vie
     done = _python(_build(tmp_path, data))
     assert done.returncode != 0
     assert "dv-wrap-direct-p384-aeskw-v1 has no label" in done.stderr, done.stderr[-2000:]
+
+
+DUMMY_LEVEL = {"name": "dummy-v9", "post_quantum": False, "summary": "A wrap level no build has, added only by a test.",
+               "suites": [DUMMY_WRAP["name"]]}
+
+
+def test_a_new_wrap_level_reaches_both_readers_in_its_place(tmp_path):
+    """A wrap level, and a suite ranked in it, are a change to the registry file alone: both readers rank it where
+    the file puts it, between the levels it is placed between."""
+    data = _shipped()
+    _place(data, DUMMY_WRAP)
+    data["wrap_order"].insert(2, copy.deepcopy(DUMMY_LEVEL))
+    tree = _build(tmp_path, data)
+    view = _python_view(tree)
+    names = [level["name"] for level in view["canonical"]["wrap_order"]]
+    assert names[2] == "dummy-v9" and len(names) == len(_shipped()["wrap_order"]) + 1
+    assert view["canonical"]["wrap_order"][2] == DUMMY_LEVEL
+    assert _browser_view(tree) == view["canonical"]

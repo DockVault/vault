@@ -11,7 +11,8 @@ writes. Each test here fails on a different way for them to drift apart:
   * an id, a name, a kind or a label that has shipped changes or disappears;
   * a suite in use comes to have another key type, other components, other params (a whole number
     among them) or another body, or goes back to reserved;
-  * a reserved entry comes to name other algorithms.
+  * a reserved entry comes to name other algorithms;
+  * the two readers rank the wrap levels differently, or a shipped level moves or changes its suites.
 
 The last three are what "never reused, never changes meaning" means in practice: PINNED below lists every
 entry, IN_USE the key type, components and params of every suite in use, BODIES how each wrap in use to a
@@ -330,6 +331,19 @@ WRAP_VIEW = {
     "wrap-index": ("NAME_INDEX_ALGOS", "NAME_INDEX_ALGO"),
 }
 
+# The ordered list of wrap levels as it shipped, lowest first: name -> (post_quantum, the suites it ranks). A floor
+# names a level by its place here, so the shipped levels keep their order and their suites; a new level is added
+# where it ranks, with a line of its own.
+WRAP_ORDER = {
+    "p384-v1": (False, ("dv-wrap-direct-default-label", "dv-wrap-direct-p384-aeskw-v1", "dv-wrap-team-p384-aeskw-v1",
+                        "dv-wrap-teampriv-p384-gcm-v1")),
+    "p384-v2": (False, ("dv-wrap-direct-p384-gcm-v2", "dv-wrap-team-p384-gcm-v2", "dv-wrap-teampriv-p384-gcm-v2",
+                        "dv-wrap-index-p384-gcm-v2", "dv-wrap-linktoken-p384-gcm-v2")),
+    "mlkem1024-p384-v3": (True, ("dv-wrap-direct-mlkem1024-p384-v3", "dv-wrap-team-mlkem1024-p384-v3",
+                                "dv-wrap-teampriv-mlkem1024-p384-v3", "dv-wrap-index-mlkem1024-p384-v3",
+                                "dv-wrap-linktoken-mlkem1024-p384-v3")),
+}
+
 
 def _shipped() -> dict:
     return json.loads(REGISTRY_FILE.read_text(encoding="utf-8"))
@@ -375,6 +389,7 @@ def test_the_python_view_is_the_file():
     assert view["schema_version"] == data["schema_version"]
     assert view["kinds"] == data["kinds"]
     assert view["suites"] == [_as_the_file_says(s) for s in data["suites"]]
+    assert view["wrap_order"] == data["wrap_order"]
 
 
 def test_the_derived_answers_follow_from_the_file():
@@ -584,3 +599,57 @@ def test_every_suite_in_use_has_its_meaning_pinned():
     in_use = {s.id for s in crypto_suites.REGISTRY.suites if s.usable}
     unpinned = sorted(in_use - set(IN_USE))
     assert not unpinned, f"pin the key type, components and params of these suites in IN_USE: {unpinned}"
+
+
+# =================================================================================================
+# The ordered list of wrap levels
+# =================================================================================================
+
+def _browser_order() -> list:
+    node = shutil.which("node")
+    assert node, "Node is required: the browser reader cannot be skipped into passing"
+    done = subprocess.run([node, str(HARNESS), "order"], capture_output=True, text=True, timeout=120,
+                          encoding="utf-8")
+    assert done.returncode == 0, done.stderr[-2000:]
+    return json.loads(done.stdout)
+
+
+def test_the_ordered_list_matches_in_both_readers_and_the_file():
+    """Each reader keeps the file's order, gives each level its place in it, and ranks each suite where the file
+    does: a reader that sorted, reversed or dropped a level would rank a floor differently from the other."""
+    r = crypto_suites.REGISTRY
+    file_order = [level["name"] for level in _shipped()["wrap_order"]]
+    python = [{"name": level.name, "position": r.wrap_position(level.name),
+               "ranked": [r.wrap_level_of(name).name for name in level.suites]} for level in r.wrap_order]
+    assert [level["name"] for level in python] == file_order
+    assert [level["position"] for level in python] == list(range(len(file_order)))
+    assert all(set(level["ranked"]) == {level["name"]} for level in python)
+    assert _browser_order() == python
+
+
+def test_the_shipped_wrap_levels_keep_their_order_and_their_suites():
+    now = [(level.name, (level.post_quantum, level.suites)) for level in crypto_suites.REGISTRY.wrap_order]
+    shipped = [(name, pinned) for name, pinned in now if name in WRAP_ORDER]
+    assert [name for name, _ in shipped] == list(WRAP_ORDER), "a shipped wrap level moved or disappeared"
+    for name, pinned in shipped:
+        assert pinned == WRAP_ORDER[name], f"the wrap level {name} changed: it was {WRAP_ORDER[name]}"
+    unpinned = sorted(name for name, _ in now if name not in WRAP_ORDER)
+    assert not unpinned, f"pin these wrap levels in WRAP_ORDER: {unpinned}"
+
+
+def test_every_wrap_to_a_key_is_ranked_in_one_level():
+    """Every suite that wraps to a key, in use or reserved, has a place in the list, so a floor can rank it."""
+    ranked = [name for level in crypto_suites.REGISTRY.wrap_order for name in level.suites]
+    wraps = [s.name for s in crypto_suites.REGISTRY.suites if s.kind.startswith("wrap-") and s.key_suite is not None]
+    assert sorted(ranked) == sorted(wraps)
+    assert len(set(ranked)) == len(ranked)
+
+
+def test_the_level_this_build_writes_holds_exactly_the_preferred_wraps_to_a_key():
+    r = crypto_suites.REGISTRY
+    preferred = {s.name for s in r.suites
+                 if s.kind.startswith("wrap-") and s.key_suite is not None and s.status == "preferred"}
+    written = [level for level in r.wrap_order if set(level.suites) == preferred]
+    assert [level.name for level in written] == ["p384-v2"]
+    assert not written[0].post_quantum
+    assert [level.name for level in r.wrap_order if level.post_quantum] == ["mlkem1024-p384-v3"]
