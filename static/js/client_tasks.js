@@ -30,7 +30,8 @@
  *   plaintext in the body;
  * - stops quietly, with nothing reported, when the lease is lost or held by another app (409 lease_lost or
  *   lease_held), and when the vault's team generation moved on (409 generation_old): the next sign-in takes it again;
- * - reports "done" when the handler returns; the server decides whether it is.
+ * - reports "done" when the handler returns; the server decides whether it is, and a "done" it does not bear out
+ *   counts as a failure there, like any other.
  *
  * What it knows is in ClientTasks.state(), and each change of it goes to ClientTasks.subscribe() listeners and to
  * a "dockvault:client-tasks" event on window (its detail the same state), for the views that show it
@@ -375,8 +376,14 @@ const ClientTasks = (() => {
                 await live();
                 const answer = await report({ state: 'done' });
                 const t = answer.task || {};
-                update(view, { status: answer.mismatch ? 'pending' : (t.state || 'done'), mismatch: !!answer.mismatch,
-                    itemsDone: t.items_done == null ? view.itemsDone : t.items_done });
+                const changes = { status: t.state || (answer.mismatch ? 'failed' : 'done'), mismatch: !!answer.mismatch,
+                    itemsDone: t.items_done == null ? view.itemsDone : t.items_done };
+                if (answer.mismatch) {
+                    // Set aside: a failure on the server, with its count and the mode now in force.
+                    Object.assign(changes, { attempts: t.attempts == null ? view.attempts + 1 : t.attempts,
+                        lastErrorCode: t.last_error_code || null, mode: t.mode || view.mode });
+                }
+                update(view, changes);
             } catch (err) {
                 if (err instanceof Stopped || stopped) {
                     update(view, { status: stopped || err.status });

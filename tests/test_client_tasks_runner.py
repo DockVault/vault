@@ -311,18 +311,21 @@ module.exports = async ({ ClientTasks, server }) => {
     assert all(b.get("generation") == 3 for _, p, b in requests if p.endswith("/progress"))
 
 
-def test_a_done_the_server_does_not_bear_out_leaves_the_task_pending(tmp_path):
+def test_a_done_the_server_does_not_bear_out_shows_as_the_failure_the_server_counted(tmp_path):
     out = _node(tmp_path, """
 module.exports = async ({ ClientTasks, server }) => {
     const s = server({ tasks: [%s], progress: (id, body) => (body.state === 'done'
-        ? { status: 200, data: { mismatch: true, task: { state: 'pending', items_done: 4 } } } : null) });
+        ? { status: 200, data: { mismatch: true, task: { state: 'failed', items_done: 4, attempts: 3,
+            last_error_code: 'done.not-borne-out', mode: 'background' } } } : null) });
     const runner = ClientTasks.createRunner({ handlers: [handler] });
     await runner.at('sign-in', { request: s.request });
     return runner.state();
 };
-""" % _task(cursor={"at": 4}))
+""" % _task(cursor={"at": 4}, mode="blocking", attempts=2))
     [task] = out["result"]["tasks"]
-    assert (task["status"], task["mismatch"]) == ("pending", True)
+    assert (task["status"], task["mismatch"], task["attempts"], task["lastErrorCode"]) == (
+        "failed", True, 3, "done.not-borne-out")
+    assert (task["mode"], task["dropped"], task["blocks"]) == ("background", "failures", False)
 
 
 # ---------------------------------------------------------------------------------- what a handler may send

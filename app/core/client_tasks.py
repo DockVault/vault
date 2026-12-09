@@ -44,9 +44,12 @@ starts the task (:func:`start_unit`). The person's app lists its units (:func:`m
 - A step on a vault carries the vault's team generation (``vaults.team_key_version``, the team keypair's epoch), in
   the same statement: an app that started on an older generation is refused even while it holds the lease.
 - A report is written only while its lease holds, in the same statement. A report of "done" is checked with
-  ``derive_done``: when the stored data says otherwise the report is set aside, the unit goes back to pending and
-  the audit log records ``client_task_progress_mismatch`` with counts only.
-- A failure counts on the row; a report that moves the items forward, or a verified "done", sets the count back.
+  ``derive_done``: when the stored data says otherwise the report is set aside, the audit log records
+  ``client_task_progress_mismatch`` with counts only, and the unit counts a failure (code
+  :data:`MISMATCH_CODE`), so a handler that keeps reporting a "done" the data does not bear out never holds the
+  person for ever.
+- A failure counts on the row; a "running" or "waiting" report that moves the items forward, or a verified "done",
+  sets the count back. The items done never go down: a smaller count is kept at the larger one.
   At ``MAX_FAILURES_IN_A_ROW`` a blocking task goes on in the background for that unit (``mode``), once, with
   ``client_task_dropped_to_background`` and one alert to the administrators, so it never stops the person working.
 
@@ -324,6 +327,8 @@ def contract_problems(tasks: Optional[Iterable[ClientTask]] = None,
 
 LEASE_SECONDS = 120
 MAX_FAILURES_IN_A_ROW = 3
+# The failure's code when an app reports "done" and the stored data does not bear it out.
+MISMATCH_CODE = "done.not-borne-out"
 # What an app may report. "skipped" and "cancelled" are the server's and an administrator's to set.
 REPORTED_STATES = ("running", "waiting", "failed", "done")
 FINISHED = ("done", "skipped", "cancelled")
@@ -584,9 +589,11 @@ def report(db, user, row, *, lease: str, state: str, cursor=None, items_done=Non
     if cursor is not None:
         values["cursor"] = cursor
     if items_done is not None:
-        values["items_done"] = items_done
-        # Items moved forward: a success, which sets the failures in a row back.
-        values["attempts"] = case((P.items_done < items_done, 0), else_=P.attempts)
+        # The items done never go down, and only a report of work under way that moves them forward is a success
+        # that sets the failures in a row back: a "done" is a success only once the stored data bears it out.
+        values["items_done"] = case((P.items_done < items_done, items_done), else_=P.items_done)
+        if state in ("running", "waiting"):
+            values["attempts"] = case((P.items_done < items_done, 0), else_=P.attempts)
     if items_total is not None:
         values["items_total"] = items_total
     if client_version is not None:
@@ -609,13 +616,16 @@ def report(db, user, row, *, lease: str, state: str, cursor=None, items_done=Non
             row.lease_holder = row.lease_until = None
             _audit(db, user, "client_task_completed", row, task, count=row.items_done, total=row.items_total)
         else:
-            # The stored data says the unit is not done: the report is set aside, and the unit waits again.
-            row.state = "pending"
+            # The stored data says the unit is not done: the report is set aside and counts as a failure, so the
+            # drop to the background after three in a row applies to it as to any other.
+            row.state, row.last_error_code = "failed", MISMATCH_CODE
+            row.attempts = (row.attempts or 0) + 1
             row.lease_holder = row.lease_until = None
             _audit(db, user, "client_task_progress_mismatch", row, task, status="failure", count=row.items_done,
                    total=row.items_total)
             answer["mismatch"] = True
-    elif state == "failed" and row.attempts >= MAX_FAILURES_IN_A_ROW and effective_mode(task, row) == BLOCKING:
+    if (row.state == "failed" and (state == "failed" or answer["mismatch"])
+            and row.attempts >= MAX_FAILURES_IN_A_ROW and effective_mode(task, row) == BLOCKING):
         row.mode = BACKGROUND
         _audit(db, user, "client_task_dropped_to_background", row, task, status="failure", attempts=row.attempts)
         answer["dropped_to_background"] = True

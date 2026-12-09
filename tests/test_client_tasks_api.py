@@ -304,10 +304,11 @@ def test_a_done_the_stored_data_does_not_bear_out_is_set_aside_and_recorded_with
     lease = _lease(world, ada, pid)[1]["lease"]
     assert _report(world, ada, pid, lease, "running", items_done=6)[1]["task"]["state"] == "running"
     status, answer = _report(world, ada, pid, lease, "done", items_done=7, items_total=9, cursor={"at": 7})
-    assert status == 200 and answer["mismatch"] is True and answer["task"]["state"] == "pending"
+    assert status == 200 and answer["mismatch"] is True and answer["task"]["state"] == "failed"
     assert stored.calls == [(ada, None)]
     row = _row(world, pid)
-    assert (row["state"], row["completed_at"], row["lease_holder"], row["lease_until"]) == ("pending", None, None, None)
+    assert (row["state"], row["completed_at"], row["lease_holder"], row["lease_until"]) == ("failed", None, None, None)
+    assert (row["attempts"], row["last_error_code"]) == (1, ct.MISMATCH_CODE)
     [mismatch] = _audit(world, "client_task_progress_mismatch")
     assert set(mismatch["details"]) <= {"key", "version", "vault_id", "count", "total"}
     assert (mismatch["details"]["count"], mismatch["details"]["total"]) == (7, 9)
@@ -384,6 +385,40 @@ def test_a_success_sets_the_failures_back_so_only_three_in_a_row_count(world, ca
     _fail(world, ada, pid)
     assert _row(world, pid)["mode"] is None and not _alerts(world)
     assert _fail(world, ada, pid)[1]["dropped_to_background"] is True
+
+
+def test_a_done_set_aside_three_times_in_a_row_moves_a_blocking_task_to_the_background(world, catalog, clock):
+    tasks, stored = catalog
+    ada = _person(world, "ada")
+    pid = _start(world, tasks["user"], user_id=ada)
+    for attempt in (1, 2, 3):
+        lease = _lease(world, ada, pid)[1]["lease"]
+        status, answer = _report(world, ada, pid, lease, "done", items_done=attempt)
+        assert status == 200 and answer["mismatch"] is True and _row(world, pid)["attempts"] == attempt
+        assert answer["dropped_to_background"] is (attempt == 3)
+    row = _row(world, pid)
+    assert (row["mode"], row["state"], row["last_error_code"]) == (ct.BACKGROUND, "failed", ct.MISMATCH_CODE)
+    assert len(_alerts(world)) == 1 and len(_audit(world, "client_task_dropped_to_background")) == 1
+    assert len(_audit(world, "client_task_progress_mismatch")) == 3
+
+
+def test_the_failures_go_back_only_when_work_under_way_moves_the_items_forward(world, catalog, clock):
+    tasks, stored = catalog
+    ada = _person(world, "ada")
+    pid = _start(world, tasks["user"], user_id=ada)
+    lease = _lease(world, ada, pid)[1]["lease"]
+    assert _report(world, ada, pid, lease, "running", items_done=2)[0] == 200
+    assert _report(world, ada, pid, lease, "failed", error_code="wrap.failed")[0] == 200
+    _fail(world, ada, pid)
+    lease = _lease(world, ada, pid)[1]["lease"]
+    # The same count again, and a smaller one, are not a success; the smaller one is not kept either.
+    assert _report(world, ada, pid, lease, "running", items_done=2)[0] == 200
+    assert _report(world, ada, pid, lease, "running", items_done=1)[0] == 200
+    assert (_row(world, pid)["attempts"], _row(world, pid)["items_done"]) == (2, 2)
+    # A "done" with more items that the stored data sets aside is a failure, not a success.
+    status, answer = _report(world, ada, pid, lease, "done", items_done=5)
+    assert answer["mismatch"] is True and answer["dropped_to_background"] is True
+    assert (_row(world, pid)["attempts"], _row(world, pid)["items_done"]) == (3, 5)
 
 
 def test_a_task_already_in_the_background_raises_nothing_when_it_fails(world, catalog, clock):

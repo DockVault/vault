@@ -261,7 +261,7 @@ def test_a_sign_in_that_ends_half_way_resumes_from_the_cursor_once_its_lease_ran
 # --------------------------------------------------------------------------- a false done, and the control
 
 
-def test_a_done_the_stored_data_does_not_bear_out_is_set_aside_and_the_task_holds_until_it_is_done(
+def test_a_done_the_stored_data_does_not_bear_out_is_set_aside_as_a_failure_and_the_task_runs_again(
         tmp_path, vault, tasks):
     w, clock, ada = vault
     made, stored = tasks
@@ -276,10 +276,13 @@ def test_a_done_the_stored_data_does_not_bear_out_is_set_aside_and_the_task_hold
     out.after = seen(ClientTaskViews, runner);
 """, "told")
     after = told["after"]["tasks"][0]
-    assert after["status"] == "pending" and after["blocks"] is True and told["after"]["view"] == "pending"
+    # Set aside as one failure of three: the person is held, with "Try again", until it is done or drops.
+    assert after["status"] == "failed" and after["blocks"] is True and told["after"]["view"] == "failed"
+    assert (after["attempts"], after["mode"]) == (1, "blocking")
     assert all(b is True for b in told["blocks"]) and told["blocks"]
     row = _row(w, pid)
-    assert row["state"] == "pending" and row["completed_at"] is None and row["lease_holder"] is None
+    assert row["state"] == "failed" and row["completed_at"] is None and row["lease_holder"] is None
+    assert (row["attempts"], row["last_error_code"]) == (1, "done.not-borne-out")
     assert len(_audit(w, "client_task_progress_mismatch")) == 1 and _audit(w, "client_task_completed") == []
 
     stored.done = True
