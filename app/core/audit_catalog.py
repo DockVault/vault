@@ -449,6 +449,9 @@ ACTIONS: Tuple[AuditAction, ...] = (
     AuditAction("tripwire_response_hit", "security", "Decoy value found in a response", "warning", automatic=True),
     AuditAction("tripwire_decoy_presented", "security", "Decoy value sent in a request", "warning", automatic=True),
     AuditAction("tripwire_self_test", "security", "Detection test run", "info", automatic=True),
+    # An administrator's change of a detector's mode to block, which this release does not offer: refused, nothing
+    # changed (app/core/tripwire.py). The setting, the value asked for and the refusal.
+    AuditAction("tripwire_mode_refused", "security", "Detector set to block refused", "notice"),
 
     # Compliance access: the auditor right, cases, what an auditor opens in one, legal holds, names revealed
     # outside a case, and the owner's notice. Rows carry ids, never names or the case's free text (which is

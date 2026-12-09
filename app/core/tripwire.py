@@ -28,6 +28,13 @@ detector or an unknown severity raises instead, so a test that emits a value it 
 
 A detector registers itself once with ``register(Detector(...))``: its stable id, the audit action it writes (one of
 ACTIONS), a label and one line saying what an alert from it usually means.
+
+Each detector of MODE_DETECTORS has a mode, a setting of the settings registry (app/core/settings_registry.py) on
+Settings, Activity and records, that ``mode(detector_id)`` reads: off (the detector does not run), observe (the
+default: it records each detection and lets the request go on) or block. Block is not available in this release: the
+panel refuses it, saying so, and records the attempt (MODE_REFUSED_ACTION); a .env line that sets it stops the start;
+a stored value of it is never in force. A change asks for a fixed step-up of its own (MODE_STEP_UP), and
+SETTINGS_LOCKED_KEYS can lock each mode at its .env value by its key, by the group MODE_GROUP, or by ``*``.
 """
 from __future__ import annotations
 
@@ -532,3 +539,101 @@ def _emit(detector_id, severity, evidence, strict: bool) -> Emitted:
         if outputs["email"] == DONE and not queued:
             outputs["email"] = SKIPPED
     return Emitted(outputs, refused, row_id, alert_id)
+
+
+# --------------------------------------------------------------------------- modes
+
+# What a detector does when it fires: off, it does not run; observe, it records each detection (emit) and lets the
+# request go on; block, it would stop the request too, which this release does not offer.
+OFF, OBSERVE, BLOCK = "off", "observe", "block"
+MODES = (OFF, OBSERVE, BLOCK)
+DEFAULT_MODE = OBSERVE
+# The refusal of block, in the panel (400) and at the start (a .env line that sets it).
+BLOCK_REFUSED = ("block is not available in this release: a detector is off, or observes (it records each detection, "
+                 "alerts the administrators and lets the request go on)")
+# The modes' group on Settings, Activity and records, which SETTINGS_LOCKED_KEYS can name to lock them all; the fixed
+# step-up a change of one asks for (app/core/second_factor_actions.py); the release they arrived in.
+MODE_GROUP = "tripwire"
+MODE_STEP_UP = "admin.detection.write"
+MODE_SINCE = "0.38.0"
+# The audit action a refused change of a mode to block writes (app/core/audit_catalog.py, "security").
+MODE_REFUSED_ACTION = "tripwire_mode_refused"
+
+# The detectors that have a mode, by id: (label, what it watches for, what observe lets through). Each has the setting
+# mode_key(id), a field of that name in app/core/config.py, its .env line in .env.example (the name upper-cased), and
+# that line kept by dockvault.py (DETECTION_ENV_KEYS).
+MODE_DETECTORS: Dict[str, Tuple[str, str, str]] = {
+    "response_hit": ("Decoy value in a response", "a response carries one of the decoys' values",
+                     "lets the response go out"),
+    "decoy_presented": ("Decoy value in a request", "a request sends one of the decoys' values",
+                        "lets the request go on"),
+}
+
+
+def mode_key(detector_id: str) -> str:
+    """The setting that holds the mode of the detector ``detector_id``, and the name of its field in
+    app/core/config.py (.env spells it upper-cased)."""
+    return "tripwire_mode_" + detector_id
+
+
+def _no_block(value) -> Optional[str]:
+    return BLOCK_REFUSED if value == BLOCK else None
+
+
+def _mode_help(detector_id: str) -> str:
+    _label, watches, lets = MODE_DETECTORS[detector_id]
+    return (f"What the detector does when {watches}: observe (the default) records each detection, alerts the "
+            f"administrators and {lets}; off stops the detector. block is not available in this release. Locked by "
+            f"SETTINGS_LOCKED_KEYS (this key, {MODE_GROUP} or *) at {mode_key(detector_id).upper()} in .env.")
+
+
+def mode(detector_id: str) -> str:
+    """The mode in force for the detector ``detector_id``, OFF or OBSERVE, from this process's copy of the settings: an
+    administrator's value unless SETTINGS_LOCKED_KEYS locks it, else the .env line, else observe. Never BLOCK in this
+    release. A detector with no mode (not in MODE_DETECTORS), or a copy that cannot be read, gives observe; in a test
+    run either raises instead."""
+    strict = _strict()
+    if not isinstance(detector_id, str) or detector_id not in MODE_DETECTORS:
+        if strict:
+            raise UnknownDetector(f"no detector has a mode as {_shown_key(detector_id)}")
+        return DEFAULT_MODE
+    try:
+        from app.core import settings_registry as registry
+        value = registry.resolve(mode_key(detector_id))
+    except Exception:  # noqa: BLE001 - a detector never fails the code it watches
+        if strict:
+            raise
+        return DEFAULT_MODE
+    return value if value in (OFF, OBSERVE) else DEFAULT_MODE
+
+
+def record_refused_mode(db, spec, value, why: str, user) -> None:
+    """Record a change of a detector's mode to block that the panel refused (setting_changes.REFUSAL_RECORDERS): an
+    audit row under MODE_REFUSED_ACTION, by the administrator who asked, naming the setting, the value asked for and
+    the refusal. Nothing for another setting or another value."""
+    if getattr(spec, "group", None) != MODE_GROUP or value != BLOCK:
+        return
+    from app.services.audit_logger import AuditLogger
+    AuditLogger(db).log_action(action=MODE_REFUSED_ACTION, status="failure", user=user, resource_type="setting",
+                               resource_id=spec.key, details={"key": spec.key, "new": value, "reason": why})
+
+
+def _register_modes() -> None:
+    """Each mode as a setting of the registry, and the record of a refused block. Safe to run again."""
+    from app.core import setting_changes
+    from app.core import settings_registry as registry
+    for detector_id, (label, _watches, _lets) in MODE_DETECTORS.items():
+        if not _ID.fullmatch(detector_id):
+            raise ValueError(f"{detector_id!r} is not a detector's id")
+        key = mode_key(detector_id)
+        if key in registry._SPECS:
+            continue
+        registry.register(registry.SettingSpec(
+            key=key, kind="enum", default=DEFAULT_MODE, env=key, choices=MODES, editable=registry.ADMIN,
+            lockable=True, validate=_no_block, group=MODE_GROUP, label=label, help=_mode_help(detector_id),
+            since=MODE_SINCE, level=registry.ADVANCED, page=registry.MANAGED_PAGE, step_up=MODE_STEP_UP))
+    if record_refused_mode not in setting_changes.REFUSAL_RECORDERS:
+        setting_changes.REFUSAL_RECORDERS.append(record_refused_mode)
+
+
+_register_modes()

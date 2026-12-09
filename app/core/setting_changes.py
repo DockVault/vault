@@ -66,6 +66,11 @@ APPLIED_ACTION = "setting_change_applied"
 # spec and the value asked for (None: the deployment's value) and returns a refusal in plain words, or None.
 CROSS_CHECKS: list = []
 
+# What records a change the panel refused (PUT /settings/managed/{key}), added by the modules whose refusals are worth
+# a record: each is given the session, the spec, the value asked for, the refusal and the administrator, and writes
+# what it keeps of a refusal of its own settings (it commits on its own), or nothing.
+REFUSAL_RECORDERS: list = []
+
 # The in-app notice's type, and the system email every administrator is sent.
 NOTICE_TYPE = "retention_change"
 EMAIL_ACTION = "retention_change"

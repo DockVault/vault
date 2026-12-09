@@ -381,6 +381,10 @@ DISCOVERY_ENV_KEYS = ("DIRECTORY_DISCOVERY", "SHARE_WITH_CONTACTS_ONLY", "DEFAUL
 # managing operator's) or personal. Setup does not ask for it; the value the current .env sets is kept, as written,
 # across a fresh volume set, and an install that never set it is written without it.
 PROFILE_ENV_KEYS = ("DEPLOYMENT_PROFILE",)
+# What each of the vault's detectors does when it fires (see .env.example, "Detection"): off, observe (the default) or
+# block, which the vault does not offer yet. Setup asks for none of them; each one the current .env sets is kept, as
+# written, across a fresh volume set, and an install that never set them is written without them.
+DETECTION_ENV_KEYS = ("TRIPWIRE_MODE_RESPONSE_HIT", "TRIPWIRE_MODE_DECOY_PRESENTED")
 # A size as Docker reads it (a number, then k/m/g/t/p, optionally "i" and "b"; decimal units).
 _LOG_SIZE = re.compile(r"^(\d+(?:\.\d+)?) ?([kmgtp])?i?b?$", re.IGNORECASE)
 _LOG_SIZE_UNITS = {None: 1, "k": 10 ** 3, "m": 10 ** 6, "g": 10 ** 9, "t": 10 ** 12, "p": 10 ** 15}
@@ -1382,6 +1386,12 @@ def build_env_lines(cfg):
     # generated derives the chain's key from ENCRYPTION_KEY until one is added here.
     if cfg.get("audit_chain_key"):
         bare("AUDIT_CHAIN_KEY", "'%s'" % cfg["audit_chain_key"])
+    # What each detector does when it fires: each value the .env before this one set, as it was written; none
+    # otherwise (observe).
+    for name in DETECTION_ENV_KEYS:
+        value = str(cfg.get(name.lower()) or "").strip()
+        if value:
+            bare(name, value)
     return lines
 
 
@@ -3276,6 +3286,9 @@ def new_set_config(current_env, new_prefix, new_id):
            if str(current_env.get(name) or "").strip()},
         # And the certificate authorities of a single sign-on provider inside the network.
         "sso_ca_bundle": (current_env.get("SSO_CA_BUNDLE") or "").strip() or None,
+        # And what each detector does when it fires, each value the current .env sets.
+        **{name.lower(): str(current_env[name]).strip() for name in DETECTION_ENV_KEYS
+           if str(current_env.get(name) or "").strip()},
     }
     return cfg
 

@@ -14,9 +14,9 @@ pytestmark = pytest.mark.ui
 COMPLIANCE_STEPS = ("Propose an auditor grant", "Approve or turn down an auditor grant", "Reconfirm your auditor right",
                     "Request a compliance case", "Approve, turn down or extend a compliance case",
                     "Export files from a compliance case", "Place a legal hold", "Confirm or release a legal hold")
-# The compliance steps and the nine other fixed step-ups (app/core/second_factor_actions.py, FIXED_STEP_UP_ACTIONS).
-FIXED_ROWS = len(COMPLIANCE_STEPS) + 9
-# Five of those nine, each with what the list says it asks for.
+# The compliance steps and the ten other fixed step-ups (app/core/second_factor_actions.py, FIXED_STEP_UP_ACTIONS).
+FIXED_ROWS = len(COMPLIANCE_STEPS) + 10
+# Five of those ten, each with what the list says it asks for.
 OTHER_STEPS = (("Extend a share or a link by more than a week", "Your second factor, when you have one"),
                ("Let a sign-in last longer", "Always: your password, and your second factor when you have one"),
                ("Change how people sign in", "Always: your password, and your second factor when you have one"),

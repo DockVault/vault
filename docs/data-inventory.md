@@ -885,3 +885,8 @@ Detection:
 - Emails (see [Email](#email)): "Security detection", to every active administrator, for a new alert: the
   detector, how severe, what it usually means, and a decoy's id, the method, the route, the status, the event and
   the count it saw. Its wording is fixed and it cannot be switched off.
+- What each detector does when it fires, a setting of Settings, Activity and records for each detector with a
+  mode (`TRIPWIRE_MODE_RESPONSE_HIT`, `TRIPWIRE_MODE_DECOY_PRESENTED`): off, observe (the default) or block, which
+  this release does not offer. A value an administrator sets is kept in `managed_settings` and its change in the
+  audit log, as for the other settings there. An administrator's attempt to set block is refused and recorded as
+  `tripwire_mode_refused` (security): the administrator, the setting, the value asked for and the refusal.

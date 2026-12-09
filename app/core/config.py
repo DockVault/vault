@@ -651,7 +651,13 @@ class Settings(BaseSettings):
         description="Admin password (encrypted)"
     )
     admin_email: str = Field(default="admin@example.com")
-    
+
+    # What each of the vault's detectors does when it fires (app/core/tripwire.py): off, observe (the default) or
+    # block, which this release does not offer (a line that sets it stops the start). An administrator's saved value
+    # (Settings, Activity and records) replaces it unless SETTINGS_LOCKED_KEYS names the key, the group tripwire or *.
+    tripwire_mode_response_hit: str = Field(default="observe")       # a decoy's value in a response
+    tripwire_mode_decoy_presented: str = Field(default="observe")    # a decoy's value sent in a request
+
     @validator('log_level')
     def validate_log_level(cls, v):
         """Validate log level."""
