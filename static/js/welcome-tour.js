@@ -130,7 +130,9 @@
     }
 
     // GET /account/plan, as the last slide says it: the vaults owned, the storage set aside for them (what the storage
-    // limit counts) and what they store, and the limits (null: no limit).
+    // limit counts) and what they store, and the limits (null: no limit). `storedLimit` is what the vaults may store
+    // where the answer tells it apart (stored_bytes_limit; absent or null: no more than the limits say): an
+    // administrator who makes vaults here with no limit while their uploads are held to the account's storage limit.
     function planOf(answer) {
         if (!answer || typeof answer !== 'object' || !answer.limits || !answer.use) return null;
         const plan = {
@@ -141,6 +143,7 @@
             stored: count(answer.use.stored_bytes),
             storageLimit: count(answer.limits.storage_bytes),
             counted: answer.stored_bytes_counted === true,
+            storedLimit: count(answer.stored_bytes_limit),
         };
         return (plan.vaults === null || plan.storage === null) ? null : plan;
     }
@@ -249,6 +252,15 @@
         if (!plan) return '';
         const vaults = plan.vaultLimit !== null;
         const storage = plan.storageLimit !== null;
+        // Vaults made here with no limit, but what they store held to the account's storage limit: said as My plan
+        // says it (static/js/account-pages.js), what is stored of that limit.
+        const storedLimit = plan.storedLimit !== null && plan.storedLimit !== undefined ? plan.storedLimit : null;
+        if (plan.exempt && storedLimit !== null) {
+            const known = plan.stored !== null && plan.stored !== undefined;
+            return 'You make vaults here with no storage or vault limit, but what your vaults store is held to your '
+                + 'storage limit' + (known ? ': ' + bytes(plan.stored) + ' of ' + bytes(storedLimit) + '.'
+                    : ' of ' + bytes(storedLimit) + '.');
+        }
         if (plan.exempt || (!vaults && !storage)) return 'No storage or vault limit applies to your account.';
         const v = plan.vaults + ' of ' + plan.vaultLimit + (plan.vaultLimit === 1 ? ' vault' : ' vaults');
         // The storage limit counts the space set aside for the vaults (each vault's size), not what they hold: said

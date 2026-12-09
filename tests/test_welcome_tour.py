@@ -940,7 +940,7 @@ out(cases);
         "share": {"people": True, "viewOnly": "view", "ends": True,
                   "tag": {"name": "Normal", "audience": "users", "viewOnly": "view", "ends": True}},
         "plan": {"exempt": False, "vaults": 2, "vaultLimit": 10, "storage": 4 * 1024 ** 3, "stored": 5860,
-                 "storageLimit": 50 * 1024 ** 3, "counted": False}, "findMe": None}
+                 "storageLimit": 50 * 1024 ** 3, "counted": False, "storedLimit": None}, "findMe": None}
     off = {"zeroKnowledge": False, "sftp": False, "sharing": False, "share": None, "fileLinks": False,
            "uploadLinks": False, "passkeys": False, "authenticator": False, "activity": False, "findMe": None}
     assert got["off"] == dict(off, plan=got["all"]["plan"])
@@ -983,6 +983,47 @@ out([say({ exempt: false, vaults: 1, vaultLimit: 1, storage: 512, stored: 0, sto
                    "Your plan: 0 of 5 vaults, and 0 B of 1 GB set aside for your vaults.", "",
                    # Where what the vaults store counts too, the larger is what is used, as My plan says it.
                    "Your plan: 2 of 3 vaults, and 1 GB of 2 GB used by your vaults."]
+
+
+HELD = "You make vaults here with no storage or vault limit, but what your vaults store is held to your storage limit"
+
+
+def test_an_administrator_whose_uploads_are_held_to_a_limit_is_told_it_as_my_plan_tells_it():
+    """GET /account/plan's stored_bytes_limit: on the administration of an on-demand deployment an administrator
+    makes vaults with no storage or vault limit, but with stored bytes counted what their vaults store is held to
+    their storage limit. The last slide says that limit and what is stored of it, as My plan draws the same answer
+    ("300 MB of 2 GB", tests/test_account_pages.py). With the key null, absent or not a size, it reads as before."""
+    got = _node("""
+const GB = 1024 ** 3, MB = 1024 ** 2;
+const told = { exempt: true, stored_bytes_counted: true, stored_bytes_limit: 2 * GB,
+               limits: { storage_bytes: null, vaults: null, file_size_bytes: 100 * MB },
+               use: { storage_bytes: GB, vaults: 1, stored_bytes: 300 * MB } };
+const read = async (answer) => {
+    arrange({}, null, { 'GET /account/plan': answer });
+    return (await T.readFeatures()).plan;
+};
+const say = async (answer) => T.planSentence(await read(answer));
+const like = (over) => Object.assign({}, told, over);
+const absent = like({});
+delete absent.stored_bytes_limit;
+const plan = await read(told);
+const person = { exempt: false, stored_bytes_counted: true, limits: { storage_bytes: 2 * GB, vaults: 3 },
+                 use: { storage_bytes: 256 * MB, vaults: 2, stored_bytes: GB } };
+out({ plan, said: T.planSentence(plan), slide: T.slides({ plan }).slice(-1)[0].text,
+      unknown: await say(like({ use: { storage_bytes: GB, vaults: 1, stored_bytes: null } })),
+      none: await say(like({ stored_bytes_limit: null })), absent: await say(absent),
+      notASize: [await say(like({ stored_bytes_limit: '2 GB' })), await say(like({ stored_bytes_limit: -1 }))],
+      person: [await say(Object.assign({ stored_bytes_limit: 2 * GB }, person)), await say(person)] });
+""")
+    assert got["plan"]["storedLimit"] == 2 * 1024 ** 3 and got["plan"]["exempt"] is True
+    assert got["said"] == HELD + ": 300 MB of 2 GB."
+    assert got["slide"] == "The bell tells you when your account changes. " + HELD + ": 300 MB of 2 GB."
+    assert got["unknown"] == HELD + " of 2 GB."
+    no_limit = "No storage or vault limit applies to your account."
+    assert got["none"] == no_limit and got["absent"] == no_limit, "no such limit told: as before"
+    assert got["notASize"] == [no_limit, no_limit]
+    assert got["person"] == ["Your plan: 2 of 3 vaults, and 1 GB of 2 GB used by your vaults."] * 2, \
+        "a person held to the limits answered reads them as before"
 
 
 def test_the_sharing_slide_names_the_switch_where_people_are_found_by_exact_username():
