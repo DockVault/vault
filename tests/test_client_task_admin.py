@@ -538,6 +538,18 @@ def test_cancelling_a_running_unit_clears_its_lease_and_the_person_is_no_longer_
 
 # ------------------------------------------------------------------------------------------------- the page
 
+def test_holding_a_unit_that_dropped_after_failing_counts_its_failures_again(world, page, tasks):
+    made, _done = tasks
+    bob = _person(world, "bob")
+    dropped = _unit(world, made["admin"], user_id=bob, state="failed", attempts=3, mode=ct.BACKGROUND,
+                    last_error_code="wrap.failed")
+    body = {"key": "test.admin", "version": 1, "unit_ids": [str(dropped)], "mode": "blocking"}
+    status, data, _raw, _h = _act(world, page, "/admin/client-tasks/mode", body)
+    assert status == 200 and data["changed"] == [str(dropped)]
+    row = _units(world)[dropped]
+    assert (row["mode"], row["attempts"], row["last_error_code"]) == (None, 0, "wrap.failed")
+
+
 def test_the_page_is_hidden_on_the_activity_page_until_the_app_has_a_handler():
     html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
     assert ('<button type="button" class="btn btn-secondary btn-sm act-client-tasks-btn"\n'

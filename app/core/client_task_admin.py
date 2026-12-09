@@ -360,6 +360,10 @@ def set_mode(db, actor, *, key, version, unit_ids, mode, now=None) -> dict:
         if ct.effective_mode(task, row) == chosen:
             continue
         row.mode = None if chosen == task.mode else chosen
+        if chosen == ct.BLOCKING:
+            # The administrator holds the person again: the failures in a row count again from none, or a unit that
+            # dropped after three would show as holding and never hold.
+            row.attempts = 0
         row.updated_at = when
         changed.append(str(row.id))
     if changed:
