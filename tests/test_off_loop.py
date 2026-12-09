@@ -5,7 +5,8 @@ request until it ended: finishing a large upload froze the server for seconds. r
 thread of its own pool and waits for it there, so the loop answers others meanwhile; and the work always runs
 to its end, whatever happens to the request, so a file and its row are written whole or not at all. Work on the
 request's database session that fails is rolled back in that thread, so a row lock it took is not held while the
-request handles the error. These run the helper on a real event loop (tests/_async_run.py) against work that
+request handles the error. The removal of a whole directory (a deleted vault's) runs the same way, in a lane of
+its own (run_removal_to_end). These run the helpers on a real event loop (tests/_async_run.py) against work that
 blocks for a set time.
 """
 import asyncio
@@ -535,3 +536,45 @@ def test_the_pool_size_reported_is_that_of_the_pool_in_use():
     """pool_size() says how many threads the pool run_to_end uses has: a test that sends more calls than that reads
     it. It stays true after the test above made a pool of its own for a raised ceiling and put the first one back."""
     assert off_loop.pool_size() == off_loop._executor()._max_workers
+
+
+def test_removals_run_in_a_lane_of_their_own_a_few_at_once_and_the_pools_work_is_not_kept_waiting():
+    """run_removal_to_end runs its work in threads of its own, at most REMOVAL_WORKERS at once (more wait their turn
+    there), never in the pool the short work beside the transfers needs: a burst of deletions of large vaults takes
+    none of that pool's threads, and work handed to run_to_end meanwhile is done at once."""
+    release = threading.Event()
+    lock = threading.Lock()
+    running, most, names = [0], [0], []
+    burst = off_loop.REMOVAL_WORKERS + 3
+
+    def removal():
+        with lock:
+            running[0] += 1
+            most[0] = max(most[0], running[0])
+            names.append(threading.current_thread().name)
+        try:
+            assert release.wait(10)
+        finally:
+            with lock:
+                running[0] -= 1
+        return "removed"
+
+    async def scenario():
+        removals = [asyncio.ensure_future(off_loop.run_removal_to_end(removal)) for _ in range(burst)]
+        await asyncio.sleep(0.3)
+        try:
+            short = await asyncio.wait_for(off_loop.run_to_end(lambda: threading.current_thread().name), timeout=3)
+        except asyncio.TimeoutError:
+            short = None
+        at_most = most[0]
+        release.set()
+        return short, at_most, await asyncio.gather(*removals)
+
+    try:
+        short, at_most, removed = run_coroutine(scenario(), timeout=60)
+    finally:
+        release.set()
+    assert removed == ["removed"] * burst
+    assert at_most == off_loop.REMOVAL_WORKERS == 4
+    assert names and all(name.startswith("removals") for name in names), names
+    assert short is not None and short.startswith("stored-bytes"), short

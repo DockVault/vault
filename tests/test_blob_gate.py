@@ -42,7 +42,7 @@ SECURE_DELETE = "secure_delete itself"
 CLASSIFIED = {
     ("app/services/vault_service.py", "VaultService._destroy_blobs"): (
         ["self.encrypted_storage.secure_delete", "blob.unlink", "blob.unlink"], GATE),
-    ("app/services/vault_service.py", "VaultService._destroy_vault_dir"): (["shutil.rmtree"], GATE),
+    ("app/services/vault_service.py", "VaultService.vault_dir_removal.remove"): (["shutil.rmtree"], GATE),
     ("app/api/api_server.py", "receiver_upload_chunk"): (["hash_path.unlink", "tmp_path.unlink"], STAGING),
     ("app/api/api_server.py", "receiver_complete_upload"): (["shutil.rmtree"] * 3, STAGING),
     ("app/api/api_server.py", "_sweep_orphaned_upload_chunks"): (["shutil.rmtree"], STAGING),
@@ -146,15 +146,57 @@ def test_the_committed_blob_destroyers_ask_the_kept_table_before_destroying():
     source = (ROOT / "app" / "services" / "vault_service.py").read_text(encoding="utf-8")
     tree = ast.parse(source)
     methods = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
-    for name, lookup in (("_destroy_blobs", "kept_rows"), ("_destroy_vault_dir", "vault_keeps")):
+    for name, lookup in (("_destroy_blobs", "kept_rows"), ("vault_dir_removal", "vault_keeps")):
         body = ast.unparse(methods[name])
         first_destroy = min(body.index(word) for word in ("secure_delete(", "unlink(", "rmtree(") if word in body)
         assert body.index(f"kept_tables.{lookup}(") < first_destroy, name
     # And every path that destroys a committed blob calls them: delete_file, the replacement's _remove_blobs,
     # the expiry sweep and the vault's deletion.
     for name, gate in (("delete_file", "_destroy_blobs("), ("_remove_blobs", "_destroy_blobs("),
-                       ("cleanup_expired_files", "_destroy_blobs("), ("delete_vault", "_destroy_vault_dir(")):
+                       ("cleanup_expired_files", "_destroy_blobs("), ("delete_vault", "_destroy_vault_dir("),
+                       ("_destroy_vault_dir", "self.vault_dir_removal(")):
         assert gate in ast.unparse(methods[name]), name
+    # The gate's second half (the removal) is made only once its first half has found nothing kept: every return
+    # before it returns None, and it is the one function given back.
+    gate = methods["vault_dir_removal"]
+    inner = [n for n in gate.body if isinstance(n, ast.FunctionDef)]
+    assert [n.name for n in inner] == ["remove"]
+    removal_returns = set(map(id, ast.walk(inner[0])))
+    returns = sorted((r.lineno, ast.unparse(r.value)) for r in ast.walk(gate)
+                     if isinstance(r, ast.Return) and id(r) not in removal_returns)
+    assert [value for _line, value in returns] == ["None", "None", "remove"], returns
+    assert gate.body[-1] is not inner[0] and returns[-1][0] == gate.body[-1].lineno
+
+
+# The callers outside the vault service that remove a deleted vault's directory, each through the gate and with no
+# destructive call of its own in its module (a call of its own would also be unclassified above): the server's
+# operator deleting a person, and the pruner's job over the directories deleted vaults left.
+GATED_CALLERS = {("app/core/deleted_vault_dirs.py", "sweep"): "._destroy_vault_dir(",
+                 ("app/core/host_accounts.py", "delete_person"): ".remove_vault_dir("}
+
+
+def test_the_callers_that_remove_a_deleted_vaults_directory_go_through_the_gate():
+    found = _all_calls()
+    for (rel, name), gate in GATED_CALLERS.items():
+        tree = ast.parse((ROOT / rel).read_text(encoding="utf-8"))
+        functions = {n.name: n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+        assert gate in ast.unparse(functions[name]), (rel, name)
+        assert not [k for k in found if k[0] == rel], (rel, [k for k in found if k[0] == rel])
+    source = (ROOT / "app" / "services" / "vault_service.py").read_text(encoding="utf-8")
+    methods = {n.name: n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.FunctionDef)}
+    assert "self._destroy_vault_dir(" in ast.unparse(methods["remove_vault_dir"])
+
+
+def test_the_delete_route_removes_its_vaults_directory_through_the_gate():
+    """The delete route asks the gate's first half and runs only what it gave back (off the event loop:
+    tests/test_off_loop_callers.py), with no destructive call of its own."""
+    tree = ast.parse((ROOT / "app" / "api" / "api_server.py").read_text(encoding="utf-8"))
+    route = [n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == "delete_vault"]
+    assert len(route) == 1
+    body = ast.unparse(route[0])
+    assert "removal = vault_service.vault_dir_removal(vault_id)" in body
+    assert "off_loop.run_removal_to_end(removal)" in body
+    assert not [k for k in _all_calls() if k[0] == "app/api/api_server.py" and k[1] == "delete_vault"]
 
 
 # --------------------------------------------------------------------------- the gate, driven
@@ -461,6 +503,33 @@ def test_delete_vault_removes_its_directory_through_the_gate(world, monkeypatch)
     world.service().delete_vault(world.vault.id, world.owner)
     assert asked == [str(world.vault.id)]
     assert not (world.root / str(world.vault.id)).exists()
+
+
+def test_the_gates_removal_needs_no_database_and_is_given_only_when_nothing_is_kept(world):
+    """vault_dir_removal asks the holds on the session and gives back a removal that uses no database (the delete
+    route runs it in a thread, after its transaction ended); when a hold keeps the vault it gives back nothing."""
+    world.blob()
+    vault_dir = world.root / str(world.vault.id)
+    world.db.add(m.LegalHoldVault(case_id=uuid.uuid4(), vault_id=world.vault.id, placed_by_username="a"))
+    world.db.commit()
+    assert world.service().vault_dir_removal(world.vault.id) is None
+    world.db.query(m.LegalHoldVault).delete()
+    world.db.commit()
+    svc = world.service()
+    removal = svc.vault_dir_removal(world.vault.id)
+
+    used = []
+
+    class _NoDatabase:
+        # Noted rather than raised: what reads the kept tables takes an error for "no database here".
+        def __getattr__(self, name):
+            used.append(name)
+            raise AttributeError(name)
+
+    svc.db = _NoDatabase()
+    assert removal() is True and not vault_dir.exists()
+    assert removal() is False, "a directory already gone is not removed twice"
+    assert used == [], f"the removal used the database: {used}"
 
 
 def test_when_the_vault_cannot_be_checked_its_directory_stays(world, monkeypatch):

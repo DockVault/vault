@@ -23183,12 +23183,27 @@ async def delete_vault(
         # Delete via the service so the on-disk encrypted blobs are removed too — the
         # route previously did a bare db.delete() that left {storage}/{vault_id}/ orphaned on
         # disk forever (disk-exhaustion DoS + broken secure-delete). The service re-checks
-        # owner-or-admin and cascade-deletes the DB rows.
-        vault_service.delete_vault(vault_id, current_user)
+        # owner-or-admin and deletes the DB rows, committed, in a few statements whatever the vault
+        # holds (VaultService.delete_vaults_rows_at_once, the database's cascades): through the ORM's
+        # cascades, a file at a time, a large vault's rows held the event loop for seconds.
+        vault_service.delete_vault_rows(vault_id, current_user)
 
+        # Recorded as soon as the rows are gone: what follows waits for the disk, and a request stopped while
+        # it waits still has its deletion recorded.
         audit_logger.log_vault_deleted(
             vault_id, vault_name, current_user, get_client_ip(request)
         )
+
+        # Then {storage}/{vault_id}, through the legal holds' gate: its check here, on this session, and the
+        # removal, which goes through every file of the vault, off the event loop (app/core/off_loop.py), or a
+        # large vault's removal would hold every other request of this process until it ended. The check's read
+        # transaction ends first, so the request holds no connection while it waits. The reply comes once the
+        # directory is gone; one a stop or a failure leaves, the pruner removes later
+        # (app/core/deleted_vault_dirs.py).
+        removal = vault_service.vault_dir_removal(vault_id)
+        db.rollback()
+        if removal is not None:
+            await off_loop.run_removal_to_end(removal)
 
         return {"message": f"Vault {vault_name} deleted successfully" if vault_name
                 else "Vault deleted successfully"}

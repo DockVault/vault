@@ -1180,19 +1180,28 @@ class VaultService:
     
     def delete_vault(self, vault_id: uuid.UUID, user: User):
         """
-        Delete a vault and all its contents.
-        
+        Delete a vault and all its contents: its rows (delete_vault_rows), then its directory through the
+        gate (_destroy_vault_dir). The delete route does the two apart, so that the directory's removal
+        runs off the event loop (VaultService.vault_dir_removal).
+
         Args:
             vault_id: Vault UUID
             user: User performing deletion
         """
+        self.delete_vault_rows(vault_id, user)
+        self._destroy_vault_dir(vault_id)
+
+    def delete_vault_rows(self, vault_id: uuid.UUID, user: User) -> None:
+        """delete_vault's rows: the vault and everything it holds, in a few statements
+        (delete_vaults_rows_at_once), committed. The vault's directory stays for the caller to remove
+        through the gate, after the commit."""
         vault = self.db.query(Vault).filter(Vault.id == vault_id).first()
         
         if not vault:
             raise VaultNotFoundError(f"Vault not found: {vault_id}")
         
         # Owner-or-admin deletion — a read-only / shared member must not delete. NOTE:
-        # the sole caller (the delete route) runs get_vault() first, which gates READ with no
+        # the delete route runs get_vault() first, which gates READ with no
         # admin special-case, so a non-member admin is already blocked upstream; this admin arm
         # covers an admin who is a member. Fails closed.
         from app.core.admin_power import acts_as_admin
@@ -1204,28 +1213,32 @@ class VaultService:
         # FAILED commit would zombify the whole vault (rows survive, files gone). After a successful
         # commit the dir is safely orphaned and best-effort removed. The database refuses to delete a
         # vault a legal hold keeps anything of (app/core/kept_tables.py); the directory's removal
-        # checks it again.
-        kept_tables.mark_deletes(self.db, "deleted", user)
-        self.db.delete(vault)
+        # checks it again. In a few statements, not through the ORM's cascades, which load and delete
+        # the vault's files and folders a row at a time: seconds for every few thousand files, all of
+        # them on the event loop of the request that deletes it.
+        self.delete_vaults_rows_at_once([vault_id], user)
         self.db.commit()
-        self._destroy_vault_dir(vault_id)
 
     def delete_vaults_rows_at_once(self, vault_ids, actor) -> None:
         """The rows of ``vault_ids`` and everything they hold, in the caller's transaction and in three statements:
         their files, their folders, then the vaults, with the rest (members and their keys, links, shares, upload
         links, grants, favourites, unfinished uploads) by the database's own cascades, which every table that names
-        a vault, a folder or a file has. delete_vault deletes the same rows through the ORM's cascades, a file at a
-        time, which takes seconds for every few thousand files (tests/test_host_accounts.py compares the two table
-        by table). Deleted as by ``actor`` (an account, or a name: what a kept row records, kept_tables.mark_deletes);
-        a legal hold refuses it as it refuses delete_vault (the vaults trigger). Nothing on the disk: once the caller
-        has committed, it removes each vault's directory with remove_vault_dir. For the server's operator deleting a
-        person with their data (app/core/host_accounts.py). The session holds nothing of these vaults afterwards."""
+        a vault, a folder or a file has. The ORM's cascades (the Vault object deleted from a session) delete the same
+        rows, a file at a time, which takes seconds for every few thousand files (tests/test_vault_rows_deleted_alike.py
+        and its PostgreSQL twin compare the two row by row). Deleted as by ``actor`` (an account, or a name: what a
+        kept row records, kept_tables.mark_deletes); a legal hold refuses it (the vaults trigger, as the statement
+        runs). Nothing on the disk: once the caller has committed, it removes each vault's directory with
+        remove_vault_dir, or through vault_dir_removal. For the deletion of a vault (delete_vault_rows) and the
+        server's operator deleting a person with their data (app/core/host_accounts.py). What the session holds
+        unsent is sent first: a change to a row these statements delete, or a new row naming one of the vaults,
+        would otherwise fail at the commit. Afterwards the session holds no vault, folder or file object of them;
+        another object it holds that names them (a storage grant, a link) stays in it."""
         from sqlalchemy import delete
         ids = list(vault_ids)
         if not ids:
             return
         kept_tables.mark_deletes(self.db, "deleted", actor)
-        self.db.flush()                     # what the session holds of them goes first, as it would in a flush
+        self.db.flush()                     # what the session holds unsent goes before the statements (above)
         for statement in (delete(File).where(File.vault_id.in_(ids)), delete(Folder).where(Folder.vault_id.in_(ids)),
                           delete(Vault).where(Vault.id.in_(ids))):
             self.db.execute(statement.execution_options(synchronize_session=False))
@@ -1776,26 +1789,40 @@ class VaultService:
     def _destroy_vault_dir(self, vault_id) -> bool:
         """Remove a deleted vault's directory, unless a legal hold keeps anything of the vault (the
         vaults trigger refuses such a vault's deletion; this is the gate behind it). Fails closed:
-        when that cannot be checked, the directory stays. Returns whether it was removed."""
+        when that cannot be checked, the directory stays. Returns whether it was removed. Both halves
+        of the gate (vault_dir_removal) at once."""
+        removal = self.vault_dir_removal(vault_id)
+        return removal is not None and removal()
+
+    def vault_dir_removal(self, vault_id):
+        """The gate for a deleted vault's directory, in two halves. This one asks the legal holds, on
+        this session: when they keep anything of the vault, or cannot be asked, it returns None and the
+        directory stays. Otherwise it returns the other half, a function of no arguments that removes
+        the directory and returns whether it did. That half uses no database, so the delete route runs
+        it off the event loop (app/core/off_loop.py: run_removal_to_end) once its own transaction has
+        ended."""
         vault_dir = self._get_vault_path(vault_id)
         try:
             if kept_tables.vault_keeps(self.db, vault_id):
-                return False
+                return None
         except Exception as e:  # noqa: BLE001
             safe_event('vault.keep-check.failed', e)
             try:
                 self.db.rollback()
             except Exception:  # noqa: BLE001
                 pass
-            return False
-        if not vault_dir.exists():
-            return False
-        try:
-            shutil.rmtree(vault_dir)
-        except Exception as _e:  # noqa: BLE001
-            safe_event('vault.dir-removal.failed', _e)
-            return False
-        return True
+            return None
+
+        def remove() -> bool:
+            if not vault_dir.exists():
+                return False
+            try:
+                shutil.rmtree(vault_dir)
+            except Exception as _e:  # noqa: BLE001
+                safe_event('vault.dir-removal.failed', _e)
+                return False
+            return True
+        return remove
 
     def _adjust_vault_totals(self, vault, size_delta, count_delta):
         """Move a vault's size and file counters by a delta, atomically and never below zero.

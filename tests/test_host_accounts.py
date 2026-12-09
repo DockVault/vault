@@ -687,8 +687,8 @@ def test_delete_person_of_someone_with_nothing_answers_zero(world, capsys):
 
 def test_a_directory_that_could_not_be_removed_is_said_and_recorded(world, capsys, monkeypatch):
     """The rows are gone once the transaction commits; a vault's directory is removed after it, and one that could
-    not be is in the answer and in the account's record (nothing removes it later). A vault that never had a
-    directory left nothing behind."""
+    not be is in the answer and in the account's record (the pruner removes it later: test_deleted_vault_dirs.py). A
+    vault that never had a directory left nothing behind."""
     from app.services import vault_service
     p = _two_people(world)
     _vault(world, p.alice, "Never used")                   # no directory at all
@@ -793,11 +793,12 @@ def _counts(engine, md):
         return {t.name: c.execute(sa.select(sa.func.count()).select_from(t)).scalar() for t in md.sorted_tables}
 
 
-def test_the_rows_deleted_at_once_are_the_rows_a_vaults_own_deletion_deletes(world, tmp_path):
-    """The same database twice: one vault deleted as its owner deletes it (VaultService.delete_vault, the ORM's
-    cascades), and as the host's deletion of a person deletes it (delete_vaults_rows_at_once). Every table that names
-    a vault, a folder or a file holds a row of the deleted vault and one of a vault that stays. Afterwards every
-    table holds the same number of rows in both, and the rows of the deleted vault are gone."""
+def test_the_rows_deleted_at_once_are_the_rows_the_orms_cascades_delete(world, tmp_path):
+    """The same database twice: one vault deleted by the ORM's cascades (the Vault object deleted from a session),
+    and as the host's deletion of a person deletes it (delete_vaults_rows_at_once). Every table that names a vault, a
+    folder or a file holds a row of the deleted vault and one of a vault that stays. Afterwards every table holds
+    the same number of rows in both, and the rows of the deleted vault are gone (row for row, with the tables that
+    name those tables' rows too: tests/test_vault_rows_deleted_alike.py)."""
     import shutil as _shutil
     from app.core.authorization import PermissionService
     from app.services.vault_service import VaultService
@@ -823,7 +824,8 @@ def test_the_rows_deleted_at_once_are_the_rows_a_vaults_own_deletion_deletes(wor
     at_once = sa.create_engine(f"sqlite:///{copy}")
     sa.event.listen(at_once, "connect", lambda connection, _record: connection.execute("PRAGMA foreign_keys=ON"))
     with world.factory() as db:
-        VaultService(db, PermissionService(db)).delete_vault(vaults["goes"], db.get(m.User, owner))
+        db.delete(db.get(m.Vault, vaults["goes"]))
+        db.commit()
     with sessionmaker(bind=at_once)() as db:
         VaultService(db, PermissionService(db)).delete_vaults_rows_at_once([vaults["goes"]], "olga")
         db.commit()
