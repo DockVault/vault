@@ -29,7 +29,7 @@ from urllib.parse import urlparse
 
 import pytest
 
-from conftest import ApiClient, unique
+from conftest import ApiClient, unique, upload_room_missing
 
 pytestmark = pytest.mark.integration
 
@@ -476,6 +476,11 @@ def test_the_deployment_storage_limit_holds_when_uploads_into_different_vaults_f
     room = fit * each + MB
     gib = 1024 ** 3
     vaults = []
+    # The twelve sessions are open together, so the administrator needs room for twelve under its bound on open
+    # sessions: said before anything is made, rather than as a 429 part-way through the opening.
+    missing = upload_room_missing(admin, count)
+    if missing is not None:
+        pytest.fail(missing)
     before = admin.get("/settings").json().get("deployment_storage_limit_gb")
     try:
         for i in range(count):

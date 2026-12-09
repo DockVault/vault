@@ -17,6 +17,7 @@ import base64
 import json
 import os
 import random
+import re
 import shutil
 import socket
 import subprocess
@@ -672,6 +673,7 @@ class ApiClient:
                 return confirmed
             answering = False       # the password was refused: the request goes as it is, and its answer stands
         r = getattr(self.session, verb)(self._url(path), timeout=timeout, **kw)
+        note_upload_session(self, verb, path, kw, r)
         if answering and asks_for_the_mail_relay_step_up(r):
             return self._with_the_mail_relay_receipt(verb, path, timeout, kw) or r
         return r
@@ -3177,6 +3179,193 @@ def _registered_devices_are_removed():
 
 
 # ---------------------------------------------------------------------------
+# An upload session a live test opens and leaves open is cancelled when the test ends.
+# ---------------------------------------------------------------------------
+# A resumable upload's session stays open until it is completed, cancelled or expired, and one person may hold
+# OPEN_UPLOADS_PER_PERSON open sessions at once: past that, the server answers 429. A session someone opens at an
+# upload link (POST /receivers/{token}/upload-session) counts against the link's owner. Tests that opened sessions
+# and neither completed nor cancelled them left them counted against their accounts until they expired, and on a
+# stack reused across runs the suite's administrator reached the bound part-way through a run: a later test that
+# opens several at once got a 429 that had nothing to do with what it tests.
+#
+# So while a live test runs, each session a client of the suite opens is written down (ApiClient._answered calls
+# note_upload_session): one in a vault with the client that opened it, one at an upload link the test made with the
+# client that made the link, its owner. A session a client completes or cancels is crossed off. When the test ends,
+# each one still written down that is still open is cancelled (end_open_uploads): after a pass, a failed assertion,
+# an exception or a skip alike. This runs after the test's own fixtures are torn down (an autouse fixture is set up
+# first, so it ends last), so a session in a vault a fixture deleted is gone already, with its vault.
+#
+# A client that can no longer reach its session (401 or 403: signed out, its credential revoked, its account
+# deleted) and is of the suite administrator's account leaves it to the administrator, who may cancel any session
+# on the account. A session of another account its client can no longer reach (401) goes with that account, which
+# the suite deletes, or expires: nothing is said. One still out of reach (403, or 429 for now) is told as a warning;
+# any other answer is an error of the test's teardown. A session opened outside a live test, as by a module- or
+# session-scoped fixture before the test, is not written down: ending it is that fixture's work.
+OPEN_UPLOADS_PER_PERSON = 25            # the server's bound on one person's open sessions (init_chunked_upload)
+OPEN_UPLOADS_PER_ACCOUNT = 100          # and on one account's, its temporary credentials' sessions included
+_UPLOAD_ROUTE = re.compile(r"/vaults/(?P<vault>[^/]+)/uploads(?:/(?P<session>[^/]+)(?P<complete>/complete)?)?")
+_LINK_ROUTE = re.compile(r"/receivers(?:/(?P<key>[^/]+)/(?P<what>replace-link|upload-session)"
+                         r"(?:/(?P<session>[^/]+)/complete)?)?")
+_VAULT_UNLOCKS = ("x-vault-password", "x-vault-passcode")      # sent again to reach a session in a locked vault
+# "sessions": while a live test runs, session id -> (client, vault id, headers). "links": the upload links it made,
+# id -> (its owner's client, its vault id); "tokens": token -> link id. "administrator": the suite administrator's
+# client, once signed in (the admin fixture).
+_OPEN_UPLOADS = {"sessions": None, "links": {}, "tokens": {}, "administrator": None}
+
+
+def _body_of(answer) -> dict:
+    try:
+        body = answer.json()
+    except Exception:  # noqa: BLE001 -- no JSON: nothing in it
+        return {}
+    return body if isinstance(body, dict) else {}
+
+
+def note_upload_session(client, verb, path, kw, answer):
+    """Write down the upload session ``client`` opened with this request, or cross off one a client completed or
+    cancelled, and note the upload links a test makes; only while a live test runs, and only on a 200 (see "An
+    upload session a live test opens")."""
+    sessions = _OPEN_UPLOADS["sessions"]
+    if sessions is None or verb not in ("post", "delete") or getattr(answer, "status_code", None) != 200:
+        return
+    from urllib.parse import urlsplit
+    where = urlsplit(path).path
+    route = _UPLOAD_ROUTE.fullmatch(where)
+    if route is not None:
+        if verb == "post" and route["session"] is None:
+            session_id = _body_of(answer).get("session_id")
+            if session_id:
+                headers = {k: v for k, v in (kw.get("headers") or {}).items() if k.lower() in _VAULT_UNLOCKS}
+                sessions[str(session_id)] = (client, route["vault"], headers)
+        elif route["session"] is not None and (verb == "post" and route["complete"]
+                                               or verb == "delete" and not route["complete"]):
+            sessions.pop(route["session"], None)
+        return
+    link = _LINK_ROUTE.fullmatch(where)
+    if link is None or verb != "post":
+        return
+    body = _body_of(answer)
+    if link["key"] is None:                                         # a link made
+        if body.get("id") and body.get("token") and body.get("vault_id"):
+            _OPEN_UPLOADS["links"][str(body["id"])] = (client, str(body["vault_id"]))
+            _OPEN_UPLOADS["tokens"][str(body["token"])] = str(body["id"])
+    elif link["what"] == "replace-link":                            # the link's new token
+        if body.get("token"):
+            _OPEN_UPLOADS["tokens"][str(body["token"])] = str(body.get("id") or link["key"])
+    elif link["session"] is not None:                               # completed at the link
+        sessions.pop(link["session"], None)
+    elif body.get("session_id"):                                    # opened at the link
+        made = _OPEN_UPLOADS["links"].get(_OPEN_UPLOADS["tokens"].get(link["key"]))
+        if made is not None:
+            sessions[str(body["session_id"])] = (made[0], made[1], {})
+
+
+def _account_of(client):
+    user = getattr(client, "user", None)
+    return user.get("id") if isinstance(user, dict) else None
+
+
+def _open_ones(client, vault_id, headers):
+    """``client``'s answer to which of its sessions in the vault are open, and their ids (None but on a 200)."""
+    listed = client.get(f"/vaults/{vault_id}/uploads", headers=headers)
+    if listed.status_code != 200:
+        return listed, None
+    return listed, {str(s.get("session_id")) for s in listed.json()}
+
+
+def end_open_uploads(administrator=None):
+    """Cancel each session written down that is still open, the newest first, and forget them all. Each client is
+    asked once a vault which of its sessions there are open; one of the suite administrator's account
+    (``administrator``) it can no longer reach is asked of the administrator. Returns (errors, unreachable): one
+    line for each session whose end went wrong, and one for each still out of reach."""
+    sessions = _OPEN_UPLOADS["sessions"] or {}
+    groups = {}
+    for session_id, (client, vault_id, headers) in reversed(list(sessions.items())):
+        key = (id(client), vault_id, tuple(sorted(headers.items())))
+        groups.setdefault(key, (client, vault_id, headers, []))[3].append(session_id)
+    sessions.clear()
+    errors, unreachable = [], []
+    for client, vault_id, headers, ids in groups.values():
+        account = _account_of(client)
+        ours = account is not None and account == _account_of(administrator)
+        try:
+            listed, still_open = _open_ones(client, vault_id, headers)
+            if listed.status_code in (401, 403) and ours and client is not administrator:
+                client = administrator
+                listed, still_open = _open_ones(client, vault_id, headers)
+        except Exception as exc:  # noqa: BLE001 -- reported below with the rest
+            errors.extend(f"{sid}: {type(exc).__name__}: {str(exc)[:200]}" for sid in ids)
+            continue
+        if listed.status_code == 404 or (listed.status_code == 401 and not ours):
+            continue                    # the vault is gone, and its sessions with it; or another account's client
+        if still_open is None:
+            lines = unreachable if listed.status_code in (401, 403, 429) else errors
+            lines.extend(f"{sid}: {listed.status_code} {listed.text[:200]}" for sid in ids)
+            continue
+        for sid in ids:
+            if sid not in still_open:
+                continue
+            try:
+                ended = client.delete(f"/vaults/{vault_id}/uploads/{sid}", headers=headers)
+            except Exception as exc:  # noqa: BLE001 -- reported below with the rest
+                errors.append(f"{sid}: {type(exc).__name__}: {str(exc)[:200]}")
+                continue
+            if ended.status_code not in (200, 204, 404):
+                lines = unreachable if ended.status_code in (401, 403, 429) else errors
+                lines.append(f"{sid}: {ended.status_code} {ended.text[:200]}")
+    return errors, unreachable
+
+
+def upload_room_missing(admin, needed):
+    """None when the administrator ``admin`` can open ``needed`` more upload sessions now; else a sentence that says
+    why not, for a test that opens several at once to fail with before it opens any.
+
+    A session an earlier test or run left open counts against OPEN_UPLOADS_PER_PERSON, and against
+    OPEN_UPLOADS_PER_ACCOUNT, until it expires. The sessions open on the whole deployment bound the
+    administrator's own: when they leave room for ``needed``, nothing more is asked. Otherwise the administrator's
+    own are counted in each vault it lists (a vault it cannot read now, a locked one, counts none)."""
+    deployment = admin.get("/api/maintenance/upload-sessions")
+    if deployment.status_code == 200 and deployment.json()["active_sessions"] + needed <= OPEN_UPLOADS_PER_PERSON:
+        return None
+    vaults = admin.get("/vaults")
+    vaults.raise_for_status()
+    own = account = 0
+    for vault in vaults.json():
+        listed = admin.get(f"/vaults/{vault['id']}/uploads")
+        if listed.status_code != 200:
+            continue
+        for session in listed.json():
+            account += 1
+            own += session.get("temp_credential_id") is None
+    if own + needed <= OPEN_UPLOADS_PER_PERSON and account + needed <= OPEN_UPLOADS_PER_ACCOUNT:
+        return None
+    return (f"this test opens {needed} upload sessions as the administrator, who may hold {OPEN_UPLOADS_PER_PERSON} "
+            f"open at once ({OPEN_UPLOADS_PER_ACCOUNT} on the account, its temporary credentials' included), and "
+            f"{own} are open already ({account} on the account): an earlier test or run left them open. Cancel them "
+            "(DELETE /vaults/{vault}/uploads/{session}), or wait until they expire")
+
+
+@pytest.fixture(autouse=True)
+def _open_uploads_are_ended(request):
+    if request.node.get_closest_marker("unit") is not None:
+        yield
+        return
+    _OPEN_UPLOADS["sessions"] = {}
+    try:
+        yield
+    finally:
+        try:
+            errors, unreachable = end_open_uploads(_OPEN_UPLOADS["administrator"])
+        finally:
+            _OPEN_UPLOADS["sessions"] = None
+            _OPEN_UPLOADS["links"].clear()
+            _OPEN_UPLOADS["tokens"].clear()
+    for line in unreachable:
+        _warn(f"an upload session this test opened is left open, out of reach: {line}")
+    assert not errors, "upload sessions this test opened could not be cancelled: " + "; ".join(errors)
+
+
+# ---------------------------------------------------------------------------
 # Every test starts from the application settings the run started with.
 # ---------------------------------------------------------------------------
 # The application keeps one settings object for the whole process (app.core.config.settings). The
@@ -3433,6 +3622,7 @@ def admin(admin_creds):
     client.login(admin_creds["username"], admin_creds["password"])
     if isinstance(client, PersonalAdminClient):
         client.prepare(admin_creds["username"])
+    _OPEN_UPLOADS["administrator"] = client      # cancels what a client of its account left open (end_open_uploads)
     try:
         _tell_of_accounts_left(delete_accounts_of_ended_runs(client, made_accounts()),
                                "that a run on this stack made before it stopped part-way")
