@@ -19,6 +19,17 @@
 //
 // The platform is Node's WebCrypto. A wrong platform is the real one behind a Proxy that changes one
 // answer; the module's code is never changed.
+//
+// Given a file of operations as its one argument, it instead runs each through the providers, the way a
+// page does, and prints { table, providers, results } for tests/test_crypto_provider_conformance.py:
+//
+//   table      the table of uses
+//   providers  each family's provider: its name, and what it says it implements
+//   results    for each operation, in order: the algorithm (or key suite) its use bound the family to, and
+//              what the provider answered, or how it refused
+//
+// An operation is { use, family, inputs }, its byte strings in hex. It never carries an expected answer:
+// the test compares.
 
 const fs = require('fs');
 const path = require('path');
@@ -424,6 +435,66 @@ async function interfaces() {
     return out;
 }
 
+// One operation of each family, from its inputs, through the bound provider. Keys go in as the platform's
+// key handles; a wrapping key, which no provider reads in, is read in by the platform.
+const METHODS = { kem: 'kem', kdf: 'kdf', mac: 'mac', aead: 'aead', 'key-wrap': 'keyWrap', hash: 'hash' };
+const OPERATIONS = {
+    async kem(b, i) {
+        const own = await b.privateFromPkcs8(hex(i.pkcs8), true, ['deriveBits']);
+        const peerKey = await b.publicFromRaw(hex(i.peer));
+        return {
+            public: toHex(await b.publicToRaw(await b.publicOfPrivate(own))),
+            shared: toHex(await b.decapsulate(own, peerKey)),
+        };
+    },
+    async kdf(b, i) {
+        const params = { salt: hex(i.salt) };
+        if (i.info !== undefined) params.info = hex(i.info);
+        if (i.iterations !== undefined) params.iterations = i.iterations;
+        return { output: toHex(await b.derive(hex(i.ikm), params, i.length)) };
+    },
+    async mac(b, i) {
+        return { output: toHex(await b.compute(await b.importRaw(hex(i.key)), hex(i.message))) };
+    },
+    async aead(b, i) {
+        const key = await b.importRaw(hex(i.key), false, ['encrypt', 'decrypt']);
+        return {
+            sealed: toHex(await b.seal(key, hex(i.nonce), hex(i.plaintext), hex(i.aad))),
+            opened: toHex(await b.open(key, hex(i.nonce), hex(i.sealed), hex(i.aad))),
+        };
+    },
+    async 'key-wrap'(b, i) {
+        const kek = await real.importKey('raw', hex(i.kek), { name: 'AES-KW' }, false, ['wrapKey', 'unwrapKey']);
+        const key = await real.importKey('raw', hex(i.key), { name: 'AES-GCM' }, true, ['encrypt', 'decrypt']);
+        const back = await b.unwrap(hex(i.wrapped), kek, 'AES-256-GCM', true, ['encrypt', 'decrypt']);
+        return { wrapped: toHex(await b.wrap(key, kek)), unwrapped: toHex(await real.exportKey('raw', back)) };
+    },
+    async hash(b, i) {
+        return { output: toHex(await b.digest(hex(i.message))) };
+    },
+};
+
+async function conformance(file) {
+    const { operations } = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const set = CryptoProviders.createSet({ subtle: () => real });
+    const results = [];
+    for (const op of operations) {
+        let bound = null;
+        try {
+            const b = set[METHODS[op.family]](op.use);
+            bound = b.algorithm;
+            results.push({ bound, answer: await OPERATIONS[op.family](b, op.inputs) });
+        } catch (err) {
+            results.push({ bound, refused: refusal(err) });
+        }
+    }
+    const providers = {};
+    for (const [family, p] of Object.entries(CryptoProviders.webCrypto(() => real))) {
+        providers[family] = { name: p.name, claims: (p.suites || p.algorithms)() };
+    }
+    return { table: CryptoProviders.USES, providers, results };
+}
+
 // A section that throws is recorded as what it threw, so one broken section fails its own tests only.
 async function section(fn) {
     try {
@@ -434,6 +505,10 @@ async function section(fn) {
 }
 
 (async () => {
+    if (process.argv[2]) {
+        process.stdout.write(JSON.stringify(await conformance(process.argv[2])));
+        return;
+    }
     const set = CryptoProviders.createSet({ subtle: () => real });
     const out = {
         known_answers: K,

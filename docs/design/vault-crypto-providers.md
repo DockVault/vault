@@ -197,6 +197,12 @@ entry in an existing provider's table, with its published known answer in `known
 same answer as a vector file of `tests/fixtures/crypto/kat/` (section 5), and its self-test. No suite
 name is written outside the registry, its readers and views, and this package; a test fails if one is.
 
+A suite in use needs a vector for each thing a provider would run for it: each component's algorithm,
+each algorithm a browser use runs for it unlisted, and, for a wrap a provider seals, a frozen wrap. The
+conformance test (section 11) then runs every provider on it with no change to the test. A suite that
+lacks one fails that test until it gets one, or until it is in the test's owed list with what it lacks
+and why; a suite on the list that lacks nothing fails until it is taken off.
+
 ## 11. Tests
 
 - `tests/test_crypto_providers.py`: every known answer is recomputed without the providers; the
@@ -220,6 +226,19 @@ name is written outside the registry, its readers and views, and this package; a
   list hashes to its pin, and it is for an algorithm a suite in use names; every published answer the
   server's and the browser's providers embed is a file's case, and every case is embedded; the loader
   (`tests/crypto_kat_vectors.py`) refuses each kind of broken file.
+- `tests/test_crypto_provider_conformance.py`: every provider, primary and shadow, against every suite
+  in use it would be chosen for, by the rules the set chooses by: a KEM, KDF, MAC or AEAD runs every
+  case of the vector files for the component it is bound to, and a wrap provider seals and opens every
+  frozen wrap of its suite, byte for byte. The browser's providers run the same cases for every use of
+  the table, through the harness of section 12. A second implementation in the tests
+  (`tests/crypto_second_lane.py`: HMAC, HKDF and PBKDF2 written out from their RFCs over the standard
+  library's SHA-256) checks both sides on random inputs at the lengths where the constructions change
+  their path, where one published answer per algorithm says little. The second implementation is
+  checked first: it gives the published answers, agrees with the standard library, and tells a changed,
+  shortened or lengthened answer, or an answer for other inputs, from the right one. Each suite in use
+  that lacks a vector is in the test's owed list with what it lacks and why (section 10). A provider
+  changed to answer one case wrongly fails that case and no other; an HMAC that ignores its key past 32
+  bytes gives the published answer and fails on the random inputs.
 
 ## 12. The browser's providers
 
@@ -300,7 +319,11 @@ changes one answer of the real one, each losing its family and no other; a page 
 use against the registry, and the table of uses that cannot be changed; a reserved suite, a doubled or
 missing component and no registry; the keys that come back; the methods each family must offer; the
 client reaching the platform only through the providers; every call in the client naming a known use
-or passing on the one it was given, every use named somewhere, and no suite name in the client.
+or passing on the one it was given, every use named somewhere, and no suite name in the client. Given
+a file of operations, the same harness runs each through the provider its use binds, and
+`tests/test_crypto_provider_conformance.py` compares the answers (section 11): every use, every family
+it resolves, every vector file, and random inputs for the algorithms the second implementation
+computes.
 
 `tests/test_client_crypto_outputs.py`: what the client writes and accepts, refusals included, against
 the frozen file, with each intended change named. `tests/test_client_crypto_errors_v1.py`: ten readers
