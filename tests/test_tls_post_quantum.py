@@ -427,6 +427,22 @@ def test_the_key_share_is_fresh_for_each_probe():
         random_bytes=_fixed_random())
 
 
+@pytest.mark.parametrize("hello, size, digest", [
+    (lambda: dv.tls_hybrid_client_hello(random_bytes=_fixed_random()), 1363,
+     "84d1bc8ade4ba4036fe32b253d09326f483f439b89ab2eb0ae72f58efebd92f9"),
+    (lambda: dv.tls_hybrid_client_hello("vault.example.com", random_bytes=_fixed_random()), 1389,
+     "ca2024b19d41e946fde0a94cd8a874dfa0b0075490cb071335172f2ce836c298"),
+    (lambda: dv.tls_client_hello(dv.TLS_CLASSICAL_GROUPS, "vault.example.com", random_bytes=_fixed_random()), 209,
+     "70ce60a1173de1b8dbc85d6dc4ec8c63b784180ed1caad1c004d0826e34e8272"),
+])
+def test_the_probes_hellos_keep_their_bytes(hello, size, digest):
+    """The bytes of each hello from a fixed random source, frozen when the probe was checked against the image's
+    OpenSSL: a change to how a hello is built shows here first, and calls for that check again."""
+    import hashlib
+    data = hello()
+    assert (len(data), hashlib.sha256(data).hexdigest()) == (size, digest)
+
+
 @pytest.mark.parametrize("name", sorted(ANSWERS["answers"]))
 def test_the_probe_reads_what_the_images_openssl_answered(name):
     """Answers captured from the image's OpenSSL (the fixture's note says how)."""
@@ -466,6 +482,32 @@ def test_the_probe_tells_an_older_protocol_and_a_server_that_is_not_https():
     assert dv.tls_server_answer(b"HTTP/1.1 400 Bad Request\r\n\r\n") == {"answer": "not-tls"}
     assert dv.tls_server_answer(_record(22, b"\x0b\x00\x00\x00")) == {"answer": "not-tls"}
     assert dv.tls_server_answer(_record(21, b"\x02\x46")) == {"answer": "alert", "alert": 70}
+
+
+def test_a_handshake_message_that_is_not_a_server_hello_never_reads_as_one():
+    # The captured ServerHello that agreed X25519MLKEM768, with only its message type changed: read as a ServerHello,
+    # its body would say "agreed".
+    agreed = _captured("agreed_x25519mlkem768")
+    assert agreed[5] == 2
+    for kind in (1, 4, 8, 11, 13, 20):
+        assert dv.tls_server_answer(agreed[:5] + bytes([kind]) + agreed[6:]) == {"answer": "not-tls"}, kind
+
+
+def test_a_tls13_server_hello_without_a_key_share_is_not_an_agreement():
+    no_share = _server_hello(struct.pack("!HHH", 0x002B, 2, 0x0304))
+    assert dv.tls_server_answer(_record(22, no_share)) == {"answer": "not-tls"}
+    # The same ServerHello with the key share it lacked agrees.
+    with_share = _server_hello(struct.pack("!HHH", 0x002B, 2, 0x0304) + struct.pack("!HHHH", 0x0033, 36, 0x001D, 32)
+                               + b"\x09" * 32)
+    assert dv.tls_server_answer(_record(22, with_share)) == {"answer": "agreed", "group": 0x001D}
+
+
+def test_a_record_longer_than_tls_allows_is_not_tls_at_once():
+    # TLS records carry at most 2^14 + 2048 bytes: a header that says more is not TLS, and the probe does not wait
+    # for the rest of it.
+    assert dv.tls_server_answer(b"\x16\x03\x03" + struct.pack("!H", 18433)) == {"answer": "not-tls"}
+    assert dv.tls_server_answer(b"\x15\x03\x03" + struct.pack("!H", 65535)) == {"answer": "not-tls"}
+    assert dv.tls_server_answer(b"\x16\x03\x03" + struct.pack("!H", 18432)) is None
 
 
 def test_the_classical_client_hello_offers_three_classical_groups_with_an_x25519_share():
@@ -553,6 +595,18 @@ def test_the_probe_gives_up_on_an_answer_that_never_completes():
     assert connections[0].closed
 
 
+def test_the_probe_reads_no_more_than_64_kib_of_an_answer():
+    # A ServerHello that says it is 16 MiB long, sent in full records: it never completes, and the probe stops
+    # reading after 64 KiB rather than reading on until the server stops sending.
+    message = b"\x02\xff\xff\xff" + b"\x03\x03" + b"\x11" * 16378
+    endless = b"".join(_record(22, message if i == 0 else b"\x00" * 16384) for i in range(12))
+    connection = _Connection(endless, pieces=48)
+    result = dv.tls_hybrid_probe("127.0.0.1", 443, connect=lambda address, timeout: connection)
+    assert result == {"answer": "unreachable", "error": "no complete answer in its first 65536 bytes"}, result
+    assert connection.closed and connection._pieces, "read the whole answer"
+    assert len(endless) - sum(len(piece) for piece in connection._pieces) <= 65536 + len(endless) // 48
+
+
 # --- What status says ---
 
 PROXY = ("Behind a reverse proxy, browsers agree their keys with the proxy, not with the vault: the proxy decides, "
@@ -604,13 +658,21 @@ def test_an_ipv6_address_is_written_in_brackets():
     ({"WEB_BIND": "192.0.2.10", "WEB_HOST_PORT": "70000"}, ("192.0.2.10", 443, None)),
     ({"WEB_BIND": "::", "ALLOWED_HOSTS": "https://[2001:db8::1]"}, ("::1", 443, None)),
     ({"WEB_BIND": "[::1]", "WEB_HOST_PORT": " 9443 "}, ("::1", 9443, None)),
+    # A first address whose host is no DNS name the hello can carry: no server name, rather than a hello that cannot
+    # be built (a name outside ASCII) or one a server may refuse.
+    ({"ALLOWED_HOSTS": "https://bücher.example"}, ("127.0.0.1", 443, None)),
+    ({"ALLOWED_HOSTS": "under_score.example"}, ("127.0.0.1", 443, None)),
+    ({"ALLOWED_HOSTS": "a..b.example"}, ("127.0.0.1", 443, None)),
+    ({"ALLOWED_HOSTS": "xn--bcher-kva.example,other"}, ("127.0.0.1", 443, "xn--bcher-kva.example")),
 ])
 def test_status_asks_where_the_deployment_publishes_its_https(env, target):
     assert dv.tls_probe_target(env) == target
+    assert dv.tls_hybrid_client_hello(target[2])[:3] == b"\x16\x03\x01"
 
 
-def _status(monkeypatch, tmp_path, env, running=True, answer=None):
-    """The lines status prints about HTTPS, each with its colour, and the probes it made."""
+def _status(monkeypatch, tmp_path, env, running=("vault",), answer=None):
+    """The lines status prints about HTTPS, each with its colour, and the probes it made, while the containers named
+    in ``running`` run."""
     printed, probes = [], []
     monkeypatch.setattr("builtins.print", lambda *a, **k: printed.append(" ".join(str(x) for x in a)))
     tool = dv.DockVault.__new__(dv.DockVault)
@@ -622,7 +684,7 @@ def _status(monkeypatch, tmp_path, env, running=True, answer=None):
     monkeypatch.setattr(tool, "_passkey_addresses", lambda: None)
     monkeypatch.setattr(dv, "cert_self_issued", lambda path: False)
     monkeypatch.setattr(dv, "docker_available", lambda: (True, ""))
-    monkeypatch.setattr(dv, "container_running", lambda name, run=None: running and name == "vault")
+    monkeypatch.setattr(dv, "container_running", lambda name, run=None: name in running)
 
     def probe(host, port, server_name=None, timeout=5.0, connect=None):
         probes.append((host, port, server_name))
@@ -649,5 +711,23 @@ def test_status_says_a_refusal(monkeypatch, tmp_path):
 
 
 def test_status_asks_nothing_of_a_deployment_that_is_not_running(monkeypatch, tmp_path):
-    lines, probes = _status(monkeypatch, tmp_path, {}, running=False, answer={"answer": "agreed", "group": HYBRID})
-    assert lines == [] and probes == []
+    for running in ((), ("vault-db", "vault-redis"), ("vault-sftp",)):
+        lines, probes = _status(monkeypatch, tmp_path, {}, running=running,
+                                answer={"answer": "agreed", "group": HYBRID})
+        assert lines == [] and probes == [], running
+
+
+def test_status_asks_the_web_container_of_the_split_layout(monkeypatch, tmp_path):
+    # COMPOSE_PROFILES=split runs the web server as vault-api and SFTP as vault-sftp, with no container named vault.
+    lines, probes = _status(monkeypatch, tmp_path, {"ALLOWED_HOSTS": "vault.example.com"},
+                            running=("vault-db", "vault-redis", "vault-api", "vault-sftp"),
+                            answer={"answer": "agreed", "group": HYBRID})
+    assert probes == [("127.0.0.1", 443, "vault.example.com")]
+    assert lines == [["green", "  HTTPS key exchange: X25519MLKEM768 (post-quantum hybrid) at 127.0.0.1:443, the "
+                               "vault's own HTTPS. " + PROXY]]
+
+
+def test_status_leaves_out_a_server_name_the_hello_cannot_carry(monkeypatch, tmp_path):
+    lines, probes = _status(monkeypatch, tmp_path, {"ALLOWED_HOSTS": "https://bücher.example"},
+                            answer={"answer": "agreed", "group": HYBRID})
+    assert probes == [("127.0.0.1", 443, None)] and len(lines) == 1

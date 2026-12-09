@@ -1294,8 +1294,10 @@ def _tls_ask(host, port, hello, timeout, connect):
             answer = tls_server_answer(data)
             if answer is not None:
                 return answer
+            if len(data) > 65536:
+                return {"answer": "unreachable", "error": "no complete answer in its first 65536 bytes"}
             left = deadline - time.monotonic()
-            if left <= 0 or len(data) > 65536:
+            if left <= 0:
                 return {"answer": "unreachable", "error": "no complete answer within %g seconds" % timeout}
             sock.settimeout(left)
             chunk = sock.recv(16384)
