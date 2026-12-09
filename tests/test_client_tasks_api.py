@@ -134,7 +134,11 @@ def test_the_three_routes_are_served_for_a_person_and_listed_last_in_the_surface
     mine = [("GET", "/client-tasks/mine"), ("POST", "/client-tasks/{progress_id}/lease"),
             ("POST", "/client-tasks/{progress_id}/progress")]
     assert set(mine) <= served
-    assert list(surfaces.ROUTES)[-3:] == [f"{method} {path}" for method, path in mine]
+    listed = list(surfaces.ROUTES)
+    at = listed.index("GET /client-tasks/mine")
+    assert listed[at:at + 3] == [f"{method} {path}" for method, path in mine]
+    assert all(route.startswith(("GET /admin/client-tasks", "POST /admin/client-tasks/"))
+               for route in listed[at + 3:])
     assert {surfaces.ROUTES[f"{method} {path}"] for method, path in mine} == {surfaces.USER}
 
 

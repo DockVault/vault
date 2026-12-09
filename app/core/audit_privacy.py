@@ -267,6 +267,8 @@ _IDENTIFIER_KEYS = (
     # the administration on demand: its run's id (random, made by the vault's launcher) and the port it listens on
     # inside the container
     "run_id", "port",
+    # the Client tasks page: the units an administrator's action changed (their ids) and the deadline it set
+    "unit_ids", "deadline",
 )
 
 DETAIL_KEYS: Dict[str, str] = {key: IDENTIFIER for key in _IDENTIFIER_KEYS}

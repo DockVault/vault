@@ -1,0 +1,186 @@
+"""The Client tasks page under Activity (static/js/client_task_admin.js) in a real browser: the page's own script and
+styles on a page with the Activity header, with the app's request helper and step-up dialog stood in for. No vault
+runs.
+
+* the button shows only while the app has a handler for a task;
+* the page shows the server's counts with what the apps reported beside them, the failures by code, the people not
+  signed in, and the rest of the Activity page is out of sight while it is open;
+* an action sends the units chosen and shows the page its answer carries, with no second request;
+* the export asks for the step-up, sends the request again with the receipt, and saves the file;
+* closing it (as a sign-out does) forgets what it showed.
+"""
+
+from __future__ import annotations
+
+import json
+import mimetypes
+import urllib.parse
+from pathlib import Path
+
+import pytest
+
+pytestmark = pytest.mark.ui
+
+STATIC = Path(__file__).resolve().parent.parent / "static"
+ORIGIN = "http://vault.test"
+
+PAGE = """<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<link rel="stylesheet" href="/static/css/client-tasks.css">
+</head><body>
+<div id="activity-section" class="content-section activity">
+  <header class="act-head"><h2>Activity</h2><div class="act-head-tools">
+    <button type="button" class="btn btn-secondary btn-sm act-client-tasks-btn"
+            id="act-client-tasks" hidden>Client tasks</button></div></header>
+  <div class="act-integrity" id="act-integrity" hidden></div>
+  <section class="ct-admin" id="client-task-admin" aria-labelledby="ct-admin-title" hidden></section>
+  <section id="act-band">The events</section>
+</div>
+<script src="/static/js/stand.js"></script>
+<script src="/static/js/client_task_admin.js"></script>
+</body></html>
+"""
+
+
+def _counts(**values):
+    out = {s: 0 for s in ("pending", "waiting", "running", "done", "failed", "skipped", "cancelled")}
+    out.update(values)
+    return out
+
+
+OVERVIEW = {
+    "tasks": [{"key": "test.admin", "version": 1, "trigger": "admin", "scope": "user", "mode": "blocking",
+               "modes": ["blocking", "background"], "says": "The tests' change.", "deadline": None,
+               "counts": _counts(done=1, pending=1), "reported": _counts(done=2), "units": 2,
+               "failures": [{"code": "wrap.unreadable", "units": 1}]}],
+    "units": [
+        {"id": "u-ann", "key": "test.admin", "version": 1, "scope": "user", "person": {"id": "p1", "username": "ann"},
+         "vault": None, "state": "done", "reported_state": "done", "mode": "blocking", "items_done": 4,
+         "items_total": 4, "attempts": 0, "last_error_code": None, "updated": "2026-12-09T09:00:00Z"},
+        {"id": "u-ben", "key": "test.admin", "version": 1, "scope": "user", "person": {"id": "p2", "username": "ben"},
+         "vault": None, "state": "pending", "reported_state": "done", "mode": "blocking", "items_done": 4,
+         "items_total": 4, "attempts": 1, "last_error_code": "wrap.unreadable", "updated": "2026-12-09T09:00:00Z"},
+    ],
+    "unknown_units": 0, "by_vault": [],
+    "by_person": [{"user_id": "p1", "username": "ann", "counts": _counts(done=1)},
+                  {"user_id": "p2", "username": "ben", "counts": _counts(pending=1)}],
+    "inactive": {"days": 30, "people": [{"user_id": "p2", "username": "ben", "last_sign_in": None,
+                                         "units_waiting": 1}]},
+}
+
+# What the page's other scripts give it, stood in for: the list of handlers, the app's request helper (which
+# proves a step-up and sends again on its own) and the step-up dialog.
+STAND = """
+window.API_BASE = '';
+window.authToken = 'a.b.c';
+window.ctCalls = [];
+window.ClientTasks = { listed: () => (window.ctHandlers || []) };
+window.requestStepUpReceipt = async (action) => { window.ctCalls.push(['step-up', action]); return 'R1'; };
+window.apiRequest = async (path, options) => {
+  const body = options && options.body ? JSON.parse(options.body) : null;
+  window.ctCalls.push([(options && options.method) || 'GET', path, body]);
+  const page = %s;
+  if (path.startsWith('/admin/client-tasks/cancel')) {
+    const after = JSON.parse(JSON.stringify(page));
+    after.tasks[0].counts.cancelled = 1; after.tasks[0].counts.pending = 0;
+    return { cancelled: ['u-ben'], overview: after };
+  }
+  return page;
+};
+""" % json.dumps(OVERVIEW)
+
+
+class Stand:
+    def __init__(self):
+        self.exports = []
+
+    def handle(self, route):
+        url = urllib.parse.urlsplit(route.request.url)
+        if f"{url.scheme}://{url.netloc}" != ORIGIN:
+            route.abort()
+            return
+        if url.path == "/":
+            route.fulfill(status=200, body=PAGE, headers={"Content-Type": "text/html"})
+        elif url.path == "/static/js/stand.js":
+            route.fulfill(status=200, body=STAND, headers={"Content-Type": "text/javascript"})
+        elif url.path.startswith("/static/"):
+            file = STATIC / url.path[len("/static/"):]
+            ctype = mimetypes.guess_type(str(file))[0] or "application/octet-stream"
+            route.fulfill(status=200, body=file.read_bytes(), headers={"Content-Type": ctype})
+        elif url.path == "/admin/client-tasks/export":
+            receipt = route.request.headers.get("x-second-factor")
+            self.exports.append(receipt)
+            if not receipt:
+                route.fulfill(status=403, json={"detail": {"second_factor_required": True,
+                                                           "action": "admin.client_task.force",
+                                                           "reason": "step_up_required", "methods": ["password"]}})
+            else:
+                route.fulfill(status=200, body="task,version\r\ntest.admin,1\r\n",
+                              headers={"Content-Type": "text/csv",
+                                       "Content-Disposition": "attachment; filename=client-tasks-1.csv"})
+        else:
+            route.fulfill(status=404, json={"detail": "Not Found"})
+
+
+def _open(browser, handlers):
+    context = browser.new_context(base_url=ORIGIN, viewport={"width": 1280, "height": 900}, accept_downloads=True)
+    stand = Stand()
+    context.route("**/*", stand.handle)
+    if handlers:
+        context.add_init_script("window.ctHandlers = [{ key: 'test.admin', version: 1, routes: [] }];")
+    page = context.new_page()
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.goto("/")
+    return context, page, stand, errors
+
+
+def test_with_no_handler_the_button_stays_hidden_and_the_page_never_opens(browser):
+    context, page, _stand, errors = _open(browser, handlers=False)
+    try:
+        assert page.locator("#act-client-tasks").is_hidden()
+        page.evaluate("ClientTaskAdmin.open()")
+        assert page.locator("#client-task-admin").is_hidden()
+        assert page.evaluate("window.ctCalls") == [] and errors == []
+    finally:
+        context.close()
+
+
+def test_the_page_shows_the_servers_counts_acts_on_the_chosen_and_exports_with_the_step_up(browser):
+    context, page, stand, errors = _open(browser, handlers=True)
+    try:
+        page.locator("#act-client-tasks").click()
+        box = page.locator("#client-task-admin")
+        box.locator(".ct-admin-task").wait_for()
+        assert page.locator("#act-band").is_hidden()                 # the rest of Activity is out of sight
+        rows = box.locator(".ct-admin-task table").first.locator("tbody tr")
+        assert rows.nth(0).inner_text().split("\t") == ["Not started", "1", "0"]
+        assert rows.nth(3).inner_text().split("\t") == ["Done", "1", "2"]
+        assert "wrap.unreadable: 1" in box.locator(".ct-admin-failures").inner_text()
+        assert "ben" in box.locator(".ct-admin-inactive").inner_text()
+        assert "Never" in box.locator(".ct-admin-inactive").inner_text()
+        assert page.evaluate("window.ctCalls") == [["GET", "/admin/client-tasks?inactive_days=30", None]]
+
+        box.locator('input.ct-admin-pick[data-unit="u-ben"]').check()
+        page.once("dialog", lambda d: d.accept())
+        box.get_by_role("button", name="Cancel the chosen").click()
+        page.wait_for_function("document.querySelector('.ct-admin-message').textContent === 'Done.'")
+        calls = page.evaluate("window.ctCalls")
+        assert calls[1] == ["POST", "/admin/client-tasks/cancel", {"key": "test.admin", "version": 1,
+                                                                    "unit_ids": ["u-ben"], "inactive_days": 30}]
+        assert len(calls) == 2                                      # the answer carried the page
+        assert box.locator(".ct-admin-task table").first.locator("tbody tr").nth(6).inner_text().split("\t") == [
+            "Cancelled", "1", "0"]
+
+        with page.expect_download() as got:
+            box.get_by_role("button", name="Export CSV").click()
+        assert got.value.suggested_filename == "client-tasks-1.csv"
+        assert stand.exports == [None, "R1"]
+        assert page.evaluate("window.ctCalls")[-1] == ["step-up", "admin.client_task.force"]
+
+        page.evaluate("ClientTaskAdmin.close()")
+        assert box.is_hidden() and box.inner_text() == "" and page.evaluate("ClientTaskAdmin.state()") is None
+        assert page.locator("#act-band").is_visible()
+        assert errors == []
+    finally:
+        context.close()

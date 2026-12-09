@@ -191,3 +191,70 @@
 .ct-row[data-status="failed"] .ct-row-status {
     color: var(--error-strong, var(--error));
 }
+
+/* The Client tasks page under Activity (static/js/client_task_admin.js): while it is open, it is the page. */
+#activity-section.ct-admin-open > :not(.act-head):not(#client-task-admin) {
+    display: none;
+}
+
+.ct-admin {
+    display: grid;
+    gap: 1.25rem;
+    margin-top: 1rem;
+}
+
+.ct-admin[hidden] {
+    display: none;
+}
+
+.ct-admin-head {
+    display: grid;
+    gap: .5rem;
+}
+
+.ct-admin-tools,
+.ct-admin-actions,
+.ct-admin-start {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .5rem;
+}
+
+.ct-admin-days {
+    display: inline-flex;
+    align-items: center;
+    gap: .375rem;
+    font-size: var(--text-sm, .8125rem);
+    color: var(--text-secondary);
+}
+
+.ct-admin-days-input {
+    width: 6rem;
+}
+
+.ct-admin-task,
+.ct-admin-vaults,
+.ct-admin-persons,
+.ct-admin-inactive {
+    display: grid;
+    gap: .75rem;
+    padding: 1rem;
+    background: var(--surface-1);
+    border: 1px solid var(--surface-3);
+    border-radius: var(--radius-md, .5rem);
+}
+
+.ct-admin-table {
+    width: 100%;
+}
+
+.ct-admin-people {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .25rem 1rem;
+}
+
+.ct-admin-message[data-kind="error"] {
+    color: var(--error-strong, var(--error));
+}

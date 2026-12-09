@@ -910,6 +910,9 @@ app.include_router(audit_integrity_router)
 # The changes a person's own app makes in their browser: its list, its lease and its reports.
 from app.api.client_tasks_router import router as client_tasks_router  # noqa: E402
 app.include_router(client_tasks_router)
+# The Client tasks page under Activity: what administrators see of those changes and do about them.
+from app.api.client_task_admin_router import router as client_task_admin_router  # noqa: E402
+app.include_router(client_task_admin_router)
 
 @app.get("/download-sw.js", include_in_schema=False)
 async def download_service_worker():

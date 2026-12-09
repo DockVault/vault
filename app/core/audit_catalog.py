@@ -515,6 +515,8 @@ ACTIONS: Tuple[AuditAction, ...] = (
                 "notice", automatic=True),
     # The server found a unit done from the rows it stores.
     AuditAction("client_task_completed", "zero_knowledge", "Update in the browser finished", "info"),
+    # An administrator exported who has which update in the browser (the Client tasks page): a count of units only.
+    AuditAction("client_task_exported", "administration", "Updates in the browser exported", "notice"),
 )
 
 _CATEGORY_LABELS: Dict[str, str] = dict(CATEGORIES)
