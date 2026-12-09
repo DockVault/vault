@@ -749,3 +749,20 @@ def test_a_read_of_the_list_from_the_new_start_made_meanwhile_is_not_made_twice(
 })();
 """)
     assert out == {"asked": ["2026-12-02T18:00:00+00:00"], "waiting": False}
+
+
+def test_held_rows_going_in_make_no_read_of_the_list_that_no_band_answer_asked_for():
+    """The band, answered at 11:57, starts where the list was read from. A row is held, and the page's own clock
+    passes the block's start (so its own start is newer now) before any answer of the band says so. When the held row
+    goes in, the list is not read again: only an answer of the band asks for that read."""
+    out = _node(REREAD + """
+applyBand({ range: '7d', from: '2026-12-02T12:00:00+00:00' }, presetStart('7d').getTime());
+const moved = listStartMoved();
+S.held = [{ id: 'n1' }];
+NOW = Date.parse('2026-12-09T12:00:05Z');
+const movedNow = listStartMoved();
+S.held = [];
+rereadForBand();
+console.log(JSON.stringify({ moved, movedNow, asked, waiting: S.bandReread }));
+""")
+    assert out == {"moved": False, "movedNow": True, "asked": [], "waiting": False}

@@ -221,18 +221,18 @@ def _list_reads(page: Page) -> int:
     }).length""")
 
 
-def _read_before_the_block(page: Page, vault: _Vault) -> datetime:
+def _read_before_the_block(page: Page, vault: _Vault, open_on: int = 0) -> datetime:
     """Two rows, one of them in the first block of the range; the list read three minutes before a block starts,
-    the detail open on its newest row, the pointer away from the list; then the clock stops. Returns where the list
-    was read from."""
+    the detail open on a row (by default the newest; 1 is the row of the block the range leaves behind), the pointer
+    away from the list; then the clock stops. Returns where the list was read from."""
     old_start = _range_start(vault.kind, vault.now)
     vault.add("oldest", old_start + RANGES[vault.kind][0] / 2)        # in the block the range leaves behind
     vault.add("read", BLOCK_STARTS - timedelta(minutes=30))
     open_activity(page)
     expect(rows(page)).to_have_count(2)
     assert vault.list_reads == [old_start]
-    rows(page).first.click()
-    expect(page.locator("#act-detail .act-d-pos")).to_have_text("1 of 2")
+    rows(page).nth(open_on).click()
+    expect(page.locator("#act-detail .act-d-pos")).to_have_text(f"{open_on + 1} of 2")
     page.mouse.move(1, 1)                                     # only the open detail holds rows back
     page.clock.pause_at(BLOCK_STARTS - timedelta(minutes=2))
     return old_start
@@ -267,14 +267,15 @@ def _past_the_block(page: Page, vault: _Vault):
     return new_start, reads
 
 
-def _still_held(page: Page, reads: int):
-    """Nothing moved under the reader: the list was not read again, the held row and its pill are still there."""
+def _still_held(page: Page, reads: int, at: str = "1 of 2"):
+    """Nothing moved under the reader: the list was not read again, the held row and its pill are still there, and
+    the detail is where it was (``at``)."""
     assert _list_reads(page) == reads, "the band's answer read the list again under the held rows"
     pill = page.locator("#act-new-pill")
     expect(pill).to_be_visible()
     expect(pill).to_have_text("↑ 1 new event")
     assert _ids(page) == ["read", "oldest"]
-    expect(page.locator("#act-detail .act-d-pos")).to_have_text("1 of 2")
+    expect(page.locator("#act-detail .act-d-pos")).to_have_text(at)
 
 
 @pytest.mark.parametrize("kind", ["7d", "24h"])
@@ -296,6 +297,30 @@ def test_taking_the_held_rows_reads_the_list_from_the_new_start(opened, kind):
     expect(rows(page).nth(1)).to_have_attribute("aria-current", "true")    # the detail stayed on its event
     expect(rows(page).first).to_have_class(re.compile(r"\bis-new\b"))      # the taken row reads as new
     expect(page.locator("#activity-summary")).to_have_text("1–2 of 2")
+    assert errors == []
+
+
+@pytest.mark.parametrize("kind", ["7d", "24h"])
+def test_taking_the_held_rows_keeps_the_detail_open_on_an_event_the_new_start_leaves_out(opened, kind):
+    """The detail is open on the row of the block the range leaves behind. Taking the held rows reads the list from
+    the new start, which leaves that row out; the detail stays open on its event all the same: the pill does not
+    close it under the reader."""
+    page, vault, errors = opened(kind)
+    old_start = _read_before_the_block(page, vault, open_on=1)
+    new_id = _hold_a_new_row(page, vault)
+    new_start, reads = _past_the_block(page, vault)
+    _still_held(page, reads, at="2 of 2")
+
+    page.locator("#act-new-pill").click()
+    expect(page.locator("#act-new-pill")).to_be_hidden()
+    expect(rows(page)).to_have_count(2)
+    assert _ids(page) == [new_id, "read"]                     # the row the detail is open on is not in the list
+    assert vault.list_reads == [old_start, new_start]
+    pane = page.locator("#act-detail")
+    expect(pane).to_be_visible()
+    expect(pane.locator(".act-d-pos")).to_have_text("Not in the list below")
+    expect(pane).to_contain_text("ghost-oldest")              # still on its event
+    expect(page.locator("#activity-rows tr.act-row[aria-current='true']")).to_have_count(0)
     assert errors == []
 
 
