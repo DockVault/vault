@@ -62,7 +62,8 @@ funding). For the bytes stored in the vaults an administrator owns, and in the h
 exemption is the account's where it signs in (exempt_where_they_sign_in): an administrator's on a combined
 deployment, never on demand. A check of the request would not do there: the host process serves the admin surface,
 so every administrator would be exempt in its answers. A person's own plan (GET /account/plan) tells the request's,
-the exemption that person's creates and resizes are held to (answer). Nobody is exempt from the file size, as before.
+the exemption that person's creates and resizes are held to, and, where that is not the account's, the limit what
+the vaults store is held to as well (answer). Nobody is exempt from the file size, as before.
 
 The arithmetic here reads no database. The functions that read one say so, and import what they need when called,
 so the web paths, SFTP, the vault service and the host command share them.
@@ -713,15 +714,26 @@ def answer(db, user, *, exempt: Optional[bool] = None) -> dict:
     administrator signed in from outside ADMIN_ALLOWED_NETWORKS / ADMIN_ALLOWED_HOSTS is held to the limits, and on
     the admin surface of an on-demand deployment one is not. What the vaults store is held by the account's exemption
     whatever the request (api_server._refuse_over_owner_storage), so ``stored_bytes_counted`` is false where the
-    limits answered are in force and the account's exemption leaves what its vaults store unbounded."""
+    limits answered are in force and the account's exemption leaves what its vaults store unbounded.
+
+    Where ``exempt`` is not the account's own, the limits answered are not the one what the vaults store is held to,
+    so the answer says that one too, after ``stored_bytes_counted``: ``stored_bytes_limit``, the bytes the vaults the
+    account owns may store (null: nothing bounds it), the bound api_server._refuse_over_owner_storage applies. On the
+    admin surface of an on-demand deployment, with stored bytes counted, an administrator makes vaults there with no
+    storage limit, yet their uploads stop at their storage limit. Elsewhere the answer is as it was, without it."""
     blob = stored_settings(db)
     signs_in = exempt_where_they_sign_in(user)
-    limits = effective_limits(db, user, exempt=signs_in if exempt is None else exempt, blob=blob)
+    told = signs_in if exempt is None else bool(exempt)
+    limits = effective_limits(db, user, exempt=told, blob=blob)
     counted = limits.stored_counted and (limits.exempt or not signs_in)
-    return {"limits": {"storage_bytes": limits.storage_bytes, "vaults": limits.vaults,
-                       "file_size_bytes": limits.file_size_bytes},
-            "exempt": limits.exempt, "use": use(db, user), "own": own_values(user),
-            "stored_bytes_counted": counted, **entitlements(db, user, blob=blob)}
+    out = {"limits": {"storage_bytes": limits.storage_bytes, "vaults": limits.vaults,
+                      "file_size_bytes": limits.file_size_bytes},
+           "exempt": limits.exempt, "use": use(db, user), "own": own_values(user),
+           "stored_bytes_counted": counted}
+    if told != signs_in:
+        out["stored_bytes_limit"] = effective_limits(db, user, exempt=signs_in, blob=blob).stored_limit
+    out.update(entitlements(db, user, blob=blob))
+    return out
 
 
 def plan_of(db, user, *, exempt: Optional[bool] = None) -> dict:

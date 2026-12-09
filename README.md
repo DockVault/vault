@@ -559,7 +559,11 @@ The account is named twice for each change, as above.
 
 The same plan is the person's own to read, in the web app's API: `GET /account/plan` answers the signed-in
 account what `limits` answers, and an administrator (with the permission to view users) reads anyone's at
-`GET /users/{id}/plan`. Administrators set a person's limits and extras through `PATCH /users/{id}`
+`GET /users/{id}/plan`. An administrator's own plan tells the limits a vault's create holds them to where
+they are signed in now; where those are not the account's (the administration of an on-demand deployment, or
+a combined one reached from outside `ADMIN_ALLOWED_NETWORKS` or `ADMIN_ALLOWED_HOSTS`), it adds
+`stored_bytes_limit`: how much the vaults they own may store (null: no limit), the limit their uploads are
+held to. Administrators set a person's limits and extras through `PATCH /users/{id}`
 (`storage_quota_gb`, `vault_limit`, `file_size_limit_mb`, and `zero_knowledge_entitled` and
 `public_links_entitled`, each true, false or null for the deployment's default); nobody sets their own. The
 link policies a person reads before making a link (`GET /note-link-policy`, `/public-link-policy`,

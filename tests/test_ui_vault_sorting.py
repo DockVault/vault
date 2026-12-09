@@ -191,3 +191,52 @@ def test_the_direction_button_reports_its_state_to_assistive_tech(page: Page, fr
     page.click("#vault-sort-dir")
     assert btn.get_attribute("aria-label") == "Sort descending"
     assert page.locator("#vault-sort").get_attribute("aria-label") == "Sort vaults by"
+
+
+def _until(page: Page, done, what: str, seconds: float = 10):
+    """Wait for ``done()`` while the page goes on (the route handlers below run while it waits)."""
+    for _ in range(int(seconds * 20)):
+        if done():
+            return
+        page.wait_for_timeout(50)
+    assert done(), what
+
+
+def test_the_later_choice_stays_on_the_account_when_the_first_save_is_answered_late(page: Page, fresh_user):
+    """Two choices a moment apart, each saving the whole order (key, direction, grouping); the server keeps the save
+    that reaches it last. The first save is held on its way (a slow network, a busy server) until well after the
+    second choice: the account still ends with the second, and no second save is sent while the first is out."""
+    _login(page, fresh_user["_username"], fresh_user["_password"])
+    _open_vaults(page)
+    held = {"route": None, "released": False, "sent_meanwhile": 0}
+    answered = []
+
+    def hold_the_first_save(route):
+        request = route.request
+        if request.method == "PUT" and "vault_sort" in (request.post_data or ""):
+            if held["route"] is None:
+                held["route"] = route          # answered only when the test lets it go
+                return
+            if not held["released"]:
+                held["sent_meanwhile"] += 1
+        route.continue_()
+
+    page.route("**/users/me/preferences", hold_the_first_save)
+    page.on("response", lambda r: answered.append(r.status) if r.request.method == "PUT"
+            and r.url.endswith("/users/me/preferences") else None)
+
+    page.select_option("#vault-sort", "created")                  # the first choice: its save is held
+    _until(page, lambda: held["route"] is not None, "the first choice was not saved")
+    page.click("#vault-sort-dir")                                  # the second: descending
+    expect(page.locator("#vault-sort-dir")).to_have_attribute("data-dir", "desc")
+    page.wait_for_timeout(1500)                                    # a save sent at once would be out by now
+    held["released"] = True
+    held["route"].continue_()
+    _until(page, lambda: len(answered) >= 2, "both choices were not saved")
+
+    saved = page.evaluate("""async () => (await fetch(`${API_BASE}/users/me/preferences`,
+        { headers: { 'Authorization': `Bearer ${authToken}` } })).json()""")
+    assert (saved.get("vault_sort"), saved.get("vault_sort_dir")) == ("created", "desc"), \
+        f"the account kept the first choice: {saved}"
+    assert held["sent_meanwhile"] == 0, "a later save went out while the first was still on its way"
+    assert answered == [200, 200]

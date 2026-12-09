@@ -22072,7 +22072,9 @@ async def account_plan(
     not the deployment offers each: ``zero_knowledge``, ``public_links``) and its own values (``own``: null follows the
     deployment's default). The answer the host command's ``limits`` gives (app/core/account_limits.py, plan_of), but
     with the exemption a vault's create and resize hold the caller to (_is_budget_exempt), so an administrator's
-    plan says what applies where they are signed in now; for anyone else the two answers are the same.
+    plan says what applies where they are signed in now; for anyone else the two answers are the same. Where that
+    exemption is not the account's own, the answer adds ``stored_bytes_limit``: what the vaults the account owns may
+    store (null: no bound), the limit their uploads are held to (account_limits.answer).
     A temporary credential is refused, as on the privacy and contacts routes below and GET /account/storage; GET
     /users/me and the sign-in's answer leave its owner's limits out of the account, and a size refusal tells it what a
     member is told (account_limits.told_as_owner)."""

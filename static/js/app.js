@@ -4974,32 +4974,22 @@ function applyVaultOrderPrefs(prefs) {
 // Persist to the account, and to localStorage as an immediate local fallback. Best-effort: an
 // ordering preference is not worth surfacing an error toast for.
 //
-// Debounced, because changing key, direction and grouping in quick succession would otherwise fire
-// three PUTs carrying the whole triple. The server merges under a row lock so nothing is lost
-// there, but the requests can still land out of order and let an earlier one overwrite the newer
-// choice.
-let _vaultOrderPersistTimer = null;
+// Each change sends the whole triple (key, direction and grouping), and the server keeps whichever
+// PUT reaches it last: two sent side by side could land the other way round and leave the earlier
+// choice on the account. So the save goes through saveUserPreference, with every other preference:
+// one PUT on its way at a time, in the order the changes were made; the changes made meanwhile wait,
+// merged into one; and what waits is sent at once, keepalive, when the page closes.
 function persistVaultOrderPrefs() {
-    if (_vaultOrderPersistTimer) clearTimeout(_vaultOrderPersistTimer);
-    _vaultOrderPersistTimer = setTimeout(_persistVaultOrderPrefsNow, 250);
-}
-
-function _persistVaultOrderPrefsNow() {
-    _vaultOrderPersistTimer = null;
     try {
         localStorage.setItem('vaultSort', state.vaultSort);
         localStorage.setItem('vaultSortDir', state.vaultSortDir);
         localStorage.setItem('vaultFavGroup', state.vaultFavGroup);
     } catch (_) { /* storage blocked */ }
-    apiRequest('/users/me/preferences', {
-        method: 'PUT',
-        body: JSON.stringify({
-            vault_sort: state.vaultSort,
-            vault_sort_dir: state.vaultSortDir,
-            vault_fav_group: state.vaultFavGroup,
-        }),
-        silent: true,
-    }).catch(() => { /* the local fallback already holds this browser's choice */ });
+    saveUserPreference({
+        vault_sort: state.vaultSort,
+        vault_sort_dir: state.vaultSortDir,
+        vault_fav_group: state.vaultFavGroup,
+    });
 }
 
 // Reflect state into the controls and wire them exactly once.
