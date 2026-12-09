@@ -30,16 +30,39 @@ TICK = 0.02           # how often the other request asks
 # as long as it is held; a loop that is free waits only for the machine to schedule it, which, with the pool's
 # threads started and the garbage collected before the measurement, took a few hundredths of a second here.
 ONE_CALL_ANSWERS_WITHIN = 0.25
-# While more calls than the pool has threads run, the gap between two turns of another request is a poor measure:
-# when 36 threads end at once each takes its turn before the loop's, and on a machine with more busy processes
-# than cores that took up to 0.65 s with nothing wrong. So this bound on the gap is wide, and the loop's own steps
-# are timed as well (asyncio's debug mode times each one): the step in which a call hands its work to the pool
-# takes well under a millisecond, and one that held the loop for even STEP_WITHIN would show in every call. A
-# machine with more busy processes than cores can take the loop's thread away in the middle of any step, which
-# here made up to half of those steps longer than STEP_WITHIN, so the test fails only when most of them are.
-BURST_ANSWERS_WITHIN = BLOCK / 2
+# While more calls than the pool has threads run, another request's wait for its turn is a poor measure on its own:
+# the loop hands every call to the pool in one turn, with each step reported (asyncio's debug mode, below), and on a
+# machine with more busy processes than cores that one turn took up to 2.6 s with nothing wrong, the machine having
+# taken the loop's thread away in the middle of a few of its steps. So the proof is per call and per step, which a
+# busy machine cannot fake:
+# - every call's work ran on one of the pool's threads, never on the loop's;
+# - the step in which a call hands its work to the pool takes well under a millisecond, and one that held the loop
+#   for even STEP_WITHIN would show in every call. A busy machine made many of those steps longer than STEP_WITHIN
+#   (up to 33 of 36), so the check fails a burst only when MOST of them are;
+# - no step of the loop holds it for half the work's length (STEP_LIMIT): one in which a call ran its work, or waited
+#   there for it, takes at least BLOCK, and a shorter one that long would keep another request waiting as long. On
+#   the busiest machine here no such step took more than 0.15 s (the test's own step that makes the calls, which
+#   is not counted, took up to 1.4 s).
+# Another request's wait is measured while the work runs, from the turn after the hand-over to the last result, and
+# against a calibration taken just before on the same loop and the same machine, as busy as it is then: as many
+# calls with work too short to matter (CAL_WORK) through a plain pool of the same size (the loop's own
+# run_in_executor), which shows what it costs another request to have that many results come back. The burst may
+# add half the work's length to that, and never reach HELD_BY_THE_WORK, which a call that held the loop for its work
+# always passes. The loop's first reports of its steps are the slowest, so a burst that is not counted comes first.
+# A busy machine only ever adds time: a call that holds the loop for its work holds it at least BLOCK in every burst,
+# while a moment in which the machine made an honest burst slow passes (on two cores shared with three busy
+# processes and another test run, another request waited up to 1.86 s in one burst and 0.3 s in the next). So the
+# burst, after its own calibration, is run up to ATTEMPTS times, and each of the three timing checks above must pass
+# in at least one of them; what does not depend on the machine (the results, the work's thread, one hand-over per
+# call) must hold in every one.
 STEP_WITHIN = 0.008
 MOST = 3 / 4
+STEP_LIMIT = BLOCK / 2
+HELD_BY_THE_WORK = BLOCK * 0.9
+CAL_WORK = 0.05
+BURST_MARGIN = BLOCK / 2
+ATTEMPTS = 5
+TIMING_CHECKS = frozenset({"hand-over", "step", "wait"})
 
 
 def _blocking(seconds=BLOCK, done=None):
@@ -100,6 +123,46 @@ async def _ticker(stop, gaps):
         now = time.monotonic()
         gaps.append(now - last)
         last = now
+
+
+async def _burst(n, call, steps):
+    """``n`` calls made at once, each by ``call()``: what they returned, the longest another request on the loop
+    waited for its turn while their work ran, and the loop's steps from the first call on (``steps`` is the list
+    ``_timing_every_step`` fills)."""
+    steps.clear()
+    calls = [asyncio.ensure_future(call()) for _ in range(n)]
+    await asyncio.sleep(0)          # the calls' first steps, which hand their work to a pool, run before this one
+    stop, gaps = asyncio.Event(), []
+    ticker = asyncio.create_task(_ticker(stop, gaps))
+    results = await asyncio.gather(*calls)
+    stop.set()
+    await ticker
+    return results, max(gaps, default=0.0), list(steps)   # none: every result was back before its first turn
+
+
+def _handing_over(steps):
+    """The steps after which a call was still running: each handed its work to the pool and now waits for it."""
+    return sorted(took for took, what in steps if "coro=<run_to_end() running at" in what)
+
+
+def _late(n, steps, worst, calibration):
+    """What one burst of ``n`` calls did too slowly, by timing check: {check: what}; empty when nothing was."""
+    late = {}
+    handing_over = _handing_over(steps)
+    held = [took for took in handing_over if took > STEP_WITHIN]
+    if len(held) >= n * MOST:
+        middle = handing_over[len(handing_over) // 2]
+        late["hand-over"] = (f"{len(held)} of {n} calls held the loop longer than {STEP_WITHIN} s as they handed "
+                             f"their work to the pool (the middle one took {middle:.4f} s)")
+    # The test's own step that makes the calls is not counted: in debug mode the loop notes where each task was made,
+    # which is the test's cost, and a busy machine made that one step the longest.
+    longest, what = max((took, what) for took, what in steps if ".scenario()" not in what)
+    if longest >= STEP_LIMIT:
+        late["step"] = f"one step held the loop {longest:.3f} s: {what}"
+    if worst >= min(calibration + BURST_MARGIN, HELD_BY_THE_WORK):
+        late["wait"] = (f"another request waited {worst:.3f} s for its turn while the work ran "
+                        f"({calibration:.3f} s with work too short to matter)")
+    return late
 
 
 def test_the_loop_answers_others_while_the_work_blocks():
@@ -199,30 +262,42 @@ def test_the_frameworks_cancellation_lets_the_work_end_and_its_result_come_back(
 
 def test_calls_more_than_the_pool_has_threads_all_run_and_the_loop_still_answers():
     n = off_loop.pool_size() + 4
+    plain = concurrent.futures.ThreadPoolExecutor(max_workers=off_loop.pool_size())
 
     async def scenario():
+        loop = asyncio.get_running_loop()
+        loop_thread = threading.get_ident()
         await _quiet()
+        await asyncio.gather(*(loop.run_in_executor(plain, time.sleep, 0.05) for _ in range(off_loop.pool_size())))
         timed = await _timing_every_step()
+        bursts, passed = [], set()
         try:
-            stop, gaps = asyncio.Event(), []
-            ticker = asyncio.create_task(_ticker(stop, gaps))
-            results = await asyncio.gather(*(off_loop.run_to_end(_blocking, BLOCK) for _ in range(n)))
-            stop.set()
-            await ticker
+            await _burst(n, lambda: off_loop.run_to_end(_blocking, CAL_WORK), timed.steps)   # not counted
+            while len(bursts) < ATTEMPTS and passed != TIMING_CHECKS:
+                _, calibration, _ = await _burst(n, lambda: loop.run_in_executor(plain, _blocking, CAL_WORK),
+                                                 timed.steps)
+                done = []
+                results, worst, steps = await _burst(n, lambda done=done: off_loop.run_to_end(_blocking, BLOCK, done),
+                                                     timed.steps)
+                late = _late(n, steps, worst, calibration)
+                bursts.append((results, done, steps, late))
+                passed |= TIMING_CHECKS - late.keys()
+                if results != ["stored"] * n or loop_thread in done or len(_handing_over(steps)) < n:
+                    break
         finally:
             timed.undo()
-        return results, max(gaps), timed.steps
+        return bursts, loop_thread
 
-    results, worst, steps = run_coroutine(scenario())
-    assert results == ["stored"] * n
-    # A step after which a call is still running is one that handed its work to the pool and now waits for it.
-    handing_over = sorted(took for took, what in steps if "coro=<run_to_end() running at" in what)
-    assert len(handing_over) >= n, f"the loop reported {len(handing_over)} steps of {n} calls"
-    held = [took for took in handing_over if took > STEP_WITHIN]
-    middle = handing_over[len(handing_over) // 2]
-    assert len(held) < n * MOST, (f"{len(held)} of {n} calls held the loop longer than {STEP_WITHIN} s as they "
-                                  f"handed their work to the pool (the middle one took {middle:.4f} s)")
-    assert worst < BURST_ANSWERS_WITHIN, f"another request waited {worst:.3f} s for its turn while the work ran"
+    try:
+        bursts, loop_thread = run_coroutine(scenario())
+    finally:
+        plain.shutdown()
+    for results, done, steps, _ in bursts:
+        assert results == ["stored"] * n
+        assert len(done) == n and loop_thread not in done, "a call's work ran on the loop's own thread"
+        assert len(_handing_over(steps)) >= n, f"the loop reported {len(_handing_over(steps))} steps of {n} calls"
+    for check in sorted(TIMING_CHECKS):
+        assert any(check not in late for *_, late in bursts), " / ".join(late[check] for *_, late in bursts)
 
 
 class _Session:
