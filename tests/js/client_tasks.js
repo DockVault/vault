@@ -11,6 +11,10 @@
 //                          server, flush}) and returns what to print (ClientTaskViews: static/js/client_task_views.js,
 //                          loaded without a page, for what it shows as data). Prints {ok, result, console} or
 //                          {ok: false, error, console}; `console` is everything written to the console meanwhile
+//   bridge <file>          the same, with the vault itself in place of the stand-in: the module gets `request`
+//                          (method, path, body) instead of `server`, and each request is one line on stdout,
+//                          {"request": [method, path, body]}, answered by one line on stdin, {"status", "data"},
+//                          by the test that drives the vault's routes. The result is the last line, as above
 //
 // The entries name their function `runForTest`, which the harness defines for the script to find.
 //
@@ -91,6 +95,28 @@ function server(options) {
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
+// The bridge's requests: one line out, one line back, in order.
+function bridged() {
+    const waiting = [];
+    let buffered = '';
+    process.stdin.setEncoding('utf8');
+    process.stdin.on('data', (chunk) => {
+        buffered += chunk;
+        let at = buffered.indexOf('\n');
+        while (at >= 0) {
+            const line = buffered.slice(0, at);
+            buffered = buffered.slice(at + 1);
+            const next = waiting.shift();
+            if (next) next(JSON.parse(line));
+            at = buffered.indexOf('\n');
+        }
+    });
+    return (method, url, body) => new Promise((resolve) => {
+        waiting.push(resolve);
+        process.stdout.write(`${JSON.stringify({ request: [method, url, body === undefined ? null : body] })}\n`);
+    });
+}
+
 const [mode, arg] = process.argv.slice(2);
 const written = [];
 for (const level of ['log', 'info', 'warn', 'error', 'debug']) {
@@ -111,13 +137,21 @@ for (const level of ['log', 'info', 'warn', 'error', 'debug']) {
             const ClientTaskViews = require(VIEWS);
             const result = await scenario({ ClientTasks, ClientTaskViews, server, flush });
             process.stdout.write(JSON.stringify({ ok: true, result, console: written }));
+        } else if (mode === 'bridge') {
+            const ClientTasks = require(SCRIPT);
+            const scenario = require(path.resolve(arg));
+            const ClientTaskViews = require(VIEWS);
+            const result = await scenario({ ClientTasks, ClientTaskViews, request: bridged(), flush });
+            process.stdout.write(`${JSON.stringify({ ok: true, result, console: written })}\n`);
+            process.exit(0);
         } else {
             process.stderr.write(`unknown mode ${mode}\n`);
             process.exit(2);
         }
     } catch (err) {
         const failed = { ok: false, error: err && err.message };
-        if (mode === 'scenario') failed.console = written;
-        process.stdout.write(JSON.stringify(failed));
+        if (mode === 'scenario' || mode === 'bridge') failed.console = written;
+        process.stdout.write(`${JSON.stringify(failed)}\n`);
+        if (mode === 'bridge') process.exit(0);
     }
 })();
