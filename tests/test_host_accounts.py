@@ -236,13 +236,17 @@ def _invite(capsys, *extra, email="ada@example.com", hours="72"):
 def test_an_invitation_answers_its_token_path_and_expiry_and_keeps_only_its_hash(world, capsys):
     before = datetime.utcnow()
     answer, code, err = _invite(capsys, email="Ada@Example.com")
+    after = datetime.utcnow()
     assert code == 0, answer
     token = answer["token"]
     assert set(answer) == {"ok", "token", "path", "expires_at", "username", "email"}
     assert answer["path"] == f"/?invite={token}" and answer["email"] == "ada@example.com"
     assert answer["username"].startswith("user-") and len(answer["username"]) == 13
     expires = datetime.fromisoformat(answer["expires_at"].rstrip("Z"))
-    assert answer["expires_at"].endswith("Z") and timedelta(hours=71) < expires - before <= timedelta(hours=72)
+    assert answer["expires_at"].endswith("Z")
+    # The answer gives the expiry in whole seconds: 72 hours after the command's time cut to its second. That time
+    # lies between before and after, and a second may begin between them, so the bound starts at before's second.
+    assert before.replace(microsecond=0) + timedelta(hours=72) <= expires <= after + timedelta(hours=72)
     (row,) = _rows(world, "account_invitations")
     assert row["made_by_host"] is True and row["created_by"] is None and row["role"] == "user"
     assert row["email"] == "ada@example.com" and row["username"] == answer["username"]
