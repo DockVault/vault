@@ -23,7 +23,11 @@ whoever confirms or undoes, as one who may not act (403). Without the reading ag
 person who was gone, or met the auditor's key, or the step's own (the confirmer, the audit row), as an error (a
 500).
 
-The deletions run as processes of their own, as web workers would; the steps run here.
+Last, a vault deleted alone by its owner (a deletion that takes no turn) while a request for a case covering it
+waits for the turn: the request reads what it covers again in its turn and is refused as for a vault that does not
+exist (404), with nothing written. Without that reading the case was written naming a vault that was gone.
+
+The account deletions run as processes of their own, as web workers would; the steps run here.
 tests/test_deleting_a_case_auditor.py, tests/test_cases.py and tests/test_legal_holds.py cover the rest offline.
 """
 import json
@@ -464,6 +468,82 @@ def test_a_step_that_waits_for_the_deletion_of_someone_it_does_not_name_is_made(
     _waited_for_and_deleted(state)
     assert outcome == "made", outcome
     assert _cases_naming(pg_url, ids["cy"]) == 1 and _cases_naming(pg_url, ids["olga"]) == 1
+
+
+def _a_vault(url, owner):
+    """Another vault of ``owner``'s; its id."""
+    db = sessionmaker(bind=create_engine(url))()
+    try:
+        vault = m.Vault(id=uuid.uuid4(), name="Contracts", owner_id=owner, type="standard", file_count=0,
+                        total_size_bytes=0)
+        db.add(vault)
+        db.commit()
+        return vault.id
+    finally:
+        db.get_bind().dispose()
+        db.close()
+
+
+def _asked_by(url, auditor) -> tuple:
+    """(the vaults of the cases ``auditor`` asked for, sorted, and how many audit rows name ``auditor``)."""
+    engine = create_engine(url)
+    try:
+        with engine.begin() as c:
+            vaults = c.execute(text("SELECT v.vault_id FROM compliance_case_vaults v JOIN compliance_cases cc ON "
+                                    "cc.id = v.case_id WHERE cc.auditor_id = :a ORDER BY v.vault_id"),
+                               {"a": auditor}).scalars().all()
+            vaults = [str(v) for v in vaults]
+            rows = c.execute(text("SELECT count(*) FROM audit_logs WHERE user_id = :a"), {"a": auditor}).scalar()
+        return vaults, rows
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.docker
+@pytest.mark.parametrize("which,expected", [("asked", ("no_such_vault", 404)), ("other", "made")],
+                         ids=["the-vault-asked-for", "another-vault"])
+def test_a_case_asked_for_while_its_vault_is_deleted_alone_is_refused_once_it_has_its_turn(pg_url, quiet, which,
+                                                                                         expected):
+    """A deletion step holds the turn of holds and deletions (shared, as an erase or an account's deletion holds it)
+    while uma asks for a case on olga's vault; once the request's checks found the vault and it waits for the turn,
+    olga deletes the vault (the service's deletion, which takes no turn and commits), then the turn is let go. The
+    request reads the vault again in its turn and is refused as for one that does not exist, with nothing written.
+    The control: olga deletes another of her vaults, and the case is made naming exactly the one asked for.
+
+    Mutation: the reading again of what the case covers taken out of request_case: the case was made naming the
+    vault that was gone, caught."""
+    from app.core import cases
+    from app.core.authorization import PermissionService
+    from app.services.vault_service import VaultService
+    ids = _step_people(pg_url)
+    ids["other"] = _a_vault(pg_url, ids["olga"])
+    engine = create_engine(pg_url)
+    holder = engine.connect()
+    held = holder.begin()
+    holder.execute(text("SELECT pg_advisory_xact_lock_shared(:c, :k)"), {"c": TURN_CLASS, "k": TURN_KEY})
+    outcome = {}
+
+    def asking():
+        outcome["is"] = _take(pg_url, lambda db: cases.request_case(
+            db, db.get(m.User, ids["uma"]), scope=[{"kind": "vault", "target_id": ids["vault"]}], **TEXT))
+    thread = threading.Thread(target=asking, daemon=True)
+    try:
+        thread.start()
+        waited = _turn_waited_for(pg_url, timeout=60)
+        db = sessionmaker(bind=engine)()
+        try:
+            VaultService(db, PermissionService(db)).delete_vault_rows(
+                ids["vault"] if which == "asked" else ids["other"], db.get(m.User, ids["olga"]))
+        finally:
+            db.close()
+    finally:
+        held.commit()                   # the turn let go
+        holder.close()
+    thread.join(90)
+    engine.dispose()
+    assert waited and not thread.is_alive(), "the request did not wait for the turn"
+    assert outcome.get("is") == expected, outcome
+    assert _asked_by(pg_url, ids["uma"]) == (([str(ids["vault"])], 1) if expected == "made" else ([], 0))
 
 
 def _a_hold(url, ids, *, released: bool):

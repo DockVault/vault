@@ -312,6 +312,12 @@ def _as_ids(values, reason: str) -> list:
     return out
 
 
+def _scope_refusal(refused) -> CaseRefused:
+    """A request's refusal for its scope: what does not exist is not found (404), anything else is malformed."""
+    code = 404 if refused.reason in (rules.NO_SUCH_VAULT, rules.NO_SUCH_FOLDER, rules.NO_SUCH_PERSON) else 422
+    return CaseRefused(refused.reason, code=code)
+
+
 def request_case(db, auditor, *, purpose, legal_basis, justification, owner_note, scope, lia_reference=None,
                  special_category: bool = False, art9_condition=None, criminal_offence: bool = False,
                  named_user_ids=(), files_from: Optional[datetime] = None, files_to: Optional[datetime] = None,
@@ -352,8 +358,7 @@ def request_case(db, auditor, *, purpose, legal_basis, justification, owner_note
         items = rules.parse_scope(scope)
         resolution = resolve(db, items)
     except rules.CaseRuleRefused as refused:
-        code = 404 if refused.reason in (rules.NO_SUCH_VAULT, rules.NO_SUCH_FOLDER, rules.NO_SUCH_PERSON) else 422
-        raise CaseRefused(refused.reason, code=code)
+        raise _scope_refusal(refused)
     why = rules.vault_count_refusal(len(resolution.vaults), int(cs.current(cs.MAX_CASE_VAULTS)))
     if why:
         raise CaseRefused(why, code=422)
@@ -380,6 +385,17 @@ def request_case(db, auditor, *, purpose, legal_basis, justification, owner_note
     gone = legal_holds.accounts_gone(db, [auditor.id, *concerned])
     if uuid.UUID(str(auditor.id)) in gone:
         raise CaseRefused(rules.AUDITOR_NOT_LIVE, code=403)
+    # What it covers is read again too, as a request made now reads it, and refused in the order the checks above
+    # refuse: a vault deleted meanwhile, alone or with its owner, as one that does not exist (a folder or a custodian
+    # likewise), before a person named. A custodian's vault deleted alone (the custodian kept) is refused in the same
+    # words: the case would go on naming a vault that covers nothing. One deleted after this reading is one deleted
+    # after the request, which the approval leaves out.
+    try:
+        again = resolve(db, items)
+    except rules.CaseRuleRefused as refused:
+        raise _scope_refusal(refused)
+    if set(resolution.vaults) - set(again.vaults):
+        raise CaseRefused(rules.NO_SUCH_VAULT, code=404)
     if gone:
         raise CaseRefused(rules.NO_SUCH_PERSON, code=404)
     case = ComplianceCase(
