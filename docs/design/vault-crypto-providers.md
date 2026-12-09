@@ -109,6 +109,12 @@ application start. `known_answers.py` holds the values, each with its source:
   from its stored form, then a fresh seal that must open, and a flipped tag and other `info` that must
   not.
 
+Each published set is also a vector file of `tests/fixtures/crypto/kat/`, named
+`<algorithm>-<source>.json`: the registry component it is for, its source and the date it was read,
+and the SHA-256 of its canonical case list; the directory's `manifest.json` pins each file's bytes.
+The values in `known_answers.py` and the browser's (section 12) must be the files' cases; a test holds
+both, and fails on an answer either side adds that no file has.
+
 A provider that gives a wrong answer, or raises, is dropped, and from then on a suite or algorithm only
 it implemented is refused with `UnsupportedSuite`: the code that needs it fails closed and never falls
 back to something else. The server says at start which libraries passed, and names any provider it
@@ -187,9 +193,9 @@ refuses when it runs, with `UnsupportedSuite`, which the proof's check turns int
 
 A suite of an existing kind whose algorithms a provider already implements needs no provider change:
 it is chosen by its components and, for a wrap, its body. A new algorithm is a new provider, or a new
-entry in an existing provider's table, with its published known answer in `known_answers.py` and its
-self-test. No suite name is written outside the registry, its readers and views, and this package; a
-test fails if one is.
+entry in an existing provider's table, with its published known answer in `known_answers.py`, the
+same answer as a vector file of `tests/fixtures/crypto/kat/` (section 5), and its self-test. No suite
+name is written outside the registry, its readers and views, and this package; a test fails if one is.
 
 ## 11. Tests
 
@@ -209,6 +215,11 @@ test fails if one is.
 - `tests/test_server_proof_outputs.py`: what the three modules write and accept, refusals and their
   messages included, is what they wrote and accepted before they went through the providers
   (`tests/fixtures/crypto/server-proof-outputs/`).
+- `tests/test_crypto_known_answer_files.py`: the vector files of `tests/fixtures/crypto/kat/` are the
+  ones their manifest pins, byte for byte; each names its source and the date it was read, its case
+  list hashes to its pin, and it is for an algorithm a suite in use names; every published answer the
+  server's and the browser's providers embed is a file's case, and every case is embedded; the loader
+  (`tests/crypto_kat_vectors.py`) refuses each kind of broken file.
 
 ## 12. The browser's providers
 
@@ -248,7 +259,8 @@ NIST CAVP P-384 COUNT = 0 (the public point of the scalar, the shared secret, th
 trips, a point off the curve refused), RFC 5869 Test Case 1 (as bytes and as a key), RFC 7914's
 PBKDF2-HMAC-SHA256 vector (as bytes and as a key), RFC 4231 Test Case 2, GCM Test Case 14 (sealed,
 opened, a changed tag refused as an authentication failure), RFC 3394 section 4.6 (wrapped, unwrapped,
-a changed wrap refused) and SHA-256 of "abc". The checks generate no key and draw no randomness. A
+a changed wrap refused) and SHA-256 of "abc". These are the cases of the vector files of section 5,
+and a test holds `KNOWN_ANSWERS` to them. The checks generate no key and draw no randomness. A
 family that answers any of them wrongly, or throws, is dropped for the life of the page: every use of
 it fails with `CRYPTO_UNAVAILABLE @ provider.selfTest`, and nothing falls back to anything. A page with
 no crypto at all is not a failed check: the use gets the accessor's own error, `CRYPTO_UNAVAILABLE @

@@ -2,7 +2,9 @@
 
 Each value is published, and its source is named beside it, except the kem-dem wrap, which is the
 vault's own format: its answer is the public test vector the version-2 direct wrap was frozen with.
-A test checks every value here against its source.
+Tests recompute every value here without the providers, and hold each published value to the case of
+its vector file in tests/fixtures/crypto/kat/, which names its source and the date it was read: change
+one, and the other with it.
 """
 
 from __future__ import annotations

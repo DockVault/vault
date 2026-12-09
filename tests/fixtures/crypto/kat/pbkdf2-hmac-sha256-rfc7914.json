@@ -1,0 +1,27 @@
+{
+  "schema": "dockvault-crypto-kat-v1",
+  "test_only": true,
+  "notice": "PUBLIC TEST VECTOR - NOT A SECRET - NEVER USED BY A DEPLOYMENT",
+  "role": "kdf",
+  "alg": "PBKDF2-HMAC-SHA256",
+  "source": {
+    "reference": "RFC 7914, section 11",
+    "url": "https://www.rfc-editor.org/rfc/rfc7914",
+    "revision_sha256": null,
+    "date_read": "2026-12-08"
+  },
+  "cases_sha256": "9851473a89cdc6938fe45ef1f85c5b8f15b39b323e60ca091360aeb3f31bc53b",
+  "cases": [
+    {
+      "id": "section 11, the first PBKDF2-HMAC-SHA256 vector",
+      "password": "706173737764",
+      "salt": "73616c74",
+      "iterations": 1,
+      "length": 64,
+      "dk": [
+        "55ac046e56e3089fec1691c22544b605f94185216dde0465e68b9d57c20dacbc",
+        "49ca9cccf179b645991664b39d77ef317c71b845b1e30bd509112041d3a19783"
+      ]
+    }
+  ]
+}

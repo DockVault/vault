@@ -1,0 +1,25 @@
+{
+  "schema": "dockvault-crypto-kat-v1",
+  "test_only": true,
+  "notice": "PUBLIC TEST VECTOR - NOT A SECRET - NEVER USED BY A DEPLOYMENT",
+  "role": "aead",
+  "alg": "AES-256-GCM",
+  "source": {
+    "reference": "McGrew and Viega, \"The Galois/Counter Mode of Operation (GCM)\"",
+    "url": null,
+    "revision_sha256": null,
+    "date_read": "2026-12-08"
+  },
+  "cases_sha256": "5804e57b36407abc3e2e73024691459ae7c1d4412d2490adaa7e5b0719871829",
+  "cases": [
+    {
+      "id": "Test Case 14",
+      "key": "0000000000000000000000000000000000000000000000000000000000000000",
+      "iv": "000000000000000000000000",
+      "plaintext": "00000000000000000000000000000000",
+      "aad": "",
+      "ciphertext": "cea7403d4d606b6e074ec5d3baf39d18",
+      "tag": "d0d1c8a799996bf0265b98b5d48ab919"
+    }
+  ]
+}

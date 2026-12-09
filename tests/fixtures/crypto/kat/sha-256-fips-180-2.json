@@ -1,0 +1,21 @@
+{
+  "schema": "dockvault-crypto-kat-v1",
+  "test_only": true,
+  "notice": "PUBLIC TEST VECTOR - NOT A SECRET - NEVER USED BY A DEPLOYMENT",
+  "role": "hash",
+  "alg": "SHA-256",
+  "source": {
+    "reference": "FIPS 180-2, Appendix B",
+    "url": null,
+    "revision_sha256": null,
+    "date_read": "2026-12-08"
+  },
+  "cases_sha256": "0bc378e290bc657a92bfaeb8c6e6d204dc6c3736e7a8b0789cd3767796f8a0b2",
+  "cases": [
+    {
+      "id": "B.1",
+      "message": "616263",
+      "digest": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    }
+  ]
+}
