@@ -16,6 +16,7 @@ from playwright.sync_api import Page, expect
 
 from conftest import BASE_URL
 from _sf_helpers import put_settings_allowing_longer_sessions
+from _sign_out_helpers import tab_session
 from _ui_hand_over import mark_old, wait_replaced
 
 pytestmark = pytest.mark.ui
@@ -77,6 +78,7 @@ def test_the_warning_focuses_nothing_can_be_dismissed_and_stay_renews_the_token(
     expect(page.locator("#toast-container")).to_contain_text("You stay signed in")
     new = _stored_token(page)
     assert new and new != old
+    renewed = tab_session(page)                          # the session as the browser holds it now: its cookie too
     # Closing the warning with Escape counts as staying too: a person who dismisses it is present.
     page.evaluate("() => SessionWatch.armAt(Date.now() + 61000)")
     expect(modal).to_be_visible(timeout=10000)
@@ -86,9 +88,8 @@ def test_the_warning_focuses_nothing_can_be_dismissed_and_stay_renews_the_token(
     expect(page.locator("#dashboard-screen")).to_be_visible()
     newer = _new_token(page, new)
     assert newer and newer != new
-    old, new = new, newer
-    assert requests.get(f"{BASE_URL}/users/me", headers={"Authorization": f"Bearer {old}"}, timeout=15).status_code == 401
-    assert requests.get(f"{BASE_URL}/users/me", headers={"Authorization": f"Bearer {new}"}, timeout=15).status_code == 200
+    assert renewed.answer() == 401                       # the token renewed is refused from then on
+    assert tab_session(page).answer() == 200
     # The page still works on the new token.
     page.click('.sidebar-item[data-section="vaults"]')
     expect(page.locator("#vaults-section")).to_be_visible()
@@ -216,11 +217,12 @@ def _claims(token: str) -> dict:
     return json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
 
 
-def _server_left(token: str) -> float:
-    """The seconds the token has left, as the server counts them (its Date header against the token's exp)."""
-    r = requests.get(f"{BASE_URL}/users/me", headers={"Authorization": f"Bearer {token}"}, timeout=15)
+def _server_left(session) -> float:
+    """The seconds the session (a TabSession) has left, as the server counts them (its Date header against the
+    session's exp)."""
+    r = requests.get(f"{BASE_URL}/users/me", headers=session.headers(), timeout=15)
     assert r.status_code == 200
-    return _claims(token)["exp"] - parsedate_to_datetime(r.headers["Date"]).timestamp()
+    return _claims(session.marker)["exp"] - parsedate_to_datetime(r.headers["Date"]).timestamp()
 
 
 def test_a_token_with_no_stored_arrival_is_timed_by_the_server(page: Page, person):
@@ -241,14 +243,14 @@ def test_a_token_with_no_stored_arrival_is_timed_by_the_server(page: Page, perso
     page.wait_for_function("full => SessionWatch.remaining() > 0 && SessionWatch.remaining() < full - 10",
                            arg=lifetime, timeout=10000)
     left = page.evaluate("() => SessionWatch.remaining()")
-    assert abs(left - _server_left(token)) <= 4, (left, lifetime)
+    assert abs(left - _server_left(tab_session(page))) <= 4, (left, lifetime)
     assert page.evaluate("() => !!(localStorage.getItem('authTokenAt') || sessionStorage.getItem('authTokenAt'))")
     # A reload reads the stored arrival and agrees, with no second correction needed.
     page.reload()
     expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
     page.wait_for_function("() => SessionWatch.remaining() > 0", timeout=10000)
     left = page.evaluate("() => SessionWatch.remaining()")
-    assert abs(left - _server_left(token)) <= 4, (left, lifetime)
+    assert abs(left - _server_left(tab_session(page))) <= 4, (left, lifetime)
 
 
 def test_a_temporary_credential_is_warned_about_its_end_and_offered_no_renewal(page: Page, admin):

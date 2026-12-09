@@ -325,17 +325,19 @@ def test_with_no_other_administrator_the_second_change_is_refused(admin, temp_us
 
 
 def test_changing_your_own_credentials_is_not_affected(admin):
-    me = admin.get("/users/me").json()["id"]
-    added = []
+    # An administrator of its own, not the run's: each key added to your own account asks for your password again,
+    # and the run's administrator spends its step-ups (ten in five minutes) elsewhere.
+    other = admin.create_user(role="admin")
     try:
+        mine = ApiClient(BASE_URL)
+        mine.login(other["_username"], other["_password"])
+        me = other["id"]
         for name in ("own-a", "own-b", "own-c"):
-            r = admin.post(f"/users/{me}/ssh-keys", json={"name": name, "public_key": _ssh_key()})
+            r = mine.post(f"/users/{me}/ssh-keys", json={"name": name, "public_key": _ssh_key()})
             assert r.status_code == 200, r.text
-            added.append(r.json()["id"])
         assert psql(f"SELECT count(*) FROM credential_changes WHERE target_user_id='{me}'") == "0"
     finally:
-        for key_id in added:
-            admin.delete(f"/users/{me}/ssh-keys/{key_id}")
+        admin.delete_user(other["id"])
 
 
 def test_the_users_list_says_when_a_further_change_needs_approval(admin, temp_user):

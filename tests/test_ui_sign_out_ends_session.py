@@ -40,15 +40,14 @@ import json
 import time
 
 import pytest
-import requests
 from playwright.sync_api import Page, expect
 
 from _account_change_helpers import signed_in
 from _sf_helpers import enroll_totp
-from _sign_out_helpers import expired_copy, session_row
+from _sign_out_helpers import TabSession, expired_copy, session_cookie, session_row, tab_session
 from _ui_hand_over import (expect_reason, expect_reason_once, in_the_background, mark_old, replaced,
                            sign_in_on_the_tab, sign_out, still_old, wait_replaced)
-from conftest import BASE_URL
+from conftest import BASE_URL, page_sign_in
 
 pytestmark = pytest.mark.ui
 
@@ -59,8 +58,17 @@ def _is_sign_out(request):
     return request.method == "POST" and request.url.endswith(SIGN_OUT)
 
 
-def _refused(token):
-    return requests.get(f"{BASE_URL}/users/me", headers={"Authorization": f"Bearer {token}"}, timeout=30).status_code
+def _refused(session):
+    """What the server answers the session (a TabSession) now: 200 signed in, 401 ended."""
+    return session.answer()
+
+
+def _signed_in_since(page: Page, account):
+    """The person signs in again in another tab of this browser: its session is in the browser's cookie, and its
+    marker is stored for the browser. Returns it (a TabSession)."""
+    body = page_sign_in(page, account)
+    name, value = session_cookie(page.context)
+    return TabSession(body["session"], name, value), body["user"]
 
 
 @pytest.fixture
@@ -70,14 +78,14 @@ def ana(admin):
     admin.delete_user(user["id"])
 
 
-def _ended(token, seconds=15):
-    """Wait until the server shows the session `token` names ended (its row inactive and revoked)."""
+def _ended(session, seconds=15):
+    """Wait until the server shows the session (a TabSession) ended (its row inactive and revoked)."""
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
-        if session_row(token) == "f|t":
+        if session_row(session.token) == "f|t":
             return
         time.sleep(0.2)
-    raise AssertionError(f"the session was not ended on the server: {session_row(token)}")
+    raise AssertionError(f"the session was not ended on the server: {session_row(session.token)}")
 
 
 SESSION_ENDED = "Your session has ended. Sign in again."
@@ -85,15 +93,16 @@ TOLD = "Signed out in another tab."
 
 
 def _signed_out_by(page: Page, action, token, session_of=None, reason=None):
-    """Run `action` (which signs the page out); the page sends the sign-out with `token`, the server ends the
-    session (of `session_of`, `token` by default), and the page is replaced by a new one, signed out, whose sign-in
+    """Run `action` (which signs the page out); the page sends the sign-out for the session `token` (a TabSession)
+    names, the server ends the session (of `session_of`, `token` by default), and the page is replaced by a new one,
+    signed out, whose sign-in
     screen says `reason` (or nothing) once. What the call did is read back from the server, not from its answer: the
     request is kept alive, and the browser does not hand the answer of a kept-alive request to the test
     (tests/test_api_sign_out.py holds the answer itself)."""
     mark_old(page)
     with page.expect_request(_is_sign_out, timeout=15000) as sent:
         action()
-    assert sent.value.headers.get("authorization") == f"Bearer {token}"
+    assert sent.value.headers.get("x-dv-session") == token.sid
     wait_replaced(page)
     assert page.evaluate("() => authToken") is None
     expect_reason(page, reason)
@@ -103,7 +112,7 @@ def _signed_out_by(page: Page, action, token, session_of=None, reason=None):
 def test_the_sign_out_button_ends_the_session_and_keeps_the_stored_look(page: Page, ana):
     sign_in_on_the_tab(page, ana)
     page.evaluate("() => { localStorage.setItem('theme', 'dark'); localStorage.setItem('accent', 'teal'); }")
-    token = page.evaluate("() => authToken")
+    token = tab_session(page)
     assert _refused(token) == 200
 
     def button():
@@ -112,32 +121,34 @@ def test_the_sign_out_button_ends_the_session_and_keeps_the_stored_look(page: Pa
 
     _signed_out_by(page, button, token)
     assert _refused(token) == 401
-    assert session_row(token) == "f|t"
+    assert session_row(token.token) == "f|t"
     assert page.evaluate("() => [localStorage.getItem('theme'), localStorage.getItem('accent')]") == ["dark", "teal"]
     assert page.evaluate("() => localStorage.getItem('authToken') || sessionStorage.getItem('authToken')") is None
 
 
 def test_a_refusal_of_the_session_signs_out_and_ends_it_on_the_server(page: Page, ana):
     sign_in_on_the_tab(page, ana)
-    token = page.evaluate("() => authToken")
+    token = tab_session(page)
     # A refusal of the tab's own session (a proxy's, say), while the session is still live on the server.
     page.route("**/sign-out-probe", lambda route: route.fulfill(
         status=401, content_type="application/json", body='{"detail": "Could not validate credentials"}'))
     _signed_out_by(page, lambda: page.evaluate("() => { apiRequest('/sign-out-probe').catch(() => {}); }"), token,
                    reason=SESSION_ENDED)
-    assert _refused(token) == 401 and session_row(token) == "f|t"
+    assert _refused(token) == 401 and session_row(token.token) == "f|t"
     expect_reason_once(page, SESSION_ENDED)
 
 
 def test_a_session_that_has_run_out_is_ended_at_its_sign_out(page: Page, ana):
     sign_in_on_the_tab(page, ana)
-    token = page.evaluate("() => authToken")
-    expired = expired_copy(token)
-    assert _refused(expired) == 401 and session_row(token) == "t|f"
-    page.evaluate("(t) => { authToken = t; }", expired)       # the tab's token runs out
-    _signed_out_by(page, lambda: page.evaluate("() => { apiRequest('/users/me').catch(() => {}); }"), expired,
+    token = tab_session(page)
+    expired = expired_copy(token.token)
+    assert token.answer(expired) == 401 and session_row(token.token) == "t|f"
+    # The tab's session runs out: the cookie the browser holds is the same session's token, expired.
+    page.context.add_cookies([{"name": token.cookie_name, "value": expired, "url": BASE_URL, "httpOnly": True,
+                               "sameSite": "Strict"}])
+    _signed_out_by(page, lambda: page.evaluate("() => { apiRequest('/users/me').catch(() => {}); }"), token,
                    reason=SESSION_ENDED)
-    assert session_row(token) == "f|t"
+    assert session_row(token.token) == "f|t"
     assert _refused(token) == 401, "the session's unexpired token still works"
 
 
@@ -156,10 +167,10 @@ def test_a_sign_out_after_a_two_factor_sign_in_ends_that_session(page: Page, adm
         page.fill("#sf-code-input", codes.pop(0))
         card.locator("button").last.click()
         expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
-        token = page.evaluate("() => authToken")
+        token = tab_session(page)
         assert _refused(token) == 200
         _signed_out_by(page, lambda: sign_out(page), token)
-        assert _refused(token) == 401 and session_row(token) == "f|t"
+        assert _refused(token) == 401 and session_row(token.token) == "f|t"
     finally:
         admin.delete_user(eve["id"])
 
@@ -168,18 +179,19 @@ def test_a_sign_out_in_another_tab_signs_out_the_tabs_of_that_session_only(page:
     ben = admin.create_user()
     try:
         sign_in_on_the_tab(page, ana)
-        token = page.evaluate("() => authToken")
+        token = tab_session(page)
         context = page.context
         same = context.new_page()                    # opened after: it takes the stored session, ana's
         same.goto("/")
         expect(same.locator("#dashboard-screen")).to_be_visible(timeout=15000)
-        assert same.evaluate("() => authToken") == token
+        assert same.evaluate("() => authToken") == token.marker
         # ben signs in on a third tab, which finds no stored session when it loads (the other two keep theirs).
         other = context.new_page()
         other.add_init_script("localStorage.removeItem('authToken'); sessionStorage.removeItem('authToken');")
         sign_in_on_the_tab(other, ben)
-        ben_token = other.evaluate("() => authToken")
-        assert ben_token != token
+        bens = tab_session(other)
+        ben_token = bens.marker
+        assert ben_token != token.marker
         sent = []
         context.on("request", lambda r: _is_sign_out(r) and sent.append(r))
         mark_old(page)
@@ -188,7 +200,7 @@ def test_a_sign_out_in_another_tab_signs_out_the_tabs_of_that_session_only(page:
 
         with page.expect_request(_is_sign_out, timeout=15000) as ended:
             page.evaluate("() => logout()")
-        assert ended.value.headers.get("authorization") == f"Bearer {token}"
+        assert ended.value.headers.get("x-dv-session") == token.sid
         _ended(token)
         # The tab holding the same token signs out at once, told so by the first tab rather than by a refusal of
         # its next request. Both of ana's tabs are replaced, and their new pages show the sign-in screen once (the
@@ -210,7 +222,7 @@ def test_a_sign_out_in_another_tab_signs_out_the_tabs_of_that_session_only(page:
         expect(other.locator("#dashboard-screen")).to_be_visible()
         assert still_old(other), "the tab of another account was replaced"
         assert other.evaluate("() => authToken") == ben_token
-        assert _refused(ben_token) == 200 and _refused(token) == 401
+        assert _refused(bens) == 200 and _refused(token) == 401
         # Shown once: a load of either of ana's tabs now finds the session stored for the browser, ben's.
         page.reload()
         expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
@@ -231,13 +243,13 @@ def test_a_tab_told_late_leaves_the_session_stored_since_by_another_tab(page: Pa
     open that stored session; the tab's next load does. A full sign-out of the session stored still empties that
     store (the control)."""
     sign_in_on_the_tab(page, ana)
-    token = page.evaluate("() => authToken")
+    token = tab_session(page)
     sent = []
     page.context.on("request", lambda r: _is_sign_out(r) and sent.append(r))
     # Signed in again since, in another tab, which stored its session for this browser and saved an upload.
-    since = signed_in(ana)
-    newer, me = since.token, since.get("/users/me").json()
-    assert newer != token and _refused(newer) == 200
+    since, me = _signed_in_since(page, ana)
+    newer = since.marker
+    assert newer != token.marker and _refused(since) == 200
     page.evaluate("([t, u]) => { localStorage.setItem('authToken', t); localStorage.setItem('currentUser', u); }",
                   [newer, json.dumps(me)])
     saved = page.evaluate("() => zkUploadStore.put({ sessionId: 'saved-since', vaultId: 'v', createdAt: Date.now(), "
@@ -247,7 +259,7 @@ def test_a_tab_told_late_leaves_the_session_stored_since_by_another_tab(page: Pa
     # The message of the tab that ended this tab's session, delivered late.
     mark_old(page)
     page.evaluate("(tail) => new BroadcastChannel('dockvault-sign-out').postMessage({ type: 'signed-out', token: tail })",
-                  token[-24:])
+                  token.marker[-24:])
     # Replaced: the new page shows the sign-in screen once, saying why, and leaves the session stored since where the
     # told tab left it, without opening it.
     wait_replaced(page)
@@ -258,7 +270,7 @@ def test_a_tab_told_late_leaves_the_session_stored_since_by_another_tab(page: Pa
     assert page.evaluate("() => authToken") is None
     assert page.evaluate("() => localStorage.getItem('authToken')") == newer
     assert sent == [], "a tab told of the sign-out sent one of its own"
-    assert _refused(newer) == 200 and session_row(newer) == "t|f", "the session stored since was ended"
+    assert _refused(since) == 200 and session_row(since.token) == "t|f", "the session stored since was ended"
     assert page.evaluate(SAVED_SINCE) is True, "the uploads saved by the session stored since were wiped"
     # The tab's next load finds the session stored since, as the other tab's would.
     page.reload()
@@ -269,7 +281,7 @@ def test_a_tab_told_late_leaves_the_session_stored_since_by_another_tab(page: Pa
     with replaced(page):
         page.evaluate("() => logout()")
     _until(page, lambda: page.evaluate(SAVED_SINCE) is False, "a full sign-out left the saved uploads")
-    _ended(newer)
+    _ended(since)
 
 
 def test_a_tab_never_told_leaves_the_session_signed_in_since_its_uploads_and_the_look(page: Page, ana):
@@ -280,11 +292,11 @@ def test_a_tab_never_told_leaves_the_session_signed_in_since_its_uploads_and_the
     that replaces it shows the sign-in screen once, saying why, and does not open the session signed in since, which
     stays signed in in the first tab."""
     sign_in_on_the_tab(page, ana)
-    token = page.evaluate("() => authToken")
+    token = tab_session(page)
     late = page.context.new_page()
     late.goto("/")
     expect(late.locator("#dashboard-screen")).to_be_visible(timeout=15000)
-    assert late.evaluate("() => authToken") == token
+    assert late.evaluate("() => authToken") == token.marker
     # Never told: its channel is closed, and it sends nothing until the test asks (its own timers stopped, and the
     # reads of its loading answered: one still on its way at the sign-out would meet the ended session at once).
     late.evaluate("() => { clearInterval(notifPollTimer); _signOutChannel.close(); _signOutChannel = null; }")
@@ -296,8 +308,9 @@ def test_a_tab_never_told_leaves_the_session_signed_in_since_its_uploads_and_the
     assert still_old(late), "the tab never told was replaced"
     # The person signs in again in the first tab, which stores its session and saves an upload, and picks a look.
     sign_in_on_the_tab(page, ana)
-    newer = page.evaluate("() => authToken")
-    assert newer != token
+    since = tab_session(page)
+    newer = since.marker
+    assert newer != token.marker
     page.evaluate("() => { localStorage.setItem('theme', 'dark'); localStorage.setItem('accent', 'teal'); }")
     saved = page.evaluate("() => zkUploadStore.put({ sessionId: 'saved-since', vaultId: 'v', createdAt: Date.now(), "
                           "schema: zkUploadStore.schemaVersion(), blob: zkUploadStore.neutralBlob(new Blob(['x'])) })")
@@ -323,14 +336,14 @@ def test_a_tab_never_told_leaves_the_session_signed_in_since_its_uploads_and_the
     # The first tab stays signed in to the session signed in since, on the same page (not replaced).
     expect(page.locator("#dashboard-screen")).to_be_visible()
     assert still_old(page), "the tab signed in since was replaced"
-    assert page.evaluate("() => authToken") == newer and _refused(newer) == 200
+    assert page.evaluate("() => authToken") == newer and _refused(since) == 200
     # Shown once: the next load of the tab never told finds the session signed in since, and so does the first tab's.
     late.reload()
     expect(late.locator("#dashboard-screen")).to_be_visible(timeout=15000)
     assert late.evaluate("() => authToken") == newer
     page.reload()
     expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
-    assert page.evaluate("() => authToken") == newer and _refused(newer) == 200
+    assert page.evaluate("() => authToken") == newer and _refused(since) == 200
 
 
 def _is_policy(request):
@@ -445,7 +458,7 @@ def test_a_sign_in_check_at_load_that_could_not_be_answered_signs_out_that_tab_a
     it always did, but nothing refused the session, so it is not ended and the other tab using it stays signed
     in."""
     sign_in_on_the_tab(page, ana)
-    token = page.evaluate("() => authToken")
+    token = tab_session(page)
     sent = []
     page.context.on("request", lambda r: _is_sign_out(r) and sent.append(r))
     mark_old(page)
@@ -456,10 +469,10 @@ def test_a_sign_in_check_at_load_that_could_not_be_answered_signs_out_that_tab_a
     assert second.evaluate("() => authToken") is None
     page.wait_for_timeout(1500)                   # a moment in which a call or another tab's message would come
     assert sent == [], "the session was ended on the server"
-    assert page.evaluate("() => authToken") == token
+    assert page.evaluate("() => authToken") == token.marker
     expect(page.locator("#dashboard-screen")).to_be_visible()
     assert still_old(page), "the other tab of the session was replaced"
-    assert _refused(token) == 200 and session_row(token) == "t|f"
+    assert _refused(token) == 200 and session_row(token.token) == "t|f"
 
 
 @pytest.mark.parametrize("refusal", [
@@ -471,13 +484,13 @@ def test_a_refusal_of_the_sign_in_check_at_load_ends_the_session_for_every_tab(p
     """The control: a refusal of the session at a tab's load (here from a proxy, while the session is still live on
     the server) ends the session there, with the tab's token, and the other tab of the session is told."""
     sign_in_on_the_tab(page, ana)
-    token = page.evaluate("() => authToken")
+    token = tab_session(page)
     mark_old(page)
     second = page.context.new_page()
     _load_check_answered(second, refusal)
     with second.expect_request(_is_sign_out, timeout=15000) as sent:
         second.goto("/")
-    assert sent.value.headers.get("authorization") == f"Bearer {token}"
+    assert sent.value.headers.get("x-dv-session") == token.sid
     expect(second.locator("#login-screen")).to_be_visible(timeout=15000)
     # The other tab of the session is told, and replaced by a page that says why, once.
     wait_replaced(page, timeout=5000)
@@ -489,7 +502,7 @@ def test_a_refusal_of_the_sign_in_check_at_load_ends_the_session_for_every_tab(p
 
 def test_the_page_signs_out_even_when_the_server_cannot_be_reached(page: Page, ana):
     sign_in_on_the_tab(page, ana)
-    token = page.evaluate("() => authToken")
+    token = tab_session(page)
     page.route(f"**{SIGN_OUT}", lambda route: route.abort("internetdisconnected"))
     mark_old(page)
     with page.expect_request(_is_sign_out, timeout=15000):
@@ -506,7 +519,7 @@ def test_the_page_signs_out_even_when_the_server_cannot_be_reached(page: Page, a
 
 def test_a_sign_out_sent_while_offline_is_sent_again_once_the_browser_is_back_online(page: Page, ana):
     sign_in_on_the_tab(page, ana)
-    token = page.evaluate("() => authToken")
+    token = tab_session(page)
     failed = []
     page.on("requestfailed", lambda r: _is_sign_out(r) and failed.append(r))
     page.context.set_offline(True)
@@ -515,13 +528,13 @@ def test_a_sign_out_sent_while_offline_is_sent_again_once_the_browser_is_back_on
     expect(page.locator("#login-screen")).to_be_visible(timeout=15000)
     _until(page, lambda: len(failed) == 1, "the sign-out was not tried while offline")
     assert page.evaluate("() => authToken") is None
-    assert _refused(token) == 200 and session_row(token) == "t|f", "the session ended with the browser offline"
+    assert _refused(token) == 200 and session_row(token.token) == "t|f", "the session ended with the browser offline"
     assert still_old(page), "the page was replaced while offline"
     started = time.monotonic()
     with page.expect_request(_is_sign_out, timeout=10000) as sent:
         page.context.set_offline(False)
     assert time.monotonic() - started < 5, "sent again by its own timer, not when the browser came back online"
-    assert sent.value.headers.get("authorization") == f"Bearer {token}"
+    assert sent.value.headers.get("x-dv-session") == token.sid
     _ended(token)
     assert _refused(token) == 401
     wait_replaced(page)                           # the sign-out over, the page is replaced
@@ -529,7 +542,7 @@ def test_a_sign_out_sent_while_offline_is_sent_again_once_the_browser_is_back_on
 
 def test_a_sign_out_refused_by_its_limit_is_sent_again_after_the_wait_the_server_asks_for(page: Page, ana):
     sign_in_on_the_tab(page, ana)
-    token = page.evaluate("() => authToken")
+    token = tab_session(page)
     sent = []
 
     def first_refused(route):
@@ -545,10 +558,10 @@ def test_a_sign_out_refused_by_its_limit_is_sent_again_after_the_wait_the_server
     page.evaluate("() => logout()")
     expect(page.locator("#login-screen")).to_be_visible(timeout=15000)
     _until(page, lambda: len(sent) == 1, "the sign-out was not sent")
-    assert session_row(token) == "t|f"
+    assert session_row(token.token) == "t|f"
     assert still_old(page), "the page was replaced while its sign-out was still to be sent again"
     # Waited on through the page, so that the route gets the second sign-out when it comes.
-    _until(page, lambda: session_row(token) == "f|t", "the session was not ended on the server")
+    _until(page, lambda: session_row(token.token) == "f|t", "the session was not ended on the server")
     assert len(sent) == 2, f"{len(sent)} sign-outs sent"
     waited = sent[1] - sent[0]
     assert 1.8 <= waited < 10, f"sent again {waited:.1f}s after the refusal, which asked for 2"
@@ -574,7 +587,7 @@ def _until(page: Page, condition, what):
 
 def test_a_preference_saved_at_the_sign_out_is_sent_before_the_session_ends(page: Page, ana):
     sign_in_on_the_tab(page, ana)
-    token = page.evaluate("() => authToken")
+    token = tab_session(page)
     held = _hold_preference_saves(page)
     sent = []
     page.on("request", lambda r: _is_sign_out(r) and sent.append(r))
@@ -596,7 +609,7 @@ def test_a_preference_saved_at_the_sign_out_is_sent_before_the_session_ends(page
 
 def test_a_save_that_does_not_come_back_holds_the_sign_out_three_seconds_at_most(page: Page, ana):
     sign_in_on_the_tab(page, ana)
-    token = page.evaluate("() => authToken")
+    token = tab_session(page)
     held = _hold_preference_saves(page)
     started = time.monotonic()
     with page.expect_request(_is_sign_out, timeout=15000):

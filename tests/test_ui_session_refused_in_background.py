@@ -18,6 +18,7 @@ from playwright.sync_api import Page, expect
 
 from conftest import BASE_URL
 from _sf_helpers import put_settings_allowing_longer_sessions
+from _sign_out_helpers import tab_session
 from _ui_hand_over import HeldSignOut, mark_old, still_old, wait_replaced
 
 pytestmark = pytest.mark.ui
@@ -34,19 +35,22 @@ def person(admin):
 
 
 class _Sent:
-    """The page's requests, with the moment each was sent and the bearer it carried."""
+    """The page's requests, with the moment each was sent and the session it was sent for (its X-DV-Session: the
+    page sends its session in the browser's cookie and names it so)."""
 
     def __init__(self, page: Page):
         self.rows = []
         page.on("request", lambda r: self.rows.append((time.time(), r.method, r.url.split("/", 3)[-1],
-                                                        r.headers.get("authorization", ""))))
+                                                        r.headers.get("x-dv-session", ""))))
 
     def sign_outs(self):
         return [row for row in self.rows if row[1] == "POST" and row[2].startswith("auth/sign-out")]
 
     def with_token_after_sign_out(self, token):
+        """The requests sent for the session `token` (its marker) names after the first sign-out was sent."""
         first = self.sign_outs()[0][0]
-        return [row for row in self.rows if row[0] > first and row[3] == f"Bearer {token}"
+        sid = token.rsplit(".", 1)[-1]
+        return [row for row in self.rows if row[0] > first and row[3] == sid
                 and not row[2].startswith("auth/sign-out")]
 
 
@@ -63,11 +67,13 @@ def _login(page: Page, user) -> str:
     return page.evaluate("() => authToken")
 
 
-def _end_on_the_server(token: str):
-    r = requests.post(f"{BASE_URL}/auth/sign-out", headers={"Authorization": f"Bearer {token}"}, timeout=15)
+def _end_on_the_server(page: Page):
+    """End the session the tab holds on the server, from outside the tab (with its cookie, read from the browser): the
+    tab is not told."""
+    session = tab_session(page)
+    r = requests.post(f"{BASE_URL}/auth/sign-out", headers=session.headers(), timeout=15)
     assert r.status_code in (200, 204), r.text
-    assert requests.get(f"{BASE_URL}/users/me", headers={"Authorization": f"Bearer {token}"},
-                        timeout=15).status_code == 401
+    assert session.answer() == 401
 
 
 def _poll(page: Page, token: str):
@@ -168,7 +174,7 @@ def test_a_session_ended_on_the_server_at_the_end_of_its_count_says_it_ended(pag
     sent = _Sent(page)
     held = _hold_the_warnings_check(page)
     # Ended on the server, and the count on this device reaches zero: the warning's check is held on its way.
-    _end_on_the_server(token)
+    _end_on_the_server(page)
     page.evaluate("() => SessionWatch.armAt(Date.now() + 1000)")
     _until_held(page, held, 10)
     # A poll's refusal arrives first, saying the session was ended: not that it ran out. The warning's check then
@@ -191,7 +197,7 @@ def test_a_session_ended_elsewhere_signs_out_saying_it_ended_not_that_it_ran_out
     sent = _Sent(page)
     assert page.evaluate("() => SessionWatch.remaining()") > 600
     # Ended by the server long before its end (as an administrator, a password change or a revocation ends one).
-    _end_on_the_server(token)
+    _end_on_the_server(page)
     signing_out = HeldSignOut(page)
     _poll(page, token)
     _signed_out_saying(page, signing_out, ENDED)

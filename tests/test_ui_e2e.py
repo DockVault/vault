@@ -966,7 +966,7 @@ def _interrupt_reload_and_repick(page, admin, vid, name, first_half, second_half
     # The server holds exactly the first chunk.
     for _ in range(40):
         sessions = page.evaluate("""async (vid) => {
-            const r = await fetch(`${API_BASE}/vaults/${vid}/uploads`, { headers: { 'Authorization': 'Bearer ' + authToken } });
+            const r = await fetch(`${API_BASE}/vaults/${vid}/uploads`, { headers: authHeaders(authToken) });
             const d = await r.json();
             return Array.isArray(d) ? d : (d.sessions || []);
         }""", vid)
@@ -976,7 +976,7 @@ def _interrupt_reload_and_repick(page, admin, vid, name, first_half, second_half
     assert sessions and len(sessions) == 1, sessions
     sid = sessions[0]["session_id"]
     held = page.evaluate("""async ([vid, sid]) => {
-        const r = await fetch(`${API_BASE}/vaults/${vid}/uploads/${sid}`, { headers: { 'Authorization': 'Bearer ' + authToken } });
+        const r = await fetch(`${API_BASE}/vaults/${vid}/uploads/${sid}`, { headers: authHeaders(authToken) });
         return (await r.json()).received_chunks;
     }""", [vid, sid])
     assert held == [0], f"the interruption did not land exactly chunk 0: {held}"
@@ -1187,7 +1187,7 @@ def test_zk_content_v2_survives_a_real_upload_and_download(page: Page, admin):
                 """async ({ id, kv }) => {
                     const base = `${API_BASE}/vaults/${state.currentVault.id}/files/${id}`;
                     const r = await fetch(base + '/download',
-                        { headers: { 'Authorization': 'Bearer ' + authToken } });
+                        { headers: authHeaders(authToken) });
                     const out = await zkMaybeDecryptBlob(await r.blob(), state.currentVault, kv, id);
                     return Array.from(new Uint8Array(await out.arrayBuffer()));
                 }""",
@@ -1329,7 +1329,7 @@ def test_zk_content_v2_written_after_a_rekey_binds_the_new_epoch(browser, admin)
             """async ({ id }) => {
                 const r = await fetch(
                     `${API_BASE}/vaults/${state.currentVault.id}/files/${id}/download`,
-                    { headers: { 'Authorization': 'Bearer ' + authToken } });
+                    { headers: authHeaders(authToken) });
                 const out = await zkMaybeDecryptBlob(await r.blob(), state.currentVault,
                     zkFileKeyVersion(id), id);
                 return Array.from(new Uint8Array(await out.arrayBuffer()));
@@ -1378,7 +1378,7 @@ def _zk_start_partial_upload(page: Page, vid: str, fname: str, marker: str,
             const encName = await eccLib().encryptName(fname, dek, vid, 'name', kv, clientFileId);
             const encMime = await eccLib().encryptName('text/plain', dek, vid, 'mime', kv, clientFileId);
             const nameBi = await eccLib().nameBlindIndex(fname, dek, vid, kv);
-            const auth = { 'Authorization': 'Bearer ' + authToken };
+            const auth = authHeaders(authToken);   // the session's cookie, named
             const initRes = await fetch(`${API_BASE}/vaults/${vid}/uploads`, {
                 method: 'POST', headers: { ...auth, 'Content-Type': 'application/json' },
                 body: JSON.stringify({ total_size: total,
@@ -1524,7 +1524,7 @@ def test_zero_knowledge_upload_init_persists_client_file_id(page: Page, admin):
                 window.fetch = realFetch;
                 try {
                     await fetch(`${API_BASE}/vaults/${vid}/uploads/${it.sessionId}`,
-                        { method: 'DELETE', headers: { 'Authorization': 'Bearer ' + authToken } });
+                        { method: 'DELETE', headers: authHeaders(authToken) });
                 } catch (_) { /* best effort */ }
                 await zkUploadStore.delete(it.sessionId);
                 return { expected: clientFileId, persisted: rec && rec.clientFileId,

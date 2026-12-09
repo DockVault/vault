@@ -163,6 +163,48 @@ def test_a_renewal_goes_where_the_session_was():
     assert "session" in json.loads(page.body) and len(_set_cookies(page)) == 1
 
 
+_NAME = sc.cookie_name(_request("POST"))      # this vault's cookie, as _request reaches it
+
+
+@pytest.fixture
+def replaced(monkeypatch):
+    """What session_answer asks to end, recorded instead of ended: (the cookie's earlier token, the new session)."""
+    calls = []
+    monkeypatch.setattr(sc, "_end_replaced_session", lambda request, previous, new: calls.append((previous, new)))
+    return calls
+
+
+def test_a_sign_in_from_the_page_ends_the_session_its_cookie_replaces(replaced):
+    earlier = _cookie_token("st-earlier")
+    answer = sc.session_answer(_request("POST", {"X-Requested-With": "x"}, cookies={_NAME: earlier}),
+                               {}, _token("st-new"))
+    assert len(_set_cookies(answer)) == 1
+    assert replaced == [(earlier, "st-new")]
+
+
+def test_nothing_is_ended_without_a_cookie_of_this_vaults_session_or_for_a_renewal_or_a_script(replaced):
+    page = {"X-Requested-With": "x"}
+    sc.session_answer(_request("POST", page), {}, _token("st-new"))                           # no cookie
+    sc.session_answer(_request("POST", page, cookies={_NAME: _token("st-earlier")}),  # not a cookie's
+                      {}, _token("st-new"))
+    sc.session_answer(_request("POST", page, cookies={_NAME: "not-a-token"}), {}, _token("st-new"))
+    sc.session_answer(_request("POST", page, cookies={"dv_session_8443": _cookie_token("st-earlier")}),
+                      {}, _token("st-new"))                                                    # another port's
+    held = {_NAME: _cookie_token("st-earlier")}
+    sc.session_answer(_request("POST", page, cookies=held), {}, _token("st-new"), cookie=True)  # a renewal
+    sc.session_answer(_request("POST", cookies=held), {}, _token("st-new"))                     # a script
+    assert replaced == []
+
+
+def test_a_failure_to_end_the_replaced_session_does_not_refuse_the_sign_in(monkeypatch):
+    def fails(request, previous, new):
+        raise RuntimeError("the database is away")
+    monkeypatch.setattr(sc, "_end_replaced_session", fails)
+    answer = sc.session_answer(_request("POST", {"X-Requested-With": "x"},
+                                        cookies={_NAME: _cookie_token("st-earlier")}), {}, _token("st-new"))
+    assert answer.status_code == 200 and len(_set_cookies(answer)) == 1
+
+
 def test_clearing_removes_the_cookie_under_both_names():
     from starlette.responses import Response
     response = Response()

@@ -308,6 +308,22 @@ def test_a_token_that_is_no_live_session_is_answered_401_before_its_body_is_read
     assert app.response_headers[b"clear-site-data"] == b'"cache", "cookies", "storage"'
 
 
+def test_a_session_that_has_run_out_is_answered_401_and_keeps_the_browsers_cookies():
+    """A token this server signed, refused for its expiry alone: the same 401, but the browser's cookies are kept,
+    as get_current_user answers it. The web app signs out on it, and that sign-out needs the session cookie to end
+    the session's row (it removes the cookie itself)."""
+    from datetime import timedelta
+    set_bare_api_env()
+    from app.core.security import create_access_token
+    spent = create_access_token({"sub": "u-1", "username": "ann", "session_token": "st-1"},
+                                expires_delta=timedelta(minutes=-5))
+    app = _App()
+    status, _text, reads, _ = _drive(app, "POST", "/vaults/v/files", _pieces(3 * MiB, 256 * KiB),
+                                     declared=3 * MiB, auth=b"Bearer " + spent.encode())
+    assert (status, reads, app.calls) == (401, 0, 0)
+    assert app.response_headers[b"clear-site-data"] == b'"cache", "storage"'
+
+
 def test_a_session_that_could_not_be_checked_is_answered_503_before_its_body_is_read():
     app = _App()
     status, _, reads, _ = _drive(app, "POST", "/notes", _pieces(2 * MiB), chunked=True, auth=UNKNOWN)

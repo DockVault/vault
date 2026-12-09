@@ -1505,6 +1505,20 @@ def verify_access_token_for_sign_out(token: str) -> Optional[dict]:
         return None
 
 
+def token_ran_out(token) -> bool:
+    """Whether `token` is one this server signed that is refused for its expiry alone (a session that has run
+    out). Its refusal keeps the browser's cookies: the web app answers it with a sign-out, which ends the session's
+    row and needs the session cookie to name it (the sign-out then removes the cookie itself)."""
+    if isinstance(token, bytes):
+        token = token.decode("latin-1")
+    # Only text shaped as a signed token is decoded: anything else was never one of this server's.
+    if not isinstance(token, str) or len(token.split(".")) != 3:
+        return False
+    claims = verify_access_token_for_sign_out(token)
+    exp = claims.get("exp") if isinstance(claims, dict) else None
+    return isinstance(exp, (int, float)) and not isinstance(exp, bool) and exp <= datetime.now(timezone.utc).timestamp()
+
+
 # Session Token Generation
 def generate_session_token() -> str:
     """

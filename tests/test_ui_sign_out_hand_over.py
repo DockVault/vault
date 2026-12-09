@@ -27,7 +27,7 @@ from playwright.sync_api import Page, expect
 
 from _account_change_helpers import signed_in
 from _sf_helpers import enroll_totp
-from _sign_out_helpers import session_row
+from _sign_out_helpers import session_row, tab_session
 from _ui_hand_over import (expect_reason, mark_old, new_folder_through_the_page, replaced, sign_in_on_the_tab,
                            sign_out, still_old, wait_new_page)
 from conftest import unique
@@ -192,11 +192,11 @@ def test_a_late_refusal_of_the_session_that_ended_signs_nobody_out_once_the_page
     page.context.on("request", lambda r: _is_sign_out(r) and sign_outs.append(r))
     held = _Held(page, "**/hand-over-probe")
     sign_in_on_the_tab(page, ana)
-    sent_for = page.evaluate("() => authToken")
+    sent_for = tab_session(page)
     page.evaluate(_ASK_SERVER, 0)
     page.evaluate(_ASK_SERVER, 1)
     held.wait(2)
-    assert all(r.request.headers.get("authorization") == f"Bearer {sent_for}" for r in held.routes)
+    assert all(r.request.headers.get("x-dv-session") == sent_for.sid for r in held.routes)
     sign_out(page)
     assert page.evaluate("() => window.__probes === undefined"), "the new page holds a request of the old one"
 
@@ -211,7 +211,7 @@ def test_a_late_refusal_of_the_session_that_ended_signs_nobody_out_once_the_page
     expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
     assert still_old(page), "the new page was replaced again at the sign-in"
     signed_in_as = page.evaluate("() => authToken")
-    assert signed_in_as and signed_in_as != sent_for
+    assert signed_in_as and signed_in_as != sent_for.marker
 
     # ben is signed in when the other refusal of ana's session is let go: he stays signed in, on the same page.
     held.refuse_next()
@@ -234,11 +234,11 @@ def test_a_late_refusal_of_the_session_that_ended_signs_nobody_out_while_the_sig
     page.route("**/auth/sign-out", lambda route: sign_outs.append(route))
     held = _Held(page, "**/hand-over-probe")
     sign_in_on_the_tab(page, ana)
-    sent_for = page.evaluate("() => authToken")
+    sent_for = tab_session(page)
     page.evaluate(_ASK_SERVER, 0)
     page.evaluate(_ASK_SERVER, 1)
     held.wait(2)
-    assert all(r.request.headers.get("authorization") == f"Bearer {sent_for}" for r in held.routes)
+    assert all(r.request.headers.get("x-dv-session") == sent_for.sid for r in held.routes)
     mark_old(page)
     page.evaluate("() => logout()")
     expect(page.locator("#login-screen")).to_be_visible(timeout=15000)
@@ -246,7 +246,7 @@ def test_a_late_refusal_of_the_session_that_ended_signs_nobody_out_while_the_sig
         if sign_outs:
             break
         page.wait_for_timeout(50)
-    assert len(sign_outs) == 1 and sign_outs[0].request.headers.get("authorization") == f"Bearer {sent_for}"
+    assert len(sign_outs) == 1 and sign_outs[0].request.headers.get("x-dv-session") == sent_for.sid
     assert still_old(page), "the page was replaced before its sign-out was answered"
 
     # ben fills in the form on the page that stays. A refusal of ana's session arrives (to a call made before her
@@ -266,7 +266,7 @@ def test_a_late_refusal_of_the_session_that_ended_signs_nobody_out_while_the_sig
     wait_new_page(page)
     expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
     signed_in_as = page.evaluate("() => authToken")
-    assert signed_in_as and signed_in_as != sent_for
+    assert signed_in_as and signed_in_as != sent_for.marker
     assert page.evaluate("() => window.__probes === undefined"), "the new page holds a request of the old one"
 
     # The other refusal of ana's session, and ana's sign-out answered at last: ben stays signed in, on that page.
@@ -275,10 +275,10 @@ def test_a_late_refusal_of_the_session_that_ended_signs_nobody_out_while_the_sig
     sign_outs.pop().continue_()
     page.unroute("**/auth/sign-out")
     for _ in range(200):
-        if session_row(sent_for) == "f|t":
+        if session_row(sent_for.token) == "f|t":
             break
         page.wait_for_timeout(50)
-    assert session_row(sent_for) == "f|t", "ana's session was not ended once her sign-out went through"
+    assert session_row(sent_for.token) == "f|t", "ana's session was not ended once her sign-out went through"
     _round_trip(page)
     expect(page.locator("#dashboard-screen")).to_be_visible()
     assert still_old(page), "the page was replaced after the next person's sign-in"
@@ -295,7 +295,7 @@ def test_a_sign_out_still_owed_when_the_next_person_signs_in_is_sent_before_the_
     sent = []
 
     def refuse_first(route):
-        sent.append(route.request.headers.get("authorization"))
+        sent.append(route.request.headers.get("x-dv-session"))
         if len(sent) == 1:
             route.fulfill(status=503, content_type="application/json", headers={"Retry-After": "120"},
                           body='{"detail": "Service Unavailable"}')
@@ -304,7 +304,7 @@ def test_a_sign_out_still_owed_when_the_next_person_signs_in_is_sent_before_the_
 
     page.route("**/auth/sign-out", refuse_first)
     sign_in_on_the_tab(page, ana)
-    token = page.evaluate("() => authToken")
+    token = tab_session(page)
     mark_old(page)
     page.evaluate("() => logout()")
     expect(page.locator("#login-screen")).to_be_visible(timeout=15000)
@@ -312,22 +312,22 @@ def test_a_sign_out_still_owed_when_the_next_person_signs_in_is_sent_before_the_
         if sent:
             break
         page.wait_for_timeout(50)
-    assert sent == [f"Bearer {token}"], sent
+    assert sent == [token.sid], sent
     page.wait_for_timeout(500)                    # the 503's answer has been had: the page owes the sign-out
     assert still_old(page), "the page was replaced though its sign-out was refused for now"
-    assert session_row(token) == "t|f"
+    assert session_row(token.token) == "t|f"
 
     _types(page, ben)
     page.click("#login-form button[type=submit]")
     wait_new_page(page)
     expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
-    assert page.evaluate("(old) => !!authToken && authToken !== old", token)
+    assert page.evaluate("(old) => !!authToken && authToken !== old", token.marker)
     for _ in range(200):
-        if session_row(token) == "f|t":
+        if session_row(token.token) == "f|t":
             break
         page.wait_for_timeout(50)
-    assert sent == [f"Bearer {token}"] * 2, f"{len(sent)} sign-outs sent for ana's session"
-    assert session_row(token) == "f|t", "ana's session was left live when ben's sign-in replaced the page"
+    assert sent == [token.sid] * 2, f"{len(sent)} sign-outs sent for ana's session"
+    assert session_row(token.token) == "f|t", "ana's session was left live when ben's sign-in replaced the page"
 
 
 def test_after_a_two_factor_sign_in_the_sign_out_leaves_a_form_to_sign_in_with(page: Page, admin):

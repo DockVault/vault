@@ -67,8 +67,14 @@ def test_admin_user_manage_gates_user_routes(admin):
             r = c.post(keys, json=key, headers={"X-Second-Factor": step_up_receipt(
                 c, action="admin.user.manage", recovery_codes=codes)})
             assert r.status_code == 200, r.text
-            # The administrator's own key is not an administrator's action: no receipt needed.
-            r = c.post(f"/users/{ta['id']}/ssh-keys", json={"name": "mine", "public_key": _ssh_key()})
+            # The administrator's own key is not an administrator's action: it asks for the step-up of adding
+            # your own key instead, which is the password again and, the account having one, its second factor.
+            mine = {"name": "mine", "public_key": _ssh_key()}
+            r = c.post(f"/users/{ta['id']}/ssh-keys", json=mine)
+            assert r.status_code == 403 and r.json()["detail"]["action"] == "account.ssh_key.add", r.text
+            assert "password" in r.json()["detail"]["methods"] and "totp" in r.json()["detail"]["methods"], r.text
+            r = c.post(f"/users/{ta['id']}/ssh-keys", json=mine, headers={"X-Second-Factor": step_up_receipt(
+                c, action="account.ssh_key.add", recovery_codes=codes, password=ta["_password"])})
             assert r.status_code == 200, r.text
         finally:
             _set_user_manage(False)   # back OFF before any un-enrolled cleanup below

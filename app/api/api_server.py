@@ -1840,12 +1840,16 @@ def _user_for_token(token, db) -> User:
     second ask cannot drift from the first."""
     payload = verify_access_token(token)
     if not payload:
+        # A session that has run out keeps the browser's cookies (app/core/security.py: token_ran_out): clearing
+        # them would leave its row listed as signed in, since the sign-out that follows needs the session cookie.
+        from app.core.security import token_ran_out
+        ran_out = token_ran_out(token)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid authentication credentials",
             headers={
                 "WWW-Authenticate": "Bearer",
-                "Clear-Site-Data": '"cache", "cookies", "storage"'
+                "Clear-Site-Data": '"cache", "storage"' if ran_out else '"cache", "cookies", "storage"'
             },
         )
     
@@ -28427,6 +28431,74 @@ async def logout(
     return {"message": "Logged out successfully", "session_invalidated": session_invalidated}
 
 
+def _sign_out_session(db, request, payload: dict):
+    """End the session `payload` (a session token's claims this server signed, expired or not) names, as a
+    sign-out does: _end_web_session (only the account's own session: one naming another account's ends nothing),
+    its token denylisted for what is left of its life, and, by the call that ends it, the sign-out recorded (the
+    audit log's logout row, attributed to the temporary credential when it is one, and the live event). Returns
+    _end_web_session's (row, ended)."""
+    import time as _time
+    from app.services.auth_service import denylist_token
+    session_token, user_id = payload.get("session_token"), payload.get("sub")
+    session, ended = _end_web_session(db, session_token, user_id=user_id)
+    exp = payload.get("exp")
+    ttl = int(exp - _time.time()) if isinstance(exp, (int, float)) else 0
+    if session is not None and ttl > 0:
+        denylist_token(session_token, ttl)
+    if ended:
+        user = db.query(User).filter(User.id == session.user_id).first()
+        if user is not None:
+            if session.temp_credential_id is not None:
+                from app.core.models import TemporaryCredential as _TC_signed_out
+                user._temp_cred_id = session.temp_credential_id
+                user._temp_cred_username = db.query(_TC_signed_out.temp_username).filter(
+                    _TC_signed_out.id == session.temp_credential_id).scalar()
+            client_ip = get_client_ip(request)
+            AuditLogger(db).log_logout(user, client_ip)
+            broadcast_event({
+                "event": {
+                    "type": "logout",
+                    "title": "User logged out",
+                    "description": f"{user.username} logged out",
+                    "user": user.username,
+                    "ip": client_ip,
+                    "timestamp": datetime.now(timezone.utc).isoformat()
+                }
+            })
+    return session, ended
+
+
+def _end_the_session_a_sign_in_replaced(request, previous_token: str, new_session_token: str) -> None:
+    """A sign-in from the page has replaced the browser's session cookie: end the session the cookie held before,
+    whoever's it was, as its sign-out would have (_sign_out_session), unless it is the new session itself. Its tabs
+    could no longer sign it out: their sign-out goes with the cookie, which names the new session now, and is
+    refused. A provider's logout hint goes with it; no provider logout is made (nobody asked to leave the
+    provider). Called by session_cookie.session_answer (on_session_replaced)."""
+    from app.core.database import SessionLocal
+    from app.core.security import verify_access_token_for_sign_out
+    payload = verify_access_token_for_sign_out(previous_token)
+    if not isinstance(payload, dict):
+        return
+    session_token, user_id = payload.get("session_token"), payload.get("sub")
+    if not session_token or not user_id or not isinstance(session_token, str) or session_token == new_session_token:
+        return
+    db = SessionLocal()
+    try:
+        session, ended = _sign_out_session(db, request, payload)
+        if ended:
+            try:
+                sign_in.forget_provider_logout_hints(db, [session.id])
+                db.commit()
+            except Exception:  # noqa: BLE001
+                db.rollback()
+    finally:
+        db.close()
+
+
+from app.core.session_cookie import on_session_replaced  # noqa: E402
+on_session_replaced(_end_the_session_a_sign_in_replaced)
+
+
 # The sign-out route reads the token itself: a missing one is answered by the route (401, without
 # Clear-Site-Data), not by the scheme's own refusal. The web app's page sends its session in the cookie.
 _sign_out_bearer = SessionBearer(auto_error=False)
@@ -28470,9 +28542,7 @@ def sign_out(
       session never use up the sign-in that follows from the same address, and no other token of the account
       (one that has run out, one signed out, a temporary credential's) uses up this session's sign-out.
     """
-    import time as _time
     from app.core.security import verify_access_token_for_sign_out
-    from app.services.auth_service import denylist_token
     payload = verify_access_token_for_sign_out(credentials.credentials) if credentials is not None else None
     session_token = payload.get("session_token") if isinstance(payload, dict) else None
     user_id = payload.get("sub") if isinstance(payload, dict) else None
@@ -28480,33 +28550,7 @@ def sign_out(
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED,
                             detail="Invalid authentication credentials",
                             headers={"WWW-Authenticate": "Bearer"})
-    session, ended = _end_web_session(db, session_token, user_id=user_id)
-    # The denylist holds the session's token for what is left of its life, as logout does; only for a session this
-    # token is the account's own (one naming another account's session ends nothing, there or in the database).
-    exp = payload.get("exp")
-    ttl = int(exp - _time.time()) if isinstance(exp, (int, float)) else 0
-    if session is not None and ttl > 0:
-        denylist_token(session_token, ttl)
-    if ended:
-        user = db.query(User).filter(User.id == session.user_id).first()
-        if user is not None:
-            if session.temp_credential_id is not None:
-                from app.core.models import TemporaryCredential as _TC_signed_out
-                user._temp_cred_id = session.temp_credential_id
-                user._temp_cred_username = db.query(_TC_signed_out.temp_username).filter(
-                    _TC_signed_out.id == session.temp_credential_id).scalar()
-            client_ip = get_client_ip(request)
-            AuditLogger(db).log_logout(user, client_ip)
-            broadcast_event({
-                "event": {
-                    "type": "logout",
-                    "title": "User logged out",
-                    "description": f"{user.username} logged out",
-                    "user": user.username,
-                    "ip": client_ip,
-                    "timestamp": datetime.now(timezone.utc).isoformat()
-                }
-            })
+    session, ended = _sign_out_session(db, request, payload)
     from app.services import sso_sign_in
     logout_url = sso_sign_in.provider_logout_url(db, session) if ended else None
     if ended:

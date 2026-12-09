@@ -35,12 +35,15 @@ def enrolled_admin(admin):
     return ta, c, secret, codes
 
 
-def step_up_receipt(client, *, action, recovery_codes):
+def step_up_receipt(client, *, action, recovery_codes, password=None):
     """Mint a step-up receipt using a FRESH recovery code (single-use), so repeated step-ups in one test
-    don't collide on the one-TOTP-per-30s-window rule."""
+    don't collide on the one-TOTP-per-30s-window rule. ``password``: for a step-up that asks for the password
+    as well as the second factor."""
     code = recovery_codes.pop(0)
-    r = client.post("/auth/second-factor/step-up",
-                    json={"action": action, "method": "recovery", "code": code})
+    body = {"action": action, "method": "recovery", "code": code}
+    if password is not None:
+        body["password"] = password
+    r = client.post("/auth/second-factor/step-up", json=body)
     r.raise_for_status()
     return r.json()["receipt"]
 
