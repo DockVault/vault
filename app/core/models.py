@@ -4186,7 +4186,8 @@ class ClientTaskProgress(Base):
 
     Display and resume data only: ``state``, ``items_done`` and ``cursor`` are written by the client, so none of them
     decides access; the server decides whether a unit is done from the rows it stores. ``cursor`` is opaque JSON the
-    client's handler reads back (which item it reached), never a secret; ``last_error_code`` is a code, never a
+    client's handler reads back (which item it reached), never a secret, and read as untrusted input: whoever last held
+    the unit's turn wrote it; ``last_error_code`` is a code, never a
     message. ``lease_until`` and ``lease_holder`` let one runner at a time work on a unit, and a lease runs out, so a
     closed tab never holds the next sign-in up. ``lease_holder`` is the id of the lease the server gave the app that
     runs it: random, no name. ``trigger_actor_id`` is the administrator who started the task, when one did. ``mode``

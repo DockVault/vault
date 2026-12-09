@@ -22,7 +22,8 @@
  * - asks first when the task needs the person's yes (trigger "consent") and has none: it is "asking" until
  *   ClientTasks.answer(id, 'now') runs it, or "later" after ClientTasks.answer(id, 'later'), until the next sign-in;
  * - waits, saying for what, while a need is not met here (the key is locked, a capability is missing);
- * - takes the unit's lease, renews it while it runs, and runs the handler from the unit's cursor;
+ * - takes the unit's lease, renews it while it runs, and runs the handler from the unit's cursor (whoever last held
+ *   the unit's turn wrote it: a handler reads it as untrusted input);
  * - writes each item through ctx.item(): the write, then its read-back, and only when the read-back holds is the old
  *   form given up and the progress reported. A read-back that does not hold stops the task with the code
  *   "readback.failed", the old form kept;

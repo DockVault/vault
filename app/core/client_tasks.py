@@ -27,6 +27,9 @@ A task definition (:class:`ClientTask`):
 - ``step_up``: the step-up a person needs to start or force it, or None (app/core/second_factor_actions.py).
 - ``derive_done``: whether a unit is done, read by the server from the rows it stores, never from what a client
   reports: ``derive_done(db, user_id=..., vault_id=...)``.
+- ``may_run``: of a ``vault`` task, who may run its unit, ``may_run(db, user, vault_id)``, within the vault's owner
+  and managers (members with the manage permission); unset, all of them. A member who may only read, write or
+  delete never runs a vault's unit: it is shared, and its turn and its cursor are the next runner's.
 - ``says``, ``why`` and ``meanwhile``: what the person reads on the standard view, each one plain line: what
   DockVault is doing, why, and what works meanwhile. The app says something general for one left empty.
 
@@ -37,8 +40,9 @@ data only. A client's report of "done" never decides access; ``derive_done`` doe
 starts the task (:func:`start_unit`). The person's app lists its units (:func:`mine`), takes the unit's lease
 (:func:`take_lease`) and reports (:func:`report`):
 
-- The lease is the unit's, not the person's: for a vault the members' apps share one. Taking it is one statement, a
-  compare-and-swap on the row: it is taken only when nobody holds it, the lease held has run out, or the caller
+- The lease is the unit's, not the person's: for a vault the apps of those who may run it share one. Taking it is
+  one statement, a compare-and-swap on the row: it is taken only when nobody holds it, the lease held has run out,
+  or the caller
   renews its own. The server makes the lease's id; it is a bearer of the turn, so no answer but the taking one gives
   it out. A lease runs ``LEASE_SECONDS`` and is renewed by taking it again with its id.
 - A step on a vault carries the vault's team generation (``vaults.team_key_version``, the team keypair's epoch), in
@@ -144,6 +148,7 @@ class ClientTask:
     says: str = ""
     why: str = ""
     meanwhile: str = ""
+    may_run: Optional[Callable] = None
 
     @property
     def ident(self) -> Tuple[str, int]:
@@ -396,26 +401,44 @@ def start_unit(db, task: ClientTask, *, user_id=None, vault_id=None, actor_id=No
     return row
 
 
-def _my_vault_ids(user_id):
-    """The vaults a person owns or is a member of, as a statement."""
+def _my_vault_ids(user_id, *, managed=False):
+    """The active vaults a person owns or is a member of, as a statement; with ``managed``, only those they own or
+    manage (a member with the manage permission)."""
     from sqlalchemy import select, union
     m = _models()
+    members = m.vault_members.c
+    member = [members.user_id == user_id, m.Vault.is_active.is_(True)]
+    if managed:
+        member.append(members.manage_permission.is_(True))
     return union(select(m.Vault.id).where(m.Vault.owner_id == user_id, m.Vault.is_active.is_(True)),
-                 select(m.vault_members.c.vault_id).join(m.Vault, m.Vault.id == m.vault_members.c.vault_id)
-                 .where(m.vault_members.c.user_id == user_id, m.Vault.is_active.is_(True)))
+                 select(members.vault_id).join(m.Vault, m.Vault.id == members.vault_id).where(*member))
+
+
+def _may_run_vault_unit(db, user, task: Optional[ClientTask], vault_id) -> bool:
+    """Of a vault's unit: the task's own rule, when it has one, within the owner and managers."""
+    if task is None or task.may_run is None:
+        return True
+    try:
+        return task.may_run(db, user, vault_id) is True
+    except Exception:
+        return False
 
 
 def runnable_by(db, user, row) -> bool:
     """Whether ``user``'s app may run this unit: their own, and of a unit in a vault only while the vault is theirs
-    (they own it or are a member of it). Nobody runs a task on another person's behalf."""
+    (they own it or are a member of it); of a vault's unit, only while they own or manage it, and the task's own rule
+    allows it. Nobody runs a task on another person's behalf."""
     if row.user_id is not None and row.user_id != user.id:
         return False
     if row.vault_id is None:
         return row.user_id is not None
     m = _models()
-    found = (db.query(m.Vault.id).filter(m.Vault.id == row.vault_id, m.Vault.id.in_(_my_vault_ids(user.id)))
-             .first())
-    return found is not None
+    vaults = _my_vault_ids(user.id, managed=row.user_id is None)
+    found = db.query(m.Vault.id).filter(m.Vault.id == row.vault_id, m.Vault.id.in_(vaults)).first()
+    if found is None:
+        return False
+    return row.user_id is not None or _may_run_vault_unit(db, user, task_for(row.task_key, row.task_version),
+                                                          row.vault_id)
 
 
 def _current_generation(db, vault_id) -> Optional[int]:
@@ -447,20 +470,22 @@ def describe(task: ClientTask, row, *, generation=None, now=None) -> dict:
 
 def mine(db, user, *, now=None) -> List[dict]:
     """The units ``user``'s app may run, of the tasks this server knows: their own (of a unit in a vault, while the
-    vault is theirs), and those of the vaults they own or are a member of. A finished unit is listed for a day after
-    it finished."""
-    from sqlalchemy import or_
+    vault is theirs), and those of the vaults they own or manage that the task lets them run. A finished unit is
+    listed for a day after it finished."""
+    from sqlalchemy import and_, or_
     m = _models()
     P = m.ClientTaskProgress
     when = _now(now)
-    rows = (db.query(P).filter(or_(P.user_id.is_(None), P.user_id == user.id),
-                               or_(P.vault_id.is_(None), P.vault_id.in_(_my_vault_ids(user.id))),
-                               or_(P.user_id.isnot(None), P.vault_id.isnot(None)))
+    rows = (db.query(P).filter(or_(
+                and_(P.user_id == user.id, or_(P.vault_id.is_(None), P.vault_id.in_(_my_vault_ids(user.id)))),
+                and_(P.user_id.is_(None), P.vault_id.in_(_my_vault_ids(user.id, managed=True)))))
             .order_by(P.created_at, P.id).all())
     out = []
     for row in rows:
         task = task_for(row.task_key, row.task_version)
         if task is None:
+            continue
+        if is_vault_unit(row) and not _may_run_vault_unit(db, user, task, row.vault_id):
             continue
         if row.state in FINISHED and (row.completed_at or row.updated_at or when) < when - SHOWN_FINISHED_FOR:
             continue

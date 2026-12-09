@@ -77,9 +77,10 @@ def _user(s, uid, temp=False):
     return user
 
 
-def _member(w, vault, uid):
+def _member(w, vault, uid, **permissions):
     with w.engine.begin() as c:
-        c.execute(w.md.tables["vault_members"].insert().values(vault_id=vault, user_id=uid, read_permission=True))
+        c.execute(w.md.tables["vault_members"].insert().values(vault_id=vault, user_id=uid, read_permission=True,
+                                                               **permissions))
 
 
 def _start(w, task, **unit):
@@ -149,7 +150,7 @@ def test_the_list_holds_the_persons_units_and_those_of_their_vaults_and_never_a_
     tasks, _ = catalog
     ada, bob = _person(world, "ada"), _person(world, "bob")
     owned, joined, other = _vault(world, ada, "a"), _vault(world, bob, "b"), _vault(world, bob, "c")
-    _member(world, joined, ada)
+    _member(world, joined, ada, manage_permission=True)
     mine = {_start(world, tasks["user"], user_id=ada), _start(world, tasks["vault"], vault_id=owned),
             _start(world, tasks["vault"], vault_id=joined),
             _start(world, tasks["in-vault"], user_id=ada, vault_id=owned)}
@@ -179,6 +180,51 @@ def test_the_list_carries_what_the_person_reads_of_each_task(world, catalog, clo
                                    "why": "Newer versions of DockVault read it.",
                                    "meanwhile": "Everything keeps working."},
                      "test.vault": {"says": "", "why": "", "meanwhile": ""}}
+
+
+def test_only_the_owner_and_the_managers_run_a_vaults_unit(world, catalog, clock):
+    tasks, _ = catalog
+    owner, reader, writer, manager = (_person(world, n) for n in ("owner", "reader", "writer", "manager"))
+    vault = _vault(world, owner, "v")
+    _member(world, vault, reader)
+    _member(world, vault, writer, write_permission=True, delete_permission=True)
+    _member(world, vault, manager, manage_permission=True)
+    pid = _start(world, tasks["vault"], vault_id=vault)
+    for uid in (reader, writer):
+        assert _mine(world, uid) == []
+        with pytest.raises(HTTPException) as refused:
+            _lease(world, uid, pid, generation=1)
+        assert refused.value.status_code == 404
+    for uid in (owner, manager):
+        assert [t["id"] for t in _mine(world, uid)] == [str(pid)]
+    assert _lease(world, manager, pid, generation=1)[0] == 200
+    assert _row(world, pid)["lease_holder"] is not None
+
+
+def test_a_vault_task_may_narrow_who_runs_its_unit_and_a_rule_that_fails_lets_no_one(world, catalog, clock,
+                                                                                    monkeypatch):
+    tasks, _ = catalog
+    owner, manager = _person(world, "owner"), _person(world, "manager")
+    vault = _vault(world, owner, "v")
+    _member(world, vault, manager, manage_permission=True)
+    rule = {"broken": False}
+
+    def owner_only(db, user, vault_id):
+        if rule["broken"]:
+            raise RuntimeError("the rule cannot answer")
+        return user.id == owner
+
+    narrowed = dataclasses.replace(tasks["vault"], may_run=owner_only)
+    monkeypatch.setattr(ct, "CATALOG", (tasks["user"], narrowed, tasks["in-vault"]))
+    pid = _start(world, narrowed, vault_id=vault)
+    assert _mine(world, manager) == []
+    with pytest.raises(HTTPException):
+        _lease(world, manager, pid, generation=1)
+    assert [t["id"] for t in _mine(world, owner)] == [str(pid)]
+    rule["broken"] = True
+    assert _mine(world, owner) == []
+    with pytest.raises(HTTPException):
+        _lease(world, owner, pid, generation=1)
 
 
 def test_a_unit_in_a_vault_leaves_the_list_and_its_turn_when_the_vault_is_no_longer_theirs(world, catalog, clock):
