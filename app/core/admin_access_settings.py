@@ -48,7 +48,8 @@ SINCE = "0.37.0"
 NETWORKS = "admin_access_networks"
 HOSTS = "admin_access_hosts"
 KEYS = (NETWORKS, HOSTS)
-# The fixed step-up every save asks for (app/core/second_factor_actions.py, FIXED_STEP_UP_ACTIONS).
+# The fixed step-up every save asks for (app/core/second_factor_actions.py, FIXED_STEP_UP_ACTIONS), as the two
+# settings name it (SettingSpec.step_up).
 STEP_UP_ACTION = "admin.admin_access.write"
 # At most so many entries in each list, and so many characters in an entry (the longest host name).
 MAX_ENTRIES = 64
@@ -158,7 +159,7 @@ def _valid_hosts(value) -> Optional[str]:
 
 registry.register(registry.SettingSpec(
     key=NETWORKS, kind="list", default=[], env=None, editable=registry.ADMIN, lockable=True,
-    validate=_valid_networks, group=GROUP, page=PAGE, since=SINCE, level=registry.ADVANCED,
+    validate=_valid_networks, group=GROUP, page=PAGE, since=SINCE, level=registry.ADVANCED, step_up=STEP_UP_ACTION,
     label="Networks the administration can be reached from",
     help="Addresses and ranges, IPv4 and IPv6 (192.0.2.0/24, 2001:db8::/32, 203.0.113.7), the administration "
          "answers from. They narrow ADMIN_ALLOWED_NETWORKS when the deployment sets it, and never widen it: each "
@@ -170,7 +171,7 @@ registry.register(registry.SettingSpec(
          f"{HOST_CLEAR}."))
 registry.register(registry.SettingSpec(
     key=HOSTS, kind="list", default=[], env=None, editable=registry.ADMIN, lockable=True,
-    validate=_valid_hosts, group=GROUP, page=PAGE, since=SINCE, level=registry.ADVANCED,
+    validate=_valid_hosts, group=GROUP, page=PAGE, since=SINCE, level=registry.ADVANCED, step_up=STEP_UP_ACTION,
     label="Host names the administration can be reached at",
     help="Host names, or *.example.com patterns, the browser must ask for to reach the administration. They "
          "narrow ADMIN_ALLOWED_HOSTS when the deployment sets it, and never widen it: each must be covered by it, "

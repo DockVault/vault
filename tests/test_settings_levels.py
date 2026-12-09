@@ -120,8 +120,8 @@ _PLACE = dict(level=reg.ADVANCED, since="0.34.0", page="records")
 
 
 def _spec(**kw):
-    return reg.SettingSpec(**{**dict(key="keep_days", kind="int", default=9, minimum=1, maximum=99, **_PLACE),
-                              **kw})
+    return reg.SettingSpec(**{**dict(key="keep_days", kind="int", default=9, minimum=1, maximum=99,
+                                     step_up=reg.MANAGED_STEP_UP, **_PLACE), **kw})
 
 
 _UNPLACED = [

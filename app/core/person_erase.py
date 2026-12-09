@@ -78,7 +78,7 @@ _GCM_NONCE = 12
 PROTECTED_MINIMUM_KEY = "erase_blocked_by_protected_minimum"
 
 registry.register(registry.SettingSpec(
-    level=registry.ADVANCED, since="0.34.0",
+    level=registry.ADVANCED, since="0.34.0", step_up=registry.MANAGED_STEP_UP,
     key=PROTECTED_MINIMUM_KEY, kind="bool", default=False, env="erase_blocked_by_protected_minimum",
     editable=registry.ENV_ONLY, reduction=registry.LOWER, group="audit_retention",
     label="A per-person erase waits for the protected minimum",

@@ -31,24 +31,24 @@ NOTIFICATION_DAYS_KEY = "notification_retention_days"
 SINK_KEY = "log_pull_sink_max_mb"
 
 registry.register(registry.SettingSpec(
-    level=registry.ADVANCED, since="0.34.0",
+    level=registry.ADVANCED, since="0.34.0", step_up=registry.MANAGED_STEP_UP,
     key=INVITATION_DAYS_KEY, kind="int", default=30, editable=registry.FIXED, group="working_records",
     unit="days", label="Invitations that were accepted, revoked or expired",
     help="Kept 30 days after they end, then deleted. A pending invitation is kept."))
 registry.register(registry.SettingSpec(
-    level=registry.ADVANCED, since="0.34.0",
+    level=registry.ADVANCED, since="0.34.0", step_up=registry.MANAGED_STEP_UP,
     key=ONE_TIME_DAYS_KEY, kind="int", default=30, editable=registry.FIXED, group="working_records",
     unit="days", label="Used or expired password reset links and one-time codes",
     help="Kept 30 days after they are used or expire, then deleted."))
 registry.register(registry.SettingSpec(
-    level=registry.ADVANCED, since="0.34.0",
+    level=registry.ADVANCED, since="0.34.0", step_up=registry.MANAGED_STEP_UP,
     key=NOTIFICATION_DAYS_KEY, kind="int", default=0, env="notification_retention_days", minimum=30, maximum=3650,
     unlimited=0, reduction=registry.LOWER, group="retention", unit="days",
     label="Delete notifications after",
     help="Each person's notifications, read or not, are deleted this long after they arrive. No limit keeps "
          "them until the person dismisses them."))
 registry.register(registry.SettingSpec(
-    level=registry.ADVANCED, since="0.34.0",
+    level=registry.ADVANCED, since="0.34.0", step_up=registry.MANAGED_STEP_UP,
     key=SINK_KEY, kind="int", default=15, env="log_pull_sink_max_mb", minimum=3, maximum=1000,
     editable=registry.ENV_ONLY, reduction=registry.LOWER, group="retention", unit="MB",
     label="Size of the log-access file",

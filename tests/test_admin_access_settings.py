@@ -680,7 +680,7 @@ def routes(monkeypatch):
     monkeypatch.setattr(managed, "limit_statements", lambda db, timeout_ms=0: None)
     order = []
     monkeypatch.setattr(router, "_step_up", lambda db, user, request: order.append(("step_up", user.username)))
-    monkeypatch.setattr(managed, "_step_up", lambda db, user, request: order.append(("managed step_up",)))
+    monkeypatch.setattr(managed, "_step_up", lambda spec, db, user, request: order.append(("managed step_up",)))
     monkeypatch.setattr(sc, "request", lambda db, key, value, *, actor, now=None, judge=None: (
         order.append(("request", key, value, actor.username))
         or sc.Outcome("applied", key=key, old=[], new=value, setting=value)))

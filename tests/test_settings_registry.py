@@ -73,7 +73,7 @@ _PLACE = dict(level=reg.ADVANCED, since="0.34.0", page="security")
 def _days(**kw):
     base = dict(key="keep_days", kind="int", default=90, env="keep_days", minimum=1, maximum=3650,
                 floor="keep_floor", ceiling="keep_ceiling", unlimited=0, reduction=reg.LOWER, group="keeping",
-                label="Keep for", level=reg.ADVANCED, since="0.34.0")
+                label="Keep for", level=reg.ADVANCED, since="0.34.0", step_up=reg.MANAGED_STEP_UP)
     base.update(kw)
     return reg.SettingSpec(**base)
 
@@ -194,7 +194,7 @@ def test_the_lock_names_that_match_nothing_are_reported(clean):
 def test_a_switch_is_clamped_by_its_floor(clean):
     clean.hold = True
     spec = reg.SettingSpec(key="hold_on", kind="bool", default=False, floor="hold", reduction=reg.LOWER,
-                           level=reg.ADVANCED, since="0.34.0")
+                           level=reg.ADVANCED, since="0.34.0", step_up=reg.MANAGED_STEP_UP)
     with registered(spec):
         _store("hold_on", False)
         assert reg.resolve("hold_on") is True
@@ -236,7 +236,8 @@ def test_each_kind_checks_its_values(spec, value, ok):
 
 def test_a_list_in_env_is_written_comma_separated(clean):
     clean.mode = "a, b ,,c"
-    spec = reg.SettingSpec(key="modes", kind="list", default=[], env="mode", level=reg.ADVANCED, since="0.34.0")
+    spec = reg.SettingSpec(key="modes", kind="list", default=[], env="mode", level=reg.ADVANCED, since="0.34.0",
+                           step_up=reg.MANAGED_STEP_UP)
     with registered(spec):
         assert reg.resolve("modes") == ["a", "b", "c"]
 
@@ -254,6 +255,22 @@ def test_a_list_in_env_is_written_comma_separated(clean):
 def test_a_spec_that_cannot_be_right_is_refused_when_registered(clean, kw, why):
     with pytest.raises(ValueError, match=why):
         reg.register(_days(**kw))
+
+
+@pytest.mark.parametrize("step_up", ["", None, 0, "admin.settings.write", "login", "no.such.action",
+                                     "ADMIN.RETENTION.WRITE", ["admin.retention.write"]])
+def test_a_spec_that_names_no_fixed_step_up_is_refused_when_registered(clean, step_up):
+    """A change of every setting asks for a fixed step-up: none at all, an action of the step-up matrix (which an
+    administrator can switch off), or a name that is no fixed step-up is refused, and nothing is registered. That
+    its policy asks for the password every time is held for every shipped setting by tests/test_settings_step_ups.py."""
+    with pytest.raises(ValueError, match="keep_days: a setting needs the fixed step-up that guards a change of it"):
+        reg.register(_days(step_up=step_up))
+    assert reg.spec_for("keep_days") is None
+
+
+def test_a_spec_may_name_any_fixed_step_up(clean):
+    with registered(_days(step_up="admin.audit_privacy.write")):
+        assert reg.spec_for("keep_days").step_up == "admin.audit_privacy.write"
 
 
 def test_a_key_is_registered_once(clean):

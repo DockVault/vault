@@ -48,9 +48,10 @@ def env(monkeypatch):
     reg.register(reg.SettingSpec(key="keep_days", kind="int", default=90, env="keep_days", minimum=1,
                                  maximum=3650, floor="keep_floor", ceiling="keep_ceiling", unlimited=0,
                                  reduction=reg.LOWER, group="keeping", label="Keep records for", unit="days",
-                                 level=reg.ADVANCED, since="0.34.0"))
+                                 level=reg.ADVANCED, since="0.34.0", step_up=reg.MANAGED_STEP_UP))
     reg.register(reg.SettingSpec(key="hold", kind="bool", default=False, reduction=reg.LOWER,
-                                 group="keeping", label="Hold deletion", level=reg.ADVANCED, since="0.34.0"))
+                                 group="keeping", label="Hold deletion", level=reg.ADVANCED, since="0.34.0",
+                                 step_up=reg.MANAGED_STEP_UP))
     yield settings
     for table, before in saved:
         table.clear()

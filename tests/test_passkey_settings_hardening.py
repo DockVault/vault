@@ -1129,7 +1129,7 @@ def test_bounds_refuse_before_the_step_up_and_the_managed_route_knows_nothing_of
     monkeypatch.setattr(managed, "limit_statements", lambda db, timeout_ms=0: None)
     stepped = []
     monkeypatch.setattr(router, "_step_up", lambda db, user, request: stepped.append(("sign_in", user.username)))
-    monkeypatch.setattr(managed, "_step_up", lambda db, user, request: stepped.append(("managed", user.username)))
+    monkeypatch.setattr(managed, "_step_up", lambda spec, db, user, request: stepped.append(("managed", user.username)))
     # Out of bounds, the wrong type, not a choice: refused before any step-up is asked for.
     assert _call(S, "PUT", "/settings/sign-in/webauthn_enrollment_grace_days", {"value": 0})[0] == 400
     assert _call(S, "PUT", "/settings/sign-in/webauthn_enrollment_grace_days", {"value": 91})[0] == 400

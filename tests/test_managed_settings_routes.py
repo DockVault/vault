@@ -8,6 +8,7 @@ outside the deployment's floor and ceiling, naming the .env line. POST .../chang
 waiting change. The routes are plain functions (the thread pool runs them), mounted on the app, and reached
 only by an interactive administrator. These run on a throwaway SQLite database, with a throwaway setting.
 """
+import dataclasses
 import inspect
 import re
 import tempfile
@@ -27,6 +28,7 @@ set_bare_api_env()
 
 from app.api import api_server as api  # noqa: E402
 from app.api import managed_settings_router as routes  # noqa: E402
+from app.core import fixed_step_up  # noqa: E402
 from app.core import setting_changes as sc  # noqa: E402
 from app.core import settings_registry as reg  # noqa: E402
 from app.core.models import (AuditArchiveBlock, AuditLog, AuditSeal, ManagedSetting,  # noqa: E402
@@ -34,6 +36,9 @@ from app.core.models import (AuditArchiveBlock, AuditLog, AuditSeal, ManagedSett
 from _audit_chain_env import Chain  # noqa: E402
 
 pytestmark = pytest.mark.unit
+
+# The route's own step-up, before the fixture below passes it.
+_REAL_STEP_UP = routes._step_up
 
 
 @pytest.fixture
@@ -52,9 +57,9 @@ def env(monkeypatch):
     reg.register(reg.SettingSpec(key="keep_days", kind="int", default=90, env="keep_days", minimum=1,
                                  maximum=3650, floor="keep_floor", ceiling="keep_ceiling", unlimited=0,
                                  reduction=reg.LOWER, group="keeping", label="Keep for", level=reg.ADVANCED,
-                                 since="0.34.0"))
+                                 since="0.34.0", step_up=reg.MANAGED_STEP_UP))
     reg.register(reg.SettingSpec(key="env_days", kind="int", default=5, editable=reg.ENV_ONLY, level=reg.ADVANCED,
-                                 since="0.34.0"))
+                                 since="0.34.0", step_up=reg.MANAGED_STEP_UP))
     yield settings
     for table, before in saved:
         table.clear()
@@ -101,7 +106,7 @@ def chain(request, monkeypatch, tmp_path):
 def quiet(monkeypatch):
     """The step-up passes, and what would be announced to the administrators is recorded instead."""
     seen = {"step_up": [], "announced": []}
-    monkeypatch.setattr(routes, "_step_up", lambda db, user, request: seen["step_up"].append(user.username))
+    monkeypatch.setattr(routes, "_step_up", lambda spec, db, user, request: seen["step_up"].append(user.username))
     monkeypatch.setattr(sc, "announce", lambda event, details, by=None: seen["announced"].append(
         (event, details.get("key"), details.get("old"), details.get("new"), by)))
     return seen
@@ -190,7 +195,7 @@ def test_every_statement_is_bounded_on_postgres():
         assert body.lstrip().startswith("limit_statements(db)"), fn.__name__
     # The step-up may commit (it uses its receipt once), which ends the bound: it is set again after it.
     put = inspect.getsource(routes.put_managed_setting)
-    after = put.split("_step_up(db, current_user, request)", 1)[1]
+    after = put.split("_step_up(spec, db, current_user, request)", 1)[1]
     assert after.splitlines()[1].strip() == "limit_statements(db)"
 
 
@@ -207,7 +212,7 @@ def test_changing_a_value_asks_for_the_fixed_step_up_the_matrix_never_weakens():
 
 
 def test_a_refused_step_up_changes_nothing(env, db, monkeypatch):
-    def refuse(db_, user, request):
+    def refuse(spec, db_, user, request):
         raise HTTPException(status_code=403, detail={"second_factor_required": True})
 
     monkeypatch.setattr(routes, "_step_up", refuse)
@@ -228,6 +233,53 @@ def test_a_refusal_comes_before_the_step_up(env, db, quiet):
     assert quiet["step_up"] == []
     _put(db, user, "keep_days", 400)
     assert quiet["step_up"] == ["alice"]
+
+
+def _written(db):
+    return db.query(ManagedSetting).count(), db.query(ManagedSettingChange).count(), db.query(AuditLog).count()
+
+
+def test_a_change_asks_for_the_step_up_its_own_setting_names_and_is_made_once_given(env, db, monkeypatch):
+    """The route asks, through its real guard, for the fixed step-up the setting being changed names: the same
+    setting under a second fixed key asks for that key, is refused naming it with nothing written, and is changed
+    once it is given."""
+    second = "admin.audit_privacy.write"
+    asked, refusing = [], []
+
+    def enforce(db_, user, request, action):
+        asked.append((user.username, action))
+        if refusing:
+            raise HTTPException(status_code=403, detail={"second_factor_required": True, "action": action,
+                                                        "reason": "step_up_required", "methods": []})
+
+    monkeypatch.setattr(routes, "_step_up", _REAL_STEP_UP)
+    monkeypatch.setattr(fixed_step_up, "enforce", enforce)
+    monkeypatch.setattr(fixed_step_up, "GUARDED", set(fixed_step_up.GUARDED))
+    monkeypatch.setattr(routes, "_GUARDS", {**routes._GUARDS, second: fixed_step_up.guard(second)})
+    user = _admin(db)
+    assert _put(db, user, "keep_days", 400)["status"] == "applied"
+    assert asked == [("alice", reg.MANAGED_STEP_UP)]
+    reg._SPECS["keep_days"] = dataclasses.replace(reg._SPECS["keep_days"], step_up=second)
+    refusing.append(True)
+    before = _written(db)
+    with refused(403) as caught:
+        _put(db, user, "keep_days", 500)
+    assert caught.value.detail["action"] == second and asked[-1] == ("alice", second)
+    assert _written(db) == before
+    refusing.clear()
+    assert _put(db, user, "keep_days", 500)["status"] == "applied"
+    assert asked == [("alice", reg.MANAGED_STEP_UP), ("alice", second), ("alice", second)]
+
+
+def test_a_setting_that_names_a_key_no_guard_was_made_for_is_never_written(env, db, monkeypatch):
+    asked = []
+    monkeypatch.setattr(routes, "_step_up", _REAL_STEP_UP)
+    monkeypatch.setattr(fixed_step_up, "enforce", lambda db_, user, request, action: asked.append(action))
+    reg._SPECS["keep_days"] = dataclasses.replace(reg._SPECS["keep_days"], step_up="admin.audit_privacy.write")
+    user = _admin(db)
+    with pytest.raises(LookupError, match="keep_days names the step-up 'admin.audit_privacy.write'"):
+        _put(db, user, "keep_days", 400)
+    assert asked == [] and _written(db) == (0, 0, 0)
 
 
 # --------------------------------------------------------------------------- reading
