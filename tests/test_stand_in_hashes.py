@@ -15,7 +15,6 @@ set as often as the stored hashes hold it. These tests hold that:
   * and, measured (slow): a name that is no account takes as long as an account with the same set, and one such
     name's attempts vary no more than one account's.
 """
-import asyncio
 import ast
 import base64
 import os
@@ -31,6 +30,7 @@ import sqlalchemy as sa
 from argon2 import Type, extract_parameters, low_level
 from sqlalchemy.orm import sessionmaker
 
+from _async_run import run_coroutine
 from _bare_api_env import set_bare_api_env
 
 set_bare_api_env()
@@ -499,18 +499,18 @@ def test_each_process_makes_the_stand_ins_before_it_serves():
 def test_the_start_says_what_it_made_and_never_stops_for_it(monkeypatch, capsys):
     from app.api import api_server as api
     monkeypatch.setattr(S, "prepare", lambda: True)
-    asyncio.run(api._prepare_sign_in_stand_ins())
+    run_coroutine(api._prepare_sign_in_stand_ins())
     assert "Sign-in stand-in hashes: 1 parameter set(s) for accounts, 1 parameter set(s) for temporary " \
            "credentials\n" in capsys.readouterr().out
     monkeypatch.setattr(S, "prepare", lambda: False)
-    asyncio.run(api._prepare_sign_in_stand_ins())
+    run_coroutine(api._prepare_sign_in_stand_ins())
     assert "(the stored hashes were not counted)" in capsys.readouterr().out
 
     def broken():
         raise RuntimeError("no")
 
     monkeypatch.setattr(S, "prepare", broken)
-    asyncio.run(api._prepare_sign_in_stand_ins())
+    run_coroutine(api._prepare_sign_in_stand_ins())
     assert "were not made at the start (RuntimeError)" in capsys.readouterr().out
 
 
