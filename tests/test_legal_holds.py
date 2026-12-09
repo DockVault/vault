@@ -220,6 +220,40 @@ def test_only_an_administrator_or_a_live_auditor_may_place_one(db, people, monke
     assert case.auditor_id == uma.id and case.grant_id == grant.id
 
 
+def _deleted_while_the_placing_waits_for_its_turn(monkeypatch, *who):
+    """The turn of holds and deletions, granted only once a deletion of ``who`` that held it has committed: each
+    account is gone when the placing has the turn, after its checks found it.
+    tests/test_deleting_an_account_in_a_case_pg.py runs the real deletion and the wait on PostgreSQL."""
+    real = holds.take_turn
+
+    def turn(db_, *, shared):
+        for person in who:
+            db_.query(m.User).filter(m.User.id == person.id).delete(synchronize_session=False)
+        return real(db_, shared=shared)
+    monkeypatch.setattr(holds, "take_turn", turn)
+
+
+def test_a_placer_whose_account_was_deleted_while_the_placing_waited_for_its_turn_is_refused(db, people,
+                                                                                              monkeypatch):
+    """The placer is the hold-only case's auditor: an administrator's account deleted while the placing waited for
+    the turn is refused as one who may not place a hold, and nothing is written. Before, the case was written naming
+    an account that was gone, and the database's key refused it as an error (a 500).
+
+    Mutations: the reading again taken out, or moved before the turn: the case was written, caught."""
+    _deleted_while_the_placing_waits_for_its_turn(monkeypatch, people.ada)
+    refused = _refused(holds.place_hold_only, db, people.ada, [people.v1.id], now=NOW, **TEXT)
+    assert (refused.reason, refused.code) == (holds.NOT_ALLOWED, 403)
+    db.rollback()
+    assert db.query(m.ComplianceCase).count() == 0 and db.query(m.LegalHoldVault).count() == 0
+
+
+def test_another_account_deleted_while_the_placing_waited_leaves_it_as_it_was(db, people, monkeypatch):
+    """The control: bob's account deleted meanwhile; ada places the hold."""
+    _deleted_while_the_placing_waits_for_its_turn(monkeypatch, people.bob)
+    case = _place(db, people.ada, [people.v1])
+    assert case.auditor_id == people.ada.id and db.query(m.LegalHoldVault).count() == 1
+
+
 def test_whom_the_vaults_concern_cannot_place_it(db, people):
     alma = _user(db, "alma", m.RoleEnum.ADMIN)
     own = _vault(db, alma)

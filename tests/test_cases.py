@@ -259,6 +259,62 @@ def test_what_does_not_exist_is_not_found(db, people, scope, reason):
     assert (refused.reason, refused.code) == (reason, 404)
 
 
+def _deleted_while_the_request_waits_for_its_turn(monkeypatch, *who):
+    """The turn of holds and deletions, granted only once a deletion of ``who`` that held it has committed: each
+    account, with the vaults it owned (as the host's deletion of a person with their data removes them), is gone
+    when the request has the turn, after its checks found it. tests/test_deleting_an_account_in_a_case_pg.py runs
+    the real deletion and the wait on PostgreSQL."""
+    real = holds.take_turn
+
+    def turn(db_, *, shared):
+        for person in who:
+            db_.query(m.Vault).filter(m.Vault.owner_id == person.id).delete(synchronize_session=False)
+            db_.query(m.User).filter(m.User.id == person.id).delete(synchronize_session=False)
+        return real(db_, shared=shared)
+    monkeypatch.setattr(holds, "take_turn", turn)
+
+
+@pytest.mark.parametrize("asked,gone,reason,code", [
+    (lambda p: dict(scope=_vaults(p.v1), named_user_ids=[p.otto.id]), "otto", rules.NO_SUCH_PERSON, 404),
+    (lambda p: dict(scope=[{"kind": "custodian", "target_id": p.otto.id}]), "otto", rules.NO_SUCH_PERSON, 404),
+    (lambda p: dict(scope=_vaults(p.v1)), "olga", rules.NO_SUCH_PERSON, 404),
+    (lambda p: dict(scope=_vaults(p.v1), named_user_ids=[p.otto.id]), "uma", rules.AUDITOR_NOT_LIVE, 403),
+], ids=["named", "custodian", "owner", "auditor"])
+def test_a_person_the_case_names_deleted_while_it_waits_for_its_turn_refuses_it(db, people, monkeypatch, asked,
+                                                                                  gone, reason, code):
+    """Each person a case names is read again once the request has its turn, so one deleted meanwhile is refused as
+    an account that does not exist (the auditor: their right is no longer in force), and nothing is written. Before,
+    the case was written naming an account that was gone: a person named, a custodian, a vault's owner; for its
+    auditor the database's key refused the write, as an error (a 500).
+
+    Mutations: the reading again taken out: all four written, caught; reading only the people named: the other
+    three written, caught; the auditor left out of it: the auditor's case written, caught; the reading moved before
+    the turn: all four written, caught."""
+    _deleted_while_the_request_waits_for_its_turn(monkeypatch, getattr(people, gone))
+    refused = _refused(cases.request_case, db, people.uma, **{**TEXT, **asked(people)})
+    assert (refused.reason, refused.code) == (reason, code)
+    db.rollback()
+    assert db.query(m.ComplianceCase).count() == 0
+    assert db.query(m.ComplianceCasePerson).count() == 0 and db.query(m.ComplianceCaseScope).count() == 0
+
+
+def test_an_account_deleted_meanwhile_that_the_case_does_not_name_leaves_the_request_as_it_was(db, people,
+                                                                                                 monkeypatch):
+    """The control: otto, his vault and carl are deleted while the request waits for its turn; the case names none
+    of them, so it is made as asked."""
+    _deleted_while_the_request_waits_for_its_turn(monkeypatch, people.otto, people.carl)
+    case = _ask(db, people.uma, _vaults(people.v1, people.v2), named_user_ids=[people.bob.id])
+    assert case.status == "pending"
+    assert {(p.user_id, p.why) for p in db.query(m.ComplianceCasePerson)} == {
+        (people.olga.id, "owner"), (people.bob.id, "named")}
+
+
+def test_who_has_no_account_is_read_from_the_database_whatever_form_the_id_takes(db, people):
+    gone = uuid.uuid4()
+    assert holds.accounts_gone(db, [people.uma.id, str(people.olga.id), None, gone, gone]) == {gone}
+    assert holds.accounts_gone(db, []) == set() and holds.accounts_gone(db, [None]) == set()
+
+
 def test_a_password_vault_is_refused_while_the_deployment_refuses_them(db, people, settings):
     locked = _vault(db, people.olga, password="hash")
     settings[cs.PASSWORD_VAULTS] = cs.REFUSE

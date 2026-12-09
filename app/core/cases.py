@@ -374,6 +374,14 @@ def request_case(db, auditor, *, purpose, legal_basis, justification, owner_note
     # An open case holds back every change and deletion the audit log's paths make (compliance_retention.holds_back):
     # it opens in its turn, after any of them that checked before it has ended.
     legal_holds.take_turn(db, shared=False)
+    # The people it names are read again in the turn: an account deleted while the request waited for it is gone
+    # now, and the case would go on naming it (the database refuses only its auditor, and as an error). Refused, in
+    # the words the checks above give.
+    gone = legal_holds.accounts_gone(db, [auditor.id, *concerned])
+    if uuid.UUID(str(auditor.id)) in gone:
+        raise CaseRefused(rules.AUDITOR_NOT_LIVE, code=403)
+    if gone:
+        raise CaseRefused(rules.NO_SUCH_PERSON, code=404)
     case = ComplianceCase(
         id=uuid.uuid4(), status=rules.PENDING, purpose=purpose, legal_basis=legal_basis,
         lia_reference=_clean(lia_reference)[:255] or None, special_category=bool(special_category),

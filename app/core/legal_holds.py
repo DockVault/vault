@@ -377,6 +377,18 @@ def take_turn(db, *, shared: bool) -> None:
     settings_store.remove(db, TURN_WANTED)
 
 
+def accounts_gone(db, person_ids) -> set:
+    """Which of ``person_ids`` have no account now. A step that names people asks it again once it has the turn:
+    an account's deletion holds the turn from its checks to its commit, so one deleted while the step waited for
+    the turn is gone by then, and the step is refused rather than writing a case that names it."""
+    from app.core.models import User
+    ids = {uuid.UUID(str(p)) for p in person_ids if p is not None}
+    if not ids:
+        return set()
+    there = {uuid.UUID(str(row[0])) for row in db.query(User.id).filter(User.id.in_(sorted(ids, key=str)))}
+    return ids - there
+
+
 # A step that gave up waiting for the turn (TurnBusy) says so (want_turn): until it has had the turn, or for
 # TURN_WANTED_MINUTES at most, no deletion step starts (compliance_retention.holds_back), so the step asked again
 # waits only for the one that held the turn when it gave up.
@@ -663,6 +675,10 @@ def place_hold_only(db, placer, vault_ids: Iterable, *, purpose: str, legal_basi
     if len(ids) > int(cs.current(cs.MAX_CASE_VAULTS)):
         raise HoldRefused(TOO_MANY_VAULTS, code=422)
     take_turn(db, shared=False)
+    # The placer is the case's auditor: their account, deleted while the step waited for the turn, is refused here
+    # rather than met by the database as an error (accounts_gone).
+    if accounts_gone(db, [placer.id]):
+        raise HoldRefused(NOT_ALLOWED, code=403)
     vaults = _lock_vaults(db, ids)
     owners = {str(v.owner_id) for v in vaults if v.owner_id is not None}
     if str(placer.id) in owners:

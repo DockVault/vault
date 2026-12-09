@@ -14,7 +14,15 @@ check and the delete:
     has committed, and then finds no account to name as its auditor. Without the turn the case committed in between,
     and the delete met the auditor's key (500).
 
-Run as processes of their own, as web workers would. tests/test_deleting_a_case_auditor.py covers the rest offline.
+And the other way round: a case asked for (app/core/cases.py request_case), or a hold placed (app/core/legal_holds.py
+place_hold_only), after its checks found the people it names and before it has the turn, while the deletion of one
+of them holds the turn. The step waits for the deletion to commit, then reads those people again and is refused,
+with nothing written: a person named, as one that does not exist (404); its auditor, as one whose right is not in
+force (403); a placer, as one who may not place a hold (403). Without the reading again, the case was written naming
+the person who was gone, or met the auditor's key as an error (a 500).
+
+The deletions run as processes of their own, as web workers would; the steps run here.
+tests/test_deleting_a_case_auditor.py, tests/test_cases.py and tests/test_legal_holds.py cover the rest offline.
 """
 import json
 import os
@@ -280,3 +288,176 @@ def test_a_case_opened_while_the_deletion_is_under_way_waits_until_it_has_commit
     assert answer == {"status": 200}, answer
     assert opened.get("outcome") == "IntegrityError", opened
     assert _account_and_cases(pg_url, ids) == (0, 0)
+
+
+# --------------------------------------------------------------------------- a step that waits for the deletion
+
+TEXT = dict(purpose="litigation_hold", legal_basis="legal_obligation",
+            justification="Preserve the records named in the claim served on 2026-10-30.",
+            owner_note="Files deleted from your vaults are kept for a legal matter.")
+
+
+@pytest.fixture
+def quiet(monkeypatch):
+    """The steps run here as the routes run them, with the settings at their defaults, nothing told after a commit,
+    every SFTP server of this version, and an auditor's right in force (its standing is not what these tests are
+    about: read before the turn, it was in force)."""
+    from types import SimpleNamespace
+    from app.core import after_commit, auditor_rights, cases, sftp_versions
+    from app.core import compliance_settings as cs
+    from app.core import owner_notices as on
+    values = {key: cs.current(key) for key in cs.KEYS}
+    monkeypatch.setattr(cs, "current", lambda key: values[key])
+    after_commit.handler(cases._NOTICES, lambda notices: None)
+    after_commit.handler(on._NUDGES, lambda items: None)
+    monkeypatch.setattr(legal_holds, "deliver", lambda notices: None)
+    monkeypatch.setattr(auditor_rights, "deliver", lambda notices: None)
+    monkeypatch.setattr(sftp_versions, "sftp_same_version",
+                        lambda db_, **_k: sftp_versions.VersionCheck(True, sftp_versions.SAME, ("0.34.0",)))
+    monkeypatch.setattr(auditor_rights, "auditor_live",
+                        lambda db_, user, now=None: auditor_rights.Standing(True, None, SimpleNamespace(id=None)))
+    yield
+    after_commit.handler(cases._NOTICES, cases._deliver)
+    after_commit.handler(on._NUDGES, on._nudge)
+
+
+def _step_people(url):
+    """_people's three, with uma (who asks for cases), ann (an administrator) and olga, who owns a vault."""
+    ids = _people(url)
+    tag = secrets.token_hex(3)
+    engine = create_engine(url)
+    with engine.begin() as c:
+        ids.update(uma=_person(c, "uma-" + tag), ann=_person(c, "ann-" + tag, "ADMIN"), olga=_person(c, "olga-" + tag))
+    engine.dispose()
+    db = sessionmaker(bind=create_engine(url))()
+    try:
+        vault = m.Vault(id=uuid.uuid4(), name="Payroll", owner_id=ids["olga"], type="standard", file_count=0,
+                        total_size_bytes=0)
+        db.add(vault)
+        db.commit()
+        ids["vault"] = vault.id
+    finally:
+        db.get_bind().dispose()
+        db.close()
+    return ids
+
+
+def _deleted_while_the_step_waits(monkeypatch, url, tmp_path, target, root):
+    """The first time a step asks for the turn exclusively, an administrator's deletion of ``target`` (the real route,
+    in a process of its own) is started and held after its checks, holding the turn; the step then asks for the turn
+    and waits, and the deletion is let go once it does. Returns what happened: ``held``, ``waited``, ``deleting``."""
+    real = legal_holds.take_turn
+    state = {}
+
+    def turn(db_, *, shared):
+        if not shared and "deleting" not in state:
+            go = tmp_path / ("go-" + secrets.token_hex(3))
+            state["deleting"] = deleting = _delete(url, tmp_path, target, root, go=str(go))
+            deadline = time.monotonic() + 120
+            while not Path(str(go) + ".held").exists() and deleting.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.05)
+            state["held"] = Path(str(go) + ".held").exists()
+
+            def let_go():
+                try:
+                    state["waited"] = _turn_waited_for(url, deleting, timeout=60)
+                except AssertionError:
+                    state["waited"] = False
+                finally:
+                    go.write_text("go", encoding="utf-8")
+            state["thread"] = threading.Thread(target=let_go, daemon=True)
+            state["thread"].start()
+        return real(db_, shared=shared)
+    monkeypatch.setattr(legal_holds, "take_turn", turn)
+    return state
+
+
+def _take(url, step):
+    """``step(db)`` in a session of its own, committed: "made", the refusal's (reason, code), or what failed."""
+    from app.core import cases
+    engine = create_engine(url)
+    db = sessionmaker(bind=engine)()
+    try:
+        step(db)
+        db.commit()
+        return "made"
+    except (cases.CaseRefused, legal_holds.HoldRefused) as refused:
+        db.rollback()
+        return refused.reason, refused.code
+    except Exception as failed:  # noqa: BLE001 -- the answer says what failed (the database's key, say)
+        db.rollback()
+        return type(failed).__name__
+    finally:
+        db.close()
+        engine.dispose()
+
+
+def _cases_naming(url, person) -> int:
+    engine = create_engine(url)
+    try:
+        with engine.begin() as c:
+            return c.execute(text(
+                "SELECT count(*) FROM compliance_cases cc WHERE cc.auditor_id = :i OR EXISTS (SELECT 1 FROM "
+                "compliance_case_people p WHERE p.case_id = cc.id AND p.user_id = :i)"), {"i": person}).scalar()
+    finally:
+        engine.dispose()
+
+
+def _waited_for_and_deleted(state):
+    state["thread"].join(90)
+    answer = _answer(state["deleting"])
+    assert state["held"], "the deletion was never held after its checks: " + str(answer)
+    assert state["waited"], "the step did not wait for the deletion's turn"
+    assert answer == {"status": 200}, answer
+
+
+@pytest.mark.docker
+@pytest.mark.parametrize("gone,expected", [
+    ("cy", ("no_such_person", 404)),
+    ("uma", ("auditor_not_live", 403)),
+], ids=["named", "auditor"])
+def test_a_case_asked_for_while_a_person_it_names_is_deleted_is_refused_once_it_has_its_turn(
+        pg_url, tmp_path, monkeypatch, quiet, gone, expected):
+    """uma asks for a case on olga's vault naming cy; cy's account (or uma's own) is deleted after the request's
+    checks found it, and the request waits for the deletion's turn. Mutation: the reading again in the turn taken out
+    of request_case: the case was made naming cy, who was gone; for uma the database's key refused it
+    (IntegrityError, a 500). Each caught."""
+    from app.core import cases
+    ids = _step_people(pg_url)
+    state = _deleted_while_the_step_waits(monkeypatch, pg_url, tmp_path, ids[gone], ids["root"])
+    outcome = _take(pg_url, lambda db: cases.request_case(
+        db, db.get(m.User, ids["uma"]), scope=[{"kind": "vault", "target_id": ids["vault"]}],
+        named_user_ids=[ids["cy"]], **TEXT))
+    _waited_for_and_deleted(state)
+    assert outcome == expected, outcome
+    assert _cases_naming(pg_url, ids[gone]) == 0 and _cases_naming(pg_url, ids["olga"]) == 0
+
+
+@pytest.mark.docker
+def test_a_hold_placed_while_its_placer_is_deleted_is_refused_once_it_has_its_turn(pg_url, tmp_path, monkeypatch,
+                                                                                    quiet):
+    """ann, an administrator, places a hold on olga's vault; root deletes ann's account after the placing's checks
+    found it, and the placing waits for the deletion's turn. Mutation: the reading again in the turn taken out of
+    place_hold_only: the database's key refused the case naming ann as its auditor (IntegrityError, a 500), caught."""
+    ids = _step_people(pg_url)
+    state = _deleted_while_the_step_waits(monkeypatch, pg_url, tmp_path, ids["ann"], ids["root"])
+    outcome = _take(pg_url, lambda db: legal_holds.place_hold_only(db, db.get(m.User, ids["ann"]), [ids["vault"]],
+                                                                   **TEXT))
+    _waited_for_and_deleted(state)
+    assert outcome == ("not_allowed", 403), outcome
+    assert _cases_naming(pg_url, ids["ann"]) == 0 and _cases_naming(pg_url, ids["olga"]) == 0
+
+
+@pytest.mark.docker
+def test_a_step_that_waits_for_the_deletion_of_someone_it_does_not_name_is_made(pg_url, tmp_path, monkeypatch, quiet):
+    """The control, on the same path: bea's account is deleted while uma's request waits for the turn; the request
+    names cy, so it is made, and names cy and olga."""
+    from app.core import cases
+    ids = _step_people(pg_url)
+    state = _deleted_while_the_step_waits(monkeypatch, pg_url, tmp_path, ids["bea"], ids["root"])
+    outcome = _take(pg_url, lambda db: cases.request_case(
+        db, db.get(m.User, ids["uma"]), scope=[{"kind": "vault", "target_id": ids["vault"]}],
+        named_user_ids=[ids["cy"]], **TEXT))
+    _waited_for_and_deleted(state)
+    assert outcome == "made", outcome
+    assert _cases_naming(pg_url, ids["cy"]) == 1 and _cases_naming(pg_url, ids["olga"]) == 1
