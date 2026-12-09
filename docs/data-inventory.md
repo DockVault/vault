@@ -3,9 +3,9 @@
 What a DockVault deployment stores about people: where, which fields, why, for how long, and how it
 is erased. It is written for the operator of a deployment (in GDPR terms, the controller) filling in
 a record of processing activities (Art. 30) or a privacy notice (Art. 13 and 14). It describes
-version 0.37.0. An entry marked **New in** a release (0.33.0 to 0.37.0) is what that release started
+version 0.38.0. An entry marked **New in** a release (0.33.0 to 0.38.0) is what that release started
 storing, and one marked **Changed in** a release is what it changed; each release's list is repeated at
-the end, under a heading such as "What 0.37.0 added".
+the end, under a heading such as "What 0.38.0 added".
 
 DockVault is software you run. Nothing described here leaves your deployment unless you configure it
 to: email goes through the SMTP server you set, the optional update check sends no personal data
@@ -80,6 +80,7 @@ account cannot be deleted while it owns vaults: transfer or delete them first.
 | `user_keypairs`, `vault_member_keys`, `vault_member_index_keys`, `zk_share_invites` | Public keys, fingerprints, wrapped keys, who granted or revoked them. **New in 0.34.0:** `user_keypairs` records whether the key was set up within 14 days after an administrator changed the account's sign-in details, or while the account's password was one an administrator chose (yes or no, not when or which), shown beside the key to whoever shares a zero-knowledge vault with the account, and only to someone who could pick the account in the recipient picker. | Zero-knowledge vaults. | Until revoked or replaced. | Deleted with the account or the vault. |
 | `vault_key_proofs` **New in 0.33.2** | For each key epoch of a zero-knowledge vault: the vault, the epoch, how it was set up (`create`, `rotate`, `bootstrap` or `owner_reset`), when, and the id of the account that installed it (`created_by`), the only column that points to a person. The proof material beside it (a public key, a sealed private key and two MACs) is derived from the vault's key and says nothing about anyone. | A change to the vault's keys (rotating, sharing, setting the name-index key) must prove it holds the current epoch's key; the account id says who set up each epoch's check. | Until the vault is deleted, or until its epoch is retired (an epoch below the oldest one still in use, when a manager retires old key versions). | Deleted with the vault; retiring the epoch; `created_by` is cleared (set to empty) when that account is deleted, and the row stays for the vault. |
 | `zk_key_proof_challenges` **New in 0.33.2** | The id of the account a challenge was issued to (`user_id`), the vault it is for, the operation, the key epochs, a sealed one-time server key, a random nonce, a hash of the vault's verifying key, and when it was issued. | Each key change to a zero-knowledge vault answers a one-time challenge issued to that account for that vault and operation; the account id makes sure only the account it was issued to can use it. At most 32 live challenges per account. | Five minutes. A challenge is deleted as soon as it is answered. | Answering it; the account's next challenge request deletes its expired ones; the pruner (every `LOG_PRUNE_INTERVAL_MINUTES`, 15 by default) deletes the rest; deleted with the account. |
+| `client_task_progress` **New in 0.38.0** | How far each person (or, for a change made to a whole vault, the vault) has come through a change to stored data that only their own browser or desktop app can make: the change's key and version (`task_key`, `task_version`), the account (`user_id`) and the vault (`vault_id`) it is for, its state (`state`: waiting to start, waiting for something, running, done, failed, skipped or cancelled), where the app reached (`cursor`, a position only the app reads, never a secret), how many items it has done of how many (`items_done`, `items_total`), how many tries in a row failed (`attempts`) and the code of the last failure (`last_error_code`, a code, never a message), which copy of the app holds the turn to run it and until when (`lease_holder`, an id the app makes for itself, no name, and `lease_until`), the id of the administrator who started it, when one did (`trigger_actor_id`), when the person agreed to it (`consented_at`), when it was made, last changed and finished (`created_at`, `updated_at`, `completed_at`), and the version of the app that last ran it (`client_version`). No key material, passphrase or content. This release defines no such change, so the table stays empty. | Taking a change up again at the next sign-in where it stopped, and showing its progress to the person and to administrators. What a person may open never depends on these rows: the server reads that from the data it stores. | Until the account, or the vault, is deleted. | Deleted with the account (a person's rows) or the vault (a vault's rows); the starting administrator's id is cleared when their account is deleted. |
 
 ### Content
 
@@ -477,7 +478,8 @@ account's other sessions (Terminate Sessions, on the Users page).
    tables above mark "deleted with the account": sign-in data, keys, sessions, devices, temporary
    credentials, notes, notifications, preferences, saved searches, memberships, their shares and
    links, upload links, credential-change records about them, the record of who made them an
-   administrator, and (new in 0.37.0) their contacts and the contact requests they sent or received.
+   administrator, (new in 0.37.0) their contacts and the contact requests they sent or received,
+   and (new in 0.38.0) their progress through changes made in their browser (`client_task_progress`).
 2. **What stays** after the account is deleted:
    - their rows in `audit_logs` (username, addresses, user agents, details), and the row recording
      the deletion;
@@ -857,3 +859,18 @@ How people find each other, and contacts:
   sign-on through a provider, each name tried, free or taken, since a free one uses nothing up. After five the
   invitation takes no chosen name and is accepted with the drawn one, so its holder learns of five names at most.
   Each refusal is also recorded as `account_invitation_accept_failed`, with the reason and no name.
+
+## What 0.38.0 added
+
+Changes to stored data made in the browser:
+
+- `client_task_progress` (see [Access and collaboration](#access-and-collaboration)): how far a person, or a vault,
+  has come through a change to stored data that only the person's own browser or desktop app can make, so that it
+  goes on at the next sign-in where it stopped: the change, the account and the vault, its state, counts, a
+  position only the app reads, the code of the last failure, which copy of the app holds the turn to run it, the
+  administrator who started it, and when. No key material, passphrase or content. This release defines no such
+  change, so nothing is written to it yet. A person's rows are deleted with the account, a vault's with the vault.
+- The audit log knows the actions such a change will record, each with the change's key and version, counts and
+  ids: `client_task_started`, `client_task_mode_changed`, `client_task_deadline_set` and `client_task_cancelled`
+  (an administrator's), `client_task_progress_mismatch` (an app reported a change done that the stored data says is
+  not), `client_task_dropped_to_background` and `client_task_completed`. None is written in this release.

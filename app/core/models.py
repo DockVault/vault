@@ -4176,3 +4176,60 @@ _sa_event.listen(HeldFolder, 'load', _decrypt_folder_name)
 _sa_event.listen(HeldFolder, 'refresh', _decrypt_folder_name)
 _sa_event.listen(HeldNameHistory, 'load', _decrypt_held_name)
 _sa_event.listen(HeldNameHistory, 'refresh', _decrypt_held_name)
+
+
+class ClientTaskProgress(Base):
+    """How far one unit has come through a client task (app/core/client_tasks.py): a change to stored data that only
+    the person's own browser or desktop app can make. One row per task and unit: a person (``user`` scope: the task,
+    the person), a person in a vault (``user-in-vault``: the task, the person, the vault) or a vault (``vault``: the
+    task, the vault, with no person; ``lease_holder`` says which member's app runs it).
+
+    Display and resume data only: ``state``, ``items_done`` and ``cursor`` are written by the client, so none of them
+    decides access; the server decides whether a unit is done from the rows it stores. ``cursor`` is opaque JSON the
+    client's handler reads back (which item it reached), never a secret; ``last_error_code`` is a code, never a
+    message. ``lease_until`` and ``lease_holder`` let one runner at a time work on a unit, and a lease runs out, so a
+    closed tab never holds the next sign-in up. ``lease_holder`` is an id the client makes for itself, no name.
+    ``trigger_actor_id`` is the administrator who started the task, when one did.
+
+    A NEW table, so create_all builds it on an existing deployment and a release that does not know it ignores it.
+    Rows go with the person and with the vault (ON DELETE CASCADE); the administrator's id is cleared when that
+    account is deleted."""
+    __tablename__ = 'client_task_progress'
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    task_key = Column(String(64), nullable=False)
+    task_version = Column(Integer, nullable=False)
+    user_id = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='CASCADE'), nullable=True)
+    vault_id = Column(UUID(as_uuid=True), ForeignKey('vaults.id', ondelete='CASCADE'), nullable=True)
+    state = Column(String(16), nullable=False, default='pending', server_default='pending')
+    cursor = Column(JSON(none_as_null=True), nullable=True)
+    items_done = Column(Integer, nullable=False, default=0, server_default='0')
+    items_total = Column(Integer, nullable=True)
+    attempts = Column(Integer, nullable=False, default=0, server_default='0')
+    last_error_code = Column(String(64), nullable=True)
+    lease_until = Column(DateTime, nullable=True)
+    lease_holder = Column(String(64), nullable=True)
+    trigger_actor_id = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='SET NULL'), nullable=True)
+    consented_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+    completed_at = Column(DateTime, nullable=True)
+    client_version = Column(String(32), nullable=True)
+
+    __table_args__ = (
+        CheckConstraint("state IN ('pending', 'waiting', 'running', 'done', 'failed', 'skipped', 'cancelled')",
+                        name='ck_client_task_progress_state'),
+        CheckConstraint('user_id IS NOT NULL OR vault_id IS NOT NULL', name='ck_client_task_progress_unit'),
+        CheckConstraint('items_done >= 0 AND attempts >= 0', name='ck_client_task_progress_counts'),
+        # One row per unit of each scope.
+        Index('uq_client_task_progress_user', 'task_key', 'task_version', 'user_id', unique=True,
+              postgresql_where=text('vault_id IS NULL'), sqlite_where=text('vault_id IS NULL')),
+        Index('uq_client_task_progress_vault', 'task_key', 'task_version', 'vault_id', unique=True,
+              postgresql_where=text('user_id IS NULL'), sqlite_where=text('user_id IS NULL')),
+        Index('uq_client_task_progress_user_in_vault', 'task_key', 'task_version', 'user_id', 'vault_id', unique=True,
+              postgresql_where=text('user_id IS NOT NULL AND vault_id IS NOT NULL'),
+              sqlite_where=text('user_id IS NOT NULL AND vault_id IS NOT NULL')),
+        Index('idx_client_task_progress_user', 'user_id'),
+        Index('idx_client_task_progress_vault', 'vault_id'),
+        Index('idx_client_task_progress_actor', 'trigger_actor_id'),
+    )

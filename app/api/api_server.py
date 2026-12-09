@@ -30781,6 +30781,16 @@ def _assert_step_up_boot_contract():
         raise RuntimeError("Second-factor step-up boot contract violated: " + "; ".join(fixed) + ".")
 
 
+def _assert_client_task_boot_contract():
+    """Boot contract: every client task the server can hand out (app/core/client_tasks.py) is well defined and has a
+    browser handler of the same key and version (static/js/client_tasks.js). A task with none would be shown to every
+    person as needing a newer app, for ever: fail boot loudly rather than serve it."""
+    from app.core import client_tasks
+    problems = client_tasks.contract_problems()
+    if problems:
+        raise RuntimeError("Client task boot contract violated: " + "; ".join(problems) + ".")
+
+
 def _seed_default_share_tags(bootstrap_status=None):
     """Seed the starter share-tag set on a FRESH deployment so sharing works out of the box.
 
@@ -32400,6 +32410,7 @@ async def _on_demand_administration_lifespan(app: FastAPI):
     from app.core.admin_password_hygiene import scrub_bootstrap_password_source
     scrub_bootstrap_password_source("already-bootstrapped")
     _assert_step_up_boot_contract()
+    _assert_client_task_boot_contract()
     _install_access_log_redaction()
     from app.core import settings_registry
     settings_registry.start()
@@ -32520,6 +32531,7 @@ async def lifespan(app: FastAPI):
             _seed_default_receiver_tags(_admin_bootstrap_status)  # receiver (upload-link) starter tags (inert until enabled)
             _seed_second_factor_actions()  # the second-factor step-up policy matrix (one row per catalog key)
         _assert_step_up_boot_contract()  # fail boot if any catalog action ships ungatable
+        _assert_client_task_boot_contract()  # fail boot if a client task has no browser handler
         if not _boot_done:
             _backfill_default_permissions()
             _seed_default_email_profile()
