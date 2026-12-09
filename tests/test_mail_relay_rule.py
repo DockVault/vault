@@ -302,6 +302,27 @@ def test_a_test_send_that_moves_nothing_uses_the_stored_password(db, admin, sent
     assert used["smtp_password"] == STORED and _refusals(db) == []
 
 
+def test_a_stored_password_that_does_not_open_is_never_sent_and_one_given_replaces_it(db, admin, monkeypatch):
+    """A stored password sealed in a format version or under a key version this build cannot open: a test send
+    that keeps it is refused before anything connects, and one with a newly typed password uses that one."""
+    tried = []
+
+    def send(cfg, msg):
+        tried.append(dict(cfg))
+        email_send._refuse_unopened_password(cfg)
+    monkeypatch.setattr(email_send, "smtp_send", send)
+    p = _profile(db, password=None)
+    p.smtp_password = "dvss1:k7:" + "A" * 40
+    db.commit()
+    with pytest.raises(HTTPException) as refused:
+        _test(db, admin, profile_id=p.id)
+    assert refused.value.status_code == 400 and "Update DockVault" in refused.value.detail
+    assert tried[-1]["smtp_password"] == "" and "dvss" not in refused.value.detail
+    _test(db, admin, profile_id=p.id, smtp_password=FRESH)
+    assert tried[-1]["smtp_password"] == FRESH and email_send.PASSWORD_REFUSED not in tried[-1]
+    assert _reloaded(db, p).smtp_password == "dvss1:k7:" + "A" * 40       # a test saves nothing
+
+
 def test_an_unsaved_profile_is_tested_with_what_it_is_given(db, admin, sent):
     _test(db, admin, smtp_server="anywhere.example", smtp_port=465, from_email="vault@example.test",
           smtp_allow_insecure_tls=True)
