@@ -627,8 +627,8 @@ def _on_postgres(db) -> bool:
 
 def take_pair_turn(db, a, b) -> None:
     """The pair's turn at their contact and their requests, held until ``db``'s transaction ends: a request, an
-    acceptance, a withdrawal and a removal read or change what the pair has under it. PostgreSQL only (its wait
-    bounded by the connection's lock_timeout); elsewhere nothing."""
+    acceptance, a decline, a withdrawal and a removal read or change what the pair has under it. PostgreSQL only
+    (its wait bounded by the connection's lock_timeout); elsewhere nothing."""
     if _on_postgres(db):
         from sqlalchemy import text
         first, second = ordered(a, b)
@@ -777,12 +777,16 @@ def _active(user_id):
 def decline(db, me_id, request_id, *, now: Optional[datetime] = None):
     """``me_id`` declines the request ``request_id`` waiting for them, from an active account: it stays, declined
     (``decided_at``), and its requester still sees it as waiting. The requester's id, or None when the one conditional
-    statement changed no row: no such request, one declined already, or one accepted or withdrawn meanwhile."""
+    statement changed no row: no such request, one declined already, or one accepted or withdrawn meanwhile. Under
+    the pair's turn, as a withdrawal is: an acceptance of the same request (the person's other tab) that read it as
+    waiting holds the turn until it has made the contact, so the decline then changes no row and answers None, and
+    the person is not told they declined a request that made the two contacts."""
     from app.core.models import ContactRequest
     found = _incoming(db, me_id, request_id, (PENDING,))
     if found is None:
         return None
     requester = found.from_user_id
+    take_pair_turn(db, me_id, requester)
     changed = (db.query(ContactRequest)
                .filter(ContactRequest.id == request_id, ContactRequest.to_user_id == me_id,
                        ContactRequest.state == PENDING, _active(requester))

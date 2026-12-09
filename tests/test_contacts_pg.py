@@ -11,7 +11,10 @@ container (docker; app/core/contacts.py).
     holds the turn until it has made the contact, and the withdrawal waits for the turn, then changes no row and
     answers None. Without the turn the withdrawal answered success and the two became contacts all the same;
   * one person withdraws their request while the other asks them back: the same, for the other's request, which read
-    the first's as waiting and makes the two contacts.
+    the first's as waiting and makes the two contacts;
+  * one person declines a request in one tab while they accept it in another: the acceptance holds the turn until it
+    has made the contact, and the decline waits for the turn, then changes no row and answers None. Without the turn
+    the decline answered success and the two became contacts all the same.
 
 tests/test_contacts.py covers the rest offline.
 """
@@ -172,11 +175,11 @@ def test_two_people_asking_each_other_at_once_become_one_contact(pg_url, tmp_pat
     engine.dispose()
 
 
-# An acceptance or a withdrawal of one request, as POST /contacts/requests/{id}/accept and /withdraw make them, or a
-# request to a person, as POST /contacts/requests delivers it. Given a file, the acceptance holds the pair's turn once
-# it has read the request again under it, and the request once it has read the other's own request under it and is
-# about to delete it; each writes a file beside the given one to say whether that request was still waiting, and
-# waits until the given file exists.
+# An acceptance, a decline or a withdrawal of one request, as POST /contacts/requests/{id}/accept, /decline and
+# /withdraw make them, or a request to a person, as POST /contacts/requests delivers it. Given a file, the acceptance
+# holds the pair's turn once it has read the request again under it, and the request once it has read the other's own
+# request under it and is about to delete it; each writes a file beside the given one to say whether that request was
+# still waiting, and waits until the given file exists.
 _ACT = textwrap.dedent('''
     import json, os, sys, time, uuid
     sys.path[:0] = [{root!r}, {tests!r}]
@@ -226,8 +229,8 @@ _ACT = textwrap.dedent('''
 
 
 def _act(url, storage, action, me, other, go):
-    """``action`` (accept, withdraw: ``other`` is the request; deliver: ``other`` is the person asked) in a process
-    of its own; given a file ``go``, held as _ACT says."""
+    """``action`` (accept, decline, withdraw: ``other`` is the request; deliver: ``other`` is the person asked) in a
+    process of its own; given a file ``go``, held as _ACT says."""
     code = _ACT.format(root=str(ROOT), tests=str(ROOT / "tests"), url=url, storage=str(storage))
     return subprocess.Popen([sys.executable, "-c", code, action, str(me), str(other), go], cwd=str(ROOT),
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
@@ -253,7 +256,7 @@ def _waits_for_the_turn_or_ends(url, proc, timeout=90):
             if proc.poll() is not None:
                 return False
             time.sleep(0.05)
-        raise AssertionError("the withdrawal neither waited for the turn nor ended")
+        raise AssertionError("the step neither waited for the turn nor ended")
     finally:
         engine.dispose()
 
@@ -302,6 +305,13 @@ def _withdrawn_while_held(url, tmp_path, held, asker, request_id):
     """``held`` (an _act action, its person and its other) holds the pair's turn, having read ``asker``'s request
     ``request_id`` as still waiting; ``asker`` withdraws it meanwhile. (The held one's answer, the withdrawal's,
     whether the withdrawal waited for the turn.)"""
+    return _stepped_while_held(url, tmp_path, held, "withdraw", asker, request_id)
+
+
+def _stepped_while_held(url, tmp_path, held, action, who, request_id):
+    """``held`` (an _act action, its person and its other) holds the pair's turn, having read the request
+    ``request_id`` as still waiting; ``who`` takes ``action`` (withdraw, decline) on it meanwhile. (The held one's
+    answer, the step's, whether the step waited for the turn.)"""
     storage = tmp_path / "storage"
     storage.mkdir()
     go = tmp_path / ("go-" + secrets.token_hex(3))
@@ -311,10 +321,33 @@ def _withdrawn_while_held(url, tmp_path, held, asker, request_id):
     while not read.exists() and holding.poll() is None and time.monotonic() < deadline:
         time.sleep(0.05)
     assert read.exists() and read.read_text() == "still waiting", "the request was never read under the turn"
-    withdrawing = _act(url, storage, "withdraw", asker, request_id, "-")
-    waited = _waits_for_the_turn_or_ends(url, withdrawing)
+    stepping = _act(url, storage, action, who, request_id, "-")
+    waited = _waits_for_the_turn_or_ends(url, stepping)
     go.write_text("go")
-    return _answer(holding), _answer(withdrawing), waited
+    return _answer(holding), _answer(stepping), waited
+
+
+@pytest.mark.docker
+def test_a_request_declined_in_one_tab_while_it_is_accepted_in_another_is_not_declined_and_accepted_both(
+        pg_url, tmp_path):
+    """The person it was sent to accepts it in one tab: the acceptance read the request as waiting and holds the
+    pair's turn; they decline it in another; the decline waits for the turn, the acceptance commits the contact, and
+    the decline then answers None, so they are not told they declined a request that made the two contacts. Mutation:
+    the turn taken out of decline: it answers the requester's id at once, and the acceptance makes the contact all the
+    same, caught."""
+    engine = create_engine(pg_url)
+    with engine.begin() as c:
+        kim, lou = _person(c, "kim"), _person(c, "lou")
+        request_id = uuid.uuid4()
+        c.execute(text("INSERT INTO contact_requests (id, from_user_id, to_user_id, state, created_at) "
+                       "VALUES (:i, :a, :b, 'pending', now())"), {"i": request_id, "a": kim, "b": lou})
+    accepted, declined, waited = _stepped_while_held(pg_url, tmp_path, ("accept", lou, request_id), "decline", lou,
+                                                     request_id)
+    assert accepted == str(kim), "the acceptance made the contact"
+    assert declined is None, "the person was told they declined a request that made the two contacts"
+    assert waited, "the decline did not wait for the pair's turn"
+    _one_contact_no_request(engine, kim, lou, request_id)
+    engine.dispose()
 
 
 def _one_contact_no_request(engine, a, b, request_id):

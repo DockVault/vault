@@ -1,10 +1,16 @@
-"""An administrator's deletion of a compliance case's auditor is refused with 409 and the reason, never a 500.
+"""An administrator's deletion of an account a compliance case keeps is refused with 409 and the reason, never a 500,
+in the sentences of the host's delete-person.
 
 An auditor's account is kept with the records of its cases, closed or not: compliance_cases.auditor_id is ON DELETE
 RESTRICT, so the database refuses the delete. Written after the web route reached that refusal and answered "An
 internal error occurred"; the host's delete-person already refused it cleanly, and both now give the same sentence.
 SQLite enforces no foreign keys here, so without the route's own check the account would simply go: the tests below
 fail either way.
+
+An open case (waiting, active or suspended) about the person keeps the account too, as delete-person keeps it:
+nothing in the database refuses that one (compliance_case_people.user_id has no key), so before the route asked, the
+account went and the case went on naming an account that was gone. tests/test_deleting_an_account_in_a_case_pg.py
+runs a case opened at the same moment on a real PostgreSQL.
 """
 import inspect
 import uuid
@@ -90,13 +96,52 @@ def test_the_host_command_and_the_route_give_the_same_sentence(world):
     case = _case(world.db, world.ada, "C-2026-0033", "active")
     kind, found = host_accounts.case_in_the_way(world.db, world.ada.id, [])
     assert (kind, found.id) == (host_accounts.AN_AUDITOR, case.id)
-    assert host_accounts.auditor_refusal(world.db, world.ada) == host_accounts.AN_AUDITOR.format(
+    assert host_accounts.case_refusal(world.db, world.ada, []) == host_accounts.AN_AUDITOR.format(
         name="ada", case="compliance case C-2026-0033")
-    assert host_accounts.auditor_refusal(world.db, world.bea) is None
+    assert host_accounts.case_refusal(world.db, world.bea, []) is None
+
+
+def _naming(db, case, person, how):
+    """``case`` about ``person``: named among the people it concerns, or asked for as a custodian (no hold)."""
+    if how == "named":
+        db.add(m.ComplianceCasePerson(case_id=case.id, user_id=person.id, why="named"))
+    else:
+        db.add(m.ComplianceCaseScope(case_id=case.id, kind="custodian", target_id=person.id))
+    db.commit()
+
+
+@pytest.mark.parametrize("how", ["named", "custodian"])
+@pytest.mark.parametrize("status", ["pending", "active", "suspended"])
+def test_deleting_a_person_an_open_case_is_about_is_refused_with_409_as_the_host_refuses_it(world, status, how):
+    """Mutation: the route's question back to the auditor's alone (auditor_refusal): the account went, caught."""
+    cy = _user(world.db, "cy")
+    case = _case(world.db, world.bea, None if status == "pending" else "C-2026-0034", status)
+    _naming(world.db, case, cy, how)
+    with pytest.raises(HTTPException) as refused:
+        _delete_user(world, cy)
+    assert refused.value.status_code == 409
+    expected = host_accounts.IN_A_CASE.format(
+        name="cy", status=status,
+        case="a compliance case waiting for approval" if status == "pending" else "compliance case C-2026-0034")
+    assert refused.value.detail == expected
+    # The host's delete-person refuses it in the same sentence.
+    assert host_accounts.case_refusal(world.db, cy, []) == expected
+    world.db.expire_all()
+    assert world.db.get(m.User, cy.id) is not None
+
+
+def test_a_closed_case_about_a_person_does_not_keep_their_account(world):
+    """The control: only an open case keeps a person who is not its auditor."""
+    cy = _user(world.db, "cy")
+    case = _case(world.db, world.bea, "C-2026-0035", "closed")
+    _naming(world.db, case, cy, "named")
+    cid = cy.id
+    out = _delete_user(world, cy)
+    assert "deleted" in out["message"] and world.db.get(m.User, cid) is None
 
 
 def test_the_route_asks_before_it_locks_any_row():
     source = inspect.getsource(S.delete_user)
-    asked = source.index("auditor_refusal(db, user)")
+    asked = source.index("case_refusal(db, user, owned_ids)")
     assert source.index("hold_refusals.custodian_keeping(db, user.id)") < asked
     assert asked < source.index("record_rotations_owed_by(db, user.id)") < source.index("db.delete(user)")

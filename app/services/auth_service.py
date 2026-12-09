@@ -512,8 +512,11 @@ class AuthService:
         if is_server_name(username):
             raise ValueError(f"Username '{username}' is a name the server writes into the records for itself")
 
-        if self.db.query(User.id).filter(User.username == username).first():
-            raise ValueError(f"Username '{username}' already exists")
+        # In any case: "Bob" is not made beside "bob" (app/core/username_identity.py).
+        from app.core.username_identity import exists_words, username_holder
+        holder = username_holder(self.db, username)
+        if holder is not None:
+            raise ValueError(exists_words(username, holder))
 
         # A username that equals some account's email would be an impersonation vector the moment
         # the org sets login_identifier to 'either' (username tried first, then email). Reject it at
@@ -553,10 +556,16 @@ class AuthService:
         if before_commit is not None:
             before_commit(user)
         if takes_a_place:
-            from app.core.config import settings
-            if settings.plan_max_users is not None and int(settings.plan_max_users) >= 0:
-                from app.api.api_server import _enforce_user_cap
-                _enforce_user_cap(self.db, written=True)
+            # The place, and the username judged again in any case, under the places' turn held to the commit: an
+            # account made meanwhile in another case ("Bob" here, "bob" there) is found, as one made byte for byte
+            # is by the flush above. The first administrator, made at the start with no place, is judged by the
+            # check above alone.
+            from app.api.api_server import _enforce_user_cap
+            from app.core import host_accounts
+            try:
+                _enforce_user_cap(self.db, written=True, account=user)
+            except host_accounts.NameTaken as taken:
+                raise ValueError(exists_words(username, taken.holder)) from None
         self.db.commit()
         self.db.refresh(user)
         

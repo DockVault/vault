@@ -140,8 +140,27 @@ class NoPlace(Exception):
         self.cap, self.accounts, self.pending, self.taken = cap, accounts, pending, taken
 
 
+class NameTaken(Exception):
+    """The username of the account being made is another account's in another case or the same, found under the
+    places' turn (:func:`check_a_place`'s ``account``): an account made at the same moment took it. ``name``: the
+    username asked for; ``holder``: the other account's, as it is stored. Each path answers it in its own words."""
+
+    def __init__(self, name: str, holder: str):
+        super().__init__(f"The username {name!r} is taken: another account holds it as {holder!r}.")
+        self.name, self.holder = name, holder
+
+
+def _name_kept(db, account) -> None:
+    """Under the places' turn: :class:`NameTaken` when another account holds ``account``'s username in any case
+    (app/core/username_identity.py)."""
+    from app.core.username_identity import username_holder
+    holder = username_holder(db, account.username, exclude_user_id=account.id)
+    if holder is not None:
+        raise NameTaken(account.username, holder)
+
+
 def check_a_place(db, cap, *, own: str = ACCOUNT, written: bool = True, now: Optional[datetime] = None,
-                  wait=None) -> None:
+                  wait=None, account=None) -> None:
     """The one places check of every path that brings an account into being or back, or makes an invitation: raises
     :class:`NoPlace` when ``cap`` (PLAN_MAX_USERS; -1 or None for no limit) has no place left for it.
 
@@ -162,8 +181,14 @@ def check_a_place(db, cap, *, own: str = ACCOUNT, written: bool = True, now: Opt
     be more than ``cap``. The counts the refusal carries are of the others (``taken``: those that count against it).
 
     ``wait``, when given, takes the turn: ``wait(db, take)`` (a web route's shorter wait, app/services/sign_in.py
-    with_a_short_wait). With no limit nothing is counted, so no turn is taken."""
-    if cap is None or int(cap) < 0:
+    with_a_short_wait). With no limit nothing is counted.
+
+    ``account``, ``written``: the account the caller made. Under the turn, before the places are counted, its
+    username is judged against every other account's, in any case: :class:`NameTaken` when another holds it, an
+    account made at the same moment whose commit the turn waited for among them. Every path that makes an account
+    passes it, so the turn is taken for it even with no limit."""
+    capped = cap is not None and int(cap) >= 0
+    if not capped and not (written and account is not None):
         return
     if written:
         db.flush()
@@ -171,6 +196,10 @@ def check_a_place(db, cap, *, own: str = ACCOUNT, written: bool = True, now: Opt
             take_the_places_turn(db)
         else:
             wait(db, lambda: take_the_places_turn(db))
+        if account is not None:
+            _name_kept(db, account)
+    if not capped:
+        return
     accounts, pending = places_taken(db, now)
     if written:
         if own == INVITATION:
@@ -229,10 +258,14 @@ def draw_username() -> str:
 
 
 def _name_taken(db, name: str, now: datetime) -> bool:
+    """Whether an account or an invitation still waiting holds ``name`` in any case, or an account holds it as its
+    address (app/core/username_identity.py)."""
     from app.core.email_identity import email_in_use
-    from app.core.models import AccountInvitation, User
-    return bool(db.query(User.id).filter(User.username == name).first() or email_in_use(db, name)
-                or _pending(db.query(AccountInvitation.id).filter(AccountInvitation.username == name), now).first())
+    from app.core.models import AccountInvitation
+    from app.core.username_identity import same_username, username_in_use
+    return bool(username_in_use(db, name) or email_in_use(db, name)
+                or _pending(db.query(AccountInvitation.id).filter(same_username(AccountInvitation.username, name)),
+                            now).first())
 
 
 def _address_taken(db, email: str, now: datetime) -> bool:
@@ -539,10 +572,15 @@ def audited_case(db, user_id):
             .order_by(ComplianceCase.requested_at).first())
 
 
-def auditor_refusal(db, user) -> Optional[str]:
-    """AN_AUDITOR for ``user`` when they are a case's auditor, else None."""
-    case = audited_case(db, user.id)
-    return None if case is None else AN_AUDITOR.format(name=user.username, case=_case_name(case))
+def case_refusal(db, user, vault_ids) -> Optional[str]:
+    """The sentence for ``user`` when a compliance case keeps the account (:func:`case_in_the_way`, ``vault_ids``:
+    the vaults they own), else None: the host's delete-person and an administrator's deletion in the app refuse
+    with it."""
+    in_the_way = case_in_the_way(db, user.id, vault_ids)
+    if in_the_way is None:
+        return None
+    sentence, case = in_the_way
+    return sentence.format(name=user.username, case=_case_name(case), status=case.status)
 
 
 def case_in_the_way(db, user_id, vault_ids) -> Optional[tuple]:
@@ -610,11 +648,10 @@ def delete_person(db, api, user) -> dict:
             hold_refusals.record(db, HOST, hold_refusals.VAULT, keeping, vault_id=vault_id)
             raise Refused(hold_refusals.vault_text(keeping).replace(" Your administrator can tell you more.", "")
                           + NOTHING_DELETED)
-    in_the_way = case_in_the_way(db, user.id, owned)
-    if in_the_way is not None:
-        sentence, case = in_the_way
+    why = case_refusal(db, user, owned)
+    if why is not None:
         db.rollback()
-        raise Refused(sentence.format(name=name, case=_case_name(case), status=case.status))
+        raise Refused(why)
 
     # Vault rows first (a rotation holding one goes on to write key rows, which lock the users they name), then the
     # account's turn at its sessions, then the last-administrator check, which locks every administrator's row.

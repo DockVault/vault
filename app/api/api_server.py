@@ -5853,14 +5853,17 @@ async def create_invite(
     now = datetime.utcnow()
 
     # The username must be free the same way account creation requires: no existing account, no
-    # account whose EMAIL equals it (an 'either'-login impersonation vector), and no live invite.
-    if db.query(User.id).filter(User.username == username).first():
-        raise HTTPException(status_code=400, detail=f"Username '{username}' already exists.")
+    # account whose EMAIL equals it (an 'either'-login impersonation vector), and no live invite;
+    # an account or a live invite in another case counts ("Bob" beside "bob": app/core/username_identity.py).
+    from app.core.username_identity import exists_words, same_username, username_holder
+    holder = username_holder(db, username)
+    if holder is not None:
+        raise HTTPException(status_code=400, detail=exists_words(username, holder) + ".")
     if email_in_use(db, username):
         raise HTTPException(status_code=400,
                             detail=f"Username '{username}' conflicts with an existing account's email.")
     if db.query(AccountInvitation.id).filter(
-            AccountInvitation.username == username,
+            same_username(AccountInvitation.username, username),
             AccountInvitation.revoked_at.is_(None),
             AccountInvitation.accepted_at.is_(None),
             AccountInvitation.expires_at > now).first():
@@ -6036,8 +6039,9 @@ async def resend_invite(
     if not invitations.pepper_ok(pepper):
         raise HTTPException(status_code=503,
                             detail="Invitations are unavailable: the invite-token secret is not configured.")
-    # What its making checked is checked again: a link to a name or address an account took since would be dead.
-    if (db.query(User.id).filter(User.username == inv.username).first() or email_in_use(db, inv.username)
+    # What its making checked is checked again: a link to a name or address an account took since would be dead,
+    # the name in another case included (its acceptance refuses it).
+    if (_invitation_name_held(db, inv) or email_in_use(db, inv.username)
             or (inv.email and email_in_use(db, inv.email))):
         raise HTTPException(status_code=400, detail=(
             "An account now uses this invitation's name or email address, so it cannot be sent again; revoke it."))
@@ -6398,6 +6402,12 @@ async def _accept_invite(token: str, payload, request: Request, db: Session):
             _audit_accept_failure(db, prefix, client_ip, reason=why)
             raise HTTPException(status_code=400, detail=CHOSEN_USERNAME_WORDS[why])
         account_username = payload.username
+    elif _invitation_name_held(db, inv):
+        # The invitation's own name, held by an account in another case ("Bob" invited before "bob" was made, or
+        # by an older release that compared names byte for byte): the account would read as that one's. Its
+        # administrator invites again with another name.
+        _audit_accept_failure(db, prefix, client_ip, reason="username_taken")
+        raise HTTPException(status_code=409, detail="This invitation cannot be completed.")
 
     # (e) Plan cap — invited accounts count too, in the place the invitation holds. Judged here, before the password
     # is hashed, and taken under the places' turn at (i). Genericize the count-bearing cap message the same way
@@ -6472,10 +6482,17 @@ async def _accept_invite(token: str, payload, request: Request, db: Session):
 
     # (i) The place, taken last under the places' turn, then one commit for the whole accept. The account uses the
     # place its invitation held: refused only when the active accounts, this one counted, would be more than the
-    # plan allows (an invitation made when invitations held no place).
+    # plan allows (an invitation made when invitations held no place). Under the turn the username is judged again
+    # in any case: one taken meanwhile in another case is answered as one taken byte for byte at the flush above.
+    from app.core import host_accounts
     try:
-        _enforce_user_cap(db, own="acceptance", written=True, signing_in=True)
+        _enforce_user_cap(db, own="acceptance", written=True, signing_in=True, account=user)
         db.commit()
+    except host_accounts.NameTaken:
+        _audit_accept_failure(db, prefix, client_ip, reason="race_conflict")
+        if account_username != inv.username:
+            raise HTTPException(status_code=400, detail=CHOSEN_USERNAME_RACE_WORDS)
+        raise HTTPException(status_code=409, detail="This invitation cannot be completed.")
     except IntegrityError:
         db.rollback()
         _audit_accept_failure(db, prefix, client_ip, reason="commit_conflict")
@@ -6572,25 +6589,35 @@ def _chosen_username_refusal(db, inv, chosen: str) -> Optional[str]:
     """Why ``chosen`` cannot replace the username of the invitation ``inv`` at its acceptance (a key of
     CHOSEN_USERNAME_WORDS), or None. Only an invitation whose username the host drew (``username_drawn``) takes one;
     the rules are sign-up's (the form, InviteAccept and SsoStartRequest, read it as SignupRequest does): no account
-    has that username, compared byte for byte as sign-in compares it, nor that address; and, as the host's own
-    invitations are held, no other invitation still waiting has it. The drawn name of an invitation accepted under
-    another name is free again: it was random, and names nobody (the host's answer that gave it said what the
-    invitation was for, and tooling that kept it reads the account by its address or asks again). The name alone is
-    judged here: every place that takes one asks through _chosen_username_answer, which counts and closes."""
+    has that username in any case ("Bob" is taken where "bob" is: app/core/username_identity.py), nor that address;
+    and, as the host's own invitations are held, no other invitation still waiting has it, in any case. The drawn
+    name of an invitation accepted under another name is free again: it was random, and names nobody (the host's
+    answer that gave it said what the invitation was for, and tooling that kept it reads the account by its address
+    or asks again). The name alone is judged here: every place that takes one asks through _chosen_username_answer,
+    which counts and closes."""
     from app.core.email_identity import email_in_use
     from app.core.models import AccountInvitation
+    from app.core.username_identity import same_username, username_in_use
     if not getattr(inv, "username_drawn", None):
         return "username_not_choosable"
-    if db.query(User.id).filter(User.username == chosen).first() is not None:
+    if username_in_use(db, chosen):
         return "username_taken"
     if email_in_use(db, chosen):
         return "username_email_conflict"
     now = datetime.utcnow()
     other = (db.query(AccountInvitation.id)
-             .filter(AccountInvitation.username == chosen, AccountInvitation.id != inv.id,
+             .filter(same_username(AccountInvitation.username, chosen), AccountInvitation.id != inv.id,
                      AccountInvitation.revoked_at.is_(None), AccountInvitation.accepted_at.is_(None),
                      AccountInvitation.expires_at > now).first())
     return "username_taken" if other is not None else None
+
+
+def _invitation_name_held(db, inv) -> bool:
+    """Whether an account holds the invitation ``inv``'s own username, in any case: then the account the invitation
+    makes would read as that one's, and its acceptance is refused (the password acceptance, the one through a
+    provider)."""
+    from app.core.username_identity import username_in_use
+    return username_in_use(db, inv.username)
 
 
 @app.get("/auth/policy")
@@ -8689,7 +8716,10 @@ async def _self_signup(payload: SignupRequest, request: Request, db: Session):
 
     # (f) Uniqueness + impersonation guard, then build the account in ONE transaction. Role is FORCED
     # to USER and created_by is NULL — a self-signed account can never be an admin or claim a creator.
-    if db.query(User.id).filter(User.username == uname).first():
+    # A username another account holds in another case is taken too ("Bob" beside "bob":
+    # app/core/username_identity.py).
+    from app.core.username_identity import username_in_use
+    if username_in_use(db, uname):
         _audit_signup_failure(db, uname, client_ip, reason="username_taken")
         raise HTTPException(status_code=400, detail="That username is already taken.")
     # A username that equals an existing account's email would, under 'either' login (username tried
@@ -8712,9 +8742,15 @@ async def _self_signup(payload: SignupRequest, request: Request, db: Session):
     grant_default_permissions_for_role(str(user.id), user.role, db, commit=False)
 
     # The place, taken last under the places' turn and held to the commit: a second sign-up meanwhile counts this one.
+    # Under it the username is judged again in any case: one taken meanwhile in another case ("Bob" by one sign-up,
+    # "bob" by another) is the same race as one taken byte for byte, which the flush above answers.
+    from app.core import host_accounts
     try:
-        _enforce_user_cap(db, written=True, signing_in=True)
+        _enforce_user_cap(db, written=True, signing_in=True, account=user)
         db.commit()
+    except host_accounts.NameTaken:
+        _audit_signup_failure(db, uname, client_ip, reason="race_conflict")
+        raise HTTPException(status_code=400, detail="That username or email is already in use.")
     except IntegrityError:
         db.rollback()
         _audit_signup_failure(db, uname, client_ip, reason="commit_conflict")
@@ -15511,13 +15547,18 @@ async def delete_user(
         hold_refusals.record(db, current_user, hold_refusals.ACCOUNT, keeping, target=user)
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=hold_refusals.account_text(keeping))
 
-    # A case's auditor keeps their account with the records of its cases, closed or not: the database refuses the
-    # delete (compliance_cases.auditor_id, ON DELETE RESTRICT), which would surface as an opaque 500. A plain read,
-    # before any row is locked below; the host's delete-person gives the same answer.
-    from app.core.host_accounts import auditor_refusal
-    audited = auditor_refusal(db, user)
-    if audited is not None:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=audited)
+    # A compliance case keeps the account, as it does for the host's delete-person, in the same sentences: the person
+    # is a case's auditor, closed or not (the database would refuse the delete, compliance_cases.auditor_id ON DELETE
+    # RESTRICT, as an opaque 500), or an open case is about the person or a vault they own (nothing in the database
+    # refuses that one: compliance_case_people.user_id has no key, and the case would go on naming an account that
+    # is gone). Plain reads, before any row is locked below, under the turn of holds and deletions taken above: a
+    # case is opened, and a hold placed, in that turn taken exclusively, so none naming the account commits between
+    # this check and the delete, and one that committed before the turn was granted is read here.
+    from app.core.host_accounts import case_refusal
+    owned_ids = [vid for (vid,) in db.query(Vault.id).filter(Vault.owner_id == user.id).order_by(Vault.id).all()]
+    kept_by_a_case = case_refusal(db, user, owned_ids)
+    if kept_by_a_case is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=kept_by_a_case)
 
     # Their zero-knowledge key rows go with the account, so the vaults whose current key they were given
     # record, before the delete and in its transaction, that they owe a rotation. This locks those vault
@@ -16711,7 +16752,8 @@ async def extend_share(share_id: uuid.UUID, body: ExtendExpiryBody, request: Req
     stays expired."""
     share = db.query(Share).filter(Share.id == share_id).first()
     if share is None or not _may_extend(db, current_user, share.creator_id):
-        raise HTTPException(status_code=404, detail="Not found.")
+        # In the words the other share routes answer a share that is not there (_load_manageable_share).
+        raise HTTPException(status_code=404, detail="Share not found.")
     if _share_effective_status(share) != "active":
         raise HTTPException(status_code=400, detail="Only an active share can be extended.")
     if not _sharing_enabled(db):
@@ -20659,13 +20701,19 @@ async def list_my_shares(
 
 def _load_manageable_share(db: Session, share_id, current_user: User) -> Share:
     """Fetch a share the caller may MANAGE (revoke / kick): the creator or a global admin. A temp
-    session can never manage a share. Raises the mapped HTTPException on any failure (fail-closed)."""
+    session can never manage a share. Raises the mapped HTTPException on any failure (fail-closed).
+    On a personal deployment nobody but its creator manages a share where administrator power does not apply
+    (an administrator acts as a person at the web address): anyone else is answered as for a share that is not
+    there, 404, as extending it answers them (extend_share), and never told that an administrator could."""
     if getattr(current_user, "_is_temp_session", False):
         raise HTTPException(status_code=403, detail="A temporary session cannot manage shares.")
     share = db.query(Share).filter(Share.id == share_id).first()
     if not share:
         raise HTTPException(status_code=404, detail="Share not found.")
     if share.creator_id != current_user.id and not acts_as_admin(current_user):
+        from app.core import deployment_profile
+        if deployment_profile.is_personal():
+            raise HTTPException(status_code=404, detail="Share not found.")
         raise HTTPException(status_code=403, detail="Only the share's creator or an admin can manage it.")
     return share
 
@@ -21790,7 +21838,7 @@ def _no_room(refused: StorageLimitExceeded, vault_detail: str, *, anonymous: boo
 
 
 def _enforce_user_cap(db, *, own: str = "account", written: bool = False, short_wait: bool = True,
-                      signing_in: bool = False) -> None:
+                      signing_in: bool = False, account=None) -> None:
     """Plan cap on the people in this deployment (settings.plan_max_users): -1 (or None) = unlimited; 0 = block
     ALL new users (a 'freeze' an operator can set via the per-account override); N = up to N. A place is an active
     account or an invitation not yet used, and the deployment's own admin counts toward it (so cap=1 = the owner
@@ -21807,14 +21855,22 @@ def _enforce_user_cap(db, *, own: str = "account", written: bool = False, short_
     or where nothing is written.
 
     ``short_wait`` False: the turn waits the connection's own lock timeout (app/core/database.py), for a caller that
-    runs off the server's loop (the host's reactivation); a wait that runs out even so is answered busy the same."""
+    runs off the server's loop (the host's reactivation); a wait that runs out even so is answered busy the same.
+
+    ``account`` (``written``): the account the path made, whose username is judged under the turn against every
+    other account's in any case, the turn taken for it even with no limit (check_a_place); another holds it: the
+    transaction is rolled back and host_accounts.NameTaken raised, for the path to answer in its own words."""
     from app.core import host_accounts
     from app.services import sign_in
     from sqlalchemy.exc import OperationalError
     cap = settings.plan_max_users
     try:
-        host_accounts.check_a_place(db, cap, own=own, written=written,
+        host_accounts.check_a_place(db, cap, own=own, written=written, account=account,
                                     wait=sign_in.with_a_short_wait if written and short_wait else None)
+    except host_accounts.NameTaken:
+        if written:
+            db.rollback()
+        raise
     except host_accounts.NoPlace as full:
         if written:
             db.rollback()
