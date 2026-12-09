@@ -1,9 +1,10 @@
 """The crypto policy settings, offline (app/core/crypto_policy.py).
 
-Ten settings only .env sets, each registered with the settings registry at level advanced, so the panel lists it
-and SETTINGS_LOCKED_KEYS can name it or its group, and a value the policy refuses stops the start, naming the .env
-line. Their defaults are what the vault writes today. Each rule reads the suite registry, so a suite or a wrap level
-added to the registry is taken with no change to the policy. Nothing reads the settings to choose what to write in
+Ten settings, each registered with the settings registry at level advanced under a step-up of its own, so the panel
+lists it and SETTINGS_LOCKED_KEYS can name it or its group, and a value the policy refuses stops the start, naming the
+.env line. Two an administrator may raise above .env in the panel; .env alone sets the rest. Their defaults are
+what the vault writes today. Each rule reads the suite registry, so a suite or a wrap level added to the registry is
+taken with no change to the policy. Nothing reads the settings to choose what to write in
 this release: no module imports the policy. The settings are in config.py, documented in .env.example, written and
 kept by dockvault.py, and said by its status.
 """
@@ -38,6 +39,9 @@ ENV_DEFAULTS = {
     cp.ENVELOPE_KDF_COST: "600000", cp.PQ_EXPERIMENTAL: "off", cp.PQ_VAULT_OPT_IN: "owners-and-admins",
     cp.PROFILE: "default",
 }
+
+# The two an administrator may raise in the panel: a number and a switch, the kinds the registry's floor ranks.
+RAISED = (cp.REQUIRE_PQ_FOR_NEW_VAULTS, cp.ENVELOPE_KDF_COST)
 
 DUMMY_KEY = {
     "id": "0x0107", "name": "dv-key-dummy-v9", "kind": "key", "status": "allowed",
@@ -90,18 +94,21 @@ def _dockvault():
 
 # --------------------------------------------------------------------------- the settings
 
-def test_there_are_ten_and_each_is_registered_set_only_in_env_lockable_and_advanced(env):
+def test_there_are_ten_and_each_is_registered_lockable_advanced_and_two_raised_in_the_panel(env):
     assert len(cp.KEYS) == 10 and set(cp.KEYS) == set(ENV_DEFAULTS)
     for key in cp.KEYS:
         spec = reg.spec_for(key)
         assert spec is not None, key
-        assert (spec.env, spec.editable, spec.lockable, spec.group) == (key, reg.ENV_ONLY, True, cp.GROUP), key
+        editable, floor = (reg.ADMIN, key) if key in RAISED else (reg.ENV_ONLY, None)
+        assert (spec.env, spec.editable, spec.floor, spec.lockable, spec.group) == (key, editable, floor, True,
+                                                                                   cp.GROUP), key
+        assert spec.step_up == cp.STEP_UP == "admin.crypto_policy.write", key
         assert (spec.level, spec.page, spec.since) == (reg.ADVANCED, reg.MANAGED_PAGE, "0.38.0"), key
         assert spec.label and spec.help, key
         assert reg.check_value(spec, spec.default) is None, key
         assert reg._from_env(spec, Settings.model_fields[key].default) == spec.default, key
         assert reg.resolve(key) == spec.default, key
-    assert reg.SPEC_MODULES[-1] == "app.core.crypto_policy"
+    assert reg.SPEC_MODULES[-1] == "app.core.crypto_policy" and cp.EDITABLE == RAISED
     assert {s.key for s in reg.all_specs() if s.group == cp.GROUP} == set(cp.KEYS)
 
 
@@ -205,6 +212,15 @@ def test_a_value_the_policy_takes_starts(env, key, value):
     assert _crypto_problems() == []
 
 
+def test_an_explicit_list_that_leaves_out_a_suite_this_build_writes_names_the_suite_and_the_env_line(env):
+    """An upgrade whose build writes a suite an explicit list leaves out stops the start, and says what to add where."""
+    env.crypto_allowed_suites = ALL_ALLOWED.replace("dv-jwt-hs256,", "")
+    assert _crypto_problems() == [
+        "CRYPTO_ALLOWED_SUITES is not valid (crypto_allowed_suites leaves out dv-jwt-hs256, which this build writes "
+        "for session-token: a writer would have no suite of its own to choose. Add dv-jwt-hs256 to "
+        "CRYPTO_ALLOWED_SUITES in .env, or set it to default)"]
+
+
 def test_a_floor_above_the_preferred_level_is_refused_together(env):
     env.crypto_min_wrap_suite = "mlkem1024-p384-v3"
     assert _refused(cp.MIN_WRAP_SUITE, "mlkem1024-p384-v3") == ""          # each alone is a level...
@@ -212,6 +228,13 @@ def test_a_floor_above_the_preferred_level_is_refused_together(env):
                                   "(p384-v2): a writer could write no new wrap"]
     env.crypto_min_wrap_suite = "p384-v2"                                   # ...and at the preferred one it starts
     assert _crypto_problems() == []
+
+
+def test_with_the_registry_set_aside_the_contract_judges_nothing_and_raises_nothing(env, monkeypatch):
+    """A test of another module sets the registry aside (its own specs only): the start's contract still runs."""
+    env.crypto_min_wrap_suite = "mlkem1024-p384-v3"
+    monkeypatch.setattr(reg, "spec_for", lambda key: None)
+    assert cp._contract(env) == []
 
 
 def test_the_post_quantum_switch_waits_for_both_the_envelope_writer_and_signed_key_bundles(env, monkeypatch):

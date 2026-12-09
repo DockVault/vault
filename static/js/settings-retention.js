@@ -28,7 +28,7 @@
         ['audit_integrity', 'Sealing'],
         ['working_records', 'Fixed periods'],
         ['compliance', 'Compliance access'],   // only .env sets them (app/core/compliance_settings.py)
-        ['crypto_policy', 'Cryptography'],     // only .env sets them (app/core/crypto_policy.py)
+        ['crypto_policy', 'Cryptography'],     // two raised here, the rest .env (app/core/crypto_policy.py)
     ];
     // "unread": the server has not read the audit log's integrity chain yet, which holds the value in force.
     const SOURCES = { default: 'Default', env: 'From .env', admin: 'Set here', locked: 'Locked', unread: 'Not read yet' };

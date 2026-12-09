@@ -1136,9 +1136,10 @@ def sftp_kex_status_line(env, profiles):
     return SFTP_KEX_STATUS_WORDS[str(env.get("SFTP_KEX_POLICY") or "default").strip().lower()]
 
 
-# The crypto policy (app/core/crypto_policy.py), set only in .env (see .env.example), as (config key, .env name, the
-# vault's default): written only when they differ from the default, and kept across a fresh volume set. In this
-# release the vault checks and reports them, and nothing else: they take effect with the post-quantum writer.
+# The crypto policy (app/core/crypto_policy.py), set in .env (see .env.example; the admin panel may raise two of them
+# above it), as (config key, .env name, the vault's default): written only when they differ from the default, and
+# kept across a fresh volume set. In this release the vault checks and reports them, and nothing else: they take
+# effect with the post-quantum writer.
 CRYPTO_ENV_KEYS = (
     ("crypto_allowed_suites", "CRYPTO_ALLOWED_SUITES", "default"),
     ("crypto_preferred_wrap_suite", "CRYPTO_PREFERRED_WRAP_SUITE", "p384-v2"),

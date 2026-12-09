@@ -1,8 +1,14 @@
-"""The deployment's crypto policy: ten settings that only .env sets, checked against the suite registry.
+"""The deployment's crypto policy: ten settings, checked against the suite registry.
 
 Each setting is registered with the settings registry (app/core/settings_registry.py), at level advanced, in the
 group ``crypto_policy``: the panel lists it with the value in force, SETTINGS_LOCKED_KEYS can name it or the group,
-and a value this module refuses stops the start, naming the .env line, as every registered setting's does.
+and a value this module refuses stops the start, naming the .env line, as every registered setting's does. A change
+of any of them in the panel asks for the fixed step-up STEP_UP, never the one of the other settings on its page.
+
+Two are numbers and switches an administrator may change in the panel (EDITABLE): the .env value is their floor,
+through the registry's floor (SettingSpec.floor), so the panel may only raise them, and a locked one is not changed
+there. The rest only .env sets: the registry's floor and ceiling rank only numbers and switches, and a suite list, a
+wrap level or a choice has no rank there.
 
     CRYPTO_ALLOWED_SUITES              the suites the vault may write: ``default`` (every preferred and allowed suite
                                        of the registry), or a comma list of suite names.
@@ -23,9 +29,9 @@ and a value this module refuses stops the start, naming the .env line, as every 
                                        vault.
     CRYPTO_PROFILE                     default or cnsa2.
 
-In this release the settings are checked and reported, and nothing else: no writer, route or stored value reads
-them. They take effect with the post-quantum writer. ``current()`` gives their values in force, resolved against
-the registry, and ``report()`` the same as plain data for a report.
+In this release the settings are checked and reported, and nothing else: no writer reads them to choose what to
+write. They take effect with the post-quantum writer. ``current()`` gives their values in force, resolved against the
+registry, and ``report()`` the same as plain data for a report.
 
 Every rule reads the registry this module holds (REGISTRY), never a list of its own, so a suite or a wrap level
 added to the registry file is taken here with no change to this module.
@@ -51,6 +57,8 @@ IN_EFFECT = False
 
 GROUP = "crypto_policy"
 SINCE = "0.38.0"
+# The fixed step-up a change of any of these settings asks for (second_factor_actions.FIXED_STEP_UP_ACTIONS).
+STEP_UP = "admin.crypto_policy.write"
 
 ALLOWED_SUITES = "crypto_allowed_suites"
 PREFERRED_WRAP_SUITE = "crypto_preferred_wrap_suite"
@@ -65,6 +73,8 @@ PROFILE = "crypto_profile"
 
 KEYS: tuple = (ALLOWED_SUITES, PREFERRED_WRAP_SUITE, MIN_WRAP_SUITE, REQUIRE_PQ_FOR_NEW_VAULTS, REWRAP,
                REQUIRED_KEY_SUITES, ENVELOPE_KDF_COST, PQ_EXPERIMENTAL, PQ_VAULT_OPT_IN, PROFILE)
+# The ones an administrator may raise in the panel, above the .env value.
+EDITABLE: tuple = (REQUIRE_PQ_FOR_NEW_VAULTS, ENVELOPE_KDF_COST)
 
 # A list setting's value that stands for the registry's own choice.
 DEFAULT = "default"
@@ -175,7 +185,8 @@ def allowed_problem(value) -> Optional[str]:
     for s in reg.suites:
         if s.status == "preferred" and s.name not in _named(value):
             return (f"{ALLOWED_SUITES} leaves out {s.name}, which this build writes for {s.kind}: a writer "
-                    "would have no suite of its own to choose")
+                    f"would have no suite of its own to choose. Add {s.name} to {ALLOWED_SUITES.upper()} in .env, "
+                    f"or set it to {DEFAULT}")
     return None
 
 
@@ -257,14 +268,16 @@ def pq_experimental_problem(value) -> Optional[str]:
 # --------------------------------------------------------------------------- the settings
 
 def _spec(key: str, kind: str, default, label: str, help: str, **kw) -> registry.SettingSpec:
-    # Advanced, beside the other settings only .env sets: few deployments change them.
+    # Advanced, beside the other settings only .env sets: few deployments change them. One of EDITABLE an
+    # administrator may raise: the .env value is its floor.
+    editable = {"editable": registry.ADMIN, "floor": key} if key in EDITABLE else {"editable": registry.ENV_ONLY}
     return registry.register(registry.SettingSpec(
-        key=key, kind=kind, default=default, env=key, editable=registry.ENV_ONLY, lockable=True, group=GROUP,
-        label=label, help=help, since=SINCE, level=registry.ADVANCED, page=registry.MANAGED_PAGE,
-        step_up=registry.MANAGED_STEP_UP, **kw))
+        key=key, kind=kind, default=default, env=key, lockable=True, group=GROUP, label=label, help=help,
+        since=SINCE, level=registry.ADVANCED, page=registry.MANAGED_PAGE, step_up=STEP_UP, **editable, **kw))
 
 
 _LATER = "Recorded and reported only in this release: it takes effect with the post-quantum writer."
+_RAISE = "The .env value is the least this can be: here it may only be raised."
 
 _spec(ALLOWED_SUITES, "list", [DEFAULT], "Suites the vault may write", validate=allowed_problem,
       help=f"{DEFAULT}: every preferred and allowed suite of the registry. {_LATER}")
@@ -273,28 +286,36 @@ _spec(PREFERRED_WRAP_SUITE, "str", DEFAULT_WRAP_LEVEL, "Wrap level new wraps use
 _spec(MIN_WRAP_SUITE, "str", DEFAULT_WRAP_LEVEL, "Lowest wrap level for a new wrap", validate=min_level_problem,
       help=f"Never above the preferred level. {_LATER}")
 _spec(REQUIRE_PQ_FOR_NEW_VAULTS, "bool", False, "New vaults need post-quantum wraps", validate=require_pq_problem,
-      help=f"Refused while no post-quantum wrap level is usable. {_LATER}")
+      help=f"Refused while no post-quantum wrap level is usable. {_RAISE} {_LATER}")
 _spec(REWRAP, "enum", OFF, "Re-wrap existing keys", choices=REWRAP_CHOICES, validate=rewrap_problem,
       help=f"Only off in this release. {_LATER}")
 _spec(REQUIRED_KEY_SUITES, "list", [DEFAULT], "Key types every member holds", validate=key_suites_problem,
       help=f"{DEFAULT}: the registry's preferred key types. {_LATER}")
 _spec(ENVELOPE_KDF_COST, "int", 600000, "Work factor of a new key envelope", maximum=KDF_COST_MAX,
       validate=kdf_cost_problem, unit="iterations",
-      help=f"Never below the registry's floor for a new envelope. {_LATER}")
+      help=f"Never below the registry's floor for a new envelope. {_RAISE} {_LATER}")
 _spec(PQ_EXPERIMENTAL, "enum", OFF, "Experimental post-quantum wraps", choices=PQ_EXPERIMENTAL_CHOICES,
       validate=pq_experimental_problem,
       help=f"allow lets a vault opt in. Refused until the release that can write them. {_LATER}")
 _spec(PQ_VAULT_OPT_IN, "enum", "owners-and-admins", "Who may opt a vault in", choices=PQ_VAULT_OPT_IN_CHOICES,
       help=_LATER)
-_spec(PROFILE, "enum", "default", "Crypto profile", choices=PROFILE_CHOICES, help=_LATER)
+_spec(PROFILE, "enum", "default", "Crypto profile", choices=PROFILE_CHOICES,
+      help="default already uses every choice of the NSA's CNSA 2.0 algorithms that costs nothing. cnsa2 adds those "
+           "that cost compatibility or effort: a stronger name index (every vault's names indexed again), an "
+           "ECDSA P-384 SSH host key (clients are asked to trust it once), the 1024-level post-quantum TLS group "
+           "first, and SHA-512 where a key is derived from a password. It names a profile, never an approval or a "
+           "validation: the crypto inventory says what this deployment uses. " + _LATER)
 
 
 @registry.register_contract(beyond_chain_inputs=True)
 def _contract(settings) -> list:
     """What in .env makes the crypto policy settings contradict each other, in plain words. Each setting on its
-    own is checked by its spec; this checks them together, once each is valid."""
+    own is checked by its spec; this checks them together, once each is valid. A setting not registered (a test that
+    set the registry aside) is not judged."""
     def value(key):
         spec = registry.spec_for(key)
+        if spec is None:
+            return None
         raw = registry._from_env(spec, getattr(settings, key, spec.default))
         return None if registry.check_value(spec, raw) is not None else raw
 

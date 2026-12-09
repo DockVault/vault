@@ -242,11 +242,14 @@ every stored wrap, such as a count by suite, reads that list instead of knowing 
 that look like stores and are not, such as sealed secrets and sealed text, are listed beside it with
 the kind of what they hold.
 
-**Policy.** `app/core/crypto_policy.py` holds the deployment's crypto policy: ten settings that only
-`.env` sets (`CRYPTO_ALLOWED_SUITES`, `CRYPTO_PREFERRED_WRAP_SUITE`, `CRYPTO_MIN_WRAP_SUITE`,
+**Policy.** `app/core/crypto_policy.py` holds the deployment's crypto policy: ten settings (`CRYPTO_ALLOWED_SUITES`, `CRYPTO_PREFERRED_WRAP_SUITE`, `CRYPTO_MIN_WRAP_SUITE`,
 `CRYPTO_REQUIRE_PQ_FOR_NEW_VAULTS`, `CRYPTO_REWRAP`, `CRYPTO_REQUIRED_KEY_SUITES`,
 `CRYPTO_ENVELOPE_KDF_COST`, `CRYPTO_PQ_EXPERIMENTAL`, `CRYPTO_PQ_VAULT_OPT_IN`, `CRYPTO_PROFILE`),
-registered with the settings registry at level advanced. Each rule reads the registry: a suite list
+registered with the settings registry at level advanced. An administrator may raise two of them in the panel
+(`CRYPTO_REQUIRE_PQ_FOR_NEW_VAULTS` and `CRYPTO_ENVELOPE_KDF_COST`): the `.env` value is their floor, a lock
+keeps the panel from them, and a change asks for the fixed step-up `admin.crypto_policy.write` (the password
+every time, plus the second factor when one is enrolled). `.env` alone sets the others, whose values the
+registry's floor cannot rank. Each rule reads the registry: a suite list
 names suites of the registry that may be written (or `default`, every `preferred` and `allowed` suite),
 a wrap setting names a level of `wrap_order`, and the work factor is at least the `iterations` of the
 preferred `envelope-kdf` suite. A value that breaks a rule stops the start, naming the `.env` line. The
@@ -292,4 +295,5 @@ summary and its components' specs may still be made more exact.
 | `tests/test_crypto_suites_sign_in.py` | The passkey algorithms of the settings, the service, the routes and the configuration default, the algorithms a provider may sign its tokens with, and the PKCE method the vault sends and checks are each exactly the registry's, whichever side moves; each suite's RSA key floor is the code's; a key of each listed passkey algorithm is registered and signs in. |
 | `tests/test_crypto_suites_new_entry.py` | A suite added to a copy of the registry, and a new kind, reach both readers and the key-wrap view with no code edit: a wrap of each of the three kinds the view serves is accepted as that kind and no other, and moving a kind's writer to it moves that kind's written label alone; a second writer for a kind is refused; a new wrap level reaches both readers in its place. |
 | `tests/test_crypto_policy.py` | Each setting of the crypto policy is registered, set only in `.env`, and by default what the vault writes today; each value a rule refuses stops the start naming its line; a suite, a key type and a wrap level added to a copy of the registry are taken with no change to the policy; nothing imports the policy; the settings are in `config.py`, `.env.example` and `dockvault.py`, which writes, keeps and reports them. |
+| `tests/test_crypto_policy_panel.py` | A change in the panel asks for `admin.crypto_policy.write` through the route's real guard: refused without a receipt, with one for another action or another session, and from a temporary credential; taken once with the right one, with its audit row; never below the `.env` floor; refused while locked or set only by `.env`; the boot contract refuses an unguarded key. |
 | `tests/test_crypto_stores.py` | Every model column a rule marks by its name as one that may hold wrapped material is a store in `crypto_stores`, a store's label column, or named as not a store; every kind named is a registry kind, and every kind that protects a key has a store; every label the code writes into a store is a registry label of one of its kinds; each header store's purpose byte is its kind's, and the server checks that byte where it checks one. |

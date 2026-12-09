@@ -30,6 +30,9 @@ pytestmark = pytest.mark.unit
 # What a change of each page's settings asked for before the settings named it, and asks for still.
 SHIPPED = {"records": "admin.retention.write", "signin": "admin.auth_policy.write",
            "security": "admin.admin_access.write"}
+# Groups whose settings name a step-up of their own, whatever the step-up of the page they are on, and its key:
+# the crypto policy, on the managed page.
+OWN_STEP_UP_GROUPS = {"crypto_policy": "admin.crypto_policy.write"}
 # The route of each page that has one of its own.
 OWN_ROUTES = {"signin": sign_in_settings_router, "security": admin_access_router}
 # A second fixed step-up, of the same policy, for a throwaway setting of the managed page.
@@ -46,11 +49,23 @@ def test_every_setting_names_a_fixed_step_up_that_asks_for_the_password_every_ti
 
 
 def test_each_page_names_the_step_up_a_change_of_it_asked_for_before():
+    """Every setting of a page but a group with a step-up of its own asks for what the page asked for before."""
     found = {}
     for spec in reg.all_specs():
-        found.setdefault(spec.page, set()).add(spec.step_up)
+        if spec.group not in OWN_STEP_UP_GROUPS:
+            found.setdefault(spec.page, set()).add(spec.step_up)
     assert found == {page: {key} for page, key in SHIPPED.items()}
     assert reg.MANAGED_STEP_UP == SHIPPED[reg.MANAGED_PAGE] == routes.STEP_UP_ACTION
+
+
+def test_a_group_with_a_step_up_of_its_own_names_it_for_every_setting_of_it_and_the_route_guards_it():
+    for group, key in OWN_STEP_UP_GROUPS.items():
+        specs = [spec for spec in reg.all_specs() if spec.group == group]
+        assert specs, group
+        assert {spec.step_up for spec in specs} == {key}, group
+        assert {spec.page for spec in specs} == {reg.MANAGED_PAGE}, group
+        assert key != reg.MANAGED_STEP_UP and key in routes.STEP_UPS and key in fixed_step_up.GUARDED
+        assert acts.fixed_policy(key) == pol.POLICY_PASSWORD_ALWAYS and key not in acts.ACTION_KEYS
 
 
 # --------------------------------------------------------------------------- the managed route
