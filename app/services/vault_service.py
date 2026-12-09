@@ -1231,7 +1231,8 @@ class VaultService:
         remove_vault_dir, or through vault_dir_removal. For the deletion of a vault (delete_vault_rows) and the
         server's operator deleting a person with their data (app/core/host_accounts.py). What the session holds
         unsent is sent first: a change to a row these statements delete, or a new row naming one of the vaults,
-        would otherwise fail at the commit. The session holds nothing of these vaults afterwards."""
+        would otherwise fail at the commit. Afterwards the session holds no vault, folder or file object of them;
+        another object it holds that names them (a storage grant, a link) stays in it."""
         from sqlalchemy import delete
         ids = list(vault_ids)
         if not ids:

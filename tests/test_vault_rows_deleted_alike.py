@@ -92,3 +92,21 @@ def test_what_the_session_holds_unsent_goes_before_the_rows_and_the_commit_takes
         assert [db.query(model).filter(model.vault_id == goes).count()
                 for model in (m.Folder, m.File, m.VaultStorageGrant)] == [0, 0, 0]
         assert db.get(m.VaultStorageGrant, kept_id).granted_bytes == 9
+
+
+@pytest.mark.parametrize("deletion", sorted(vr.DELETIONS))
+def test_afterwards_the_session_holds_no_vault_folder_or_file_object_of_the_deleted_vault(world, deletion):
+    """The statements go past the session, so the deletion takes out of it the vault, folder and file objects of the
+    vault it deleted (each would name a row that is gone); those of the other vault stay in it."""
+    owner, other = _person(world, "olga"), _person(world, "otto")
+    made = {}
+    goes = vr.seed(world, owner, "goes", made)
+    stays = vr.seed(world, other, "stays", made)
+    with world.factory() as db:
+        held = {vault_id: [db.get(m.Vault, vault_id), *db.query(m.Folder).filter(m.Folder.vault_id == vault_id),
+                           *db.query(m.File).filter(m.File.vault_id == vault_id)] for vault_id in (goes, stays)}
+        assert [[type(o).__name__ for o in held[vault_id]].count(kind) for vault_id in (goes, stays)
+                for kind in ("Vault", "Folder", "File")] == [1, 2, 2] * 2
+        vr.DELETIONS[deletion](db, goes, db.get(m.User, owner))
+        assert [o for o in held[goes] if o in db] == []
+        assert [o for o in held[stays] if o not in db] == []
