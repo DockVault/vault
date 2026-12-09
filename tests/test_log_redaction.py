@@ -151,6 +151,35 @@ def test_a_route_written_with_escapes_is_masked_too(sent, expected):
     assert TOKEN not in ws.getMessage()
 
 
+# A line break sent as an escape: decoded, it would end the line and start one the client wrote.
+_FORGED = '127.0.0.1 - "GET /forged HTTP/1.1" 200'
+_FORGED_SENT = "127.0.0.1%20-%20%22GET%20/forged%20HTTP/1.1%22%20200"
+
+
+@pytest.mark.parametrize("sent, expected", [
+    (f"/vaults/abc%0D%0A{_FORGED_SENT}", f"/vaults/abc%0D%0A{_FORGED_SENT}"),
+    (f"/vaults/abc%0d%0a{_FORGED_SENT}", f"/vaults/abc%0D%0A{_FORGED_SENT}"),
+    (f"/vaults/abc%0A{_FORGED_SENT}?q=1", f"/vaults/abc%0A{_FORGED_SENT}?q"),
+    (f"/p/{TOKEN}%0D%0A{_FORGED_SENT}", "/p/<redacted>/forged%20HTTP/1.1%22%20200"),
+])
+def test_a_line_break_written_as_an_escape_stays_escaped_in_the_line(sent, expected):
+    # The path is decoded to be masked as the application routes it; it must be quoted again before it is
+    # written, or the escaped line break reaches the log as a real one and the rest reads as a second line.
+    rec = _access_record(sent)
+    assert AccessLogRedactFilter().filter(rec) is True
+    assert rec.args[2] == expected
+    line = rec.getMessage()
+    assert "\r" not in line and "\n" not in line and _FORGED not in line
+    assert TOKEN not in line
+    ws = logging.LogRecord("uvicorn.error", logging.INFO, "", 0, '%s - "WebSocket %s" [accepted]',
+                           ("203.0.113.9:5123", sent), None)
+    assert WebSocketLogRedactFilter().filter(ws) is True
+    assert ws.args[1] == expected
+    line = ws.getMessage()
+    assert "\r" not in line and "\n" not in line and _FORGED not in line
+    assert TOKEN not in line
+
+
 @pytest.mark.parametrize("target", READABLE_TARGETS)
 def test_routes_with_ids_stay_readable(target):
     assert redact_log_path(target) == target

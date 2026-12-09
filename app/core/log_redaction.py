@@ -121,7 +121,8 @@ def as_routed(target: str) -> str:
     """A request target uvicorn hands its access and WebSocket lines, with the path written as the
     application routes it: decoded, then quoted again. uvicorn writes the path as the client sent it, and
     the path is decoded before routing, so /%70/<token> opens /p/<token> while the routes above would not
-    see it in the line. The query is left as it came."""
+    see it in the line. Quoting again keeps what the client escaped escaped: a line break sent as %0D%0A
+    would otherwise end the line and let the client write the next one. The query is left as it came."""
     path, sep, query = target.partition("?")
     return quote(unquote(path)) + sep + query
 
