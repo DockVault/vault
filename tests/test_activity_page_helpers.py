@@ -646,3 +646,123 @@ process.stdout.write(JSON.stringify({ armed, leftArmed, whilePaused, resumed: ca
                                       armedAgain: timers.size }));
 """)
     assert out == {"armed": 1, "leftArmed": 0, "whilePaused": 0, "resumed": 1, "armedAgain": 1}, out
+
+
+# ---- a read of the list the band asks for while rows wait behind the pill --------------------------------------
+
+# The band's answer (applyBand), the read of the list (reloadList) and the held rows, as shipped, with a clock the
+# test sets and reads of the list the test answers when it chooses. The list was read at 11:57 from the start of the
+# last 7 days then; the band is answered at 12:00:05, when the range starts a block (six hours) later.
+REREAD = VOCABULARY + "".join(_fn(n) for n in (
+    "iso", "presetStart", "rangeBounds", "rangeBoundsFor", "listStartMoved", "rereadForBand", "applyBand",
+    "clearHeld", "reloadList")) + """
+let NOW = Date.parse('2026-12-09T11:57:00Z');
+Date.now = () => NOW;
+const asked = [];                                   // where each read of the list started (from_date)
+let answers = [];
+const get = (path) => new Promise((resolve) => {
+  const q = new URLSearchParams(path.split('?')[1]);
+  if (q.has('limit')) asked.push(q.get('from_date'));         // not the check that the detail's event still matches
+  answers.push(resolve);
+});
+const listParams = () => {
+  const p = new URLSearchParams();
+  const b = rangeBounds();
+  if (b.from) p.set('from_date', b.from);
+  return p;
+};
+const detailCheckParams = () => new URLSearchParams();
+const document = { dispatchEvent() {} };
+if (typeof CustomEvent === 'undefined') {
+  globalThis.CustomEvent = class { constructor(t, i) { this.detail = i && i.detail; } };
+}
+const renderBand = () => {}, renderPanelState = () => {}, reconcileTotals = () => {}, renderPill = () => {};
+const setBusy = () => {}, writeHash = () => {}, noteNewest = () => {}, renderListError = () => {};
+const renderList = () => {}, afterListRead = () => {}, paintNew = () => {};
+const settle = () => new Promise((r) => setImmediate(r));
+const OLD = '2026-12-02T12:00:00.000Z', NEW = '2026-12-02T18:00:00.000Z';
+let S = { active: true, blocked: null, range: { kind: '7d', from: null, to: null }, f: { time: null }, band: null,
+          bandFrom: null, bandReread: false, now: null, listSeq: 0, pageSize: '50', page: 1, detailOpen: true,
+          selectedId: 'r1', rows: [], listFromUsed: OLD, held: [], heldExtra: 0, heldBurst: false,
+          heldIds: new Set(), newMarks: new Map() };
+const bandAfterTheBlock = () => {
+  NOW = Date.parse('2026-12-09T12:00:05Z');
+  applyBand({ range: '7d', from: '2026-12-02T18:00:00+00:00' }, presetStart('7d').getTime());
+};
+const answer = () => {                              // the reads on their way, each answered with no rows
+  const now = answers;
+  answers = [];
+  now.forEach((resolve) => resolve({ events: [], total: 0, pages: 1 }));
+};
+const told = () => console.log(JSON.stringify({ asked, waiting: S.bandReread }));
+"""
+
+
+@pytest.mark.parametrize("held, want", [
+    ("nothing", {"asked": ["2026-12-02T18:00:00+00:00"], "waiting": False}),
+    ("rows behind the pill", {"asked": [], "waiting": True}),
+    ("a burst only counted", {"asked": [], "waiting": True}),
+])
+def test_the_bands_read_of_the_list_waits_while_rows_are_held(held, want):
+    """The band says the range starts a block later: with nothing held the list is read again from there at once;
+    with rows held behind the pill, rows fetched or only counted (a burst), the read waits."""
+    out = _node(REREAD + """
+const HELD = %s;
+if (HELD === 'rows behind the pill') S.held = [{ id: 'n1' }];
+if (HELD === 'a burst only counted') { S.heldBurst = true; S.heldExtra = 120; }
+bandAfterTheBlock();
+told();
+""" % json.dumps(held))
+    assert out == want
+
+
+def test_a_read_of_the_list_that_lands_meanwhile_makes_the_bands_read_once_no_row_is_held():
+    """A read of the list from the old start is on its way when a row is held and the band, answered after the block
+    started, waits for it. That read drops the held row when it lands (as every read of the list does), and the
+    band's read is made then: the list does not stay on the old start until the next row comes."""
+    out = _node(REREAD + """
+(async () => {
+  reloadList();                                     // from 11:57's start
+  S.held = [{ id: 'n1' }];
+  bandAfterTheBlock();
+  const before = asked.length;
+  answer();
+  await settle();
+  console.log(JSON.stringify({ before, asked, waiting: S.bandReread, held: S.held.length }));
+})();
+""")
+    assert out == {"before": 1, "asked": ["2026-12-02T12:00:00.000Z", "2026-12-02T18:00:00+00:00"],
+                   "waiting": False, "held": 0}
+
+
+def test_a_read_of_the_list_from_the_new_start_made_meanwhile_is_not_made_twice():
+    """While the band's read waits, the reader changes the list (a filter, a page size): that read starts where the
+    range starts now, so when it lands the band's read is not made again."""
+    out = _node(REREAD + """
+(async () => {
+  S.held = [{ id: 'n1' }];
+  bandAfterTheBlock();
+  reloadList();
+  answer();
+  await settle();
+  told();
+})();
+""")
+    assert out == {"asked": ["2026-12-02T18:00:00+00:00"], "waiting": False}
+
+
+def test_held_rows_going_in_make_no_read_of_the_list_that_no_band_answer_asked_for():
+    """The band, answered at 11:57, starts where the list was read from. A row is held, and the page's own clock
+    passes the block's start (so its own start is newer now) before any answer of the band says so. When the held row
+    goes in, the list is not read again: only an answer of the band asks for that read."""
+    out = _node(REREAD + """
+applyBand({ range: '7d', from: '2026-12-02T12:00:00+00:00' }, presetStart('7d').getTime());
+const moved = listStartMoved();
+S.held = [{ id: 'n1' }];
+NOW = Date.parse('2026-12-09T12:00:05Z');
+const movedNow = listStartMoved();
+S.held = [];
+rereadForBand();
+console.log(JSON.stringify({ moved, movedNow, asked, waiting: S.bandReread }));
+""")
+    assert out == {"moved": False, "movedNow": True, "asked": [], "waiting": False}
