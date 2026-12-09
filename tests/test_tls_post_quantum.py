@@ -859,3 +859,63 @@ def test_status_leaves_out_a_server_name_the_hello_cannot_carry(monkeypatch, tmp
     lines, probes = _status(monkeypatch, tmp_path, {"ALLOWED_HOSTS": "https://bücher.example"},
                             answer={"answer": "agreed", "group": HYBRID})
     assert probes == [("127.0.0.1", 443, None)] and len(lines) == 1
+
+
+# --- What the docs say ---
+
+def _flat(text):
+    """The text with each run of white space made one space, so a line break never splits what is looked for."""
+    return " ".join(text.split())
+
+
+def _guide_section():
+    guide = (ROOT / "docs" / "guides" / "hardening.md").read_text(encoding="utf-8")
+    _, found, rest = guide.partition("\n## Post-quantum HTTPS\n")
+    assert found, "the hardening guide has no section 'Post-quantum HTTPS'"
+    return _flat(rest.split("\n## ", 1)[0])
+
+
+def _github_anchor(heading):
+    """The anchor GitHub gives a heading: lower case, punctuation other than hyphens dropped, spaces as hyphens."""
+    return "".join(c for c in heading.strip().lower() if c.isalnum() or c in "- _").replace(" ", "-")
+
+
+def test_the_readme_links_to_the_guides_section_on_post_quantum_https():
+    readme = _flat((ROOT / "README.md").read_text(encoding="utf-8"))
+    assert ("Where the vault serves HTTPS itself, it agrees each connection's keys with the hybrid post-quantum "
+            "exchange `X25519MLKEM768` whenever the browser offers it; behind a reverse proxy, the proxy decides "
+            "(see [Post-quantum HTTPS](docs/guides/hardening.md#post-quantum-https), and `python dockvault.py "
+            "status`).") in readme
+    guide = (ROOT / "docs" / "guides" / "hardening.md").read_text(encoding="utf-8")
+    anchors = [_github_anchor(line[3:]) for line in guide.splitlines() if line.startswith("## ")]
+    assert "post-quantum-https" in anchors, anchors
+
+
+def test_the_guide_says_what_the_vault_does_what_a_proxy_must_offer_and_how_to_check():
+    section = _guide_section()
+    for opening in ("**What the vault does itself.**", "**Behind a reverse proxy, the proxy decides.**",
+                    "**How to check.**"):
+        assert opening in section, opening
+    assert "the proxy must offer `X25519MLKEM768` itself" in section
+    assert "openssl s_client -connect vault.example.com:443 -groups X25519MLKEM768 </dev/null" in section
+    # The status line says the same of a proxy.
+    assert "the proxy decides, and it must offer X25519MLKEM768 itself" in dv.TLS_PROXY_NOTE
+
+
+def test_the_guide_describes_the_status_line_status_prints(monkeypatch, tmp_path):
+    section = _guide_section()
+    assert "`python dockvault.py status` asks the vault's own HTTPS port" in section
+    assert "prints an `HTTPS key exchange:` line" in section
+    lines, _probes = _status(monkeypatch, tmp_path, {}, answer={"answer": "agreed", "group": HYBRID})
+    assert lines[0][1].startswith("  HTTPS key exchange: ")
+    # Green only when both hellos agree the hybrid; the other answers the guide names are not green.
+    assert "It is green only when both agree `X25519MLKEM768`" in section
+    assert dv.tls_hybrid_status_line("127.0.0.1", 443, {"answer": "agreed", "group": HYBRID})[1] == "green"
+    for answer in ({"answer": "refused", "alert": None, "classical": SECP384R1},
+                   {"answer": "alone", "browser": X25519}):
+        assert dv.tls_hybrid_status_line("127.0.0.1", 443, answer)[1] != "green", answer
+    assert ("refused the hybrid and chose a classical group when asked again, or agreed the hybrid alone but gave "
+            "browsers a classical group") in section
+    # Where the vault serves plain HTTP, the line says it could not check.
+    assert "where the vault serves plain HTTP behind a proxy, the line says it could not check" in section
+    assert dv.tls_hybrid_status_line("127.0.0.1", 443, {"answer": "not-tls"})[0].startswith("could not check: ")
