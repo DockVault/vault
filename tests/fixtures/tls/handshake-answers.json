@@ -1,0 +1,66 @@
+{
+ "note": [
+  "The first TLS record of three answers, captured on 2026-12-09 from the vault image's OpenSSL",
+  "(OpenSSL 3.5.10 1 Dec 2026, Python 3.14.7). The server was a Python ssl server context as uvicorn",
+  "builds it (PROTOCOL_TLS_SERVER and an RSA certificate, nothing else). agreed_x25519mlkem768 answers",
+  "dockvault.py's probe (tls_hybrid_client_hello); refused answers the probe where the context was",
+  "limited to secp384r1 (set_ecdh_curve); retry_secp384r1 answers a client with OpenSSL's default",
+  "groups at that limited server. reads_as is what tls_server_answer must make of the bytes, which are",
+  "the hex strings of bytes joined."
+ ],
+ "answers": {
+  "agreed_x25519mlkem768": {
+   "reads_as": {
+    "answer": "agreed",
+    "group": 4588
+   },
+   "bytes": [
+    "16030304ba020004b60303e25693b048dbc4923414fe2a3e33be51cedd260a9cb2402eae6d2f518ad42b9320fb38e055",
+    "ba95356886b459e23315c5f74736a6fa650f9a6d2cac24ecc05e8bf1130200046e002b000203040033046411ec0460fa",
+    "e55d4552be20f5e736d6ddbdf4320504dacd339c5ec231834f2975da285cc59c17d4dfcad0dbff1c76a4463459648ce1",
+    "8890ed257ee242fef8dad37b0bca76a84d8d0a015ad5c0921d2975bb2fb381c411731aafd24d91f198b7564b5f9cdc70",
+    "071a87011843d60bcadf428221ead2fee76d79b3fe1025fb153f5bee49de2dbb56d59a7918d22ee964167df1e43c5aa0",
+    "feb7f23378705562c39ca43c41227301b93e49875206054ad68a7d936d991edce419be220226566327184b9e845b1de6",
+    "a9ce7c21d936c73f63095ce3000c2e92fe4209b46a208fa4053f6ba1185aa32638d718d4ae8d1036343374a4c6ddaaa2",
+    "5a9fed3ae75fe0c492933e9b0d7ba35f2eef697a9644866aff3a5f39a8c647e3fd92f6df38405b397b8b8bd73daba860",
+    "7fbc90999de1df76f626ea4bed1bf3a4167497eee9945a573382e6807cfa1ee77f87b12f2c5cff20eee5c0355a438dbb",
+    "7353c48927c73440280b62f2cbe50127b355c65a25ec0adc606e71cb351532c302af20f37725dbf6ab4b433cda7e8ed7",
+    "ee381b039b3a214968e19dfa3b020c6011794ddc0f336284356cba421848f321006356edb14217e8cb8794f835f5f6df",
+    "2a3f6b38280140d93e9d8d8a1895c5c9c64b0b23ff57a9dd02e30698d73dcff1e614e92cc36eb4a69b423dab09be91a1",
+    "a0f132fd0351e53b757de116e75cc62632d3db70c840b5633f86256d961db6c7c0a4335d88c00ac5af8da233a1311593",
+    "2551f09f4849e4b35849a9ae8eab9ec60a9ecebda6312cf589ee9bc8fc9516b39a171301c58603c6cc43029270ebb7ae",
+    "dc458877ac48facbb693bcb1c910466e18e693dde4f1be2ab25d793dde8b9bad4615f96f846d1b3932e5c4f340b86f91",
+    "ad80b9c6fd8b0cbbd3375839207ae7290d4cb23ce4459b92da89a83bc25d53ebb1db59b63a9569d941b871571a847902",
+    "43204ec6b45a97642d4c2e6d1b6d588cfe3bbb14dfa9148b6da744d83da9cc828c20209182872f4e95561f41d9e8c722",
+    "91c1fb347287cd9186e403a83acd94abf03ef55dadef7b637dddb5cb6fbcdbf0a3e4dd911488eb2626eba42969194b8f",
+    "0a4bd4a42c5c05f2010a6dcffd2396dd5a21c85e050690be98f7381a60ebc2923c00c3b26d7ffbd264483c0adb89e46c",
+    "39b9a67409f26ae7cd885ca01d791bb8615357d0480359f7b52a258f832301099128a418d173adc59e82f329dd51a131",
+    "0b59f6d1fe66ecbcb583d37f13bf17b3c165ab1d98dcac3327e5521032c79d680e03d55ecc5e61731814653e133ddd66",
+    "ba63aa4f82850a19843ffb6f839290942b7ce58770ea3a59cdf0402349e7a43b77c057a5ed876a2f3d05a17bed3ad28c",
+    "b2343dd0138b5922049bf128406118daeebaecb512b450c9d680de362ea41a2b4cf2a7e2eb53b0696f835d6cb0dcebf1",
+    "b1635d8c9b7a62857c5d30aa6b4f0bd365587f49c96d852441acf6adeb53f9fb8d6f4b02bf6f19d44e402e5d7e2c004e",
+    "159e05958ec0a5b2421846e33ab7ab7c3a4f644d1eb736f433cea0bc4eb27d4eb4abe5eb64f8fa09ca6d338c5cf18006",
+    "469753f6d2ce9163973f3360ef5d1a"
+   ]
+  },
+  "refused": {
+   "reads_as": {
+    "answer": "alert",
+    "alert": 40
+   },
+   "bytes": [
+    "15030300020228"
+   ]
+  },
+  "retry_secp384r1": {
+   "reads_as": {
+    "answer": "retry",
+    "group": 24
+   },
+   "bytes": [
+    "1603030058020000540303cf21ad74e59a6111be1d8c021e65b891c2a211167abb8c5e079e09e2c8a8339c20c8e1d263",
+    "331bebaefc02d31f8326763ba7dc05a724492d4f8f70db1b7cb4afc2130200000c002b00020304003300020018"
+   ]
+  }
+ }
+}

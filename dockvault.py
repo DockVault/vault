@@ -1136,6 +1136,245 @@ def sftp_kex_status_line(env, profiles):
     return SFTP_KEX_STATUS_WORDS[str(env.get("SFTP_KEX_POLICY") or "default").strip().lower()]
 
 
+# Post-quantum HTTPS. Where the vault serves HTTPS itself (API_USE_HTTPS, the layout setup makes), the image's
+# OpenSSL agrees the keys of a connection with the hybrid X25519MLKEM768 (ML-KEM-768 with X25519, TLS group
+# 0x11EC) whenever the browser offers it, and current browsers offer it first. status asks the running deployment's
+# HTTPS port with a ClientHello of its own that offers that one group and nothing else, so the answer does not depend
+# on this host's Python or OpenSSL; it reads the server's first answer and stops there, deriving no key. When that
+# hello is refused, it asks once more offering classical groups, to tell a server that refuses the hybrid from one
+# that answers nobody. Behind a reverse proxy, browsers agree their keys with the proxy, so the proxy decides.
+TLS_HYBRID_GROUP = 0x11EC
+# What a client offers that has no post-quantum group: X25519 (with its key share), secp256r1 and secp384r1.
+TLS_CLASSICAL_GROUPS = (0x001D, 0x0017, 0x0018)
+TLS_GROUP_NAMES = {0x11EC: "X25519MLKEM768", 0x11ED: "SecP384r1MLKEM1024", 0x11EB: "SecP256r1MLKEM768",
+                   0x001D: "X25519", 0x001E: "X448", 0x0017: "secp256r1", 0x0018: "secp384r1", 0x0019: "secp521r1"}
+TLS_ALERT_NAMES = {40: "handshake_failure", 47: "illegal_parameter", 50: "decode_error", 70: "protocol_version",
+                   71: "insufficient_security", 80: "internal_error", 109: "missing_extension"}
+# Where a ServerHello carries its random, a HelloRetryRequest carries this value (RFC 8446, 4.1.3).
+TLS_RETRY_REQUEST_RANDOM = bytes.fromhex("cf21ad74e59a6111be1d8c021e65b891c2a211167abb8c5e079e09e2c8a8339c")
+TLS_PROXY_NOTE = ("Behind a reverse proxy, browsers agree their keys with the proxy, not with the vault: the proxy "
+                  "decides, and it must offer X25519MLKEM768 itself.")
+
+
+def tls_group_name(group):
+    """The name of TLS key exchange group ``group`` (a number), or its number in hex."""
+    return TLS_GROUP_NAMES.get(group, "0x%04x" % group)
+
+
+def _mlkem768_encapsulation_key(random_bytes=os.urandom):
+    """An ML-KEM-768 encapsulation key a server takes (1184 bytes): three polynomials of 256 coefficients, each below
+    q = 3329 as FIPS 203 checks, 12 bits apiece, then a 32-byte seed. The probe derives no key from it."""
+    coefficients = []
+    while len(coefficients) < 768:
+        chunk = random_bytes(384)
+        for i in range(0, len(chunk) - 2, 3):
+            for value in (chunk[i] | (chunk[i + 1] & 0x0F) << 8, chunk[i + 1] >> 4 | chunk[i + 2] << 4):
+                if value < 3329 and len(coefficients) < 768:
+                    coefficients.append(value)
+    packed = bytearray()
+    for first, second in zip(coefficients[0::2], coefficients[1::2]):
+        packed += bytes((first & 0xFF, first >> 8 | (second & 0x0F) << 4, second >> 4))
+    return bytes(packed) + random_bytes(32)
+
+
+def _tls_extension(kind, body):
+    import struct
+    return struct.pack("!HH", kind, len(body)) + body
+
+
+def tls_client_hello(groups, server_name=None, random_bytes=os.urandom):
+    """A TLS 1.3 ClientHello record that offers the key exchange ``groups`` and no other, with a key share for the
+    first: X25519MLKEM768 (the ML-KEM encapsulation key, then an X25519 public value) or X25519. ``server_name`` (a
+    DNS name) is sent as SNI."""
+    import struct
+    first = groups[0]
+    if first == TLS_HYBRID_GROUP:
+        share = _mlkem768_encapsulation_key(random_bytes) + random_bytes(32)
+    elif first == 0x001D:
+        share = random_bytes(32)
+    else:
+        raise ValueError("no key share for group 0x%04x" % first)
+    extensions = b""
+    if server_name:
+        name = server_name.encode("ascii")
+        entry = b"\x00" + struct.pack("!H", len(name)) + name
+        extensions += _tls_extension(0x0000, struct.pack("!H", len(entry)) + entry)
+    extensions += _tls_extension(0x000A, struct.pack("!H%dH" % len(groups), 2 * len(groups), *groups))
+    schemes = (0x0403, 0x0503, 0x0603, 0x0807, 0x0808, 0x0804, 0x0805, 0x0806, 0x0809, 0x080A, 0x080B,
+               0x0401, 0x0501, 0x0601)
+    extensions += _tls_extension(0x000D, struct.pack("!H%dH" % len(schemes), 2 * len(schemes), *schemes))
+    extensions += _tls_extension(0x002B, b"\x02\x03\x04")
+    entry = struct.pack("!HH", first, len(share)) + share
+    extensions += _tls_extension(0x0033, struct.pack("!H", len(entry)) + entry)
+    body = (b"\x03\x03" + random_bytes(32) + b"\x20" + random_bytes(32)
+            + struct.pack("!HHHH", 6, 0x1301, 0x1302, 0x1303) + b"\x01\x00"
+            + struct.pack("!H", len(extensions)) + extensions)
+    message = b"\x01" + struct.pack("!I", len(body))[1:] + body
+    return b"\x16\x03\x01" + struct.pack("!H", len(message)) + message
+
+
+def tls_hybrid_client_hello(server_name=None, random_bytes=os.urandom):
+    """The ClientHello status asks with: X25519MLKEM768 alone. A server that answers it with a ServerHello agreed that
+    group, and one without it can only refuse."""
+    return tls_client_hello((TLS_HYBRID_GROUP,), server_name, random_bytes)
+
+
+def _tls_server_hello(body):
+    """What a ServerHello's body says: agreed (TLS 1.3, the group of its key share), retry (a HelloRetryRequest and
+    the group it asks for), older (no TLS 1.3), or not-tls when it cannot be read."""
+    import struct
+    try:
+        position = 35 + body[34]
+        position += 3
+        (length,) = struct.unpack("!H", body[position:position + 2])
+        position += 2
+        end = position + length
+        version = group = None
+        while position + 4 <= end:
+            kind, size = struct.unpack("!HH", body[position:position + 4])
+            value = body[position + 4:position + 4 + size]
+            position += 4 + size
+            if kind == 0x002B and size == 2:
+                (version,) = struct.unpack("!H", value)
+            elif kind == 0x0033 and size >= 2:
+                (group,) = struct.unpack("!H", value[:2])
+    except (IndexError, struct.error):
+        return {"answer": "not-tls"}
+    if version != 0x0304:
+        return {"answer": "older"}
+    if group is None:
+        return {"answer": "not-tls"}
+    retry = body[2:34] == TLS_RETRY_REQUEST_RANDOM
+    return {"answer": "retry" if retry else "agreed", "group": group}
+
+
+def tls_server_answer(data):
+    """What a server's first bytes say to tls_hybrid_client_hello, or None while they are not all in ``data`` yet:
+    {"answer": "agreed", "group": n}, {"answer": "retry", "group": n} (a HelloRetryRequest), {"answer": "older"} (no
+    TLS 1.3), {"answer": "alert", "alert": n} (the server refused), or {"answer": "not-tls"}."""
+    import struct
+    handshake = b""
+    position = 0
+    while True:
+        if len(data) < position + 5:
+            return None
+        kind, version, length = struct.unpack("!BHH", data[position:position + 5])
+        if kind not in (0x15, 0x16) or version >> 8 != 3 or length > 18432:
+            return {"answer": "not-tls"}
+        if len(data) < position + 5 + length:
+            return None
+        fragment = data[position + 5:position + 5 + length]
+        position += 5 + length
+        if kind == 0x15:
+            return {"answer": "alert", "alert": fragment[1] if len(fragment) == 2 else None}
+        handshake += fragment
+        if len(handshake) >= 4:
+            if handshake[0] != 2:
+                return {"answer": "not-tls"}
+            size = int.from_bytes(handshake[1:4], "big")
+            if len(handshake) >= 4 + size:
+                return _tls_server_hello(handshake[4:4 + size])
+
+
+def _tls_ask(host, port, hello, timeout, connect):
+    """Send ``hello`` to host:port and read the first answer (tls_server_answer). Without one: {"answer": "closed"}
+    when the server closed first, {"answer": "unreachable", "error": text} when it could not be asked."""
+    import socket
+    import time
+    connect = connect or socket.create_connection
+    deadline = time.monotonic() + timeout
+    try:
+        sock = connect((host, port), timeout)
+    except OSError as exc:
+        return {"answer": "unreachable", "error": str(exc) or type(exc).__name__}
+    try:
+        sock.sendall(hello)
+        data = b""
+        while True:
+            answer = tls_server_answer(data)
+            if answer is not None:
+                return answer
+            left = deadline - time.monotonic()
+            if left <= 0 or len(data) > 65536:
+                return {"answer": "unreachable", "error": "no complete answer within %g seconds" % timeout}
+            sock.settimeout(left)
+            chunk = sock.recv(16384)
+            if not chunk:
+                return {"answer": "closed"}
+            data += chunk
+    except OSError as exc:
+        return {"answer": "unreachable", "error": str(exc) or type(exc).__name__}
+    finally:
+        sock.close()
+
+
+def tls_hybrid_probe(host, port, server_name=None, timeout=5.0, connect=None):
+    """Whether host:port agrees X25519MLKEM768: tls_server_answer's reading of its answer to tls_hybrid_client_hello,
+    or {"answer": "unreachable", "error": text}. A server that refused it, with an alert or by closing the connection
+    without a word (an asyncio server, uvicorn's among them, closes without sending its alert), is asked again with
+    classical groups, which tells a server that refuses the hybrid from one that answers nobody: {"answer":
+    "refused", "alert": n or None, "classical": the group it chose then}, else {"answer": "no-tls13", "alert": n or
+    None}. ``connect`` stands in for socket.create_connection."""
+    first = _tls_ask(host, port, tls_hybrid_client_hello(server_name), timeout, connect)
+    if first["answer"] not in ("alert", "closed"):
+        return first
+    second = _tls_ask(host, port, tls_client_hello(TLS_CLASSICAL_GROUPS, server_name), timeout, connect)
+    if second["answer"] in ("agreed", "retry"):
+        return {"answer": "refused", "alert": first.get("alert"), "classical": second["group"]}
+    return {"answer": "no-tls13", "alert": first.get("alert")}
+
+
+def tls_probe_target(env):
+    """(host, port, server name) where status asks the vault's own HTTPS: the address WEB_BIND publishes the web port
+    on (this host's loopback when it publishes on every address), WEB_HOST_PORT (443 when unset), and the host name of
+    the first address in ALLOWED_HOSTS as the server name, when it is a DNS name. Pure: ``env`` is the parsed .env."""
+    import ipaddress
+    env = env or {}
+    bind = str(env.get("WEB_BIND") or "").strip().strip("[]")
+    host = {"": "127.0.0.1", "0.0.0.0": "127.0.0.1", "::": "::1"}.get(bind, bind)
+    name = _sign_in_address_host(env.get("ALLOWED_HOSTS")).strip(".")
+    try:
+        ipaddress.ip_address(name)
+        name = ""
+    except ValueError:
+        if not re.match(r"^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*$", name):
+            name = ""
+    return host, _port_or(str(env.get("WEB_HOST_PORT") or "").strip() or None, 443), name or None
+
+
+def tls_hybrid_status_line(host, port, answer):
+    """What status says of the vault's own HTTPS at host:port from tls_hybrid_probe's ``answer``, as (text, colour).
+    Each line ends with what a reverse proxy changes (TLS_PROXY_NOTE)."""
+    answer = answer or {}
+    where = "%s:%d" % ("[%s]" % host if ":" in host else host, port)
+    kind = answer.get("answer")
+    if kind == "agreed" and answer.get("group") == TLS_HYBRID_GROUP:
+        said, colour = ("X25519MLKEM768 (post-quantum hybrid) at %s, the vault's own HTTPS." % where, "green")
+    elif kind in ("agreed", "retry"):
+        said, colour = ("%s answered with %s when only X25519MLKEM768 was offered: its connections are not "
+                        "post-quantum." % (where, tls_group_name(answer.get("group") or 0)), "yellow")
+    elif kind == "refused":
+        alert = answer.get("alert")
+        if alert is None:
+            how = "closed the connection to"
+        else:
+            named = ", " + TLS_ALERT_NAMES[alert] if alert in TLS_ALERT_NAMES else ""
+            how = "refused (TLS alert %s%s)" % (alert, named)
+        said, colour = ("%s %s a client that offers only X25519MLKEM768, and chose %s for one that offers classical "
+                        "groups: its connections are classical, not post-quantum."
+                        % (where, how, tls_group_name(answer.get("classical") or 0)), "yellow")
+    elif kind == "older":
+        said, colour = ("%s answered with TLS 1.2 or older: not post-quantum, which needs TLS 1.3." % where, "yellow")
+    elif kind == "not-tls":
+        said, colour = ("could not check: %s did not answer as an HTTPS server." % where, "yellow")
+    elif kind == "no-tls13":
+        said, colour = ("could not check: %s answered neither a client that offers only X25519MLKEM768 nor one that "
+                        "offers classical groups (both on TLS 1.3)." % where, "yellow")
+    else:
+        said, colour = ("could not check: %s did not answer (%s)." % (where, answer.get("error") or "no answer"),
+                        "grey")
+    return (said + " " + TLS_PROXY_NOTE, colour)
+
 
 def admin_surface_status_line(env):
     """What status says about how the vault serves its administration, as (text, colour), or None for the default
@@ -6770,6 +7009,12 @@ class DockVault:
         kex = sftp_kex_status_line(env, profiles)
         if kex:
             print(pal.paint("  SFTP key exchange: " + kex[0], kex[1]))
+        # Whether the vault's own HTTPS agrees the post-quantum hybrid key exchange, asked of a running deployment
+        # only (a stopped one answers nothing, and status says so on its own).
+        if any(container_running(name) for name in ("vault", "vault-api")):
+            host, port, server_name = tls_probe_target(env)
+            line = tls_hybrid_status_line(host, port, tls_hybrid_probe(host, port, server_name=server_name))
+            print(pal.paint("  HTTPS key exchange: " + line[0], line[1]))
         # How the administration is served, read as Compose reads .env (the last line of a name wins).
         text = self._env_text()
         admin = admin_env(text)
