@@ -24005,7 +24005,7 @@ async def list_vault_permissions(
         )
 
         result = db.execute(stmt).fetchall()
-        # Who granted each row, named for the members' list (the viewer already sees the vault's members).
+        # Who granted each row, named for the members' list as the members are (names_shown, below).
         granter_ids = {row.added_by for row in result if row.added_by}
         granter_names = dict(db.query(User.id, User.username).filter(User.id.in_(granter_ids)).all()) if granter_ids else {}
 
@@ -24026,16 +24026,23 @@ async def list_vault_permissions(
         # Under exact_username or off, or with share_with_contacts_only, the viewer sees the email addresses of their
         # own contacts only (and their own); the others by username (app/core/contacts.py, emails_shown). Under
         # directory_search_scope same_department, a member outside the viewer's departments shows theirs only to a
-        # contact, as the search finds them.
-        shown = contacts.emails_shown(db, current_user, [row.user_id for row in result], contacts.policy(db),
-                                      scope=_directory_search_scope(db))
+        # contact, as the search finds them. A member whom the viewer could add by account id and could not find
+        # shows no username either (names_shown): under exact_username one who is not their contact, under
+        # same_department one outside their departments. Their row keeps the account id, the level, and when and by
+        # whom they were added, so whoever added them can tell which one it is. Who granted a row is named by the
+        # same rule, the vault's owner always (whoever sees the vault sees its owner's name).
+        pol, scope, people = contacts.policy(db), _directory_search_scope(db), [row.user_id for row in result]
+        shown = contacts.emails_shown(db, current_user, people, pol, scope=scope)
+        named = contacts.names_shown(db, current_user, people + list(granter_ids), pol, scope=scope)
+        if named is not None:
+            named.add(str(vault.owner_id))
 
         permissions = []
         for row in result:
             has_key = row.user_id in keyed_user_ids
             permissions.append({
                 "user_id": row.user_id,
-                "username": row.username,
+                "username": row.username if named is None or str(row.user_id) in named else None,
                 "email": row.email if shown is None or str(row.user_id) in shown else None,
                 "read_permission": row.read_permission,
                 "write_permission": row.write_permission,
@@ -24043,7 +24050,8 @@ async def list_vault_permissions(
                 "manage_permission": row.manage_permission,
                 "added_at": row.added_at,
                 "added_by": str(row.added_by) if row.added_by else None,
-                "added_by_username": granter_names.get(row.added_by) if row.added_by else None,
+                "added_by_username": granter_names.get(row.added_by)
+                if row.added_by and (named is None or str(row.added_by) in named) else None,
                 # ZK encryption-key status: null for a standard vault; for a ZK vault, whether the
                 # member has set up their key, and whether they're still pending it.
                 "has_encryption_key": (has_key if is_zk else None),
@@ -24113,9 +24121,9 @@ async def grant_vault_permission(
         # grant, so there is no plaintext exposure to prevent.)
 
         # The person, when the caller may reach them (app/core/contacts.py: the caller's own contacts, a manager's
-        # not the owner's), from one statement: nobody by that id and someone out of reach are the same 404. The
-        # answer below names them only then. A member of this vault, whose level this changes, is reached already
-        # (the member list shows them to whoever may change it).
+        # not the owner's), from one statement: nobody by that id and someone out of reach are the same 404. A
+        # member of this vault, whose level this changes, is reached already (the member list lists them to whoever
+        # may change it).
         user = contacts.reachable_account(db, current_user, permission.user_id, contacts.policy(db),
                                           standing=contacts.ONCE_SET, exempt=contacts.member_of(vault_id))
         if not user:
@@ -24213,8 +24221,9 @@ async def grant_vault_permission(
         if not _already_member:
             _fire_action_email(db, "vault_member_added", email=user.email, username=user.username)
 
-        # The answer names nobody: the caller sent the id, and a person's username is shown only where the caller may
-        # find them (granting an id is not finding its account), so the answer is the same whoever it names.
+        # The answer names nobody: the caller sent the id, and granting an id is not finding its account (the member
+        # list too names someone the caller could add by id only where the caller may find them: contacts.names_shown),
+        # so the answer is the same whoever it names.
         return {
             "message": f"Permission '{permission.level}' granted.",
             "user_id": str(permission.user_id),

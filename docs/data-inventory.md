@@ -844,12 +844,16 @@ How people find each other, and contacts:
   link, and a department's access to a vault, are refused. A person's own `reachable_by` contacts does not take them
   out of a department an administrator placed them in: what is shared with that department still reaches them.
   Under `exact_username` or `off`, or with `share_with_contacts_only`, a vault's member list shows its owner or a
-  manager the email addresses of their own contacts only (the others by username); under `prefix` without it, also
-  those of members whom anyone may find, so a member who chose to be found by contacts or by nobody shows their
+  manager the email addresses of their own contacts only (the others by username, as below); under `prefix` without
+  it, also those of members whom anyone may find, so a member who chose to be found by contacts or by nobody shows their
   address to their contacts only; with `directory_search_scope` same_department, only those who share a department
   with the viewer, as the search finds them, so a member outside the viewer's departments shows theirs to their
-  contacts only. With nothing set, every member's, as before. Granting a vault's access answers the level and the id
-  sent, never the person's username.
+  contacts only. With nothing set, every member's, as before. A member whom the viewer could add to a vault by their
+  account id but could not find in a search is listed without a username too: under `exact_username` one who is not
+  the viewer's contact, and with `directory_search_scope` same_department one outside the viewer's departments who is
+  not their contact. Their row keeps the account id, the level, and when and by whom they were added; who added a row
+  is named by the same rule, the vault's owner always. An administrator acting as one sees every name and address.
+  Granting a vault's access answers the level and the id sent, never the person's username.
 - Notifications (see [`notifications`](#audit-and-security-records)): that someone wants to add the person as a
   contact, and that someone accepted their request, each naming only that someone's username. Emails (see
   [Email](#email)): "Contact request received", off until an administrator turns it on, naming only the username of

@@ -22965,6 +22965,19 @@ async function loadVaultInfo() {
     }
 }
 
+// A person in a vault's member list, as a chip placeholder. The server leaves out the username of someone the viewer
+// could add by account id but cannot find in a search (and who is not their contact), so an id never turns into a
+// name there: that person is shown as "Name not shown" with the start of their account id, which is enough for
+// whoever added them to tell which one it is.
+function vaultMemberPerson(id, username, options) {
+    if (username) return People.placeholder({ id, username }, options);
+    const text = String(id || '');
+    return `<span class="member-unnamed" title="${escapeHtml(`Not named: you can't find this person in a search and `
+        + `they are not your contact. Account id: ${text}`)}">`
+        + People.placeholder({ id, display_name: 'Name not shown' }, options)
+        + ` <span class="text-tertiary text-xs">${escapeHtml(text.slice(0, 8))}</span></span>`;
+}
+
 // Load vault permissions tab
 async function loadVaultPermissions() {
     if (!state.currentVault) return;
@@ -23017,8 +23030,8 @@ async function loadVaultPermissions() {
                 ? `<option value="manage" ${level === 'manage' ? 'selected' : ''}>Manager</option>`
                 : '';
             const added = People.whenPlaceholder(perm.added_at);
-            const grantedBy = perm.added_by_username
-                ? People.placeholder({ id: perm.added_by, username: perm.added_by_username }, { small: true })
+            const grantedBy = perm.added_by
+                ? vaultMemberPerson(perm.added_by, perm.added_by_username, { small: true })
                 : '<span class="text-tertiary">\u2014</span>';
             // ZK vaults: a member granted access before setting up their encryption key holds the
             // authz row but can't open the vault until they create their key. Flag it so the manager
@@ -23028,7 +23041,7 @@ async function loadVaultPermissions() {
                 : '';
             return `
             <tr>
-                <td>${People.placeholder({ id: perm.user_id, username: perm.username })}${pendingBadge}</td>
+                <td>${vaultMemberPerson(perm.user_id, perm.username)}${pendingBadge}</td>
                 <td>${escapeHtml(perm.email || '-')}</td>
                 <td>
                     <select class="form-control form-control-sm perm-level-select" data-user-id="${perm.user_id}" style="max-width:170px" ${locked ? 'disabled' : ''}>
