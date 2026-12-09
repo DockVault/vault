@@ -415,6 +415,21 @@ NETWORK = re.compile(r"\b(fetch|XMLHttpRequest|sendBeacon|WebSocket|EventSource|
 CALL = re.compile(r"\.call\(\s*([^,)]*)\s*,\s*([^,)]*)")
 
 
+def _reached(functions, run):
+    """The bodies of ``run`` and of every function of the script it calls, and those call, by name."""
+    seen, todo, bodies = set(), [run], []
+    while todo:
+        name = todo.pop()
+        if name in seen or name not in functions:
+            continue
+        seen.add(name)
+        bodies.append(functions[name])
+        todo.extend(other for other in functions
+                    if other not in seen and re.search(r"(?<![\w$.])" + re.escape(other) + r"\s*\(",
+                                                       functions[name]))
+    return bodies
+
+
 def handler_route_problems(text):
     """What a listed handler of ``text`` does that its declared routes do not allow, read from its function: any
     other way to the network, and a ctx.call whose method or path is not a literal matching a declared route."""
@@ -425,18 +440,18 @@ def handler_route_problems(text):
     functions = _handler_functions(text)
     problems = []
     for ident, run in runs.items():
-        body = functions.get(run)
-        if body is None:
+        if run not in functions:
             problems.append(f"{ident}: its function {run} is not declared in the script")
             continue
-        if NETWORK.search(body):
+        bodies = _reached(functions, run)
+        if any(NETWORK.search(body) for body in bodies):
             problems.append(f"{ident}: reaches the network other than through ctx.call")
         patterns = []
         for route in routes[ident]:
             method, path = route.split(" ", 1)
             source = re.sub(r"\\\{[A-Za-z_][A-Za-z0-9_]*\\\}", "[^/?#]+", re.escape(path))
             patterns.append((method, re.compile("^" + source + r"(\?.*)?$")))
-        for method, path in CALL.findall(body):
+        for method, path in (call for body in bodies for call in CALL.findall(body)):
             method_literal = re.fullmatch(r"'([A-Z]+)'", method.strip())
             path_literal = re.fullmatch(r"(['`])(/[^'`]*)\1", path.strip())
             if not method_literal or not path_literal:
@@ -481,6 +496,19 @@ def test_the_static_route_check_reads_each_handlers_calls_against_its_routes():
     }
     for case, line in bad.items():
         function = "    async function moveItems(ctx) {\n        " + line + "\n    }"
+        assert handler_route_problems(_with_handler(entry, function)), case
+    helpers = {
+        "a helper that reaches the network":
+            "    async function sendIt() {\n        await fetch('/test/items/1');\n    }\n",
+        "a helper's undeclared call":
+            "    async function putIt(ctx) {\n        await ctx.call('PUT', '/test/elsewhere/1', {});\n    }\n",
+        "a helper's helper":
+            "    async function deeper() {\n        await apiRequest('/x');\n    }\n"
+            "    async function sendIt() {\n        await deeper();\n    }\n",
+    }
+    for case, helper in helpers.items():
+        name = "putIt(ctx)" if "putIt" in helper else "sendIt()"
+        function = helper + "    async function moveItems(ctx) {\n        await " + name + ";\n    }"
         assert handler_route_problems(_with_handler(entry, function)), case
     assert handler_route_problems(_with_handler(entry, "")) == [
         "('test.items', 1): its function moveItems is not declared in the script"]
