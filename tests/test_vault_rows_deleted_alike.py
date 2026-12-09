@@ -9,6 +9,8 @@ other vault's rows. The deletions under test: VaultService.delete_vaults_rows_at
 person, three statements and the database's cascades), and VaultService.delete_vault_rows (what the deletion of a
 vault, POST /vaults/{id}/delete, runs for the rows). tests/test_vault_rows_deleted_alike_pg.py does the same on
 PostgreSQL, with its triggers.
+
+Both deletions run in the caller's session, beside what it holds: what it holds unsent goes before their statements.
 """
 import shutil
 
@@ -58,3 +60,35 @@ def test_a_vaults_rows_deleted_are_the_rows_the_orms_cascades_delete_row_for_row
         copy.dispose()
     assert vr.unlike(by_the_orm, by_it) == {}
     assert vr.not_reached(world.md, before, by_the_orm) == []
+
+
+def _grant(db, vault_id):
+    return db.query(m.VaultStorageGrant).filter(m.VaultStorageGrant.vault_id == vault_id).first()
+
+
+@pytest.mark.parametrize("pending", ["changed", "added"])
+@pytest.mark.parametrize("deletion", sorted(vr.DELETIONS))
+def test_what_the_session_holds_unsent_goes_before_the_rows_and_the_commit_takes_it(world, deletion, pending):
+    """The caller's session may hold changes it has not sent (it does not flush by itself, as the app's does not): a
+    change to a row the database's cascades delete with the vault (its storage grant), or a new row naming the
+    vault. Both are sent before the deletion's statements, so the commit neither updates a row that is gone nor
+    adds one naming a vault that is: the commit goes through, every row of the vault is gone, and the change the
+    session held for the other vault is kept."""
+    owner, other = _person(world, "olga"), _person(world, "otto")
+    made = {}
+    goes = vr.seed(world, owner, "goes", made)
+    stays = vr.seed(world, other, "stays", made)
+    with world.factory() as db:
+        if pending == "changed":
+            _grant(db, goes).granted_bytes = 7
+        else:
+            db.add(m.VaultStorageGrant(vault_id=goes, user_id=other, granted_bytes=7))
+        kept = _grant(db, stays)
+        kept.granted_bytes, kept_id = 9, kept.id
+        assert not db.autoflush and (db.dirty or db.new)
+        vr.DELETIONS[deletion](db, goes, db.get(m.User, owner))
+    with world.factory() as db:
+        assert db.get(m.Vault, goes) is None
+        assert [db.query(model).filter(model.vault_id == goes).count()
+                for model in (m.Folder, m.File, m.VaultStorageGrant)] == [0, 0, 0]
+        assert db.get(m.VaultStorageGrant, kept_id).granted_bytes == 9

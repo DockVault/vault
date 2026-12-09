@@ -1229,14 +1229,15 @@ class VaultService:
         kept row records, kept_tables.mark_deletes); a legal hold refuses it (the vaults trigger, as the statement
         runs). Nothing on the disk: once the caller has committed, it removes each vault's directory with
         remove_vault_dir, or through vault_dir_removal. For the deletion of a vault (delete_vault_rows) and the
-        server's operator deleting a person with their data (app/core/host_accounts.py). The session holds nothing
-        of these vaults afterwards."""
+        server's operator deleting a person with their data (app/core/host_accounts.py). What the session holds
+        unsent is sent first: a change to a row these statements delete, or a new row naming one of the vaults,
+        would otherwise fail at the commit. The session holds nothing of these vaults afterwards."""
         from sqlalchemy import delete
         ids = list(vault_ids)
         if not ids:
             return
         kept_tables.mark_deletes(self.db, "deleted", actor)
-        self.db.flush()                     # what the session holds of them goes first, as it would in a flush
+        self.db.flush()                     # what the session holds unsent goes before the statements (above)
         for statement in (delete(File).where(File.vault_id.in_(ids)), delete(Folder).where(Folder.vault_id.in_(ids)),
                           delete(Vault).where(Vault.id.in_(ids))):
             self.db.execute(statement.execution_options(synchronize_session=False))
