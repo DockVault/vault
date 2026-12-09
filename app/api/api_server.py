@@ -32353,6 +32353,20 @@ async def _stop_live_sockets() -> None:
         print(f"⚠ the live sockets did not stop cleanly ({type(e).__name__})")
 
 
+async def _prepare_sign_in_stand_ins() -> None:
+    """Before the first sign-in: the stand-in hashes a sign-in checks for a name that is no account, one for each
+    parameter set the stored hashes hold, counted in one bounded query and made off the event loop
+    (app/core/stand_in_hashes.py). Never stops the start: until it is done, or if the count fails, the hasher's own
+    stand-in is used, as before."""
+    from app.core import stand_in_hashes
+    try:
+        counted = await asyncio.to_thread(stand_in_hashes.prepare)
+        print(f"Sign-in stand-in hashes: {stand_in_hashes.describe()}"
+              + ("" if counted else " (the stored hashes were not counted)"))
+    except Exception as e:  # noqa: BLE001 -- never stops the start
+        print(f"⚠ The sign-in stand-in hashes were not made at the start ({type(e).__name__})")
+
+
 @asynccontextmanager
 async def _on_demand_administration_lifespan(app: FastAPI):
     """The start and the end of the administration's own process on demand (app/api/admin_server.py).
@@ -32400,6 +32414,7 @@ async def _on_demand_administration_lifespan(app: FastAPI):
         await asyncio.to_thread(audit_integrity.read_at_start, _require_engine())
     except Exception as e:  # noqa: BLE001 -- never stops the start
         print(f"⚠ The audit log's integrity chain was not read at the start ({type(e).__name__})")
+    await _prepare_sign_in_stand_ins()
     # The record, its row and the end of the earlier sessions, in one transaction: raises (and nothing serves) when
     # any of them cannot be written, or when the launcher asked it to stop while it started (then nothing is opened).
     ended = await asyncio.to_thread(admin_run.open_unless_stopped, run, port=settings.admin_api_port)
@@ -32619,6 +32634,7 @@ async def lifespan(app: FastAPI):
         await asyncio.to_thread(audit_integrity.read_at_start, _require_engine())
     except Exception as e:  # noqa: BLE001 -- never stops the start
         print(f"⚠ The audit log's integrity chain was not read at the start ({type(e).__name__})")
+    await _prepare_sign_in_stand_ins()
 
     # Database maintenance the app does not need in order to be correct (an index built or dropped
     # concurrently, a table's storage settings), last and off the startup path, on a thread of its own,

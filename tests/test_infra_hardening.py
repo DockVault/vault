@@ -518,8 +518,9 @@ def test_temp_credential_auth_equalizes_timing():
     src = _read("app/services/auth_service.py")
     start = src.index("def authenticate_temporary_credential")
     body = src[start:src.index("\n    def ", start + 1)]
-    assert "verify_temporary_credential(credential, _DUMMY_PASSWORD_HASH)" in body, \
-        "the not-found branch must do a constant-cost dummy verify"
+    assert ("verify_temporary_credential(\n                credential, stand_in_hashes.for_name(temp_username, "
+            "stand_in_hashes.TEMPORARY_CREDENTIALS))") in body, \
+        "the not-found branch must do a dummy verify against a stand-in for the temporary credentials' hashes"
     real = body.index("verify_temporary_credential(credential, temp_cred.credential_hash)")
     state = body.index("temp_cred.is_active")
     assert real < state, "the credential must be verified BEFORE the is_active/used/expired state checks"
