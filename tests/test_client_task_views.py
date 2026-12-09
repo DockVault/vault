@@ -132,7 +132,7 @@ def test_a_task_waiting_for_an_unlock_says_so_and_drops_when_the_person_cannot_u
     seen = _run(tmp_path, """
     await runner.at('sign-in', env);
     seen.waiting = shown(ClientTaskViews, runner);
-    runner.cannotMeet('u1');
+    await runner.cannotMeet('u1');
     seen.cannot = shown(ClientTaskViews, runner);
 """, [_t(mode="blocking", needs=["unlocked-key"], access_before_done="wait")])
     waiting = seen["waiting"]
@@ -146,7 +146,9 @@ def test_a_task_waiting_for_an_unlock_says_so_and_drops_when_the_person_cannot_u
                                   "waitingFor": "unlocked-key"}
     assert cannot["rows"][0]["words"] == "It cannot run here. Unlock your encryption key to continue."
     assert cannot["indicator"] == {"tone": "update", "label": "Update cannot run here", "count": 1}
-    assert seen["requests"] == ["GET /client-tasks/mine"]
+    # The server is told, on the unit's lease, so the next sign-in does not hold the person either.
+    assert seen["requests"] == ["GET /client-tasks/mine", "POST /client-tasks/u1/lease",
+                                "POST /client-tasks/u1/progress"]
 
 
 @pytest.mark.parametrize("need,words", [

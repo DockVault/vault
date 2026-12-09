@@ -350,6 +350,22 @@ def test_a_done_check_that_cannot_answer_counts_the_unit_not_done(world, page, t
     assert (entry["counts"]["done"], entry["counts"]["pending"], entry["reported"]["done"]) == (0, 1, 1)
 
 
+def test_a_unit_whose_person_cannot_unlock_is_listed_apart_from_the_failures(world, page, tasks, monkeypatch):
+    made, _done = tasks
+    needs_key = ct.ClientTask(**{**made["admin"].__dict__, "needs": (ct.UNLOCKED_KEY,)})
+    monkeypatch.setattr(ct, "CATALOG", (needs_key, made["consent"], made["vault"]))
+    bob, carol = _person(world, "bob"), _person(world, "carol")
+    stuck = _unit(world, needs_key, user_id=bob, state="waiting", last_error_code="needs.unlocked-key",
+                  mode=ct.BACKGROUND)
+    _unit(world, needs_key, user_id=carol, state="failed", attempts=1, last_error_code="wrap.failed")
+    with world.factory() as s:
+        seen = cta.overview(s)
+    [entry] = [t for t in seen["tasks"] if t["key"] == "test.admin"]
+    assert entry["failures"] == [{"code": "wrap.failed", "units": 1}] and entry["cannot_run"] == 1
+    assert [(u["id"], u["person"]["username"], u["need"]) for u in seen["cannot_run"]] == [
+        (str(stuck), "bob", "unlocked-key")]
+
+
 def test_a_person_who_never_signed_in_is_listed_as_inactive(world, page, tasks):
     made, _done = tasks
     now = datetime.utcnow()

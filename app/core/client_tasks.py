@@ -56,6 +56,10 @@ starts the task (:func:`start_unit`). The person's app lists its units (:func:`m
   sets the count back. The items done never go down: a smaller count is kept at the larger one.
   At ``MAX_FAILURES_IN_A_ROW`` a blocking task goes on in the background for that unit (``mode``), once, with
   ``client_task_dropped_to_background`` and one alert to the administrators, so it never stops the person working.
+- A person who cannot meet a need here (they cannot unlock their key) says so, and their app reports "waiting" with
+  the need's code (``needs.unlocked-key``, :func:`cannot_meet_codes`): a blocking task goes on in the background for
+  that unit, with ``client_task_dropped_to_background`` (its ``reason`` the code) and no alert, and the
+  administrators' page lists the unit as one that cannot run there. It runs, in the background, once the need is met.
 
 **The contract.** Every task here has a browser handler of the same key and version, which declares the routes of
 the task's steps, no more and no fewer: the browser's runner lets a handler call only those. The browser's handlers
@@ -332,6 +336,10 @@ def contract_problems(tasks: Optional[Iterable[ClientTask]] = None,
 
 LEASE_SECONDS = 120
 MAX_FAILURES_IN_A_ROW = 3
+# The code an app reports with "waiting" when its person cannot meet a need here, and the needs a person may say
+# that of (the others never hold anyone).
+NEEDS_CODE_PREFIX = "needs."
+UNMEETABLE_BY_PERSON = (UNLOCKED_KEY,)
 # The failure's code when an app reports "done" and the stored data does not bear it out.
 MISMATCH_CODE = "done.not-borne-out"
 # What an app may report. "skipped" and "cancelled" are the server's and an administrator's to set.
@@ -578,6 +586,11 @@ def _audit(db, user, action: str, row, task: ClientTask, status: str = "success"
                                      resource_id=str(row.id), details=details))
 
 
+def cannot_meet_codes(task: ClientTask) -> Tuple[str, ...]:
+    """The codes a "waiting" report may carry for ``task``: its needs a person may be unable to meet here."""
+    return tuple(NEEDS_CODE_PREFIX + need for need in task.needs if need in UNMEETABLE_BY_PERSON)
+
+
 def _whole(value, name, *, allow_none=True):
     if value is None and allow_none:
         return None
@@ -606,6 +619,9 @@ def report(db, user, row, *, lease: str, state: str, cursor=None, items_done=Non
         raise Refused(400, "invalid", f"The position is longer than {MAX_CURSOR_BYTES} bytes.")
     if state == "failed" and not (isinstance(error_code, str) and _ERROR_CODE.match(error_code)):
         raise Refused(400, "invalid", "A failure carries a code: lower-case letters, digits, '.', '_' and '-'.")
+    cannot_meet = state == "waiting" and error_code is not None
+    if cannot_meet and error_code not in cannot_meet_codes(task):
+        raise Refused(400, "invalid", "A wait carries only the code of a need of the task its person cannot meet.")
     if client_version is not None and not (isinstance(client_version, str)
                                            and _CLIENT_VERSION_TEXT.match(client_version)):
         raise Refused(400, "invalid", "The app's version is not a version.")
@@ -628,13 +644,15 @@ def report(db, user, row, *, lease: str, state: str, cursor=None, items_done=Non
                       lease_until=None)
     elif state in ("running", "waiting"):
         values["state"] = state
+        if cannot_meet:
+            values.update(last_error_code=error_code, lease_holder=None, lease_until=None)
     done = db.execute(update(P).where(*_conditions(row, generation, when, lease=lease)).values(**values)
                       .execution_options(synchronize_session=False))
     if done.rowcount != 1:
         raise _why_not(db, row, generation, when, lost=True)
     db.expire(row)
     db.refresh(row)
-    answer = {"mismatch": False, "dropped_to_background": False}
+    answer = {"mismatch": False, "dropped_to_background": False, "cannot_meet": cannot_meet}
     if state == "done":
         if task.derive_done(db, user_id=row.user_id, vault_id=row.vault_id):
             row.state, row.completed_at, row.attempts, row.last_error_code = "done", when, 0, None
@@ -654,6 +672,11 @@ def report(db, user, row, *, lease: str, state: str, cursor=None, items_done=Non
         row.mode = BACKGROUND
         _audit(db, user, "client_task_dropped_to_background", row, task, status="failure", attempts=row.attempts)
         answer["dropped_to_background"] = True
+    elif cannot_meet and effective_mode(task, row) == BLOCKING:
+        # Not a failure, and no alert: the administrators' page lists the unit as one that cannot run there.
+        row.mode = BACKGROUND
+        _audit(db, user, "client_task_dropped_to_background", row, task, status="failure", attempts=row.attempts,
+               reason=error_code)
     row.updated_at = when
     db.flush()
     generation_now = _current_generation(db, row.vault_id) if is_vault_unit(row) else None

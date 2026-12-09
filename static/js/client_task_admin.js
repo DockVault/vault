@@ -334,6 +334,18 @@ const ClientTaskAdmin = (() => {
         persons.appendChild(personRows.length ? table('Per person', ['Person', 'Units'], personRows)
             : el('p', 'text-sm text-secondary', 'No change is made per person.'));
         box.appendChild(persons);
+        const blocked = el('section', 'ct-admin-cannot-run');
+        blocked.appendChild(el('h4', null, 'Cannot run for them'));
+        blocked.appendChild(el('p', 'text-sm text-secondary',
+            'They said they cannot meet what the change needs; it waits in the background until they can.'));
+        const blockedRows = [];
+        for (const u of data.cannot_run || []) {
+            blockedRows.push([u.person ? (u.person.username || u.person.id) : '', u.vault ? (u.vault.name || u.vault.id)
+                : '', u.need === 'unlocked-key' ? 'Their key unlocked' : u.need]);
+        }
+        blocked.appendChild(blockedRows.length ? table('Cannot run for them', ['Person', 'Vault', 'Needs'], blockedRows)
+            : el('p', 'text-sm text-secondary', 'No one.'));
+        box.appendChild(blocked);
         const idle = el('section', 'ct-admin-inactive');
         idle.appendChild(el('h4', null, `Not signed in for ${data.inactive.days} days`));
         idle.appendChild(el('p', 'text-sm text-secondary', 'Their apps cannot make a change until they sign in.'));

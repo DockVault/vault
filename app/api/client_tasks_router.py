@@ -110,7 +110,8 @@ def take_client_task_lease(progress_id: uuid.UUID, body: LeaseRequest,
 def report_client_task_progress(progress_id: uuid.UUID, body: ProgressReport,
                                 current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """What the app reports of the unit while it holds the lease. A "done" the stored data does not bear out is set
-    aside and counts as a failure, and ``mismatch`` is true."""
+    aside and counts as a failure, and ``mismatch`` is true. A "waiting" with a need's code (its person cannot meet
+    it here) moves a blocking task to the background for the unit, and ``cannot_meet`` is true."""
     user = _person(current_user)
     limit_statements(db)
     row = _unit(db, user, progress_id)

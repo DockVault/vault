@@ -483,6 +483,32 @@ def test_the_failures_go_back_only_when_work_under_way_moves_the_items_forward(w
     assert (_row(world, pid)["attempts"], _row(world, pid)["items_done"]) == (3, 5)
 
 
+def test_a_person_who_cannot_unlock_moves_a_blocking_task_to_the_background_without_an_alert(world, catalog,
+                                                                                            clock):
+    tasks, _ = catalog
+    ada = _person(world, "ada")
+    pid = _start(world, tasks["user"], user_id=ada)
+    lease = _lease(world, ada, pid)[1]["lease"]
+    for code in ("needs.online", "wrap.failed", "needs.unlocked", "Needs.Unlocked-Key"):
+        status, refused = _report(world, ada, pid, lease, "waiting", error_code=code)
+        assert (status, refused["code"]) == (400, "invalid"), code
+    assert _row(world, pid)["mode"] is None and _row(world, pid)["last_error_code"] is None
+    status, answer = _report(world, ada, pid, lease, "waiting", error_code="needs.unlocked-key")
+    assert status == 200 and answer["cannot_meet"] is True and answer["dropped_to_background"] is False
+    row = _row(world, pid)
+    assert (row["state"], row["mode"], row["last_error_code"], row["lease_holder"], row["attempts"]) == (
+        "waiting", ct.BACKGROUND, "needs.unlocked-key", None, 0)
+    [dropped] = _audit(world, "client_task_dropped_to_background")
+    assert dropped["details"]["reason"] == "needs.unlocked-key" and not _alerts(world)
+    [listed] = _mine(world, ada)
+    assert (listed["mode"], listed["last_error_code"]) == (ct.BACKGROUND, "needs.unlocked-key")
+    # A plain "waiting" carries no code and changes no mode.
+    other = _start(world, tasks["in-vault"], user_id=ada, vault_id=_vault(world, ada, "a"))
+    lease = _lease(world, ada, other)[1]["lease"]
+    assert _report(world, ada, other, lease, "waiting")[1]["cannot_meet"] is False
+    assert (_row(world, other)["mode"], _row(world, other)["last_error_code"]) == (None, None)
+
+
 def test_a_task_already_in_the_background_raises_nothing_when_it_fails(world, catalog, clock):
     tasks, _ = catalog
     ada = _person(world, "ada")

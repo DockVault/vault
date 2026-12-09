@@ -155,20 +155,30 @@ def overview(db, *, inactive_days: Optional[int] = None, now=None) -> dict:
             "mode": task.mode, "modes": list(task.allowed_modes()), "says": task.says,
             "deadline": ({"days": task.deadline.days, "then_blocking": task.deadline.then_blocking}
                          if task.deadline else None),
-            "counts": _zero(), "reported": _zero(), "units": 0, "failures": Counter(),
+            "counts": _zero(), "reported": _zero(), "units": 0, "failures": Counter(), "cannot_run": 0,
         }
     by_vault: Dict[object, dict] = {}
     by_person: Dict[object, dict] = {}
     waiting_people: Counter = Counter()
     units = []
+    cannot_run = []
     for task, row, state in known:
         entry = tasks[task.ident]
         entry["units"] += 1
         entry["counts"][state] += 1
         if row.state in entry["reported"]:
             entry["reported"][row.state] += 1
-        if row.last_error_code and state not in ct.FINISHED:
-            entry["failures"][row.last_error_code] += 1
+        view = _unit_view(task, row, state, people, vaults)
+        code = row.last_error_code
+        if code and state not in ct.FINISHED:
+            if row.state == "waiting" and code in ct.cannot_meet_codes(task):
+                # Not a failure: the person said they cannot meet the need here.
+                entry["cannot_run"] += 1
+                cannot_run.append({"id": view["id"], "key": task.key, "version": task.version,
+                                   "person": view["person"], "vault": view["vault"],
+                                   "need": code[len(ct.NEEDS_CODE_PREFIX):]})
+            else:
+                entry["failures"][code] += 1
         if row.vault_id is not None:
             v = by_vault.setdefault(row.vault_id, {"vault_id": str(row.vault_id), "name": None, "counts": _zero()})
             v["name"] = vaults[row.vault_id].name if row.vault_id in vaults else None
@@ -179,7 +189,7 @@ def overview(db, *, inactive_days: Optional[int] = None, now=None) -> dict:
             p["counts"][state] += 1
             if state not in ct.FINISHED:
                 waiting_people[row.user_id] += 1
-        units.append(_unit_view(task, row, state, people, vaults))
+        units.append(view)
     cutoff = when - timedelta(days=days)
     inactive = []
     for user_id, count in waiting_people.items():
@@ -200,6 +210,7 @@ def overview(db, *, inactive_days: Optional[int] = None, now=None) -> dict:
         "by_vault": sorted(by_vault.values(), key=lambda v: (v["name"] or "", v["vault_id"])),
         "by_person": sorted(by_person.values(), key=lambda p: (p["username"] or "", p["user_id"])),
         "inactive": {"days": days, "people": inactive},
+        "cannot_run": cannot_run,
         "states": list(STATES),
     }
 

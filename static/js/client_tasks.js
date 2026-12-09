@@ -43,8 +43,10 @@
  * (`blocks`) and, when it does not although it would, why (`dropped`): "update" (the app needs an update),
  * "failures" (it failed three times in a row) or "needs" (a need this person cannot meet here: a capability or a
  * version this app lacks, or an unlock they said they cannot do, ClientTasks.cannotMeet(id)). Nothing ever holds
- * the person for those. ClientTasks.retry() runs the list again, and ClientTasks.clear() forgets it all at a
- * sign-out.
+ * the person for those. An unlock they cannot do is also told to the server ("waiting" with the code
+ * "needs.unlocked-key"), which moves the task to the background for them and lists it for the administrators, so
+ * the next sign-in does not hold them either. ClientTasks.retry() runs the list again, and ClientTasks.clear()
+ * forgets it all at a sign-out.
  */
 'use strict';
 
@@ -225,6 +227,8 @@ const ClientTasks = (() => {
         // their yes, and that they cannot meet a task's need here.
         let answers = Object.create(null);
         let unmeetable = Object.create(null);
+        // The units as the last list gave them, by id.
+        let listedById = Object.create(null);
         // The last sign-in's or unlock's environment, for an answer or a retry on this page.
         let lastEnv = null;
 
@@ -246,7 +250,8 @@ const ClientTasks = (() => {
         function droppedWhy(v) {
             if (v.status === 'needs-update') return 'update';
             if (v.attempts >= MAX_FAILURES) return 'failures';
-            if (v.status === 'waiting' && (unmeetable[v.id] || !MEETABLE.includes(v.waitingFor))) return 'needs';
+            if (v.status === 'waiting' && (unmeetable[v.id] || !MEETABLE.includes(v.waitingFor)
+                || v.lastErrorCode === `needs.${v.waitingFor}`)) return 'needs';
             return null;
         }
 
@@ -449,6 +454,8 @@ const ClientTasks = (() => {
             const tasks = answer.data.tasks.filter((t) => t && typeof t.id === 'string');
             if (!tasks.length && !views.length) return;
             views = Array.from(tasks, viewOf);
+            listedById = Object.create(null);
+            for (const task of tasks) listedById[task.id] = task;
             notify();
             for (let i = 0; i < tasks.length; i++) {
                 const task = tasks[i];
@@ -537,13 +544,38 @@ const ClientTasks = (() => {
             return rerun('answer');
         }
 
+        // Tell the server the person cannot meet the unlock the task waits for: on the unit's lease, a "waiting"
+        // with the need's code. A refusal (another app holds the turn) is let go.
+        async function tellCannotMeet(env, view) {
+            const task = listedById[view.id];
+            if (!task) return;
+            const generation = task.scope === 'vault' ? task.generation : undefined;
+            const base = `/client-tasks/${encodeURIComponent(view.id)}`;
+            const leaseBody = { lease: null };
+            if (generation !== undefined) leaseBody.generation = generation;
+            const taken = await env.request('POST', `${base}/lease`, leaseBody);
+            if (!taken || taken.status !== 200 || !taken.data || typeof taken.data.lease !== 'string') return;
+            const body = { lease: taken.data.lease, state: 'waiting', error_code: `needs.${view.waitingFor}` };
+            if (generation !== undefined) body.generation = generation;
+            const answer = await env.request('POST', `${base}/progress`, body);
+            const t = answer && answer.status === 200 && answer.data && answer.data.task;
+            if (t && views.includes(view)) {
+                update(view, { mode: t.mode || view.mode, lastErrorCode: t.last_error_code || view.lastErrorCode });
+            }
+        }
+
         // The person cannot meet what the task waits for here (they cannot unlock): it never holds them on this
-        // page.
+        // page, and the server is told, so the next sign-in does not hold them either.
         function cannotMeet(id) {
             const view = find(id);
-            if (!view || unmeetable[id]) return;
+            if (!view || unmeetable[id]) return Promise.resolve();
             unmeetable[id] = true;
             notify();
+            const env = lastEnv;
+            if (!env || !env.live() || view.status !== 'waiting' || view.waitingFor !== 'unlocked-key') {
+                return Promise.resolve();
+            }
+            return tellCannotMeet(env, view).catch(() => {});
         }
 
         function retry() {
@@ -556,6 +588,7 @@ const ClientTasks = (() => {
             views = [];
             answers = Object.create(null);
             unmeetable = Object.create(null);
+            listedById = Object.create(null);
             lastEnv = null;
             if (had) notify();
         }

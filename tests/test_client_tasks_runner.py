@@ -604,6 +604,34 @@ module.exports = async ({ ClientTasks, server }) => {
     assert (task["status"], task["lastErrorCode"]) == ("failed", "write.timeout")
 
 
+def test_a_person_who_cannot_unlock_tells_the_server_and_the_next_sign_in_does_not_hold_them(tmp_path):
+    out = _node(tmp_path, """
+module.exports = async ({ ClientTasks, server }) => {
+    const s = server({ tasks: [%s], progress: (id, body) => (body.state === 'waiting'
+        ? { status: 200, data: { cannot_meet: true, task: { state: 'waiting', mode: 'background',
+                                                             last_error_code: 'needs.unlocked-key' } } } : null) });
+    const runner = ClientTasks.createRunner({ handlers: [handler] });
+    await runner.at('sign-in', { request: s.request, unlocked: false });
+    await runner.cannotMeet('u1');
+    const told = runner.state().tasks[0];
+    const sent = s.requests.slice();
+    const again = server({ tasks: [%s] });
+    const next = ClientTasks.createRunner({ handlers: [handler] });
+    await next.at('sign-in', { request: again.request, unlocked: false });
+    return { told, sent, next: next.state().tasks[0], nextSent: again.requests.length };
+};
+""" % (_task(mode="blocking", needs=["unlocked-key"]),
+        _task(mode="background", needs=["unlocked-key"], state="waiting", last_error_code="needs.unlocked-key")))
+    r = out["result"]
+    assert _paths(r["sent"]) == ["GET /client-tasks/mine", "POST /client-tasks/u1/lease",
+                                 "POST /client-tasks/u1/progress"]
+    assert r["sent"][2][2] == {"lease": "L1", "state": "waiting", "error_code": "needs.unlocked-key"}
+    assert (r["told"]["blocks"], r["told"]["dropped"], r["told"]["mode"]) == (False, "needs", "background")
+    # Another page, at the next sign-in: the server's word, with nothing said on this page.
+    assert (r["next"]["status"], r["next"]["blocks"], r["next"]["dropped"]) == ("waiting", False, "needs")
+    assert r["nextSent"] == 1
+
+
 def test_a_sign_out_forgets_that_the_person_could_not_unlock(tmp_path):
     out = _node(tmp_path, """
 module.exports = async ({ ClientTasks, server }) => {

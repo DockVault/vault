@@ -361,7 +361,8 @@ def test_three_failures_in_a_row_move_a_blocking_task_to_the_background_and_the_
 # ----------------------------------------------------------------------------------- needs, and an older app
 
 
-def test_a_need_this_app_cannot_meet_never_holds_the_person_and_takes_no_lease(tmp_path, vault, tasks):
+def test_a_need_this_app_cannot_meet_never_holds_the_person_and_an_unlock_they_cannot_make_is_kept(tmp_path,
+                                                                                                     vault, tasks):
     w, clock, ada = vault
     made, stored = tasks
     cap = _start(w, made["cap"], user_id=ada)
@@ -370,7 +371,7 @@ def test_a_need_this_app_cannot_meet_never_holds_the_person_and_takes_no_lease(t
     const { runner, env } = make(ClientTasks, request, false);
     await runner.at('sign-in', env);
     out.after = seen(ClientTaskViews, runner);
-    runner.cannotMeet(runner.state().tasks.find((t) => t.key === 'test.dummy-unlock').id);
+    await runner.cannotMeet(runner.state().tasks.find((t) => t.key === 'test.dummy-unlock').id);
     out.cannot = seen(ClientTaskViews, runner);
 """, "needs")
     by = {t["key"]: t for t in out["after"]["tasks"]}
@@ -379,9 +380,13 @@ def test_a_need_this_app_cannot_meet_never_holds_the_person_and_takes_no_lease(t
     # An unlock the person can make holds them, until they say they cannot make it.
     assert by["test.dummy-unlock"]["blocks"] is True and out["after"]["view"] == "waiting"
     assert out["cannot"]["blocking"] is False and out["cannot"]["view"] is None
-    assert sent == ["GET /client-tasks/mine"]
-    for pid in (cap, unlock):
-        assert _row(w, pid)["state"] == "pending" and _row(w, pid)["lease_holder"] is None
+    # The capability takes no lease; the unlock they cannot make is told to the server, which keeps it.
+    assert sent == ["GET /client-tasks/mine", f"POST /client-tasks/{unlock}/lease",
+                    f"POST /client-tasks/{unlock}/progress"]
+    assert _row(w, cap)["state"] == "pending" and _row(w, cap)["lease_holder"] is None
+    row = _row(w, unlock)
+    assert (row["state"], row["mode"], row["last_error_code"], row["lease_holder"]) == (
+        "waiting", ct.BACKGROUND, "needs.unlocked-key", None)
 
 
 def test_a_task_this_app_has_no_handler_for_needs_an_update_and_is_never_reported(tmp_path, vault, tasks):
