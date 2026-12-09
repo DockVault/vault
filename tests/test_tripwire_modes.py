@@ -5,14 +5,17 @@ advanced setting that SETTINGS_LOCKED_KEYS can lock at its .env value. ``tripwir
 is not available in this release: the panel refuses it with the reason and records the attempt, a .env line that sets
 it stops the start, and a stored value of it is never in force. A change asks for the fixed step-up
 ``admin.detection.write`` through PUT /settings/managed/{key}, which a receipt for another action, no receipt and a
-temporary credential do not pass; the boot contract pairs that key with the route's guard. The setting is in the
-app's configuration, .env.example and dockvault.py alike. Offline, on a throwaway SQLite database.
+temporary credential do not pass; the boot contract pairs that key with the route's guard. A change is told to
+every administrator as one of what the detectors do, with its own notice and email. The setting is in the app's
+configuration, .env.example and dockvault.py alike. Offline, on a throwaway SQLite database.
 """
 import importlib.util
 import re
 import tempfile
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import sqlalchemy as sa
@@ -28,6 +31,7 @@ from app.api import api_server as api  # noqa: E402
 from app.api import managed_settings_router as routes  # noqa: E402
 from app.core import audit_catalog, fixed_step_up, otp_service, setting_changes, tripwire  # noqa: E402
 from app.core import audit_integrity  # noqa: E402
+from app.core import database  # noqa: E402
 from app.core import second_factor as sf  # noqa: E402
 from app.core import second_factor_actions as acts  # noqa: E402
 from app.core import second_factor_policy as pol  # noqa: E402
@@ -408,3 +412,65 @@ def test_the_records_page_draws_the_modes_in_their_group_as_a_choice():
     enum = script.split("if (row.kind === 'enum') {", 1)[1].split("return list;", 1)[0]
     assert "el('select', 'form-control retention-choice')" in enum and "row.choices" in enum
     assert "if (row.kind === 'enum') return field.value;" in script
+
+
+# --------------------------------------------------------------------------- telling the administrators
+
+@pytest.fixture
+def told(monkeypatch):
+    """Every active administrator (one), and what each is told: notices and emails as they would be sent."""
+    seen = {"notices": [], "emails": []}
+    admin = SimpleNamespace(id=uuid.uuid4(), email="alice@example.com", username="alice")
+
+    class Query:
+        def filter(self, *a):
+            return self
+
+        def all(self):
+            return [admin]
+
+    class Db:
+        def query(self, *a):
+            return Query()
+
+    @contextmanager
+    def ctx():
+        yield Db()
+
+    monkeypatch.setattr(database, "get_db_context", ctx)
+    monkeypatch.setattr(api, "_notify_users", lambda ids, ntype, title, body=None, target=None, **k: seen[
+        "notices"].append((ntype, title, body, target)))
+    monkeypatch.setattr(api, "_fire_action_email_bulk", lambda db, key, recipients, ctx=None: seen["emails"].append(
+        (key, recipients, ctx)))
+    return seen
+
+
+def test_a_change_of_a_mode_is_told_as_what_the_detectors_do(told):
+    setting_changes.announce(setting_changes.CHANGED_AT_ONCE, {"key": KEY, "old": "observe", "new": "off"}, "alice")
+    ((ntype, title, body, target),) = told["notices"]
+    assert (ntype, target) == ("detection_change", "#settings")
+    assert title == "What a detector does was changed"
+    assert body == "alice changed “Decoy value in a response” from observe to off."
+    ((key, recipients, ctx),) = told["emails"]
+    assert key == "detection_change" and recipients == [("alice@example.com", "alice")]
+    assert ctx["change"] == body and ctx["by"] == "alice"
+
+
+def test_the_other_kinds_are_told_as_before(told):
+    for key in ("webauthn_mode", "admin_access_networks", "audit_max_days"):
+        setting_changes.announce(setting_changes.CHANGED_AT_ONCE, {"key": key, "old": None, "new": None}, "bob")
+    assert [(n[0], n[3]) for n in told["notices"]] == [("sign_in_policy_change", "#settings/signin"),
+                                                       ("admin_access_change", "#settings/security"),
+                                                       ("retention_change", "#settings")]
+    assert [e[0] for e in told["emails"]] == ["sign_in_policy_change", "admin_access_change", "retention_change"]
+
+
+def test_the_email_is_a_system_email_that_carries_what_changed():
+    from app.core import email_actions
+    spec = email_actions.SPEC_BY_KEY["detection_change"]
+    assert (spec["category"], spec["name"]) == (email_actions.SYSTEM, "What the detectors do")
+    body = spec["default_body_html"]
+    for token in ("{{action.change}}", "{{action.when}}", "{{action.by}}"):
+        assert token in body
+    assert "Settings, Activity and records" in body and "how long records are kept" not in body
+    assert email_actions._fallback_body_if_missing_required_token(email_actions.SYSTEM, "<p>Hi</p>", spec) == body

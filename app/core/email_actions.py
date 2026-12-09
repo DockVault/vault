@@ -363,6 +363,21 @@ DEFAULT_TEMPLATES: dict[str, dict] = {
             "<p><small>Sent by {{vault.name}}.</small></p>"
         ),
     },
+    "detection_change": {
+        "name": "What the detectors do",
+        "subject": "A change to what the {{vault.name}} detectors do",
+        "body_html": (
+            "<h2>A change to what the detectors do</h2>"
+            "<p>Hi {{user.username}},</p>"
+            "<p>{{action.change}}</p>"
+            "<p>When: {{action.when}}</p>"
+            "<p>By: {{action.by}}</p>"
+            "<p>A detector that is off no longer records or reports what it watches for. If you did not expect "
+            "this, check Settings, Activity and records at once.</p>"
+            "<hr>"
+            "<p><small>Sent by {{vault.name}}.</small></p>"
+        ),
+    },
     "recorded_values_removal": {
         "name": "Removal of recorded values",
         "subject": "A removal of recorded values in the {{vault.name}} audit log",
@@ -502,6 +517,9 @@ _ACTION_META: tuple[tuple[str, str, str, str], ...] = (
      "Sent to every administrator when the networks or the host names the administration can be reached from are "
      "narrowed, changed or cleared in Settings, Security, or cleared by the server's operator from the host -- says "
      "what, when and by whom, and how the operator undoes it from the host.", SYSTEM),
+    ("detection_change", "What the detectors do",
+     "Sent to every administrator when what one of the vault's detectors does when it fires (off or observe) is "
+     "changed in Settings, Activity and records -- says what, when and by whom.", SYSTEM),
     ("recorded_values_removal", "Removal of recorded values",
      "Sent to every administrator when a removal of the values the audit log recorded under earlier "
      "recording levels is asked for, cancelled or completed — says what, when and by whom.", SYSTEM),
