@@ -55,6 +55,31 @@ def _audit(db, request, user, action: str, *, resource_id=None, details=None) ->
         pass
 
 
+def _nudge_room(db, room_id, also=()) -> None:
+    """Tell everyone in the room (and ``also``: someone who just left it) that its people changed, through its
+    General channel, so open pages read the room again. Best-effort."""
+    from app.core import chat
+    try:
+        general = rooms._general(db, rooms._uuid(room_id))
+        if general is None:
+            return
+        people = {str(i) for i in chat.member_ids(db, general.id)} | {str(i) for i in also}
+        chat.nudge(sorted(people), general.id, "members", seq=general.last_seq)
+    except Exception:  # noqa: BLE001 -- the pages catch up by themselves
+        pass
+
+
+def _nudge_channel(db, conv_id, actor, also=()) -> None:
+    from app.core import chat
+    try:
+        from app.core.models import ChatConversation
+        conv = db.get(ChatConversation, conv_id)
+        people = {str(i) for i in chat.member_ids(db, conv_id)} | {str(i) for i in also}
+        chat.nudge(sorted(people), conv_id, "members", seq=conv.last_seq if conv else None, actor=actor.id)
+    except Exception:  # noqa: BLE001 -- the pages catch up by themselves
+        pass
+
+
 def _view(db, user, room_id) -> dict:
     room, mine = rooms.find(db, user, room_id)
     return rooms.view(db, room, mine)
@@ -169,6 +194,7 @@ def add_member(room_id: str, body: NewMember, request: Request, current_user: Us
         _raise(exc)
     _audit(db, request, current_user, "room_member_added", resource_id=member.room_id,
            details={"target_user_id": str(member.user_id), "role": member.room_role, "external": member.side is not None})
+    _nudge_room(db, room_id)
     return {"members": rooms.members(db, current_user, room_id)}
 
 
@@ -190,6 +216,7 @@ def change_member(room_id: str, user_id: str, body: MemberChange, request: Reque
     _audit(db, request, current_user, "room_role_changed", resource_id=member.room_id,
            details={"target_user_id": str(member.user_id), "from_role": before[0], "to_role": member.room_role,
                     "overseer": bool(member.overseer)})
+    _nudge_room(db, room_id)
     return {"members": rooms.members(db, current_user, room_id)}
 
 
@@ -203,6 +230,7 @@ def remove_member(room_id: str, user_id: str, request: Request, current_user: Us
         removed, leaving = rooms.remove_member(db, current_user, room_id, user_id)
     except rooms.RoomError as exc:
         _raise(exc)
+    _nudge_room(db, room_id, also=[current_user.id if leaving else user_id])
     if leaving:
         _audit(db, request, current_user, "room_left", resource_id=room_id)
         return {"left": True}
@@ -252,3 +280,124 @@ def remove_allow(room_id: str, entry_id: str, request: Request, current_user: Us
     out = _view(db, current_user, room_id)
     out["no_longer_allowed"] = [str(s) for s in stranded]
     return out
+
+
+# --------------------------------------------------------------------------- channels
+
+@router.get("/rooms/{room_id}/channels")
+def list_channels(room_id: str, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """The room's channels the caller is in, as the chat lists conversations. Their messages are read and written
+    through the chat's routes (/chat/conversations/{id}/...), which only the channel's people reach."""
+    _ready(current_user)
+    try:
+        return {"channels": rooms.channels(db, current_user, room_id)}
+    except rooms.RoomError as exc:
+        _raise(exc)
+
+
+class NewChannel(BaseModel):
+    name: str = Field(..., max_length=2000)
+    people: list[str] = Field(default_factory=list, max_length=500)
+    internal_only: bool = False
+
+
+@router.post("/rooms/{room_id}/channels")
+def create_channel(room_id: str, body: NewChannel, request: Request, current_user: User = Depends(get_current_user),
+                   db: Session = Depends(get_db)):
+    """A private channel (the room's admins and managers)."""
+    _ready(current_user)
+    _charge(current_user, rooms.CHANGE_LIMIT)
+    try:
+        conv = rooms.create_channel(db, current_user, room_id, body.name, people=body.people,
+                                    internal_only=body.internal_only)
+    except rooms.RoomError as exc:
+        _raise(exc)
+    _audit(db, request, current_user, "room_channel_created", resource_id=room_id,
+           details={"conversation_id": str(conv.id), "internal_only": bool(conv.internal_only),
+                    "people": len(rooms.channel_member_ids(db, conv.id))})
+    _nudge_channel(db, conv.id, current_user)
+    return {"channels": rooms.channels(db, current_user, room_id)}
+
+
+class ChannelChange(BaseModel):
+    name: Optional[str] = Field(None, max_length=2000)
+    internal_only: Optional[bool] = None
+
+
+@router.patch("/rooms/{room_id}/channels/{channel_id}")
+def change_channel(room_id: str, channel_id: str, body: ChannelChange, request: Request,
+                   current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Rename a channel, or mark it internal-only or not."""
+    _ready(current_user)
+    _charge(current_user, rooms.CHANGE_LIMIT)
+    try:
+        before = rooms.find_channel(db, current_user, room_id, channel_id)[2].internal_only
+        conv = rooms.change_channel(db, current_user, room_id, channel_id, name=body.name,
+                                    internal_only=body.internal_only)
+    except rooms.RoomError as exc:
+        _raise(exc)
+    _audit(db, request, current_user, "room_channel_changed", resource_id=room_id,
+           details={"conversation_id": str(conv.id), "renamed": body.name is not None,
+                    "internal_only": bool(conv.internal_only), "was_internal_only": bool(before)})
+    _nudge_channel(db, conv.id, current_user)
+    return {"channels": rooms.channels(db, current_user, room_id)}
+
+
+class ChannelPeople(BaseModel):
+    people: list[str] = Field(..., max_length=500)
+
+
+@router.post("/rooms/{room_id}/channels/{channel_id}/members")
+def add_to_channel(room_id: str, channel_id: str, body: ChannelPeople, request: Request,
+                   current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Add people of the room to a private channel."""
+    _ready(current_user)
+    _charge(current_user, rooms.CHANGE_LIMIT)
+    try:
+        added = rooms.add_to_channel(db, current_user, room_id, channel_id, body.people)
+        _room, _mine, conv = rooms.find_channel(db, current_user, room_id, channel_id)
+    except rooms.RoomError as exc:
+        _raise(exc)
+    if added:
+        _audit(db, request, current_user, "room_channel_people_added", resource_id=room_id,
+               details={"conversation_id": str(conv.id), "added": len(added)})
+        _nudge_channel(db, conv.id, current_user)
+    return {"added": added}
+
+
+@router.delete("/rooms/{room_id}/channels/{channel_id}/members/{user_id}")
+def remove_from_channel(room_id: str, channel_id: str, user_id: str, request: Request,
+                        current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Take someone out of a private channel, or leave it."""
+    _ready(current_user)
+    _charge(current_user, rooms.CHANGE_LIMIT)
+    try:
+        _room, _mine, conv = rooms.find_channel(db, current_user, room_id, channel_id)
+        conv_id = conv.id
+        leaving = rooms.remove_from_channel(db, current_user, room_id, channel_id, user_id)
+    except rooms.RoomError as exc:
+        _raise(exc)
+    _audit(db, request, current_user, "room_channel_person_removed", resource_id=room_id,
+           details={"conversation_id": str(conv_id), "target_user_id": str(user_id), "left": leaving})
+    _nudge_channel(db, conv_id, current_user, also=[user_id])
+    return {"left": leaving}
+
+
+@router.delete("/rooms/{room_id}/channels/{channel_id}")
+def delete_channel(room_id: str, channel_id: str, request: Request, current_user: User = Depends(get_current_user),
+                   db: Session = Depends(get_db)):
+    """Delete a private channel and what was written in it (the room's admins)."""
+    _ready(current_user)
+    _charge(current_user, rooms.CHANGE_LIMIT)
+    try:
+        _room, _mine, conv = rooms.find_channel(db, current_user, room_id, channel_id)
+        conv_id = conv.id
+        people = rooms.channel_member_ids(db, conv_id)
+        rooms.delete_channel(db, current_user, room_id, channel_id)
+    except rooms.RoomError as exc:
+        _raise(exc)
+    _audit(db, request, current_user, "room_channel_deleted", resource_id=room_id,
+           details={"conversation_id": str(conv_id)})
+    from app.core import chat
+    chat.nudge([str(p) for p in people], conv_id, "members", actor=current_user.id)
+    return {"deleted": True}

@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 from app.api.user_management_api import get_current_user
 from app.core import chat
 from app.core import chat_settings as cs
+from app.core import rooms as rooms_core
 from app.core.database import get_db
 from app.core.models import User
 
@@ -36,6 +37,16 @@ def _ready(user) -> None:
         chat.require(user)
     except chat.ChatError as exc:
         _raise(exc)
+
+
+def _ready_in(user) -> None:
+    """For a route that names a conversation, a message or a file of one: a temporary credential and an inactive
+    account are refused here, and chat.membership decides the rest for the conversation named (the chat's rules for a
+    chat of the Chats page, the room's for a secure room's channel, which people from outside the vault may reach)."""
+    if getattr(user, "_is_temp_session", False):
+        raise HTTPException(status_code=403, detail="A temporary credential cannot use the chat.")
+    if not getattr(user, "is_active", False):
+        raise HTTPException(status_code=403, detail="This account is not active.")
 
 
 def _charge(user, limits) -> None:
@@ -206,7 +217,7 @@ def start_conversation(body: NewConversation, request: Request, current_user: Us
 @router.get("/chat/conversations/{conversation_id}")
 def get_conversation(conversation_id: uuid.UUID, current_user: User = Depends(get_current_user),
                      db: Session = Depends(get_db)):
-    _ready(current_user)
+    _ready_in(current_user)
     try:
         conv, member = chat.membership(db, conversation_id, current_user.id)
     except chat.ChatError as exc:
@@ -218,7 +229,7 @@ def get_conversation(conversation_id: uuid.UUID, current_user: User = Depends(ge
 def change_conversation(conversation_id: uuid.UUID, body: ConversationChange, request: Request,
                         current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """Rename a group (any member), or mute or unmute the conversation for the caller."""
-    _ready(current_user)
+    _ready_in(current_user)
     _charge(current_user, chat.CHANGE_LIMIT)
     try:
         if "title" in body.model_fields_set and body.title is not None:
@@ -236,7 +247,7 @@ def change_conversation(conversation_id: uuid.UUID, body: ConversationChange, re
 def add_people(conversation_id: uuid.UUID, body: People, request: Request,
                current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """Add people the caller may message to a group the caller owns."""
-    _ready(current_user)
+    _ready_in(current_user)
     _charge(current_user, chat.CREATE_LIMIT)
     try:
         added = chat.add_members(db, current_user, conversation_id, body.people)
@@ -252,7 +263,7 @@ def add_people(conversation_id: uuid.UUID, body: People, request: Request,
 def remove_person(conversation_id: uuid.UUID, user_id: uuid.UUID, request: Request,
                   current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """Remove someone from a group the caller owns (or leave it, for the caller's own id)."""
-    _ready(current_user)
+    _ready_in(current_user)
     _charge(current_user, chat.CHANGE_LIMIT)
     try:
         chat.membership(db, conversation_id, current_user.id)     # 404 for a conversation the caller is not in
@@ -269,7 +280,7 @@ def remove_person(conversation_id: uuid.UUID, user_id: uuid.UUID, request: Reque
 @router.post("/chat/conversations/{conversation_id}/leave")
 def leave_conversation(conversation_id: uuid.UUID, request: Request, current_user: User = Depends(get_current_user),
                        db: Session = Depends(get_db)):
-    _ready(current_user)
+    _ready_in(current_user)
     _charge(current_user, chat.CHANGE_LIMIT)
     try:
         chat.membership(db, conversation_id, current_user.id)
@@ -286,7 +297,7 @@ def leave_conversation(conversation_id: uuid.UUID, request: Request, current_use
 def clear_conversation(conversation_id: uuid.UUID, current_user: User = Depends(get_current_user),
                        db: Session = Depends(get_db)):
     """Delete the chat for the caller only: what was said so far is hidden from them."""
-    _ready(current_user)
+    _ready_in(current_user)
     _charge(current_user, chat.CHANGE_LIMIT)
     try:
         chat.clear_for_me(db, current_user, conversation_id)
@@ -301,7 +312,7 @@ def mark_read(conversation_id: uuid.UUID, body: dict, current_user: User = Depen
               db: Session = Depends(get_db)):
     """Mark the conversation read up to ``seq``. The others are told when read receipts are on; the caller's other
     sessions always are (their unread counts)."""
-    _ready(current_user)
+    _ready_in(current_user)
     _charge(current_user, chat.READ_LIMIT)
     try:
         seq, moved = chat.read_up_to(db, current_user, conversation_id, (body or {}).get("seq"))
@@ -317,11 +328,12 @@ def mark_read(conversation_id: uuid.UUID, body: dict, current_user: User = Depen
 def typing(conversation_id: uuid.UUID, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """Tell the others the caller is typing (nothing is stored). Ignored while typing indicators are off; refused, as
     sending is, to someone the caller may no longer message."""
-    _ready(current_user)
+    _ready_in(current_user)
     # Charged first: the reach check below reads the people rules, and is no cheaper for a refusal.
     _charge(current_user, chat.TYPING_LIMIT)
     try:
         conv, _member = chat.membership(db, conversation_id, current_user.id)
+        chat._room_open(db, conv)
         if conv.kind == chat.DIRECT:
             chat._still_reachable(db, current_user, conv.id)
     except chat.ChatError as exc:
@@ -361,7 +373,7 @@ def list_messages(conversation_id: uuid.UUID, before: Optional[int] = Query(None
                   after: Optional[int] = Query(None, ge=0), limit: int = Query(chat.PAGE_LIMIT, ge=1, le=chat.MAX_PAGE),
                   current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """A page of messages, oldest first: the newest, those before ``before``, or those after ``after``."""
-    _ready(current_user)
+    _ready_in(current_user)
     try:
         return chat.page(db, current_user, conversation_id, before=before, after=after, limit=limit)
     except chat.ChatError as exc:
@@ -382,7 +394,7 @@ def send_message(conversation_id: uuid.UUID, body: NewMessage, request: Request,
     """Write a message. With ``files`` (Standard vaults the caller may read; ``vault_passwords`` for those with a
     password), each other member gets a copy in their main vault's Shared folder, made just after the answer. A
     retry with the same ``client_id`` answers the message already written."""
-    _ready(current_user)
+    _ready_in(current_user)
     if body.client_id:
         # A retry of a message already written (its answer lost) is answered with it, before any charge or second
         # factor: it sends nothing new.
@@ -423,7 +435,7 @@ def send_message(conversation_id: uuid.UUID, body: NewMessage, request: Request,
 
 @router.get("/chat/messages/{message_id}")
 def get_message(message_id: uuid.UUID, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    _ready(current_user)
+    _ready_in(current_user)
     try:
         msg, _, _ = chat.get_message(db, current_user, message_id)
     except chat.ChatError as exc:
@@ -435,7 +447,7 @@ def get_message(message_id: uuid.UUID, current_user: User = Depends(get_current_
 def edit_message(message_id: uuid.UUID, body: MessageChange, current_user: User = Depends(get_current_user),
                  db: Session = Depends(get_db)):
     """Edit one's own message; it shows "edited" from then on."""
-    _ready(current_user)
+    _ready_in(current_user)
     _charge(current_user, chat.CHANGE_LIMIT)
     try:
         msg, conv = chat.edit(db, current_user, message_id, body.text)
@@ -450,7 +462,7 @@ def delete_message(message_id: uuid.UUID, body: MessageDelete, request: Request,
                    current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """``scope`` ``me``: hide the message from the caller only. ``everyone``: the sender deletes it for all; the
     others see that a message was deleted, and its text is removed from the server."""
-    _ready(current_user)
+    _ready_in(current_user)
     _charge(current_user, chat.CHANGE_LIMIT)
     try:
         msg, conv = chat.delete(db, current_user, message_id, body.scope)
@@ -471,7 +483,7 @@ def open_attachment(attachment_id: uuid.UUID, current_user: User = Depends(get_c
                     db: Session = Depends(get_db)):
     """Where the file of an attachment the caller holds is now (its vault, folder and file), to preview, download or
     show it; ``available`` false once it was deleted or moved to another vault."""
-    _ready(current_user)
+    _ready_in(current_user)
     try:
         return {"attachment": chat.open_attachment(db, current_user, attachment_id)}
     except chat.ChatError as exc:
@@ -481,8 +493,8 @@ def open_attachment(attachment_id: uuid.UUID, current_user: User = Depends(get_c
 @router.get("/chat/unread")
 def unread(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """How many messages the caller has not read, in conversations they did not mute (the side menu's count)."""
-    if chat.refusal(current_user):
-        return {"unread": 0}
+    if chat.refusal(current_user) or rooms_core.is_external(current_user):
+        return {"unread": 0}    # someone from outside has no chats of their own (a room counts its channels itself)
     return {"unread": chat.unread_total(db, current_user)}
 
 

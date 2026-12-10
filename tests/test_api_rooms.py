@@ -159,3 +159,83 @@ def test_the_guest_maximum(room_of, people):
 def test_no_session_is_refused():
     for path in ("/rooms", "/rooms/config", f"/rooms/{uuid.uuid4()}"):
         assert ApiClient(BASE_URL).get(path).status_code == 401
+
+
+# --------------------------------------------------------------------------- channels
+
+def _texts(c, cid):
+    return [m["text"] for m in _ok(c.get(f"/chat/conversations/{cid}/messages"))["messages"] if m["kind"] == "text"]
+
+
+def test_channels_reach_their_people_and_people_from_outside_reach_nothing_else(room_of, people):
+    ada, ada_u, room = room_of()
+    rid, general = room["id"], room["general_id"]
+    bob, bob_u = people("bob")
+    dom = _domain()
+    eve, eve_u = people("eve", role="external", domain=dom)
+    _ok(ada.post(f"/rooms/{rid}/allow", json={"kind": "domain", "value": dom}))
+    _ok(_add(ada, rid, bob_u["id"]))
+    _ok(_add(ada, rid, eve_u["id"], role="manager"))
+
+    # Everyone talks in General through the chat's own routes.
+    _ok(eve.post(f"/chat/conversations/{general}/messages", json={"text": "hello from outside"}))
+    assert _texts(bob, general) == ["hello from outside"]
+    assert _ok(bob.get(f"/rooms/{rid}"))["unread"] == 1
+    assert [c["id"] for c in _ok(eve.get(f"/rooms/{rid}/channels"))["channels"]] == [general]
+
+    # The Chats page stays closed to people from outside, and lists no channel for anyone.
+    for r in (eve.get("/chat/conversations"), eve.get("/chat/people", params={"q": "a"}),
+              eve.post("/chat/conversations", json={"people": [ada_u["id"]]})):
+        assert r.status_code == 403, (r.request.url, r.text)
+    assert _ok(eve.get("/chat/unread")) == {"unread": 0}
+    assert all(c["id"] != general for c in _ok(ada.get("/chat/conversations"))["conversations"])
+
+    # A private channel by the manager from outside; an internal-only one they never see.
+    made = _ok(eve.post(f"/rooms/{rid}/channels", json={"name": "Due diligence", "people": [bob_u["id"]]}))
+    dd = [c for c in made["channels"] if c["title"] == "Due diligence"][0]
+    assert dd["channel"] == "private" and dd["room_id"] == rid
+    assert eve.post(f"/rooms/{rid}/channels", json={"name": "x", "internal_only": True}).status_code == 403
+    staff = [c for c in _ok(ada.post(f"/rooms/{rid}/channels", json={"name": "Staff", "people": [bob_u["id"]],
+                                                                    "internal_only": True}))["channels"]
+             if c["title"] == "Staff"][0]
+    _ok(bob.post(f"/chat/conversations/{staff['id']}/messages", json={"text": "between us"}))
+    for r in (eve.get(f"/chat/conversations/{staff['id']}/messages"), eve.get(f"/chat/conversations/{staff['id']}"),
+              eve.post(f"/chat/conversations/{staff['id']}/messages", json={"text": "hi"}),
+              eve.patch(f"/rooms/{rid}/channels/{staff['id']}", json={"name": "x"})):
+        assert r.status_code == 404, (r.request.url, r.text)
+    assert all(c["id"] != staff["id"] for c in _ok(eve.get(f"/rooms/{rid}/channels"))["channels"])
+    r = ada.post(f"/rooms/{rid}/channels/{staff['id']}/members", json={"people": [eve_u["id"]]})
+    assert r.status_code == 403
+
+    # A channel is managed from its room, and takes no files from personal vaults.
+    assert ada.patch(f"/chat/conversations/{dd['id']}", json={"title": "x"}).status_code == 409
+    assert ada.post(f"/chat/conversations/{dd['id']}/leave").status_code == 409
+    r = bob.post(f"/chat/conversations/{dd['id']}/messages",
+                 json={"text": "file", "files": [{"vault_id": str(uuid.uuid4()), "file_id": str(uuid.uuid4())}]})
+    assert r.status_code == 409
+
+    # Out of the room, out of every channel at once.
+    _ok(ada.delete(f"/rooms/{rid}/members/{eve_u['id']}"))
+    for cid in (general, dd["id"]):
+        assert eve.get(f"/chat/conversations/{cid}/messages").status_code == 404
+        assert eve.post(f"/chat/conversations/{cid}/messages", json={"text": "still here?"}).status_code == 404
+
+
+def test_channel_people_and_deleting_a_channel(room_of, people):
+    ada, _, room = room_of()
+    rid = room["id"]
+    bob, bob_u = people("bob")
+    cy, cy_u = people("cy")
+    for u in (bob_u, cy_u):
+        _ok(_add(ada, rid, u["id"]))
+    ch = [c for c in _ok(ada.post(f"/rooms/{rid}/channels", json={"name": "Deal"}))["channels"]
+          if c["title"] == "Deal"][0]
+    assert bob.get(f"/chat/conversations/{ch['id']}/messages").status_code == 404
+    assert _ok(ada.post(f"/rooms/{rid}/channels/{ch['id']}/members", json={"people": [bob_u["id"]]}))["added"] == [bob_u["id"]]
+    _ok(bob.post(f"/chat/conversations/{ch['id']}/messages", json={"text": "in"}))
+    assert bob.delete(f"/rooms/{rid}/channels/{ch['id']}/members/{bob_u['id']}").json() == {"left": True}
+    assert bob.get(f"/chat/conversations/{ch['id']}/messages").status_code == 404
+    assert ada.delete(f"/rooms/{rid}/channels/{room['general_id']}").status_code == 409
+    assert cy.delete(f"/rooms/{rid}/channels/{ch['id']}").status_code == 404     # not in it
+    _ok(ada.delete(f"/rooms/{rid}/channels/{ch['id']}"))
+    assert ada.get(f"/chat/conversations/{ch['id']}/messages").status_code == 404

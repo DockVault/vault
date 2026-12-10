@@ -290,6 +290,9 @@ _IDENTIFIER_KEYS = (
     # secure rooms: a room's guest maximum, whether a person added is from outside, the overseer mark a member was
     # given, and a domain let in (an address let in is recorded as "email")
     "maximum", "external", "overseer", "domain",
+    # a room's channel: its conversation's id, whether it is internal-only (and was), whether it was renamed, and
+    # whether the person taken out of it left by themselves
+    "conversation_id", "internal_only", "was_internal_only", "renamed", "left",
 )
 
 DETAIL_KEYS: Dict[str, str] = {key: IDENTIFIER for key in _IDENTIFIER_KEYS}

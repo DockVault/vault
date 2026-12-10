@@ -32150,6 +32150,13 @@ END $$;""",
             "CREATE INDEX IF NOT EXISTS ix_users_admin_run_id ON users (admin_run_id) WHERE admin_run_id IS NOT NULL",
             # Whether others in the chat see when the person is online (NULL: yes; app/core/chat_presence.py).
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS chat_show_online BOOLEAN",
+            # A secure room's channels are chats of the room (app/core/rooms.py); a database made by an earlier build
+            # of the chat has the table without these. Nullable: NULL is a chat of the Chats page.
+            "ALTER TABLE chat_conversations ADD COLUMN IF NOT EXISTS room_id UUID REFERENCES rooms(id) ON DELETE CASCADE",
+            "ALTER TABLE chat_conversations ADD COLUMN IF NOT EXISTS channel VARCHAR(16)",
+            "ALTER TABLE chat_conversations ADD COLUMN IF NOT EXISTS internal_only BOOLEAN",
+            "CREATE INDEX IF NOT EXISTS ix_chat_conversations_room_id ON chat_conversations (room_id)",
+            "ALTER TABLE chat_members ADD COLUMN IF NOT EXISTS by_role BOOLEAN",
             # Email becomes optional. This ALTER is what makes an UPGRADED install match a fresh
             # one: create_all() only ever creates tables, so without this line the model would say
             # nullable while every existing deployment kept NOT NULL -- and creating an email-less

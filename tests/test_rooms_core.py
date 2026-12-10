@@ -441,3 +441,227 @@ def test_the_settings_are_registered_on_the_chat_page():
         assert spec.page == "chat" and spec.group == "rooms" and spec.since
     assert reg.spec_for(rs.ENABLED).default is True
     assert reg.spec_for(rs.CREATORS).choices == rs.CREATORS_CHOICES
+
+
+# --------------------------------------------------------------------------- channels
+
+from app.core import chat  # noqa: E402
+
+
+def _seat(w, conv_id, who):
+    with w.factory() as db:
+        seat = db.get(m.ChatMember, (conv_id, who))
+        return None if seat is None else (bool(seat.by_role), int(seat.joined_seq or 0))
+
+
+def _general(w, rid):
+    with w.factory() as db:
+        return R._general(db, rid).id
+
+
+def _channel(w, rid, by, name="Due diligence", people=(), internal_only=False):
+    with w.factory() as db:
+        return R.create_channel(db, _me(db, by), rid, name, people=list(people), internal_only=internal_only).id
+
+
+def _say(w, conv_id, who, text="hello"):
+    with w.factory() as db:
+        return chat.post(db, _me(db, who), conv_id, text).message.seq
+
+
+def _chat_status(fn, *a, **kw):
+    with pytest.raises(chat.ChatError) as e:
+        fn(*a, **kw)
+    return e.value.status, e.value.detail
+
+
+@pytest.fixture
+def deal(place):
+    """A room by ada with acme.example and other.example let in, bob a member, eve a manager from acme."""
+    w = place
+    w.rid = _room(w)
+    _allow(w, w.rid, "domain", "acme.example")
+    _allow(w, w.rid, "domain", "other.example")
+    _add(w, w.rid, w.ada, w.bob)
+    _add(w, w.rid, w.ada, w.eve, R.MANAGER)
+    w.general = _general(w, w.rid)
+    return w
+
+
+def test_everyone_in_the_room_is_in_general_from_when_they_joined(deal):
+    w = deal
+    assert _seat(w, w.general, w.ada) is not None and _seat(w, w.general, w.eve) is not None
+    first = _say(w, w.general, w.ada, "before erin")
+    _add(w, w.rid, w.ada, w.erin)
+    assert _seat(w, w.general, w.erin)[1] >= first             # sees from when they joined
+    with w.factory() as db:
+        texts = [msg["text"] for msg in chat.page(db, _me(db, w.erin), w.general)["messages"] if msg["kind"] == "text"]
+        assert "before erin" not in texts
+        lines = [msg["system"]["event"] for msg in chat.page(db, _me(db, w.ada), w.general)["messages"]
+                 if msg["kind"] == "system"]
+        assert lines.count("added") == 3
+    with w.factory() as db:
+        R.remove_member(db, _me(db, w.erin), w.rid, w.erin)
+    assert _seat(w, w.general, w.erin) is None
+
+
+def test_a_private_channel_holds_its_people_and_the_rooms_admins_and_overseers(deal):
+    w = deal
+    _add(w, w.rid, w.ada, w.olga)
+    cid = _channel(w, w.rid, w.eve, people=[w.erin])              # erin is not in the room: not added
+    assert _seat(w, cid, w.eve) == (False, 0)
+    assert _seat(w, cid, w.ada) == (True, 0)                     # the admin, by role, from its start
+    assert _seat(w, cid, w.bob) is None and _seat(w, cid, w.olga) is None and _seat(w, cid, w.erin) is None
+    with w.factory() as db:
+        assert _chat_status(chat.page, db, _me(db, w.bob), cid) == (404, chat.NOT_FOUND)
+        assert [c["id"] for c in R.channels(db, _me(db, w.bob), w.rid)] == [str(w.general)]
+        R.set_role(db, _me(db, w.ada), w.rid, w.olga, role=R.MANAGER, overseer=True)
+    assert _seat(w, cid, w.olga) == (True, 0)                    # an overseer, from outside: by role
+    with w.factory() as db:
+        R.set_role(db, _me(db, w.ada), w.rid, w.olga, role=R.MEMBER)
+    assert _seat(w, cid, w.olga) is None                         # the role went, and the seat with it
+    with w.factory() as db:
+        R.add_to_channel(db, _me(db, w.eve), w.rid, cid, [w.bob])
+        R.set_role(db, _me(db, w.ada), w.rid, w.bob, role=R.ADMIN)
+        R.set_role(db, _me(db, w.ada), w.rid, w.bob, role=R.MEMBER)
+    assert _seat(w, cid, w.bob) == (False, _seat(w, cid, w.bob)[1])   # added by someone: stays
+
+
+def test_an_internal_only_channel_never_reaches_anyone_from_outside(deal):
+    w = deal
+    with w.factory() as db:
+        assert _status(R.create_channel, db, _me(db, w.eve), w.rid, "ours", internal_only=True)[0] == 403
+        assert _status(R.create_channel, db, _me(db, w.ada), w.rid, "ours", people=[w.eve],
+                       internal_only=True)[0] == 403
+        R.set_role(db, _me(db, w.ada), w.rid, w.eve, role=R.MANAGER, overseer=True)
+    cid = _channel(w, w.rid, w.ada, "Internal", people=[w.bob], internal_only=True)
+    assert _seat(w, cid, w.bob) is not None and _seat(w, cid, w.eve) is None   # an overseer from outside: no
+    with w.factory() as db:
+        eve = _me(db, w.eve)
+        assert _status(R.find_channel, db, eve, w.rid, cid) == (404, R.CHANNEL_NOT_FOUND)
+        assert _status(R.add_to_channel, db, _me(db, w.ada), w.rid, cid, [w.eve])[0] == 403
+        # A seat planted by hand still opens nothing: the chat's gate asks the room.
+        db.add(m.ChatMember(conversation_id=cid, user_id=w.eve, place="member"))
+        db.commit()
+        assert _chat_status(chat.page, db, eve, cid) == (404, chat.NOT_FOUND)
+        assert _chat_status(chat.post, db, eve, cid, "let me in") == (404, chat.NOT_FOUND)
+    open_ = _channel(w, w.rid, w.ada, "Open")
+    with w.factory() as db:
+        R.add_to_channel(db, _me(db, w.ada), w.rid, open_, [w.eve])
+        assert _status(R.change_channel, db, _me(db, w.ada), w.rid, open_, internal_only=True) == (
+            409, "People from outside this vault are in this channel; remove them first.")
+        assert _status(R.change_channel, db, _me(db, w.eve), w.rid, open_, internal_only=True)[0] == 403
+        assert _status(R.change_channel, db, _me(db, w.ada), w.rid, w.general, internal_only=True)[0] == 409
+
+
+def test_people_from_outside_talk_in_their_rooms_channels_and_nowhere_else(deal):
+    w = deal
+    seq = _say(w, w.general, w.eve, "hello from acme")
+    with w.factory() as db:
+        eve = _me(db, w.eve)
+        assert [msg["text"] for msg in chat.page(db, _me(db, w.bob), w.general)["messages"]
+                if msg["kind"] == "text"] == ["hello from acme"]
+        # An ordinary chat: never, even with a seat planted by hand.
+        conv = chat.create_group(db, _me(db, w.ada), "staff", [str(w.bob)])
+        db.add(m.ChatMember(conversation_id=conv.id, user_id=w.eve, place="member"))
+        db.commit()
+        assert _chat_status(chat.page, db, eve, conv.id) == (404, chat.NOT_FOUND)
+        # The Chats page lists no channel; the room lists its own.
+        assert all(c["room_id"] is None for c in chat.list_for(db, _me(db, w.ada)))
+        assert [c["id"] for c in R.channels(db, eve, w.rid)] == [str(w.general)]
+        assert R.channels(db, eve, w.rid)[0]["channel"] == R.GENERAL
+        room, mine = R.find(db, _me(db, w.bob), w.rid)
+        assert R.view(db, room, mine)["unread"] == 1
+        # Out of the room, out of its channels: a planted seat opens nothing either.
+        R.remove_member(db, _me(db, w.ada), w.rid, w.eve)
+        db.add(m.ChatMember(conversation_id=w.general, user_id=w.eve, place="member"))
+        db.commit()
+        assert _chat_status(chat.page, db, eve, w.general) == (404, chat.NOT_FOUND)
+        assert _chat_status(chat.get_message, db, eve, chat.page(db, _me(db, w.bob), w.general)["messages"][-1]["id"])[0] == 404
+        w.values[rs.ENABLED] = False
+        assert _chat_status(chat.page, db, _me(db, w.bob), w.general)[0] == 403
+    assert seq > 0
+
+
+def test_a_channel_is_managed_from_its_room_and_takes_no_vault_files(deal):
+    w = deal
+    cid = _channel(w, w.rid, w.ada, people=[w.bob])
+    with w.factory() as db:
+        ada = _me(db, w.ada)
+        for call in (lambda: chat.rename(db, ada, cid, "x"), lambda: chat.add_members(db, ada, cid, [str(w.eve)]),
+                     lambda: chat.remove_member(db, ada, cid, w.bob), lambda: chat.leave(db, ada, cid)):
+            with pytest.raises(chat.ChatError) as e:
+                call()
+            assert e.value.status == 409
+        status, detail = _chat_status(chat.post, db, ada, cid, "see attached", files=[(str(uuid.uuid4()), str(uuid.uuid4()))])
+        assert status == 409 and "room's own vault" in detail
+
+
+def test_who_may_change_a_channels_people(deal):
+    w = deal
+    _add(w, w.rid, w.ada, w.erin)
+    _add(w, w.rid, w.ada, w.olga)
+    cid = _channel(w, w.rid, w.eve, people=[w.erin, w.olga, w.bob])
+    with w.factory() as db:
+        eve = _me(db, w.eve)
+        assert _status(R.remove_from_channel, db, eve, w.rid, cid, w.olga)[0] == 403     # another side
+        assert _status(R.remove_from_channel, db, eve, w.rid, cid, w.bob)[0] == 403      # the vault's own
+        assert _status(R.remove_from_channel, db, eve, w.rid, cid, w.ada)[0] == 409      # an admin, by role
+        assert R.remove_from_channel(db, eve, w.rid, cid, w.erin) is False
+        assert _status(R.remove_from_channel, db, _me(db, w.bob), w.rid, cid, w.olga)[0] == 403   # a member
+        assert R.remove_from_channel(db, _me(db, w.bob), w.rid, cid, w.bob) is True          # leaving
+        assert _status(R.remove_from_channel, db, eve, w.rid, w.general, w.eve)[0] == 409
+        assert _status(R.add_to_channel, db, eve, w.rid, w.general, [w.erin])[0] == 409
+        assert _status(R.add_to_channel, db, _me(db, w.bob), w.rid, cid, [w.bob])[0] == 404     # not in it now
+        assert _status(R.change_channel, db, eve, w.rid, w.general, name="x")[0] == 403
+        R.change_channel(db, eve, w.rid, cid, name="Renamed")
+        assert _status(R.delete_channel, db, eve, w.rid, cid)[0] == 403
+        assert _status(R.delete_channel, db, _me(db, w.ada), w.rid, w.general)[0] == 409
+        R.delete_channel(db, _me(db, w.ada), w.rid, cid)
+        assert db.get(m.ChatConversation, cid) is None
+        assert _status(R.find_channel, db, _me(db, w.ada), w.rid, cid)[0] == 404
+
+
+def test_a_channel_of_another_room_is_not_found(deal):
+    w = deal
+    other = _room(w, w.bob, "Other")
+    theirs = _general(w, other)
+    with w.factory() as db:
+        assert _status(R.find_channel, db, _me(db, w.ada), w.rid, theirs) == (404, R.CHANNEL_NOT_FOUND)
+        assert _status(R.add_to_channel, db, _me(db, w.ada), w.rid, theirs, [w.bob])[0] == 404
+
+
+def test_a_closed_rooms_channels_take_nothing_new(deal):
+    w = deal
+    cid = _channel(w, w.rid, w.ada, people=[w.bob])
+    with w.factory() as db:
+        mid = chat.post(db, _me(db, w.bob), cid, "earlier").message.id
+        room = db.get(m.Room, w.rid)
+        room.state = R.CLOSED
+        db.commit()
+        bob = _me(db, w.bob)
+        for call in (lambda: chat.post(db, bob, cid, "later"), lambda: chat.edit(db, bob, mid, "changed"),
+                     lambda: chat.delete(db, bob, mid, "everyone")):
+            with pytest.raises(chat.ChatError) as e:
+                call()
+            assert e.value.status == 409 and e.value.detail == R.READ_ONLY
+        assert [msg["text"] for msg in chat.page(db, bob, cid)["messages"] if msg["kind"] == "text"] == ["earlier"]
+        chat.delete(db, bob, mid, "me")                         # hiding for oneself is still one's own
+        for call in (lambda: R.create_channel(db, _me(db, w.ada), w.rid, "x"),
+                     lambda: R.add_to_channel(db, _me(db, w.ada), w.rid, cid, [w.eve]),
+                     lambda: R.remove_from_channel(db, bob, w.rid, cid, w.bob)):
+            with pytest.raises(R.RoomError) as e:
+                call()
+            assert e.value.status == 409
+
+
+def test_an_account_made_external_leaves_the_internal_only_channels_at_the_next_change(deal):
+    w = deal
+    cid = _channel(w, w.rid, w.ada, "Internal", people=[w.bob], internal_only=True)
+    with w.factory() as db:
+        bob = _me(db, w.bob)
+        bob.role = m.RoleEnum.EXTERNAL          # an administrator changed the account
+        db.commit()
+        assert _chat_status(chat.page, db, _me(db, w.bob), cid) == (404, chat.NOT_FOUND)   # the gate, at once
+        R.set_role(db, _me(db, w.ada), w.rid, w.bob, role=R.MEMBER)                       # any change of theirs
+    assert _seat(w, cid, w.bob) is None

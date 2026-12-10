@@ -376,6 +376,9 @@ def create(db, me, name):
     db.add(room)
     db.flush()
     db.add(RoomMember(room_id=room.id, user_id=me.id, room_role=ADMIN, invited_by=None))
+    db.flush()
+    _make_general(db, room, me)
+    _sync(db, room.id, me.id)
     db.commit()
     return room
 
@@ -431,6 +434,8 @@ def view(db, room, mine) -> dict:
         "members": db.query(RoomMember).filter(RoomMember.room_id == room.id).count(),
         "guests": guests,
         "guest_maximum": guest_maximum(room),
+        "general_id": str(general.id) if (general := _general(db, room.id)) is not None else None,
+        "unread": _unread(db, room.id, mine.user_id),
     }
     if mine.room_role in (ADMIN, MANAGER):
         out["allow"] = [{"id": str(e.id), "kind": e.kind, "value": e.value} for e in allow_entries(db, room.id)]
@@ -438,6 +443,16 @@ def view(db, room, mine) -> dict:
         out["own_guest_maximum"] = room.max_guests
         out["plan_guest_maximum"] = _ceiling("plan_max_guests_per_room")
     return out
+
+
+def _unread(db, room_id, user_id) -> int:
+    """New messages for ``user_id`` across the room's channels they are in and have not muted."""
+    from app.core import chat
+    from app.core.models import User
+    user = db.get(User, user_id)
+    if user is None:
+        return 0
+    return sum(c["unread"] for c in chat.list_for(db, user, room_id=room_id) if not c["muted"])
 
 
 def members(db, me, room_id) -> list:
@@ -505,6 +520,9 @@ def add_member(db, me, room_id, user_id, *, role: str = MEMBER):
     member = RoomMember(room_id=room.id, user_id=target.id, room_role=role, invited_by=me.id,
                         side=domain_of(target.email) if outside else None)
     db.add(member)
+    db.flush()
+    _sync(db, room.id, target.id)
+    _general_line(db, room.id, me, "added", [target.id])
     db.commit()
     return member
 
@@ -545,6 +563,8 @@ def set_role(db, me, room_id, user_id, *, role: Optional[str] = None, overseer: 
     before = (member.room_role, bool(member.overseer))
     member.room_role = new_role
     member.overseer = new_overseer
+    db.flush()
+    _sync(db, room.id, target_id)
     db.commit()
     return member, before
 
@@ -576,5 +596,321 @@ def remove_member(db, me, room_id, user_id) -> tuple:
             raise RoomError(409, "A room keeps at least one admin. Make someone else admin first.")
     removed = {"role": member.room_role, "external": bool(user is not None and is_external(user))}
     db.delete(member)
+    db.flush()
+    _sync(db, room.id, target_id)
+    _general_line(db, room.id, me, "left" if leaving else "removed", [] if leaving else [target_id])
     db.commit()
     return removed, leaving
+
+
+# --------------------------------------------------------------------------- channels
+
+GENERAL = "general"
+PRIVATE = "private"
+GENERAL_NAME = "General"
+MAX_CHANNELS = 200
+CHANNEL_NOT_FOUND = "Channel not found."
+
+
+def _chat_error(exc) -> RoomError:
+    return RoomError(exc.status, exc.detail)
+
+
+def _channels(db, room_id) -> list:
+    from app.core.models import ChatConversation
+    return (db.query(ChatConversation).filter(ChatConversation.room_id == room_id)
+            .order_by(ChatConversation.created_at, ChatConversation.id).all())
+
+
+def _general(db, room_id):
+    from app.core.models import ChatConversation
+    return (db.query(ChatConversation)
+            .filter(ChatConversation.room_id == room_id, ChatConversation.channel == GENERAL).first())
+
+
+def _seat(db, conv_id, user_id):
+    from app.core.models import ChatMember
+    return db.get(ChatMember, (conv_id, user_id))
+
+
+def _by_role(member, user, conv) -> bool:
+    """Whether a room role puts ``user`` in channel ``conv``: a room's admins are in every channel, its overseers in
+    every one not internal-only (and nobody from outside the vault is an admin)."""
+    if member.room_role == ADMIN:
+        return True
+    return member.room_role == MANAGER and bool(member.overseer) and not conv.internal_only
+
+
+def _sync(db, room_id, user_id) -> None:
+    """Bring ``user_id``'s seats in the room's channels in line with their membership and role (the caller holds the
+    room's turn): out of every channel when out of the room; in General while in it; in each channel their role puts
+    them in, from its start; out of a channel their role no longer puts them in, unless someone added them to it. A
+    person from outside is taken out of an internal-only channel whatever put them there."""
+    from app.core.models import ChatMember, User
+    member = membership(db, room_id, user_id)
+    user = db.get(User, user_id)
+    for conv in _channels(db, room_id):
+        seat = _seat(db, conv.id, user_id)
+        if member is None or user is None or (conv.internal_only and is_external(user)):
+            if seat is not None:
+                db.delete(seat)
+            continue
+        if conv.channel == GENERAL:
+            if seat is None:
+                db.add(ChatMember(conversation_id=conv.id, user_id=user_id, place="member",
+                                  joined_seq=conv.last_seq or 0))
+            elif seat.by_role:
+                seat.by_role = None
+        elif _by_role(member, user, conv):
+            if seat is None:
+                db.add(ChatMember(conversation_id=conv.id, user_id=user_id, place="member", joined_seq=0,
+                                  by_role=True))
+        elif seat is not None and seat.by_role:
+            db.delete(seat)
+    db.flush()
+
+
+def _sync_channel(db, room_id, conv) -> None:
+    """Every member of the room whom their role puts in the new channel ``conv``."""
+    from app.core.models import RoomMember
+    for member in db.query(RoomMember).filter(RoomMember.room_id == room_id).all():
+        _sync(db, room_id, member.user_id)
+
+
+def _general_line(db, room_id, actor, event: str, targets) -> None:
+    """A line in the room's General channel: someone added, removed or leaving."""
+    from app.core import chat
+    general = _general(db, room_id)
+    if general is not None:
+        conv = chat._lock(db, general.id)
+        chat._system(db, conv, actor, event, targets=targets)
+
+
+def _make_general(db, room, me) -> None:
+    from app.core import chat
+    from app.core.models import ChatConversation
+    conv = ChatConversation(id=uuid.uuid4(), kind=chat.GROUP, created_by=me.id, room_id=room.id, channel=GENERAL,
+                            internal_only=False)
+    conv.enc_title = chat.seal(conv.id, GENERAL_NAME, "title")
+    db.add(conv)
+    db.flush()
+
+
+def find_channel(db, me, room_id, channel_id):
+    """``(room, my room membership, channel)`` for a channel ``me`` is in, of a room they are in. Not found, as for
+    no channel at all, for one of another room, one they are not in (a private channel is not known outside it),
+    and an internal-only one for someone from outside."""
+    from app.core.models import ChatConversation
+    room, mine = find(db, me, room_id)
+    try:
+        cid = _uuid(channel_id)
+    except RoomError:
+        raise RoomError(404, CHANNEL_NOT_FOUND)
+    conv = (db.query(ChatConversation)
+            .filter(ChatConversation.id == cid, ChatConversation.room_id == room.id).first())
+    if conv is None or (conv.internal_only and is_external(me)):
+        raise RoomError(404, CHANNEL_NOT_FOUND)
+    _need_seat(db, conv, me)
+    return room, mine, conv
+
+
+def channels(db, me, room_id) -> list:
+    """The room's channels ``me`` is in, as the chat lists conversations, newest first."""
+    from app.core import chat
+    room, _mine = find(db, me, room_id)
+    return chat.list_for(db, me, room_id=room.id)
+
+
+def _clean_channel_name(name) -> str:
+    from app.core import chat
+    try:
+        name = chat.clean_title(name)
+    except chat.ChatError as exc:
+        raise _chat_error(exc)
+    if not name:
+        raise RoomError(400, "A channel needs a name.")
+    return name
+
+
+def _room_people(db, room_id, ids) -> list:
+    """The accounts among ``ids`` that are in the room, as (room membership, user)."""
+    from app.core.models import RoomMember, User
+    wanted = set()
+    for i in ids or []:
+        try:
+            wanted.add(_uuid(i))
+        except RoomError:
+            raise RoomError(400, "That is not an account.")
+    if not wanted:
+        return []
+    return (db.query(RoomMember, User).join(User, User.id == RoomMember.user_id)
+            .filter(RoomMember.room_id == room_id, RoomMember.user_id.in_(wanted)).all())
+
+
+def create_channel(db, me, room_id, name, *, people=(), internal_only: bool = False):
+    """A private channel of the room (its admins and managers), with ``me`` and the room's people among ``people``.
+    An internal-only channel is made by the vault's own people only and never holds anyone from outside."""
+    from app.core import chat
+    from app.core.models import ChatConversation, ChatMember
+    room, mine = find(db, me, room_id)
+    _need_manager(mine)
+    _writable(room)
+    internal_only = bool(internal_only)
+    if internal_only and is_external(me):
+        raise RoomError(403, "Only people of this vault make internal-only channels.")
+    name = _clean_channel_name(name)
+    _turn(db, room.id)
+    if db.query(ChatConversation).filter(ChatConversation.room_id == room.id).count() >= MAX_CHANNELS:
+        raise RoomError(409, f"A room holds at most {MAX_CHANNELS} channels.")
+    chosen = _room_people(db, room.id, people)
+    if internal_only and any(is_external(u) for _m, u in chosen):
+        raise RoomError(403, "People from outside this vault are never in an internal-only channel.")
+    conv = ChatConversation(id=uuid.uuid4(), kind=chat.GROUP, created_by=me.id, room_id=room.id, channel=PRIVATE,
+                            internal_only=internal_only)
+    conv.enc_title = chat.seal(conv.id, name, "title")
+    db.add(conv)
+    db.flush()
+    db.add(ChatMember(conversation_id=conv.id, user_id=me.id, place="member"))
+    for _m, user in chosen:
+        if str(user.id) != str(me.id):
+            db.add(ChatMember(conversation_id=conv.id, user_id=user.id, place="member"))
+    db.flush()
+    chat._system(db, conv, me, "created", title=name)
+    _sync_channel(db, room.id, conv)
+    db.commit()
+    return conv
+
+
+def _need_seat(db, conv, me) -> None:
+    """``me`` is in the channel (a room's admins and overseers are in every one their role puts them in)."""
+    if _seat(db, conv.id, me.id) is None:
+        raise RoomError(404, CHANNEL_NOT_FOUND)
+
+
+def change_channel(db, me, room_id, channel_id, *, name=None, internal_only=None):
+    """Rename a channel (its admins and managers who are in it; General by the room's admins only), or mark it
+    internal-only or not (the vault's own admins and managers; never General, and never while someone from outside
+    is in it)."""
+    from app.core import chat
+    from app.core.models import ChatMember, User
+    room, mine, conv = find_channel(db, me, room_id, channel_id)
+    _need_manager(mine)
+    _writable(room)
+    _need_seat(db, conv, me)
+    if conv.channel == GENERAL and mine.room_role != ADMIN:
+        raise RoomError(403, "Only the room's admins change General.")
+    flip = internal_only is not None and bool(internal_only) != bool(conv.internal_only)
+    if flip and is_external(me):
+        raise RoomError(403, "Only people of this vault change whether a channel is internal-only.")
+    if flip and conv.channel == GENERAL:
+        raise RoomError(409, "General holds everyone in the room; it cannot be internal-only.")
+    name = _clean_channel_name(name) if name is not None else None
+    _turn(db, room.id)
+    conv = chat._lock(db, conv.id)
+    if flip and internal_only:
+        outside = (db.query(ChatMember.user_id).join(User, User.id == ChatMember.user_id)
+                   .filter(ChatMember.conversation_id == conv.id, User.role == _external_role()).count())
+        if outside:
+            raise RoomError(409, "People from outside this vault are in this channel; remove them first.")
+    if name is not None:
+        conv.enc_title = chat.seal(conv.id, name, "title")
+        chat._system(db, conv, me, "renamed", title=name)
+    if flip:
+        conv.internal_only = bool(internal_only)
+        db.flush()
+        _sync_channel(db, room.id, conv)
+    db.commit()
+    return conv
+
+
+def _external_role():
+    from app.core.models import RoleEnum
+    return RoleEnum.EXTERNAL
+
+
+def add_to_channel(db, me, room_id, channel_id, people) -> list:
+    """Add people of the room to a private channel (its admins and managers who are in it). Nobody from outside the
+    vault joins an internal-only channel. Returns the ids added."""
+    from app.core import chat
+    from app.core.models import ChatMember
+    room, mine, conv = find_channel(db, me, room_id, channel_id)
+    _need_manager(mine)
+    _writable(room)
+    _need_seat(db, conv, me)
+    if conv.channel == GENERAL:
+        raise RoomError(409, "Everyone in the room is in General.")
+    _turn(db, room.id)
+    conv = chat._lock(db, conv.id)
+    chosen = _room_people(db, room.id, people)
+    if not chosen:
+        raise RoomError(400, "Add people who are in the room.")
+    if conv.internal_only and any(is_external(u) for _m, u in chosen):
+        raise RoomError(403, "People from outside this vault are never in an internal-only channel.")
+    added = []
+    for _m, user in chosen:
+        seat = _seat(db, conv.id, user.id)
+        if seat is None:
+            db.add(ChatMember(conversation_id=conv.id, user_id=user.id, place="member", joined_seq=conv.last_seq or 0))
+            added.append(str(user.id))
+        elif seat.by_role:
+            seat.by_role = None         # now there because someone added them, whatever their role becomes
+    if not added:
+        db.commit()
+        return []
+    db.flush()
+    chat._system(db, conv, me, "added", targets=sorted(added))
+    db.commit()
+    return sorted(added)
+
+
+def remove_from_channel(db, me, room_id, channel_id, user_id) -> bool:
+    """Take someone out of a private channel, or leave it (``user_id`` is ``me``). Its admins and managers who are in
+    it remove others; a manager from outside removes only people from outside of their own side. Nobody leaves
+    General but by leaving the room, and the room's admins and overseers stay in the channels their role puts them
+    in. Returns whether ``me`` left."""
+    from app.core import chat
+    from app.core.models import User
+    room, mine, conv = find_channel(db, me, room_id, channel_id)
+    target_id = _uuid_or_400(user_id)
+    leaving = str(target_id) == str(me.id)
+    _writable(room)
+    _need_seat(db, conv, me)
+    if conv.channel == GENERAL:
+        raise RoomError(409, "Everyone in the room is in General; leave the room instead.")
+    if not leaving:
+        _need_manager(mine)
+    _turn(db, room.id)
+    conv = chat._lock(db, conv.id)
+    seat = _seat(db, conv.id, target_id)
+    if seat is None:
+        raise RoomError(404, "That person is not in the channel.")
+    target_member = membership(db, room.id, target_id)
+    user = db.get(User, target_id)
+    if target_member is not None and user is not None and _by_role(target_member, user, conv):
+        raise RoomError(409, "The room's admins and overseers are in every channel their role opens to them; "
+                             "change their role in the room instead.")
+    if not leaving and is_external(me):
+        if user is None or not is_external(user) or (target_member is not None and target_member.side != mine.side):
+            raise RoomError(403, "A manager from outside this vault removes only people from their own side.")
+    db.delete(seat)
+    db.flush()
+    chat._system(db, conv, me, "left" if leaving else "removed", targets=[] if leaving else [target_id])
+    db.commit()
+    return leaving
+
+
+def delete_channel(db, me, room_id, channel_id) -> None:
+    """Delete a private channel and what was written in it (the room's admins). General stays while the room does."""
+    room, mine, conv = find_channel(db, me, room_id, channel_id)
+    _need_admin(mine)
+    _writable(room)
+    if conv.channel == GENERAL:
+        raise RoomError(409, "General stays while the room does.")
+    _turn(db, room.id)
+    db.delete(conv)
+    db.commit()
+
+
+def channel_member_ids(db, conv_id) -> list:
+    from app.core import chat
+    return chat.member_ids(db, conv_id)

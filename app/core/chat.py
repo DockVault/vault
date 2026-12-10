@@ -324,7 +324,51 @@ def membership(db, conversation_id, me_id):
            .filter(ChatConversation.id == cid, ChatMember.user_id == me_id).first())
     if row is None:
         raise ChatError(404, NOT_FOUND)
+    _gate(db, row[0], me_id)
     return row[0], row[1]
+
+
+def _gate(db, conv, me_id) -> None:
+    """Who may reach a conversation they are a member of, decided here for every route that names one. A chat of the
+    Chats page: the chat's own rules (chat_enabled), and never an account from outside the vault. A secure room's
+    channel: secure rooms turned on, the person still in the room, and an internal-only channel never reached by
+    someone from outside the vault (app/core/rooms.py)."""
+    from app.core.models import RoleEnum, User
+    user = db.get(User, me_id)
+    if user is None:
+        raise ChatError(404, NOT_FOUND)
+    if conv.room_id is None:
+        if user.role == RoleEnum.EXTERNAL:
+            raise ChatError(404, NOT_FOUND)
+        why = refusal(user)
+        if why:
+            raise ChatError(403, why)
+        return
+    from app.core import rooms
+    why = rooms.refusal(user)
+    if why:
+        raise ChatError(403, why)
+    if rooms.membership(db, conv.room_id, user.id) is None:
+        raise ChatError(404, NOT_FOUND)
+    if conv.internal_only and user.role == RoleEnum.EXTERNAL:
+        raise ChatError(404, NOT_FOUND)
+
+
+def _room_open(db, conv) -> None:
+    """A closed room's channels take nothing new: no message, edit, deletion for everyone, typing or change."""
+    if conv.room_id is None:
+        return
+    from app.core import rooms
+    from app.core.models import Room
+    room = db.get(Room, conv.room_id)
+    if room is None or room.state != rooms.ACTIVE:
+        raise ChatError(409, rooms.READ_ONLY)
+
+
+def _not_a_channel(conv) -> None:
+    """A room's channel is managed from its room (app/core/rooms.py), never with a group's own controls."""
+    if conv.room_id is not None:
+        raise ChatError(409, "A channel's name and people are changed in its room.")
 
 
 def _lock(db, conversation_id):
@@ -454,6 +498,7 @@ def _stamp(db, conv, msg) -> None:
 
 def rename(db, me, conversation_id, title):
     conv, member = membership(db, conversation_id, me.id)
+    _not_a_channel(conv)
     if conv.kind != GROUP:
         raise ChatError(400, "Only a group has a name.")
     title = clean_title(title)
@@ -470,6 +515,7 @@ def add_members(db, me, conversation_id, people) -> list:
     """Add the people ``me`` may message among ``people`` to a group ``me`` owns; returns the ids added."""
     from app.core.models import ChatMember
     conv, member = membership(db, conversation_id, me.id)
+    _not_a_channel(conv)
     if conv.kind != GROUP:
         raise ChatError(400, "People can be added to a group only.")
     conv = _lock(db, conv.id)
@@ -510,6 +556,7 @@ def _require_owner(db, conv, me, refusal: str) -> None:
 def remove_member(db, me, conversation_id, user_id) -> None:
     from app.core.models import ChatMember
     conv, member = membership(db, conversation_id, me.id)
+    _not_a_channel(conv)
     if conv.kind != GROUP:
         raise ChatError(400, "People can be removed from a group only.")
     if str(user_id) == str(me.id):
@@ -528,6 +575,7 @@ def leave(db, me, conversation_id) -> None:
     """Leave a group. The last to leave deletes it; when its owner leaves, the longest-standing member owns it."""
     from app.core.models import ChatConversation, ChatMember
     conv, member = membership(db, conversation_id, me.id)
+    _not_a_channel(conv)
     if conv.kind != GROUP:
         raise ChatError(400, "You can leave a group only; delete the chat for yourself instead.")
     conv = _lock(db, conv.id)
@@ -613,17 +661,20 @@ def conversation_dict(db, me, conv, member, *, members=None, last=None, unread: 
             "last_seq": int(conv.last_seq or 0), "last_read_seq": int(member.last_read_seq or 0),
             "floor_seq": _floor(member), "unread": int(unread),
             "last_message_at": _iso(conv.last_message_at), "created_at": _iso(conv.created_at),
-            "last_message": last}
+            "last_message": last, "room_id": str(conv.room_id) if conv.room_id else None,
+            "channel": conv.channel, "internal_only": bool(conv.internal_only)}
 
 
-def list_for(db, me) -> list:
+def list_for(db, me, *, room_id=None) -> list:
     """``me``'s conversations, newest first, each with its members, last visible message and unread count. A
-    conversation ``me`` cleared leaves the list until something new is said in it."""
+    conversation ``me`` cleared leaves the list until something new is said in it. The Chats page's chats, or with
+    ``room_id`` that room's channels ``me`` is in (the caller has checked that ``me`` is in the room)."""
     from sqlalchemy import and_, func, or_, select
     from app.core.models import ChatConversation, ChatMember, ChatMessage, ChatMessageHide, User
     rows = (db.query(ChatConversation, ChatMember)
             .join(ChatMember, ChatMember.conversation_id == ChatConversation.id)
             .filter(ChatMember.user_id == me.id)
+            .filter(ChatConversation.room_id.is_(None) if room_id is None else ChatConversation.room_id == room_id)
             .filter(or_(ChatMember.cleared_at.is_(None), ChatConversation.last_seq > ChatMember.cleared_seq))
             .order_by(func.coalesce(ChatConversation.last_message_at, ChatConversation.created_at).desc())
             .limit(500).all())
@@ -862,6 +913,7 @@ def post(db, me, conversation_id, text, *, client_id=None, reply_to=None, files=
     written. The copies for the recipients are made afterwards (deliver_pending)."""
     from app.core.models import ChatMessage
     conv, member = membership(db, conversation_id, me.id)
+    _room_open(db, conv)
     limit = int(cs.value(cs.MAX_LENGTH))
     text = clean_text(text if text is not None else "", limit=limit)
     files = list(files or [])
@@ -946,6 +998,7 @@ def edit(db, me, message_id, text):
     message is not deleted, in the same statement, so an edit racing a delete for everyone never puts text back."""
     from app.core.models import ChatMessage
     msg, conv, member = get_message(db, me, message_id)
+    _room_open(db, conv)
     _editable(msg, me, cs.EDIT_WINDOW, cs.ALLOW_EDIT, "edit")
     if conv.kind == DIRECT:
         _still_reachable(db, me, conv.id)
@@ -983,6 +1036,7 @@ def delete(db, me, message_id, scope: str):
         raise ChatError(400, "scope is 'me' or 'everyone'.")
     if msg.kind == "system":
         raise ChatError(403, "A line the vault wrote cannot be deleted for everyone.")
+    _room_open(db, conv)
     _editable(msg, me, cs.DELETE_WINDOW, cs.ALLOW_DELETE_ALL, "delete")
     msg.enc_body = None
     msg.deleted_at = datetime.utcnow()
@@ -1051,6 +1105,8 @@ def _check_files(db, me, conv, files, passwords) -> list:
     from app.core import file_expiry
     from app.services.vault_service import VaultService
     from app.core.endpoint_permissions import endpoint_permission_denial
+    if conv.room_id is not None:
+        raise ChatError(409, "Files in a room are kept in the room's own vault, not sent from yours.")
     if not cs.value(cs.ATTACHMENTS):
         raise ChatError(403, "Sending files in messages is turned off on this vault.")
     if not _sharing_on(db):

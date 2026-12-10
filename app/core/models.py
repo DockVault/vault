@@ -2013,6 +2013,13 @@ class ChatConversation(Base):
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
     last_message_at = Column(DateTime, nullable=True)
     last_seq = Column(BigInteger, nullable=False, default=0, server_default='0')
+    # A secure room's channel (app/core/rooms.py): a group of the room ``room_id``, ``channel`` ``general`` (every
+    # member of the room) or ``private`` (chosen members), and ``internal_only`` when nobody from outside the vault may
+    # be in it. None for a chat of the Chats page. Nullable and added by the boot DDL as well, so a database made by
+    # an earlier build of the chat reads the table without them.
+    room_id = Column(UUID(as_uuid=True), ForeignKey('rooms.id', ondelete='CASCADE'), nullable=True, index=True)
+    channel = Column(String(16), nullable=True)
+    internal_only = Column(Boolean, nullable=True)
 
     __table_args__ = (
         CheckConstraint("kind IN ('direct', 'group')", name='ck_chat_conversation_kind'),
@@ -2038,6 +2045,10 @@ class ChatMember(Base):
     cleared_seq = Column(BigInteger, nullable=False, default=0, server_default='0')
     cleared_at = Column(DateTime, nullable=True)
     muted = Column(Boolean, nullable=False, default=False, server_default='false')
+    # In a secure room's channel: the person is in it because of their room role (a room's admins are in every
+    # channel, its overseers in every one not internal-only), not because someone added them. Such a membership
+    # follows the role and sees the channel from its start. NULL: false. Nullable and added by the boot DDL.
+    by_role = Column(Boolean, nullable=True)
 
     __table_args__ = (
         CheckConstraint("place IN ('owner', 'member')", name='ck_chat_member_place'),
