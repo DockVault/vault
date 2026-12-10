@@ -1,5 +1,5 @@
 """Each person's main vault (app/core/default_vault.py): GET /vaults/default answers it, made when missing, with its
-Shared and Downloads folders; or why the person has none. Registered before GET /vaults/{vault_id}, whose id would
+Shared folder; or why the person has none. Registered before GET /vaults/{vault_id}, whose id would
 not read "default"."""
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ router = APIRouter(tags=["Vaults"])
 @router.get("/vaults/default")
 def get_default_vault(request: Request, current_user: User = Depends(get_current_user),
                       db: Session = Depends(get_db)):
-    """The caller's main vault: ``{"available": true, "vault_id", "shared_folder_id", "downloads_folder_id"}``,
+    """The caller's main vault: ``{"available": true, "vault_id", "shared_folder_id"}``,
     made now the first time; or ``{"available": false, "reason", "detail"}`` when the caller may not have one (a
     zero-knowledge requirement, no room in their storage). A temporary credential is refused."""
     if getattr(current_user, "_is_temp_session", False):

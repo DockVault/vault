@@ -1303,33 +1303,6 @@ def open_attachment(db, me, attachment_id) -> dict:
     return out
 
 
-def keep_in_downloads(db, me, attachment_id) -> dict:
-    """Move the copy of a file sent to ``me`` from their Shared folder to their Downloads folder."""
-    from app.core import default_vault
-    from app.core.authorization import PermissionService
-    from app.services.vault_service import VaultService
-    info = open_attachment(db, me, attachment_id)
-    if not info.get("available") or info.get("sent"):
-        raise ChatError(400, "Only a file sent to you can be kept in Downloads.")
-    target = default_vault.find(db, me.id)
-    if target is None or str(target.vault_id) != info["vault_id"] or not target.downloads_folder_id:
-        raise ChatError(400, "This file is no longer in your main vault.")
-    if info.get("folder_id") == str(target.downloads_folder_id):
-        return info
-    service = VaultService(db, PermissionService(db))
-    from app.core.models import File
-    f = db.query(File).filter(File.id == uuid.UUID(info["file_id"])).first()
-    name = default_vault.free_name(db, target.vault_id, target.downloads_folder_id, f.original_name or f.name)
-    try:
-        if name != (f.original_name or f.name):
-            service.rename_file(f.id, name, me, target.vault_id)
-        service.move_file(f.id, me, target.vault_id, target.downloads_folder_id)
-    except Exception as exc:  # noqa: BLE001 -- told in words, the file stays where it was
-        db.rollback()
-        raise ChatError(409, f"The file could not be moved to Downloads ({type(exc).__name__}).")
-    return open_attachment(db, me, attachment_id)
-
-
 # --------------------------------------------------------------------------- the live part
 
 def nudge(user_ids, conversation_id, kind: str, *, seq: Optional[int] = None, actor=None,

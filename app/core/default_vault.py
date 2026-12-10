@@ -1,10 +1,9 @@
-"""Each person's main vault, and its two fixed folders.
+"""Each person's main vault, and its fixed Shared folder.
 
-Every person has one default vault, a Standard vault named "<first name> Vault", made the first time it is needed
-(GET /vaults/default, or a file sent to them in a chat). It holds two fixed folders: ``Shared``, where the copies of
-files people send them land (with who sent each, ``shared_items``), and ``Downloads``, a place to keep them. Neither
-folder can be renamed, moved or deleted, from the web or over SFTP (refusal_for_folder), and the default vault cannot
-be deleted (it can be renamed). The default vault is not counted against the person's vault limit: it is the one
+Every person has one default vault, a Standard vault named "<first name>'s Vault", made the first time it is needed
+(GET /vaults/default, or a file sent to them in a chat). It holds one fixed folder, ``Shared``, where the copies of
+files people send them land (with who sent each, ``shared_items``). The folder cannot be renamed, moved or deleted,
+from the web or over SFTP (refusal_for_folder), and the default vault cannot be deleted (it can be renamed). The default vault is not counted against the person's vault limit: it is the one
 vault the system gives everybody.
 
 No default vault is made where the person may not have a Standard vault (the deployment's types, or a
@@ -20,9 +19,8 @@ import uuid
 from typing import NamedTuple, Optional
 
 SHARED = "shared"
-DOWNLOADS = "downloads"
-ROLES = (SHARED, DOWNLOADS)
-FOLDER_NAMES = {SHARED: "Shared", DOWNLOADS: "Downloads"}
+ROLES = (SHARED,)
+FOLDER_NAMES = {SHARED: "Shared"}
 
 # Why a person has no default vault, as the answers name it.
 ZK_REQUIRED = "zero_knowledge_required"
@@ -48,7 +46,6 @@ class Unavailable(Exception):
 class Default(NamedTuple):
     vault_id: uuid.UUID
     shared_folder_id: Optional[uuid.UUID]
-    downloads_folder_id: Optional[uuid.UUID]
 
 
 _SPLIT = re.compile(r"[\s._@\-+]+")
@@ -74,7 +71,7 @@ def first_name(db, user) -> str:
 
 
 def vault_name(db, user) -> str:
-    return f"{first_name(db, user)} Vault"
+    return f"{first_name(db, user)}'s Vault"
 
 
 def find(db, user_id) -> Optional[Default]:
@@ -86,7 +83,7 @@ def find(db, user_id) -> Optional[Default]:
     if row is None:
         return None
     folders = {r.role: r.folder_id for r in db.query(SystemFolder).filter(SystemFolder.vault_id == row[0]).all()}
-    return Default(row[0], folders.get(SHARED), folders.get(DOWNLOADS))
+    return Default(row[0], folders.get(SHARED))
 
 
 def default_vault_ids(db, vault_ids=None) -> set:
@@ -157,7 +154,7 @@ def ensure(db, user) -> Default:
     """The person's default vault, made now when they have none. Raises Unavailable (with the reason) when they may
     not have one."""
     found = find(db, user.id)
-    if found is not None and found.shared_folder_id and found.downloads_folder_id:
+    if found is not None and found.shared_folder_id:
         return found
     from fastapi import HTTPException
     from app.api import api_server as api
@@ -206,7 +203,7 @@ def ensure(db, user) -> Default:
         found = find(db, user.id)
         if found is None:
             raise Unavailable(NOT_ALLOWED)
-    if not (found.shared_folder_id and found.downloads_folder_id):
+    if not found.shared_folder_id:
         _turn(db, user.id)
         service = VaultService(db, PermissionService(db))
         roles = {r.role for r in db.query(SystemFolder).filter(SystemFolder.vault_id == found.vault_id).all()}
@@ -260,5 +257,4 @@ def answer(db, user) -> dict:
     except Unavailable as why:
         return {"available": False, "reason": why.reason, "detail": str(why)}
     return {"available": True, "vault_id": str(found.vault_id),
-            "shared_folder_id": str(found.shared_folder_id) if found.shared_folder_id else None,
-            "downloads_folder_id": str(found.downloads_folder_id) if found.downloads_folder_id else None}
+            "shared_folder_id": str(found.shared_folder_id) if found.shared_folder_id else None}

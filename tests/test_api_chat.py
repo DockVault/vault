@@ -7,7 +7,7 @@
     folder, marked with who sent it, the same bytes as the original; the copy opened from the message (its vault,
     folder and file), and kept in Downloads; a vault's password asked for, a zero-knowledge vault's file refused, and
     the most files a message carries;
-  * the main vault: made once, named after its owner, its Shared and Downloads folders fixed (no rename, move or
+  * the main vault: made once, named after its owner, its Shared folder fixed (no rename, move or
     delete) and the vault itself never deleted;
   * a temporary credential and a request without a session are refused.
 """
@@ -177,9 +177,9 @@ def test_the_main_vault_is_made_once_with_its_two_fixed_folders(people):
     vaults = _ok(ada.get("/vaults"))
     main = [v for v in vaults if v["id"] == first["vault_id"]][0]
     assert main["is_default"] is True and main["type"] == "standard"
-    assert main["name"].endswith(" Vault")
+    assert main["name"].endswith("'s Vault")
     items = {i["name"]: i for i in _ok(ada.get(f"/vaults/{first['vault_id']}/files"))["items"]}
-    assert items["Shared"]["system_role"] == "shared" and items["Downloads"]["system_role"] == "downloads"
+    assert items["Shared"]["system_role"] == "shared" and "Downloads" not in items
     shared = first["shared_folder_id"]
     for r in (ada.post(f"/vaults/{first['vault_id']}/folders/{shared}/delete"),
               ada.delete(f"/vaults/{first['vault_id']}/folders/{shared}"),
@@ -187,7 +187,7 @@ def test_the_main_vault_is_made_once_with_its_two_fixed_folders(people):
               ada.patch(f"/vaults/{first['vault_id']}/files/{shared}", json={"name": "Mine"})):
         assert r.status_code in (403, 404, 405), (r.request.method, r.request.url, r.status_code, r.text)
     items = {i["name"] for i in _ok(ada.get(f"/vaults/{first['vault_id']}/files"))["items"]}
-    assert {"Shared", "Downloads"} <= items
+    assert "Shared" in items
     refused = ada.delete_vault(first["vault_id"])
     assert refused.status_code == 409, refused.text
     assert "main vault" in refused.json()["detail"]
@@ -233,12 +233,11 @@ def test_files_sent_arrive_in_the_recipients_shared_folder(people):
     assert row["shared_from"]["sender_id"] == ada_u["id"] and row["shared_from"]["via"] == "chat"
     assert row["shared_from"]["conversation_id"] == cid
 
-    # The sender opens their own original; the recipient keeps the copy in Downloads.
+    # The sender opens their own original; the recipient's copy is theirs alone.
     own = _ok(ada.get(f"/chat/attachments/{msg['files'][0]['id']}"))["attachment"]
     assert own["vault_id"] == vault["id"] and own["file_id"] == fid
     assert ada.get(f"/chat/attachments/{arrived['id']}").status_code == 404           # not ada's to open
-    kept = _ok(bob.post(f"/chat/attachments/{arrived['id']}/keep"))["attachment"]
-    assert kept["folder_id"] == main["downloads_folder_id"] and kept["folder_role"] == "downloads"
+    assert bob.post(f"/chat/attachments/{arrived['id']}/keep").status_code in (404, 405)   # no Downloads folder
     ada.delete_vault(vault["id"])
 
 

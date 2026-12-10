@@ -126,7 +126,6 @@ ROUTES = {
     "PATCH /chat/messages/{message_id}": USER,
     "POST /chat/messages/{message_id}/delete": USER,
     "GET /chat/attachments/{attachment_id}": USER,
-    "POST /chat/attachments/{attachment_id}/keep": USER,
     "GET /chat/unread": USER,
     "GET /vaults/default": USER,
     "GET /account/storage": USER,

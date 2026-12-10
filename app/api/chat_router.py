@@ -421,17 +421,6 @@ def open_attachment(attachment_id: uuid.UUID, current_user: User = Depends(get_c
         _raise(exc)
 
 
-@router.post("/chat/attachments/{attachment_id}/keep")
-def keep_attachment(attachment_id: uuid.UUID, current_user: User = Depends(get_current_user),
-                    db: Session = Depends(get_db)):
-    """Move the copy of a file sent to the caller from their Shared folder to their Downloads folder."""
-    _ready(current_user)
-    try:
-        return {"attachment": chat.keep_in_downloads(db, current_user, attachment_id)}
-    except chat.ChatError as exc:
-        _raise(exc)
-
-
 @router.get("/chat/unread")
 def unread(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """How many messages the caller has not read, in conversations they did not mute (the side menu's count)."""

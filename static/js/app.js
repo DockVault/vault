@@ -5318,7 +5318,7 @@ function renderVaults() {
                 <div class="vault-tile${locked ? ' vault-tile-locked' : ''}">${locked ? iconSvg('lock') : iconSvg('vault')}</div>
                 <div class="vault-card-main">
                     <h3 class="vault-name"><span class="zk-field" data-zk-field="name">${nameHtml}</span></h3>
-                    <span class="vault-badge ${isZk ? 'vault-badge-zk' : 'vault-badge-std'}">${iconSvg(isZk ? 'shield' : 'vault', 'icon-xs')}${isZk ? 'Zero-knowledge' : 'Standard'}</span>${vault.is_default ? ' <span class="vault-badge vault-badge-main" title="Your main vault: files sent to you arrive in its Shared folder. It cannot be deleted.">Main</span>' : ''}
+                    <span class="vault-badge ${isZk ? 'vault-badge-zk' : 'vault-badge-std'}">${iconSvg(isZk ? 'shield' : 'vault', 'icon-xs')}${isZk ? 'Zero-knowledge' : 'Standard'}</span>
                     <p class="vault-desc"><span class="zk-field${locked ? ' zk-hidden' : ''}" data-zk-field="desc">${descHtml}</span></p>
                     <div class="vault-meta">
                         ${hasFiles ? `<span>${iconSvg('folder', 'icon-sm')} <span class="zk-field${locked ? ' zk-hidden' : ''}" data-zk-field="files">${filesHtml}</span> ${filesLabel}</span>` : ''}
@@ -20229,12 +20229,12 @@ function _renderPdfNotInline(bodyEl) {
 // Range request, read at most TEXT_WINDOW_FETCH_BYTES, then cancel the rest so nothing more is
 // buffered. Shows the window in a <pre> with a note that it is truncated. A trailing multi-byte UTF-8
 // character that the byte window split is dropped by the lenient decoder rather than shown as junk.
-async function _renderTextWindow(bodyEl, fileId, fileName, fsize, headers) {
+async function _renderTextWindow(bodyEl, fileId, fileName, fsize, headers, vaultId) {
     const win = TEXT_WINDOW_FETCH_BYTES;
     const h = { ...headers, 'Range': `bytes=0-${win - 1}` };
     // The preview route: served inline and never cached, recorded as a preview, and open to a view-only
     // share's recipient when the share lets view-only recipients view files; otherwise every gate is a download's.
-    const resp = await fetch(`${API_BASE}/vaults/${state.currentVault.id}/files/${fileId}/preview`, { headers: h });
+    const resp = await fetch(`${API_BASE}/vaults/${vaultId || state.currentVault.id}/files/${fileId}/preview`, { headers: h });
     if (!resp.ok && resp.status !== 206) throw await _previewRefusal(resp);
     let got = 0;
     const chunks = [];
@@ -20287,7 +20287,7 @@ const RENDERABLE_PREVIEW_EXTS = new Set([
 // Build a raw-text preview with a "Render" toggle. Raw shows a <pre>; "Render" fetches the SERVER's
 // sanitized, CSP-locked document and shows it in a fully sandboxed iframe. The iframe is created
 // lazily on first Render and reused; toggling only flips which of {<pre>, <iframe>} is visible.
-function _buildRenderablePreview(fileId, fileName, pre, headers) {
+function _buildRenderablePreview(fileId, fileName, pre, headers, inVault) {
     const container = document.createElement('div');
     container.className = 'preview-render-container';
     const toolbar = document.createElement('div');
@@ -20298,7 +20298,7 @@ function _buildRenderablePreview(fileId, fileName, pre, headers) {
     toggle.textContent = 'Render';
     toolbar.appendChild(toggle);
     container.append(toolbar, pre);
-    const vaultId = state.currentVault && state.currentVault.id;
+    const vaultId = inVault || (state.currentVault && state.currentVault.id);
     let frame = null;
     let showing = 'raw';
     toggle.addEventListener('click', async () => {
@@ -20344,10 +20344,17 @@ function _buildRenderablePreview(fileId, fileName, pre, headers) {
     return container;
 }
 
-async function openFilePreview(fileId, fileName, mime) {
+// src: where the file is when it is not in the open vault (a file in a chat, static/js/chat.js): {vault: {id,
+// has_password, type}, password, size, download (a function, or null when there is none), go: {label, icon, run} (a
+// button beside Download that takes the person to the file)}. Without src the file is in the open vault.
+async function openFilePreview(fileId, fileName, mime, src) {
     const modal = document.getElementById('file-preview-modal');
     if (!modal) return;
+    const pv = (src && src.vault) || state.currentVault;
+    const pvPassword = src ? src.password : state.vaultPassword;
+    const mayDownload = src ? typeof src.download === 'function' : vaultCapAllowed('file.download');
     document.getElementById('file-preview-title').textContent = fileName;
+    _previewGoButton(src && src.go);
     const bodyEl = document.getElementById('file-preview-body');
     // Clear the image-only sizing up front so the spinner, an error (incl. a fetch/decrypt
     // failure before the branch), and any non-image preview size to content, not a tall box.
@@ -20360,11 +20367,11 @@ async function openFilePreview(fileId, fileName, mime) {
         // Offered only when a download would be allowed (a view-only share recipient, or a scoped credential
         // without the download capability, never downloads through the download route; a preview still sends the
         // file, and a view-only recipient previews only when the share lets view-only recipients view files).
-        dlBtn.style.display = vaultCapAllowed('file.download') ? '' : 'none';
-        dlBtn.onclick = () => downloadFile(fileId, fileName);
+        dlBtn.style.display = mayDownload ? '' : 'none';
+        dlBtn.onclick = src ? () => src.download() : () => downloadFile(fileId, fileName);
     }
     modal.classList.add('active');
-    if (viaShareNoPreview()) {
+    if (viaShareNoPreview(pv)) {
         const note = document.createElement('div');
         note.className = 'alert alert-info';
         note.textContent = PREVIEW_NOT_SHARED;
@@ -20374,7 +20381,7 @@ async function openFilePreview(fileId, fileName, mime) {
 
     try {
         const headers = { 'Authorization': `Bearer ${authToken}` };
-        if (state.currentVault.has_password && state.vaultPassword) headers['X-Vault-Password'] = state.vaultPassword;
+        if (pv.has_password && pvPassword) headers['X-Vault-Password'] = pvPassword;
 
         // Bound memory BEFORE fetching the body. Type + size come from the listing meta + name/MIME,
         // so we can decide without loading anything: a large media/image/PDF is refused for inline
@@ -20382,7 +20389,7 @@ async function openFilePreview(fileId, fileName, mime) {
         // vault is previewed from just its first window via a Range request. ZK content is decrypted
         // end-to-end in the browser, so a windowed range can't apply there -- ZK keeps the whole-blob
         // path (its own size guard is the <2MB text check below).
-        const _meta = (state.currentFiles || []).find(i => i.id === fileId);
+        const _meta = src ? { size: src.size } : (state.currentFiles || []).find(i => i.id === fileId);
         const _fsize = _meta ? (_meta.size || 0) : 0;
         const _ext0 = (fileName.split('.').pop() || '').toLowerCase();
         const _mt0 = (mime || '').toLowerCase();
@@ -20398,8 +20405,8 @@ async function openFilePreview(fileId, fileName, mime) {
             return;
         }
         const _isTextish = !_previewNeverText(_mt0) && (_mt0.startsWith('text/') || WINDOWABLE_TEXT_EXTS.has(_ext0));
-        if (_isTextish && _fsize > TEXT_PREVIEW_WINDOW_BYTES && !isZkVault(state.currentVault)) {
-            await _renderTextWindow(bodyEl, fileId, fileName, _fsize, headers);
+        if (_isTextish && _fsize > TEXT_PREVIEW_WINDOW_BYTES && !isZkVault(pv)) {
+            await _renderTextWindow(bodyEl, fileId, fileName, _fsize, headers, pv.id);
             return;
         }
         // A file the text window above did not take, of a type nothing would be shown of: say so without fetching
@@ -20417,15 +20424,15 @@ async function openFilePreview(fileId, fileName, mime) {
         // The preview route: served inline and never cached, recorded as a preview, and open to a view-only
         // share's recipient when the share lets view-only recipients view files; otherwise every gate is a
         // download's.
-        const resp = await fetch(`${API_BASE}/vaults/${state.currentVault.id}/files/${fileId}/preview`, { headers });
+        const resp = await fetch(`${API_BASE}/vaults/${pv.id}/files/${fileId}/preview`, { headers });
         if (!resp.ok) throw await _previewRefusal(resp);
         // Zero-knowledge vault: decrypt the ciphertext in-browser before rendering, reading from
         // the body rather than a materialised copy. Preview needs the whole plaintext in the end
         // -- it becomes an object URL for an image or a video element -- but it does not need the
         // ciphertext and the plaintext to exist as whole buffers on the way there, and a video is
         // exactly the size where that matters.
-        let blob = isZkVault(state.currentVault)
-            ? await zkMaybeDecryptResponse(resp, state.currentVault,
+        let blob = isZkVault(pv)
+            ? await zkMaybeDecryptResponse(resp, pv,
                 zkFileKeyVersion(fileId), fileId)
             : await resp.blob();
 
@@ -20452,8 +20459,8 @@ async function openFilePreview(fileId, fileName, mime) {
             // ciphertext), so it stays raw text there.
             // The rendered document comes from the download path, so it is offered only where a download is
             // allowed (a view-only share recipient keeps the raw text).
-            if (RENDERABLE_PREVIEW_EXTS.has(ext) && !isZkVault(state.currentVault) && vaultCapAllowed('file.download')) {
-                bodyEl.replaceChildren(_buildRenderablePreview(fileId, fileName, pre, headers));
+            if (RENDERABLE_PREVIEW_EXTS.has(ext) && !isZkVault(pv) && mayDownload) {
+                bodyEl.replaceChildren(_buildRenderablePreview(fileId, fileName, pre, headers, pv.id));
             } else {
                 bodyEl.replaceChildren(pre);
             }
@@ -20517,7 +20524,31 @@ async function openFilePreview(fileId, fileName, mime) {
     }
 }
 
+// The button beside Download that takes the person to the file (a file opened from a chat: "Show in Shared"), or
+// none. go: {label, icon, run}.
+function _previewGoButton(go) {
+    const old = document.getElementById('file-preview-go');
+    if (old) old.remove();
+    if (!go) return;
+    const dl = document.getElementById('file-preview-download');
+    if (!dl) return;
+    const b = document.createElement('button');
+    b.id = 'file-preview-go';
+    b.type = 'button';
+    b.className = 'btn btn-sm btn-primary';
+    b.innerHTML = iconSvg(go.icon || 'folder', 'icon-sm');
+    b.appendChild(document.createTextNode(' ' + go.label));
+    b.addEventListener('click', () => {
+        const modal = document.getElementById('file-preview-modal');
+        if (modal) modal.classList.remove('active');
+        closeFilePreview();
+        go.run();
+    });
+    dl.parentNode.insertBefore(b, dl);
+}
+
 function closeFilePreview() {
+    _previewGoButton(null);
     if (_previewUrl) { URL.revokeObjectURL(_previewUrl); _previewUrl = null; }
     // Drop what the preview drew too: an SVG's data: address is a copy of the whole file, and a
     // video would otherwise keep playing behind the closed dialog.

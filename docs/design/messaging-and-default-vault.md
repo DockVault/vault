@@ -19,9 +19,9 @@ does). Files can be picked across folders and vaults, up to the administrator's 
 message. Zero-knowledge vaults are listed but cannot be opened from the picker yet: the server cannot read their
 files, so it cannot hand a copy to someone else (see section 6).
 
-**The default vault.** Every person has one main vault, named "*First name* Vault", made the first time it is needed
-(when they open Vaults in default mode, or when somebody sends them a file). It holds two fixed folders, **Shared**
-and **Downloads**, which cannot be renamed, moved or deleted, from the web or over SFTP. The default vault itself
+**The default vault.** Every person has one main vault, named "*First name*'s Vault", made the first time it is needed
+(when they open Vaults in default mode, or when somebody sends them a file). It holds one fixed folder, **Shared**,
+which cannot be renamed, moved or deleted, from the web or over SFTP. The default vault itself
 cannot be deleted (it can be renamed). On the Vaults page a switch says what the Vaults item opens: **All vaults**
 (the list, as before) or **My vault** (straight into the default vault's files).
 
@@ -46,8 +46,9 @@ vault at Shared, scrolls to the file and highlights it twice with a pulse betwee
 | Message length | `chat_max_message_length` (default 4000 characters, at most 20000). | Bounded input. |
 | Attachments | `chat_attachments_enabled` (on), `chat_max_files_per_message` (default 10, at most 50). Also refused when the deployment turned sharing off, and to an account without the file-download permission (a copy kept by someone else is a download). A message with files asks the second factor the sharing policy asks for a share (`share.create`), when it asks one. Files of a password-protected Standard vault may be sent once its password is given (unlike a share, which the vault's password could not protect after it was made: here the recipient gets a copy, not access). One message makes at most 500 copies (files × recipients) and 10 GiB of them; at most 20 messages with files per 10 minutes per person; each process makes two messages' copies at a time, in threads of their own. | Admin decides the maximum, as asked; the owner asked for the password prompt; the bounds keep one person from tying up the server or filling a large group's storage. |
 | What does "Shared" hold? | The recipient's copies of files sent to them, under their original names (a clash gets " (2)", " (3)"…), with the sender, time and conversation beside each. | The owner's later sentences describe Shared as a received-files folder showing the sender; uuid names would make the folder unusable in the file browser and over SFTP. The sender's own file stays where it was. |
-| What is "Downloads" for? | A fixed folder for keeping received files. "Keep in Downloads" on an attachment moves the recipient's copy from Shared to Downloads in one step (a same-vault move). A browser download is still a browser download. | The owner said download means the browser's download; the fixed folder still gets a clear purpose. |
-| Default vault name | "*First name* Vault": the first word of the person's name at their identity provider when they sign in through one, otherwise the part of the username before `.`, `_`, `-`, `@` or a space, capitalised ("alice.smith" → "Alice Vault"). | Accounts have no first-name field. |
+| Opening a file from a chat | Clicking a file opens it over the chat in the vault's own viewer, read through the vault's preview route (the same gates, limits and audit record as a preview from the vault), with "Show in Shared" (the sender: "Show in its vault") beside Download. A file of a password-protected vault asks the password once; it is kept in the page until sign-out. No thumbnails are drawn in the message: each would be a recorded preview of every image whenever the chat is opened. "Show in Shared" opens the folder, scrolls to the file and tints its row twice before it fades. | The owner asked for a live preview without going to the folder, and a better highlight. |
+| A "Downloads" folder? | None. A download is the browser's download; a received file stays in Shared until its owner moves it like any other file. | The owner removed it: it had no purpose a browser download or an ordinary move does not serve. |
+| Default vault name | "*First name*'s Vault": the first word of the person's name at their identity provider when they sign in through one, otherwise the part of the username before `.`, `_`, `-`, `@` or a space, capitalised ("alice.smith" → "Alice's Vault"). | Accounts have no first-name field. |
 | Default vault and limits | It is a Standard vault with no password, made through the normal create path (owner's storage budget, vault size default). It is not counted against the person's vault limit (it is the one vault the system gives everybody). Where the deployment requires zero-knowledge vaults for the person, no default vault is made: the Vaults switch is not offered and files cannot be sent to them (the sender is told). | A system-provided vault should never fail because the person already made their allowed vaults; it must never bypass a zero-knowledge requirement. |
 | Temporary credentials | Refused on every chat route; the Chats item is hidden for them. | A credential is not a person. |
 | Who gets a main vault | Internal, active accounts that may create vaults (`VAULT_CREATE`). An external account, or one whose administrator took vault creation away, has none; files sent to it fail with that reason. | A system-given vault must not hand a vault to an account the administrator kept from having one. |
@@ -110,7 +111,7 @@ Chat (`app/api/chat_router.py`): `GET /chat/config`, `GET /chat/people`, `GET|PO
 `DELETE /chat/conversations/{id}/members/{user_id}`, `POST /chat/conversations/{id}/leave`,
 `POST /chat/conversations/{id}/clear`, `GET|POST /chat/conversations/{id}/messages`,
 `POST /chat/conversations/{id}/read`, `POST /chat/conversations/{id}/typing`, `PATCH /chat/messages/{id}`,
-`POST /chat/messages/{id}/delete`, `GET /chat/attachments/{id}`, `POST /chat/attachments/{id}/keep`,
+`POST /chat/messages/{id}/delete`, `GET /chat/attachments/{id}`,
 `GET /chat/unread`.
 
 Default vault: `GET /vaults/default` (makes it when missing; answers its id and the two folders, or why there is

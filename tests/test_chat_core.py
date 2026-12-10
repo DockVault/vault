@@ -509,10 +509,9 @@ def test_the_main_vault_is_made_once_named_after_its_owner_with_two_fixed_folder
     vault = _rows(w, "vaults", id=made.vault_id)[0]
     assert vault["owner_id"] == w.ada and vault["type"] == "standard"
     with _db(w) as db:
-        assert dv.vault_name(db, _me(db, w.ada)) == "Ada Vault"
-        roles = dv.system_roles(db, [made.shared_folder_id, made.downloads_folder_id])
-        assert roles == {str(made.shared_folder_id): "shared", str(made.downloads_folder_id): "downloads"} or \
-            roles == {made.shared_folder_id: "shared", made.downloads_folder_id: "downloads"}
+        assert dv.vault_name(db, _me(db, w.ada)) == "Ada's Vault"
+        assert dv.system_roles(db, [made.shared_folder_id]) == {str(made.shared_folder_id): "shared"}
+        assert len(_rows(w, "system_folders", vault_id=made.vault_id)) == 1          # Shared, and nothing else
         assert dv.refusal_for_folder(db, made.shared_folder_id) == dv.FOLDER_REFUSAL.format(name="Shared")
         assert dv.refusal_for_vault_delete(db, made.vault_id) == dv.VAULT_REFUSAL
         assert dv.is_default_vault(db, made.vault_id)

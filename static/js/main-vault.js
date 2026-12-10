@@ -1,7 +1,6 @@
 /*
  * Each person's main vault (GET /vaults/default, app/api/default_vault_router.py): made the first time it is needed,
- * named after the person, holding the fixed Shared and Downloads folders. Files people send in a chat arrive in
- * Shared.
+ * named after the person, holding the fixed Shared folder, where files people send in a chat arrive.
  *
  * - The Vaults item of the side menu opens the list of vaults, or the main vault itself, as the person chose on the
  *   Vaults page ("Vaults opens"); the choice is kept with the account (PUT /users/me/preferences, vaults_open).
@@ -55,14 +54,16 @@
         });
     }
 
-    // Light a row twice, with a pause between (the animation itself is two pulses: .is-revealed in chat.css).
+    // Light a row twice, then let it fade (the animation: .is-revealed in chat.css; with reduced motion, a still tint
+    // for the same time).
     function pulse(row) {
         if (!row) return;
         try { row.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (_) { row.scrollIntoView(); }
+        clearTimeout(row._revealTimer);
         row.classList.remove('is-revealed');
         void row.offsetWidth;
         row.classList.add('is-revealed');
-        row.addEventListener('animationend', () => row.classList.remove('is-revealed'), { once: true });
+        row._revealTimer = setTimeout(() => row.classList.remove('is-revealed'), 2900);
     }
 
     function rowOf(fileId) {
@@ -85,7 +86,7 @@
             if (!there) {
                 if (typeof navigateToFolder === 'function') await navigateToFolder(null);
             } else {
-                // From the vault's root: a file sent in a chat sits in a folder at the root (Shared, Downloads),
+                // From the vault's root: a file sent in a chat sits in a folder at the root (Shared),
                 // and any other folder is reached from the root by its own path, which the listing does not
                 // give here; the breadcrumb then shows the folder alone.
                 state.currentPath = [];

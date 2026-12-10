@@ -885,17 +885,20 @@
             text.appendChild(sub);
             card.append(ic, text);
             if (f.available && !String(f.id).startsWith('local-')) {
+                // The card itself opens the file here, over the chat; the folder button goes to it in the vault.
+                card.classList.add('is-openable');
+                card.tabIndex = 0;
+                card.setAttribute('role', 'button');
+                card.setAttribute('aria-label', `Preview ${f.name || 'file'}`);
+                card.title = 'Preview';
+                card.addEventListener('click', (e) => { if (!e.target.closest('.chat-file-actions')) previewFile(f.id); });
+                card.addEventListener('keydown', (e) => {
+                    if ((e.key === 'Enter' || e.key === ' ') && e.target === card) { e.preventDefault(); previewFile(f.id); }
+                });
                 const acts = el('div', 'chat-file-actions');
-                const pv = button('chat-file-btn', null, 'eye', 'Preview');
-                pv.addEventListener('click', () => openFile(f.id, { preview: true }));
                 const show = button('chat-file-btn', null, 'folder', f.state === 'delivered' ? 'Show in Shared' : 'Show in its vault');
                 show.addEventListener('click', () => openFile(f.id, {}));
-                acts.append(pv, show);
-                if (f.state === 'delivered') {
-                    const keep = button('chat-file-btn', null, 'download', 'Keep in Downloads');
-                    keep.addEventListener('click', () => keepFile(f.id));
-                    acts.appendChild(keep);
-                }
+                acts.append(show);
                 card.appendChild(acts);
             }
             return card;
@@ -1064,6 +1067,74 @@
         return 'file';
     }
 
+    // Vault passwords typed to preview a file sent from a password-protected vault, kept in this page until sign-out.
+    const previewPasswords = new Map();
+    // Above this a preview's Download fetches nothing here: "Show in Shared" leads to the vault's own download.
+    const CHAT_DOWNLOAD_MAX = 100 * 1024 * 1024;
+
+    // The file of a message, shown over the chat (app.js openFilePreview, with the vault it is in), with a button
+    // that takes the person to it in their Shared folder (or in its vault, for the sender).
+    async function previewFile(attachmentId) {
+        let a;
+        try {
+            a = (await api(`/chat/attachments/${encodeURIComponent(attachmentId)}`)).attachment;
+        } catch (e) {
+            showToast((e && e.message) || 'The file could not be opened', 'error');
+            return;
+        }
+        if (!a.available) { showToast('This file is no longer there: it was deleted or moved to another vault.', 'info'); return; }
+        if (typeof openFilePreview !== 'function') { openFile(attachmentId, { preview: true }); return; }
+        let password = null;
+        if (a.vault_has_password) {
+            password = previewPasswords.get(a.vault_id)
+                || ((typeof state !== 'undefined' && state.getRememberedVaultPassword) ? state.getRememberedVaultPassword(a.vault_id) : null);
+            if (!password) {
+                password = await showPrompt('The file is in a password-protected vault. Enter its password to preview it.',
+                    `Unlock "${a.vault_name || 'vault'}"`, { password: true, placeholder: 'Vault password' });
+                if (!password) return;
+            }
+            previewPasswords.set(a.vault_id, password);
+        }
+        const inShared = a.folder_role === 'shared';
+        const headers = { 'Authorization': `Bearer ${authToken}` };
+        if (password) headers['X-Vault-Password'] = password;
+        openFilePreview(a.file_id, a.name || 'file', a.mime || '', {
+            vault: { id: a.vault_id, has_password: !!a.vault_has_password, type: 'standard' },
+            password,
+            size: a.size || 0,
+            download: (a.size || 0) <= CHAT_DOWNLOAD_MAX ? () => downloadHere(a, headers) : null,
+            go: {
+                label: inShared ? 'Show in Shared' : 'Show in its vault',
+                icon: 'folder',
+                run: () => { if (window.MainVault) window.MainVault.reveal(a, { from: 'chats' }); },
+            },
+        });
+    }
+
+    // A browser download of a file opened from a chat, from the vault's download route (the same gates as a download
+    // from the vault page).
+    async function downloadHere(a, headers) {
+        try {
+            const resp = await fetch(`${API_BASE}/vaults/${encodeURIComponent(a.vault_id)}/files/${encodeURIComponent(a.file_id)}/download`, { headers });
+            if (!resp.ok) {
+                let why = 'The file could not be downloaded';
+                try { const j = await resp.json(); if (j && typeof j.detail === 'string') why = j.detail; } catch (_) { /* not JSON */ }
+                throw new Error(why);
+            }
+            const blob = await resp.blob();
+            const url = URL.createObjectURL(new Blob([blob], { type: 'application/octet-stream' }));
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = a.name || 'file';
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 30000);
+        } catch (e) {
+            showToast((e && e.message) || 'The file could not be downloaded', 'error');
+        }
+    }
+
     async function openFile(attachmentId, opts) {
         try {
             const out = await api(`/chat/attachments/${encodeURIComponent(attachmentId)}`);
@@ -1072,15 +1143,6 @@
             if (window.MainVault) window.MainVault.reveal(a, Object.assign({ from: 'chats' }, opts || {}));
         } catch (e) {
             showToast((e && e.message) || 'The file could not be opened', 'error');
-        }
-    }
-
-    async function keepFile(attachmentId) {
-        try {
-            await api(`/chat/attachments/${encodeURIComponent(attachmentId)}/keep`, { method: 'POST' });
-            showToast('Moved to Downloads in your main vault', 'success');
-        } catch (e) {
-            showToast((e && e.message) || 'The file was not moved', 'error');
         }
     }
 
@@ -1530,8 +1592,8 @@
                 const b = button('chat-detail-file-btn');
                 b.appendChild(icon(fileIcon(f)));
                 b.appendChild(el('span', 'chat-detail-file-name', f.name));
-                b.title = f.state === 'delivered' ? 'Show in Shared' : 'Show in its vault';
-                b.addEventListener('click', () => openFile(f.id, {}));
+                b.title = 'Preview';
+                b.addEventListener('click', () => previewFile(f.id));
                 li.appendChild(b);
                 fl.appendChild(li);
             });
@@ -1745,6 +1807,7 @@
         S.activeId = null;
         S.search = '';
         S.people = [];
+        previewPasswords.clear();
         clearTimeout(S.listTimer);
         try { sessionStorage.removeItem(FLOAT_KEY); sessionStorage.removeItem('dockvault.chat.active'); } catch (_) {}
         const f = floatEl();

@@ -11,6 +11,8 @@ main-vault.js).
   * an administrator's Settings has a Chat tab with the chat's settings;
   * nothing of this writes an error to the console.
 """
+import re
+
 import pytest
 from playwright.sync_api import Page, expect
 
@@ -169,7 +171,19 @@ def test_files_picked_are_sent_and_shown_in_the_recipients_shared_folder(page: P
     page.locator(".chat-main .chat-input").press("Enter")
     expect(page.locator(".chat-main .chat-row.is-mine .chat-file-name", has_text="plan.txt")).to_be_visible()
 
-    # bob, in a browser of his own: the file arrives, and "Show in Shared" lights it in his Shared folder.
+    # ada previews her own file over the chat, without leaving it.
+    page.locator(".chat-main .chat-row.is-mine .chat-file.is-openable", has_text="plan.txt").click()
+    preview = page.locator("#file-preview-modal")
+    expect(preview).to_be_visible()
+    expect(preview.locator("#file-preview-body pre")).to_have_text("the plan", timeout=10000)
+    expect(preview.locator("#file-preview-go")).to_contain_text("Show in its vault")
+    expect(page.locator("#chats-section")).to_be_visible()
+    preview.locator(".modal-close").click()
+    expect(preview).to_be_hidden()
+    expect(page.locator("#file-preview-go")).to_have_count(0)
+
+    # bob, in a browser of his own: the file arrives, opens over the chat, and "Show in Shared" lights it in his
+    # Shared folder.
     ctx = browser.new_context(base_url=BASE_URL)
     bob_page = ctx.new_page()
     try:
@@ -178,10 +192,21 @@ def test_files_picked_are_sent_and_shown_in_the_recipients_shared_folder(page: P
         bob_page.locator(f'.chat-item[data-conversation-id="{cid}"]').click()
         card = bob_page.locator(".chat-main .chat-file.is-delivered", has_text="plan.txt")
         expect(card).to_be_visible(timeout=30000)
-        card.locator('.chat-file-btn[title="Show in Shared"]').click()
+        card.click()
+        bob_preview = bob_page.locator("#file-preview-modal")
+        expect(bob_preview.locator("#file-preview-body pre")).to_have_text("the plan", timeout=10000)
+        expect(bob_page.locator("#chats-section")).to_be_visible()                  # still in the chat
+        bob_preview.locator("#file-preview-go", has_text="Show in Shared").click()
+        expect(bob_preview).to_be_hidden()
         expect(bob_page.locator("#vault-view-section")).to_be_visible(timeout=15000)
         row = bob_page.locator("tr.is-revealed, .file-tile.is-revealed")
         expect(row).to_contain_text("plan.txt", timeout=10000)
+        expect(row).to_have_count(0, timeout=6000)                                    # the light fades by itself
+        # The folder button on the card goes there too.
+        _open_chats(bob_page)
+        bob_page.locator(".chat-main .chat-file.is-delivered", has_text="plan.txt") \
+            .locator('.chat-file-btn[title="Show in Shared"]').click()
+        expect(bob_page.locator("tr.is-revealed, .file-tile.is-revealed")).to_contain_text("plan.txt", timeout=10000)
         expect(bob_page.locator(".file-from", has_text=ada["_username"])).to_be_visible()
         expect(bob_page.locator("#vault-breadcrumb")).to_contain_text("Shared")
     finally:
@@ -198,7 +223,8 @@ def test_the_main_vault_on_the_vaults_page(page: Page, pair, errors):
     page.click('.sidebar-item[data-section="vaults"]')
     first = page.locator("#vaults-list .vault-card").first
     expect(first).to_have_attribute("data-vault-id", main["vault_id"])
-    expect(first.locator(".vault-badge-main")).to_have_text("Main")
+    expect(first.locator(".vault-name")).to_have_text(re.compile(r"^\S+'s Vault$"))
+    expect(first.locator(".vault-badge-main")).to_have_count(0)                   # its name says whose it is
     expect(first.locator(".vault-del")).to_have_count(0)
 
     page.select_option("#vaults-open-mode", "default")

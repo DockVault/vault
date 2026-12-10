@@ -2126,7 +2126,7 @@ class DefaultVault(Base):
 
 
 class SystemFolder(Base):
-    """A fixed folder of a default vault (``shared`` or ``downloads``): it cannot be renamed, moved or deleted,
+    """A fixed folder of a default vault (``shared``): it cannot be renamed, moved or deleted,
     from the web or over SFTP. Deleted with the folder or the vault."""
     __tablename__ = 'system_folders'
 
@@ -2135,7 +2135,7 @@ class SystemFolder(Base):
     role = Column(String(16), nullable=False)
 
     __table_args__ = (
-        CheckConstraint("role IN ('shared', 'downloads')", name='ck_system_folder_role'),
+        CheckConstraint("role IN ('shared')", name='ck_system_folder_role'),
         UniqueConstraint('vault_id', 'role', name='uq_system_folder_vault_role'),
     )
 

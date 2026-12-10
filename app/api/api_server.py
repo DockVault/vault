@@ -25367,7 +25367,7 @@ async def list_vault_files(
         from app.core.security import is_zk_sealed_name as _zk_sealed
         _ZK_UNSEALED = "[encrypted - re-seal required]"
 
-        # The fixed folders of a main vault (Shared, Downloads), and who sent each file the caller received
+        # The fixed folder of a main vault (Shared), and who sent each file the caller received
         # into it (app/core/default_vault.py, app/core/chat.py): two queries over the listed rows alone.
         from app.core import default_vault as _default_vault
         _fixed = {} if is_zk else _default_vault.system_roles(db, [f.id for f in folders])
@@ -25385,7 +25385,7 @@ async def list_vault_files(
                 # and no access path enforces one — so this flag is cosmetic today (always False in
                 # practice). See VaultService.get_folder for the full state.
                 'has_password': folder.password_hash is not None,
-                # 'shared' or 'downloads' for a fixed folder of a main vault, which cannot be renamed, moved
+                # 'shared' for the fixed folder of a main vault, which cannot be renamed, moved
                 # or deleted; else None.
                 'system_role': _fixed.get(str(folder.id)),
             }
