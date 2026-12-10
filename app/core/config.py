@@ -264,6 +264,12 @@ class Settings(BaseSettings):
     plan_force_zero_knowledge: bool = Field(default=False)  # plan mandates zero-knowledge org-wide (Enterprise)
     plan_max_zk_vaults: int = Field(default=-1)             # cap on ZK vaults (-1 unlimited, 0 none, N capped)
     plan_max_users: int = Field(default=-1)                 # active accounts + unused invitations (-1 unlimited, 0 none)
+    # Secure rooms (app/core/rooms.py): how many rooms the deployment may hold, how many people from outside one room
+    # may take (its admins set a lower number per room), and how many people from outside all rooms together may
+    # take; open invitations count. External accounts take no PLAN_MAX_USERS place. -1 unlimited, 0 none.
+    plan_max_rooms: int = Field(default=-1)
+    plan_max_guests_per_room: int = Field(default=-1)
+    plan_max_guests_total: int = Field(default=-1)
     # Operator-set allowlist of the vault TYPES this deployment may create (comma-separated,
     # e.g. "standard" to forbid zero-knowledge org-wide, or "zero_knowledge" for ZK-only).
     # Like the other PLAN_* ceilings it is injected by a managing operator and is HARD: the

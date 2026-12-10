@@ -958,6 +958,9 @@ app.include_router(client_task_admin_router)
 # The chat: conversations, messages and the files sent with them (app/api/chat_router.py).
 from app.api.chat_router import router as chat_router  # noqa: E402
 app.include_router(chat_router)
+# Secure rooms: their people, roles and allow list (app/api/rooms_router.py).
+from app.api.rooms_router import router as rooms_router  # noqa: E402
+app.include_router(rooms_router)
 # Each person's main vault, before GET /vaults/{vault_id} (app/api/default_vault_router.py).
 from app.api.default_vault_router import router as default_vault_router  # noqa: E402
 app.include_router(default_vault_router)

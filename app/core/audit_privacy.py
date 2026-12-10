@@ -287,6 +287,9 @@ _IDENTIFIER_KEYS = (
     "call_id", "seconds", "file_ids", "source_file_id",
     # an account deleted with its main vault: the vault row is marked as the main vault, and the account it went with
     "main_vault", "with_account",
+    # secure rooms: a room's guest maximum, whether a person added is from outside, the overseer mark a member was
+    # given, and a domain let in (an address let in is recorded as "email")
+    "maximum", "external", "overseer", "domain",
 )
 
 DETAIL_KEYS: Dict[str, str] = {key: IDENTIFIER for key in _IDENTIFIER_KEYS}

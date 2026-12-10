@@ -47,6 +47,7 @@ from sqlalchemy import text
 #   0x6f62  app/core/owner_notices.py         the notice sender's pass
 #   0x6f73  app/core/account_limits.py        a person's turn at what the vaults they own store
 #   0x7265  app/core/retention.py             the pruner's pass
+#   0x726d  app/core/rooms.py                 the rooms and their guests (PLAN_MAX_ROOMS, the guest maximums), and a room
 #   0x7362  app/services/vault_service.py     the deployment's stored total of storage
 #   0x7443  app/services/auth_service.py      an account's cap on temporary credentials
 #   0x7663  app/core/account_limits.py        a person's turn at the vaults they own

@@ -126,8 +126,9 @@ def test_the_chat_refuses_when_off_a_temporary_credential_and_an_external_accoun
 
 
 def test_the_settings_are_on_their_own_page_and_the_config_names_them():
+    from app.core import room_settings
     keys = {s.key for s in reg.all_specs() if s.page == "chat"}
-    assert keys == set(cs.KEYS)
+    assert keys == set(cs.KEYS) | set(room_settings.KEYS)       # the secure rooms' settings share the page
     assert "chat" in reg.PAGES
     assert set(cs.config()) >= {"enabled", "reach", "groups", "max_group_members", "allow_edit",
                                 "edit_window_minutes", "allow_delete_for_everyone", "delete_window_minutes",

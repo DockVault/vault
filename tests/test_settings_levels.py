@@ -64,10 +64,11 @@ def test_the_managed_settings_are_on_their_page_and_the_rate_limits_on_security(
     # The records page holds the managed settings; the sign-in page holds how people sign in (the passkey settings,
     # written through their own route); the security page holds where the administration can be reached from (its
     # narrowing of the .env lists, written through its own route too).
-    # The chat page holds the chat's settings, written through the managed settings' route like the records page's.
+    # The chat page holds the chat's settings and the secure rooms', written through the managed settings' route like
+    # the records page's.
     assert {spec.page for spec in reg.all_specs()} == {reg.MANAGED_PAGE, "signin", "security", "chat"}
     assert {spec.key for spec in reg.all_specs() if spec.page == "chat"} == {
-        spec.key for spec in reg.all_specs() if spec.group == "chat"}
+        spec.key for spec in reg.all_specs() if spec.group in ("chat", "rooms")}
     assert reg.MANAGED_PAGE == "records"
     assert {spec.key for spec in reg.all_specs() if spec.page == "security"} == {
         "admin_access_networks", "admin_access_hosts"}

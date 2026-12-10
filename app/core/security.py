@@ -1089,12 +1089,13 @@ def decrypt_note_field(row_id, token: str, field: str) -> str:
 
 
 # --- Chat text sealing ------------------------------------------------------------------------------
-# A chat message's text, a group's name and an attachment's name and type (app/core/chat.py) are sealed at rest under
+# A chat message's text, a group's name, an attachment's name and type (app/core/chat.py) and a secure room's name
+# (app/core/rooms.py) are sealed at rest under
 # a key of their own, derived from ENCRYPTION_KEY with a chat label: HKDF(chat-root, row id) -> AES-256-GCM, with the
 # field and the row bound in the AAD, so a value cannot be moved to another row or field. Self-describing (a marker
 # prefix); a value without it is never read as text. Rotating ENCRYPTION_KEY must re-seal these fields.
 _CHAT_SEAL_PREFIX = 'chenc1:'
-CHAT_FIELDS = frozenset({'body', 'title', 'meta'})
+CHAT_FIELDS = frozenset({'body', 'title', 'meta', 'room_name'})
 
 
 def _chat_encryption_root():

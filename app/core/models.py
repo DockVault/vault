@@ -2179,6 +2179,70 @@ class SystemFolder(Base):
     )
 
 
+class Room(Base):
+    """A secure room (app/core/rooms.py): a closed space where the deployment's people work with people from
+    outside it. Its name is sealed at rest in ``enc_name`` (security.encrypt_chat_field, bound to this row).
+    ``state``: ``active``, or ``closed`` (read-only). ``closes_at``: when it closes by itself (None: when an admin
+    closes it). ``max_guests``: the most external members (and open invitations to externals) it takes, set by its
+    admins within PLAN_MAX_GUESTS_PER_ROOM (None: the ceiling). A whole new table, created by create_all(), so it
+    needs no lightweight-migration entry."""
+    __tablename__ = 'rooms'
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    enc_name = Column(Text, nullable=False)
+    state = Column(String(16), nullable=False, default='active')
+    created_by = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='SET NULL'), nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    closes_at = Column(DateTime, nullable=True)
+    closed_at = Column(DateTime, nullable=True)
+    max_guests = Column(Integer, nullable=True)
+
+    __table_args__ = (
+        CheckConstraint("state IN ('active', 'closed')", name='ck_room_state'),
+    )
+
+
+class RoomMember(Base):
+    """One person in one room. ``room_role``: ``admin`` (only the deployment's own people: the allow list, the guest
+    maximum, the room's life), ``manager`` (channels and their people; an external manager only within the allow
+    list) or ``member``. ``overseer``: a manager who reads every channel but those marked internal-only. ``side``:
+    for an external, the domain of the address they were let in with (their company in this room); None for the
+    deployment's own people. Deleted with the account or the room."""
+    __tablename__ = 'room_members'
+
+    room_id = Column(UUID(as_uuid=True), ForeignKey('rooms.id', ondelete='CASCADE'), primary_key=True)
+    user_id = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='CASCADE'), primary_key=True)
+    room_role = Column(String(16), nullable=False, default='member')
+    overseer = Column(Boolean, nullable=False, default=False, server_default='false')
+    side = Column(String(255), nullable=True)
+    invited_by = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='SET NULL'), nullable=True)
+    joined_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+    __table_args__ = (
+        CheckConstraint("room_role IN ('admin', 'manager', 'member')", name='ck_room_member_role'),
+        Index('idx_room_member_user', 'user_id'),
+    )
+
+
+class RoomAllowEntry(Base):
+    """Who from outside the deployment a room lets in: a whole ``domain`` (any confirmed address at it) or one
+    ``address``. A room starts with none, so nobody from outside can join it. ``value`` is lower case. Deleted with
+    the room."""
+    __tablename__ = 'room_allow_entries'
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    room_id = Column(UUID(as_uuid=True), ForeignKey('rooms.id', ondelete='CASCADE'), nullable=False)
+    kind = Column(String(16), nullable=False)
+    value = Column(String(320), nullable=False)
+    added_by = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='SET NULL'), nullable=True)
+    added_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+    __table_args__ = (
+        CheckConstraint("kind IN ('domain', 'address')", name='ck_room_allow_kind'),
+        UniqueConstraint('room_id', 'kind', 'value', name='uq_room_allow_entry'),
+    )
+
+
 class SharedItem(Base):
     """A file somebody sent to the person who holds it (``holder_id``), copied into their Shared folder: who sent
     it, when, and from which conversation, for the file browser to show beside the file. The row follows the file

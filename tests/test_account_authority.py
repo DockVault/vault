@@ -293,6 +293,8 @@ NOT_THE_ACCOUNT = {
     ("DELETE", "/users/{user_id}/auditor"): "the account's auditor right (a grant), taken back by an administrator",
     ("DELETE", "/contacts/{user_id}"): "the caller's own contact pair with that account, not the account",
     ("DELETE", "/chat/conversations/{conversation_id}/members/{user_id}"): "a group chat's membership, not the account",
+    ("PATCH", "/rooms/{room_id}/members/{user_id}"): "a role in a secure room, not the account",
+    ("DELETE", "/rooms/{room_id}/members/{user_id}"): "a secure room's membership, not the account",
 }
 
 # Routes that change the caller's own account and no one else's, with the reason.

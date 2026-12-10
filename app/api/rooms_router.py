@@ -1,0 +1,254 @@
+"""The secure rooms' routes (app/core/rooms.py): the rooms one is in, their people, roles and allow list.
+
+Every route answers a room the caller is not in as not found. Every change writes an audit row naming the room and
+who was changed, never the room's name.
+"""
+from __future__ import annotations
+
+from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+
+from app.api.user_management_api import get_current_user
+from app.core import room_settings as rs
+from app.core import rooms
+from app.core.database import get_db
+from app.core.models import User
+
+router = APIRouter(tags=["Rooms"])
+
+
+def _raise(exc: rooms.RoomError):
+    raise HTTPException(status_code=exc.status, detail=exc.detail)
+
+
+def _ready(user) -> None:
+    try:
+        rooms.require(user)
+    except rooms.RoomError as exc:
+        _raise(exc)
+
+
+def _charge(user, limits) -> None:
+    from app.core.rate_limiter import RateLimiterUnavailable, rate_limiter, retry_after_seconds
+    limit, window, prefix = limits
+    try:
+        allowed, _, reset = rate_limiter.check_rate_limit(identifier=str(user.id), limit=limit, window=window,
+                                                          prefix=prefix, fail_open=False)
+    except RateLimiterUnavailable:
+        raise HTTPException(status_code=503, detail="Secure rooms are temporarily unavailable.")
+    if not allowed:
+        raise HTTPException(status_code=429, detail="Too many requests; please slow down.",
+                            headers={"Retry-After": str(retry_after_seconds(reset, window))})
+
+
+def _audit(db, request, user, action: str, *, resource_id=None, details=None) -> None:
+    try:
+        from app.api.api_server import get_client_ip
+        from app.services.audit_logger import AuditLogger
+        AuditLogger(db).log_action(action=action, status="success", user=user, ip_address=get_client_ip(request),
+                                   resource_type="room", resource_id=str(resource_id) if resource_id else None,
+                                   details=details or {})
+    except Exception:  # noqa: BLE001 -- what was done stands without its row, as a chat's change does
+        pass
+
+
+def _view(db, user, room_id) -> dict:
+    room, mine = rooms.find(db, user, room_id)
+    return rooms.view(db, room, mine)
+
+
+# --------------------------------------------------------------------------- rooms
+
+@router.get("/rooms/config")
+def rooms_config(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """What the web app needs to offer rooms: whether this account may use them (``available``, ``reason``) and
+    make one (``may_create``, ``create_reason``)."""
+    why = rooms.refusal(current_user)
+    making = rooms.creation_refusal(db, current_user)
+    return {"available": why is None, "reason": why, "may_create": making is None, "create_reason": making,
+            "external": rooms.is_external(current_user), "enabled": bool(rs.value(rs.ENABLED))}
+
+
+@router.get("/rooms")
+def list_rooms(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """The rooms the caller is in, newest first."""
+    _ready(current_user)
+    try:
+        found = rooms.my_rooms(db, current_user)
+    except rooms.RoomError as exc:
+        _raise(exc)
+    return {"rooms": [rooms.view(db, room, mine) for room, mine in found]}
+
+
+class NewRoom(BaseModel):
+    name: str = Field(..., max_length=2000)
+
+
+@router.post("/rooms")
+def create_room(body: NewRoom, request: Request, current_user: User = Depends(get_current_user),
+                db: Session = Depends(get_db)):
+    """Make a room; the caller is its first admin."""
+    _ready(current_user)
+    _charge(current_user, rooms.CREATE_LIMIT)
+    try:
+        room = rooms.create(db, current_user, body.name)
+    except rooms.RoomError as exc:
+        _raise(exc)
+    _audit(db, request, current_user, "room_created", resource_id=room.id)
+    return _view(db, current_user, room.id)
+
+
+@router.get("/rooms/{room_id}")
+def get_room(room_id: str, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _ready(current_user)
+    try:
+        return _view(db, current_user, room_id)
+    except rooms.RoomError as exc:
+        _raise(exc)
+
+
+class RoomChange(BaseModel):
+    name: Optional[str] = Field(None, max_length=2000)
+    # The room's own guest maximum: a number, or "plan" for the plan's.
+    guest_maximum: Optional[int | str] = None
+
+
+@router.patch("/rooms/{room_id}")
+def change_room(room_id: str, body: RoomChange, request: Request, current_user: User = Depends(get_current_user),
+                db: Session = Depends(get_db)):
+    """Rename the room or set its guest maximum (its admins)."""
+    _ready(current_user)
+    _charge(current_user, rooms.CHANGE_LIMIT)
+    try:
+        if body.name is not None:
+            room = rooms.rename(db, current_user, room_id, body.name)
+            _audit(db, request, current_user, "room_renamed", resource_id=room.id)
+        if body.guest_maximum is not None:
+            if body.guest_maximum == "plan":
+                maximum = None
+            elif isinstance(body.guest_maximum, int) and not isinstance(body.guest_maximum, bool):
+                maximum = body.guest_maximum
+            else:
+                raise rooms.RoomError(400, "The guest maximum is a number, or \"plan\".")
+            room = rooms.set_guest_maximum(db, current_user, room_id, maximum)
+            _audit(db, request, current_user, "room_guest_maximum_changed", resource_id=room.id,
+                   details={"maximum": maximum})
+        return _view(db, current_user, room_id)
+    except rooms.RoomError as exc:
+        _raise(exc)
+
+
+# --------------------------------------------------------------------------- people
+
+@router.get("/rooms/{room_id}/members")
+def list_members(room_id: str, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _ready(current_user)
+    try:
+        return {"members": rooms.members(db, current_user, room_id)}
+    except rooms.RoomError as exc:
+        _raise(exc)
+
+
+class NewMember(BaseModel):
+    user_id: str = Field(..., max_length=64)
+    role: str = Field(rooms.MEMBER, max_length=16)
+
+
+@router.post("/rooms/{room_id}/members")
+def add_member(room_id: str, body: NewMember, request: Request, current_user: User = Depends(get_current_user),
+               db: Session = Depends(get_db)):
+    """Add an account to the room (its admins and managers, within the allow list and the guest maximums)."""
+    _ready(current_user)
+    _charge(current_user, rooms.CHANGE_LIMIT)
+    try:
+        member = rooms.add_member(db, current_user, room_id, body.user_id, role=body.role)
+    except rooms.RoomError as exc:
+        _raise(exc)
+    _audit(db, request, current_user, "room_member_added", resource_id=member.room_id,
+           details={"target_user_id": str(member.user_id), "role": member.room_role, "external": member.side is not None})
+    return {"members": rooms.members(db, current_user, room_id)}
+
+
+class MemberChange(BaseModel):
+    role: Optional[str] = Field(None, max_length=16)
+    overseer: Optional[bool] = None
+
+
+@router.patch("/rooms/{room_id}/members/{user_id}")
+def change_member(room_id: str, user_id: str, body: MemberChange, request: Request,
+                  current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Change a member's role or overseer mark (the room's admins)."""
+    _ready(current_user)
+    _charge(current_user, rooms.CHANGE_LIMIT)
+    try:
+        member, before = rooms.set_role(db, current_user, room_id, user_id, role=body.role, overseer=body.overseer)
+    except rooms.RoomError as exc:
+        _raise(exc)
+    _audit(db, request, current_user, "room_role_changed", resource_id=member.room_id,
+           details={"target_user_id": str(member.user_id), "from_role": before[0], "to_role": member.room_role,
+                    "overseer": bool(member.overseer)})
+    return {"members": rooms.members(db, current_user, room_id)}
+
+
+@router.delete("/rooms/{room_id}/members/{user_id}")
+def remove_member(room_id: str, user_id: str, request: Request, current_user: User = Depends(get_current_user),
+                  db: Session = Depends(get_db)):
+    """Take someone out of the room, or leave it (``user_id`` is the caller's own)."""
+    _ready(current_user)
+    _charge(current_user, rooms.CHANGE_LIMIT)
+    try:
+        removed, leaving = rooms.remove_member(db, current_user, room_id, user_id)
+    except rooms.RoomError as exc:
+        _raise(exc)
+    if leaving:
+        _audit(db, request, current_user, "room_left", resource_id=room_id)
+        return {"left": True}
+    _audit(db, request, current_user, "room_member_removed", resource_id=room_id,
+           details={"target_user_id": str(user_id), "role": removed["role"], "external": removed["external"]})
+    return {"members": rooms.members(db, current_user, room_id)}
+
+
+# --------------------------------------------------------------------------- the allow list
+
+class AllowEntry(BaseModel):
+    kind: str = Field(..., max_length=16)
+    value: str = Field(..., max_length=320)
+    confirm_public: bool = False
+
+
+@router.post("/rooms/{room_id}/allow")
+def add_allow(room_id: str, body: AllowEntry, request: Request, current_user: User = Depends(get_current_user),
+              db: Session = Depends(get_db)):
+    """Let a domain or an address into the room (its admins). A public mail domain needs ``confirm_public``."""
+    _ready(current_user)
+    _charge(current_user, rooms.CHANGE_LIMIT)
+    try:
+        entry, made = rooms.add_allow(db, current_user, room_id, body.kind, body.value,
+                                      confirm_public=body.confirm_public)
+    except rooms.RoomError as exc:
+        _raise(exc)
+    if made:
+        _audit(db, request, current_user, "room_allow_added", resource_id=entry.room_id,
+               details=rooms.entry_detail(entry.kind, entry.value))
+    return _view(db, current_user, room_id)
+
+
+@router.delete("/rooms/{room_id}/allow/{entry_id}")
+def remove_allow(room_id: str, entry_id: str, request: Request, current_user: User = Depends(get_current_user),
+                 db: Session = Depends(get_db)):
+    """Take an entry off the list (its admins). Nobody leaves by it: ``no_longer_allowed`` names the people from
+    outside who no longer qualify, for the admin to remove if they choose."""
+    _ready(current_user)
+    _charge(current_user, rooms.CHANGE_LIMIT)
+    try:
+        removed, stranded = rooms.remove_allow(db, current_user, room_id, entry_id)
+    except rooms.RoomError as exc:
+        _raise(exc)
+    _audit(db, request, current_user, "room_allow_removed", resource_id=room_id,
+           details=rooms.entry_detail(removed["kind"], removed["value"]))
+    out = _view(db, current_user, room_id)
+    out["no_longer_allowed"] = [str(s) for s in stranded]
+    return out
