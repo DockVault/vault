@@ -321,6 +321,17 @@ class Settings(BaseSettings):
     # invitation hashes from the JWT secret.
     invite_token_pepper: str = Field(default="")
 
+    # Calls (app/core/calls.py): the call relay (TURN) the browsers use when they cannot reach each other directly,
+    # e.g. "turn:vault.example.com:3478?transport=udp,turn:vault.example.com:3478?transport=tcp", and the secret it
+    # shares with this server (coturn's static-auth-secret), from which a credential is made for each person and call,
+    # valid CALL_TURN_TTL_SECONDS. Both empty: no relay, so calls connect only where the two browsers reach each other
+    # directly (one network). CALL_STUN_URLS: STUN servers to offer besides (none by default, so no outside server
+    # learns who calls).
+    call_turn_urls: str = Field(default="")
+    call_turn_secret: str = Field(default="")
+    call_turn_ttl_seconds: int = Field(default=7200, ge=300, le=86400)
+    call_stun_urls: str = Field(default="")
+
     # Temporary Credentials Configuration
     temp_cred_validity_minutes: int = Field(default=65)
     temp_cred_session_grace_minutes: int = Field(default=65)

@@ -1,0 +1,550 @@
+"""Audio and video calls between the two people of a direct conversation.
+
+The call runs between the two browsers (WebRTC): sound, picture and screen go from one to the other, encrypted by
+the browsers (DTLS-SRTP), and never through this server. Where the two cannot reach each other directly (a strict
+company network), the media goes through the call relay (TURN, ``CALL_TURN_URLS``), which forwards packets it cannot
+read. The server's part is the call's record and its setup:
+
+- ``start``: the caller rings the other person. Refused while calls are off (chat_calls_enabled), for video while
+  video is off, outside a direct conversation, toward someone the caller may no longer message, while a call is
+  already ringing or going on in that conversation, while the caller is in a call or calling someone, and for a
+  moment after the other person declined the caller's last call. Toward someone in another call (or calling
+  someone) it ends at once as ``busy``. Being rung is not being in a call: a person rung can still be rung by
+  someone else, and can still call someone, so nobody can keep a person "busy" by ringing them.
+- ``answer`` / ``decline``: the person rung answers in one browser tab (``device``: a random name the tab picked for
+  itself) or declines; their other tabs stop ringing.
+- ``signal``: the browsers' setup messages (the session description, network candidates), passed from one side's
+  tab to the other's over the socket, only while the call is going on, only between its two tabs, and only of the
+  shapes WebRTC writes, each bounded in size.
+- ``alive``: each side says it is still there every few seconds; a call nobody answers in RING_SECONDS is missed,
+  and one where either side went silent for STALE_SECONDS has ended. Both are noticed whenever the call is next
+  looked at, so no timer runs on the server; a call is ended only under its conversation's lock, read again under
+  it (``_expire``), so it ends once, with one line, one audit entry and one word to each side.
+- ``end``: either side hangs up (the caller, before an answer, cancels).
+
+How each call ended is written in the conversation as a line (a missed call, a call of 12 minutes), naming the
+caller by id as the other lines do.
+
+The relay's credentials are made here for each person and call (``ice_servers``): the TURN REST scheme (a name of
+an expiry time and the account, and an HMAC-SHA1 of it under ``CALL_TURN_SECRET``), so the relay needs no list of
+accounts and a credential is useless after CALL_TURN_TTL_SECONDS.
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import re
+import time
+import uuid
+from datetime import datetime, timedelta
+from typing import NamedTuple, Optional
+
+from app.core import chat
+from app.core import chat_settings as cs
+
+AUDIO = "audio"
+VIDEO = "video"
+KINDS = (AUDIO, VIDEO)
+
+RINGING = "ringing"
+ACTIVE = "active"
+ENDED = "ended"
+
+ANSWERED = "answered"
+MISSED = "missed"
+DECLINED = "declined"
+CANCELLED = "cancelled"
+BUSY = "busy"
+FAILED = "failed"
+
+# Unanswered this long, a call is missed (the caller's page hangs up just after).
+RING_SECONDS = 45
+# After the other person declined, the caller's next call to them waits this long.
+DECLINE_PAUSE_SECONDS = 15
+# A going call neither side has said anything about this long has ended (the pages say they are there every
+# ALIVE_SECONDS).
+ALIVE_SECONDS = 15
+STALE_SECONDS = 60
+
+# Per account: calls started, and setup messages (a call's setup sends a few dozen; renegotiating for a screen adds
+# a few more).
+CALL_LIMIT = (12, 60, "chat_call")
+SIGNAL_LIMIT = (900, 60, "chat_signal")
+ALIVE_LIMIT = (60, 60, "chat_call_alive")
+CONFIG_LIMIT = (30, 60, "chat_call_config")
+
+# The advisory lock class a person's calls are started under (one start at a time per caller).
+CALLER_LOCK = 0x636c
+
+DEVICE = re.compile(r"[A-Za-z0-9_-]{8,32}")
+SIGNAL_TYPES = ("offer", "answer", "candidate")
+MAX_SDP = 32 * 1024
+MAX_CANDIDATE = 1024
+MAX_MID = 64
+
+NOT_FOUND = "No such call."
+CALLS_OFF = "Calls are turned off on this vault."
+
+
+class Ring(NamedTuple):
+    call: object
+    others: list
+    ended: tuple = ()          # calls of that conversation found over, ended here (told and audited by the caller)
+
+
+class Change(NamedTuple):
+    """A call as it stands after a request, and whether it ended in that request (so its end is told and audited
+    once)."""
+    call: object
+    ended_now: bool
+
+
+def refusal(user) -> Optional[str]:
+    """Why ``user`` may not make or take calls now, or None."""
+    why = chat.refusal(user)
+    if why:
+        return why
+    if not cs.value(cs.CALLS):
+        return CALLS_OFF
+    return None
+
+
+def require(user) -> None:
+    why = refusal(user)
+    if why:
+        raise chat.ChatError(403, why)
+
+
+def _device(device) -> str:
+    if not isinstance(device, str) or not DEVICE.fullmatch(device):
+        raise chat.ChatError(400, "A call needs the browser tab's name (8 to 32 letters, digits, - or _).")
+    return device
+
+
+def _uuid(value, detail: str = NOT_FOUND) -> uuid.UUID:
+    try:
+        return value if isinstance(value, uuid.UUID) else uuid.UUID(str(value))
+    except (ValueError, TypeError):
+        raise chat.ChatError(404, detail)
+
+
+def _locked_call(db, call_id):
+    """The call row, locked until the transaction ends (PostgreSQL), or None. Its conversation is locked first, as
+    start locks it before the calls in it, so the two never wait on each other."""
+    from app.core.models import ChatCall
+    cid = _uuid(call_id)
+    row = db.query(ChatCall.conversation_id).filter(ChatCall.id == cid).first()
+    if row is None:
+        return None
+    chat._lock(db, row[0])
+    # Read again under the lock, over any copy this session loaded before it (which may be out of date).
+    q = db.query(ChatCall).filter(ChatCall.id == cid).populate_existing()
+    if db.get_bind().dialect.name == "postgresql":
+        q = q.with_for_update()
+    return q.first()
+
+
+def _party(call, me) -> str:
+    """``caller`` or ``callee`` for ``me``; ChatError 404 for anyone else (the same as no call)."""
+    if call is None:
+        raise chat.ChatError(404, NOT_FOUND)
+    if str(call.caller_id) == str(me.id):
+        return "caller"
+    if str(call.callee_id) == str(me.id):
+        return "callee"
+    raise chat.ChatError(404, NOT_FOUND)
+
+
+def _live(db, conversation_id=None, user_ids=()):
+    from sqlalchemy import or_
+    from app.core.models import ChatCall
+    q = db.query(ChatCall).filter(ChatCall.state != ENDED)
+    if conversation_id is not None:
+        q = q.filter(ChatCall.conversation_id == conversation_id)
+    if user_ids:
+        ids = list(user_ids)
+        q = q.filter(or_(ChatCall.caller_id.in_(ids), ChatCall.callee_id.in_(ids)))
+    return q.all()
+
+
+def _over(call, now=None) -> Optional[str]:
+    """How ``call`` ends because its time has passed, or None: unanswered for RING_SECONDS (missed), or going on
+    while either side has been silent for STALE_SECONDS. Reads only: ``_expire`` ends it."""
+    now = now or datetime.utcnow()
+    if call.state == RINGING and now - call.created_at > timedelta(seconds=RING_SECONDS):
+        return MISSED
+    if call.state == ACTIVE:
+        since = call.answered_at or call.created_at
+        heard = min(call.caller_seen_at or since, call.callee_seen_at or since)
+        if now - heard > timedelta(seconds=STALE_SECONDS):
+            return ANSWERED
+    return None
+
+
+def _expire(db, call, now=None) -> bool:
+    """End ``call`` when its time has passed (``_over``). True when it ended here. The call must be locked
+    (``_locked_call``, or its conversation's lock already held and the row read under it)."""
+    outcome = _over(call, now)
+    if outcome is None:
+        return False
+    _finish(db, call, outcome, now=now)
+    return True
+
+
+def _finish(db, call, outcome: str, *, now=None) -> None:
+    """End the call with ``outcome`` and write how it ended in its conversation."""
+    from app.core.models import ChatConversation, User
+    now = now or datetime.utcnow()
+    if call.state == ENDED:
+        return
+    if call.state == ACTIVE:
+        outcome = ANSWERED
+    call.state = ENDED
+    call.outcome = outcome
+    call.ended_at = now
+    conv = chat._lock(db, call.conversation_id) or db.get(ChatConversation, call.conversation_id)
+    caller = db.get(User, call.caller_id)
+    if conv is not None and caller is not None:
+        chat._system(db, conv, caller, "call", targets=[call.callee_id], call=summary(call))
+
+
+def summary(call) -> dict:
+    """How a call went, as its line in the conversation keeps it: its id, kind, outcome and length in seconds."""
+    seconds = 0
+    if call.answered_at and call.ended_at:
+        seconds = max(0, int((call.ended_at - call.answered_at).total_seconds()))
+    return {"id": str(call.id), "kind": call.kind, "outcome": call.outcome, "seconds": seconds}
+
+
+def call_dict(call, me_id=None) -> dict:
+    party = None
+    if me_id is not None:
+        party = "caller" if str(call.caller_id) == str(me_id) else "callee"
+    return {
+        "id": str(call.id),
+        "conversation_id": str(call.conversation_id),
+        "caller_id": str(call.caller_id),
+        "callee_id": str(call.callee_id),
+        "kind": call.kind,
+        "state": call.state,
+        "outcome": call.outcome,
+        "you": party,
+        "created_at": chat._iso(call.created_at),
+        "answered_at": chat._iso(call.answered_at),
+        "ended_at": chat._iso(call.ended_at),
+        "ring_seconds": RING_SECONDS,
+    }
+
+
+# --------------------------------------------------------------------------- the call's life
+
+def start(db, me, conversation_id, kind: str, device: str) -> Ring:
+    """Ring the other person of a direct conversation. Returns the call (``busy`` and ended at once when they are in
+    another call) and the person rung."""
+    from app.core.models import ChatCall
+    require(me)
+    device = _device(device)
+    if kind not in KINDS:
+        raise chat.ChatError(400, "A call is audio or video.")
+    if kind == VIDEO and not cs.value(cs.CALL_VIDEO):
+        raise chat.ChatError(403, "Video calls are turned off on this vault. You can make an audio call.")
+    conv, _ = chat.membership(db, conversation_id, me.id)
+    if conv.kind != chat.DIRECT:
+        raise chat.ChatError(400, "Calls are between two people for now: start the call from a direct conversation.")
+    chat._still_reachable(db, me, conv.id)
+    _my_turn(db, me.id)
+    chat._lock(db, conv.id)
+    others = [i for i in chat.member_ids(db, conv.id) if str(i) != str(me.id)]
+    if len(others) != 1:
+        raise chat.ChatError(400, "This conversation has nobody to call.")
+    other = others[0]
+    now = datetime.utcnow()
+    ended = []
+    # The calls of this conversation, read under its lock: one over is ended here; one still on refuses.
+    for live in db.query(ChatCall).filter(ChatCall.conversation_id == conv.id, ChatCall.state != ENDED) \
+            .populate_existing().all():
+        if not _expire(db, live, now):
+            raise chat.ChatError(409, "A call is already going on in this conversation.")
+        ended.append(live)
+    declined = db.query(ChatCall.id).filter(
+        ChatCall.conversation_id == conv.id, ChatCall.caller_id == me.id, ChatCall.outcome == DECLINED,
+        ChatCall.ended_at > now - timedelta(seconds=DECLINE_PAUSE_SECONDS)).first()
+    if declined is not None:
+        raise chat.ChatError(429, "They declined your call. You can call again in a moment.")
+    call = ChatCall(id=uuid.uuid4(), conversation_id=conv.id, caller_id=me.id, callee_id=other, kind=kind,
+                    state=RINGING, caller_device=device, created_at=now, caller_seen_at=now)
+    db.add(call)
+    db.flush()
+    # Calls of other conversations are only read here (their own lock is not taken while this one is held): one
+    # whose time has passed counts as over, and is ended when it is next looked at under its own lock.
+    busy = False
+    for live in _live(db, user_ids=[other, me.id]):
+        if live.conversation_id == conv.id or _over(live, now):
+            continue
+        if str(me.id) in (str(live.caller_id), str(live.callee_id)):
+            if live.state == ACTIVE or str(live.caller_id) == str(me.id):
+                raise chat.ChatError(409, "You are already in a call, maybe in another window. Hang up there "
+                                          "first, or wait a minute for it to end.")
+            continue                      # somebody rings me: I may still call
+        if live.state == ACTIVE or str(live.caller_id) == str(other):
+            busy = True                   # the other is in a call, or calling someone
+    if busy:
+        _finish(db, call, BUSY, now=now)
+    return Ring(call, [other], ended)
+
+
+def _my_turn(db, user_id) -> None:
+    """One start at a time for a caller (PostgreSQL): two tabs pressing call at once cannot both ring. Taken before
+    the conversation's lock, and nothing that holds a conversation's lock takes it, so the two never wait on each
+    other."""
+    if db.get_bind().dialect.name != "postgresql":
+        return
+    from sqlalchemy import text
+    db.execute(text("SELECT pg_advisory_xact_lock(:c, hashtext(:k))"), {"c": CALLER_LOCK, "k": str(user_id)})
+
+
+def answer(db, me, call_id, device: str):
+    """The person rung answers in this tab. Refused (409) once the call was answered elsewhere, ended or missed."""
+    require(me)
+    device = _device(device)
+    call = _locked_call(db, call_id)
+    if _party(call, me) != "callee":
+        raise chat.ChatError(403, "Only the person called can answer.")
+    _expire(db, call)
+    if call.state != RINGING:
+        raise chat.ChatError(409, "This call was answered elsewhere or has ended." if call.state == ACTIVE
+                             else "This call has ended.")
+    now = datetime.utcnow()
+    call.state = ACTIVE
+    call.callee_device = device
+    call.answered_at = now
+    call.caller_seen_at = now
+    call.callee_seen_at = now
+    return call
+
+
+def decline(db, me, call_id) -> Change:
+    """The person rung declines. Always allowed while the chat is (calls turned off while it rang included)."""
+    why = chat.refusal(me)
+    if why:
+        raise chat.ChatError(403, why)
+    call = _locked_call(db, call_id)
+    if _party(call, me) != "callee":
+        raise chat.ChatError(403, "Only the person called can decline.")
+    was = call.state
+    if call.state == RINGING and not _expire(db, call):
+        _finish(db, call, DECLINED)
+    return Change(call, was != ENDED and call.state == ENDED)
+
+
+def end(db, me, call_id, device: Optional[str] = None, *, failed: bool = False) -> Change:
+    """Hang up. Before an answer the caller cancels (``failed``: the caller's page could not start the call). Hanging
+    up an ended call changes nothing. Always allowed while the chat is, so a call can be ended after calls were
+    turned off."""
+    why = chat.refusal(me)
+    if why:
+        raise chat.ChatError(403, why)
+    call = _locked_call(db, call_id)
+    party = _party(call, me)
+    was = call.state
+    if call.state == ENDED or _expire(db, call):
+        return Change(call, was != ENDED)
+    if call.state == ACTIVE and device is not None:
+        mine = call.caller_device if party == "caller" else call.callee_device
+        if device != mine:
+            raise chat.ChatError(409, "This call is going on in another window.")
+    if call.state == RINGING:
+        if party == "callee":
+            _finish(db, call, DECLINED)
+        else:
+            _finish(db, call, FAILED if failed else CANCELLED)
+    else:
+        _finish(db, call, ANSWERED)
+    return Change(call, True)
+
+
+def alive(db, me, call_id, device: str) -> Change:
+    """One side says it is still in the call. Answers the call as it stands (ended, when the other side hung up or
+    went silent)."""
+    require(me)
+    device = _device(device)
+    call = _locked_call(db, call_id)
+    party = _party(call, me)
+    was = call.state
+    if call.state == ENDED or _expire(db, call):
+        return Change(call, was != ENDED)
+    if party == "caller" and device == call.caller_device:
+        call.caller_seen_at = datetime.utcnow()
+    elif party == "callee" and call.state == ACTIVE and device == call.callee_device:
+        call.callee_seen_at = datetime.utcnow()
+    return Change(call, False)
+
+
+class Signal(NamedTuple):
+    call: object
+    to_user: uuid.UUID
+    to_device: str
+    data: dict
+
+
+def clean_signal(data) -> dict:
+    """A setup message rebuilt from the fields WebRTC writes, each checked and bounded; anything else refused (400).
+    Nothing the sender added beyond them is passed on."""
+    if not isinstance(data, dict) or data.get("type") not in SIGNAL_TYPES:
+        raise chat.ChatError(400, "Not a call setup message.")
+    kind = data["type"]
+    if kind in ("offer", "answer"):
+        sdp = data.get("sdp")
+        if not isinstance(sdp, str) or not sdp.startswith("v=0") or len(sdp) > MAX_SDP:
+            raise chat.ChatError(400, "Not a session description.")
+        return {"type": kind, "sdp": sdp}
+    cand = data.get("candidate")
+    if not isinstance(cand, dict):
+        raise chat.ChatError(400, "Not a network candidate.")
+    text = cand.get("candidate")
+    mid = cand.get("sdpMid")
+    index = cand.get("sdpMLineIndex")
+    if not isinstance(text, str) or len(text) > MAX_CANDIDATE or (text and not text.startswith("candidate:")):
+        raise chat.ChatError(400, "Not a network candidate.")
+    if mid is not None and (not isinstance(mid, str) or len(mid) > MAX_MID):
+        raise chat.ChatError(400, "Not a network candidate.")
+    if index is not None and (not isinstance(index, int) or isinstance(index, bool) or not 0 <= index < 64):
+        raise chat.ChatError(400, "Not a network candidate.")
+    return {"type": "candidate", "candidate": {"candidate": text, "sdpMid": mid, "sdpMLineIndex": index}}
+
+
+def signal(db, me, call_id, device: str, data) -> Signal:
+    """A setup message from this side's tab to the other side's, while the call is going on."""
+    require(me)
+    device = _device(device)
+    cleaned = clean_signal(data)
+    if len(json.dumps(cleaned)) > MAX_SDP + 1024:
+        raise chat.ChatError(400, "The call setup message is too long.")
+    from app.core.models import ChatCall
+    call = db.query(ChatCall).filter(ChatCall.id == _uuid(call_id)).first()
+    party = _party(call, me)
+    if call.state != ACTIVE or _over(call):
+        raise chat.ChatError(409, "This call is not going on.")
+    if party == "caller":
+        if device != call.caller_device:
+            raise chat.ChatError(409, "This call is going on in another window.")
+        return Signal(call, call.callee_id, call.callee_device, cleaned)
+    if device != call.callee_device:
+        raise chat.ChatError(409, "This call is going on in another window.")
+    return Signal(call, call.caller_id, call.caller_device, cleaned)
+
+
+def live_for(db, me):
+    """The calls ringing or going on for ``me`` now (a page opened while one rings shows it), and the calls found
+    over, ended here (to be told and audited). Each one over is ended under its own lock, read again under it,
+    taken in the order of the conversations' ids, so two of these at once wait for each other rather than end a
+    call twice."""
+    now = datetime.utcnow()
+    out, over = [], []
+    for call in _live(db, user_ids=[me.id]):
+        (over if _over(call, now) else out).append(call.id)
+    ended = []
+    from app.core.models import ChatCall
+    rows = db.query(ChatCall.id, ChatCall.conversation_id).filter(ChatCall.id.in_(over)).all() if over else []
+    for call_id, _conv in sorted(rows, key=lambda r: str(r[1])):
+        call = _locked_call(db, call_id)
+        if call is not None and _expire(db, call, now):
+            ended.append(call)
+    live = db.query(ChatCall).filter(ChatCall.id.in_(out)).all() if out else []
+    return live, ended
+
+
+# --------------------------------------------------------------------------- the relay
+
+def ice_servers(user) -> list:
+    """The STUN and TURN servers a call of ``user`` may use, with TURN credentials made for them now (the TURN REST
+    scheme the relay checks with its shared secret). Empty when none is set up: the browsers then connect only
+    directly, which works on one network."""
+    from app.core.config import settings
+    out = []
+    stun = [u.strip() for u in (getattr(settings, "call_stun_urls", "") or "").split(",") if u.strip()]
+    if stun:
+        out.append({"urls": stun})
+    turn = [u.strip() for u in (getattr(settings, "call_turn_urls", "") or "").split(",") if u.strip()]
+    secret = getattr(settings, "call_turn_secret", "") or ""
+    if turn and secret:
+        ttl = int(getattr(settings, "call_turn_ttl_seconds", 7200) or 7200)
+        # The expiry is rounded to the TTL, so a person's credential (and so its name) is the same for a while: the
+        # relay's quota per name is then a quota per person, not per page load. Valid between one and two TTLs.
+        expiry = (int(time.time()) // ttl + 2) * ttl
+        username = f"{expiry}:{uuid.UUID(str(user.id)).hex}"
+        digest = hmac.new(secret.encode("utf-8"), username.encode("utf-8"), hashlib.sha1).digest()
+        out.append({"urls": turn, "username": username, "credential": base64.b64encode(digest).decode("ascii")})
+    return out
+
+
+def has_relay() -> bool:
+    from app.core.config import settings
+    return bool((getattr(settings, "call_turn_urls", "") or "").strip()
+                and (getattr(settings, "call_turn_secret", "") or ""))
+
+
+def config(user) -> dict:
+    """What a page needs to place and take calls."""
+    why = refusal(user)
+    return {
+        "available": why is None,
+        "reason": why,
+        "video": bool(cs.value(cs.CALL_VIDEO)),
+        "screen_share": bool(cs.value(cs.CALL_SCREEN)),
+        "relay_only": bool(cs.value(cs.CALL_RELAY_ONLY)) and has_relay(),
+        "relay": has_relay(),
+        "ice_servers": ice_servers(user) if why is None else [],
+        "ring_seconds": RING_SECONDS,
+        "alive_seconds": ALIVE_SECONDS,
+    }
+
+
+# --------------------------------------------------------------------------- the live part
+
+def nudge(user_id, call, event: str, *, actor=None, device=None, to_device=None, data=None) -> None:
+    """A call frame to ``user_id``'s own sessions: the call, what happened (``ring``, ``answered``, ``ended``,
+    ``signal``), who did it, the tab it came from or is for, and for ``signal`` the cleaned setup message.
+    Best-effort: never raises."""
+    from app.core import socket_frames
+    try:
+        from app.api.api_server import _guarded_publish_many
+        event_data = {"type": "call", "call_event": event, "call_id": str(call.id),
+                      "conversation_id": str(call.conversation_id), "kind": call.kind, "state": call.state,
+                      "owner_user_id": str(user_id)}
+        if call.outcome:
+            event_data["outcome"] = call.outcome
+        if actor is not None:
+            event_data["actor_id"] = str(actor)
+        if device is not None:
+            event_data["device"] = device
+        if to_device is not None:
+            event_data["to_device"] = to_device
+        if data is not None:
+            event_data["signal"] = data
+        frame = {"event": event_data}
+        if socket_frames.worth_publishing(frame):
+            _guarded_publish_many(socket_frames.EVENTS_CHANNEL, [json.dumps(frame)])
+    except Exception as exc:  # noqa: BLE001 -- the pages ask again (alive) and catch up
+        print(f"⚠ call frame not published: {type(exc).__name__}")
+
+
+# --------------------------------------------------------------------------- retention
+
+def prune_calls(p, *, model=None):
+    """Ended calls older than chat_retention_days, as the messages are; nothing while it is 0 (kept)."""
+    from app.core import retention
+    from app.core import settings_registry as registry
+    from app.core.models import ChatCall
+    model = model or ChatCall
+    days = cs.retention_days()
+    if days is None:
+        registry._say("The pruner's call job waits for the audit chain")
+        return retention.JobResult()
+    if not days:
+        return retention.JobResult()
+    cut = p.now - timedelta(days=days)
+    return p.delete_in_batches(model, retention.deletable(model, p.now, model.created_at < cut, model.state == ENDED),
+                               model.created_at)

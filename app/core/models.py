@@ -2115,6 +2115,43 @@ class ChatAttachment(Base):
     )
 
 
+class ChatCall(Base):
+    """An audio or video call between the two people of a direct conversation (app/core/calls.py). The call itself
+    runs between their browsers; the server keeps only who called whom, when, the kind, how it ended, and the
+    browser tab of each side (``caller_device``, ``callee_device``: random names a tab picks for itself, so the
+    call's setup messages reach the tab that answered and not the person's other tabs). ``caller_seen_at``,
+    ``callee_seen_at``: each side's last sign of life, so a call one browser left ends by itself. Deleted with the conversation,
+    with either account, and by the chat's retention job (chat_retention_days)."""
+    __tablename__ = 'chat_calls'
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    conversation_id = Column(UUID(as_uuid=True), ForeignKey('chat_conversations.id', ondelete='CASCADE'),
+                             nullable=False)
+    caller_id = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='CASCADE'), nullable=False)
+    callee_id = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='CASCADE'), nullable=False)
+    kind = Column(String(8), nullable=False)
+    state = Column(String(8), nullable=False, default='ringing')
+    outcome = Column(String(12), nullable=True)
+    caller_device = Column(String(32), nullable=False)
+    callee_device = Column(String(32), nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    answered_at = Column(DateTime, nullable=True)
+    ended_at = Column(DateTime, nullable=True)
+    caller_seen_at = Column(DateTime, nullable=True)
+    callee_seen_at = Column(DateTime, nullable=True)
+
+    __table_args__ = (
+        CheckConstraint("kind IN ('audio', 'video')", name='ck_chat_call_kind'),
+        CheckConstraint("state IN ('ringing', 'active', 'ended')", name='ck_chat_call_state'),
+        CheckConstraint("outcome IS NULL OR outcome IN ('answered', 'missed', 'declined', 'cancelled', 'busy', "
+                        "'failed')", name='ck_chat_call_outcome'),
+        Index('idx_chat_call_conversation', 'conversation_id', 'state'),
+        Index('idx_chat_call_caller', 'caller_id', 'state'),
+        Index('idx_chat_call_callee', 'callee_id', 'state'),
+        Index('idx_chat_call_created', 'created_at'),
+    )
+
+
 class DefaultVault(Base):
     """The one vault each person has as their main vault (app/core/default_vault.py), made the first time it is
     needed. It cannot be deleted while it is the default. Deleted with the account or the vault."""

@@ -10,7 +10,10 @@ The socket carries three things, and nothing else:
   and address;
 - a chat nudge, to each member of a conversation (app/core/chat.py), carrying the conversation's id, the kind of
   change, a sequence number, the acting account's id and a message's id, never any text: the page fetches the
-  messages itself.
+  messages itself;
+- a call frame, to each of the two people of a call (app/core/calls.py): the call, what happened (rung, answered,
+  declined or ended, or a setup message), the acting account, the browser tab it came from or is for, and for a
+  setup message that message as the server rebuilt it (a session description or a network candidate).
 
 Besides these, a socket that stayed open while its process's subscription was down is sent one CATCH_UP frame
 when the subscription stands again (app/core/live_feed.py): it carries nothing, and the page fetches again
@@ -35,10 +38,14 @@ CHANNELS = (EVENTS_CHANNEL, SIGNAL_CHANNEL)
 CATCH_UP = {"type": "catch_up"}
 # The kinds of chat nudge (app/core/chat.py nudge).
 CHAT_EVENTS = frozenset({"message", "update", "read", "typing", "members"})
+# The kinds of call frame (app/core/calls.py nudge).
+CALL_EVENTS = frozenset({"ring", "answered", "ended", "signal"})
 _KEYS = {
     "notification": ("type", "notification_type", "target", "owner_user_id"),
     "login": ("type", "is_temporary", "temp_username", "ip", "owner_user_id", "timestamp"),
     "chat": ("type", "chat_event", "conversation_id", "seq", "actor_id", "message_id", "owner_user_id"),
+    "call": ("type", "call_event", "call_id", "conversation_id", "kind", "state", "outcome", "actor_id", "device",
+             "to_device", "signal", "owner_user_id"),
 }
 
 
@@ -64,6 +71,8 @@ def _forwardable_kind(inner) -> Optional[str]:
     if kind == "notification" or (kind == "login" and inner.get("is_temporary")):
         return kind
     if kind == "chat" and inner.get("chat_event") in CHAT_EVENTS:
+        return kind
+    if kind == "call" and inner.get("call_event") in CALL_EVENTS:
         return kind
     return None
 

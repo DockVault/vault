@@ -385,14 +385,18 @@ def _usernames(db, ids) -> dict:
     return {str(r[0]): r[1] for r in db.query(User.id, User.username).filter(User.id.in_(ids)).all()}
 
 
-def _system(db, conv, actor, event: str, *, targets: Iterable = (), title: Optional[str] = None):
-    """A line the server writes in the conversation (someone created it, joined, left, was removed, renamed it)."""
+def _system(db, conv, actor, event: str, *, targets: Iterable = (), title: Optional[str] = None,
+            call: Optional[dict] = None):
+    """A line the server writes in the conversation (someone created it, joined, left, was removed, renamed it; a
+    call and how it ended, ``call`` from app/core/calls.py summary)."""
     from app.core.models import ChatMessage
     # Ids only: the names are looked up when the line is read (_system_out), so an erased person's name is not kept
     # in the lines others wrote about them.
     body = {"event": event, "actor": str(actor.id), "targets": [str(t) for t in targets]}
     if title is not None:
         body["title"] = title
+    if call is not None:
+        body["call"] = call
     msg = ChatMessage(id=uuid.uuid4(), conversation_id=conv.id, sender_id=actor.id, kind="system")
     msg.enc_body = seal(msg.id, json.dumps(body), "body")
     _stamp(db, conv, msg)
@@ -662,6 +666,10 @@ def _system_out(body, names: dict) -> Optional[dict]:
            "targets": [{"id": str(t), "username": names.get(str(t))} for t in targets]}
     if body.get("title") is not None:
         out["title"] = body.get("title")
+    call = body.get("call")
+    if isinstance(call, dict):
+        out["call"] = {"id": str(call.get("id") or ""), "kind": call.get("kind"), "outcome": call.get("outcome"),
+                       "seconds": int(call.get("seconds") or 0)}
     return out
 
 

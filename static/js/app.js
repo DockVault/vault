@@ -4328,6 +4328,8 @@ function logout(how, reason) {
     // It also forgets everything it held, so none of it carries over to the next person on this tab.
     if (typeof window.resetActivity === 'function') { try { window.resetActivity(); } catch (_) {} }
     // The chat: its conversations, its floating window and its picker go with the session (static/js/chat.js).
+    // A call goes too (static/js/calls.js): it hangs up while the session can still say so.
+    if (window.Calls && typeof window.Calls.reset === 'function') { try { window.Calls.reset(); } catch (_) {} }
     if (window.Chat && typeof window.Chat.reset === 'function') { try { window.Chat.reset(); } catch (_) {} }
     if (window.MainVault && typeof window.MainVault.reset === 'function') { try { window.MainVault.reset(); } catch (_) {} }
     // The erase form (Settings): the name typed and its preview, with the near-miss names the records hold.
@@ -11153,6 +11155,14 @@ function handleSocketFrame(data) {
     if (ev.type === 'chat') {
         if (currentUser && String(ev.owner_user_id) === String(currentUser.id) && !isScopedTemp) {
             try { window.dispatchEvent(new CustomEvent('dockvault:chat', { detail: ev })); } catch (_) {}
+        }
+        return;
+    }
+
+    // A call frame (static/js/calls.js): rung, answered, ended, or a setup message for one of this person's tabs.
+    if (ev.type === 'call') {
+        if (currentUser && String(ev.owner_user_id) === String(currentUser.id) && !isScopedTemp) {
+            try { window.dispatchEvent(new CustomEvent('dockvault:call', { detail: ev })); } catch (_) {}
         }
         return;
     }

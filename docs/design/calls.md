@@ -1,0 +1,134 @@
+# Calls
+
+Status: built on branch `feat/calls`, on top of `feat/messaging` (not released). This document records what was
+built and every decision taken while building it, so a reviewer can disagree with a decision rather than discover it.
+
+## 1. What people get
+
+**Calling.** In a conversation between two people, the header has two buttons: a video call and an audio call. A
+call fills the window: the other person's picture (or their initials, with a ring that moves while they speak), one's
+own picture small in the corner, and a bar of controls: mute, camera on or off, show a screen (the whole screen, a
+window or a browser tab), the microphone, camera and speaker in use, and Leave. "Shrink the call" turns it into a
+small window in the corner that stays while the person moves to any other page of the app; "Open the call" brings it
+back. The top of the call says how long it has lasted and "Encrypted between your browsers".
+
+**Being called.** A card appears in the corner of whatever page the person is on, with who is calling, a ring tone
+(made by the page, no sound files), and Decline / Accept (and, for a video call, Accept with video). The page's title
+blinks while it rings. Every tab of the person rings; answering in one stops the others. A page opened while a call
+rings shows the card at once.
+
+**In the conversation.** Each call leaves one line, read by both: "Call · 12 min", "Video call · 40 s", "Missed call"
+(red, for the person who missed it), "Call declined", "Call cancelled", with "Call again" or "Call back". The list of
+conversations shows "Call" or "Missed call" as the last message.
+
+**For the administrator** (Settings, Chat): calls on or off, video in calls, showing a screen, and "Hide network
+addresses in calls" (every call through the relay). The deployment's call relay is set up by `dockvault.py setup`.
+
+## 2. How it works
+
+The call runs between the two browsers over WebRTC. The sound, the picture and a shared screen go from one browser to
+the other, encrypted by the browsers (DTLS-SRTP), and never through the vault's server. The server:
+
+1. rings: `POST /chat/conversations/{id}/calls` records the call (`chat_calls`) and sends a call frame to the other
+   person's sessions over the existing live socket (`ring`);
+2. answers: `POST /chat/calls/{id}/answer` from one tab of the person rung. Each tab picks a random name for itself
+   (`device`), so the server knows which two tabs are in the call;
+3. passes the browsers' setup messages (`POST /chat/calls/{id}/signal`): the caller's session description, the
+   callee's answer, and each side's network candidates, from one tab of the call to the other only, rebuilt from the
+   fields WebRTC writes and bounded in size;
+4. keeps the call's state: each tab says it is still there every 15 s (`alive`); an unanswered call is missed after
+   45 s, and an answered call one side of which has been silent for 60 s has ended (each side's last word is kept
+   apart, so one side alone cannot keep a call going). Both are noticed whenever the call is next looked at, so no
+   timer runs on the server. A call is ended only under its conversation's lock, read again under it, so a call
+   two requests find over at once ends once, with one line, one audit entry and one word to each side. A page that
+   answered but does not connect within 25 s hangs up;
+5. ends it (`end`, `decline`), writes its line in the conversation, records it in the audit log, and tells both sides.
+
+Speed: the caller's browser prepares its connection (and gathers its network candidates) while the call rings, so
+the connection is made the moment the other side answers. Both sides open one audio and one video channel from the
+start, so turning the camera on in an audio call and showing a screen swap what is sent (`replaceTrack`) without a
+new negotiation. Mute, camera and screen states go on a data channel between the two browsers, not through the
+server. If the connection drops, the caller restarts it (an ICE restart) once; the call ends if it cannot be made
+again within 15 s.
+
+## 3. Decisions taken on the owner's behalf
+
+| Question | Decision | Why |
+|---|---|---|
+| Audio first, or both? | Audio and video together, with showing a screen. | The connection is the same; video is one more channel. Building both at once sets the foundations once. |
+| How many people? | Two, from a conversation between two people. | Group calls need a media server (an SFU) to be fast, which is its own piece of work. The record, the frames and the page are written so a group call adds a kind of call, not a rewrite. |
+| Peer to peer or through a server? | Peer to peer, with a relay where the two cannot reach each other. | The fastest path, and the vault never holds the media. |
+| A relay (TURN)? | Optional, off by default, a coturn container `dockvault.py setup` offers to run on the same host. | Without it calls work inside one network; across the internet many networks need it. It forwards packets it cannot read. |
+| STUN from an outside provider? | None by default (`CALL_STUN_URLS` empty). | A public STUN server learns who calls whom and from where. The relay answers STUN itself. |
+| Hide network addresses | An administrator's setting, off by default (`chat_call_relay_only`). | Peer to peer, each browser learns the other's network address, like any call app. Forcing the relay hides them at the cost of a little delay. |
+| Ring time | 45 s, then missed. | What phones do. |
+| Several tabs | Every tab rings; one answers; the others stop. The call lives in the tab that answered. | |
+| A second call | Refused while one rings or goes on in the conversation, or while the caller is in a call or calling someone; a person in a call (or calling someone) is answered "busy" at once. Being rung is not being in a call: a person rung can be rung by someone else too (the cards stack) and can still call someone. Accepting an incoming call while in one ends the first. | So nobody can keep a person "busy" by ringing them over and over. |
+| Ringing again after a decline | The caller's next call in that conversation waits 15 s. The person who declined may call back at once. | Stops a caller ringing again the moment they are declined. |
+| Recording | None. | Nothing of a call's content ever reaches the server. |
+| Post-quantum | Not now; see section 6. | Browsers negotiate WebRTC's encryption themselves. |
+
+## 4. Security
+
+- **Who may call**: a signed-in person who may use the chat (not a temporary credential, not an external account),
+  while calls are on, only someone they may still message (the chat's reach rule), only in a conversation they are a
+  member of. Anyone else is answered "no such call" for every step, the same as a call that does not exist.
+- **Setup messages** pass only while the call is answered, only from the tab in the call to the other side's tab.
+  Each is rebuilt from the fields WebRTC writes (a session description that starts `v=0`, at most 32 KiB; a
+  candidate that starts `candidate:`, with its media id and index), so nothing else a sender adds is passed on. The
+  socket rebuilds every frame from its known fields too (`app/core/socket_frames.py`).
+- **Rate limits** per account: 12 calls a minute, 900 setup messages a minute, 60 keep-alives a minute, 30 fetches
+  of the call configuration (which carries a relay credential) a minute. One call is started at a time per person
+  (an advisory lock on PostgreSQL), so two tabs pressing call at once cannot both ring.
+- **The relay's credentials** follow the TURN REST scheme: the vault gives each person a name of an expiry time and
+  their account id, and an HMAC-SHA1 of it under the secret it shares with the relay. The expiry is rounded to
+  `CALL_TURN_TTL_SECONDS` (2 hours by default), so a credential is valid between one and two TTLs and keeps its name
+  for a while: the relay's quota per name is then a quota per person, not per page load. The relay keeps no list of
+  accounts, and a credential is useless after it expires. The page's configuration that carries it is never cached
+  (`Cache-Control: no-store`).
+- **The relay** never relays to private, loopback, link-local, multicast, documentation, NAT64 or reserved addresses
+  (IPv4 and IPv6), nor to the host's own public address when `CALL_RELAY_EXTERNAL_IP` is set, so it cannot be used to
+  reach the host's own services or the network behind it. Browsers reach it over UDP or TCP on port 3478; toward the
+  other browser it relays UDP only. It runs as an unprivileged user with every capability dropped but the one to bind
+  its port, on a read-only file system. Its secret is passed in the container's environment (readable by whoever can
+  inspect the host's containers, as the vault's own secrets are) and written to a file in memory, never on a command
+  line. Quotas: 12 relays per person at once, no more relays in all than the ports of its range, each at most 5 Mbit/s
+  each way. Turning `CALL_RELAY` off in `.env` makes `dockvault.py` stop naming the relay's compose file, which leaves
+  a running relay behind: remove it with `docker rm -f vault-call-relay`.
+- **The page** may use the microphone, the camera and the screen, for itself only: `Permissions-Policy:
+  microphone=(self), camera=(self), display-capture=(self)`; no frame of another origin may.
+- **Privacy**: peer to peer, each browser learns the other's network address (the candidates it is told). Turn on
+  "Hide network addresses in calls" (with the relay) to stop that. The audit log records each call's end: the
+  conversation, audio or video, how it ended and its length. The relay's container log records each relayed session
+  (the addresses, the account's id, the amounts); see `docs/data-inventory.md`.
+- **What "encrypted between your browsers" means.** The media is encrypted by keys the two browsers agree; neither
+  the vault nor the relay can read it. The browsers check each other's keys by fingerprints carried in the setup
+  messages, which pass through the vault's server: someone who controls the server (or its Redis) could put
+  themselves in the middle of a call. The identity-bound layer in section 6 closes that; until then, the server is
+  trusted not to, as it is trusted to serve the page itself.
+
+## 5. Data
+
+`chat_calls`: the conversation, the caller and the person called, audio or video, the state (ringing, active,
+ended), how it ended (answered, missed, declined, cancelled, busy, failed), when it rang, was answered, was last heard
+from and ended, and each side's tab name. Deleted with the conversation or either account, and by the retention job
+with the chat's messages (`chat_retention_days`). Never the content. See `docs/data-inventory.md`.
+
+The release that ships this adds a table: its entry in `docs/upgrade-matrix.json` is written at the release.
+
+## 6. Not built, and why
+
+- **Group calls**: need a media server (SFU) to stay fast beyond three people. The next step.
+- **Post-quantum protection of the call's media.** WebRTC's keys are agreed by the browsers in DTLS. Post-quantum key
+  agreement there needs DTLS 1.3 with ML-KEM in both browsers; browsers are adding it, but it is not yet on by
+  default everywhere (Firefox turned it off by default for WebRTC after handshakes stalled through relays), and a
+  page cannot choose it. The planned layer on top: the two browsers agree a key for each call with ML-KEM (the
+  post-quantum key exchange the vault adds elsewhere), over the setup messages, bound to both people's identity keys,
+  and encrypt every audio and video frame with it before it leaves the browser (encoded transforms), so the media is
+  protected even if DTLS is broken later. The setup messages and the data channel are where it goes; nothing here
+  needs to change for it.
+- **Calls from the floating chat window**: the buttons are in the Chats page's header; the call itself already floats.
+- **Calling someone in a call** waits for nothing (they are "busy"); call waiting may come later.
+- **TURN over TLS** (port 443, for networks that let only https out): browsers reach the relay over UDP and TCP
+  3478; adding TLS needs a certificate for the relay's name.
+- **Noise cancellation beyond the browser's own**, background blur, captions, recording: not planned.

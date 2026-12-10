@@ -427,3 +427,173 @@ def unread(current_user: User = Depends(get_current_user), db: Session = Depends
     if chat.refusal(current_user):
         return {"unread": 0}
     return {"unread": chat.unread_total(db, current_user)}
+
+
+# --------------------------------------------------------------------------- calls (app/core/calls.py)
+
+from app.core import calls  # noqa: E402 -- the calls' routes, kept beside the chat's
+
+
+class CallStart(BaseModel):
+    kind: str = Field(max_length=8)
+    device: str = Field(max_length=32)
+
+
+class CallDevice(BaseModel):
+    device: Optional[str] = Field(default=None, max_length=32)
+    failed: bool = False
+
+
+class CallSignal(BaseModel):
+    device: str = Field(max_length=32)
+    data: dict
+
+
+def _call_ready(user) -> None:
+    try:
+        calls.require(user)
+    except chat.ChatError as exc:
+        _raise(exc)
+
+
+def _told_of_end(db, request, user, call) -> None:
+    """After a call ended (and the transaction committed): the audit row, the line in the conversation for both
+    people's pages, and the call's end to both people's tabs."""
+    summary = calls.summary(call)
+    _audit(db, request, user, "chat_call", resource_id=call.conversation_id,
+           details={"call_id": summary["id"], "kind": summary["kind"], "outcome": summary["outcome"],
+                    "seconds": summary["seconds"]})
+    people = [call.caller_id, call.callee_id]
+    chat.nudge(people, call.conversation_id, "message", actor=user.id)
+    for uid in people:
+        calls.nudge(uid, call, "ended", actor=user.id)
+
+
+@router.get("/chat/calls/config")
+def call_config(current_user: User = Depends(get_current_user)):
+    """Whether the caller may make and take calls, what the deployment allows in them, and the STUN and TURN servers
+    with a TURN credential made for them now. Never cached; rate-limited."""
+    from fastapi.responses import JSONResponse
+    if not calls.refusal(current_user):
+        _charge(current_user, calls.CONFIG_LIMIT)
+    return JSONResponse(calls.config(current_user), headers={"Cache-Control": "no-store"})
+
+
+@router.get("/chat/calls/live")
+def live_calls(request: Request, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """The calls ringing or going on for the caller now: a page opened while a call rings shows it. A call found
+    over is ended here, and told and audited as any end."""
+    if calls.refusal(current_user):
+        return {"calls": []}
+    found, ended = calls.live_for(db, current_user)
+    out = [calls.call_dict(c, current_user.id) for c in found]
+    db.commit()
+    for call in ended:
+        _told_of_end(db, request, current_user, call)
+    return {"calls": out}
+
+
+@router.post("/chat/conversations/{conversation_id}/calls")
+def start_call(conversation_id: uuid.UUID, body: CallStart, request: Request,
+               current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Ring the other person of a direct conversation from this tab (``device``). Answers the call: ``busy`` and
+    ended at once when they are in another call."""
+    _call_ready(current_user)
+    _charge(current_user, calls.CALL_LIMIT)
+    try:
+        rung = calls.start(db, current_user, conversation_id, body.kind, body.device)
+    except chat.ChatError as exc:
+        db.rollback()
+        _raise(exc)
+    call = rung.call
+    db.commit()
+    for over in rung.ended:
+        _told_of_end(db, request, current_user, over)
+    if call.state == calls.ENDED:
+        _told_of_end(db, request, current_user, call)
+    else:
+        for uid in rung.others:
+            calls.nudge(uid, call, "ring", actor=current_user.id)
+        # The caller's other tabs learn that this one is calling.
+        calls.nudge(current_user.id, call, "ring", actor=current_user.id, device=body.device)
+    return {"call": calls.call_dict(call, current_user.id)}
+
+
+@router.post("/chat/calls/{call_id}/answer")
+def answer_call(call_id: uuid.UUID, body: CallDevice, current_user: User = Depends(get_current_user),
+                db: Session = Depends(get_db)):
+    """Answer in this tab. The caller's tab is told (with this tab's name, for the setup messages); the caller's
+    other tabs and this person's other tabs stop ringing."""
+    _call_ready(current_user)
+    _charge(current_user, calls.CALL_LIMIT)
+    try:
+        call = calls.answer(db, current_user, call_id, body.device)
+    except chat.ChatError as exc:
+        db.rollback()
+        _raise(exc)
+    db.commit()
+    for uid in (call.caller_id, call.callee_id):
+        calls.nudge(uid, call, "answered", actor=current_user.id, device=body.device)
+    return {"call": calls.call_dict(call, current_user.id)}
+
+
+@router.post("/chat/calls/{call_id}/decline")
+def decline_call(call_id: uuid.UUID, request: Request, current_user: User = Depends(get_current_user),
+                 db: Session = Depends(get_db)):
+    try:
+        call, ended_now = calls.decline(db, current_user, call_id)
+    except chat.ChatError as exc:
+        db.rollback()
+        _raise(exc)
+    db.commit()
+    if ended_now:
+        _told_of_end(db, request, current_user, call)
+    return {"call": calls.call_dict(call, current_user.id)}
+
+
+@router.post("/chat/calls/{call_id}/end")
+def end_call(call_id: uuid.UUID, body: CallDevice, request: Request, current_user: User = Depends(get_current_user),
+             db: Session = Depends(get_db)):
+    """Hang up (before an answer: cancel). Ending an ended call changes nothing."""
+    try:
+        call, ended_now = calls.end(db, current_user, call_id, body.device, failed=body.failed)
+    except chat.ChatError as exc:
+        db.rollback()
+        _raise(exc)
+    db.commit()
+    if ended_now:
+        _told_of_end(db, request, current_user, call)
+    return {"call": calls.call_dict(call, current_user.id)}
+
+
+@router.post("/chat/calls/{call_id}/alive")
+def call_alive(call_id: uuid.UUID, body: CallDevice, request: Request, current_user: User = Depends(get_current_user),
+               db: Session = Depends(get_db)):
+    """This tab is still in the call. Answers the call as it stands, so a tab that missed the end learns of it."""
+    _call_ready(current_user)
+    _charge(current_user, calls.ALIVE_LIMIT)
+    try:
+        call, ended_now = calls.alive(db, current_user, call_id, body.device or "")
+    except chat.ChatError as exc:
+        db.rollback()
+        _raise(exc)
+    db.commit()
+    if ended_now:
+        _told_of_end(db, request, current_user, call)
+    return {"call": calls.call_dict(call, current_user.id)}
+
+
+@router.post("/chat/calls/{call_id}/signal")
+def call_signal(call_id: uuid.UUID, body: CallSignal, current_user: User = Depends(get_current_user),
+                db: Session = Depends(get_db)):
+    """A setup message from this tab to the other side's tab in the call (a session description or a network
+    candidate), rebuilt and passed on; nothing is stored."""
+    _call_ready(current_user)
+    _charge(current_user, calls.SIGNAL_LIMIT)
+    try:
+        sent = calls.signal(db, current_user, call_id, body.device, body.data)
+    except chat.ChatError as exc:
+        _raise(exc)
+    calls.nudge(sent.to_user, sent.call, "signal", actor=current_user.id, device=body.device,
+                to_device=sent.to_device, data=sent.data)
+    return {"status": "sent"}

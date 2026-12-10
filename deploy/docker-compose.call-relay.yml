@@ -1,0 +1,105 @@
+# The call relay (TURN): forwards a call's packets when the two browsers cannot reach each other directly.
+#
+# Only for a deployment that runs it (CALL_RELAY=on in .env): dockvault.py adds this file to every docker compose
+# command it runs while .env says so, and to none otherwise. `python3 dockvault.py setup` asks whether to run it and
+# writes what it needs: CALL_RELAY_HOST (the address browsers reach it at), CALL_TURN_SECRET (shared with the vault,
+# which makes a short-lived credential from it for each person, so the relay keeps no list of accounts) and
+# CALL_TURN_URLS (what the vault gives the browsers). If you drive Compose yourself, name both files in every command,
+# from the repository root:
+#   docker compose -f docker-compose.secure.yml -f deploy/docker-compose.call-relay.yml up -d
+#
+# What it sees: the two network addresses of a call and how much was sent. Never the sound, the picture or a shared
+# screen: the browsers encrypt those end to end (DTLS-SRTP) before the relay gets them.
+#
+# Network: it uses the host's network (Linux), so the addresses it hands the browsers are the host's own and no port
+# range has to be published. Open in the firewall: 3478 UDP and TCP, and the UDP range CALL_RELAY_MIN_PORT to
+# CALL_RELAY_MAX_PORT (49160 to 49359 by default: about a hundred calls at once). Behind a 1:1 NAT (a cloud server
+# with a public address the host does not see), set CALL_RELAY_EXTERNAL_IP to that public address.
+#
+# It never relays to private, loopback, link-local or reserved addresses, so it cannot be used to reach this host's
+# own services or the network behind it. A deployment used only inside a private network, whose relay addresses are
+# private ones, names the ranges it may relay to in CALL_RELAY_ALLOWED_PEERS (comma-separated, e.g.
+# 10.0.0.0-10.255.255.255).
+
+services:
+  call-relay:
+    image: coturn/coturn:4.19.2-alpine@sha256:974824bdefa8759b7aa4508daf5066fdd9f5411e925055b6132fb2904aecca01
+    container_name: vault-call-relay
+    profiles: ["combined", "split"]
+    restart: unless-stopped
+    network_mode: host
+    read_only: true
+    tmpfs:
+      - /tmp:size=4m,mode=0700,uid=65534,gid=65534
+      - /var/lib/coturn:size=4m,mode=0700,uid=65534,gid=65534
+    cap_drop: [ALL]
+    # The image's turnserver carries the capability to bind low ports; it is given that one and no other.
+    cap_add: [NET_BIND_SERVICE]
+    security_opt:
+      - no-new-privileges:true
+    user: "65534:65534"
+    environment:
+      CALL_TURN_SECRET: ${CALL_TURN_SECRET:?missing - run 'python3 dockvault.py setup' and answer yes to the call relay}
+      CALL_RELAY_HOST: ${CALL_RELAY_HOST:?missing - run 'python3 dockvault.py setup' and answer yes to the call relay}
+      CALL_RELAY_PORT: ${CALL_RELAY_PORT:-3478}
+      CALL_RELAY_MIN_PORT: ${CALL_RELAY_MIN_PORT:-49160}
+      CALL_RELAY_MAX_PORT: ${CALL_RELAY_MAX_PORT:-49359}
+      CALL_RELAY_EXTERNAL_IP: ${CALL_RELAY_EXTERNAL_IP:-}
+      CALL_RELAY_ALLOWED_PEERS: ${CALL_RELAY_ALLOWED_PEERS:-}
+    # The settings are written into a file in memory, so the secret is in no process's command line.
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -eu
+        conf=/tmp/turnserver.conf
+        umask 077
+        {
+          echo "listening-port=$${CALL_RELAY_PORT}"
+          echo "min-port=$${CALL_RELAY_MIN_PORT}"
+          echo "max-port=$${CALL_RELAY_MAX_PORT}"
+          echo "realm=$${CALL_RELAY_HOST}"
+          echo "use-auth-secret"
+          echo "static-auth-secret=$${CALL_TURN_SECRET}"
+          if [ -n "$${CALL_RELAY_EXTERNAL_IP}" ]; then echo "external-ip=$${CALL_RELAY_EXTERNAL_IP}"; fi
+          echo "fingerprint"
+          echo "no-tls"
+          echo "no-tcp-relay"
+          echo "no-multicast-peers"
+          echo "no-rfc5780"
+          echo "response-origin-only-with-rfc5780"
+          echo "no-software-attribute"
+          echo "stale-nonce=600"
+          # Each relay takes a port of the range: no more relays in all than ports, 12 for a person at once (a
+          # person's credential keeps its name for a while, see app/core/calls.py), each at most 5 Mbit/s each way.
+          echo "user-quota=12"
+          echo "total-quota=$$(( CALL_RELAY_MAX_PORT - CALL_RELAY_MIN_PORT + 1 ))"
+          echo "max-bps=625000"
+          echo "log-file=stdout"
+          echo "simple-log"
+          echo "pidfile=/tmp/turnserver.pid"
+          for range in 0.0.0.0-0.255.255.255 10.0.0.0-10.255.255.255 100.64.0.0-100.127.255.255 \
+                       127.0.0.0-127.255.255.255 169.254.0.0-169.254.255.255 172.16.0.0-172.31.255.255 \
+                       192.0.0.0-192.0.0.255 192.0.2.0-192.0.2.255 192.88.99.0-192.88.99.255 \
+                       192.168.0.0-192.168.255.255 198.18.0.0-198.19.255.255 198.51.100.0-198.51.100.255 \
+                       203.0.113.0-203.0.113.255 224.0.0.0-255.255.255.255 \
+                       ::-::1 64:ff9b::-64:ff9b::ffff:ffff ::ffff:0.0.0.0-::ffff:255.255.255.255 \
+                       100::-100::ffff:ffff:ffff:ffff 2001::-2001:1ff:ffff:ffff:ffff:ffff:ffff:ffff \
+                       2002::-2002:ffff:ffff:ffff:ffff:ffff:ffff:ffff fc00::-fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff \
+                       fe80::-febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff fec0::-feff:ffff:ffff:ffff:ffff:ffff:ffff:ffff \
+                       64:ff9b:1::-64:ff9b:1:ffff:ffff:ffff:ffff:ffff \
+                       2001:db8::-2001:db8:ffff:ffff:ffff:ffff:ffff:ffff; do
+            echo "denied-peer-ip=$$range"
+          done
+          # Nor to the host's own public address: the relay runs on the host's network, so that would reach the
+          # host's other services from inside its firewall.
+          if [ -n "$${CALL_RELAY_EXTERNAL_IP}" ]; then echo "denied-peer-ip=$${CALL_RELAY_EXTERNAL_IP}"; fi
+          echo "$${CALL_RELAY_ALLOWED_PEERS}" | tr ',' '\n' | while read -r range; do
+            if [ -n "$$range" ]; then echo "allowed-peer-ip=$$range"; fi
+          done
+        } > "$$conf"
+        exec turnserver -c "$$conf"
+    logging:
+      driver: json-file
+      options:
+        max-size: ${DOCKER_LOG_MAX_SIZE:-10m}
+        max-file: "${DOCKER_LOG_MAX_FILE:-5}"

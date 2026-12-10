@@ -393,6 +393,15 @@ ADMIN_SURFACE_ENV_KEYS = (
 # read by that file alone (by Compose, never by the vault), as WEB_HOST_PORT is read by the secure compose file: the
 # port on 127.0.0.1, ADMIN_API_PORT's number when it is empty. Setup writes it only when it differs from that.
 ADMIN_ON_DEMAND_COMPOSE = ("deploy", "docker-compose.admin-on-demand.yml")
+# The call relay (TURN) for calls between people on different networks (see .env.example): a coturn container started
+# from this file, added to every compose command only while .env says CALL_RELAY=on (DockVault._dc). Setup asks about
+# it (off by default) and writes CALL_RELAY_HOST, CALL_TURN_SECRET and CALL_TURN_URLS; every CALL_* line the current
+# .env sets is kept, as written, across a fresh volume set.
+CALL_RELAY_COMPOSE = ("deploy", "docker-compose.call-relay.yml")
+CALL_RELAY_DEFAULT_PORT = 3478
+CALL_ENV_KEYS = ("CALL_RELAY", "CALL_RELAY_HOST", "CALL_TURN_URLS", "CALL_TURN_SECRET", "CALL_TURN_TTL_SECONDS",
+                 "CALL_STUN_URLS", "CALL_RELAY_PORT", "CALL_RELAY_MIN_PORT", "CALL_RELAY_MAX_PORT",
+                 "CALL_RELAY_EXTERNAL_IP", "CALL_RELAY_ALLOWED_PEERS")
 ADMIN_BIND = "127.0.0.1"
 # dockvault.py admin start: the minutes when none are named (never more than ADMIN_ON_DEMAND_MAX_MINUTES), and how long
 # it waits for a start the vault answered "starting" to serve, asking every few seconds.
@@ -1493,6 +1502,13 @@ def build_env_lines(cfg):
     sso_ca = str(cfg.get("sso_ca_bundle") or "").strip()
     if sso_ca:
         bare("SSO_CA_BUNDLE", sso_ca)
+    # Calls: the call relay setup set up, or each CALL_* line the .env before this one set; none otherwise (calls then
+    # connect only where the two browsers reach each other directly).
+    for name in CALL_ENV_KEYS:
+        value = str(cfg.get(name.lower()) or "").strip()
+        if value:
+            bare(name, "'%s'" % value if name in ("CALL_TURN_URLS", "CALL_STUN_URLS", "CALL_TURN_SECRET",
+                                                   "CALL_RELAY_ALLOWED_PEERS") else value)
     if cfg.get("plan_log_pull"):
         # Opting in here closes the log-404 trap: the endpoint needs BOTH the plan flag and a
         # strong pepper before it will serve (then an admin still ticks a component in the UI).
@@ -2989,6 +3005,16 @@ def admin_access_problems(env):
 
 # --- the administration on demand, from the host -------------------------------------------------------------------
 
+def call_relay_on(env):
+    """Whether ``env`` (a parsed .env) runs the call relay on this host: CALL_RELAY=on (or true, yes, 1)."""
+    return str((env or {}).get("CALL_RELAY") or "").strip().lower() in ("on", "true", "yes", "1")
+
+
+def call_relay_urls(host, port=CALL_RELAY_DEFAULT_PORT):
+    """CALL_TURN_URLS for a relay at ``host``: TURN over UDP, and over TCP for networks that let no UDP out."""
+    return "turn:%s:%d?transport=udp,turn:%s:%d?transport=tcp" % (host, port, host, port)
+
+
 def admin_on_demand(env):
     """Whether ``env`` (a parsed .env) serves the administration on demand: ADMIN_SURFACE=on_demand, read as the vault
     reads it (any case, spaces around it)."""
@@ -3505,6 +3531,9 @@ def new_set_config(current_env, new_prefix, new_id):
            if str(current_env.get(name) or "").strip()},
         # And the response filter's switch and cap, each value the current .env sets.
         **{name.lower(): str(current_env[name]).strip() for name in RESPONSE_FILTER_ENV_KEYS
+           if str(current_env.get(name) or "").strip()},
+        # And the call relay, each CALL_* value the current .env sets (its secret too: the relay and the vault share it).
+        **{name.lower(): str(current_env[name]).strip() for name in CALL_ENV_KEYS
            if str(current_env.get(name) or "").strip()},
     }
     return cfg
@@ -7697,6 +7726,31 @@ class DockVault:
                                                       "ADMIN_ALLOWED_NETWORKS": admin_networks})
             if left:
                 print(pal.paint("  Note: %s." % left, "yellow"))
+        # Calls: the call relay (TURN) on this host, for calls between people on different networks. Off by default:
+        # without it calls connect only where the two browsers reach each other directly (one network).
+        relay_host = (a("call_relay_host") or "").strip() or None
+        relay = bool(a("call_relay")) or bool(relay_host)
+        if interactive and not relay:
+            relay = confirm("Run a call relay on this host, so calls connect between people on different networks? "
+                            "(It opens UDP and TCP %d and UDP %s-%s; it forwards encrypted packets only.)"
+                            % (CALL_RELAY_DEFAULT_PORT, 49160, 49359), pal, default=False)
+        if relay and not relay_host:
+            public = web_public or (a("web_public_address") or "").strip() or None
+            # A bare name (https on 443) or a full origin: the host name either way.
+            guess = (public.split("://", 1)[-1].split("/", 1)[0].split(":", 1)[0] if public else server) or None
+            if interactive:
+                while True:
+                    relay_host = ask("The address browsers reach the relay at (this host's public name or IP)", pal,
+                                     guess or "").strip()
+                    if plain_host_name(relay_host):
+                        break
+                    print(pal.paint("  a host name or IPv4 address (letters, digits, dots, hyphens)", "red"))
+            else:
+                relay_host = guess
+        if relay and not plain_host_name(relay_host or ""):
+            self._fail("--call-relay needs --call-relay-host: the address browsers reach the relay at (a host name "
+                       "or IPv4 address)")
+
         # What the audit log may record of personal data at most (RECORDING_PRESETS).
         preset, lock_levels = a("recording_preset"), bool(a("lock_recording_levels"))
         if interactive and not preset:
@@ -7781,6 +7835,11 @@ class DockVault:
             "admin_allowed_hosts": admin_hosts,
             # Written only on demand, and only when it is not ADMIN_API_PORT's number.
             "admin_host_port": admin_host,
+            # The call relay, when setup runs one (deploy/docker-compose.call-relay.yml).
+            "call_relay": "on" if relay else None,
+            "call_relay_host": relay_host if relay else None,
+            "call_turn_secret": gen_hex(32) if relay else None,
+            "call_turn_urls": call_relay_urls(relay_host) if relay else None,
             # SFTP staging tmpfs size — install-time only (a deploy-time infra knob, not a live
             # limit, so it is not in the Limits menu). --sftp-staging-tmpfs-mb or hand-edit .env.
             "sftp_staging_tmpfs_mb": (getattr(args, "sftp_staging_tmpfs_mb", None) if args else None),
@@ -8102,8 +8161,13 @@ class DockVault:
         on_demand = os.path.join(self.root, *ADMIN_ON_DEMAND_COMPOSE)
         # Read as Compose reads it (the last line of a name wins), and never refused: a .env that is not UTF-8 text is
         # read with its stray bytes replaced, so every command that did not read .env before still runs as it did.
-        if admin_on_demand(self._admin_env(lenient=True)) and os.path.isfile(on_demand):
+        env = self._admin_env(lenient=True)
+        if admin_on_demand(env) and os.path.isfile(on_demand):
             files += ["-f", on_demand]
+        # The call relay, while .env runs it (CALL_RELAY=on).
+        relay = os.path.join(self.root, *CALL_RELAY_COMPOSE)
+        if call_relay_on(env) and os.path.isfile(relay):
+            files += ["-f", relay]
         return ["docker", "compose", "--env-file", self._env_path()] + files + list(args)
 
     def _env_text(self, lenient=False):
@@ -12998,6 +13062,12 @@ def build_parser():
                          "with everything else; on_demand never serves it there (every administration address "
                          "answers 404, and an administrator works there as a user): it is run from this host for "
                          "a set time. Changing it later signs everyone out at the next start")
+    sp.add_argument("--call-relay", dest="call_relay", action="store_true",
+                    help="run the call relay (TURN) on this host, so calls connect between people on different "
+                         "networks (CALL_RELAY=on; opens UDP and TCP 3478 and UDP 49160-49359)")
+    sp.add_argument("--call-relay-host", dest="call_relay_host",
+                    help="the address browsers reach the call relay at (this host's public name or IPv4 address); "
+                         "implies --call-relay")
     sp.add_argument("--admin-api-port", dest="admin_api_port", type=int,
                     help="the port inside the container the administration listens on while it runs on demand "
                          "(8001 by default)")

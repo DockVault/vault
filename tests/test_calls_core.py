@@ -1,0 +1,529 @@
+"""Calls, offline on a real database (app/core/calls.py), and the call relay's setup (dockvault.py).
+
+  * who may call: turned off, a temporary credential, video while video is off, a group, someone out of reach, a
+    browser tab name that is not one;
+  * one call at a time: a second call in the same conversation, the caller already in a call or calling, and a
+    callee in another call or calling (answered at once as busy); being rung is not being in a call (nobody can
+    keep a person busy by ringing them), and a call declined holds the caller's next call a moment;
+  * the call's life: answer (only the person rung, once), decline, cancel, hang up from the tab in the call only,
+    a call failed to start, a call nobody answered (missed), a call one browser left (either side silent), each
+    written once as a line in the conversation that both people read, with its length; a call found over by a
+    page's catch-up or by the next call is ended there and handed back to be told and audited;
+  * a non-party is answered as if the call did not exist, for every step;
+  * setup messages: only while the call goes on, only from the tab in it, to the other side's tab, rebuilt from
+    the fields WebRTC writes and bounded;
+  * the socket forwards a call frame to its own account only, rebuilt from its known fields;
+  * the relay's credentials (the TURN REST scheme), the page's configuration, and "hide network addresses" only
+    with a relay;
+  * the retention job deletes ended calls older than the chat's window, never a live one;
+  * the relay's lines in .env.example, the setup tool, and the compose file it adds while CALL_RELAY=on.
+
+The routes and two real browsers are exercised by tests/test_api_calls.py and tests/test_ui_calls.py.
+"""
+import base64
+import hashlib
+import hmac
+import importlib.util
+import json
+import os
+import re
+import secrets
+import shutil
+import time
+import uuid
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from _bare_api_env import set_bare_api_env
+
+set_bare_api_env()
+
+from test_chat_core import _db, _direct, _group, _me, _page, _status, room  # noqa: E402,F401
+from test_host_accounts import world  # noqa: E402,F401
+
+from app.core import calls  # noqa: E402
+from app.core import chat  # noqa: E402
+from app.core import chat_settings as cs  # noqa: E402
+from app.core import models as m  # noqa: E402
+from app.core import socket_frames  # noqa: E402
+
+pytestmark = pytest.mark.unit
+
+ROOT = Path(__file__).resolve().parents[1]
+TAB_A = "tabAAAAAAAAAAAAA"
+TAB_A2 = "tabA2AAAAAAAAAAA"
+TAB_B = "tabBBBBBBBBBBBBB"
+TAB_B2 = "tabB2BBBBBBBBBBB"
+SDP = "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n"
+
+
+def _start(w, who, cid, kind="audio", device=TAB_A):
+    with _db(w) as db:
+        rung = calls.start(db, _me(db, who), cid, kind, device)
+        out = rung.call.id, rung.call.state, rung.call.outcome
+        db.commit()                                     # the route commits; the core leaves it to the route
+        return out
+
+
+def _do(w, fn, who, call_id, *a, **kw):
+    with _db(w) as db:
+        out = fn(db, _me(db, who), call_id, *a, **kw)
+        call = out.call if isinstance(out, (calls.Change, calls.Signal)) else out
+        got = out, call.state, call.outcome
+        db.commit()
+        return got
+
+
+def _row(w, call_id):
+    with _db(w) as db:
+        c = db.get(m.ChatCall, call_id)
+        return {"state": c.state, "outcome": c.outcome, "caller_device": c.caller_device,
+                "callee_device": c.callee_device, "answered_at": c.answered_at, "ended_at": c.ended_at}
+
+
+def _age(w, call_id, **values):
+    with w.engine.begin() as c:
+        t = w.md.tables["chat_calls"]
+        c.execute(t.update().where(t.c.id == call_id).values(**values))
+
+
+def _call_lines(w, who, cid):
+    return [x["system"]["call"] for x in _page(w, who, cid)["messages"]
+            if x["kind"] == "system" and x["system"] and x["system"]["event"] == "call"]
+
+
+@pytest.fixture
+def phone(room):
+    w = room
+    w.set(CALLS=True, CALL_VIDEO=True, CALL_SCREEN=True, CALL_RELAY_ONLY=False)
+    w.cid, _ = _direct(w, w.ada, w.bob)
+    return w
+
+
+# --------------------------------------------------------------------------- who may call
+
+def test_calls_refuse_when_off_a_temporary_credential_and_video_when_video_is_off(phone):
+    w = phone
+    with _db(w) as db:
+        assert calls.refusal(_me(db, w.ada)) is None
+        assert calls.refusal(_me(db, w.ada, temp=True))                  # a temporary credential
+    w.set(CALLS=False)
+    with _db(w) as db:
+        assert calls.refusal(_me(db, w.ada)) == calls.CALLS_OFF
+        assert calls.config(_me(db, w.ada))["available"] is False
+        assert calls.config(_me(db, w.ada))["ice_servers"] == []
+    assert _status(_start, w, w.ada, w.cid)[0] == 403
+    w.set(CALLS=True, CALL_VIDEO=False)
+    assert _status(_start, w, w.ada, w.cid, "video")[0] == 403
+    assert _start(w, w.ada, w.cid, "audio")[1] == calls.RINGING
+
+
+def test_a_call_needs_a_direct_conversation_a_reachable_person_and_a_tab_name(phone):
+    w = phone
+    gid = _group(w, w.ada, "team", [w.bob, w.cy])
+    assert _status(_start, w, w.ada, gid)[0] == 400                      # groups: not yet
+    assert _status(_start, w, w.ada, w.cid, "fax")[0] == 400
+    for device in ("short", "x" * 33, "has space here!", "", None, "tab/../../etc"):
+        assert _status(_start, w, w.ada, w.cid, "audio", device)[0] == 400
+    assert _status(_start, w, w.cy, w.cid)[0] == 404                     # not a member: no such conversation
+    with w.engine.begin() as c:
+        t = w.md.tables["users"]
+        c.execute(t.update().where(t.c.id == w.bob).values(is_active=False))
+    assert _status(_start, w, w.ada, w.cid)[0] == 403                    # out of reach
+
+
+# --------------------------------------------------------------------------- one call at a time
+
+def test_one_call_per_conversation_and_per_person_and_a_busy_callee(phone):
+    w = phone
+    call_id, state, _ = _start(w, w.ada, w.cid)
+    assert state == calls.RINGING
+    assert _status(_start, w, w.bob, w.cid)[0] == 409                    # one already rings here
+    other, _ = _direct(w, w.ada, w.cy)
+    assert _status(_start, w, w.ada, other)[0] == 409                    # the caller is calling someone
+    # bob, being rung by ada, is not busy: cy's call rings too.
+    cyb, _ = _direct(w, w.cy, w.bob)
+    rings, state, _ = _start(w, w.cy, cyb)
+    assert state == calls.RINGING
+    _do(w, calls.end, w.cy, rings, None)
+    # dee calls ada, who is calling bob: busy, ended at once, written as a line.
+    dea, _ = _direct(w, w.dee, w.ada)
+    busy_id, state, outcome = _start(w, w.dee, dea)
+    assert (state, outcome) == (calls.ENDED, calls.BUSY)
+    assert _call_lines(w, w.ada, dea) == [{"id": str(busy_id), "kind": "audio", "outcome": "busy", "seconds": 0}]
+    # bob answers ada: now cy's call to bob is busy, and ada cannot call anyone else.
+    _do(w, calls.answer, w.bob, call_id, TAB_B)
+    assert _start(w, w.cy, cyb)[2] == calls.BUSY
+    assert _status(_start, w, w.ada, other)[0] == 409
+    # Once ada's call ends, bob can be called again.
+    _do(w, calls.end, w.ada, call_id, TAB_A)
+    assert _start(w, w.cy, cyb)[1] == calls.RINGING
+
+
+def test_a_person_being_rung_can_still_call_someone(phone):
+    w = phone
+    _start(w, w.ada, w.cid)                                              # ada rings bob
+    bc, _ = _direct(w, w.bob, w.cy)
+    assert _start(w, w.bob, bc, device=TAB_B)[1] == calls.RINGING        # bob calls cy all the same
+
+
+def test_a_declined_call_holds_the_callers_next_call_a_moment(phone):
+    w = phone
+    call_id, _, _ = _start(w, w.ada, w.cid)
+    _do(w, calls.decline, w.bob, call_id)
+    status, detail = _status(_start, w, w.ada, w.cid)
+    assert status == 429 and "declined" in detail
+    back, state, _ = _start(w, w.bob, w.cid, device=TAB_B)
+    assert state == calls.RINGING                                        # bob may call back at once
+    _do(w, calls.end, w.bob, back, TAB_B)
+    _age(w, call_id, ended_at=datetime.utcnow() - timedelta(seconds=calls.DECLINE_PAUSE_SECONDS + 1))
+    assert _start(w, w.ada, w.cid)[1] == calls.RINGING
+
+
+def test_an_expired_ringing_call_does_not_block_a_new_one(phone):
+    w = phone
+    call_id, _, _ = _start(w, w.ada, w.cid)
+    _age(w, call_id, created_at=datetime.utcnow() - timedelta(seconds=calls.RING_SECONDS + 5))
+    with _db(w) as db:
+        rung = calls.start(db, _me(db, w.bob), w.cid, "audio", TAB_B)
+        assert rung.call.state == calls.RINGING and rung.call.id != call_id
+        assert [c.id for c in rung.ended] == [call_id]                  # handed back, to be told and audited
+        db.commit()
+    assert _row(w, call_id)["outcome"] == calls.MISSED
+    assert [x["outcome"] for x in _call_lines(w, w.bob, w.cid)] == ["missed"]
+
+
+# --------------------------------------------------------------------------- the call's life
+
+def test_answer_once_in_one_tab_then_hang_up_from_that_tab_only(phone):
+    w = phone
+    call_id, _, _ = _start(w, w.ada, w.cid, "video")
+    assert _status(_do, w, calls.answer, w.ada, call_id, TAB_A)[0] == 403        # the caller cannot answer
+    assert _status(_do, w, calls.answer, w.cy, call_id, TAB_B)[0] == 404         # nor anyone else
+    _, state, _ = _do(w, calls.answer, w.bob, call_id, TAB_B)
+    assert state == calls.ACTIVE and _row(w, call_id)["callee_device"] == TAB_B
+    assert _status(_do, w, calls.answer, w.bob, call_id, TAB_B2)[0] == 409       # answered elsewhere
+    assert _status(_do, w, calls.end, w.bob, call_id, TAB_B2)[0] == 409          # not the tab in the call
+    assert _status(_do, w, calls.end, w.cy, call_id, TAB_B)[0] == 404
+    _age(w, call_id, answered_at=datetime.utcnow() - timedelta(seconds=754))
+    change, state, outcome = _do(w, calls.end, w.bob, call_id, TAB_B)
+    assert change.ended_now and (state, outcome) == (calls.ENDED, calls.ANSWERED)
+    again, _, _ = _do(w, calls.end, w.ada, call_id, TAB_A)
+    assert again.ended_now is False                                              # told and audited once
+    lines = _call_lines(w, w.ada, w.cid)
+    assert len(lines) == 1 and lines[0]["outcome"] == "answered" and lines[0]["kind"] == "video"
+    assert 750 <= lines[0]["seconds"] <= 760
+    assert _call_lines(w, w.bob, w.cid) == lines                                 # both read the same line
+    page = _page(w, w.bob, w.cid)["messages"][-1]
+    assert page["system"]["actor"] == str(w.ada) and page["system"]["actor_name"] == "ada"
+
+
+@pytest.mark.parametrize("who, failed, outcome", [("caller", False, calls.CANCELLED), ("caller", True, calls.FAILED),
+                                                  ("callee", False, calls.DECLINED)])
+def test_hanging_up_before_an_answer(phone, who, failed, outcome):
+    w = phone
+    call_id, _, _ = _start(w, w.ada, w.cid)
+    person, tab = (w.ada, TAB_A) if who == "caller" else (w.bob, None)
+    change, state, got = _do(w, calls.end, person, call_id, tab, failed=failed)
+    assert change.ended_now and (state, got) == (calls.ENDED, outcome)
+    assert [x["outcome"] for x in _call_lines(w, w.bob, w.cid)] == [outcome]
+
+
+def test_decline_is_the_callees_and_ends_a_ringing_call_once(phone):
+    w = phone
+    call_id, _, _ = _start(w, w.ada, w.cid)
+    assert _status(_do, w, calls.decline, w.ada, call_id)[0] == 403
+    assert _status(_do, w, calls.decline, w.cy, call_id)[0] == 404
+    change, state, outcome = _do(w, calls.decline, w.bob, call_id)
+    assert change.ended_now and (state, outcome) == (calls.ENDED, calls.DECLINED)
+    assert _do(w, calls.decline, w.bob, call_id)[0].ended_now is False
+    # Calls turned off while it rang: the person rung can still decline and either can still hang up.
+    _age(w, call_id, ended_at=datetime.utcnow() - timedelta(seconds=calls.DECLINE_PAUSE_SECONDS + 1))
+    call2, _, _ = _start(w, w.ada, w.cid)
+    w.set(CALLS=False)
+    assert _do(w, calls.decline, w.bob, call2)[0].ended_now
+
+
+def test_nobody_answering_is_a_missed_call_and_silent_browsers_end_the_call(phone):
+    w = phone
+    call_id, _, _ = _start(w, w.ada, w.cid)
+    _age(w, call_id, created_at=datetime.utcnow() - timedelta(seconds=calls.RING_SECONDS + 1))
+    assert _status(_do, w, calls.answer, w.bob, call_id, TAB_B)[0] == 409
+    with _db(w) as db:
+        db.query(m.ChatCall).all()                       # loaded before the catch-up, as a session might have
+        live, ended = calls.live_for(db, _me(db, w.bob))
+        assert live == [] and [c.id for c in ended] == [call_id]
+        db.commit()
+    with _db(w) as db:
+        assert calls.live_for(db, _me(db, w.bob)) == ([], [])          # ended once
+    assert _row(w, call_id)["outcome"] == calls.MISSED
+    assert [x["outcome"] for x in _call_lines(w, w.bob, w.cid)] == ["missed"]
+    # An answered call whose browsers said nothing for STALE_SECONDS has ended.
+    call2, _, _ = _start(w, w.ada, w.cid)
+    _do(w, calls.answer, w.bob, call2, TAB_B)
+    change, state, _ = _do(w, calls.alive, w.ada, call2, TAB_A)
+    assert not change.ended_now and state == calls.ACTIVE
+    stale = datetime.utcnow() - timedelta(seconds=calls.STALE_SECONDS + 1)
+    _age(w, call2, caller_seen_at=stale, callee_seen_at=stale)
+    change, state, outcome = _do(w, calls.alive, w.bob, call2, TAB_B)
+    assert change.ended_now and (state, outcome) == (calls.ENDED, calls.ANSWERED)
+
+
+def _seen(w, call_id):
+    with _db(w) as db:
+        c = db.get(m.ChatCall, call_id)
+        return c.caller_seen_at, c.callee_seen_at
+
+
+def test_alive_from_the_tab_in_the_call_keeps_it_going_and_one_side_alone_does_not(phone):
+    w = phone
+    call_id, _, _ = _start(w, w.ada, w.cid)
+    _do(w, calls.answer, w.bob, call_id, TAB_B)
+    old = datetime.utcnow() - timedelta(seconds=calls.STALE_SECONDS - 5)
+    _age(w, call_id, caller_seen_at=old, callee_seen_at=old)
+    _do(w, calls.alive, w.ada, call_id, TAB_A2)          # another tab of ada's: not counted
+    _do(w, calls.alive, w.bob, call_id, TAB_B2)          # nor of bob's
+    assert _seen(w, call_id) == (old, old)
+    _do(w, calls.alive, w.ada, call_id, TAB_A)
+    _do(w, calls.alive, w.bob, call_id, TAB_B)
+    assert all(t > old for t in _seen(w, call_id))
+    with _db(w) as db:
+        live, ended = calls.live_for(db, _me(db, w.bob))
+        assert [c.id for c in live] == [call_id] and ended == []
+        assert calls.call_dict(live[0], w.bob)["you"] == "callee"
+    assert _status(_do, w, calls.alive, w.cy, call_id, TAB_A)[0] == 404
+    # bob's page went away: ada saying she is there does not keep the call going.
+    _age(w, call_id, callee_seen_at=datetime.utcnow() - timedelta(seconds=calls.STALE_SECONDS + 1))
+    assert _status(_do, w, calls.signal, w.ada, call_id, TAB_A, {"type": "offer", "sdp": "v=0\r\n"})[0] == 409
+    change, state, outcome = _do(w, calls.alive, w.ada, call_id, TAB_A)
+    assert change.ended_now and (state, outcome) == (calls.ENDED, calls.ANSWERED)
+
+
+# --------------------------------------------------------------------------- setup messages
+
+def test_setup_messages_pass_only_while_the_call_goes_on_between_its_two_tabs(phone):
+    w = phone
+    call_id, _, _ = _start(w, w.ada, w.cid)
+    offer = {"type": "offer", "sdp": SDP}
+    assert _status(_do, w, calls.signal, w.ada, call_id, TAB_A, offer)[0] == 409       # not answered yet
+    _do(w, calls.answer, w.bob, call_id, TAB_B)
+    sent, _, _ = _do(w, calls.signal, w.ada, call_id, TAB_A, offer)
+    assert (sent.to_user, sent.to_device, sent.data) == (w.bob, TAB_B, offer)
+    sent, _, _ = _do(w, calls.signal, w.bob, call_id, TAB_B, {"type": "answer", "sdp": SDP})
+    assert (sent.to_user, sent.to_device) == (w.ada, TAB_A)
+    assert _status(_do, w, calls.signal, w.ada, call_id, TAB_A2, offer)[0] == 409     # another tab
+    assert _status(_do, w, calls.signal, w.cy, call_id, TAB_A, offer)[0] == 404
+    _do(w, calls.end, w.ada, call_id, TAB_A)
+    assert _status(_do, w, calls.signal, w.ada, call_id, TAB_A, offer)[0] == 409       # ended
+
+
+def test_setup_messages_are_rebuilt_from_webrtcs_fields_and_bounded():
+    clean = calls.clean_signal
+    assert clean({"type": "offer", "sdp": SDP, "extra": "<script>"}) == {"type": "offer", "sdp": SDP}
+    cand = {"candidate": "candidate:1 1 udp 2122260223 192.0.2.1 54321 typ host", "sdpMid": "0",
+            "sdpMLineIndex": 0, "usernameFragment": "abcd", "evil": 1}
+    assert clean({"type": "candidate", "candidate": cand}) == {
+        "type": "candidate", "candidate": {"candidate": cand["candidate"], "sdpMid": "0", "sdpMLineIndex": 0}}
+    # The end-of-candidates marker: an empty candidate.
+    assert clean({"type": "candidate", "candidate": {"candidate": "", "sdpMid": None, "sdpMLineIndex": None}})
+    bad = [None, [], "offer", {"type": "bye"}, {"type": "offer"}, {"type": "offer", "sdp": 5},
+           {"type": "offer", "sdp": "hello"}, {"type": "answer", "sdp": "v=0" + "a" * calls.MAX_SDP},
+           {"type": "candidate"}, {"type": "candidate", "candidate": "candidate:1"},
+           {"type": "candidate", "candidate": {"candidate": "not a candidate"}},
+           {"type": "candidate", "candidate": {"candidate": "candidate:" + "1" * calls.MAX_CANDIDATE}},
+           {"type": "candidate", "candidate": {"candidate": "candidate:1", "sdpMid": 3}},
+           {"type": "candidate", "candidate": {"candidate": "candidate:1", "sdpMid": "m" * 65}},
+           {"type": "candidate", "candidate": {"candidate": "candidate:1", "sdpMLineIndex": True}},
+           {"type": "candidate", "candidate": {"candidate": "candidate:1", "sdpMLineIndex": -1}},
+           {"type": "candidate", "candidate": {"candidate": "candidate:1", "sdpMLineIndex": "0"}}]
+    for data in bad:
+        with pytest.raises(chat.ChatError) as e:
+            clean(data)
+        assert e.value.status == 400, data
+
+
+# --------------------------------------------------------------------------- the socket
+
+def test_a_call_frame_reaches_its_own_account_only_rebuilt_from_its_fields(phone, monkeypatch):
+    from app.api import api_server as api
+    w = phone
+    sent = []
+    monkeypatch.setattr(api, "_guarded_publish_many", lambda channel, frames: sent.extend((channel, f) for f in frames))
+    call_id, _, _ = _start(w, w.ada, w.cid)
+    with _db(w) as db:
+        call = db.get(m.ChatCall, call_id)
+        calls.nudge(w.bob, call, "signal", actor=w.ada, device=TAB_A, to_device=TAB_B,
+                    data={"type": "offer", "sdp": SDP})
+    assert [c for c, _ in sent] == [socket_frames.EVENTS_CHANNEL]
+    data = json.loads(sent[0][1])
+    data["event"]["smuggled"] = "x"
+    bob = socket_frames.Viewer(str(w.bob), False, False)
+    frame = socket_frames.frame_for(bob, socket_frames.EVENTS_CHANNEL, data)["event"]
+    assert "smuggled" not in frame
+    assert frame == {"type": "call", "call_event": "signal", "call_id": str(call_id),
+                     "conversation_id": str(w.cid), "kind": "audio", "state": "ringing", "actor_id": str(w.ada),
+                     "device": TAB_A, "to_device": TAB_B, "signal": {"type": "offer", "sdp": SDP},
+                     "owner_user_id": str(w.bob)}
+    assert socket_frames.frame_for(socket_frames.Viewer(str(w.ada), False, False),
+                                   socket_frames.EVENTS_CHANNEL, data) is None
+    assert socket_frames.frame_for(socket_frames.Viewer(str(w.bob), True, False),
+                                   socket_frames.EVENTS_CHANNEL, data) is None
+    data["event"]["call_event"] = "anything"
+    assert socket_frames.frame_for(bob, socket_frames.EVENTS_CHANNEL, data) is None
+    sent.clear()
+    with _db(w) as db:
+        calls.nudge(w.bob, db.get(m.ChatCall, call_id), "anything")
+    assert sent == []                                                     # not worth publishing
+
+
+# --------------------------------------------------------------------------- the relay's credentials
+
+def test_no_relay_no_servers_and_hiding_addresses_needs_a_relay(phone, monkeypatch):
+    from app.core.config import settings
+    w = phone
+    for name in ("call_turn_urls", "call_turn_secret", "call_stun_urls"):
+        monkeypatch.setattr(settings, name, "", raising=False)
+    w.set(CALL_RELAY_ONLY=True)
+    with _db(w) as db:
+        cfg = calls.config(_me(db, w.ada))
+    assert cfg["available"] and cfg["ice_servers"] == [] and cfg["relay"] is False
+    assert cfg["relay_only"] is False                                      # nothing to force through
+
+
+def test_the_turn_credential_is_the_rest_scheme_and_expires(phone, monkeypatch):
+    from app.core.config import settings
+    w = phone
+    secret = secrets.token_hex(16)
+    monkeypatch.setattr(settings, "call_turn_urls", "turn:relay.example:3478?transport=udp, "
+                                                    "turn:relay.example:3478?transport=tcp", raising=False)
+    monkeypatch.setattr(settings, "call_turn_secret", secret, raising=False)
+    monkeypatch.setattr(settings, "call_turn_ttl_seconds", 600, raising=False)
+    monkeypatch.setattr(settings, "call_stun_urls", "stun:stun.example:3478", raising=False)
+    w.set(CALL_RELAY_ONLY=True)
+    before = int(time.time())
+    with _db(w) as db:
+        cfg = calls.config(_me(db, w.ada))
+    stun, turn = cfg["ice_servers"]
+    assert stun == {"urls": ["stun:stun.example:3478"]}
+    assert turn["urls"] == ["turn:relay.example:3478?transport=udp", "turn:relay.example:3478?transport=tcp"]
+    expiry, who = turn["username"].split(":")
+    # Rounded to the TTL: valid between one and two TTLs, and the same name for a person for a while (so the relay's
+    # quota per name is a quota per person).
+    assert int(expiry) % 600 == 0
+    assert before + 600 <= int(expiry) <= int(time.time()) + 1200
+    assert who == uuid.UUID(str(w.ada)).hex
+    with _db(w) as db:
+        again = calls.config(_me(db, w.ada))["ice_servers"][1]["username"]
+    assert again == turn["username"] or int(again.split(":")[0]) == int(expiry) + 600
+    want = base64.b64encode(hmac.new(secret.encode(), turn["username"].encode(), hashlib.sha1).digest()).decode()
+    assert turn["credential"] == want
+    assert cfg["relay"] and cfg["relay_only"]
+    assert secret not in json.dumps(cfg)
+
+
+# --------------------------------------------------------------------------- retention
+
+def test_the_retention_job_deletes_old_ended_calls_and_never_a_live_one(phone, monkeypatch):
+    from app.core import retention
+    w = phone
+    old, _, _ = _start(w, w.ada, w.cid)
+    _do(w, calls.end, w.ada, old, TAB_A)
+    live, _, _ = _start(w, w.ada, w.cid)
+    _do(w, calls.answer, w.bob, live, TAB_B)
+    long_ago = datetime.utcnow() - timedelta(days=40)
+    _age(w, old, created_at=long_ago)
+    _age(w, live, created_at=long_ago, caller_seen_at=datetime.utcnow(), callee_seen_at=datetime.utcnow())
+    job = [j for j in retention.JOBS if j.name == "chat_calls"][0]
+    assert job.held is True
+
+    def ids():
+        with _db(w) as db:
+            return {c.id for c in db.query(m.ChatCall).all()}
+
+    w.set(RETENTION_DAYS=0)
+    job.run(retention.Pass(w.factory, batch_rows=100))
+    assert ids() == {old, live}                                           # 0 keeps them
+    w.set(RETENTION_DAYS=30)
+    monkeypatch.setattr(cs, "_chain_days", lambda: None)
+    job.run(retention.Pass(w.factory, batch_rows=100))
+    assert ids() == {old, live}                                           # the window is not known
+    monkeypatch.setattr(cs, "_chain_days", lambda: 30)
+    job.run(retention.Pass(w.factory, batch_rows=100))
+    assert ids() == {live}
+
+
+# --------------------------------------------------------------------------- the relay's setup
+
+_spec = importlib.util.spec_from_file_location("dockvault_calls_mod", ROOT / "dockvault.py")
+dv = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(dv)
+RELAY_FILE = ROOT / "deploy" / "docker-compose.call-relay.yml"
+
+
+def test_every_call_setting_is_in_env_example_and_the_setup_tool():
+    from app.core.config import Settings
+    fields = {n.upper() for n in Settings.model_fields if n.startswith("call_")}
+    assert fields == {"CALL_TURN_URLS", "CALL_TURN_SECRET", "CALL_TURN_TTL_SECONDS", "CALL_STUN_URLS"}
+    example = (ROOT / ".env.example").read_text(encoding="utf-8")
+    relay_text = RELAY_FILE.read_text(encoding="utf-8")
+    for name in dv.CALL_ENV_KEYS:
+        assert re.search(r"^# %s=" % name, example, re.M), name
+    assert fields <= set(dv.CALL_ENV_KEYS)
+    for name in set(dv.CALL_ENV_KEYS) - fields - {"CALL_RELAY"}:
+        assert "${%s" % name in relay_text, name                          # read by the relay's compose file
+
+
+def test_setup_writes_the_relays_lines_and_a_fresh_set_keeps_them():
+    cfg = {"call_relay": "on", "call_relay_host": "vault.example.com", "call_turn_secret": "ab" * 32,
+           "call_turn_urls": dv.call_relay_urls("vault.example.com")}
+    text = "\n".join(dv.build_env_lines(dict(_minimal_cfg(), **cfg)))
+    assert "CALL_RELAY=on" in text and "CALL_RELAY_HOST=vault.example.com" in text
+    assert "CALL_TURN_SECRET='%s'" % ("ab" * 32) in text
+    assert ("CALL_TURN_URLS='turn:vault.example.com:3478?transport=udp,turn:vault.example.com:3478?transport=tcp'"
+            in text)
+    plain = "\n".join(dv.build_env_lines(_minimal_cfg()))
+    assert "CALL_" not in plain                                            # an install without it says nothing
+    assert dv.call_relay_on(dv.parse_env(text)) and not dv.call_relay_on(dv.parse_env(plain))
+
+
+def _minimal_cfg():
+    return {"server_name": "vault.example.com", "encryption_key": "k" * 44, "jwt_secret_key": "j" * 64,
+            "vault_db_password": "p" * 32, "redis_password": "r" * 48, "admin_username": "admin",
+            "admin_email": "admin@example.com", "admin_password": "x" * 20, "compose_profiles": "combined",
+            "deployment_id": "d" * 32, "run_sftp": False, "web_host_port": 443, "sftp_host_port": 2322,
+            "invite_token_pepper": "i" * 64, "audit_fingerprint_key": "a" * 64, "audit_chain_key": "c" * 64,
+            "update_check_enabled": False, "plan_log_pull": False, "log_token_pepper": ""}
+
+
+def _tool_at(tmp_path, env_text):
+    (tmp_path / "deploy").mkdir(exist_ok=True)
+    shutil.copy(RELAY_FILE, tmp_path / "deploy" / RELAY_FILE.name)
+    (tmp_path / ".env").write_text(env_text, encoding="utf-8")
+    return dv.DockVault(dv.Palette(False), root=str(tmp_path))
+
+
+@pytest.mark.parametrize("env_text, named", [("", False), ("CALL_RELAY=off\n", False), ("# CALL_RELAY=on\n", False),
+                                             ("CALL_RELAY=on\n", True), ("CALL_RELAY=true\n", True)])
+def test_the_relays_compose_file_is_named_only_while_env_runs_it(tmp_path, env_text, named):
+    command = _tool_at(tmp_path, env_text)._dc("up", "-d")
+    assert (os.path.join(str(tmp_path), "deploy", RELAY_FILE.name) in command) is named
+    assert command[-2:] == ["up", "-d"]
+
+
+def test_the_relay_never_relays_to_private_or_loopback_addresses_and_drops_privileges():
+    import yaml
+    service = yaml.safe_load(RELAY_FILE.read_text(encoding="utf-8"))["services"]["call-relay"]
+    script = service["command"][0]
+    for denied in ("10.0.0.0-10.255.255.255", "127.0.0.0-127.255.255.255", "169.254.0.0-169.254.255.255",
+                   "172.16.0.0-172.31.255.255", "192.168.0.0-192.168.255.255", "::-::1", "fc00::-",
+                   "fe80::-", "64:ff9b:1::-", "fec0::-", "2001:db8::-", "100.64.0.0-100.127.255.255"):
+        assert denied in script
+    assert 'denied-peer-ip=$${CALL_RELAY_EXTERNAL_IP}' in script         # nor to the host's own address
+    assert "max-bps=" in script and "total-quota=$$((" in script        # bounded, within the port range
+    assert "use-auth-secret" in script and "no-tcp-relay" in script and "no-multicast-peers" in script
+    assert "--static-auth-secret" not in script                           # never on a command line
+    assert service["cap_drop"] == ["ALL"] and service["cap_add"] == ["NET_BIND_SERVICE"]
+    assert service["read_only"] is True and "no-new-privileges:true" in service["security_opt"]
+    assert re.search(r"@sha256:[0-9a-f]{64}$", service["image"])

@@ -1,0 +1,1102 @@
+/*
+ * Calls (app/core/calls.py): audio and video calls between the two people of a direct conversation.
+ *
+ * The sound, the picture and a shared screen go straight between the two browsers over WebRTC, encrypted by the
+ * browsers, or through the deployment's call relay (TURN) when the two cannot reach each other directly; never
+ * through the vault's server. The server rings the other person, passes the browsers' setup messages between the
+ * two tabs of the call (POST /chat/calls/{id}/signal, and the socket's call frames), and keeps the call's record.
+ *
+ * - Window.Calls.start(conversationId, 'audio' | 'video') rings the other person from this tab.
+ * - An incoming call shows a card in the corner of every page, with Decline, Accept and (for a video call) Accept
+ *   with video; the other tabs of the same person stop ringing once one answers.
+ * - A call fills the window (the stage), or shrinks to a small window in the corner that stays while the person moves
+ *   around the app; it ends when either side hangs up, when the other side's browser goes away, or when the
+ *   connection cannot be made again.
+ *
+ * Both sides negotiate one audio and one video channel from the start, so turning the camera on in an audio call
+ * and showing a screen only swap what is sent (replaceTrack), with no renegotiation. Mute, camera and screen states
+ * travel on a data channel between the two browsers.
+ *
+ * Nothing here uses markup strings: every node is built with createElement and textContent.
+ */
+(function () {
+    'use strict';
+
+    const DEVICE = (() => {
+        const a = new Uint8Array(12);
+        crypto.getRandomValues(a);
+        return Array.from(a, (b) => ('0' + b.toString(16)).slice(-2)).join('');
+    })();
+
+    const C = {
+        config: null,
+        call: null,            // the call this tab is in (or placing)
+        incoming: new Map(),   // call id -> {info, node}
+        early: [],             // call frames that came before this tab learnt its new call's id
+        audio: null,           // the AudioContext, made on a first gesture
+        tone: null,            // the tone playing (ring or ringback)
+        root: null,
+        gen: 0,                // counts sign-outs: work begun for one person is dropped for the next
+    };
+
+    // ------------------------------------------------------------------ small helpers
+
+    function el(tag, cls, text) {
+        const n = document.createElement(tag);
+        if (cls) n.className = cls;
+        if (text != null) n.textContent = text;
+        return n;
+    }
+
+    function icon(name, cls) {
+        const NS = 'http://www.w3.org/2000/svg';
+        const svg = document.createElementNS(NS, 'svg');
+        svg.setAttribute('class', 'icon ' + (cls || ''));
+        svg.setAttribute('aria-hidden', 'true');
+        const use = document.createElementNS(NS, 'use');
+        use.setAttribute('href', '#i-' + name);
+        svg.appendChild(use);
+        return svg;
+    }
+
+    function roundButton(cls, iconName, label, onClick) {
+        const b = el('button', 'call-btn ' + (cls || ''));
+        b.type = 'button';
+        b.title = label;
+        b.setAttribute('aria-label', label);
+        b.appendChild(icon(iconName));
+        if (onClick) b.addEventListener('click', onClick);
+        return b;
+    }
+
+    function api(path, options) {
+        return apiRequest(path, Object.assign({ silent: true }, options || {}));
+    }
+
+    function post(path, body) {
+        return api(path, { method: 'POST', body: JSON.stringify(body || {}) });
+    }
+
+    function me() { return (typeof currentUser !== 'undefined' && currentUser) ? String(currentUser.id) : ''; }
+
+    function toast(text, kind) { if (typeof showToast === 'function') showToast(text, kind || 'info'); }
+
+    function initials(name) {
+        const parts = String(name || '?').split(/[\s._@-]+/).filter(Boolean);
+        return ((parts[0] || '?')[0] + (parts[1] ? parts[1][0] : '')).toUpperCase();
+    }
+
+    function bigAvatar(name, cls) {
+        const a = el('div', 'call-avatar ' + (cls || ''));
+        a.appendChild(el('span', null, initials(name)));
+        return a;
+    }
+
+    function clock(seconds) {
+        const s = Math.max(0, Math.floor(seconds));
+        const h = Math.floor(s / 3600);
+        const m = Math.floor((s % 3600) / 60);
+        const r = s % 60;
+        const two = (n) => (n < 10 ? '0' : '') + n;
+        return h ? `${h}:${two(m)}:${two(r)}` : `${m}:${two(r)}`;
+    }
+
+    // ------------------------------------------------------------------ settings and people
+
+    async function loadConfig(fresh) {
+        if (!fresh && C.config && Date.now() - C.config._at < 10 * 60 * 1000) return C.config;
+        const cfg = await api('/chat/calls/config');
+        cfg._at = Date.now();
+        C.config = cfg;
+        return cfg;
+    }
+
+    async function conversation(id) {
+        const S = window.Chat && window.Chat._state;
+        const known = S && S.byId && S.byId.get(String(id));
+        if (known) return known;
+        try {
+            const out = await api(`/chat/conversations/${encodeURIComponent(id)}`);
+            return out.conversation || out;
+        } catch (_) {
+            return null;
+        }
+    }
+
+    function otherOf(conv) {
+        if (!conv) return { id: null, username: 'Someone' };
+        const other = (conv.members || []).find((m) => String(m.id) !== me());
+        return other || { id: null, username: conv.title || 'Someone' };
+    }
+
+    // ------------------------------------------------------------------ tones (made here, no sound files)
+
+    function audioContext() {
+        if (!C.audio) {
+            const AC = window.AudioContext || window.webkitAudioContext;
+            if (!AC) return null;
+            try { C.audio = new AC(); } catch (_) { return null; }
+        }
+        if (C.audio.state === 'suspended') C.audio.resume().catch(() => {});
+        return C.audio;
+    }
+
+    // A page may only start sound after a gesture: the context is made (or woken) on the first one.
+    ['pointerdown', 'keydown'].forEach((t) => window.addEventListener(t, () => { audioContext(); }, { capture: true, passive: true }));
+
+    function note(ctx, at, freq, length, gain) {
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.value = freq;
+        g.gain.setValueAtTime(0.0001, at);
+        g.gain.exponentialRampToValueAtTime(gain, at + 0.02);
+        g.gain.exponentialRampToValueAtTime(0.0001, at + length);
+        osc.connect(g).connect(ctx.destination);
+        osc.start(at);
+        osc.stop(at + length + 0.05);
+    }
+
+    function playTone(kind) {
+        stopTone();
+        const ctx = audioContext();
+        if (!ctx) return;
+        const pattern = kind === 'ring'
+            // Incoming: three rising notes, twice, every 2.6 s.
+            ? { every: 2600, play: (t) => { [659.3, 830.6, 987.8, 659.3, 830.6, 987.8].forEach((f, i) => note(ctx, t + i * 0.16 + (i > 2 ? 0.18 : 0), f, 0.22, 0.07)); } }
+            // Outgoing: a soft double tone every 4 s.
+            : { every: 4000, play: (t) => { note(ctx, t, 440, 1.0, 0.035); note(ctx, t, 480, 1.0, 0.03); } };
+        const run = () => pattern.play(ctx.currentTime + 0.02);
+        run();
+        C.tone = setInterval(run, pattern.every);
+    }
+
+    function stopTone() {
+        if (C.tone) { clearInterval(C.tone); C.tone = null; }
+    }
+
+    // ------------------------------------------------------------------ media
+
+    async function getMedia(video) {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+            throw new Error('This browser cannot make calls here. Calls need a secure (https) address.');
+        }
+        const audio = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+        try {
+            return await navigator.mediaDevices.getUserMedia({
+                audio,
+                video: video ? { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } } : false,
+            });
+        } catch (e) {
+            if (video && e && (e.name === 'NotFoundError' || e.name === 'OverconstrainedError')) {
+                toast('No camera was found: the call starts with sound only.', 'info');
+                return getMedia(false);
+            }
+            if (e && (e.name === 'NotAllowedError' || e.name === 'SecurityError')) {
+                throw new Error('The browser was not allowed to use your microphone' + (video ? ' or camera' : '')
+                    + '. Allow it in the address bar and try again.');
+            }
+            if (e && e.name === 'NotFoundError') throw new Error('No microphone was found.');
+            if (e && e.name === 'NotReadableError') throw new Error('Your microphone or camera is in use by another program.');
+            throw new Error('The microphone could not be opened.');
+        }
+    }
+
+    function stopStream(stream) {
+        if (stream) stream.getTracks().forEach((t) => { try { t.stop(); } catch (_) { /* gone */ } });
+    }
+
+    // ------------------------------------------------------------------ the call
+
+    function newCall(o) {
+        return Object.assign({
+            id: null, conversationId: null, kind: 'audio', role: 'caller', peer: { username: 'Someone' },
+            state: 'preparing', view: 'full', pc: null, dc: null, local: null, cam: null, screen: null,
+            remote: new MediaStream(), remoteDevice: null, sendChain: Promise.resolve(), pendingLocal: [],
+            pendingRemote: [], startedAt: 0, timers: [], muted: false, camOn: false, sharing: false,
+            peerState: { mic: true, cam: false, screen: false }, restarted: false, weak: false, ready: null,
+            lastStats: null, offerSent: false,
+        }, o);
+    }
+
+    function videoSender(call) {
+        const t = call.pc && call.pc.getTransceivers().find((x) => x.receiver && x.receiver.track && x.receiver.track.kind === 'video');
+        return t ? t.sender : null;
+    }
+
+    function audioSender(call) {
+        const t = call.pc && call.pc.getTransceivers().find((x) => x.receiver && x.receiver.track && x.receiver.track.kind === 'audio');
+        return t ? t.sender : null;
+    }
+
+    function sendSignal(call, data) {
+        call.sendChain = call.sendChain.then(() => {
+            if (C.call !== call || !call.id) return null;
+            return post(`/chat/calls/${encodeURIComponent(call.id)}/signal`, { device: DEVICE, data }).catch((e) => {
+                if (e && e.status === 409) finish('ended');
+            });
+        });
+        return call.sendChain;
+    }
+
+    function sendState(call) {
+        if (call.dc && call.dc.readyState === 'open') {
+            try { call.dc.send(JSON.stringify({ t: 'state', mic: !call.muted, cam: call.camOn, screen: call.sharing })); } catch (_) { /* closed */ }
+        }
+    }
+
+    function makePeer(call) {
+        const cfg = C.config || {};
+        const pc = new RTCPeerConnection({
+            iceServers: cfg.ice_servers || [],
+            iceTransportPolicy: cfg.relay_only ? 'relay' : 'all',
+            bundlePolicy: 'max-bundle',
+            rtcpMuxPolicy: 'require',
+        });
+        call.pc = pc;
+        // Both sides make the same channel (negotiated), so neither waits for the other to open one.
+        call.dc = pc.createDataChannel('state', { negotiated: true, id: 0 });
+        call.dc.onopen = () => sendState(call);
+        call.dc.onmessage = (e) => {
+            let msg = null;
+            try { msg = JSON.parse(e.data); } catch (_) { return; }
+            if (msg && msg.t === 'state') {
+                call.peerState = { mic: !!msg.mic, cam: !!msg.cam, screen: !!msg.screen };
+                render();
+            }
+        };
+        pc.onicecandidate = (e) => {
+            if (!e.candidate) return;
+            const c = e.candidate.toJSON();
+            const data = { type: 'candidate', candidate: { candidate: c.candidate || '', sdpMid: c.sdpMid == null ? null : c.sdpMid, sdpMLineIndex: c.sdpMLineIndex == null ? null : c.sdpMLineIndex } };
+            if (call.role === 'caller' && !call.offerSent) call.pendingLocal.push(data);
+            else sendSignal(call, data);
+        };
+        pc.ontrack = (e) => {
+            if (!call.remote.getTracks().includes(e.track)) call.remote.addTrack(e.track);
+            e.track.onunmute = () => render();
+            e.track.onmute = () => render();
+            attachRemote(call);
+        };
+        pc.onconnectionstatechange = () => onConnection(call);
+        return pc;
+    }
+
+    function onConnection(call) {
+        if (C.call !== call) return;
+        const s = call.pc.connectionState;
+        if (s === 'connected') {
+            stopTone();
+            if (!call.startedAt) call.startedAt = Date.now();
+            call.state = 'connected';
+            call.reconnecting = false;
+            watchSpeech(call);
+        } else if (s === 'disconnected') {
+            call.reconnecting = true;
+        } else if (s === 'failed') {
+            call.reconnecting = true;
+            if (call.role === 'caller' && !call.restarted) {
+                call.restarted = true;
+                restartIce(call);
+            }
+            later(call, () => { if (C.call === call && call.pc.connectionState === 'failed') hangUp('failed'); }, 15000);
+        }
+        render();
+    }
+
+    async function restartIce(call) {
+        try {
+            const offer = await call.pc.createOffer({ iceRestart: true });
+            await call.pc.setLocalDescription(offer);
+            sendSignal(call, { type: 'offer', sdp: call.pc.localDescription.sdp });
+        } catch (_) { /* the end timer stands */ }
+    }
+
+    function later(call, fn, ms) {
+        const t = setTimeout(fn, ms);
+        call.timers.push(t);
+        return t;
+    }
+
+    function every(call, fn, ms) {
+        const t = setInterval(fn, ms);
+        call.timers.push(t);
+        return t;
+    }
+
+    // ---- placing a call
+
+    async function start(conversationId, kind) {
+        if (C.call) { toast('You are already in a call.'); if (C.call.view === 'mini') expand(); return; }
+        let cfg;
+        try { cfg = await loadConfig(true); } catch (e) { toast((e && e.message) || 'Calls are not available.', 'error'); return; }
+        if (!cfg.available) { toast(cfg.reason || 'Calls are not available.', 'error'); return; }
+        if (kind === 'video' && !cfg.video) kind = 'audio';
+        const conv = await conversation(conversationId);
+        const call = newCall({ role: 'caller', conversationId: String(conversationId), kind, peer: otherOf(conv) });
+        C.call = call;
+        render();
+        try {
+            call.local = await getMedia(kind === 'video');
+        } catch (e) {
+            finish('quiet');
+            toast(e.message, 'error');
+            return;
+        }
+        call.cam = call.local.getVideoTracks()[0] || null;
+        call.camOn = !!call.cam;
+        if (C.call !== call) { stopStream(call.local); return; }
+        let out;
+        try {
+            out = await post(`/chat/conversations/${encodeURIComponent(conversationId)}/calls`, { kind, device: DEVICE });
+        } catch (e) {
+            finish('quiet');
+            toast((e && e.message) || 'The call could not be started.', 'error');
+            return;
+        }
+        if (C.call !== call) {
+            // Left while the call was being placed: end it, so the other side does not ring (or wait) for nothing.
+            if (out && out.call && out.call.state !== 'ended') {
+                post(`/chat/calls/${encodeURIComponent(out.call.id)}/end`, { device: DEVICE }).catch(() => {});
+            }
+            return;
+        }
+        call.id = out.call.id;
+        // A frame the other side's answer raised can come before this answer did.
+        const early = C.early.splice(0).filter((ev) => ev.call_id === call.id);
+        if (out.call.state === 'ended') {
+            finish('quiet');
+            toast(`${call.peer.username} is in another call.`, 'info');
+            return;
+        }
+        call.state = 'ringing';
+        // The connection is prepared while it rings, so it is made at once on an answer.
+        call.ready = (async () => {
+            const pc = makePeer(call);
+            const mic = call.local.getAudioTracks()[0];
+            pc.addTransceiver(mic, { direction: 'sendrecv', streams: [call.local] });
+            pc.addTransceiver(call.cam || 'video', { direction: 'sendrecv', streams: [call.local] });
+            const offer = await pc.createOffer();
+            await pc.setLocalDescription(offer);
+        })();
+        call.ready.catch(() => { if (C.call === call) hangUp('failed'); });
+        playTone('ringback');
+        // Just past the server's ring time, so the server records it as missed (not cancelled).
+        later(call, () => { if (C.call === call && call.state === 'ringing') hangUp('no-answer'); },
+            ((cfg.ring_seconds || 45) + 1) * 1000);
+        keepAlive(call);
+        render();
+        early.forEach(dispatch);
+    }
+
+    async function onAnswered(ev) {
+        const call = C.call;
+        if (!call || call.id !== ev.call_id) return;
+        if (call.role === 'callee') {
+            if (ev.device !== DEVICE) finish('elsewhere');
+            return;
+        }
+        stopTone();
+        call.state = 'connecting';
+        call.remoteDevice = ev.device;
+        connectWithin(call);
+        render();
+        try { await call.ready; } catch (_) { return; }
+        if (C.call !== call) return;
+        // ICE gathering kept the description current: send what it holds now, then the candidates held back.
+        call.offerSent = true;
+        await sendSignal(call, { type: 'offer', sdp: call.pc.localDescription.sdp });
+        const held = call.pendingLocal.splice(0);
+        held.forEach((d) => sendSignal(call, d));
+    }
+
+    // ---- taking a call
+
+    async function showIncoming(info) {
+        if (C.incoming.has(info.id)) return;
+        const gen = C.gen;
+        const conv = await conversation(info.conversation_id);
+        const peer = otherOf(conv);
+        if (C.incoming.has(info.id) || gen !== C.gen) return;
+        const card = el('div', 'call-incoming');
+        card.setAttribute('role', 'alertdialog');
+        card.setAttribute('aria-label', `Incoming ${info.kind === 'video' ? 'video ' : ''}call from ${peer.username}`);
+        card.dataset.callId = info.id;
+        const top = el('div', 'call-incoming-top');
+        top.appendChild(bigAvatar(peer.username, 'is-small is-ringing'));
+        const words = el('div', 'call-incoming-words');
+        words.appendChild(el('div', 'call-incoming-name', peer.username));
+        const sub = el('div', 'call-incoming-sub');
+        sub.appendChild(icon(info.kind === 'video' ? 'video' : 'phone', 'icon-xs'));
+        sub.appendChild(document.createTextNode(info.kind === 'video' ? ' Incoming video call' : ' Incoming call'));
+        words.appendChild(sub);
+        top.appendChild(words);
+        card.appendChild(top);
+        const acts = el('div', 'call-incoming-actions');
+        acts.appendChild(roundButton('is-danger', 'phone-off', 'Decline', () => decline(info.id)));
+        if (info.kind === 'video' && C.config && C.config.video !== false) {
+            acts.appendChild(roundButton('is-accept', 'video', 'Accept with video', () => accept(info.id, true)));
+        }
+        acts.appendChild(roundButton('is-accept', 'phone', info.kind === 'video' ? 'Accept with audio only' : 'Accept', () => accept(info.id, false)));
+        card.appendChild(acts);
+        stack().appendChild(card);
+        requestAnimationFrame(() => card.classList.add('is-in'));
+        C.incoming.set(info.id, { info: Object.assign({}, info, { peer }), node: card });
+        if (!C.call) playTone('ring');
+        flashTitle(`Call from ${peer.username}`);
+        // It rings no longer than the server lets it.
+        setTimeout(() => dropIncoming(info.id), ((C.config && C.config.ring_seconds) || 45) * 1000 + 2000);
+        const focus = card.querySelector('.is-accept');
+        if (focus) focus.focus({ preventScroll: true });
+    }
+
+    function stack() {
+        let s = document.getElementById('call-incoming-stack');
+        if (!s) {
+            s = el('div', 'call-incoming-stack');
+            s.id = 'call-incoming-stack';
+            document.body.appendChild(s);
+        }
+        return s;
+    }
+
+    function dropIncoming(id) {
+        const r = C.incoming.get(id);
+        if (!r) return;
+        C.incoming.delete(id);
+        r.node.classList.remove('is-in');
+        setTimeout(() => r.node.remove(), 200);
+        if (!C.incoming.size && !(C.call && (C.call.state === 'ringing'))) stopTone();
+        if (!C.incoming.size) flashTitle(null);
+    }
+
+    let titleTimer = null;
+    let titleWas = null;
+    function flashTitle(text) {
+        clearInterval(titleTimer);
+        titleTimer = null;
+        if (titleWas != null) { document.title = titleWas; titleWas = null; }
+        if (!text) return;
+        titleWas = document.title;
+        let on = false;
+        titleTimer = setInterval(() => { on = !on; document.title = on ? text : titleWas; }, 1000);
+    }
+
+    async function decline(id) {
+        dropIncoming(id);
+        try { await post(`/chat/calls/${encodeURIComponent(id)}/decline`); } catch (_) { /* it ends by itself */ }
+    }
+
+    async function accept(id, withVideo) {
+        const r = C.incoming.get(id);
+        if (!r) return;
+        if (C.call) {
+            // Answering a second call hangs up the first, as a phone does.
+            await hangUp('ended');
+        }
+        dropIncoming(id);
+        stopTone();
+        let cfg;
+        try { cfg = await loadConfig(true); } catch (e) { toast((e && e.message) || 'Calls are not available.', 'error'); return; }
+        const info = r.info;
+        const call = newCall({ role: 'callee', id, conversationId: String(info.conversation_id), kind: info.kind, peer: info.peer, state: 'connecting' });
+        C.call = call;
+        render();
+        try {
+            call.local = await getMedia(!!withVideo && cfg.video !== false);
+        } catch (e) {
+            finish('quiet');
+            toast(e.message, 'error');
+            post(`/chat/calls/${encodeURIComponent(id)}/decline`).catch(() => {});
+            return;
+        }
+        call.cam = call.local.getVideoTracks()[0] || null;
+        call.camOn = !!call.cam;
+        if (C.call !== call) { stopStream(call.local); return; }
+        makePeer(call);
+        try {
+            await post(`/chat/calls/${encodeURIComponent(id)}/answer`, { device: DEVICE });
+        } catch (e) {
+            finish('quiet');
+            toast((e && e.message) || 'The call has ended.', 'info');
+            return;
+        }
+        keepAlive(call);
+        connectWithin(call);
+        render();
+    }
+
+    // A call answered but not connected in this long (the other side's page went away before it sent its part, or
+    // no network path was found) is ended, so neither side waits on a silent call with its microphone open.
+    function connectWithin(call) {
+        later(call, () => {
+            if (C.call === call && call.state !== 'connected') hangUp('failed');
+        }, 25000);
+    }
+
+    // ---- setup messages
+
+    async function onSignal(ev) {
+        const call = C.call;
+        if (!call || call.id !== ev.call_id || ev.to_device !== DEVICE || !call.pc) return;
+        const data = ev.signal || {};
+        try {
+            if (data.type === 'offer') {
+                await call.pc.setRemoteDescription({ type: 'offer', sdp: data.sdp });
+                if (call.role === 'callee' && !call.attached) {
+                    call.attached = true;
+                    const mic = call.local.getAudioTracks()[0];
+                    for (const t of call.pc.getTransceivers()) {
+                        const k = t.receiver && t.receiver.track && t.receiver.track.kind;
+                        if (k === 'audio') { await t.sender.replaceTrack(mic); t.sender.setStreams && t.sender.setStreams(call.local); t.direction = 'sendrecv'; }
+                        if (k === 'video') { await t.sender.replaceTrack(call.cam || null); t.sender.setStreams && t.sender.setStreams(call.local); t.direction = 'sendrecv'; }
+                    }
+                }
+                const answer = await call.pc.createAnswer();
+                await call.pc.setLocalDescription(answer);
+                sendSignal(call, { type: 'answer', sdp: call.pc.localDescription.sdp });
+                flushRemote(call);
+            } else if (data.type === 'answer') {
+                if (call.pc.signalingState === 'have-local-offer') {
+                    await call.pc.setRemoteDescription({ type: 'answer', sdp: data.sdp });
+                    flushRemote(call);
+                }
+            } else if (data.type === 'candidate' && data.candidate) {
+                if (call.pc.remoteDescription) await call.pc.addIceCandidate(data.candidate).catch(() => {});
+                else call.pendingRemote.push(data.candidate);
+            }
+        } catch (_) {
+            if (C.call === call) hangUp('failed');
+        }
+    }
+
+    function flushRemote(call) {
+        const held = call.pendingRemote.splice(0);
+        held.forEach((c) => call.pc.addIceCandidate(c).catch(() => {}));
+    }
+
+    // ---- staying in and leaving
+
+    function keepAlive(call) {
+        const ms = Math.max(5, (C.config && C.config.alive_seconds) || 15) * 1000;
+        every(call, async () => {
+            if (C.call !== call || !call.id) return;
+            try {
+                const out = await post(`/chat/calls/${encodeURIComponent(call.id)}/alive`, { device: DEVICE });
+                if (out && out.call && out.call.state === 'ended') finish('ended');
+            } catch (e) {
+                // 404: the call is gone; 403: calls were turned off (or this account may no longer use them).
+                if (e && (e.status === 404 || e.status === 403)) finish('ended');
+            }
+        }, ms);
+        every(call, () => { if (C.call === call) tick(call); }, 1000);
+        every(call, () => { if (C.call === call) quality(call); }, 4000);
+    }
+
+    async function hangUp(why) {
+        const call = C.call;
+        if (!call) return;
+        const id = call.id;
+        finish(why === 'no-answer' ? 'no-answer' : 'hung-up');
+        if (id) {
+            try {
+                await post(`/chat/calls/${encodeURIComponent(id)}/end`, { device: DEVICE, failed: why === 'failed' });
+            } catch (_) { /* it ends by itself */ }
+        }
+        if (why === 'failed') toast('The call could not be connected.', 'error');
+        if (why === 'no-answer') toast(`${call.peer.username} did not answer.`, 'info');
+    }
+
+    // The tab is closing: tell the server, so the other side is not left waiting for the call to go silent.
+    window.addEventListener('pagehide', () => {
+        const call = C.call;
+        if (!call || !call.id || typeof API_BASE === 'undefined' || typeof authToken === 'undefined' || !authToken) return;
+        try {
+            fetch(`${API_BASE}/chat/calls/${encodeURIComponent(call.id)}/end`, {
+                method: 'POST', keepalive: true,
+                headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${authToken}` },
+                body: JSON.stringify({ device: DEVICE }),
+            });
+        } catch (_) { /* the server ends it when it goes silent */ }
+    });
+
+    function finish(why) {
+        const call = C.call;
+        if (!call) return;
+        C.call = null;
+        C.early = [];
+        stopTone();
+        call.timers.forEach((t) => { clearTimeout(t); clearInterval(t); });
+        if (call.speech) call.speech.stop();
+        try { if (call.dc) call.dc.close(); } catch (_) { /* closed */ }
+        try { if (call.pc) call.pc.close(); } catch (_) { /* closed */ }
+        stopStream(call.local);
+        stopStream(call.screen);
+        if (call.cam && call.local && !call.local.getTracks().includes(call.cam)) { try { call.cam.stop(); } catch (_) { /* gone */ } }
+        if (why === 'elsewhere') toast('The call was answered in another window.', 'info');
+        renderEnded(call, why);
+        if (C.incoming.size) playTone('ring');
+    }
+
+    function onEnded(ev) {
+        dropIncoming(ev.call_id);
+        const call = C.call;
+        if (!call || call.id !== ev.call_id) return;
+        const by = String(ev.actor_id || '') !== me();
+        finish('ended');
+        if (by && call.role === 'caller' && call.state !== 'connected') {
+            const words = { declined: `${call.peer.username} declined the call.`, busy: `${call.peer.username} is in another call.`, missed: `${call.peer.username} did not answer.` };
+            toast(words[ev.outcome] || 'The call ended.', 'info');
+        }
+    }
+
+    // ------------------------------------------------------------------ controls
+
+    function toggleMic() {
+        const call = C.call;
+        if (!call || !call.local) return;
+        call.muted = !call.muted;
+        call.local.getAudioTracks().forEach((t) => { t.enabled = !call.muted; });
+        sendState(call);
+        render();
+    }
+
+    async function toggleCam() {
+        const call = C.call;
+        if (!call || !call.pc) return;
+        if (call.camOn) {
+            if (call.cam) { call.cam.stop(); call.local.removeTrack(call.cam); call.cam = null; }
+            call.camOn = false;
+            if (!call.sharing) { const s = videoSender(call); if (s) await s.replaceTrack(null); }
+        } else {
+            if (C.config && C.config.video === false) { toast('Video is turned off on this vault.', 'info'); return; }
+            let stream;
+            try {
+                stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 720 }, deviceId: call.camDevice ? { exact: call.camDevice } : undefined } });
+            } catch (_) {
+                toast('The camera could not be opened.', 'error');
+                return;
+            }
+            if (C.call !== call) { stopStream(stream); return; }
+            call.cam = stream.getVideoTracks()[0];
+            call.local.addTrack(call.cam);
+            call.camOn = true;
+            if (!call.sharing) { const s = videoSender(call); if (s) await s.replaceTrack(call.cam); }
+        }
+        sendState(call);
+        render();
+    }
+
+    async function toggleScreen() {
+        const call = C.call;
+        if (!call || !call.pc) return;
+        if (call.sharing) { stopScreen(call); return; }
+        if (C.config && C.config.screen_share === false) { toast('Showing a screen is turned off on this vault.', 'info'); return; }
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) { toast('This browser cannot show a screen.', 'info'); return; }
+        let stream;
+        try {
+            stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 15 } }, audio: false });
+        } catch (_) {
+            return;   // the person chose nothing
+        }
+        if (C.call !== call) { stopStream(stream); return; }
+        const track = stream.getVideoTracks()[0];
+        try { track.contentHint = 'detail'; } catch (_) { /* not supported */ }
+        track.onended = () => { if (C.call === call && call.sharing) stopScreen(call); };
+        call.screen = stream;
+        call.sharing = true;
+        const s = videoSender(call);
+        if (s) await s.replaceTrack(track);
+        sendState(call);
+        render();
+    }
+
+    async function stopScreen(call) {
+        stopStream(call.screen);
+        call.screen = null;
+        call.sharing = false;
+        const s = videoSender(call);
+        if (s) await s.replaceTrack(call.camOn ? call.cam : null);
+        sendState(call);
+        render();
+    }
+
+    async function chooseDevices(anchor) {
+        const call = C.call;
+        if (!call) return;
+        const old = document.getElementById('call-devices');
+        if (old) { old.remove(); return; }
+        let list = [];
+        try { list = await navigator.mediaDevices.enumerateDevices(); } catch (_) { /* none */ }
+        const box = el('div', 'call-devices');
+        box.id = 'call-devices';
+        box.setAttribute('role', 'dialog');
+        box.setAttribute('aria-label', 'Call devices');
+        const pick = (label, kind, current, onPick) => {
+            const items = list.filter((d) => d.kind === kind);
+            if (!items.length) return;
+            const wrap = el('label', 'call-devices-row');
+            wrap.appendChild(el('span', null, label));
+            const sel = el('select', 'form-input');
+            items.forEach((d, i) => {
+                const o = el('option', null, d.label || `${label} ${i + 1}`);
+                o.value = d.deviceId;
+                if (d.deviceId === current) o.selected = true;
+                sel.appendChild(o);
+            });
+            sel.addEventListener('change', () => onPick(sel.value));
+            wrap.appendChild(sel);
+            box.appendChild(wrap);
+        };
+        const micNow = call.local && call.local.getAudioTracks()[0];
+        pick('Microphone', 'audioinput', micNow && micNow.getSettings().deviceId, (id) => switchMic(call, id));
+        if (C.config && C.config.video !== false) {
+            pick('Camera', 'videoinput', call.cam ? call.cam.getSettings().deviceId : call.camDevice, (id) => switchCam(call, id));
+        }
+        const out = document.getElementById('call-remote-audio');
+        if (out && typeof out.setSinkId === 'function') {
+            pick('Speaker', 'audiooutput', out.sinkId || 'default', (id) => { out.setSinkId(id).catch(() => toast('That speaker could not be used.', 'error')); });
+        }
+        if (!box.children.length) box.appendChild(el('div', 'call-devices-none', 'No devices to choose from.'));
+        (anchor.closest('.call-controls') || document.body).appendChild(box);
+        const close = (e) => { if (!box.contains(e.target) && e.target !== anchor && !anchor.contains(e.target)) { box.remove(); document.removeEventListener('pointerdown', close, true); } };
+        document.addEventListener('pointerdown', close, true);
+    }
+
+    // A device opened for a call that ended meanwhile, or that could not be put in, is closed again (or the
+    // browser would keep recording).
+    function dropUnused(call, s) {
+        if (!s) return;
+        const inUse = C.call === call && call.local && s.getTracks().some((t) => call.local.getTracks().includes(t));
+        if (!inUse) stopStream(s);
+    }
+
+    async function switchMic(call, id) {
+        let s = null;
+        try {
+            s = await navigator.mediaDevices.getUserMedia({ audio: { deviceId: { exact: id }, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+            if (C.call !== call) { stopStream(s); return; }
+            const track = s.getAudioTracks()[0];
+            track.enabled = !call.muted;
+            const old = call.local.getAudioTracks()[0];
+            const sender = audioSender(call);
+            if (sender) await sender.replaceTrack(track);
+            if (old) { call.local.removeTrack(old); old.stop(); }
+            call.local.addTrack(track);
+        } catch (_) {
+            dropUnused(call, s);
+            if (C.call === call) toast('That microphone could not be opened.', 'error');
+        }
+    }
+
+    async function switchCam(call, id) {
+        call.camDevice = id;
+        if (!call.camOn) return;
+        let s = null;
+        try {
+            s = await navigator.mediaDevices.getUserMedia({ video: { deviceId: { exact: id }, width: { ideal: 1280 }, height: { ideal: 720 } } });
+            if (C.call !== call || !call.camOn) { stopStream(s); return; }
+            const track = s.getVideoTracks()[0];
+            if (call.cam) { call.local.removeTrack(call.cam); call.cam.stop(); }
+            call.cam = track;
+            call.local.addTrack(track);
+            if (!call.sharing) { const sender = videoSender(call); if (sender) await sender.replaceTrack(track); }
+            render();
+        } catch (_) {
+            dropUnused(call, s);
+            if (C.call === call) toast('That camera could not be opened.', 'error');
+        }
+    }
+
+    function shrink() { if (C.call) { C.call.view = 'mini'; render(); } }
+    function expand() { if (C.call) { C.call.view = 'full'; render(); } }
+
+    // ------------------------------------------------------------------ the picture
+
+    function root() {
+        if (!C.root) {
+            C.root = el('div', 'call-root');
+            C.root.id = 'call-root';
+            document.body.appendChild(C.root);
+        }
+        return C.root;
+    }
+
+    function attachRemote(call) {
+        ['call-remote-audio', 'call-remote-video'].forEach((id) => {
+            const m = document.getElementById(id);
+            if (!m) return;
+            if (m.srcObject !== call.remote) m.srcObject = call.remote;
+            if (m.paused) m.play().catch(() => {});
+        });
+    }
+
+    function remoteHasVideo(call) {
+        const t = call.remote.getVideoTracks()[0];
+        return !!(t && !t.muted && t.readyState === 'live' && (call.peerState.cam || call.peerState.screen));
+    }
+
+    function statusText(call) {
+        if (call.state === 'preparing') return 'Starting…';
+        if (call.state === 'ringing') return 'Calling…';
+        if (call.state === 'connecting') return 'Connecting…';
+        if (call.reconnecting) return 'Reconnecting…';
+        return clock((Date.now() - call.startedAt) / 1000);
+    }
+
+    // The stage and the small window are drawn once per state change; the clock and the speech ring update in place.
+    function render() {
+        const call = C.call;
+        const r = root();
+        if (!call) { r.replaceChildren(); r.className = 'call-root'; return; }
+        r.className = 'call-root is-' + call.view;
+        const keepAudio = document.getElementById('call-remote-audio');
+        const keepVideo = document.getElementById('call-remote-video');
+        const keepSelf = document.getElementById('call-self-video');
+        const frame = el('div', call.view === 'full' ? 'call-stage' : 'call-mini');
+        frame.setAttribute('role', 'region');
+        frame.setAttribute('aria-label', `Call with ${call.peer.username}`);
+
+        // The other person: their picture, or their initials with a ring that moves while they speak.
+        const main = el('div', 'call-main');
+        const audioEl = keepAudio || el('audio');
+        audioEl.id = 'call-remote-audio';
+        audioEl.autoplay = true;
+        main.appendChild(audioEl);
+        const video = keepVideo || el('video', 'call-remote-video');
+        video.id = 'call-remote-video';
+        video.autoplay = true;
+        video.playsInline = true;
+        video.muted = true;
+        video.hidden = !remoteHasVideo(call);
+        if (call.peerState.screen) video.classList.add('is-screen'); else video.classList.remove('is-screen');
+        main.appendChild(video);
+        if (video.hidden) {
+            const who = el('div', 'call-who');
+            const av = bigAvatar(call.peer.username, call.state === 'ringing' || call.state === 'preparing' ? 'is-ringing' : '');
+            av.id = 'call-peer-avatar';
+            who.appendChild(av);
+            if (call.view === 'full') who.appendChild(el('div', 'call-who-name', call.peer.username));
+            main.appendChild(who);
+        }
+        const badges = el('div', 'call-badges');
+        if (!call.peerState.mic && call.state === 'connected') {
+            const b = el('span', 'call-badge');
+            b.appendChild(icon('mic-off', 'icon-xs'));
+            b.appendChild(document.createTextNode(' Muted'));
+            badges.appendChild(b);
+        }
+        if (call.weak && call.state === 'connected') badges.appendChild(el('span', 'call-badge is-warn', 'Weak connection'));
+        if (call.peerState.screen) {
+            const b = el('span', 'call-badge');
+            b.appendChild(icon('monitor', 'icon-xs'));
+            b.appendChild(document.createTextNode(` ${call.peer.username} is showing their screen`));
+            badges.appendChild(b);
+        }
+        if (badges.children.length) main.appendChild(badges);
+
+        // This person's own picture, small, in the corner.
+        const showSelf = call.camOn || call.sharing;
+        const self = keepSelf || el('video', 'call-self-video');
+        self.id = 'call-self-video';
+        self.autoplay = true;
+        self.playsInline = true;
+        self.muted = true;
+        const selfSource = call.sharing && call.screen ? call.screen : call.local;
+        if (self.srcObject !== selfSource) self.srcObject = selfSource || null;
+        if (call.sharing) self.classList.add('is-screen'); else self.classList.remove('is-screen');
+        const selfWrap = el('div', 'call-self');
+        selfWrap.hidden = !showSelf;
+        selfWrap.appendChild(self);
+        if (call.view === 'full') main.appendChild(selfWrap);
+        frame.appendChild(main);
+
+        // The bar above (full view): who, how long, and the button that shrinks the call.
+        if (call.view === 'full') {
+            const bar = el('div', 'call-top');
+            const who = el('div', 'call-top-who');
+            who.appendChild(el('span', 'call-top-name', call.peer.username));
+            const st = el('span', 'call-top-status', statusText(call));
+            st.id = 'call-status';
+            who.appendChild(st);
+            bar.appendChild(who);
+            const lock = el('span', 'call-top-secure');
+            lock.appendChild(icon('lock', 'icon-xs'));
+            lock.appendChild(document.createTextNode(' Encrypted between your browsers'));
+            lock.title = 'Sound, picture and screen go between the two browsers, encrypted, and never through the vault.';
+            bar.appendChild(lock);
+            bar.appendChild(roundButton('is-ghost', 'minimize', 'Shrink the call', shrink));
+            frame.appendChild(bar);
+        } else {
+            const cap = el('div', 'call-mini-cap');
+            cap.appendChild(el('span', 'call-mini-name', call.peer.username));
+            const st = el('span', 'call-mini-status', statusText(call));
+            st.id = 'call-status';
+            cap.appendChild(st);
+            frame.appendChild(cap);
+        }
+
+        // The controls.
+        const controls = el('div', 'call-controls');
+        const live = call.state !== 'preparing';
+        const mic = roundButton(call.muted ? 'is-off' : '', call.muted ? 'mic-off' : 'mic', call.muted ? 'Unmute' : 'Mute', toggleMic);
+        mic.setAttribute('aria-pressed', String(call.muted));
+        mic.disabled = !call.local;
+        controls.appendChild(mic);
+        if (call.view === 'full') {
+            if (!C.config || C.config.video !== false) {
+                const cam = roundButton(call.camOn ? '' : 'is-off', call.camOn ? 'video' : 'video-off', call.camOn ? 'Turn camera off' : 'Turn camera on', toggleCam);
+                cam.setAttribute('aria-pressed', String(!call.camOn));
+                cam.disabled = !call.pc;
+                controls.appendChild(cam);
+            }
+            if (!C.config || C.config.screen_share !== false) {
+                const scr = roundButton(call.sharing ? 'is-active' : '', 'monitor', call.sharing ? 'Stop showing your screen' : 'Show your screen', toggleScreen);
+                scr.setAttribute('aria-pressed', String(call.sharing));
+                scr.disabled = call.state !== 'connected';
+                controls.appendChild(scr);
+            }
+            const dev = roundButton('', 'settings', 'Microphone, camera and speaker', (e) => chooseDevices(e.currentTarget));
+            dev.disabled = !live;
+            controls.appendChild(dev);
+        } else {
+            controls.appendChild(roundButton('', 'maximize', 'Open the call', expand));
+        }
+        controls.appendChild(roundButton('is-danger is-wide', 'phone-off', call.state === 'ringing' ? 'Cancel' : 'Leave', () => hangUp('ended')));
+        frame.appendChild(controls);
+
+        r.replaceChildren(frame);
+        attachRemote(call);
+        if (self.srcObject) self.play().catch(() => {});
+        if (call.view === 'mini') {
+            frame.addEventListener('dblclick', (e) => { if (!e.target.closest('button')) expand(); });
+        }
+    }
+
+    function tick(call) {
+        const st = document.getElementById('call-status');
+        if (st) st.textContent = statusText(call);
+    }
+
+    function renderEnded(call, why) {
+        const r = root();
+        if (why === 'quiet' || why === 'elsewhere') { r.replaceChildren(); r.className = 'call-root'; return; }
+        const card = el('div', 'call-ended');
+        card.setAttribute('role', 'status');
+        card.appendChild(bigAvatar(call.peer.username, 'is-small'));
+        const t = el('div', 'call-ended-words');
+        t.appendChild(el('div', 'call-ended-title', call.startedAt ? 'Call ended' : 'Call not connected'));
+        if (call.startedAt) t.appendChild(el('div', 'call-ended-sub', `${call.peer.username} · ${clock((Date.now() - call.startedAt) / 1000)}`));
+        else t.appendChild(el('div', 'call-ended-sub', call.peer.username));
+        card.appendChild(t);
+        r.className = 'call-root is-ended';
+        r.replaceChildren(card);
+        setTimeout(() => { if (!C.call && r.firstChild === card) { card.classList.add('is-out'); setTimeout(() => { if (!C.call) r.replaceChildren(); }, 250); } }, 1800);
+    }
+
+    // The other person's voice moves the ring around their initials (no picture shown).
+    function watchSpeech(call) {
+        if (call.speech) return;
+        const ctx = audioContext();
+        const track = call.remote.getAudioTracks()[0];
+        if (!ctx || !track) return;
+        let source;
+        try { source = ctx.createMediaStreamSource(new MediaStream([track])); } catch (_) { return; }
+        const an = ctx.createAnalyser();
+        an.fftSize = 512;
+        source.connect(an);
+        const buf = new Uint8Array(an.fftSize);
+        let raf = 0;
+        let level = 0;
+        const loop = () => {
+            raf = requestAnimationFrame(loop);
+            an.getByteTimeDomainData(buf);
+            let sum = 0;
+            for (let i = 0; i < buf.length; i += 4) { const v = (buf[i] - 128) / 128; sum += v * v; }
+            level = level * 0.8 + Math.sqrt(sum / (buf.length / 4)) * 0.2;
+            const av = document.getElementById('call-peer-avatar');
+            if (av) av.style.setProperty('--speech', Math.min(1, level * 8).toFixed(3));
+        };
+        loop();
+        call.speech = { stop: () => { cancelAnimationFrame(raf); try { source.disconnect(); } catch (_) { /* gone */ } } };
+    }
+
+    // A connection losing packets or slow to answer shows "Weak connection".
+    async function quality(call) {
+        if (!call.pc || call.state !== 'connected') return;
+        let stats;
+        try { stats = await call.pc.getStats(); } catch (_) { return; }
+        let rtt = 0;
+        let lost = 0;
+        let got = 0;
+        stats.forEach((s) => {
+            if (s.type === 'candidate-pair' && s.state === 'succeeded' && s.nominated && s.currentRoundTripTime) rtt = s.currentRoundTripTime;
+            if (s.type === 'inbound-rtp' && !s.isRemote) { lost += s.packetsLost || 0; got += s.packetsReceived || 0; }
+        });
+        const prev = call.lastStats || { lost: 0, got: 0 };
+        const dl = lost - prev.lost;
+        const dg = got - prev.got;
+        call.lastStats = { lost, got };
+        const weak = rtt > 0.45 || (dg + dl > 50 && dl / (dg + dl) > 0.05);
+        if (weak !== call.weak) { call.weak = weak; render(); }
+    }
+
+    // ------------------------------------------------------------------ the socket and sign-in
+
+    window.addEventListener('dockvault:call', (e) => { dispatch(e.detail || {}); });
+
+    function dispatch(ev) {
+        if (C.call && !C.call.id && ev.call_event !== 'ring' && !C.incoming.has(ev.call_id)) {
+            if (C.early.length < 50) C.early.push(ev);
+            return;
+        }
+        if (ev.call_event === 'ring') {
+            if (String(ev.actor_id) === me()) return;     // this person calling, from this or another tab
+            showIncoming({ id: ev.call_id, conversation_id: ev.conversation_id, kind: ev.kind });
+        } else if (ev.call_event === 'answered') {
+            dropIncoming(ev.call_id);
+            onAnswered(ev);
+        } else if (ev.call_event === 'ended') {
+            onEnded(ev);
+        } else if (ev.call_event === 'signal') {
+            onSignal(ev);
+        }
+    }
+
+    async function catchUp() {
+        try {
+            await loadConfig(true);
+            if (!C.config.available) return;
+            const out = await api('/chat/calls/live');
+            (out.calls || []).forEach((c) => {
+                if (c.state === 'ringing' && c.you === 'callee') showIncoming({ id: c.id, conversation_id: c.conversation_id, kind: c.kind });
+            });
+        } catch (_) { /* calls are not offered */ }
+    }
+
+    window.addEventListener('dockvault:signed-in', () => { catchUp(); });
+    // A ring sent between the sign-in and the socket's subscription would be lost: once the socket opens (and has
+    // had a moment to subscribe), the calls ringing now are asked again.
+    window.addEventListener('dockvault:socket', (e) => {
+        if (e.detail && e.detail.state === 'open') setTimeout(() => { if (me()) catchUp(); }, 1500);
+    });
+    window.addEventListener('dockvault:catch-up', () => { catchUp(); });
+
+    function reset() {
+        C.gen += 1;
+        if (C.call) hangUp('ended');
+        Array.from(C.incoming.keys()).forEach(dropIncoming);
+        C.config = null;
+    }
+
+    window.Calls = {
+        start,
+        reset,
+        available: () => !!(C.config && C.config.available),
+        config: () => C.config,
+        loadConfig,
+        inCall: () => !!C.call,
+        _state: C,
+        _device: DEVICE,
+    };
+})();

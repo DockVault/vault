@@ -708,7 +708,7 @@ COVERAGE: Dict[str, str] = {
     # holds no name but a group's sealed title, and the sender's id on a received file is emptied.
     "chat_conversations": "a group's name, sealed at rest; no person's name. Deleted when its last member leaves",
     "chat_members": DELETED, "chat_messages": DELETED, "chat_message_hides": DELETED,
-    "chat_attachments": DELETED, "shared_items": DELETED,
+    "chat_attachments": DELETED, "shared_items": DELETED, "chat_calls": DELETED,
     # A person's main vault (app/core/default_vault.py): the link and the fixed folders go with the vault.
     "default_vaults": DELETED, "system_folders": "folder ids of a vault; no person's name",
     "groups": "group names and descriptions an administrator writes; no deleted person's name is kept there",

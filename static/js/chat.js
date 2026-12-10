@@ -776,6 +776,7 @@
 
         systemLine(m) {
             const s = m.system || {};
+            if (s.event === 'call') return callLine(Object.assign({ conversation_id: this.id }, m));
             const who = s.actor_name || 'Someone';
             const names = (s.targets || []).map((x) => x.username || 'someone').join(', ');
             const text = {
@@ -1270,6 +1271,13 @@
         if (typingNames(c.id).length) return 'typing…';
         const mine = String(m.sender_id) === String(S.me);
         const who = mine ? 'You: ' : (c.kind === 'group' && m.sender_name ? m.sender_name + ': ' : '');
+        if (m.kind === 'system' && m.system && m.system.event === 'call') {
+            const k = m.system.call || {};
+            const theirs = String(m.system.actor) !== String(S.me);
+            if (k.outcome === 'answered') return k.kind === 'video' ? 'Video call' : 'Call';
+            if (theirs && ['missed', 'busy', 'cancelled'].includes(k.outcome)) return k.kind === 'video' ? 'Missed video call' : 'Missed call';
+            return 'Call not connected';
+        }
         if (m.kind === 'system') return 'Group updated';
         if (m.deleted) return who + 'Message deleted';
         if (m.text) return who + m.text.replace(/\s+/g, ' ');
@@ -1480,12 +1488,69 @@
         const sub = c.kind === 'group' ? `${(c.members || []).length} people` : (others[0] && !others[0].active ? 'Account no longer active' : 'Direct message');
         text.appendChild(el('div', 'chat-head-sub', sub));
         const tools = el('div', 'chat-head-tools');
+        callButtons(c).forEach((b) => tools.appendChild(b));
         const detach = button('chat-tool', null, 'copy', 'Open in a floating window');
         detach.addEventListener('click', () => openFloat(c.id));
         const info = button('chat-tool' + (detailOpen() ? ' is-on' : ''), null, 'info', 'Details');
         info.addEventListener('click', () => { toggleDetail(); renderHead(); });
         tools.append(detach, info);
         head.append(av, text, tools);
+    }
+
+    // Audio and video call buttons (static/js/calls.js), for a conversation between two people while calls are on.
+    function callButtons(c) {
+        if (!c || c.kind !== 'direct' || !window.Calls || !setting('calls', false)) return [];
+        const other = (c.members || []).find((p) => p.id !== String(S.me));
+        if (!other || !other.active) return [];
+        const out = [];
+        const cfg = window.Calls.config();
+        const make = (kind) => {
+            const b = button('chat-tool chat-call-btn', null, kind === 'video' ? 'video' : 'phone',
+                kind === 'video' ? `Video call ${other.username}` : `Call ${other.username}`);
+            b.dataset.call = kind;
+            b.addEventListener('click', () => window.Calls.start(c.id, kind));
+            return b;
+        };
+        if (!cfg || cfg.video !== false) out.push(make('video'));
+        out.push(make('audio'));
+        return out;
+    }
+
+    function callLine(m) {
+        const s = m.system || {};
+        const call = s.call || {};
+        const mine = String(s.actor) === String(S.me);
+        const video = call.kind === 'video';
+        const len = call.seconds || 0;
+        const human = len < 60 ? `${len} s` : (len < 3600 ? `${Math.round(len / 60)} min` : `${Math.floor(len / 3600)} h ${Math.round((len % 3600) / 60)} min`);
+        let text;
+        let tone = '';
+        if (call.outcome === 'answered') text = `${video ? 'Video call' : 'Call'} · ${human}`;
+        else if (call.outcome === 'missed' || call.outcome === 'busy') {
+            text = mine ? `${s.targets && s.targets[0] && s.targets[0].username ? s.targets[0].username : 'They'} did not answer` : `Missed ${video ? 'video call' : 'call'}`;
+            tone = mine ? '' : ' is-missed';
+        } else if (call.outcome === 'declined') text = mine ? 'Call declined' : 'You declined a call';
+        else if (call.outcome === 'cancelled') { text = mine ? 'Call cancelled' : `Missed ${video ? 'video call' : 'call'}`; tone = mine ? '' : ' is-missed'; }
+        else text = 'Call not connected';
+        const line = el('div', 'chat-call-line' + tone);
+        line.dataset.seq = String(m.seq || '');
+        const pill = el('div', 'chat-call-pill');
+        const ic = el('span', 'chat-call-icon');
+        ic.appendChild(icon(video ? 'video' : (tone ? 'phone-off' : 'phone'), 'icon-sm'));
+        pill.appendChild(ic);
+        const words = el('div', 'chat-call-words');
+        words.appendChild(el('span', 'chat-call-text', text));
+        const at = serverTime(m.created_at);
+        if (!isNaN(at.getTime())) words.appendChild(el('span', 'chat-call-time', at.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })));
+        pill.appendChild(words);
+        const conversationId = m.conversation_id || S.activeId;
+        if (window.Calls && setting('calls', false) && conversationId) {
+            const again = button('chat-call-again', mine ? 'Call again' : 'Call back');
+            again.addEventListener('click', () => window.Calls.start(conversationId, video ? 'video' : 'audio'));
+            pill.appendChild(again);
+        }
+        line.appendChild(pill);
+        return line;
     }
 
     function detailOpen() {

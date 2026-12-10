@@ -14,7 +14,10 @@
 - ``chat_typing_indicators``, ``chat_read_receipts``: the live signals.
 - ``chat_max_message_length``: the longest message, in characters.
 - ``chat_attachments_enabled``, ``chat_max_files_per_message``: sending files from Standard vaults.
-- ``chat_retention_days``: messages are deleted this many days after they were written (0: kept). A shorter value
+- ``chat_calls_enabled``, ``chat_call_video``, ``chat_call_screen_share``: audio and video calls between two people
+  (app/core/calls.py), video in them, and showing one's screen. ``chat_call_relay_only``: every call goes through
+  the call relay, so neither side learns the other's network address (needs the relay, CALL_TURN_URLS).
+- ``chat_retention_days``: messages (and the record of calls) are deleted this many days after they were written (0: kept). A shorter value
   deletes sooner, so it waits the deployment's reduction delay and the job acts on the audit chain's honoured value,
   as the notifications' retention does.
 """
@@ -44,6 +47,10 @@ MAX_LENGTH = "chat_max_message_length"
 ATTACHMENTS = "chat_attachments_enabled"
 MAX_FILES = "chat_max_files_per_message"
 RETENTION_DAYS = "chat_retention_days"
+CALLS = "chat_calls_enabled"
+CALL_VIDEO = "chat_call_video"
+CALL_SCREEN = "chat_call_screen_share"
+CALL_RELAY_ONLY = "chat_call_relay_only"
 
 REACH_DIRECTORY = "directory"
 REACH_CONTACTS = "contacts"
@@ -51,7 +58,7 @@ REACH_EVERYONE = "everyone"
 REACH_CHOICES = (REACH_DIRECTORY, REACH_CONTACTS, REACH_EVERYONE)
 
 KEYS = (ENABLED, REACH, GROUPS, MAX_GROUP, ALLOW_EDIT, EDIT_WINDOW, ALLOW_DELETE_ALL, DELETE_WINDOW, TYPING,
-        RECEIPTS, MAX_LENGTH, ATTACHMENTS, MAX_FILES, RETENTION_DAYS)
+        RECEIPTS, MAX_LENGTH, ATTACHMENTS, MAX_FILES, RETENTION_DAYS, CALLS, CALL_VIDEO, CALL_SCREEN, CALL_RELAY_ONLY)
 
 
 def _spec(key, kind, default, label, help_, *, level=registry.ESSENTIAL, **extra):
@@ -77,6 +84,17 @@ _spec(RETENTION_DAYS, "int", 0, "Delete messages after",
       "Messages are deleted this long after they were written. No limit keeps them. Files already delivered to "
       "someone's Shared folder are theirs and stay.", minimum=1, maximum=3650, unlimited=0,
       reduction=registry.LOWER, unit="days")
+_spec(CALLS, "bool", True, "Calls",
+      "Whether people may call each other from a conversation between two people. The sound and picture go "
+      "straight between the two browsers, encrypted, and never through this server; only who called whom, when "
+      "and for how long is kept.")
+_spec(CALL_VIDEO, "bool", True, "Video in calls",
+      "Whether calls may carry the camera's picture. Off: audio calls only.")
+_spec(CALL_SCREEN, "bool", True, "Showing a screen in calls",
+      "Whether people may show their screen, a window or a browser tab during a call.")
+_spec(CALL_RELAY_ONLY, "bool", False, "Hide network addresses in calls",
+      "Every call goes through the call relay, so neither side learns the other's network address. Needs the call "
+      "relay (CALL_TURN_URLS); while it is not set up, this changes nothing.", level=registry.ADVANCED)
 _spec(GROUPS, "bool", True, "Group chats",
       "Whether people may make group conversations.", level=registry.ADVANCED)
 _spec(MAX_GROUP, "int", 50, "Most people in a group",
@@ -151,4 +169,5 @@ def config() -> dict:
         "attachments": bool(value(ATTACHMENTS)),
         "max_files_per_message": int(value(MAX_FILES)),
         "retention_days": int(value(RETENTION_DAYS) or 0),
+        "calls": bool(value(CALLS)),
     }

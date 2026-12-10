@@ -617,8 +617,10 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         # Security Header: Referrer policy (origin only, wherever the address itself holds a secret)
         response.headers['Referrer-Policy'] = _referrer_policy(request.url.path, request.url.query)
         
-        # Security Header: Permissions policy (disable unnecessary features)
-        response.headers['Permissions-Policy'] = 'geolocation=(), microphone=(), camera=()'
+        # Security Header: Permissions policy. Location is never used; the microphone, the camera and the screen only
+        # by this origin's own page, for calls (app/core/calls.py), and never by a frame of another origin.
+        response.headers['Permissions-Policy'] = ('geolocation=(), microphone=(self), camera=(self), '
+                                                  'display-capture=(self)')
         
         # Externally-visible scheme (honours X-Forwarded-Proto from a trusted proxy) so the
         # transport-security signals below fire behind a TLS-terminating reverse proxy, not only

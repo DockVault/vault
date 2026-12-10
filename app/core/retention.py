@@ -656,6 +656,12 @@ def sweep_run_administrators(p: Pass) -> JobResult:
     return JobResult(deleted=done[run_admins.DELETED])
 
 
+def prune_chat_calls(p: Pass) -> JobResult:
+    """The record of ended calls older than chat_retention_days; none while it is 0 (app/core/calls.py)."""
+    from app.core import calls
+    return calls.prune_calls(p)
+
+
 def prune_chat_messages(p: Pass) -> JobResult:
     """Chat messages older than chat_retention_days; none while it is 0, the default (app/core/chat.py)."""
     from app.core import chat
@@ -718,6 +724,7 @@ JOBS: list[Job] = [
     Job("one_time_proofs", "Reset links and one-time codes that ended 30 days ago", prune_one_time_proofs),
     Job("notifications", "Notifications older than their window", prune_notifications),
     Job("chat_messages", "Chat messages older than their window", prune_chat_messages, held=True),
+    Job("chat_calls", "The record of calls older than the chat's window", prune_chat_calls, held=True),
     Job("retired_passkeys", "Passkeys retired 30 days ago", prune_retired_passkeys),
     Job("security_alerts", "Resolved security alerts", prune_resolved_alerts, held=True),
     Job("security_records", "Failed sign-ins kept in full", prune_security_records, held=True),
