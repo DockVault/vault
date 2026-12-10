@@ -111,7 +111,8 @@ SPEC_MODULES: tuple[str, ...] = ("app.core.rate_limit_settings", "app.core.setti
                                  "app.core.sso_settings", "app.core.admin_access_settings",
                                  "app.core.account_limits", "app.core.contacts", "app.core.policy_settings",
                                  "app.core.tripwire",
-                                 "app.core.crypto_policy")
+                                 "app.core.crypto_policy",
+                                 "app.core.chat_settings")
 
 # Keys that only .env sets and that no registry spec describes. PUT /settings refuses them too (settings_refusal),
 # so a settings save can never look as if it had changed one: nothing reads them from the settings store.
@@ -149,7 +150,7 @@ LEVELS = (ESSENTIAL, ADVANCED)
 # In the order the Settings section lists them (static/index.html): grouped as Organisation, Security and access,
 # Sharing and links, Email, Records.
 PAGES = ("general", "branding", "storage", "security", "accounts", "sftp", "sharing", "notelinks", "uploadlinks",
-         "email", "records", "logs", "signin")
+         "chat", "email", "records", "logs", "signin")
 # The page that shows the settings this registry resolves (the managed settings).
 MANAGED_PAGE = "records"
 # The fixed step-up a change of a setting on that page asks for (SettingSpec.step_up): the password every time, plus

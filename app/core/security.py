@@ -1087,6 +1087,59 @@ def decrypt_note_field(row_id, token: str, field: str) -> str:
 
 
 
+
+# --- Chat text sealing ------------------------------------------------------------------------------
+# A chat message's text, a group's name and an attachment's name and type (app/core/chat.py) are sealed at rest under
+# a key of their own, derived from ENCRYPTION_KEY with a chat label: HKDF(chat-root, row id) -> AES-256-GCM, with the
+# field and the row bound in the AAD, so a value cannot be moved to another row or field. Self-describing (a marker
+# prefix); a value without it is never read as text. Rotating ENCRYPTION_KEY must re-seal these fields.
+_CHAT_SEAL_PREFIX = 'chenc1:'
+CHAT_FIELDS = frozenset({'body', 'title', 'meta'})
+
+
+def _chat_encryption_root():
+    return HKDF(
+        algorithm=hashes.SHA256(), length=32,
+        salt=b'dockvault-chat-enc-key-v1', info=b'chat-text',
+    ).derive(_runtime_settings().encryption_key.encode())
+
+
+def _chat_object_key(row_id) -> bytes:
+    return HKDF(
+        algorithm=hashes.SHA256(), length=32,
+        salt=b'dockvault-chat-obj-v1', info=_uuid_bytes(row_id),
+    ).derive(_chat_encryption_root())
+
+
+def _chat_field_aad(field: str, row_id) -> bytes:
+    if field not in CHAT_FIELDS:
+        raise ValueError(f"unknown chat field {field!r}")
+    return b'dockvault-chat-field:' + field.encode() + b':' + _uuid_bytes(row_id)
+
+
+def is_chat_sealed(value) -> bool:
+    return isinstance(value, str) and value.startswith(_CHAT_SEAL_PREFIX)
+
+
+def encrypt_chat_field(row_id, plaintext: str, field: str) -> str:
+    """Seal chat text at rest: marker + base64(nonce||ct+tag), the field and row bound in the AAD."""
+    aad = _chat_field_aad(field, row_id)
+    aesgcm = AESGCM(_chat_object_key(row_id))
+    nonce = secrets.token_bytes(_GCM_NONCE_SIZE)
+    ct = aesgcm.encrypt(nonce, plaintext.encode('utf-8'), aad)
+    return _CHAT_SEAL_PREFIX + base64.b64encode(nonce + ct).decode('ascii')
+
+
+def decrypt_chat_field(row_id, token: str, field: str) -> str:
+    """Inverse of encrypt_chat_field. Raises on a value without the marker, tamper, a wrong row or a wrong field."""
+    if not is_chat_sealed(token):
+        raise ValueError("not a sealed chat value")
+    aad = _chat_field_aad(field, row_id)
+    raw = base64.b64decode(token[len(_CHAT_SEAL_PREFIX):])
+    nonce, ct = raw[:_GCM_NONCE_SIZE], raw[_GCM_NONCE_SIZE:]
+    aesgcm = AESGCM(_chat_object_key(row_id))
+    return aesgcm.decrypt(nonce, ct, aad).decode('utf-8')
+
 # --- Compliance case text sealing ------------------------------------------------------------------
 # The free text of compliance access (a case's justification, its note to the owner, an objection, the reasons
 # given for a rejection, a closing, a release or a revocation, a grant's note, the reason for revealing a name,

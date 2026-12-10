@@ -1,0 +1,264 @@
+"""Each person's main vault, and its two fixed folders.
+
+Every person has one default vault, a Standard vault named "<first name> Vault", made the first time it is needed
+(GET /vaults/default, or a file sent to them in a chat). It holds two fixed folders: ``Shared``, where the copies of
+files people send them land (with who sent each, ``shared_items``), and ``Downloads``, a place to keep them. Neither
+folder can be renamed, moved or deleted, from the web or over SFTP (refusal_for_folder), and the default vault cannot
+be deleted (it can be renamed). The default vault is not counted against the person's vault limit: it is the one
+vault the system gives everybody.
+
+No default vault is made where the person may not have a Standard vault (the deployment's types, or a
+zero-knowledge requirement that applies to them), nor when their storage budget has no room for one: the answer
+says why (Unavailable.reason), and nothing is sent to them.
+
+The functions take the request's session and import what they need when called.
+"""
+from __future__ import annotations
+
+import re
+import uuid
+from typing import NamedTuple, Optional
+
+SHARED = "shared"
+DOWNLOADS = "downloads"
+ROLES = (SHARED, DOWNLOADS)
+FOLDER_NAMES = {SHARED: "Shared", DOWNLOADS: "Downloads"}
+
+# Why a person has no default vault, as the answers name it.
+ZK_REQUIRED = "zero_knowledge_required"
+NO_STORAGE = "no_storage"
+NOT_ALLOWED = "not_allowed"
+REASONS = {
+    ZK_REQUIRED: "This account may only have zero-knowledge vaults, so it has no main vault to receive files in.",
+    NO_STORAGE: "This account's storage has no room for a main vault.",
+    NOT_ALLOWED: "This account cannot have a main vault.",
+}
+
+FOLDER_REFUSAL = "The {name} folder of a main vault cannot be renamed, moved or deleted."
+VAULT_REFUSAL = ("This is a person's main vault, which cannot be deleted. It can be renamed, and what is inside can "
+                 "be moved or deleted. It goes when its owner's account is deleted.")
+
+
+class Unavailable(Exception):
+    def __init__(self, reason: str):
+        super().__init__(REASONS.get(reason, REASONS[NOT_ALLOWED]))
+        self.reason = reason
+
+
+class Default(NamedTuple):
+    vault_id: uuid.UUID
+    shared_folder_id: Optional[uuid.UUID]
+    downloads_folder_id: Optional[uuid.UUID]
+
+
+_SPLIT = re.compile(r"[\s._@\-+]+")
+
+
+def first_name(db, user) -> str:
+    """The person's first name, for their vault's name: the first word of their name at an identity provider they
+    sign in through, else the part of their username before a separator, capitalised."""
+    try:
+        from app.core.models import ExternalIdentity
+        row = (db.query(ExternalIdentity.display_name).filter(ExternalIdentity.user_id == user.id)
+               .filter(ExternalIdentity.display_name.isnot(None)).first())
+        if row and row[0] and row[0].strip():
+            word = row[0].strip().split()[0]
+            if word:
+                return word[:60]
+    except Exception:  # noqa: BLE001 -- a name is a nicety; the username always gives one
+        pass
+    username = (getattr(user, "username", "") or "").strip()
+    parts = [p for p in _SPLIT.split(username) if p]
+    word = parts[0] if parts else (username or "My")
+    return (word[:1].upper() + word[1:])[:60]
+
+
+def vault_name(db, user) -> str:
+    return f"{first_name(db, user)} Vault"
+
+
+def find(db, user_id) -> Optional[Default]:
+    """The person's default vault and its fixed folders, or None. A row whose vault is no longer active counts as
+    none."""
+    from app.core.models import DefaultVault, SystemFolder, Vault
+    row = (db.query(DefaultVault.vault_id).join(Vault, Vault.id == DefaultVault.vault_id)
+           .filter(DefaultVault.user_id == user_id, Vault.is_active == True).first())  # noqa: E712
+    if row is None:
+        return None
+    folders = {r.role: r.folder_id for r in db.query(SystemFolder).filter(SystemFolder.vault_id == row[0]).all()}
+    return Default(row[0], folders.get(SHARED), folders.get(DOWNLOADS))
+
+
+def default_vault_ids(db, vault_ids=None) -> set:
+    """The ids (as strings) of the vaults that are someone's default vault, among ``vault_ids`` when given."""
+    from app.core.models import DefaultVault
+    q = db.query(DefaultVault.vault_id)
+    if vault_ids is not None:
+        ids = [v for v in vault_ids if v is not None]
+        if not ids:
+            return set()
+        q = q.filter(DefaultVault.vault_id.in_(ids))
+    return {str(r[0]) for r in q.all()}
+
+
+def is_default_vault(db, vault_id) -> bool:
+    from app.core.models import DefaultVault
+    return db.query(DefaultVault.user_id).filter(DefaultVault.vault_id == vault_id).first() is not None
+
+
+def system_roles(db, folder_ids) -> dict:
+    """{folder id (str): role} for the fixed folders among ``folder_ids``."""
+    from app.core.models import SystemFolder
+    ids = [f for f in folder_ids if f is not None]
+    if not ids:
+        return {}
+    return {str(r.folder_id): r.role for r in db.query(SystemFolder).filter(SystemFolder.folder_id.in_(ids)).all()}
+
+
+def system_role(db, folder_id) -> Optional[str]:
+    if folder_id is None:
+        return None
+    return system_roles(db, [folder_id]).get(str(folder_id))
+
+
+def refusal_for_folder(db, folder_id) -> Optional[str]:
+    """The refusal of a rename, a move or a delete of ``folder_id`` when it is a fixed folder, else None."""
+    role = system_role(db, folder_id)
+    return FOLDER_REFUSAL.format(name=FOLDER_NAMES[role]) if role else None
+
+
+def refusal_for_vault_delete(db, vault_id) -> Optional[str]:
+    return VAULT_REFUSAL if is_default_vault(db, vault_id) else None
+
+
+def _turn(db, user_id) -> None:
+    """The person's turn at making their default vault, held until the transaction ends (PostgreSQL), so two first
+    needs at once make one vault."""
+    from sqlalchemy import text
+    if db.get_bind().dialect.name == "postgresql":
+        from app.core import settings_store
+        db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"default_vault:{user_id}"})
+        # What this transaction read of the settings before the wait is read again after it (as every turn does).
+        settings_store.forget(db)
+
+
+def may_have_one(db, user) -> bool:
+    """Whether the account gets a main vault: an internal, active account that may create vaults (an external
+    account, or one whose administrator took vault creation away, has none, and files sent to it in a chat fail
+    with that reason)."""
+    from app.core.endpoint_permissions import endpoint_permission_denial
+    from app.core.models import RoleEnum
+    if not getattr(user, "is_active", False) or getattr(user, "role", None) == RoleEnum.EXTERNAL:
+        return False
+    return endpoint_permission_denial(db, user, "VAULT_CREATE") is None
+
+
+def ensure(db, user) -> Default:
+    """The person's default vault, made now when they have none. Raises Unavailable (with the reason) when they may
+    not have one."""
+    found = find(db, user.id)
+    if found is not None and found.shared_folder_id and found.downloads_folder_id:
+        return found
+    from fastapi import HTTPException
+    from app.api import api_server as api
+    from app.core import account_limits
+    from app.core.models import DefaultVault, SystemFolder
+    from app.services.vault_service import VaultService
+    from app.core.authorization import PermissionService
+
+    if account_limits.temporary(user) or getattr(user, "_is_temp_session", False):
+        raise Unavailable(NOT_ALLOWED)
+    if found is None and not may_have_one(db, user):
+        raise Unavailable(NOT_ALLOWED)
+    if found is None:
+        try:
+            vault_type = api._resolve_vault_type_for_create(user, "standard", db)
+        except HTTPException:
+            raise Unavailable(ZK_REQUIRED)
+        if vault_type != "standard":
+            raise Unavailable(ZK_REQUIRED)
+        try:
+            size = api._size_for_create(db, user, None)
+        except HTTPException:
+            raise Unavailable(NO_STORAGE)
+
+        def recheck():
+            account_limits.take_vault_turn(db, user.id)
+            _turn(db, user.id)
+            if find(db, user.id) is not None:
+                raise _AlreadyMade()
+            try:
+                api._enforce_vault_size(db, user, size)
+            except HTTPException:
+                db.rollback()
+                raise Unavailable(NO_STORAGE)
+
+        def with_vault(vault):
+            api._write_vault_grant(db, vault, user.id, size)
+            db.add(DefaultVault(user_id=user.id, vault_id=vault.id))
+
+        service = VaultService(db, PermissionService(db))
+        try:
+            service.create_vault(name=vault_name(db, user), owner=user, vault_type="standard", size_limit=size,
+                                 recheck=recheck, with_vault=with_vault)
+        except _AlreadyMade:
+            db.rollback()
+        found = find(db, user.id)
+        if found is None:
+            raise Unavailable(NOT_ALLOWED)
+    if not (found.shared_folder_id and found.downloads_folder_id):
+        _turn(db, user.id)
+        service = VaultService(db, PermissionService(db))
+        roles = {r.role for r in db.query(SystemFolder).filter(SystemFolder.vault_id == found.vault_id).all()}
+        for role in ROLES:
+            if role in roles:
+                continue
+            folder = _root_folder_named(db, found.vault_id, FOLDER_NAMES[role])
+            if folder is None:
+                folder = service.create_folder(found.vault_id, FOLDER_NAMES[role], user)
+            db.add(SystemFolder(folder_id=folder.id, vault_id=found.vault_id, role=role))
+        db.commit()
+        found = find(db, user.id)
+    return found
+
+
+class _AlreadyMade(Exception):
+    """Another request made the default vault while this one waited for the turn."""
+
+
+def _root_folder_named(db, vault_id, name):
+    """A folder at the root of ``vault_id`` named ``name`` (by the vault's blind index), or None."""
+    from app.core.models import Folder
+    from app.core.security import name_blind_index
+    bi = name_blind_index(vault_id, name)
+    return (db.query(Folder).filter(Folder.vault_id == vault_id, Folder.parent_folder_id.is_(None),
+                                    Folder.name_bi == bi).first())
+
+
+def free_name(db, vault_id, folder_id, name: str) -> str:
+    """``name``, or ``name (2)``, ``name (3)``... the first that no file in ``folder_id`` of ``vault_id`` holds."""
+    from app.core.models import File
+    from app.core.security import name_blind_index
+    stem, dot, ext = name.rpartition(".")
+    if not stem:
+        stem, dot, ext = name, "", ""
+    candidate = name
+    for n in range(2, 1000):
+        bi = name_blind_index(vault_id, candidate)
+        q = db.query(File.id).filter(File.vault_id == vault_id, File.name_bi == bi)
+        q = q.filter(File.folder_id == folder_id) if folder_id is not None else q.filter(File.folder_id.is_(None))
+        if q.first() is None:
+            return candidate
+        candidate = f"{stem} ({n}){dot}{ext}"
+    return f"{stem} ({uuid.uuid4().hex[:8]}){dot}{ext}"
+
+
+def answer(db, user) -> dict:
+    """GET /vaults/default: the default vault and its folders, made when missing; or why there is none."""
+    try:
+        found = ensure(db, user)
+    except Unavailable as why:
+        return {"available": False, "reason": why.reason, "detail": str(why)}
+    return {"available": True, "vault_id": str(found.vault_id),
+            "shared_folder_id": str(found.shared_folder_id) if found.shared_folder_id else None,
+            "downloads_folder_id": str(found.downloads_folder_id) if found.downloads_folder_id else None}

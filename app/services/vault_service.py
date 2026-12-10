@@ -2623,6 +2623,7 @@ class VaultService:
         folder was deleted. Raises FolderNotFoundError if the folder is not in the vault, and
         PermissionDeniedError, deleting no further file, if `user` may not delete one.
         """
+        self._refuse_a_fixed_folder(folder_id)
         tree = self._folder_tree_ids(vault_id, folder_id, lock=False)
         if not tree:
             raise FolderNotFoundError(f"Folder not found: {folder_id}")
@@ -2736,6 +2737,8 @@ class VaultService:
         self.permission_service.require_vault_permission(
             user, target.vault_id, VaultPermissionEnum.WRITE
         )
+        if folder is not None:
+            self._refuse_a_fixed_folder(folder.id)
         fvault = self.db.query(Vault).filter(Vault.id == target.vault_id).first()
 
         # Zero-knowledge rename: store the browser-encrypted name + blind index; the server
@@ -2998,6 +3001,14 @@ class VaultService:
     #     every descendant); the endpoints return a clean error pointing the caller at file-level ops.
     _COPY_MAX_ITEMS = 1000  # guard a recursive folder copy against an unbounded tree
 
+    def _refuse_a_fixed_folder(self, folder_id) -> None:
+        """Refuse (PermissionDeniedError) a rename, a move or a delete of a fixed folder of a main vault (Shared,
+        Downloads: app/core/default_vault.py), from the web and over SFTP alike."""
+        from app.core import default_vault
+        why = default_vault.refusal_for_folder(self.db, folder_id)
+        if why:
+            raise PermissionDeniedError(why)
+
     def _require_standard(self, vault, role: str) -> None:
         if getattr(vault, 'type', 'standard') != 'standard':
             raise FileServiceError(
@@ -3216,6 +3227,7 @@ class VaultService:
                 "Moving a folder to a different vault is not supported yet; move its files instead.")
         self.permission_service.require_vault_permission(
             user, folder.vault_id, VaultPermissionEnum.WRITE)
+        self._refuse_a_fixed_folder(folder.id)
         self._dest_folder_or_raise(dest_vault_id, dest_parent_folder_id)
         self._assert_not_into_self_or_descendant(folder_id, dest_parent_folder_id)
         if str(folder.parent_folder_id or '') == str(dest_parent_folder_id or ''):

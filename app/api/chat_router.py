@@ -1,0 +1,431 @@
+"""The chat's routes (app/core/chat.py), for signed-in people; a temporary credential is refused on every one.
+
+Every route answers 403 while the chat is turned off (chat_enabled). A conversation or message the caller is not a
+member of answers 404, the same as one that does not exist. Sending, typing signals, starting conversations and
+searching people are limited per account, failing closed while the limiter cannot be reached.
+
+Message text never reaches the server's log or the audit log: the audit rows of the chat say what happened (a
+conversation started, people added or removed, a message deleted for everyone, files sent and to how many people),
+never what was written.
+"""
+from __future__ import annotations
+
+import uuid
+from typing import List, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+
+from app.api.user_management_api import get_current_user
+from app.core import chat
+from app.core import chat_settings as cs
+from app.core.database import get_db
+from app.core.models import User
+
+router = APIRouter(tags=["Chat"])
+
+
+def _raise(exc: chat.ChatError):
+    raise HTTPException(status_code=exc.status, detail=exc.detail)
+
+
+def _ready(user) -> None:
+    try:
+        chat.require(user)
+    except chat.ChatError as exc:
+        _raise(exc)
+
+
+def _charge(user, limits) -> None:
+    from app.core.rate_limiter import RateLimiterUnavailable, rate_limiter, retry_after_seconds
+    limit, window, prefix = limits
+    try:
+        allowed, _, reset = rate_limiter.check_rate_limit(identifier=str(user.id), limit=limit, window=window,
+                                                          prefix=prefix, fail_open=False)
+    except RateLimiterUnavailable:
+        raise HTTPException(status_code=503, detail="The chat is temporarily unavailable.")
+    if not allowed:
+        raise HTTPException(status_code=429, detail="Too many requests; please slow down.",
+                            headers={"Retry-After": str(retry_after_seconds(reset, window))})
+
+
+def _audit(db, request, user, action: str, *, resource_id=None, details=None) -> None:
+    try:
+        from app.api.api_server import get_client_ip
+        from app.services.audit_logger import AuditLogger
+        AuditLogger(db).log_action(action=action, status="success", user=user, ip_address=get_client_ip(request),
+                                   resource_type="chat", resource_id=str(resource_id) if resource_id else None,
+                                   details=details or {})
+    except Exception:  # noqa: BLE001 -- what was done stands without its row, as a contact's change does
+        pass
+
+
+def _members(db, conversation_id) -> list:
+    return chat.member_ids(db, conversation_id)
+
+
+def _others(db, conversation_id, me_id) -> list:
+    return [m for m in chat.member_ids(db, conversation_id) if str(m) != str(me_id)]
+
+
+# --------------------------------------------------------------------------- settings and people
+
+@router.get("/chat/config")
+def chat_config(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """What the web app needs to offer the chat: whether this account may use it (``available``, and ``reason``
+    when not) and the deployment's chat settings that shape the page, with the people search's discovery mode."""
+    from app.core import contacts
+    why = chat.refusal(current_user)
+    settings = cs.config()
+    try:
+        settings["discovery"] = contacts.policy(db).discovery
+    except Exception:  # noqa: BLE001 -- the page's hint only
+        settings["discovery"] = None
+    return {"available": why is None, "reason": why, "settings": settings, "me": str(current_user.id)}
+
+
+@router.get("/chat/people")
+async def chat_people(request: Request, q: str = Query("", max_length=255),
+                      current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """The people the caller may message whose name starts with ``q`` (the deployment's discovery rules and each
+    person's choice, or the administrator's override for the chat): ``{"people": [{"id", "username",
+    "contact"}]}``. With an empty ``q``, the caller's contacts."""
+    from app.core import contacts
+    started = contacts.clock()
+    try:
+        _ready(current_user)
+        _charge(current_user, chat.SEARCH_LIMIT)
+        if q.strip():
+            # A name typed is a lookup of a person: charged to the caller's address too, as the users lookup is.
+            from app.api.api_server import _charge_lookup
+            _charge_lookup(current_user, request)
+        return {"people": chat.search_people(db, current_user, q)}
+    finally:
+        # Answered no sooner than the lookup's least time, found or not.
+        await contacts.answer_no_sooner(started)
+
+
+# --------------------------------------------------------------------------- conversations
+
+class NewConversation(BaseModel):
+    people: List[str] = Field(default_factory=list, max_length=500)
+    title: Optional[str] = Field(default=None, max_length=400)
+
+
+class ConversationChange(BaseModel):
+    title: Optional[str] = Field(default=None, max_length=400)
+    muted: Optional[bool] = None
+
+
+class People(BaseModel):
+    people: List[str] = Field(default_factory=list, max_length=500)
+
+
+@router.get("/chat/conversations")
+def list_conversations(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """The caller's conversations, newest first, each with its members, last message and unread count."""
+    _ready(current_user)
+    return {"conversations": chat.list_for(db, current_user)}
+
+
+@router.post("/chat/conversations")
+def start_conversation(body: NewConversation, request: Request, current_user: User = Depends(get_current_user),
+                       db: Session = Depends(get_db)):
+    """One person and no title: the direct conversation with them (the one already there, or a new one). A title,
+    or more than one person: a new group. Only people the caller may message are added; a direct conversation with
+    one they may not is answered as nobody by that name (404)."""
+    _ready(current_user)
+    _charge(current_user, chat.CREATE_LIMIT)
+    try:
+        if len(body.people) == 1 and not (body.title or "").strip():
+            conv, made = chat.open_direct(db, current_user, body.people[0])
+        else:
+            conv, made = chat.create_group(db, current_user, body.title, body.people), True
+    except chat.ChatError as exc:
+        _raise(exc)
+    if made:
+        _audit(db, request, current_user, "chat_conversation_started", resource_id=conv.id,
+               details={"kind": conv.kind, "people": len(chat.member_ids(db, conv.id))})
+        chat.nudge(_others(db, conv.id, current_user.id), conv.id, "members", seq=conv.last_seq,
+                   actor=current_user.id)
+    _, member = chat.membership(db, conv.id, current_user.id)
+    return {"conversation": chat.conversation_dict(db, current_user, conv, member), "made": made}
+
+
+@router.get("/chat/conversations/{conversation_id}")
+def get_conversation(conversation_id: uuid.UUID, current_user: User = Depends(get_current_user),
+                     db: Session = Depends(get_db)):
+    _ready(current_user)
+    try:
+        conv, member = chat.membership(db, conversation_id, current_user.id)
+    except chat.ChatError as exc:
+        _raise(exc)
+    return {"conversation": chat.conversation_dict(db, current_user, conv, member)}
+
+
+@router.patch("/chat/conversations/{conversation_id}")
+def change_conversation(conversation_id: uuid.UUID, body: ConversationChange, request: Request,
+                        current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Rename a group (any member), or mute or unmute the conversation for the caller."""
+    _ready(current_user)
+    _charge(current_user, chat.CHANGE_LIMIT)
+    try:
+        if "title" in body.model_fields_set and body.title is not None:
+            conv = chat.rename(db, current_user, conversation_id, body.title)
+            chat.nudge(_members(db, conv.id), conv.id, "message", seq=conv.last_seq, actor=current_user.id)
+        if body.muted is not None:
+            chat.set_muted(db, current_user, conversation_id, body.muted)
+        conv, member = chat.membership(db, conversation_id, current_user.id)
+    except chat.ChatError as exc:
+        _raise(exc)
+    return {"conversation": chat.conversation_dict(db, current_user, conv, member)}
+
+
+@router.post("/chat/conversations/{conversation_id}/members")
+def add_people(conversation_id: uuid.UUID, body: People, request: Request,
+               current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Add people the caller may message to a group the caller owns."""
+    _ready(current_user)
+    _charge(current_user, chat.CREATE_LIMIT)
+    try:
+        added = chat.add_members(db, current_user, conversation_id, body.people)
+        conv, member = chat.membership(db, conversation_id, current_user.id)
+    except chat.ChatError as exc:
+        _raise(exc)
+    _audit(db, request, current_user, "chat_people_added", resource_id=conv.id, details={"added": len(added)})
+    chat.nudge(_members(db, conv.id), conv.id, "members", seq=conv.last_seq, actor=current_user.id)
+    return {"conversation": chat.conversation_dict(db, current_user, conv, member), "added": added}
+
+
+@router.delete("/chat/conversations/{conversation_id}/members/{user_id}")
+def remove_person(conversation_id: uuid.UUID, user_id: uuid.UUID, request: Request,
+                  current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Remove someone from a group the caller owns (or leave it, for the caller's own id)."""
+    _ready(current_user)
+    _charge(current_user, chat.CHANGE_LIMIT)
+    try:
+        chat.membership(db, conversation_id, current_user.id)     # 404 for a conversation the caller is not in
+        before = chat.member_ids(db, conversation_id)             # the removed person is told too
+        chat.remove_member(db, current_user, conversation_id, user_id)
+    except chat.ChatError as exc:
+        _raise(exc)
+    _audit(db, request, current_user, "chat_person_removed", resource_id=conversation_id,
+           details={"target_user_id": str(user_id)})
+    chat.nudge(before, conversation_id, "members", actor=current_user.id)
+    return {"status": "removed"}
+
+
+@router.post("/chat/conversations/{conversation_id}/leave")
+def leave_conversation(conversation_id: uuid.UUID, request: Request, current_user: User = Depends(get_current_user),
+                       db: Session = Depends(get_db)):
+    _ready(current_user)
+    _charge(current_user, chat.CHANGE_LIMIT)
+    try:
+        chat.membership(db, conversation_id, current_user.id)
+        before = chat.member_ids(db, conversation_id)
+        chat.leave(db, current_user, conversation_id)
+    except chat.ChatError as exc:
+        _raise(exc)
+    _audit(db, request, current_user, "chat_left", resource_id=conversation_id)
+    chat.nudge(before, conversation_id, "members", actor=current_user.id)
+    return {"status": "left"}
+
+
+@router.post("/chat/conversations/{conversation_id}/clear")
+def clear_conversation(conversation_id: uuid.UUID, current_user: User = Depends(get_current_user),
+                       db: Session = Depends(get_db)):
+    """Delete the chat for the caller only: what was said so far is hidden from them."""
+    _ready(current_user)
+    _charge(current_user, chat.CHANGE_LIMIT)
+    try:
+        chat.clear_for_me(db, current_user, conversation_id)
+    except chat.ChatError as exc:
+        _raise(exc)
+    chat.nudge([current_user.id], conversation_id, "members", actor=current_user.id)
+    return {"status": "cleared"}
+
+
+@router.post("/chat/conversations/{conversation_id}/read")
+def mark_read(conversation_id: uuid.UUID, body: dict, current_user: User = Depends(get_current_user),
+              db: Session = Depends(get_db)):
+    """Mark the conversation read up to ``seq``. The others are told when read receipts are on; the caller's other
+    sessions always are (their unread counts)."""
+    _ready(current_user)
+    _charge(current_user, chat.READ_LIMIT)
+    try:
+        seq = chat.mark_read(db, current_user, conversation_id, (body or {}).get("seq"))
+    except chat.ChatError as exc:
+        _raise(exc)
+    told = _members(db, conversation_id) if cs.value(cs.RECEIPTS) else [current_user.id]
+    chat.nudge(told, conversation_id, "read", seq=seq, actor=current_user.id)
+    return {"last_read_seq": seq}
+
+
+@router.post("/chat/conversations/{conversation_id}/typing")
+def typing(conversation_id: uuid.UUID, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Tell the others the caller is typing (nothing is stored). Ignored while typing indicators are off."""
+    _ready(current_user)
+    try:
+        chat.membership(db, conversation_id, current_user.id)
+    except chat.ChatError as exc:
+        _raise(exc)
+    if not cs.value(cs.TYPING):
+        return {"status": "off"}
+    _charge(current_user, chat.TYPING_LIMIT)
+    chat.nudge(_others(db, conversation_id, current_user.id), conversation_id, "typing", actor=current_user.id)
+    return {"status": "sent"}
+
+
+# --------------------------------------------------------------------------- messages
+
+class FileRef(BaseModel):
+    vault_id: str = Field(max_length=64)
+    file_id: str = Field(max_length=64)
+
+
+class NewMessage(BaseModel):
+    text: Optional[str] = Field(default="", max_length=100000)
+    client_id: Optional[str] = Field(default=None, max_length=64)
+    reply_to: Optional[str] = Field(default=None, max_length=64)
+    files: List[FileRef] = Field(default_factory=list, max_length=60)
+    # The passwords of the password-protected vaults the files come from, by vault id. Never logged or stored.
+    vault_passwords: dict = Field(default_factory=dict)
+
+
+class MessageChange(BaseModel):
+    text: str = Field(max_length=100000)
+
+
+class MessageDelete(BaseModel):
+    scope: str = Field(max_length=16)
+
+
+@router.get("/chat/conversations/{conversation_id}/messages")
+def list_messages(conversation_id: uuid.UUID, before: Optional[int] = Query(None, ge=0),
+                  after: Optional[int] = Query(None, ge=0), limit: int = Query(chat.PAGE_LIMIT, ge=1, le=chat.MAX_PAGE),
+                  current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """A page of messages, oldest first: the newest, those before ``before``, or those after ``after``."""
+    _ready(current_user)
+    try:
+        return chat.page(db, current_user, conversation_id, before=before, after=after, limit=limit)
+    except chat.ChatError as exc:
+        _raise(exc)
+
+
+def _delivered(cid) -> None:
+    """Tell a conversation's members that its files changed (called by a delivery worker)."""
+    from app.core.database import get_db_context
+    with get_db_context() as db:
+        members = chat.member_ids(db, cid)
+    chat.nudge(members, cid, "update")
+
+
+@router.post("/chat/conversations/{conversation_id}/messages")
+def send_message(conversation_id: uuid.UUID, body: NewMessage, request: Request,
+                 current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Write a message. With ``files`` (Standard vaults the caller may read; ``vault_passwords`` for those with a
+    password), each other member gets a copy in their main vault's Shared folder, made just after the answer. A
+    retry with the same ``client_id`` answers the message already written."""
+    _ready(current_user)
+    _charge(current_user, chat.SEND_LIMIT)
+    if body.files:
+        _charge(current_user, chat.FILES_LIMIT)
+        # Files sent are files shared: the second factor the sharing policy asks for a share, asked here too (the
+        # web app proves it and sends the message again with the same client_id).
+        from app.api.api_server import _enforce_step_up
+        _enforce_step_up(db, current_user, request, "share.create")
+    passwords = {str(k): v for k, v in (body.vault_passwords or {}).items()
+                 if isinstance(v, str) and len(v) <= 1024 and len(str(k)) <= 64}
+    try:
+        posted = chat.post(db, current_user, conversation_id, body.text, client_id=body.client_id,
+                           reply_to=body.reply_to, files=[(f.vault_id, f.file_id) for f in body.files],
+                           passwords=passwords)
+    except chat.ChatError as exc:
+        _raise(exc)
+    msg, conv = posted.message, posted.conversation
+    if posted.made:
+        if body.files:
+            _audit(db, request, current_user, "chat_files_sent", resource_id=conv.id,
+                   details={"files": len(body.files), "recipients": len(_others(db, conv.id, current_user.id))})
+        chat.nudge(_members(db, conv.id), conv.id, "message", seq=msg.seq, actor=current_user.id,
+                   message_id=msg.id)
+        if posted.pending:
+            chat.deliver_later(posted.pending, _delivered)
+    return {"message": chat.messages_out(db, current_user, [msg])[0], "made": posted.made}
+
+
+@router.get("/chat/messages/{message_id}")
+def get_message(message_id: uuid.UUID, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _ready(current_user)
+    try:
+        msg, _, _ = chat.get_message(db, current_user, message_id)
+    except chat.ChatError as exc:
+        _raise(exc)
+    return {"message": chat.messages_out(db, current_user, [msg])[0]}
+
+
+@router.patch("/chat/messages/{message_id}")
+def edit_message(message_id: uuid.UUID, body: MessageChange, current_user: User = Depends(get_current_user),
+                 db: Session = Depends(get_db)):
+    """Edit one's own message; it shows "edited" from then on."""
+    _ready(current_user)
+    _charge(current_user, chat.CHANGE_LIMIT)
+    try:
+        msg, conv = chat.edit(db, current_user, message_id, body.text)
+    except chat.ChatError as exc:
+        _raise(exc)
+    chat.nudge(_members(db, conv.id), conv.id, "update", seq=msg.seq, actor=current_user.id, message_id=msg.id)
+    return {"message": chat.messages_out(db, current_user, [msg])[0]}
+
+
+@router.post("/chat/messages/{message_id}/delete")
+def delete_message(message_id: uuid.UUID, body: MessageDelete, request: Request,
+                   current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """``scope`` ``me``: hide the message from the caller only. ``everyone``: the sender deletes it for all; the
+    others see that a message was deleted, and its text is removed from the server."""
+    _ready(current_user)
+    _charge(current_user, chat.CHANGE_LIMIT)
+    try:
+        msg, conv = chat.delete(db, current_user, message_id, body.scope)
+    except chat.ChatError as exc:
+        _raise(exc)
+    if body.scope == "everyone":
+        _audit(db, request, current_user, "chat_message_deleted", resource_id=conv.id)
+        chat.nudge(_members(db, conv.id), conv.id, "update", seq=msg.seq, actor=current_user.id, message_id=msg.id)
+    else:
+        chat.nudge([current_user.id], conv.id, "update", seq=msg.seq, actor=current_user.id, message_id=msg.id)
+    return {"status": "deleted", "scope": body.scope}
+
+
+# --------------------------------------------------------------------------- files
+
+@router.get("/chat/attachments/{attachment_id}")
+def open_attachment(attachment_id: uuid.UUID, current_user: User = Depends(get_current_user),
+                    db: Session = Depends(get_db)):
+    """Where the file of an attachment the caller holds is now (its vault, folder and file), to preview, download or
+    show it; ``available`` false once it was deleted or moved to another vault."""
+    _ready(current_user)
+    try:
+        return {"attachment": chat.open_attachment(db, current_user, attachment_id)}
+    except chat.ChatError as exc:
+        _raise(exc)
+
+
+@router.post("/chat/attachments/{attachment_id}/keep")
+def keep_attachment(attachment_id: uuid.UUID, current_user: User = Depends(get_current_user),
+                    db: Session = Depends(get_db)):
+    """Move the copy of a file sent to the caller from their Shared folder to their Downloads folder."""
+    _ready(current_user)
+    try:
+        return {"attachment": chat.keep_in_downloads(db, current_user, attachment_id)}
+    except chat.ChatError as exc:
+        _raise(exc)
+
+
+@router.get("/chat/unread")
+def unread(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """How many messages the caller has not read, in conversations they did not mute (the side menu's count)."""
+    if chat.refusal(current_user):
+        return {"unread": 0}
+    return {"unread": chat.unread_total(db, current_user)}

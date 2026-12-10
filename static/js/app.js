@@ -1295,6 +1295,8 @@ function showScreen(screenId) {
     if (screenId === 'dashboard-screen') {
         _appShown = true;
         _signingIn = false;
+        // The pages that start themselves once someone is signed in (the chat, static/js/chat.js).
+        try { window.dispatchEvent(new CustomEvent('dockvault:signed-in')); } catch (_) {}
     }
     // A sign-in through a provider that was under way on the sign-in screen is over once another screen shows.
     if (screenId !== 'login-screen') _signInHoldEnd();
@@ -1422,7 +1424,7 @@ function updateProfileUI(user) {
     setAdminNavVisible(user.role === 'admin');
 
     // The items an answer still on its way decides (see navDeciding): hidden now, not refused yet.
-    navBeginDeciding(user.role === 'admin' ? ['compliance', 'uploadlinks'] : ['compliance', 'activity', 'uploadlinks']);
+    navBeginDeciding(user.role === 'admin' ? ['compliance', 'uploadlinks', 'chats'] : ['compliance', 'activity', 'uploadlinks', 'chats']);
 
     // If this is a scoped temp credential whose owner is an admin, the block above
     // just revealed admin sidebar items — re-hide them in the SAME synchronous pass
@@ -4325,6 +4327,9 @@ function logout(how, reason) {
     // the last second, which the page saves to the account a second after the last change, is saved now.
     // It also forgets everything it held, so none of it carries over to the next person on this tab.
     if (typeof window.resetActivity === 'function') { try { window.resetActivity(); } catch (_) {} }
+    // The chat: its conversations, its floating window and its picker go with the session (static/js/chat.js).
+    if (window.Chat && typeof window.Chat.reset === 'function') { try { window.Chat.reset(); } catch (_) {} }
+    if (window.MainVault && typeof window.MainVault.reset === 'function') { try { window.MainVault.reset(); } catch (_) {} }
     // The erase form (Settings): the name typed and its preview, with the near-miss names the records hold.
     if (window.EraseSettings && typeof window.EraseSettings.reset === 'function') {
         try { window.EraseSettings.reset(); } catch (_) {}
@@ -5193,6 +5198,8 @@ function applyVaultOrderPrefs(prefs) {
     state.vaultSort = pick(p.vault_sort, VAULT_SORT_KEYS, 'vaultSort', 'name');
     state.vaultSortDir = pick(p.vault_sort_dir, ['asc', 'desc'], 'vaultSortDir', 'asc');
     state.vaultFavGroup = pick(p.vault_fav_group, VAULT_FAV_GROUPS, 'vaultFavGroup', 'first');
+    // What the Vaults item opens: the list of vaults, or the person's main vault (static/js/main-vault.js).
+    state.vaultsOpen = pick(p.vaults_open, ['all', 'default'], 'vaultsOpen', 'all');
 }
 
 // Persist to the account, and to localStorage as an immediate local fallback. Best-effort: an
@@ -5259,6 +5266,9 @@ function renderVaults() {
     const favOnly = state.vaultFilter === 'favorites';
     const filtered = favOnly ? all.filter(v => v.is_favorite) : all;
     const vaults = sortVaults(filtered, state.vaultSort, state.vaultSortDir, state.vaultFavGroup);
+    // The person's main vault leads the list, whatever the order chosen.
+    const mainAt = vaults.findIndex(v => v.is_default);
+    if (mainAt > 0) vaults.unshift(vaults.splice(mainAt, 1)[0]);
 
     const allBtn = document.getElementById('vault-filter-all');
     const favBtn = document.getElementById('vault-filter-fav');
@@ -5303,12 +5313,12 @@ function renderVaults() {
                     title="${vault.is_favorite ? 'Remove from favorites' : 'Add to favorites'}" aria-label="Toggle favorite">
                 ${iconSvg('star')}
             </button>
-            ${currentUser.role === 'admin' ? `<button class="delete-vault-btn vault-del" data-vault-id="${vault.id}" title="Delete vault" aria-label="Delete vault">${iconSvg('trash', 'icon-sm')}</button>` : ''}
+            ${(currentUser.role === 'admin' && !vault.is_default) ? `<button class="delete-vault-btn vault-del" data-vault-id="${vault.id}" title="Delete vault" aria-label="Delete vault">${iconSvg('trash', 'icon-sm')}</button>` : ''}
             <div class="vault-card-body">
                 <div class="vault-tile${locked ? ' vault-tile-locked' : ''}">${locked ? iconSvg('lock') : iconSvg('vault')}</div>
                 <div class="vault-card-main">
                     <h3 class="vault-name"><span class="zk-field" data-zk-field="name">${nameHtml}</span></h3>
-                    <span class="vault-badge ${isZk ? 'vault-badge-zk' : 'vault-badge-std'}">${iconSvg(isZk ? 'shield' : 'vault', 'icon-xs')}${isZk ? 'Zero-knowledge' : 'Standard'}</span>
+                    <span class="vault-badge ${isZk ? 'vault-badge-zk' : 'vault-badge-std'}">${iconSvg(isZk ? 'shield' : 'vault', 'icon-xs')}${isZk ? 'Zero-knowledge' : 'Standard'}</span>${vault.is_default ? ' <span class="vault-badge vault-badge-main" title="Your main vault: files sent to you arrive in its Shared folder. It cannot be deleted.">Main</span>' : ''}
                     <p class="vault-desc"><span class="zk-field${locked ? ' zk-hidden' : ''}" data-zk-field="desc">${descHtml}</span></p>
                     <div class="vault-meta">
                         ${hasFiles ? `<span>${iconSvg('folder', 'icon-sm')} <span class="zk-field${locked ? ' zk-hidden' : ''}" data-zk-field="files">${filesHtml}</span> ${filesLabel}</span>` : ''}
@@ -11139,6 +11149,14 @@ function handleSocketFrame(data) {
     const ev = data.event;
     if (!ev || typeof ev !== 'object') return;   // control frames (connected, pong, error)
 
+    // A chat nudge: what changed in which conversation, no text (static/js/chat.js fetches it).
+    if (ev.type === 'chat') {
+        if (currentUser && String(ev.owner_user_id) === String(currentUser.id) && !isScopedTemp) {
+            try { window.dispatchEvent(new CustomEvent('dockvault:chat', { detail: ev })); } catch (_) {}
+        }
+        return;
+    }
+
     // A notification was written for me: refresh the bell (and an open Notes list) without a reload.
     // It carries no content; the lists are re-fetched through their own authenticated calls.
     if (ev.type === 'notification') {
@@ -15082,7 +15100,7 @@ function attachSettingsListeners() {
 // used to be hardcoded to 'vaults' at both ends: opening a drop vault moved the sidebar to Vaults,
 // and Back then landed on the vault list, a page the person had not been on. Anything not named here
 // falls back to 'vaults', which is where the great majority of opens come from.
-const VAULT_ORIGIN_SECTIONS = Object.freeze(['vaults', 'uploadlinks']);
+const VAULT_ORIGIN_SECTIONS = Object.freeze(['vaults', 'uploadlinks', 'chats']);
 function vaultOriginSection() {
     return VAULT_ORIGIN_SECTIONS.includes(state.vaultOpenedFrom) ? state.vaultOpenedFrom : 'vaults';
 }
@@ -15645,6 +15663,26 @@ function fileActionButtons(item, canWrite, opts) {
     return buttons.join('');
 }
 
+// A fixed folder of a main vault (Shared, Downloads) carries a small pin: it cannot be renamed, moved or deleted.
+function _fixedFolderMark(item) {
+    if (!item || item.type !== 'folder' || !item.system_role) return '';
+    const what = item.system_role === 'shared' ? 'Files people send you arrive here.' : 'Files you keep from chats.';
+    return ` <span class="fixed-folder-mark" title="${escapeHtml(what + ' This folder cannot be renamed, moved or deleted.')}">${iconSvg('lock', 'icon-xs')}<span>Fixed</span></span>`;
+}
+
+// For a file somebody sent the viewer (their Shared folder): who sent it and when, under its name.
+function _sharedFromLine(item) {
+    const from = item && item.shared_from;
+    if (!from) return '';
+    const who = from.sender_name ? escapeHtml(from.sender_name) : 'someone no longer here';
+    let when = '';
+    if (from.shared_at) {
+        const d = parseServerTime(from.shared_at);
+        if (d && !isNaN(d.getTime())) when = ' · ' + escapeHtml(d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }));
+    }
+    return `<span class="file-from">Sent by ${who}${when}</span>`;
+}
+
 function renderFilesTable(items, canWrite, tbody, needle) {
     if (!tbody) return;
     if (!items.length) { tbody.innerHTML = filesEmptyStateHtml(false, needle); return; }
@@ -15674,25 +15712,27 @@ function renderFilesTable(items, canWrite, tbody, needle) {
         const icon = isFolder ? iconSvg('folder') : getFileIcon(item.name);
         const size = isFolder ? '—' : formatBytes(item.size);
         const lockIcon = item.has_password ? ` ${iconSvg('lock', 'icon-sm')}` : '';
+        const fixedMark = _fixedFolderMark(item);
+        const fromLine = _sharedFromLine(item);
         const selected = state.selectedFileIds.has(item.id);
         const nameAttrs = isFolder
             ? `data-folder-id="${item.id}" data-folder-name="${escapeHtml(item.name)}" style="cursor:pointer;"`
             : `data-file-id="${item.id}" data-file-name="${escapeHtml(item.name)}" data-mime="${escapeHtml(item.mime_type || '')}" style="cursor:pointer;" title="${_fileOpenTitle()}"`;
-        const check = !allowBulkSelect() ? ''
+        const check = (!allowBulkSelect() || item.system_role) ? ''
             : `<input type="checkbox" class="files-check file-check" data-id="${item.id}" ${selected ? 'checked' : ''} aria-label="Select ${escapeHtml(item.name)}">`;
         return `
-            <tr class="${selected ? 'is-selected' : ''}">
+            <tr class="${selected ? 'is-selected' : ''}${item.system_role ? ' is-fixed-folder' : ''}">
                 <td class="col-check">${check}</td>
                 <td>
                     <div class="file-name" ${nameAttrs} role="button" tabindex="0">
                         <span class="file-icon">${icon}</span>
-                        <span title="${escapeHtml(item.name)}">${escapeHtml(item.name)}${lockIcon}</span>
+                        <span class="file-name-text"><span title="${escapeHtml(item.name)}">${escapeHtml(item.name)}${lockIcon}${fixedMark}</span>${fromLine}</span>
                     </div>
                 </td>
                 <td class="col-num"><span class="file-size">${size}</span></td>
                 <td class="col-meta"><span class="file-type">${escapeHtml(friendlyFileType(item))}</span></td>
                 <td class="col-meta"><span class="file-modified">${People.whenPlaceholder(item.modified)}</span></td>
-                <td class="col-meta"><span class="file-modified-by">${(isFolder || !item.modified_by_name) ? '—' : People.placeholder({ id: item.modified_by_id, username: item.modified_by_name })}</span></td>
+                <td class="col-meta"><span class="file-modified-by">${(item.shared_from && item.shared_from.sender_name) ? People.placeholder({ id: item.shared_from.sender_id, username: item.shared_from.sender_name }) : ((isFolder || !item.modified_by_name) ? '—' : People.placeholder({ id: item.modified_by_id, username: item.modified_by_name }))}</span></td>
                 <td class="col-actions"><div class="file-actions">${fileActionButtons(item, canWrite, { grid: false })}</div></td>
             </tr>`;
     }).join('');
@@ -15718,10 +15758,11 @@ function renderFilesGrid(items, canWrite, grid, needle) {
         const meta = isFolder ? 'Folder' : formatBytes(item.size);
         const selected = state.selectedFileIds.has(item.id);
         const lockIcon = item.has_password ? ` ${iconSvg('lock', 'icon-sm')}` : '';
+        const fixedMark = _fixedFolderMark(item);
         const nameAttrs = isFolder
             ? `data-folder-id="${item.id}" data-folder-name="${escapeHtml(item.name)}"`
             : `data-file-id="${item.id}" data-file-name="${escapeHtml(item.name)}" data-mime="${escapeHtml(item.mime_type || '')}" title="${_fileOpenTitle()}"`;
-        const check = !allowBulkSelect() ? ''
+        const check = (!allowBulkSelect() || item.system_role) ? ''
             : `<input type="checkbox" class="files-check file-check" data-id="${item.id}" ${selected ? 'checked' : ''} aria-label="Select ${escapeHtml(item.name)}">`;
         const primary = fileActionButtons(item, canWrite, { grid: true, slot: 'primary' });
         const secondary = fileActionButtons(item, canWrite, { grid: true, slot: 'secondary' });
@@ -15733,8 +15774,8 @@ function renderFilesGrid(items, canWrite, grid, needle) {
         return `
             <div class="file-tile ${isFolder ? 'is-folder' : ''} ${selected ? 'is-selected' : ''}">
                 <div class="tile-icon">${icon}</div>
-                <div class="file-name tile-name" ${nameAttrs} role="button" tabindex="0" aria-label="${openLabel}">${escapeHtml(item.name)}${lockIcon}</div>
-                <div class="tile-meta">${meta}</div>
+                <div class="file-name tile-name" ${nameAttrs} role="button" tabindex="0" aria-label="${openLabel}">${escapeHtml(item.name)}${lockIcon}${fixedMark}</div>
+                <div class="tile-meta">${item.shared_from && item.shared_from.sender_name ? 'From ' + escapeHtml(item.shared_from.sender_name) : meta}</div>
                 <div class="tile-actions">
                     <div class="tile-tl">${check}${primary}</div>
                     <div class="tile-tr file-actions">${secondary}</div>
@@ -15847,15 +15888,16 @@ function openContextMenu(item, x, y, opener) {
     // the create action is hidden — surface it as a disabled hint so the setup gap is discoverable.
     const pflFeatureOn = !!(state._pflPolicy && state._pflPolicy.enabled);
     const pflHintTitle = 'Enable Files/Folders on a Link tag (Settings → Public Links) to create public links';
+    const fixed = isFolder && !!item.system_role;   // Shared, Downloads: never renamed, moved or deleted
     if (isFolder) {
         add('Open', 'folder', 'open-folder');
-        if (canWrite && vaultCapAllowed('file.rename')) add('Rename', 'edit', 'rename-folder');
+        if (!fixed && canWrite && vaultCapAllowed('file.rename')) add('Rename', 'edit', 'rename-folder');
         if (_mayStage(item, 'copy')) add(clipHas ? 'Add to copy list' : 'Copy', 'copy', 'copy-folder');
-        if (canWrite && vaultCapAllowed('folder.create')) add(clipHas ? 'Add to move list' : 'Move', 'move', 'move-folder');
+        if (!fixed && canWrite && vaultCapAllowed('folder.create')) add(clipHas ? 'Add to move list' : 'Move', 'move', 'move-folder');
         if (vaultShareable()) add('Share', 'link', 'share-folder');
         if (state._pflEnabled && vaultShareable()) add('Public link', 'globe', 'publiclink-folder');
         else if (pflFeatureOn && vaultShareable()) add('Public link', 'globe', null, false, true, pflHintTitle);
-        if (canWrite && vaultCapAllowed('folder.delete')) add('Delete', 'trash', 'delete-folder', true);
+        if (!fixed && canWrite && vaultCapAllowed('folder.delete')) add('Delete', 'trash', 'delete-folder', true);
     } else {
         const canDownload = vaultCapAllowed('file.download');
         if (!viaShareNoPreview()) add('Preview', 'eye', 'preview');
@@ -27761,7 +27803,15 @@ document.addEventListener('DOMContentLoaded', () => {
                 
                 // Load data for specific sections
                 if (section === 'vaults') {
-                    loadVaults().catch(err => console.error('Failed to load vaults:', err));
+                    // Opened from the side menu: the main vault itself when the person chose so; the list otherwise,
+                    // and when there is no main vault to open.
+                    if (window.MainVault && window.MainVault.opensByDefault()) {
+                        window.MainVault.openMain({ fallback: true });
+                    } else {
+                        loadVaults().catch(err => console.error('Failed to load vaults:', err));
+                    }
+                } else if (section === 'chats') {
+                    if (window.Chat) window.Chat.openPage();
                 } else if (section === 'shared') {
                     loadShared().catch(err => console.error('Failed to load shared items:', err));
                 } else if (section === 'notes') {

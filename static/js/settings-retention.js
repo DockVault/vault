@@ -160,7 +160,7 @@
 
     function readInput(row, field) {
         if (row.kind === 'bool') return field.checked;
-        if (row.kind === 'enum') return field.value;
+        if (row.kind === 'enum') return (row.choices || []).includes(field.value) ? field.value : undefined;
         const text = field.value.trim();
         if (!/^\d+$/.test(text)) return undefined;
         return parseInt(text, 10);
@@ -262,21 +262,28 @@
         return item;
     }
 
-    function renderSettings() {
-        const box = byId('retention-groups');
+    // The Chat page draws the chat's settings with the same rows (app/core/chat_settings.py).
+    const CHAT_GROUPS = [['chat', null]];
+
+    function renderGroups(box, groups) {
         if (!box || !S.data) return;
         box.replaceChildren();
         const rows = S.data.settings || [];
-        GROUPS.forEach(([group, title]) => {
+        groups.forEach(([group, title]) => {
             const mine = rows.filter((r) => r.group === group);
             if (!mine.length) return;
             const section = el('section', 'retention-group');
             section.dataset.group = group;
             section.dataset.settingGroup = '';   // hidden while every setting in it is (settings-levels.js)
-            section.appendChild(el('h4', null, title));
+            if (title) section.appendChild(el('h4', null, title));
             mine.forEach((r) => section.appendChild(renderRow(r)));
             box.appendChild(section);
         });
+    }
+
+    function renderSettings() {
+        renderGroups(byId('retention-groups'), GROUPS);
+        renderGroups(byId('chat-settings-groups'), CHAT_GROUPS);
     }
 
     function rowOf(key) {
@@ -386,7 +393,7 @@
         try {
             if (isReduction(row, row.value, target)) {
                 const delay = S.data.reduction_delay_days;
-                let message = `${row.label}: ${shown(row, row.value)} to ${shown(row, target)}. This deletes records ` +
+                let message = `${row.label}: ${shown(row, row.value)} to ${shown(row, target)}. This deletes ${row.group === 'chat' ? 'messages' : 'records'} ` +
                     `sooner, so it waits ${delay} days before it applies, and any administrator can cancel it ` +
                     'meanwhile. Every administrator is told.';
                 message += await previewText(row, target);
@@ -534,7 +541,7 @@
     }
 
     document.addEventListener('click', (e) => {
-        const tab = e.target.closest && e.target.closest('.tab-btn[data-tab="records"]');
+        const tab = e.target.closest && e.target.closest('.tab-btn[data-tab="records"], .tab-btn[data-tab="chat"]');
         if (tab) load();
     });
 

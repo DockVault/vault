@@ -1,0 +1,151 @@
+"""The chat's settings (app/core/chat.py), managed settings an administrator changes on Settings, Chat
+(GET /settings/managed, PUT /settings/managed/{key}), each with its audit row and the deployment's lock.
+
+- ``chat_enabled``: whether people may use the chat at all. Off hides the page and refuses every chat route; what
+  was written is kept.
+- ``chat_reach``: who may find and message whom. ``directory`` (the default) follows the deployment's discovery
+  settings and each person's own choice of who may find them and who may share with them or invite them
+  (app/core/contacts.py). ``contacts``: only accepted contacts. ``everyone``: every active internal account may
+  find and message every other, whatever they chose; the administrator overrides people's choices for the chat
+  only. ``directory_search_scope`` ``same_department`` narrows every mode.
+- ``chat_groups_enabled`` and ``chat_max_group_members``: group conversations and their size.
+- ``chat_allow_edit`` / ``chat_edit_window_minutes`` and ``chat_allow_delete_for_everyone`` /
+  ``chat_delete_window_minutes``: what a sender may do with their own messages, and for how long (0: always).
+- ``chat_typing_indicators``, ``chat_read_receipts``: the live signals.
+- ``chat_max_message_length``: the longest message, in characters.
+- ``chat_attachments_enabled``, ``chat_max_files_per_message``: sending files from Standard vaults.
+- ``chat_retention_days``: messages are deleted this many days after they were written (0: kept). A shorter value
+  deletes sooner, so it waits the deployment's reduction delay and the job acts on the audit chain's honoured value,
+  as the notifications' retention does.
+"""
+from __future__ import annotations
+
+from typing import Optional
+
+from app.core import settings_registry as registry
+
+GROUP = "chat"
+PAGE = "chat"
+SINCE = "0.38.0"
+
+ENABLED = "chat_enabled"
+REACH = "chat_reach"
+GROUPS = "chat_groups_enabled"
+MAX_GROUP = "chat_max_group_members"
+ALLOW_EDIT = "chat_allow_edit"
+EDIT_WINDOW = "chat_edit_window_minutes"
+ALLOW_DELETE_ALL = "chat_allow_delete_for_everyone"
+DELETE_WINDOW = "chat_delete_window_minutes"
+TYPING = "chat_typing_indicators"
+RECEIPTS = "chat_read_receipts"
+MAX_LENGTH = "chat_max_message_length"
+ATTACHMENTS = "chat_attachments_enabled"
+MAX_FILES = "chat_max_files_per_message"
+RETENTION_DAYS = "chat_retention_days"
+
+REACH_DIRECTORY = "directory"
+REACH_CONTACTS = "contacts"
+REACH_EVERYONE = "everyone"
+REACH_CHOICES = (REACH_DIRECTORY, REACH_CONTACTS, REACH_EVERYONE)
+
+KEYS = (ENABLED, REACH, GROUPS, MAX_GROUP, ALLOW_EDIT, EDIT_WINDOW, ALLOW_DELETE_ALL, DELETE_WINDOW, TYPING,
+        RECEIPTS, MAX_LENGTH, ATTACHMENTS, MAX_FILES, RETENTION_DAYS)
+
+
+def _spec(key, kind, default, label, help_, *, level=registry.ESSENTIAL, **extra):
+    registry.register(registry.SettingSpec(key=key, kind=kind, default=default, group=GROUP, page=PAGE,
+                                           since=SINCE, level=level, label=label, help=help_, **extra))
+
+
+_spec(ENABLED, "bool", True, "Chat",
+      "Whether people may send each other messages. Off hides the Chats page and refuses every chat request; "
+      "messages already written are kept.")
+_spec(REACH, "enum", REACH_DIRECTORY, "Who may message whom",
+      "Whom people may find and message in the chat. Directory (the default): whom the discovery settings let "
+      "them find, each person's own choice of who may find them respected. Contacts: only accepted contacts. "
+      "Everyone: every active account, whatever people chose (for the chat only). The people search's department "
+      "scope applies to every mode.", choices=REACH_CHOICES)
+_spec(ATTACHMENTS, "bool", True, "Files in messages",
+      "Whether people may send files from their Standard vaults with a message. Each recipient gets a copy in their "
+      "main vault's Shared folder. Refused anyway while sharing is turned off.")
+_spec(MAX_FILES, "int", 10, "Most files in one message",
+      "How many files one message may carry.", minimum=1, maximum=50, unit="files")
+_spec(RETENTION_DAYS, "int", 0, "Delete messages after",
+      "Messages are deleted this long after they were written. No limit keeps them. Files already delivered to "
+      "someone's Shared folder are theirs and stay.", minimum=1, maximum=3650, unlimited=0,
+      reduction=registry.LOWER, unit="days")
+_spec(GROUPS, "bool", True, "Group chats",
+      "Whether people may make group conversations.", level=registry.ADVANCED)
+_spec(MAX_GROUP, "int", 50, "Most people in a group",
+      "How many people one group conversation may hold, its maker included.", minimum=3, maximum=500,
+      unit="people", level=registry.ADVANCED)
+_spec(ALLOW_EDIT, "bool", True, "Editing messages",
+      "Whether people may edit what they sent. An edited message says so.", level=registry.ADVANCED)
+_spec(EDIT_WINDOW, "int", 0, "Edit within",
+      "How long after sending a message may be edited. No limit: always.", minimum=1, maximum=10080,
+      unlimited=0, unit="minutes", level=registry.ADVANCED)
+_spec(ALLOW_DELETE_ALL, "bool", True, "Deleting for everyone",
+      "Whether people may delete what they sent for everyone. The others see that a message was deleted, and its "
+      "text is removed from the server. Deleting for oneself is always possible.", level=registry.ADVANCED)
+_spec(DELETE_WINDOW, "int", 0, "Delete for everyone within",
+      "How long after sending a message may be deleted for everyone. No limit: always.", minimum=1, maximum=10080,
+      unlimited=0, unit="minutes", level=registry.ADVANCED)
+_spec(TYPING, "bool", True, "Typing indicator",
+      "Whether the others in a conversation see that someone is typing.", level=registry.ADVANCED)
+_spec(RECEIPTS, "bool", True, "Read receipts",
+      "Whether a sender sees that their message was read.", level=registry.ADVANCED)
+_spec(MAX_LENGTH, "int", 4000, "Longest message",
+      "The most characters one message may hold.", minimum=100, maximum=20000, unit="characters",
+      level=registry.ADVANCED)
+
+
+def value(key: str):
+    return registry.resolve(key)
+
+
+def _chain_days() -> Optional[int]:
+    """chat_retention_days as the audit chain's honoured state gives it, or None while the chain cannot give it."""
+    from app.core import audit_chain_policy_seals as ps
+    values = ps.numbers()
+    if values is None:
+        return None
+    try:
+        return int(values[RETENTION_DAYS])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def retention_days() -> Optional[int]:
+    """The days after which the retention job deletes a message: 0 keeps them, None waits. A setting an
+    administrator may lower, so the job acts on the audit chain's honoured value and on whichever of the two keeps
+    longer: a value written into the database without the server's key cannot make it delete sooner. While the
+    chain cannot give the value, nothing is deleted."""
+    days = value(RETENTION_DAYS)
+    if not days:
+        return 0
+    chain = _chain_days()
+    if chain is None:
+        return None
+    if not chain:
+        return 0
+    return max(days, chain)
+
+
+def config() -> dict:
+    """The settings a signed-in person's web app needs, by their short names."""
+    return {
+        "enabled": bool(value(ENABLED)),
+        "reach": value(REACH),
+        "groups": bool(value(GROUPS)),
+        "max_group_members": int(value(MAX_GROUP)),
+        "allow_edit": bool(value(ALLOW_EDIT)),
+        "edit_window_minutes": int(value(EDIT_WINDOW) or 0),
+        "allow_delete_for_everyone": bool(value(ALLOW_DELETE_ALL)),
+        "delete_window_minutes": int(value(DELETE_WINDOW) or 0),
+        "typing_indicators": bool(value(TYPING)),
+        "read_receipts": bool(value(RECEIPTS)),
+        "max_message_length": int(value(MAX_LENGTH)),
+        "attachments": bool(value(ATTACHMENTS)),
+        "max_files_per_message": int(value(MAX_FILES)),
+        "retention_days": int(value(RETENTION_DAYS) or 0),
+    }

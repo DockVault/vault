@@ -703,6 +703,14 @@ COVERAGE: Dict[str, str] = {
     # A person's contacts and contact requests hold the two accounts' ids and dates only, no name, and go with
     # either account (app/core/contacts.py).
     "contacts": DELETED, "contact_requests": DELETED,
+    # The chat (app/core/chat.py): a person's memberships, their own messages (in every conversation), what they hid,
+    # the attachment rows they hold and the record of who sent them each file go with the account; a conversation
+    # holds no name but a group's sealed title, and the sender's id on a received file is emptied.
+    "chat_conversations": "a group's name, sealed at rest; no person's name. Deleted when its last member leaves",
+    "chat_members": DELETED, "chat_messages": DELETED, "chat_message_hides": DELETED,
+    "chat_attachments": DELETED, "shared_items": DELETED,
+    # A person's main vault (app/core/default_vault.py): the link and the fixed folders go with the vault.
+    "default_vaults": DELETED, "system_folders": "folder ids of a vault; no person's name",
     "groups": "group names and descriptions an administrator writes; no deleted person's name is kept there",
     "vault_key_proofs": IDS_ONLY, "vault_storage_grants": IDS_ONLY, "vault_key_history": IDS_ONLY,
     "vaults": "names and descriptions sealed at rest; the owner's id (an account that owns a vault cannot be "

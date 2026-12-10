@@ -7,7 +7,10 @@ The socket carries three things, and nothing else:
 - a notification nudge, to the person it is for, carrying no title or text: the page fetches the
   notification itself;
 - "your temporary credential signed in", to the account that created it, carrying the credential's name
-  and address.
+  and address;
+- a chat nudge, to each member of a conversation (app/core/chat.py), carrying the conversation's id, the kind of
+  change, a sequence number, the acting account's id and a message's id, never any text: the page fetches the
+  messages itself.
 
 Besides these, a socket that stayed open while its process's subscription was down is sent one CATCH_UP frame
 when the subscription stands again (app/core/live_feed.py): it carries nothing, and the page fetches again
@@ -30,6 +33,13 @@ SIGNAL_CHANNEL = audit_signal.CHANNEL
 CHANNELS = (EVENTS_CHANNEL, SIGNAL_CHANNEL)
 # The frame of a socket that may have missed frames while the subscription was down: no content at all.
 CATCH_UP = {"type": "catch_up"}
+# The kinds of chat nudge (app/core/chat.py nudge).
+CHAT_EVENTS = frozenset({"message", "update", "read", "typing", "members"})
+_KEYS = {
+    "notification": ("type", "notification_type", "target", "owner_user_id"),
+    "login": ("type", "is_temporary", "temp_username", "ip", "owner_user_id", "timestamp"),
+    "chat": ("type", "chat_event", "conversation_id", "seq", "actor_id", "message_id", "owner_user_id"),
+}
 
 
 class Viewer(NamedTuple):
@@ -53,6 +63,8 @@ def _forwardable_kind(inner) -> Optional[str]:
     kind = inner.get("type")
     if kind == "notification" or (kind == "login" and inner.get("is_temporary")):
         return kind
+    if kind == "chat" and inner.get("chat_event") in CHAT_EVENTS:
+        return kind
     return None
 
 
@@ -75,9 +87,7 @@ def frame_for(viewer: Viewer, channel: str, data) -> Optional[dict]:
     kind = _forwardable_kind(inner)
     if kind is None or str(inner["owner_user_id"]) != str(viewer.user_id):
         return None
-    keys = (("type", "notification_type", "target", "owner_user_id") if kind == "notification" else
-            ("type", "is_temporary", "temp_username", "ip", "owner_user_id", "timestamp"))
-    return {"event": {k: inner[k] for k in keys if k in inner}}
+    return {"event": {k: inner[k] for k in _KEYS[kind] if k in inner}}
 
 
 def catch_up_for(viewer: Viewer) -> Optional[dict]:

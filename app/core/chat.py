@@ -1,0 +1,1356 @@
+"""The chat: conversations between people, their messages, and the files sent with them.
+
+Conversations are ``direct`` (two people, one conversation per pair: ``direct_key``) or named ``group``s. A person
+may start a conversation with, add to a group, or send files to whom the chat's reach rule lets them (may_message,
+chat_settings.REACH): under ``directory`` the deployment's reach rule (app/core/contacts.py: may_reach, which asks
+each person's own choice of who may share with them or invite them), under ``contacts`` only accepted contacts,
+under ``everyone`` any active internal account. Once a conversation exists, its members may write in it whatever the
+rule says now: being written to and unable to answer would be absurd. The department scope
+(directory_search_scope ``same_department``) narrows every mode, for an account not acting with administrator power.
+
+Each message has a sequence number (``seq``) that orders it. Posting takes the conversation's row lock, so within a
+conversation sequence order is commit order: a reader that fetched everything up to ``seq`` N and asks for what
+came after never misses a message committed later with a smaller number. The conversation's ``last_seq`` is the
+newest; each member's ``last_read_seq``, ``cleared_seq`` and ``joined_seq`` are compared with it.
+
+Text is sealed at rest (security.encrypt_chat_field). A message deleted for everyone keeps its row, emptied, so the
+others see that something was deleted and nothing of it; a message deleted for oneself is hidden from that person only
+(``chat_message_hides``).
+
+Files: the sender picks files of Standard vaults they may read (the vault's password asked as a download asks it).
+The sender's own attachment row points at the file they sent; each recipient gets a copy in their default vault's
+Shared folder (app/core/default_vault.py), re-encrypted under that vault, and a row pointing at it, written by a
+delivery that runs after the message is answered (deliver_pending), so a message with files is as quick to send as
+one without. The socket nudges the members when the copies are in.
+
+The live part (app/core/socket_frames.py): every change sends each member's own sessions a nudge with the
+conversation's id, a sequence number and the kind of change, never any text; the page fetches what changed over
+HTTPS, under its own authorization. Typing signals are nudges too, sent to the others only.
+
+Functions take the request's session; they raise ChatError with an HTTP status and words for the person.
+"""
+from __future__ import annotations
+
+import json
+import re
+import threading
+import uuid
+from datetime import datetime, timedelta
+from typing import Iterable, NamedTuple, Optional
+
+from app.core import chat_settings as cs
+
+DIRECT = "direct"
+GROUP = "group"
+
+PAGE_LIMIT = 50
+MAX_PAGE = 200
+TITLE_MAX = 80
+CLIENT_ID = re.compile(r"[A-Za-z0-9_-]{8,64}")
+
+# Rate limits, per account: (limit, window seconds, prefix).
+SEND_LIMIT = (60, 60, "chat_send")
+TYPING_LIMIT = (30, 60, "chat_typing")
+CREATE_LIMIT = (20, 60, "chat_create")
+SEARCH_LIMIT = (60, 60, "chat_search")
+# Renaming, removing, leaving, clearing, editing and deleting: each writes a row or a line and tells every member.
+CHANGE_LIMIT = (60, 60, "chat_change")
+READ_LIMIT = (240, 60, "chat_read")
+# Messages with files, which each make a copy per file and recipient: fewer than plain messages.
+FILES_LIMIT = (20, 600, "chat_files")
+# The copies one message may ask for (files times recipients) and their bytes together: the defaults (10 files,
+# 50 people) fit; a larger group or more files is refused rather than queued for an hour.
+MAX_COPIES_PER_MESSAGE = 500
+MAX_COPY_BYTES_PER_MESSAGE = 10 * 1024 ** 3
+# Copies made at once in one process, whatever the number of messages sent (deliver_later).
+DELIVERY_WORKERS = 2
+
+# A delivery that has not finished an hour after its message was written was cut short (the server restarted).
+PENDING_GIVES_UP = timedelta(hours=1)
+
+NOT_FOUND = "No such conversation."
+MESSAGE_NOT_FOUND = "No such message."
+
+
+class ChatError(Exception):
+    def __init__(self, status: int, detail: str):
+        super().__init__(detail)
+        self.status = status
+        self.detail = detail
+
+
+# --------------------------------------------------------------------------- who may use the chat
+
+def refusal(user) -> Optional[str]:
+    """Why ``user`` may not use the chat now, or None."""
+    if not cs.value(cs.ENABLED):
+        return "Chat is turned off on this vault."
+    if getattr(user, "_is_temp_session", False):
+        return "A temporary credential cannot use the chat."
+    from app.core.models import RoleEnum
+    if getattr(user, "role", None) == RoleEnum.EXTERNAL:
+        return "This account cannot use the chat."
+    return None
+
+
+def require(user) -> None:
+    why = refusal(user)
+    if why:
+        raise ChatError(403, why)
+
+
+def _acts_as_admin(user) -> bool:
+    from app.core import contacts
+    return contacts._acts_as_admin(user)
+
+
+def _department_scope(db, me_id):
+    """The condition a stranger must meet under directory_search_scope ``same_department`` (None: none)."""
+    from app.core import contacts, policy_settings
+    blob = contacts.stored_settings(db)
+    if policy_settings.search_scope(blob) == "same_department":
+        return contacts.same_department(me_id)
+    return None
+
+
+def _active_internal():
+    from sqlalchemy import and_
+    from app.core.models import RoleEnum, User
+    return and_(User.is_active == True, User.role != RoleEnum.EXTERNAL)  # noqa: E712
+
+
+def may_message(db, me, target_ids, *, files: bool = False) -> set:
+    """The ids (as strings) among ``target_ids`` that ``me`` may start a conversation with, add to a group, or (with
+    ``files``) send files to, under the chat's reach rule. Never ``me`` themselves."""
+    from app.core import contacts
+    from app.core.models import User
+    ids = contacts._read_ids(target_ids)
+    ids = [i for i in ids if str(i) != str(me.id)]
+    if not ids:
+        return set()
+    # Only active people of this vault, whatever the rule: a suspended or external account is nobody here.
+    ids = [r[0] for r in db.query(User.id).filter(User.id.in_(ids), _active_internal()).all()]
+    if not ids:
+        return set()
+    reach = cs.value(cs.REACH)
+    pol = contacts.policy(db)
+    if reach == cs.REACH_CONTACTS:
+        rows = db.query(User.id).filter(User.id.in_(ids), _active_internal(),
+                                        contacts.contact_exists(me.id, User.id)).all()
+        return {str(r[0]) for r in rows}
+    if reach == cs.REACH_EVERYONE and not (files and contacts.bound_to_contacts(me, pol)):
+        conditions = [User.id.in_(ids), _active_internal()]
+        scope = None if _acts_as_admin(me) else _department_scope(db, me.id)
+        if scope is not None:
+            from sqlalchemy import or_
+            conditions.append(or_(scope, contacts.contact_exists(me.id, User.id)))
+        return {str(r[0]) for r in db.query(User.id).filter(*conditions).all()}
+    scope = None if _acts_as_admin(me) else ("same_department" if _department_scope(db, me.id) is not None
+                                             else None)
+    return contacts.may_reach(db, me, ids, pol, scope=scope)
+
+
+def search_people(db, me, text: str, limit: int = 20) -> list:
+    """The people ``me`` may find to message, for the text typed: [{"id", "username", "contact"}]. Under ``directory``
+    the deployment's discovery mode (prefix, exact username, off: contacts only); under ``contacts`` the caller's
+    contacts; under ``everyone`` the start of any active account's username or email. Each found person is also
+    one ``me`` may message."""
+    from sqlalchemy import or_
+    from app.core import contacts
+    from app.core.models import User
+    text = (text or "").strip()
+    if len(text) > 255:
+        text = text[:255]
+    reach = cs.value(cs.REACH)
+    pol = contacts.policy(db)
+    found: list = []
+    like = contacts.escape_like(text) + "%"
+    if reach == cs.REACH_CONTACTS or (reach == cs.REACH_DIRECTORY and pol.discovery == contacts.OFF):
+        if text:
+            q = db.query(User.id, User.username).filter(User.id != me.id, _active_internal(),
+                                                        contacts.contact_exists(me.id, User.id),
+                                                        User.username.ilike(like, escape="\\"))
+        else:
+            q = db.query(User.id, User.username).filter(User.id != me.id, _active_internal(),
+                                                        contacts.contact_exists(me.id, User.id))
+        found = q.order_by(User.username).limit(limit).all()
+    elif reach == cs.REACH_EVERYONE:
+        if len(text) < contacts.MIN_PREFIX:
+            return []
+        conditions = [User.id != me.id, _active_internal(),
+                      or_(User.username.ilike(like, escape="\\"), User.email.ilike(like, escape="\\"))]
+        scope = None if _acts_as_admin(me) else _department_scope(db, me.id)
+        if scope is not None:
+            conditions.append(or_(scope, contacts.contact_exists(me.id, User.id)))
+        found = db.query(User.id, User.username).filter(*conditions).order_by(User.username).limit(limit).all()
+    else:
+        strangers = None if _acts_as_admin(me) else _department_scope(db, me.id)
+        if pol.discovery == contacts.EXACT:
+            exact = contacts.find_exact(db, me.id, text, pol, strangers=strangers)
+            rows = [exact] if exact else []
+            rows += [r for r in contacts.contact_suggestions(db, me.id, text, pol, limit=limit)
+                     if not exact or r[0] != exact[0]]
+            found = rows[:limit]
+        else:
+            if len(text) < contacts.MIN_PREFIX:
+                return []
+            found = (db.query(User.id, User.username)
+                     .filter(User.id != me.id, contacts.visible(me.id, pol, strangers=strangers),
+                             or_(User.username.ilike(like, escape="\\"), User.email.ilike(like, escape="\\")))
+                     .order_by(User.username).limit(limit).all())
+    ids = [r[0] for r in found]
+    allowed = may_message(db, me, ids)
+    mine = _contact_set(db, me.id, ids)
+    return [{"id": str(r[0]), "username": r[1], "contact": str(r[0]) in mine}
+            for r in found if str(r[0]) in allowed]
+
+
+def _contact_set(db, me_id, ids) -> set:
+    from sqlalchemy import or_, and_
+    from app.core.models import Contact
+    if not ids:
+        return set()
+    rows = db.query(Contact.user_a_id, Contact.user_b_id).filter(or_(
+        and_(Contact.user_a_id == me_id, Contact.user_b_id.in_(ids)),
+        and_(Contact.user_b_id == me_id, Contact.user_a_id.in_(ids)))).all()
+    return {str(b if str(a) == str(me_id) else a) for a, b in rows}
+
+
+# --------------------------------------------------------------------------- sealing
+
+def seal(row_id, text: str, field: str) -> str:
+    from app.core.security import encrypt_chat_field
+    return encrypt_chat_field(row_id, text, field)
+
+
+def unseal(row_id, token: Optional[str], field: str) -> Optional[str]:
+    if not token:
+        return None
+    from app.core.security import decrypt_chat_field
+    try:
+        return decrypt_chat_field(row_id, token, field)
+    except Exception:  # noqa: BLE001 -- a value that does not open reads as nothing, never as its seal
+        return None
+
+
+# Formatting characters kept: the joiners that build emoji and the scripts that need them, and the marks that set a
+# line's direction. The overrides and isolates (which can show "exe.pdf" for "fdp.exe") and the rest are removed.
+_KEPT_FORMAT = {"\u200c", "\u200d", "\u200e", "\u200f"}
+
+
+def _shown(ch) -> bool:
+    import unicodedata
+    if ch in _KEPT_FORMAT:
+        return True
+    return unicodedata.category(ch) not in ("Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp")
+
+
+def clean_text(text, *, limit: int) -> str:
+    """``text`` as a message holds it: a string, control characters other than new lines and tabs removed, new lines
+    normalised, trimmed; refused (400) when empty or longer than ``limit``."""
+    if not isinstance(text, str):
+        raise ChatError(400, "A message is text.")
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = "".join(ch for ch in text if ch in "\n\t" or _shown(ch))
+    text = text.strip()
+    if len(text) > limit:
+        raise ChatError(400, f"A message holds at most {limit} characters.")
+    return text
+
+
+def clean_title(title) -> Optional[str]:
+    if title is None:
+        return None
+    if not isinstance(title, str):
+        raise ChatError(400, "A group's name is text.")
+    title = " ".join(clean_text(title, limit=TITLE_MAX * 4).split())
+    if not title:
+        return None
+    if len(title) > TITLE_MAX:
+        raise ChatError(400, f"A group's name holds at most {TITLE_MAX} characters.")
+    return title
+
+
+# --------------------------------------------------------------------------- conversations
+
+def membership(db, conversation_id, me_id):
+    """(conversation, member row) when ``me_id`` is a member, else ChatError 404 (the same as no conversation)."""
+    from app.core.models import ChatConversation, ChatMember
+    try:
+        cid = conversation_id if isinstance(conversation_id, uuid.UUID) else uuid.UUID(str(conversation_id))
+    except (ValueError, TypeError):
+        raise ChatError(404, NOT_FOUND)
+    row = (db.query(ChatConversation, ChatMember)
+           .join(ChatMember, ChatMember.conversation_id == ChatConversation.id)
+           .filter(ChatConversation.id == cid, ChatMember.user_id == me_id).first())
+    if row is None:
+        raise ChatError(404, NOT_FOUND)
+    return row[0], row[1]
+
+
+def _lock(db, conversation_id):
+    """The conversation's row, locked until the transaction ends (PostgreSQL), so posts in one conversation are
+    numbered in the order they commit."""
+    from app.core.models import ChatConversation
+    q = db.query(ChatConversation).filter(ChatConversation.id == conversation_id)
+    if db.get_bind().dialect.name == "postgresql":
+        q = q.with_for_update()
+    return q.first()
+
+
+def _direct_key(a, b) -> str:
+    x, y = sorted([str(a), str(b)])
+    return f"{x}:{y}"
+
+
+def member_ids(db, conversation_id) -> list:
+    from app.core.models import ChatMember
+    return [r[0] for r in db.query(ChatMember.user_id).filter(ChatMember.conversation_id == conversation_id).all()]
+
+
+def open_direct(db, me, other_id):
+    """The direct conversation between ``me`` and ``other_id``, made now when there is none. A person ``me`` may not
+    message is answered as one who does not exist (404). Returns (conversation, made)."""
+    from sqlalchemy.exc import IntegrityError
+    from app.core.models import ChatConversation, ChatMember
+    allowed = may_message(db, me, [other_id])
+    if not allowed:
+        raise ChatError(404, "Nobody you may message has that name.")
+    other = uuid.UUID(next(iter(allowed)))
+    key = _direct_key(me.id, other)
+    found = db.query(ChatConversation).filter(ChatConversation.direct_key == key).first()
+    if found is not None:
+        _ensure_member(db, found.id, me.id)
+        _ensure_member(db, found.id, other)
+        db.commit()
+        return found, False
+    conv = ChatConversation(id=uuid.uuid4(), kind=DIRECT, direct_key=key, created_by=me.id)
+    db.add(conv)
+    db.add(ChatMember(conversation_id=conv.id, user_id=me.id, place="member"))
+    db.add(ChatMember(conversation_id=conv.id, user_id=other, place="member"))
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        found = db.query(ChatConversation).filter(ChatConversation.direct_key == key).first()
+        if found is None:
+            raise
+        return found, False
+    return conv, True
+
+
+def _ensure_member(db, conversation_id, user_id) -> None:
+    from app.core.models import ChatMember
+    if db.query(ChatMember.user_id).filter(ChatMember.conversation_id == conversation_id,
+                                           ChatMember.user_id == user_id).first() is None:
+        db.add(ChatMember(conversation_id=conversation_id, user_id=user_id, place="member"))
+
+
+def create_group(db, me, title, people) -> object:
+    """A new group named ``title`` with ``me`` (its owner) and the people ``me`` may message among ``people``."""
+    from app.core.models import ChatConversation, ChatMember
+    if not cs.value(cs.GROUPS):
+        raise ChatError(403, "Group chats are turned off on this vault.")
+    title = clean_title(title)
+    if not title:
+        raise ChatError(400, "A group needs a name.")
+    wanted = list(dict.fromkeys(str(p) for p in (people or [])))
+    allowed = may_message(db, me, wanted)
+    if not allowed:
+        raise ChatError(400, "Add at least one person you may message.")
+    if len(allowed) + 1 > int(cs.value(cs.MAX_GROUP)):
+        raise ChatError(400, f"A group holds at most {int(cs.value(cs.MAX_GROUP))} people.")
+    conv = ChatConversation(id=uuid.uuid4(), kind=GROUP, created_by=me.id)
+    conv.enc_title = seal(conv.id, title, "title")
+    db.add(conv)
+    db.add(ChatMember(conversation_id=conv.id, user_id=me.id, place="owner"))
+    for uid in allowed:
+        db.add(ChatMember(conversation_id=conv.id, user_id=uuid.UUID(uid), place="member"))
+    db.flush()
+    _system(db, conv, me, "created", title=title)
+    db.commit()
+    return conv
+
+
+def _usernames(db, ids) -> dict:
+    from app.core.models import User
+    ids = [i for i in ids if i is not None]
+    if not ids:
+        return {}
+    return {str(r[0]): r[1] for r in db.query(User.id, User.username).filter(User.id.in_(ids)).all()}
+
+
+def _system(db, conv, actor, event: str, *, targets: Iterable = (), title: Optional[str] = None):
+    """A line the server writes in the conversation (someone created it, joined, left, was removed, renamed it)."""
+    from app.core.models import ChatMessage
+    # Ids only: the names are looked up when the line is read (_system_out), so an erased person's name is not kept
+    # in the lines others wrote about them.
+    body = {"event": event, "actor": str(actor.id), "targets": [str(t) for t in targets]}
+    if title is not None:
+        body["title"] = title
+    msg = ChatMessage(id=uuid.uuid4(), conversation_id=conv.id, sender_id=actor.id, kind="system")
+    msg.enc_body = seal(msg.id, json.dumps(body), "body")
+    _stamp(db, conv, msg)
+    return msg
+
+
+def _stamp(db, conv, msg) -> None:
+    """Add ``msg`` and make it the conversation's newest message (the caller holds the conversation's lock or made
+    the conversation in this transaction)."""
+    from sqlalchemy import update
+    from app.core.models import ChatConversation
+    now = datetime.utcnow()
+    msg.created_at = now
+    db.add(msg)
+    db.flush()
+    db.execute(update(ChatConversation).where(ChatConversation.id == conv.id)
+               .values(last_seq=msg.seq, last_message_at=now))
+    conv.last_seq = msg.seq
+    conv.last_message_at = now
+
+
+def rename(db, me, conversation_id, title):
+    conv, member = membership(db, conversation_id, me.id)
+    if conv.kind != GROUP:
+        raise ChatError(400, "Only a group has a name.")
+    title = clean_title(title)
+    if not title:
+        raise ChatError(400, "A group needs a name.")
+    conv = _lock(db, conv.id)
+    conv.enc_title = seal(conv.id, title, "title")
+    _system(db, conv, me, "renamed", title=title)
+    db.commit()
+    return conv
+
+
+def add_members(db, me, conversation_id, people) -> list:
+    """Add the people ``me`` may message among ``people`` to a group ``me`` owns; returns the ids added."""
+    from app.core.models import ChatMember
+    conv, member = membership(db, conversation_id, me.id)
+    if conv.kind != GROUP:
+        raise ChatError(400, "People can be added to a group only.")
+    if member.place != "owner":
+        raise ChatError(403, "Only the group's owner can add people.")
+    conv = _lock(db, conv.id)
+    present = {str(i) for i in member_ids(db, conv.id)}
+    wanted = [str(p) for p in dict.fromkeys(people or []) if str(p) not in present]
+    allowed = may_message(db, me, wanted)
+    if not allowed:
+        raise ChatError(400, "Nobody to add: add people you may message who are not in the group.")
+    if len(present) + len(allowed) > int(cs.value(cs.MAX_GROUP)):
+        raise ChatError(400, f"A group holds at most {int(cs.value(cs.MAX_GROUP))} people.")
+    for uid in allowed:
+        db.add(ChatMember(conversation_id=conv.id, user_id=uuid.UUID(uid), place="member",
+                          joined_seq=conv.last_seq or 0))
+    db.flush()
+    _system(db, conv, me, "added", targets=sorted(allowed))
+    db.commit()
+    return sorted(allowed)
+
+
+def remove_member(db, me, conversation_id, user_id) -> None:
+    from app.core.models import ChatMember
+    conv, member = membership(db, conversation_id, me.id)
+    if conv.kind != GROUP:
+        raise ChatError(400, "People can be removed from a group only.")
+    if str(user_id) == str(me.id):
+        return leave(db, me, conversation_id)
+    if member.place != "owner":
+        raise ChatError(403, "Only the group's owner can remove people.")
+    conv = _lock(db, conv.id)
+    row = db.query(ChatMember).filter(ChatMember.conversation_id == conv.id, ChatMember.user_id == user_id).first()
+    if row is None:
+        raise ChatError(404, "That person is not in the group.")
+    db.delete(row)
+    _system(db, conv, me, "removed", targets=[user_id])
+    db.commit()
+
+
+def leave(db, me, conversation_id) -> None:
+    """Leave a group. The last to leave deletes it; when its owner leaves, the longest-standing member owns it."""
+    from app.core.models import ChatConversation, ChatMember
+    conv, member = membership(db, conversation_id, me.id)
+    if conv.kind != GROUP:
+        raise ChatError(400, "You can leave a group only; delete the chat for yourself instead.")
+    conv = _lock(db, conv.id)
+    db.delete(member)
+    db.flush()
+    rest = (db.query(ChatMember).filter(ChatMember.conversation_id == conv.id)
+            .order_by(ChatMember.joined_at, ChatMember.user_id).all())
+    if not rest:
+        db.query(ChatConversation).filter(ChatConversation.id == conv.id).delete(synchronize_session=False)
+        db.commit()
+        return
+    if member.place == "owner" and not any(r.place == "owner" for r in rest):
+        rest[0].place = "owner"
+    _system(db, conv, me, "left")
+    db.commit()
+
+
+def clear_for_me(db, me, conversation_id) -> None:
+    """"Delete chat for me": everything up to now is hidden from ``me``, and the conversation leaves their list until
+    something new is said in it. The others keep it as it is."""
+    conv, member = membership(db, conversation_id, me.id)
+    member.cleared_seq = conv.last_seq or 0
+    member.last_read_seq = max(member.last_read_seq or 0, conv.last_seq or 0)
+    member.cleared_at = datetime.utcnow()
+    db.commit()
+
+
+def set_muted(db, me, conversation_id, muted: bool) -> None:
+    conv, member = membership(db, conversation_id, me.id)
+    member.muted = bool(muted)
+    db.commit()
+
+
+def mark_read(db, me, conversation_id, seq) -> int:
+    conv, member = membership(db, conversation_id, me.id)
+    try:
+        seq = int(seq)
+    except (TypeError, ValueError):
+        raise ChatError(400, "seq is a number.")
+    seq = max(0, min(seq, int(conv.last_seq or 0)))
+    if seq > (member.last_read_seq or 0):
+        member.last_read_seq = seq
+        db.commit()
+    return int(member.last_read_seq or 0)
+
+
+def _floor(member) -> int:
+    return max(int(member.cleared_seq or 0), int(member.joined_seq or 0))
+
+
+def conversation_dict(db, me, conv, member, *, members=None, last=None, unread: int = 0) -> dict:
+    from app.core.models import ChatMember, User
+    if members is None:
+        members = (db.query(ChatMember, User.username, User.is_active)
+                   .join(User, User.id == ChatMember.user_id)
+                   .filter(ChatMember.conversation_id == conv.id).all())
+    receipts = bool(cs.value(cs.RECEIPTS))
+    people = []
+    for m, username, active in members:
+        entry = {"id": str(m.user_id), "username": username, "role": m.place, "active": bool(active)}
+        if receipts:
+            entry["last_read_seq"] = int(m.last_read_seq or 0)
+        people.append(entry)
+    title = unseal(conv.id, conv.enc_title, "title") if conv.kind == GROUP else None
+    if conv.kind == DIRECT:
+        other = next((p for p in people if p["id"] != str(me.id)), None)
+        title = other["username"] if other else "Conversation"
+    return {"id": str(conv.id), "kind": conv.kind, "title": title, "members": people,
+            "role": member.place, "muted": bool(member.muted),
+            "last_seq": int(conv.last_seq or 0), "last_read_seq": int(member.last_read_seq or 0),
+            "floor_seq": _floor(member), "unread": int(unread),
+            "last_message_at": _iso(conv.last_message_at), "created_at": _iso(conv.created_at),
+            "last_message": last}
+
+
+def list_for(db, me) -> list:
+    """``me``'s conversations, newest first, each with its members, last visible message and unread count. A
+    conversation ``me`` cleared leaves the list until something new is said in it."""
+    from sqlalchemy import and_, func, or_, select
+    from app.core.models import ChatConversation, ChatMember, ChatMessage, ChatMessageHide, User
+    rows = (db.query(ChatConversation, ChatMember)
+            .join(ChatMember, ChatMember.conversation_id == ChatConversation.id)
+            .filter(ChatMember.user_id == me.id)
+            .filter(or_(ChatMember.cleared_at.is_(None), ChatConversation.last_seq > ChatMember.cleared_seq))
+            .order_by(func.coalesce(ChatConversation.last_message_at, ChatConversation.created_at).desc())
+            .limit(500).all())
+    if not rows:
+        return []
+    ids = [c.id for c, _ in rows]
+    members: dict = {}
+    for m, username, active in (db.query(ChatMember, User.username, User.is_active)
+                                .join(User, User.id == ChatMember.user_id)
+                                .filter(ChatMember.conversation_id.in_(ids)).all()):
+        members.setdefault(m.conversation_id, []).append((m, username, active))
+    floor = _greater(ChatMember.cleared_seq, ChatMember.joined_seq)
+    hidden = db.query(ChatMessageHide.message_id).filter(ChatMessageHide.user_id == me.id)
+    unread_rows = (db.query(ChatMessage.conversation_id, func.count(ChatMessage.seq))
+                   .join(ChatMember, and_(ChatMember.conversation_id == ChatMessage.conversation_id,
+                                          ChatMember.user_id == me.id))
+                   .filter(ChatMessage.conversation_id.in_(ids),
+                           ChatMessage.seq > _greater(ChatMember.last_read_seq, floor),
+                           or_(ChatMessage.sender_id.is_(None), ChatMessage.sender_id != me.id),
+                           ChatMessage.kind == "text", ChatMessage.deleted_at.is_(None),
+                           ~ChatMessage.id.in_(hidden))
+                   .group_by(ChatMessage.conversation_id).all())
+    unread = {r[0]: int(r[1]) for r in unread_rows}
+    # The newest message each person may see in each chat: the greatest seq per chat (seq rises across every chat),
+    # read from the index on (conversation_id, seq).
+    newest = (db.query(func.max(ChatMessage.seq).label("seq"))
+              .join(ChatMember, and_(ChatMember.conversation_id == ChatMessage.conversation_id,
+                                     ChatMember.user_id == me.id))
+              .filter(ChatMessage.conversation_id.in_(ids), ChatMessage.seq > floor,
+                      ~ChatMessage.id.in_(hidden))
+              .group_by(ChatMessage.conversation_id)
+              .subquery())
+    # A subquery of its own (never correlated with the outer chat_messages): the seqs, then their rows.
+    last_rows = db.query(ChatMessage).filter(ChatMessage.seq.in_(select(newest.c.seq))).all()
+    last = {m.conversation_id: m for m in last_rows}
+    names = _names_for(db, last_rows)
+    counts = _attachment_counts(db, me.id, [m.id for m in last_rows])
+    out = []
+    for conv, member in rows:
+        msg = last.get(conv.id)
+        preview = None
+        if msg is not None:
+            preview = _preview(msg, names, counts.get(msg.id, 0))
+        out.append(conversation_dict(db, me, conv, member, members=members.get(conv.id, []), last=preview,
+                                     unread=unread.get(conv.id, 0)))
+    return out
+
+
+def _greater(a, b):
+    """The greater of two integer columns, in any database (PostgreSQL's GREATEST is not SQLite's)."""
+    from sqlalchemy import case
+    return case((a >= b, a), else_=b)
+
+
+def _preview(msg, names: dict, files: int) -> dict:
+    text = None
+    if msg.kind == "text" and msg.deleted_at is None:
+        text = unseal(msg.id, msg.enc_body, "body")
+        if text is not None and len(text) > 140:
+            text = text[:140] + "…"
+    system = None
+    if msg.kind == "system":
+        system = _system_out(_system_body(msg), names)
+    return {"id": str(msg.id), "seq": int(msg.seq), "kind": msg.kind, "text": text,
+            "deleted": msg.deleted_at is not None, "files": files, "system": system,
+            "sender_id": str(msg.sender_id) if msg.sender_id else None,
+            "sender_name": names.get(str(msg.sender_id)) if msg.sender_id else None,
+            "created_at": _iso(msg.created_at)}
+
+
+def _system_body(msg) -> Optional[dict]:
+    raw = unseal(msg.id, msg.enc_body, "body")
+    if not raw:
+        return None
+    try:
+        body = json.loads(raw)
+    except ValueError:
+        return None
+    return body if isinstance(body, dict) else None
+
+
+def _system_ids(body) -> list:
+    if not body:
+        return []
+    ids = [body.get("actor")] + [t.get("id") if isinstance(t, dict) else t for t in body.get("targets") or []]
+    out = []
+    for i in ids:
+        try:
+            out.append(uuid.UUID(str(i)))
+        except (ValueError, TypeError):
+            pass
+    return out
+
+
+def _system_out(body, names: dict) -> Optional[dict]:
+    """A system line as the page reads it: the event, the title, and the people by id with their names now (None
+    for an account that has gone)."""
+    if not body:
+        return None
+    targets = [t.get("id") if isinstance(t, dict) else t for t in body.get("targets") or []]
+    out = {"event": body.get("event"), "actor": body.get("actor"), "actor_name": names.get(str(body.get("actor"))),
+           "targets": [{"id": str(t), "username": names.get(str(t))} for t in targets]}
+    if body.get("title") is not None:
+        out["title"] = body.get("title")
+    return out
+
+
+def _names_for(db, rows) -> dict:
+    """The usernames of the senders of ``rows`` and of the people their system lines name."""
+    ids = {m.sender_id for m in rows if m.sender_id}
+    for m in rows:
+        if m.kind == "system":
+            ids.update(_system_ids(_system_body(m)))
+    return _usernames(db, list(ids))
+
+
+def unread_total(db, me) -> int:
+    return sum(c["unread"] for c in list_for(db, me) if not c["muted"])
+
+
+# --------------------------------------------------------------------------- messages
+
+def _visible(db, me, member, conversation_id):
+    from app.core.models import ChatMessage, ChatMessageHide
+    hidden = db.query(ChatMessageHide.message_id).filter(ChatMessageHide.user_id == me.id)
+    return (db.query(ChatMessage).filter(ChatMessage.conversation_id == conversation_id,
+                                         ChatMessage.seq > _floor(member), ~ChatMessage.id.in_(hidden)))
+
+
+def page(db, me, conversation_id, *, before=None, after=None, limit=None) -> dict:
+    """A page of the conversation's messages ``me`` sees, oldest first: the newest ``limit`` (default), those before
+    ``before``, or those after ``after`` (the catch-up after a nudge)."""
+    from app.core.models import ChatMessage
+    conv, member = membership(db, conversation_id, me.id)
+    try:
+        limit = max(1, min(int(limit or PAGE_LIMIT), MAX_PAGE))
+    except (TypeError, ValueError):
+        limit = PAGE_LIMIT
+    q = _visible(db, me, member, conv.id)
+    if after is not None:
+        rows = q.filter(ChatMessage.seq > int(after)).order_by(ChatMessage.seq.asc()).limit(limit + 1).all()
+        more = len(rows) > limit
+        rows = rows[:limit]
+        older = None
+    else:
+        if before is not None:
+            q = q.filter(ChatMessage.seq < int(before))
+        rows = q.order_by(ChatMessage.seq.desc()).limit(limit + 1).all()
+        older = len(rows) > limit
+        rows = list(reversed(rows[:limit]))
+        more = False
+    return {"conversation": conversation_dict(db, me, conv, member), "messages": messages_out(db, me, rows),
+            "has_older": bool(older), "has_newer": bool(more)}
+
+
+def messages_out(db, me, rows) -> list:
+    if not rows:
+        return []
+    from app.core.models import ChatMember, ChatMessage, ChatMessageHide
+    names = _names_for(db, rows)
+    files = _attachments_for(db, me.id, [m.id for m in rows])
+    reply_ids = [m.reply_to_id for m in rows if m.reply_to_id]
+    replies = {}
+    if reply_ids:
+        # A quoted message shows only when the reader sees it themselves: not one from before they joined or
+        # cleared the chat, and not one they hid.
+        floors = {r.conversation_id: _floor(r) for r in db.query(ChatMember).filter(
+            ChatMember.user_id == me.id, ChatMember.conversation_id.in_({m.conversation_id for m in rows})).all()}
+        hidden = {r[0] for r in db.query(ChatMessageHide.message_id).filter(
+            ChatMessageHide.user_id == me.id, ChatMessageHide.message_id.in_(reply_ids)).all()}
+        for r in db.query(ChatMessage).filter(ChatMessage.id.in_(reply_ids)).all():
+            if r.id in hidden or r.seq <= floors.get(r.conversation_id, 1 << 62):
+                continue
+            replies[r.id] = r
+    rnames = _usernames(db, list({r.sender_id for r in replies.values() if r.sender_id}))
+    names.update(rnames)
+    out = []
+    for m in rows:
+        d = message_dict(m, names, files.get(m.id, []))
+        if str(m.sender_id) != str(me.id):
+            d["client_id"] = None   # the sender's own name for it, for their retries
+        if m.reply_to_id:
+            r = replies.get(m.reply_to_id)
+            if r is None or r.conversation_id != m.conversation_id:
+                d["reply_to"] = {"id": str(m.reply_to_id), "missing": True}
+            else:
+                d["reply_to"] = _preview(r, names, 0)
+        out.append(d)
+    return out
+
+
+def message_dict(m, names: dict, files: list) -> dict:
+    deleted = m.deleted_at is not None
+    text = None if deleted or m.kind != "text" else unseal(m.id, m.enc_body, "body")
+    return {"id": str(m.id), "seq": int(m.seq), "conversation_id": str(m.conversation_id), "kind": m.kind,
+            "sender_id": str(m.sender_id) if m.sender_id else None,
+            "sender_name": names.get(str(m.sender_id)) if m.sender_id else None,
+            "text": text, "system": _system_out(_system_body(m), names) if m.kind == "system" else None,
+            "created_at": _iso(m.created_at), "edited_at": _iso(m.edited_at), "deleted": deleted,
+            "client_id": m.client_id, "files": [] if deleted else files}
+
+
+def get_message(db, me, message_id):
+    """(message, conversation, member) for a message ``me`` sees, else ChatError 404."""
+    from app.core.models import ChatMessage, ChatMessageHide
+    try:
+        mid = message_id if isinstance(message_id, uuid.UUID) else uuid.UUID(str(message_id))
+    except (ValueError, TypeError):
+        raise ChatError(404, MESSAGE_NOT_FOUND)
+    msg = db.query(ChatMessage).filter(ChatMessage.id == mid).first()
+    if msg is None:
+        raise ChatError(404, MESSAGE_NOT_FOUND)
+    try:
+        conv, member = membership(db, msg.conversation_id, me.id)
+    except ChatError:
+        raise ChatError(404, MESSAGE_NOT_FOUND)
+    if msg.seq <= _floor(member) or db.query(ChatMessageHide.message_id).filter(
+            ChatMessageHide.message_id == msg.id, ChatMessageHide.user_id == me.id).first() is not None:
+        raise ChatError(404, MESSAGE_NOT_FOUND)
+    return msg, conv, member
+
+
+class Posted(NamedTuple):
+    message: object
+    conversation: object
+    made: bool
+    pending: list   # [(attachment source row id)] waiting for delivery
+
+
+def post(db, me, conversation_id, text, *, client_id=None, reply_to=None, files=None, passwords=None) -> Posted:
+    """Write ``text`` (and ``files``: [(vault_id, file_id)] of Standard vaults ``me`` may read, ``passwords`` the
+    vaults' passwords by id) in the conversation. A retry with the same ``client_id`` returns the message already
+    written. The copies for the recipients are made afterwards (deliver_pending)."""
+    from app.core.models import ChatMessage
+    conv, member = membership(db, conversation_id, me.id)
+    limit = int(cs.value(cs.MAX_LENGTH))
+    text = clean_text(text if text is not None else "", limit=limit)
+    files = list(files or [])
+    if not text and not files:
+        raise ChatError(400, "A message needs text or a file.")
+    if client_id is not None:
+        if not isinstance(client_id, str) or not CLIENT_ID.fullmatch(client_id):
+            raise ChatError(400, "client_id is 8 to 64 letters, digits, '-' or '_'.")
+        done = (db.query(ChatMessage).filter(ChatMessage.conversation_id == conv.id, ChatMessage.sender_id == me.id,
+                                             ChatMessage.client_id == client_id).first())
+        if done is not None:
+            return Posted(done, conv, False, [])
+    reply_id = None
+    if reply_to:
+        try:
+            reply_id = uuid.UUID(str(reply_to))
+        except (ValueError, TypeError):
+            raise ChatError(400, "reply_to is a message id.")
+        # Only a message ``me`` sees: never one from before they joined or cleared the chat, or one they hid.
+        target = _visible(db, me, member, conv.id).filter(ChatMessage.id == reply_id).first()
+        if target is None:
+            raise ChatError(400, "The message you reply to is not in this conversation.")
+    if conv.kind == DIRECT:
+        _still_reachable(db, me, conv.id)
+    sources = _check_files(db, me, conv, files, passwords or {}) if files else []
+    conv = _lock(db, conv.id)
+    msg = ChatMessage(id=uuid.uuid4(), conversation_id=conv.id, sender_id=me.id, kind="text", client_id=client_id,
+                      reply_to_id=reply_id)
+    msg.enc_body = seal(msg.id, text, "body")
+    _stamp(db, conv, msg)
+    pending = _write_attachment_rows(db, me, conv, msg, sources) if sources else []
+    member.last_read_seq = msg.seq
+    from sqlalchemy.exc import IntegrityError
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        done = (db.query(ChatMessage).filter(ChatMessage.conversation_id == conv.id, ChatMessage.sender_id == me.id,
+                                             ChatMessage.client_id == client_id).first()) if client_id else None
+        if done is None:
+            raise
+        return Posted(done, conv, False, [])
+    return Posted(msg, conv, True, pending)
+
+
+def _still_reachable(db, me, conversation_id) -> None:
+    """In a conversation between two people, the other must still be one ``me`` may message: the reach rule is the
+    one in force now (narrowed since, or the account suspended, the conversation stays readable but takes nothing
+    new)."""
+    others = [i for i in member_ids(db, conversation_id) if str(i) != str(me.id)]
+    if not others or not may_message(db, me, others):
+        raise ChatError(403, "You can no longer send messages to this person.")
+
+
+def _editable(msg, me, window_key: str, allow_key: str, what: str) -> None:
+    if msg.kind != "text" or str(msg.sender_id) != str(me.id):
+        raise ChatError(403, f"You can {what} only your own messages.")
+    if msg.deleted_at is not None:
+        raise ChatError(409, "This message was deleted.")
+    if not cs.value(allow_key):
+        raise ChatError(403, f"This vault does not let people {what} messages.")
+    window = int(cs.value(window_key) or 0)
+    if window and msg.created_at and datetime.utcnow() - msg.created_at > timedelta(minutes=window):
+        raise ChatError(403, f"Messages can be {what}ed only within {window} minutes of sending."
+                        if what == "edit" else f"Messages can be deleted for everyone only within {window} minutes.")
+
+
+def edit(db, me, message_id, text):
+    msg, conv, member = get_message(db, me, message_id)
+    _editable(msg, me, cs.EDIT_WINDOW, cs.ALLOW_EDIT, "edit")
+    text = clean_text(text, limit=int(cs.value(cs.MAX_LENGTH)))
+    if not text and not _has_files(db, msg.id):
+        raise ChatError(400, "A message needs text; delete it instead.")
+    msg.enc_body = seal(msg.id, text, "body")
+    msg.edited_at = datetime.utcnow()
+    db.commit()
+    return msg, conv
+
+
+def delete(db, me, message_id, scope: str):
+    """Delete a message for ``me`` only (``me``) or for everyone (``everyone``, the sender only: the text is wiped,
+    the row stays as "deleted")."""
+    from app.core.models import ChatAttachment, ChatMessageHide
+    msg, conv, member = get_message(db, me, message_id)
+    if scope == "me":
+        if db.query(ChatMessageHide.message_id).filter(ChatMessageHide.message_id == msg.id,
+                                                      ChatMessageHide.user_id == me.id).first() is None:
+            from sqlalchemy.exc import IntegrityError
+            db.add(ChatMessageHide(message_id=msg.id, user_id=me.id))
+            try:
+                db.commit()
+            except IntegrityError:      # hidden by a second request meanwhile: hidden all the same
+                db.rollback()
+        return msg, conv
+    if scope != "everyone":
+        raise ChatError(400, "scope is 'me' or 'everyone'.")
+    if msg.kind == "system":
+        raise ChatError(403, "A line the vault wrote cannot be deleted for everyone.")
+    _editable(msg, me, cs.DELETE_WINDOW, cs.ALLOW_DELETE_ALL, "delete")
+    msg.enc_body = None
+    msg.deleted_at = datetime.utcnow()
+    # The attachment rows go (their names with them); the copies already delivered are the recipients' files.
+    db.query(ChatAttachment).filter(ChatAttachment.message_id == msg.id).delete(synchronize_session=False)
+    db.commit()
+    return msg, conv
+
+
+def _has_files(db, message_id) -> bool:
+    from app.core.models import ChatAttachment
+    return db.query(ChatAttachment.id).filter(ChatAttachment.message_id == message_id).first() is not None
+
+
+# --------------------------------------------------------------------------- files
+
+class Source(NamedTuple):
+    vault_id: uuid.UUID
+    file_id: uuid.UUID
+    name: str
+    mime: Optional[str]
+    size: int
+
+
+def _sharing_on(db) -> bool:
+    from app.core import policy_settings, settings_store
+    try:
+        blob = settings_store.global_settings(db) or {}
+    except Exception:  # noqa: BLE001
+        blob = {}
+    try:
+        return bool(policy_settings.in_force(policy_settings.SHARING_KEY, blob))
+    except Exception:  # noqa: BLE001 -- unreadable counts as the most closed
+        return False
+
+
+def _check_files(db, me, conv, files, passwords) -> list:
+    """Each file of ``files`` as a Source, after asking what a download asks (the vault's permission and password,
+    a Standard vault, a file without a password of its own) and that the recipients may be sent files."""
+    from app.core.authorization import PermissionService
+    from app.core.models import File
+    from app.core import file_expiry
+    from app.services.vault_service import VaultService
+    from app.core.endpoint_permissions import endpoint_permission_denial
+    if not cs.value(cs.ATTACHMENTS):
+        raise ChatError(403, "Sending files in messages is turned off on this vault.")
+    if not _sharing_on(db):
+        raise ChatError(403, "Sharing is turned off on this vault, so files cannot be sent.")
+    # Sending a file gives its recipients a copy to keep: what a download gives, so it asks the download permission
+    # the copy and download routes ask.
+    if endpoint_permission_denial(db, me, "FILE_DOWNLOAD") is not None:
+        raise ChatError(403, "Your account may not download files, so it may not send them either.")
+    most = int(cs.value(cs.MAX_FILES))
+    if len(files) > most:
+        raise ChatError(400, f"A message carries at most {most} files.")
+    others = [i for i in member_ids(db, conv.id) if str(i) != str(me.id)]
+    _refuse_strangers_for_files(db, me, others)
+    if len(files) * len(others) > MAX_COPIES_PER_MESSAGE:
+        raise ChatError(400, f"A message makes at most {MAX_COPIES_PER_MESSAGE} copies (files times the people who "
+                             f"get them). Send fewer files, or send them to fewer people.")
+    service = VaultService(db, PermissionService(db))
+    seen = set()
+    out = []
+    opened = {}
+    for item in files:
+        try:
+            vault_id, file_id = uuid.UUID(str(item[0])), uuid.UUID(str(item[1]))
+        except (ValueError, TypeError, IndexError):
+            raise ChatError(400, "Each file is a vault id and a file id.")
+        if (vault_id, file_id) in seen:
+            continue
+        seen.add((vault_id, file_id))
+        if vault_id not in opened:
+            opened[vault_id] = _open_vault(service, vault_id, me, passwords.get(str(vault_id)))
+        vault = opened[vault_id]
+        if getattr(vault, "type", "standard") != "standard":
+            raise ChatError(400, "Files of zero-knowledge vaults cannot be sent in a chat yet.")
+        f = db.query(File).filter(File.id == file_id, File.vault_id == vault_id).first()
+        if f is None or file_expiry.is_expired(f):
+            raise ChatError(404, "A file you picked is no longer there.")
+        if f.password_hash:
+            raise ChatError(400, "A file with a password of its own cannot be sent in a chat.")
+        try:
+            service._resolve_download(f.id, me, None, False)
+        except Exception:  # noqa: BLE001 -- answered as a file the sender may not send
+            raise ChatError(403, "You may not send one of the files you picked.")
+        out.append(Source(vault_id, file_id, f.original_name or f.name or "file", f.mime_type,
+                          int(f.size_bytes or 0)))
+    if sum(s.size for s in out) * len(others) > MAX_COPY_BYTES_PER_MESSAGE:
+        raise ChatError(400, "These files are too large to send to this many people at once. Send fewer files, or "
+                             "send them to fewer people.")
+    return out
+
+
+def _refuse_strangers_for_files(db, me, others) -> None:
+    if not others:
+        return
+    allowed = may_message(db, me, others, files=True)
+    if any(str(o) not in allowed for o in others):
+        raise ChatError(403, "Files cannot be sent to everyone in this conversation: someone here does not "
+                             "accept files from you.")
+
+
+def _open_vault(service, vault_id, me, password):
+    from app.services.vault_service import (InvalidPasswordError, PasswordRequiredError, RateLimitExceededError,
+                                            VaultNotFoundError)
+    from app.core.authorization import PermissionDeniedError, ResourceNotFoundError
+    try:
+        return service.get_vault(vault_id, me, password, require_password=True)
+    except PasswordRequiredError:
+        raise ChatError(401, "A vault you picked files from needs its password.")
+    except InvalidPasswordError:
+        raise ChatError(401, "The password of a vault you picked files from is wrong.")
+    except RateLimitExceededError:
+        raise ChatError(429, "Too many vault password attempts. Please try again later.")
+    except (VaultNotFoundError, PermissionDeniedError, ResourceNotFoundError):
+        raise ChatError(404, "A vault you picked files from is not there.")
+
+
+def _meta(row_id, src: Source) -> str:
+    return seal(row_id, json.dumps({"name": src.name, "mime": src.mime}), "meta")
+
+
+def _write_attachment_rows(db, me, conv, msg, sources) -> list:
+    """The sender's row for each file, and a waiting row for each recipient; returns the waiting rows' ids."""
+    from app.core.models import ChatAttachment
+    # Read again under the conversation's lock (post takes it before this): a person added since the files were
+    # checked is asked the same question first.
+    others = [i for i in member_ids(db, conv.id) if str(i) != str(me.id)]
+    _refuse_strangers_for_files(db, me, others)
+    pending = []
+    for pos, src in enumerate(sources):
+        row = ChatAttachment(id=uuid.uuid4(), message_id=msg.id, holder_id=me.id, vault_id=src.vault_id,
+                             file_id=src.file_id, size_bytes=src.size, state="source", position=pos)
+        row.enc_meta = _meta(row.id, src)
+        db.add(row)
+        for uid in others:
+            wait = ChatAttachment(id=uuid.uuid4(), message_id=msg.id, holder_id=uid, size_bytes=src.size,
+                                  state="pending", position=pos, source_file_id=src.file_id)
+            wait.enc_meta = _meta(wait.id, src)
+            db.add(wait)
+            pending.append(wait.id)
+    return pending
+
+
+_deliveries = None
+_deliveries_turn = threading.Lock()
+
+
+def deliver_later(attachment_ids, on_changed) -> None:
+    """Hand ``attachment_ids`` to this process's delivery workers and return at once. At most DELIVERY_WORKERS
+    messages' copies are made at a time, in threads of their own, so a burst of sends neither takes the threads that
+    answer requests nor runs hundreds of copies at once. ``on_changed(conversation_id)`` is called (in a worker) for
+    each conversation whose files changed. A copy the process did not reach before stopping shows as interrupted."""
+    global _deliveries
+    with _deliveries_turn:
+        if _deliveries is None:
+            import queue
+            _deliveries = queue.Queue()
+            for n in range(DELIVERY_WORKERS):
+                threading.Thread(target=_delivery_worker, name=f"chat-delivery-{n}", daemon=True).start()
+    _deliveries.put((list(attachment_ids), on_changed))
+
+
+def _delivery_worker() -> None:
+    while True:
+        ids, on_changed = _deliveries.get()
+        try:
+            for cid in deliver_pending(ids):
+                try:
+                    on_changed(cid)
+                except Exception:  # noqa: BLE001 -- the page catches up by itself
+                    pass
+        except Exception:  # noqa: BLE001 -- deliver_pending never raises; a worker never dies
+            pass
+        finally:
+            _deliveries.task_done()
+
+
+def deliver_pending(attachment_ids) -> list:
+    """Make each waiting recipient's copy, in a session of its own: the file read as its sender may read it,
+    written into the recipient's default vault's Shared folder as the recipient. Returns the ids of the
+    conversations that changed. Never raises."""
+    from app.core.database import get_db_context
+    changed = set()
+    for aid in attachment_ids:
+        try:
+            with get_db_context() as db:
+                cid = _deliver_one(db, aid)
+                if cid:
+                    changed.add(cid)
+        except Exception as exc:  # noqa: BLE001 -- one failed copy must not stop the others
+            from app.core.safe_log import log_failure
+            log_failure("a chat attachment was not delivered", exc)
+            try:
+                with get_db_context() as db:
+                    _fail(db, aid, "error")
+            except Exception:  # noqa: BLE001
+                pass
+    return list(changed)
+
+
+def _fail(db, aid, reason: str):
+    from app.core.models import ChatAttachment, ChatMessage
+    row = db.query(ChatAttachment).filter(ChatAttachment.id == aid, ChatAttachment.state == "pending").first()
+    if row is None:
+        return None
+    row.state, row.reason, row.file_id, row.vault_id, row.source_file_id = "failed", reason, None, None, None
+    cid = db.query(ChatMessage.conversation_id).filter(ChatMessage.id == row.message_id).scalar()
+    db.commit()
+    return cid
+
+
+def _deliver_one(db, aid):
+    import hashlib
+    from app.core import default_vault
+    from app.core.authorization import PermissionService
+    from app.core.models import ChatAttachment, ChatMessage, File, SharedItem, User
+    from app.services.vault_service import StorageLimitExceeded, FileTooLargeError, VaultService
+    row = db.query(ChatAttachment).filter(ChatAttachment.id == aid, ChatAttachment.state == "pending").first()
+    if row is None:
+        return None
+    msg = db.query(ChatMessage).filter(ChatMessage.id == row.message_id).first()
+    if msg is None or msg.deleted_at is not None:
+        return _fail(db, aid, "withdrawn")
+    sender = db.query(User).filter(User.id == msg.sender_id).first() if msg.sender_id else None
+    recipient = db.query(User).filter(User.id == row.holder_id).first()
+    source = db.query(File).filter(File.id == row.source_file_id).first() if row.source_file_id else None
+    if sender is None or recipient is None or not recipient.is_active:
+        return _fail(db, aid, "recipient_gone")
+    if not _still_sending(db, msg, sender, recipient.id):
+        return _fail(db, aid, "withdrawn")
+    if source is None:
+        return _fail(db, aid, "source_gone")
+    try:
+        target = default_vault.ensure(db, recipient)
+    except default_vault.Unavailable as why:
+        return _fail(db, aid, why.reason)
+    service = VaultService(db, PermissionService(db))
+    name = default_vault.free_name(db, target.vault_id, target.shared_folder_id,
+                                   source.original_name or source.name or "file")
+    try:
+        service._refuse_a_copy_without_room(target.vault_id, int(source.size_bytes or 0), user=recipient)
+        reader = service.open_download_stream(source.id, sender, allow_share=False)
+    except (StorageLimitExceeded, FileTooLargeError):
+        return _fail(db, aid, "no_room")
+    except Exception:  # noqa: BLE001 -- the sender can no longer read it
+        return _fail(db, aid, "source_gone")
+    try:
+        file_info, ctx = service.upload_file_streaming(target.vault_id, name, recipient,
+                                                       folder_id=target.shared_folder_id, mime_type=source.mime_type)
+        hasher = hashlib.sha256()
+        with ctx:
+            for chunk in reader.chunks():
+                hasher.update(chunk)
+                ctx.write_chunk(chunk)
+        total = ctx.total_bytes
+    finally:
+        reader.close()
+    try:
+        new_file = service.finalize_streaming_upload(file_info, total, hasher.hexdigest())
+    except (StorageLimitExceeded, FileTooLargeError):
+        return _fail(db, aid, "no_room")
+    # The copy is written. Its row, locked, decides whether it stays: the message deleted for everyone meanwhile
+    # (which removes the rows), the recipient removed or the sender no longer able to send, and the copy goes again.
+    row = (db.query(ChatAttachment).filter(ChatAttachment.id == aid, ChatAttachment.state == "pending")
+           .with_for_update().first())
+    msg = db.query(ChatMessage).filter(ChatMessage.id == row.message_id).first() if row is not None else None
+    sender = db.query(User).filter(User.id == msg.sender_id).first() if msg is not None and msg.sender_id else None
+    if (row is None or msg is None or msg.deleted_at is not None or sender is None
+            or not _still_sending(db, msg, sender, recipient.id)):
+        _take_back(service, new_file.id, recipient)
+        return _fail(db, aid, "withdrawn") if row is not None else (msg.conversation_id if msg is not None else None)
+    row.state, row.reason, row.source_file_id = "delivered", None, None
+    row.vault_id, row.file_id = target.vault_id, new_file.id
+    db.add(SharedItem(file_id=new_file.id, holder_id=recipient.id, sender_id=sender.id,
+                      conversation_id=msg.conversation_id, via="chat"))
+    db.commit()
+    return msg.conversation_id
+
+
+def _still_sending(db, msg, sender, recipient_id) -> bool:
+    """Whether a copy of ``msg``'s file still goes to ``recipient_id``: the sender's account active and still allowed
+    to send files, and the recipient still in the conversation."""
+    from app.core.endpoint_permissions import endpoint_permission_denial
+    from app.core.models import ChatMember
+    if not sender.is_active or endpoint_permission_denial(db, sender, "FILE_DOWNLOAD") is not None:
+        return False
+    return db.query(ChatMember.user_id).filter(ChatMember.conversation_id == msg.conversation_id,
+                                               ChatMember.user_id == recipient_id).first() is not None
+
+
+def _take_back(service, file_id, recipient) -> None:
+    """Remove a copy made for a send that was withdrawn while it was written."""
+    try:
+        service.delete_file(file_id, recipient)
+    except Exception as exc:  # noqa: BLE001 -- said in the log; the file stays in the recipient's Shared folder
+        from app.core.safe_log import log_failure
+        log_failure("a withdrawn chat copy was not removed", exc)
+
+
+def _attachments_for(db, me_id, message_ids) -> dict:
+    """{message id: [attachment as ``me_id`` holds it]}"""
+    from app.core.models import ChatAttachment, ChatMessage
+    if not message_ids:
+        return {}
+    rows = (db.query(ChatAttachment, ChatMessage.created_at)
+            .join(ChatMessage, ChatMessage.id == ChatAttachment.message_id)
+            .filter(ChatAttachment.message_id.in_(message_ids), ChatAttachment.holder_id == me_id)
+            .order_by(ChatAttachment.position).all())
+    out: dict = {}
+    now = datetime.utcnow()
+    for a, written in rows:
+        out.setdefault(a.message_id, []).append(attachment_dict(a, written=written, now=now))
+    return out
+
+
+def _attachment_counts(db, me_id, message_ids) -> dict:
+    from sqlalchemy import func
+    from app.core.models import ChatAttachment
+    if not message_ids:
+        return {}
+    return {r[0]: int(r[1]) for r in db.query(ChatAttachment.message_id, func.count(ChatAttachment.id))
+            .filter(ChatAttachment.message_id.in_(message_ids), ChatAttachment.holder_id == me_id)
+            .group_by(ChatAttachment.message_id).all()}
+
+
+def attachment_dict(a, *, written=None, now=None) -> dict:
+    meta = {}
+    raw = unseal(a.id, a.enc_meta, "meta")
+    if raw:
+        try:
+            meta = json.loads(raw) or {}
+        except ValueError:
+            meta = {}
+    state = a.state
+    reason = a.reason if state == "failed" else None
+    if state == "pending" and written is not None and (now or datetime.utcnow()) - written > PENDING_GIVES_UP:
+        state, reason = "failed", "interrupted"
+    return {"id": str(a.id), "name": meta.get("name") or "file", "mime": meta.get("mime"),
+            "size": int(a.size_bytes or 0), "state": state, "reason": reason,
+            "available": bool(a.file_id) and state in ("source", "delivered"),
+            "vault_id": str(a.vault_id) if a.vault_id and state in ("source", "delivered") else None,
+            "file_id": str(a.file_id) if a.file_id and state in ("source", "delivered") else None,
+            "sent": state == "source"}
+
+
+def open_attachment(db, me, attachment_id) -> dict:
+    """Where the file of an attachment ``me`` holds is now: its vault, folder and file, and whether the vault asks a
+    password; refused (404) for one ``me`` does not hold or whose file has gone."""
+    from app.core import default_vault
+    from app.core.models import ChatAttachment, ChatMessage, File, Folder, Vault
+    try:
+        aid = uuid.UUID(str(attachment_id))
+    except (ValueError, TypeError):
+        raise ChatError(404, "No such file.")
+    row = db.query(ChatAttachment).filter(ChatAttachment.id == aid, ChatAttachment.holder_id == me.id).first()
+    if row is None:
+        raise ChatError(404, "No such file.")
+    msg = db.query(ChatMessage).filter(ChatMessage.id == row.message_id).first()
+    if msg is None:
+        raise ChatError(404, "No such file.")
+    conv, member = membership(db, msg.conversation_id, me.id)
+    # Only from a message ``me`` still sees (not one they hid, nor one from before they cleared the chat); the copy
+    # itself stays theirs in Shared, where they open it as any file.
+    if _visible(db, me, member, conv.id).filter(ChatMessage.id == msg.id).first() is None:
+        raise ChatError(404, "No such file.")
+    out = attachment_dict(row, written=msg.created_at)
+    f = db.query(File).filter(File.id == row.file_id).first() if row.file_id else None
+    if f is not None and out["state"] in ("source", "delivered"):
+        # Where it is now, only while ``me`` may still read that vault (a sender may have lost a shared vault, a
+        # recipient may have moved the copy to a vault of someone else's): otherwise it is gone for them.
+        from app.core.authorization import PermissionService
+        if not PermissionService(db).can_access_vault(me, f.vault_id):
+            f = None
+    if f is None or out["state"] not in ("source", "delivered"):
+        out.update({"available": False, "vault_id": None, "file_id": None})
+        return out
+    vault = db.query(Vault).filter(Vault.id == f.vault_id).first()
+    folder_name = None
+    if f.folder_id:
+        folder = db.query(Folder).filter(Folder.id == f.folder_id).first()
+        folder_name = folder.name if folder is not None else None
+    out.update({"available": True, "vault_id": str(f.vault_id), "file_id": str(f.id),
+                "folder_id": str(f.folder_id) if f.folder_id else None, "folder_name": folder_name,
+                "name": f.original_name or f.name or out["name"], "mime": f.mime_type or out["mime"],
+                "size": int(f.size_bytes or 0), "vault_has_password": bool(vault and vault.password_hash),
+                "vault_name": vault.name if vault is not None and vault.type == "standard" else None,
+                "folder_role": default_vault.system_role(db, f.folder_id)})
+    return out
+
+
+def keep_in_downloads(db, me, attachment_id) -> dict:
+    """Move the copy of a file sent to ``me`` from their Shared folder to their Downloads folder."""
+    from app.core import default_vault
+    from app.core.authorization import PermissionService
+    from app.services.vault_service import VaultService
+    info = open_attachment(db, me, attachment_id)
+    if not info.get("available") or info.get("sent"):
+        raise ChatError(400, "Only a file sent to you can be kept in Downloads.")
+    target = default_vault.find(db, me.id)
+    if target is None or str(target.vault_id) != info["vault_id"] or not target.downloads_folder_id:
+        raise ChatError(400, "This file is no longer in your main vault.")
+    if info.get("folder_id") == str(target.downloads_folder_id):
+        return info
+    service = VaultService(db, PermissionService(db))
+    from app.core.models import File
+    f = db.query(File).filter(File.id == uuid.UUID(info["file_id"])).first()
+    name = default_vault.free_name(db, target.vault_id, target.downloads_folder_id, f.original_name or f.name)
+    try:
+        if name != (f.original_name or f.name):
+            service.rename_file(f.id, name, me, target.vault_id)
+        service.move_file(f.id, me, target.vault_id, target.downloads_folder_id)
+    except Exception as exc:  # noqa: BLE001 -- told in words, the file stays where it was
+        db.rollback()
+        raise ChatError(409, f"The file could not be moved to Downloads ({type(exc).__name__}).")
+    return open_attachment(db, me, attachment_id)
+
+
+# --------------------------------------------------------------------------- the live part
+
+def nudge(user_ids, conversation_id, kind: str, *, seq: Optional[int] = None, actor=None,
+          message_id=None) -> None:
+    """A chat nudge to each of ``user_ids``' own sessions: the conversation, the kind of change (``message``,
+    ``update``, ``read``, ``typing``, ``members``), a sequence number, the acting account and a message id. No
+    text. Best-effort: never raises."""
+    from app.core import socket_frames
+    try:
+        from app.api.api_server import _guarded_publish_many
+        frames = []
+        for uid in user_ids:
+            data = {"event": {"type": "chat", "chat_event": kind, "conversation_id": str(conversation_id),
+                              "owner_user_id": str(uid)}}
+            if seq is not None:
+                data["event"]["seq"] = int(seq)
+            if actor is not None:
+                data["event"]["actor_id"] = str(actor)
+            if message_id is not None:
+                data["event"]["message_id"] = str(message_id)
+            if socket_frames.worth_publishing(data):
+                frames.append(json.dumps(data))
+        if frames:
+            _guarded_publish_many(socket_frames.EVENTS_CHANNEL, frames)
+    except Exception as exc:  # noqa: BLE001 -- the page catches up by itself
+        print(f"⚠ chat nudge not published: {type(exc).__name__}")
+
+
+# --------------------------------------------------------------------------- retention
+
+def prune_messages(p, *, model=None):
+    """Messages older than chat_retention_days; nothing while it is 0 (keep them), nor while the audit chain cannot
+    give it."""
+    from app.core import retention
+    from app.core import settings_registry as registry
+    from app.core.models import ChatMessage
+    model = model or ChatMessage
+    days = cs.retention_days()
+    if days is None:
+        registry._say("The pruner's chat job waits for the audit chain")
+        return retention.JobResult()
+    if not days:
+        return retention.JobResult()
+    cut = p.now - timedelta(days=days)
+    return p.delete_in_batches(model, retention.deletable(model, p.now, model.created_at < cut), model.created_at)
+
+
+def _iso(when) -> Optional[str]:
+    return when.isoformat() + "Z" if when else None

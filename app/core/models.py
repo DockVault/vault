@@ -1994,6 +1994,170 @@ class ContactRequest(Base):
     )
 
 
+class ChatConversation(Base):
+    """A conversation of the chat (app/core/chat.py): ``direct`` between two people, or a named ``group``. A direct
+    conversation has its pair in ``direct_key`` (the two ids in order, the smaller first), unique, so two people
+    have one direct conversation however both start it. A group's name is sealed at rest in ``enc_title``
+    (security.encrypt_chat_field, bound to this row). ``last_seq`` is the sequence number of its newest message,
+    which the list and the unread counts compare with each member's own marks. A whole new table, created by
+    create_all(), so it needs no lightweight-migration entry."""
+    __tablename__ = 'chat_conversations'
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    kind = Column(String(16), nullable=False, default='direct')
+    enc_title = Column(Text, nullable=True)
+    direct_key = Column(String(80), nullable=True, unique=True)
+    created_by = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='SET NULL'), nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    last_message_at = Column(DateTime, nullable=True)
+    last_seq = Column(BigInteger, nullable=False, default=0, server_default='0')
+
+    __table_args__ = (
+        CheckConstraint("kind IN ('direct', 'group')", name='ck_chat_conversation_kind'),
+        Index('idx_chat_conversation_last', 'last_message_at'),
+    )
+
+
+class ChatMember(Base):
+    """One person in one conversation, with their own marks: the newest message they read (``last_read_seq``),
+    where they cleared the conversation for themselves (``cleared_seq``, set by "delete chat for me": they see only
+    what came after it, and the conversation leaves their list until something new arrives), the message that was
+    newest when they joined (``joined_seq``: a person added to a group sees what is said from then on), and whether
+    they muted it. Leaving a group deletes the row. Deleted with the account or the conversation."""
+    __tablename__ = 'chat_members'
+
+    conversation_id = Column(UUID(as_uuid=True), ForeignKey('chat_conversations.id', ondelete='CASCADE'),
+                             primary_key=True)
+    user_id = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='CASCADE'), primary_key=True)
+    place = Column(String(16), nullable=False, default='member')
+    joined_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    joined_seq = Column(BigInteger, nullable=False, default=0, server_default='0')
+    last_read_seq = Column(BigInteger, nullable=False, default=0, server_default='0')
+    cleared_seq = Column(BigInteger, nullable=False, default=0, server_default='0')
+    cleared_at = Column(DateTime, nullable=True)
+    muted = Column(Boolean, nullable=False, default=False, server_default='false')
+
+    __table_args__ = (
+        CheckConstraint("place IN ('owner', 'member')", name='ck_chat_member_place'),
+        Index('idx_chat_member_user', 'user_id'),
+    )
+
+
+class ChatMessage(Base):
+    """One message. ``seq`` orders every message of the deployment (a conversation's messages in the order they were
+    written) and is what pages of history, the unread counts and the socket's nudges name; ``id`` is the message's
+    name in the routes. The text is sealed at rest in ``enc_body`` (security.encrypt_chat_field, bound to ``id``);
+    deleting a message for everyone empties it and sets ``deleted_at``, so the others see that a message was deleted
+    and nothing of it. ``client_id``: the sender's own name for the message, so a send retried after a lost answer
+    finds the message already written instead of writing a second. ``kind`` ``system`` is a line the server writes
+    (someone joined, left, renamed the group), its body a sealed JSON object naming the accounts by id. Deleted with
+    the conversation, with its sender's account, and by the retention job (chat_retention_days)."""
+    __tablename__ = 'chat_messages'
+
+    seq = Column(BigInteger().with_variant(Integer, 'sqlite'), primary_key=True, autoincrement=True)
+    id = Column(UUID(as_uuid=True), nullable=False, unique=True, default=uuid.uuid4)
+    conversation_id = Column(UUID(as_uuid=True), ForeignKey('chat_conversations.id', ondelete='CASCADE'),
+                             nullable=False)
+    sender_id = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='CASCADE'), nullable=True)
+    kind = Column(String(16), nullable=False, default='text')
+    enc_body = Column(Text, nullable=True)
+    client_id = Column(String(64), nullable=True)
+    reply_to_id = Column(UUID(as_uuid=True), nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    edited_at = Column(DateTime, nullable=True)
+    deleted_at = Column(DateTime, nullable=True)
+
+    __table_args__ = (
+        CheckConstraint("kind IN ('text', 'system')", name='ck_chat_message_kind'),
+        UniqueConstraint('conversation_id', 'sender_id', 'client_id', name='uq_chat_message_client'),
+        Index('idx_chat_message_conversation', 'conversation_id', 'seq'),
+        Index('idx_chat_message_created', 'created_at'),
+    )
+
+
+class ChatMessageHide(Base):
+    """A message one person deleted for themselves: hidden from them, unchanged for everyone else."""
+    __tablename__ = 'chat_message_hides'
+
+    message_id = Column(UUID(as_uuid=True), ForeignKey('chat_messages.id', ondelete='CASCADE'), primary_key=True)
+    user_id = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='CASCADE'), primary_key=True)
+
+    __table_args__ = (Index('idx_chat_message_hide_user', 'user_id'),)
+
+
+class ChatAttachment(Base):
+    """A file sent with a message, as one person holds it: the sender's row points at the file they sent (``state``
+    ``source``), and each recipient's at their own copy in their default vault's Shared folder (``delivered``), or
+    says why they have none (``failed``, ``reason``), or waits for it (``pending``). Each person sees only the rows they hold. The file's name and
+    type are sealed at rest in ``enc_meta`` (a JSON object, security.encrypt_chat_field, bound to ``id``), so the
+    attachment still reads when the file has gone. ``file_id`` is emptied when the file is deleted or moved to
+    another vault (a move between vaults makes a new file)."""
+    __tablename__ = 'chat_attachments'
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    message_id = Column(UUID(as_uuid=True), ForeignKey('chat_messages.id', ondelete='CASCADE'), nullable=False)
+    holder_id = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='CASCADE'), nullable=False)
+    vault_id = Column(UUID(as_uuid=True), ForeignKey('vaults.id', ondelete='SET NULL'), nullable=True)
+    file_id = Column(UUID(as_uuid=True), ForeignKey('files.id', ondelete='SET NULL'), nullable=True)
+    enc_meta = Column(Text, nullable=True)
+    size_bytes = Column(BigInteger, nullable=False, default=0)
+    state = Column(String(16), nullable=False, default='source')
+    reason = Column(String(64), nullable=True)
+    position = Column(Integer, nullable=False, default=0)
+    # While a recipient's copy waits (``pending``): the file it is copied from. Emptied once it is made or failed.
+    source_file_id = Column(UUID(as_uuid=True), nullable=True)
+
+    __table_args__ = (
+        CheckConstraint("state IN ('source', 'pending', 'delivered', 'failed')", name='ck_chat_attachment_state'),
+        Index('idx_chat_attachment_message', 'message_id', 'holder_id'),
+        Index('idx_chat_attachment_file', 'file_id'),
+        Index('idx_chat_attachment_holder', 'holder_id'),
+    )
+
+
+class DefaultVault(Base):
+    """The one vault each person has as their main vault (app/core/default_vault.py), made the first time it is
+    needed. It cannot be deleted while it is the default. Deleted with the account or the vault."""
+    __tablename__ = 'default_vaults'
+
+    user_id = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='CASCADE'), primary_key=True)
+    vault_id = Column(UUID(as_uuid=True), ForeignKey('vaults.id', ondelete='CASCADE'), nullable=False, unique=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
+class SystemFolder(Base):
+    """A fixed folder of a default vault (``shared`` or ``downloads``): it cannot be renamed, moved or deleted,
+    from the web or over SFTP. Deleted with the folder or the vault."""
+    __tablename__ = 'system_folders'
+
+    folder_id = Column(UUID(as_uuid=True), ForeignKey('folders.id', ondelete='CASCADE'), primary_key=True)
+    vault_id = Column(UUID(as_uuid=True), ForeignKey('vaults.id', ondelete='CASCADE'), nullable=False)
+    role = Column(String(16), nullable=False)
+
+    __table_args__ = (
+        CheckConstraint("role IN ('shared', 'downloads')", name='ck_system_folder_role'),
+        UniqueConstraint('vault_id', 'role', name='uq_system_folder_vault_role'),
+    )
+
+
+class SharedItem(Base):
+    """A file somebody sent to the person who holds it (``holder_id``), copied into their Shared folder: who sent
+    it, when, and from which conversation, for the file browser to show beside the file. The row follows the file
+    within its vault (a move to another folder keeps it); a move to another vault makes a new file without it.
+    Deleted with the file or the holder's account; the sender's id is emptied when their account is deleted."""
+    __tablename__ = 'shared_items'
+
+    file_id = Column(UUID(as_uuid=True), ForeignKey('files.id', ondelete='CASCADE'), primary_key=True)
+    holder_id = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='CASCADE'), nullable=False)
+    sender_id = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='SET NULL'), nullable=True)
+    conversation_id = Column(UUID(as_uuid=True), ForeignKey('chat_conversations.id', ondelete='SET NULL'),
+                             nullable=True)
+    via = Column(String(16), nullable=False, default='chat')
+    shared_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+    __table_args__ = (Index('idx_shared_item_holder', 'holder_id'),)
+
+
 class Note(Base):
     """A personal note (title + free text), owned by ONE account.
 

@@ -35,6 +35,7 @@
     <link rel="stylesheet" href="/static/css/account-pages.css?v=20261207a" integrity="sha384-gmBpcf/osdY9OO3CbT2SB4almUfqyX0CpzXjimRKPfcN1qgDyH+cOXxV6KEa5XhT">
     <!-- The changes the browser makes to the person's stored data (static/js/client_task_views.js). -->
     <link rel="stylesheet" href="/static/css/client-tasks.css?v=20261213a" integrity="sha384-waQBJ7W3p7WjR++8uEJlBnlqc23hl4ply0RBR69jJv8hFPzIjjZQoP2uQQ9TbFmx">
+    <link rel="stylesheet" href="/static/css/chat.css?v=20261210a" integrity="sha384-9ls0eErcv6ED6WnH4tQMNAcZOCJZyGUSmXelKUqwnfBifmDaSC+OmSnaJNr+ZGLa">
     <!-- Phone-width layout shared by both skins; after them so it wins at the same specificity. -->
     <link rel="stylesheet" href="/static/css/mobile.css?v=20261207a" integrity="sha384-J5zVyomDvi9yOSgyj9aQqDWWbLd2/q+WE25pDvMJnQEJKg/jC32FSHNt/lhVM6pU">
     <script src="/static/js/ui-boot.js?v=20260703a" integrity="sha384-ZN1x31dIEuvoLZ7WsGuRpGi4QuyOE4Hgre2n88OKdtvq5NaIqAXnYwTAsZyoZz3U"></script>
@@ -107,6 +108,7 @@
         <symbol id="i-list" viewBox="0 0 24 24"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></symbol>
         <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></symbol>
         <symbol id="i-menu" viewBox="0 0 24 24"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/></symbol>
+        <symbol id="i-message" viewBox="0 0 24 24"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20.5l1.4-5A8 8 0 1 1 21 12Z"/></symbol>
         <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></symbol>
     </svg>
 
@@ -416,6 +418,12 @@
                         <span class="sidebar-icon"><svg class="icon"><use href="#i-link"/></svg></span>
                         <span class="sidebar-text">Shared</span>
                     </a>
+                    <!-- Shown once the server says this account may use the chat (static/js/chat.js). -->
+                    <a href="#" class="sidebar-item" data-section="chats" id="nav-chats" style="display:none;">
+                        <span class="sidebar-icon"><svg class="icon"><use href="#i-message"/></svg></span>
+                        <span class="sidebar-text">Chats</span>
+                        <span class="sidebar-count" id="nav-chats-count" hidden></span>
+                    </a>
                     <a href="#" class="sidebar-item" data-section="notes" id="nav-notes">
                         <span class="sidebar-icon"><svg class="icon"><use href="#i-file-text"/></svg></span>
                         <span class="sidebar-text">Notes</span>
@@ -664,11 +672,26 @@
                                 <svg class="icon"><use href="#i-lock" id="zk-lock-icon"/></svg>
                                 <span id="zk-lock-label">Locked</span>
                             </button>
+                            <!-- What the Vaults item of the side menu opens (static/js/main-vault.js). -->
+                            <select id="vaults-open-mode" class="vault-sort-select" aria-label="What Vaults opens"
+                                    title="What the Vaults item of the side menu opens">
+                                <option value="all">Vaults opens: all vaults</option>
+                                <option value="default">Vaults opens: my main vault</option>
+                            </select>
                             <button id="create-vault-btn" class="btn btn-primary"><svg class="icon"><use href="#i-plus"/></svg> Create Vault</button>
                         </div>
                     </div>
 
                     <div id="vaults-list" class="grid" style="grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: var(--space-md);"></div>
+                </div>
+
+                <!-- Chats (static/js/chat.js): the conversations, the one open, and its details. -->
+                <div id="chats-section" class="content-section">
+                    <div class="chat-shell">
+                        <aside class="chat-rail" aria-label="Conversations"></aside>
+                        <section class="chat-main" aria-label="Conversation"></section>
+                        <aside class="chat-detail" aria-label="Conversation details"></aside>
+                    </div>
                 </div>
 
                 <!-- Shared with me (recipient tab) -->
@@ -1839,6 +1862,7 @@
                             <button class="tab-btn" data-tab="sharing">Sharing</button>
                             <button class="tab-btn" data-tab="notelinks">Public Links</button>
                             <button class="tab-btn" data-tab="uploadlinks">Upload Links</button>
+                            <button class="tab-btn" data-tab="chat">Chat</button>
                         </div>
                         <div class="settings-nav-group" data-settings-group="email">
                             <span class="settings-nav-title">Email</span>
@@ -2285,6 +2309,22 @@
                                     </div>
                                     <small class="text-secondary" id="storage-stat-allocated">&nbsp;</small>
                                 </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Chat (static/js/settings-retention.js draws its settings, written through the managed settings'
+                         route): each change is saved on its own, with the password, never by "Save All Changes". -->
+                    <div id="settings-tab-chat" class="settings-tab-content">
+                        <div class="card mb-lg" id="chat-settings-card">
+                            <div class="card-header"><h3>Chat</h3></div>
+                            <div class="p-lg">
+                                <p class="text-secondary mb-md">
+                                    People send each other messages and files from the Chats page. Message text is
+                                    encrypted at rest; files arrive as copies in each recipient's main vault, in its
+                                    Shared folder. Each change asks for your password.
+                                </p>
+                                <div id="chat-settings-groups"></div>
                             </div>
                         </div>
                     </div>
@@ -4549,7 +4589,7 @@
     <script src="/static/js/client_tasks.js?v=20261217a" integrity="sha384-WBZ1lGhtNAQb8MpoKJe0KSOrUhxa5+4jx0gxknWq/IrBHzeZxA5rvaRXphNW3L6a"></script>
     <script src="/static/js/client_task_views.js?v=20261213a" integrity="sha384-McLG/RydKnobXn07mcq8xjw7D33ElirJkTZMS4rE0p2O2G7xDUSiOv1hmBpMqCxy"></script>
     <script src="/static/js/client_task_admin.js?v=20261217a" integrity="sha384-lOCvSgBRXhMLXysIGmTrhwkuuMqkjtwsXeWBlzMSmZmdwMkxtyEuPzvyKanKN2o9"></script>
-    <script src="/static/js/app.js?v=20261217a" integrity="sha384-TA2ULrOEswlzek2U0iYYTVqHjI218MLMxoxoOzf5zuQnVS+8MyBiU6C74K5ltJ9J"></script>
+    <script src="/static/js/app.js?v=20261217a" integrity="sha384-fLx2Ur5jyDXPQGWY30N570Khzwb8fDgFAZLEXGWgFc18r7eOs6lFGh858wE0XUnM"></script>
     <script src="/static/js/dashboard-actions.js?v=20261213a" integrity="sha384-HtF0pfVKPxGp84lh1uHrRVEXU+cR6YtNMi2GaHdpaJXI/bA1Pz/wqmIL5oTEL/or"></script>
     <script src="/static/js/session-watch.js?v=20261126c" integrity="sha384-BrR3Lxl5DEE/Z5tYog6svLmUlgD8QJHPTLCBf61K6nhb4v1r5K63MxiwPctZ3ooi"></script>
     <script src="/static/js/settings-help.js?v=20261207a" integrity="sha384-gvthdrdHyiU9iwpq7PrNdT3YcxAp67FQ8o5fu2a/yQsegNOq7IhiT6ubza68rP2c"></script>
@@ -4557,7 +4597,7 @@
     <script src="/static/js/audit-integrity.js?v=20261217a" integrity="sha384-8HWOiXMdxcpLe0OCBRvonGhTkhjmV0JrxFgwRcSg7lZiSSU86zQyZVEjClnYE/EK"></script>
     <script src="/static/js/activity-archive.js?v=20261108a" integrity="sha384-HPAY4ykY+X3lb7GG0JGubFxa0R/UViSsRms939g5JcLleB7+m23o6ZzTcL9Omt8D"></script>
     <script src="/static/js/settings-records.js?v=20261204a" integrity="sha384-dk5NKKZFlRx6q38f3kudhfsXYwwvY5v3CT69Pkia2B5LZov4U1OC21YIu5RgcHGz"></script>
-    <script src="/static/js/settings-retention.js?v=20261217a" integrity="sha384-+nRvkCnkV5RihWjmqtkLLUEah+T0n7UeFgUp5aDUA/dEStzsu9vBBjiVLIL91qWu"></script>
+    <script src="/static/js/settings-retention.js?v=20261217a" integrity="sha384-gZV4N9ddBJ44Z+DHovRjABaThyX9bqJcdATlAuQbt/u2SxrepD+6KbFhzf5BUcbE"></script>
     <script src="/static/js/settings-signin.js?v=20261126c" integrity="sha384-39bt8XBWAHzcwXHE7OqFiNKdwkvAeG1aDxGwym0/5RMOzpV7x8P4EPGVdz+vVjjb"></script>
     <script src="/static/js/settings-sso.js?v=20261126b" integrity="sha384-cnXmI96fEM1pT4jY+GkOqReDZl2wOUn8LirVEVuXzbg4KP516FPz73waad9HmsRy"></script>
     <script src="/static/js/settings-erase.js?v=20261108a" integrity="sha384-wNaiFJZ02ACgJnM623zBwEvvd1LwFHDb3j+vvl5XbMcnoZ3cZjtwoQMxnDC6ECcv"></script>
@@ -4570,6 +4610,9 @@
     <script src="/static/js/account-pages.js?v=20261213a" integrity="sha384-1mJtTV82m0o4QNq8HLkwBmiblryD8hi2EeHOPYIEvWXPtcUHcB3COL2iV2aW/OZx"></script>
     <script src="/static/js/compliance.js?v=20261213a" integrity="sha384-0UuqZubnAjZyeGlqxtjS9Q4NPL2vxt//yiU4T5sqk9yZbdSUWqULRq+s0fd7uzIW"></script>
     <script src="/static/js/settings-decoys.js?v=20261217a" integrity="sha384-n+5oC6OIcsmybs2PsBN6jXJpUags+SCuB8dTlH+IW7xveMjl6SCXOUOfzCGs1GRe"></script>
+    <script src="/static/js/main-vault.js?v=20261210a" integrity="sha384-ht/FCfRF3UXe51Y/ldierOIbM0n7mgBJGy5ECGg+/YyHLDGEpkPSC0yUA9kz+ZEc"></script>
+    <script src="/static/js/chat-picker.js?v=20261210a" integrity="sha384-B9M/8RQBxgfaP6aTixnbIA7ARBwLcpqDivWzrKDpVCxlTuziSblRpS4qs0Dud3Rm"></script>
+    <script src="/static/js/chat.js?v=20261210a" integrity="sha384-l0v0Js2dFCmAOpE5HK6gcogh7jM7gyFPvLUIJL4lxCed10kIrMBgrVBxJ9g1+dlD"></script>
 </body>
 </html>
 

@@ -953,6 +953,12 @@ app.include_router(client_tasks_router)
 # The Client tasks page under Activity: what administrators see of those changes and do about them.
 from app.api.client_task_admin_router import router as client_task_admin_router  # noqa: E402
 app.include_router(client_task_admin_router)
+# The chat: conversations, messages and the files sent with them (app/api/chat_router.py).
+from app.api.chat_router import router as chat_router  # noqa: E402
+app.include_router(chat_router)
+# Each person's main vault, before GET /vaults/{vault_id} (app/api/default_vault_router.py).
+from app.api.default_vault_router import router as default_vault_router  # noqa: E402
+app.include_router(default_vault_router)
 
 @app.get("/download-sw.js", include_in_schema=False)
 async def download_service_worker():
@@ -12729,6 +12735,8 @@ _PREF_ALLOWED = {
     "vault_sort": {"name", "size", "files", "created", "viewed"},
     "vault_sort_dir": {"asc", "desc"},
     "vault_fav_group": {"first", "last", "mixed"},
+    # What the Vaults item of the side menu opens: the list of vaults, or the person's main vault.
+    "vaults_open": {"all", "default"},
     # How tightly the tables are drawn (static/js/tables.js).
     "density": {"comfortable", "compact"},
     # Where this user's decrypted downloads are written, when the organisation delegates the
@@ -12815,6 +12823,7 @@ class PreferencesUpdate(BaseModel):
     vault_sort: Optional[str] = None
     vault_sort_dir: Optional[str] = None
     vault_fav_group: Optional[str] = None
+    vaults_open: Optional[str] = None
     download_sink: Optional[str] = None
     hide_note_text: Optional[str] = None
     activity_page_size: Optional[str] = None
@@ -15915,6 +15924,25 @@ async def delete_user(
         raise _kept_by_a_case(db, current_user, user, [case_id for case_id, _n in kept.cases()],
                               lambda named: hold_refusals.owned_vault_text(kept, name, named=named))
 
+    # The person's main vault goes with their account (it cannot be deleted on its own, app/core/default_vault.py),
+    # unless a legal hold or an open case keeps it: asked here, before any vault row is locked, as the host's
+    # delete-person asks it.
+    from app.core import default_vault
+    from app.core.host_accounts import IN_A_CASE, _case_name, case_in_the_way
+    main = default_vault.find(db, user.id)
+    main_id = main.vault_id if main is not None else None
+    if main_id is not None:
+        keeping = hold_refusals.vault_keeping(db, main_id)
+        if keeping is not None:
+            hold_refusals.record(db, current_user, hold_refusals.VAULT, keeping, vault_id=main_id)
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=hold_refusals.vault_text(keeping))
+        in_the_way = case_in_the_way(db, user.id, [main_id])
+        if in_the_way is not None and in_the_way[0] == IN_A_CASE:
+            db.rollback()
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                                detail=IN_A_CASE.format(name=user.username, case=_case_name(in_the_way[1]),
+                                                        status=in_the_way[1].status))
+
     # Their zero-knowledge key rows go with the account, so the vaults whose current key they were given
     # record, before the delete and in its transaction, that they owe a rotation. This locks those vault
     # rows, and comes before the last-administrator check, which locks every administrator's row: vault
@@ -15940,7 +15968,10 @@ async def delete_user(
     # vaults_owned relationship nullifies-the-FK-then-fails, so db.delete would raise IntegrityError
     # and surface as an opaque 500 (the delete is safely rolled back, but the admin gets no guidance).
     # Return a clear 409 so the admin reassigns/deletes those vaults first.
-    owned_vaults = db.query(Vault).filter(Vault.owner_id == user.id).count()
+    owned_query = db.query(Vault).filter(Vault.owner_id == user.id)
+    if main_id is not None:
+        owned_query = owned_query.filter(Vault.id != main_id)
+    owned_vaults = owned_query.count()
     if owned_vaults:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -15953,8 +15984,15 @@ async def delete_user(
     # and wait for the account's row this holds: the database ends one of the two (a deadlock). When it ends this one,
     # nothing was deleted, and the answer is the busy one, to try again (the step, made by then, is not in the way);
     # when it ends the step, the step is refused (app/api/compliance_router.py, _caller_kept).
+    main_service = None
     try:
         lost = _account_lost_standing(db, user, actor=current_user, because="deleted")
+        if main_id is not None:
+            main_service = VaultService(db, PermissionService(db))
+            db.add(AuditLogger(db).build_row(action="vault_deleted", status="success", user=current_user,
+                                             resource_type="vault", resource_id=str(main_id),
+                                             details={"main_vault": True, "with_account": str(user_id)}))
+            main_service.delete_vaults_rows_at_once([main_id], current_user)
         db.delete(user)
         db.commit()
     except _OperationalError as failed:
@@ -15962,6 +16000,16 @@ async def delete_user(
             raise
         db.rollback()
         raise _busy_try_again() from None
+    except Exception as exc:
+        db.rollback()
+        if main_id is not None and hold_refusals.is_trigger_refusal(exc):
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                                detail="A legal hold placed meanwhile keeps this person's main vault: nothing was "
+                                       "deleted.")
+        raise
+    if main_service is not None:
+        # The directory once the rows are gone, never before (as a vault's own deletion removes it).
+        main_service.remove_vault_dir(main_id)
 
     # Audit log
     audit_logger = AuditLogger(db)
@@ -23210,6 +23258,10 @@ async def list_vaults(
     } if _listed_ids else set()
     # The caller's permissions on every listed vault, in a few queries for the whole list.
     _perms_by_vault = permission_service.get_vault_permissions_many(current_user, _listed_ids)
+    # The caller's own main vault (app/core/default_vault.py), if it is listed: the page shows it first.
+    from app.core import default_vault as _default_vault
+    _my_default = _default_vault.find(db, current_user.id)
+    _my_default_id = _my_default.vault_id if _my_default is not None else None
 
     from app.core.temp_scope import scope_ids as _scope_ids
     _fnr = _force_no_remember_vault_password(db)
@@ -23270,6 +23322,8 @@ async def list_vaults(
             # True when this vault is the dedicated drop vault behind an upload link; the main Vaults
             # page hides these (they're managed from Upload Links), the ETag still covers them.
             'is_receiver': vault.id in _receiver_vault_ids,
+            # True for the caller's own main vault, which cannot be deleted.
+            'is_default': _my_default_id is not None and vault.id == _my_default_id,
         }
         result.append(vault_dict)
     
@@ -23529,8 +23583,13 @@ async def delete_vault(
 ):
     """
     Delete a vault and all its contents.
-    Requires vault password if vault is password-protected.
+    Requires vault password if vault is password-protected. A person's main vault cannot be deleted
+    (app/core/default_vault.py).
     """
+    from app.core import default_vault as _default_vault
+    _main = _default_vault.refusal_for_vault_delete(db, vault_id)
+    if _main:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_main)
     permission_service = PermissionService(db)
     vault_service = VaultService(db, permission_service)
     audit_logger = AuditLogger(db)
@@ -25196,6 +25255,23 @@ async def get_vault_key_history(
 
 # File Operation Endpoints
 
+def _shared_from(db, viewer, file_ids) -> dict:
+    """{file id (str): {"sender_id", "sender_name", "shared_at", "conversation_id", "via"}} for the files among
+    ``file_ids`` that somebody sent ``viewer`` (app/core/chat.py): only the person who received a file sees who
+    sent it."""
+    from app.core.models import SharedItem
+    ids = [f for f in file_ids if f is not None]
+    if not ids:
+        return {}
+    rows = (db.query(SharedItem, User.username).outerjoin(User, User.id == SharedItem.sender_id)
+            .filter(SharedItem.file_id.in_(ids), SharedItem.holder_id == viewer.id).all())
+    return {str(item.file_id): {"sender_id": str(item.sender_id) if item.sender_id else None,
+                                "sender_name": name, "via": item.via,
+                                "shared_at": item.shared_at.isoformat() + "Z" if item.shared_at else None,
+                                "conversation_id": str(item.conversation_id) if item.conversation_id else None}
+            for item, name in rows}
+
+
 @app.get("/vaults/{vault_id}/files")
 @require_endpoint_permission("FILE_VIEW")
 @require_vault_cap("vault.see_files")
@@ -25280,6 +25356,12 @@ async def list_vault_files(
         from app.core.security import is_zk_sealed_name as _zk_sealed
         _ZK_UNSEALED = "[encrypted - re-seal required]"
 
+        # The fixed folders of a main vault (Shared, Downloads), and who sent each file the caller received
+        # into it (app/core/default_vault.py, app/core/chat.py): two queries over the listed rows alone.
+        from app.core import default_vault as _default_vault
+        _fixed = {} if is_zk else _default_vault.system_roles(db, [f.id for f in folders])
+        _received = {} if is_zk else _shared_from(db, current_user, [f.id for f in files])
+
         # Add folders
         for folder in folders:
             entry = {
@@ -25291,7 +25373,10 @@ async def list_vault_files(
                 # UNIMPLEMENTED: folder passwords are not wired end-to-end — no endpoint sets one
                 # and no access path enforces one — so this flag is cosmetic today (always False in
                 # practice). See VaultService.get_folder for the full state.
-                'has_password': folder.password_hash is not None
+                'has_password': folder.password_hash is not None,
+                # 'shared' or 'downloads' for a fixed folder of a main vault, which cannot be renamed, moved
+                # or deleted; else None.
+                'system_role': _fixed.get(str(folder.id)),
             }
             if is_zk:
                 entry['enc_name'] = folder.enc_name
@@ -25322,6 +25407,9 @@ async def list_vault_files(
                 # The same account's id, for the chip's colour (the list keys on it, never on the name).
                 'modified_by_id': (str(file.modified_by or file.uploaded_by)
                                    if _show_actor and (file.modified_by or file.uploaded_by) else None),
+                # Who sent the caller this file, for a file somebody sent them (their Shared folder): the
+                # sender's id and name, when, and the conversation. None for every other file.
+                'shared_from': _received.get(str(file.id)),
             }
             if is_zk:
                 entry['enc_name'] = file.enc_name

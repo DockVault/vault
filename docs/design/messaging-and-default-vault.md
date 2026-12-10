@@ -1,0 +1,132 @@
+# Messaging and the default vault
+
+Status: built on branch `feat/messaging` (not released). This document records what was built and every decision
+taken while building it, so a reviewer can disagree with a decision rather than discover it.
+
+## 1. What people get
+
+**Chats.** A new "Chats" item in the side menu. The page has the conversations on the left (people and groups, with
+the last message, its time and an unread count, and a search box that also finds people to start a chat with) and
+the open conversation in the middle: message bubbles grouped by sender and day, a typing indicator, "edited" marks,
+read state, replies, and a composer that sends with Enter (Shift+Enter for a new line). Each message has its actions
+on hover or long-press: reply, copy, edit, delete for me, delete for everyone. A conversation can be **detached** into
+a small floating window that stays on screen while the person moves to any other page (Vaults, Activity, Settings),
+and survives a reload of the page in the same tab.
+
+**Attachments.** The paperclip opens an overlay over the page: the person's vaults, then the folders and files of the
+one they open. A password-protected Standard vault asks for its password first (and remembers it as the vault page
+does). Files can be picked across folders and vaults, up to the administrator's maximum, and are sent with the
+message. Zero-knowledge vaults are listed but cannot be opened from the picker yet: the server cannot read their
+files, so it cannot hand a copy to someone else (see section 6).
+
+**The default vault.** Every person has one main vault, named "*First name* Vault", made the first time it is needed
+(when they open Vaults in default mode, or when somebody sends them a file). It holds two fixed folders, **Shared**
+and **Downloads**, which cannot be renamed, moved or deleted, from the web or over SFTP. The default vault itself
+cannot be deleted (it can be renamed). On the Vaults page a switch says what the Vaults item opens: **All vaults**
+(the list, as before) or **My vault** (straight into the default vault's files).
+
+**Received files land in Shared.** A file sent in a chat is copied into each recipient's Shared folder. The Shared
+folder shows, for each such file, who sent it, when and from which conversation. From there it is an ordinary file:
+preview, download, select one or many and move them anywhere with the existing move (within the vault or to another
+Standard vault). In the chat, an attachment opens a preview, downloads, or "Show in Shared", which opens the default
+vault at Shared, scrolls to the file and highlights it twice with a pulse between.
+
+## 2. Decisions taken on the owner's behalf
+
+| Question | Decision | Why |
+|---|---|---|
+| Is chat on by default? | On (`chat_enabled`). | The owner's rule: helpful features are on unless they are an edge case or one-way. Turning it off hides the page and refuses every chat route; messages are kept. |
+| Who may be found and messaged? | `chat_reach`: `directory` (default) follows the deployment's discovery settings and each person's own "who can find me" / "who may share with me or invite me" (0.37.0). `contacts`: only accepted contacts. `everyone`: a company directory: every active internal account may find and message every other, whatever they chose (the administrator overrides people's choices for chat only). | The owner asked that people choose whether they are discoverable and that the administrator may respect or override it. The 0.37.0 choices are exactly "discoverable"; a second per-person switch for chat would be a second answer to the same question. |
+| Search: partial or exact names? | Follows `directory_discovery` (prefix, exact username, off) under `directory`; `everyone` searches by the start of a username or email. `directory_search_scope = same_department` narrows every mode. | Same rules as every other place a person is found. |
+| Replying to someone you could not reach | Allowed: once a conversation exists, its members may write in it. Starting one, adding someone to a group, and sending them files ask the reach rule. | Being messaged and unable to answer would be absurd; files give the recipient a copy, so they ask more (see Attachments). |
+| Groups | On (`chat_groups_enabled`), up to `chat_max_group_members` (default 50). A group has a name any member can change (a line in the chat says who did); its owner (its creator, or the next member when the owner leaves) adds and removes people; anyone can leave. | Enterprise expectation; renaming a group chat is open to its members in the common chat tools. |
+| Edit and delete | Edit own messages (`chat_allow_edit`, within `chat_edit_window_minutes`, default 0 = always); the message shows "edited". Delete for me (always). Delete for everyone (`chat_allow_delete_for_everyone`, within `chat_delete_window_minutes`, default 0 = always) leaves "This message was deleted" and wipes the text from the database. | As asked. |
+| Message auto-delete | `chat_retention_days` (default 0 = keep). A shorter value deletes sooner, so it waits the deployment's reduction delay and is sealed in the audit chain, like every other retention setting. Files already delivered to someone's Shared folder are theirs and are not deleted with the message. | As asked; reuses the settings registry's safety for deleting sooner. |
+| Typing and read state | `chat_typing_indicators` and `chat_read_receipts`, both on. | Admin-tunable, as asked. |
+| Message length | `chat_max_message_length` (default 4000 characters, at most 20000). | Bounded input. |
+| Attachments | `chat_attachments_enabled` (on), `chat_max_files_per_message` (default 10, at most 50). Also refused when the deployment turned sharing off, and to an account without the file-download permission (a copy kept by someone else is a download). A message with files asks the second factor the sharing policy asks for a share (`share.create`), when it asks one. Files of a password-protected Standard vault may be sent once its password is given (unlike a share, which the vault's password could not protect after it was made: here the recipient gets a copy, not access). One message makes at most 500 copies (files × recipients) and 10 GiB of them; at most 20 messages with files per 10 minutes per person; each process makes two messages' copies at a time, in threads of their own. | Admin decides the maximum, as asked; the owner asked for the password prompt; the bounds keep one person from tying up the server or filling a large group's storage. |
+| What does "Shared" hold? | The recipient's copies of files sent to them, under their original names (a clash gets " (2)", " (3)"…), with the sender, time and conversation beside each. | The owner's later sentences describe Shared as a received-files folder showing the sender; uuid names would make the folder unusable in the file browser and over SFTP. The sender's own file stays where it was. |
+| What is "Downloads" for? | A fixed folder for keeping received files. "Keep in Downloads" on an attachment moves the recipient's copy from Shared to Downloads in one step (a same-vault move). A browser download is still a browser download. | The owner said download means the browser's download; the fixed folder still gets a clear purpose. |
+| Default vault name | "*First name* Vault": the first word of the person's name at their identity provider when they sign in through one, otherwise the part of the username before `.`, `_`, `-`, `@` or a space, capitalised ("alice.smith" → "Alice Vault"). | Accounts have no first-name field. |
+| Default vault and limits | It is a Standard vault with no password, made through the normal create path (owner's storage budget, vault size default). It is not counted against the person's vault limit (it is the one vault the system gives everybody). Where the deployment requires zero-knowledge vaults for the person, no default vault is made: the Vaults switch is not offered and files cannot be sent to them (the sender is told). | A system-provided vault should never fail because the person already made their allowed vaults; it must never bypass a zero-knowledge requirement. |
+| Temporary credentials | Refused on every chat route; the Chats item is hidden for them. | A credential is not a person. |
+| Who gets a main vault | Internal, active accounts that may create vaults (`VAULT_CREATE`). An external account, or one whose administrator took vault creation away, has none; files sent to it fail with that reason. | A system-given vault must not hand a vault to an account the administrator kept from having one. |
+| Deleting an account | The main vault goes with the account (in the same transaction, after the legal-hold and case checks the host's delete-person asks). The administrators' delete still refuses while the person owns other vaults. | The main vault cannot be deleted on its own, so it must not keep a leaver's account from being deleted. |
+
+## 3. Security
+
+- **Authorization** on every route: membership of the conversation, authorship of the message (edit, delete for
+  everyone), the reach rule to start conversations and send files, and the vault's own permissions and password to
+  read a file being sent (the same read path a download uses: `open_download_stream`, after `get_vault` with
+  `require_password`). Ids are random UUIDs; a conversation or message one is not a member of answers 404, the same as
+  one that does not exist.
+- **At rest**: message text and group names are sealed with AES-256-GCM under a key derived from `ENCRYPTION_KEY`
+  for chat only (HKDF, per row), the field and row bound in the AAD (the construction notes use). Attachment names
+  are sealed the same way. Delivered files are re-encrypted into the recipient's vault under its own AAD, as a
+  cross-vault copy is.
+- **In transit and in the page**: text is only ever placed with `textContent`; links are not made clickable. No HTML
+  from a message reaches the DOM. Control characters and the invisible formatting characters that reorder text (a
+  file name shown as "exe.pdf" for "fdp.exe") are removed from messages and group names; the joiners emoji and some
+  scripts need, and the marks that set a line's direction, are kept.
+- **Real time without content on the socket**: the app-wide socket carries a chat nudge (conversation id, a sequence
+  number, the kind: message, read, typing) to each member's own session only; the page fetches the messages over
+  HTTPS with its own authorization. A temporary credential's socket receives none. Frames are allow-listed in
+  `app/core/socket_frames.py`.
+- **Limits**: per-account rate limits on sending (60 a minute), messages with files (20 per 10 minutes), typing
+  signals (30 a minute), changes (renaming, removing, leaving, clearing, editing, deleting: 60 a minute), read marks
+  (240 a minute), searches (60 a minute, and a name typed is also charged to the caller's address and answered no
+  sooner than the people lookup's least time, as `GET /users/search` is) and conversation creation (20 a minute),
+  failing closed (503) when the limiter cannot be reached; bounded bodies; bounded pages of history.
+- **Copies**: a recipient's copy is made in a delivery worker, after the answer. Before it starts and again once it
+  is written (its row locked), the copy goes only if the message still stands, the recipient is still in the
+  conversation, and the sender is still active and allowed to send files; otherwise the written copy is removed.
+- **Idempotency**: each send carries a client id; a retry after a lost answer returns the same message rather than a
+  second one.
+- **Audit**: starting a conversation, adding and removing people, deleting for everyone, files sent (how many, to
+  how many people, never names or text) and the chat settings' changes are recorded. Message text is never written to
+  the audit log or the server log.
+- **Erase and retention**: chat rows are deleted with the account (a person's messages in other people's
+  conversations are deleted with their account, as their notes are); the retention job deletes old messages, and
+  stops while the legal-hold switch is on. The lines the server writes ("ada added bob") hold account ids only; the
+  names are looked up when the line is read, so an erased person's name is not kept in other people's chats.
+
+## 4. Data
+
+New tables only; no column is added to an existing table:
+
+- `chat_conversations`, `chat_members`, `chat_messages`, `chat_message_hides`, `chat_attachments`;
+- `default_vaults` (person → their default vault), `system_folders` (folder → its fixed role), `shared_items`
+  (a received file → who sent it, when, from which conversation).
+
+Leaving `files`, `folders` and `vaults` untouched keeps the legal-hold triggers, the upgrade path and older releases
+unaffected. An older release ignores the new tables. **Not done on this branch:** the `docs/upgrade-matrix.json`
+entry for the release that ships it (new tables only, so going back loses nothing but the chats themselves and the
+fixed-folder protection); it belongs to the release's own change.
+
+## 5. Routes
+
+Chat (`app/api/chat_router.py`): `GET /chat/config`, `GET /chat/people`, `GET|POST /chat/conversations`,
+`GET|PATCH /chat/conversations/{id}`, `POST /chat/conversations/{id}/members`,
+`DELETE /chat/conversations/{id}/members/{user_id}`, `POST /chat/conversations/{id}/leave`,
+`POST /chat/conversations/{id}/clear`, `GET|POST /chat/conversations/{id}/messages`,
+`POST /chat/conversations/{id}/read`, `POST /chat/conversations/{id}/typing`, `PATCH /chat/messages/{id}`,
+`POST /chat/messages/{id}/delete`, `GET /chat/attachments/{id}`, `POST /chat/attachments/{id}/keep`,
+`GET /chat/unread`.
+
+Default vault: `GET /vaults/default` (makes it when missing; answers its id and the two folders, or why there is
+none). The vault listing marks the default vault (`is_default`), the folder listing marks fixed folders
+(`system_role`) and received files (`shared_from`).
+
+Settings: the chat settings are managed settings (`GET /settings/managed`, `PUT /settings/managed/{key}`), on a
+new Settings tab, Chat.
+
+## 6. Not built, and why
+
+- **Zero-knowledge attachments.** The server cannot read a zero-knowledge file, so it cannot copy it to a recipient.
+  It needs the browser to re-wrap the file key to the recipient's public key (the key-member machinery), which is a
+  design of its own.
+- **End-to-end encrypted messages.** Messages are sealed at rest under the deployment key, as notes are. End-to-end
+  messaging needs per-device keys and a key directory; the zero-knowledge key infrastructure could carry it later.
+- **Message search across conversations, reactions, voice/video, push to a phone.** Out of scope for a first release.
+- **Legal hold and compliance export of chats.** Chats are not covered by a legal hold or a compliance case yet; the
+  retention setting defaults to keeping messages, so nothing is deleted unless an administrator asks.

@@ -1,0 +1,661 @@
+"""The chat, offline on a real database (app/core/chat.py, app/core/chat_settings.py, app/core/default_vault.py).
+
+  * who may use it: turned off, a temporary credential, an external account;
+  * who may be messaged: the reach rule (the directory's rules, contacts only, everyone), never oneself, never a
+    suspended or external account, and a conversation between two people that takes nothing new once the other is
+    out of reach;
+  * conversations: one between two people made once whoever starts it, groups with an owner who adds and removes
+    people, leaving (the owner's role handed on, the last one out deletes it), renaming, muting, read marks;
+  * messages: sealed at rest, pages of history, unread counts and the list's previews, a retry with the same
+    client_id written once, replies only to what the replier sees, editing and deleting (for oneself, for everyone)
+    within the settings, someone added later seeing nothing from before, "delete chat for me";
+  * a non-member is answered as if nothing existed, for every route of the core;
+  * the socket forwards a chat nudge to its own account only, and never its text;
+  * the retention job deletes messages older than the window and none while the audit chain cannot say the window;
+  * the settings are on their own page, and the main vault: made once, named after its owner, two fixed folders.
+
+The routes and the file copies are exercised on the running app by tests/test_api_chat.py.
+"""
+import uuid
+from datetime import datetime, timedelta
+
+import pytest
+
+from _bare_api_env import set_bare_api_env
+
+set_bare_api_env()
+
+from test_host_accounts import _insert, _person, _rows, world  # noqa: E402,F401
+
+from app.core import chat  # noqa: E402
+from app.core import chat_settings as cs  # noqa: E402
+from app.core import contacts as C  # noqa: E402
+from app.core import models as m  # noqa: E402
+from app.core import settings_registry as reg  # noqa: E402
+from app.core import socket_frames  # noqa: E402
+
+pytestmark = pytest.mark.unit
+
+
+@pytest.fixture
+def room(world, monkeypatch):
+    """ada, bob, cy, dee (people), eve (external), sid (suspended); the chat's settings as ``room.set`` gives them."""
+    w = world
+    w.ada = _person(w, "ada", email="ada@example.com")
+    w.bob = _person(w, "bob", email="bob@example.com")
+    w.cy = _person(w, "cy", email="cy@example.com")
+    w.dee = _person(w, "dee", email="dee@example.com")
+    w.eve = _person(w, "eve", role=m.RoleEnum.EXTERNAL, email="eve@example.com")
+    w.sid = _person(w, "sid", active=False, email="sid@example.com")
+    w.values = {}
+    real = cs.value
+    monkeypatch.setattr(cs, "value", lambda key: w.values[key] if key in w.values else real(key))
+    w.set = lambda **kw: w.values.update({getattr(cs, k): v for k, v in kw.items()})
+    # The permission groups a real account is given when it is made (rows this database does not hold): every group,
+    # but those a test puts in ``room.denied``.
+    from app.core import endpoint_permissions as ep
+    w.denied = set()
+    monkeypatch.setattr(ep, "endpoint_permission_denial",
+                        lambda db, user, group, kwargs=None: "missing_required_group" if group in w.denied else None)
+    return w
+
+
+def _db(w):
+    return w.factory()
+
+
+def _me(db, uid, *, temp=False):
+    user = db.get(m.User, uid)
+    if temp:
+        user._is_temp_session = True
+    return user
+
+
+def _status(fn, *a, **kw):
+    with pytest.raises(chat.ChatError) as e:
+        fn(*a, **kw)
+    return e.value.status, e.value.detail
+
+
+def _direct(w, a, b):
+    with _db(w) as db:
+        conv, made = chat.open_direct(db, _me(db, a), b)
+        return conv.id, made
+
+
+def _say(w, who, cid, text, **kw):
+    with _db(w) as db:
+        return chat.post(db, _me(db, who), cid, text, **kw).message.id
+
+
+def _page(w, who, cid, **kw):
+    with _db(w) as db:
+        return chat.page(db, _me(db, who), cid, **kw)
+
+
+def _texts(w, who, cid):
+    return [x["text"] for x in _page(w, who, cid)["messages"] if x["kind"] == "text"]
+
+
+def _list(w, who):
+    with _db(w) as db:
+        return chat.list_for(db, _me(db, who))
+
+
+def _group(w, owner, title, people):
+    with _db(w) as db:
+        return chat.create_group(db, _me(db, owner), title, people).id
+
+
+def _befriend(w, a, b):
+    first, second = C.ordered(a, b)
+    _insert(w, "contacts", user_a_id=first, user_b_id=second, created_at=datetime.utcnow())
+
+
+# --------------------------------------------------------------------------- who may use it
+
+def test_the_chat_refuses_when_off_a_temporary_credential_and_an_external_account(room):
+    w = room
+    with _db(w) as db:
+        assert chat.refusal(_me(db, w.ada)) is None
+        assert "temporary" in chat.refusal(_me(db, w.ada, temp=True))
+        assert chat.refusal(_me(db, w.eve)) == "This account cannot use the chat."
+        w.set(ENABLED=False)
+        assert chat.refusal(_me(db, w.ada)) == "Chat is turned off on this vault."
+        assert _status(chat.require, _me(db, w.bob))[0] == 403
+
+
+def test_the_settings_are_on_their_own_page_and_the_config_names_them():
+    keys = {s.key for s in reg.all_specs() if s.page == "chat"}
+    assert keys == set(cs.KEYS)
+    assert "chat" in reg.PAGES
+    assert set(cs.config()) >= {"enabled", "reach", "groups", "max_group_members", "allow_edit",
+                                "edit_window_minutes", "allow_delete_for_everyone", "delete_window_minutes",
+                                "typing_indicators", "read_receipts", "max_message_length", "attachments",
+                                "max_files_per_message", "retention_days"}
+    assert cs.value(cs.ENABLED) is True and cs.value(cs.RETENTION_DAYS) == 0      # on, and nothing deleted
+
+
+# --------------------------------------------------------------------------- who may be messaged
+
+def test_nobody_out_of_reach_is_messaged_and_never_oneself(room):
+    w = room
+    with _db(w) as db:
+        ada = _me(db, w.ada)
+        assert chat.may_message(db, ada, [w.bob, w.cy]) == {str(w.bob), str(w.cy)}
+        assert chat.may_message(db, ada, [w.ada, w.eve, w.sid, "not-an-id", uuid.uuid4()]) == set()
+        w.set(REACH=cs.REACH_CONTACTS)
+        assert chat.may_message(db, ada, [w.bob, w.cy]) == set()
+    _befriend(w, w.ada, w.bob)
+    with _db(w) as db:
+        assert chat.may_message(db, _me(db, w.ada), [w.bob, w.cy]) == {str(w.bob)}
+    w.set(REACH=cs.REACH_EVERYONE)
+    with _db(w) as db:
+        assert chat.may_message(db, _me(db, w.ada), [w.bob, w.cy, w.sid]) == {str(w.bob), str(w.cy)}
+
+
+def test_someone_out_of_reach_is_answered_as_nobody(room):
+    w = room
+    with _db(w) as db:
+        for who in (w.eve, w.sid, uuid.uuid4(), w.ada):
+            assert _status(chat.open_direct, db, _me(db, w.ada), who)[0] == 404
+
+
+def test_a_conversation_between_two_takes_nothing_new_once_the_other_is_out_of_reach(room):
+    w = room
+    cid, _ = _direct(w, w.ada, w.bob)
+    _say(w, w.ada, cid, "hello")
+    w.set(REACH=cs.REACH_CONTACTS)
+    with _db(w) as db:
+        assert _status(chat.post, db, _me(db, w.ada), cid, "still there?") == (
+            403, "You can no longer send messages to this person.")
+    assert _texts(w, w.bob, cid) == ["hello"]        # still readable
+    _befriend(w, w.ada, w.bob)
+    _say(w, w.ada, cid, "back")
+    with w.engine.begin() as c:
+        t = w.md.tables["users"]
+        c.execute(t.update().where(t.c.id == w.bob).values(is_active=False))
+    with _db(w) as db:
+        assert _status(chat.post, db, _me(db, w.ada), cid, "gone")[0] == 403
+
+
+def test_the_search_finds_people_by_the_directorys_rules(room):
+    w = room
+    with _db(w) as db:
+        names = [p["username"] for p in chat.search_people(db, _me(db, w.ada), "bo")]
+        assert names == ["bob"]
+        assert chat.search_people(db, _me(db, w.ada), "ev") == []             # external
+        assert chat.search_people(db, _me(db, w.ada), "si") == []             # suspended
+        assert chat.search_people(db, _me(db, w.ada), "ad") == []             # oneself
+
+
+# --------------------------------------------------------------------------- conversations
+
+def test_a_conversation_between_two_is_made_once_whoever_starts_it(room):
+    w = room
+    first, made = _direct(w, w.ada, w.bob)
+    again, made_again = _direct(w, w.bob, w.ada)
+    assert made and not made_again and first == again
+    assert len(_rows(w, "chat_conversations")) == 1
+    assert {r["user_id"] for r in _rows(w, "chat_members", conversation_id=first)} == {w.ada, w.bob}
+    assert [c["title"] for c in _list(w, w.ada)] == ["bob"]
+    assert [c["title"] for c in _list(w, w.bob)] == ["ada"]
+
+
+def test_messages_are_sealed_at_rest_and_read_back_in_order(room):
+    w = room
+    cid, _ = _direct(w, w.ada, w.bob)
+    for text in ("one", "two", "three"):
+        _say(w, w.ada, cid, text)
+    raw = [r["enc_body"] for r in _rows(w, "chat_messages")]
+    assert all(r and r.startswith("chenc1:") and "two" not in r for r in raw)
+    assert _texts(w, w.bob, cid) == ["one", "two", "three"]
+    assert _page(w, w.bob, cid, limit=2)["has_older"] is True
+    newest = _page(w, w.bob, cid, limit=2)["messages"]
+    older = _page(w, w.bob, cid, before=newest[0]["seq"])["messages"]
+    assert [x["text"] for x in older + newest] == ["one", "two", "three"]
+    after = _page(w, w.bob, cid, after=newest[0]["seq"])["messages"]
+    assert [x["text"] for x in after] == ["three"]
+
+
+def test_a_title_sealed_at_rest_and_a_body_bound_to_its_row(room):
+    w = room
+    gid = _group(w, w.ada, "Plans", [w.bob])
+    title = _rows(w, "chat_conversations", id=gid)[0]["enc_title"]
+    assert title.startswith("chenc1:") and "Plans" not in title
+    msg = _rows(w, "chat_messages", kind="system")[0]
+    assert chat.unseal(uuid.uuid4(), msg["enc_body"], "body") is None        # another row's id does not open it
+
+
+def test_unread_counts_previews_and_read_marks(room):
+    w = room
+    cid, _ = _direct(w, w.ada, w.bob)
+    _say(w, w.ada, cid, "first")
+    _say(w, w.ada, cid, "second " + "x" * 200)
+    bob = _list(w, w.bob)[0]
+    assert bob["unread"] == 2
+    assert bob["last_message"]["text"].startswith("second") and bob["last_message"]["text"].endswith("…")
+    assert _list(w, w.ada)[0]["unread"] == 0                       # one's own messages are read
+    with _db(w) as db:
+        assert chat.unread_total(db, _me(db, w.bob)) == 2
+        seq = chat.mark_read(db, _me(db, w.bob), cid, 10 ** 9)     # never past the last message
+    assert seq == _list(w, w.bob)[0]["last_seq"]
+    assert _list(w, w.bob)[0]["unread"] == 0
+    members = {p["username"]: p for p in _list(w, w.ada)[0]["members"]}
+    assert members["bob"]["last_read_seq"] == seq                 # read receipts on
+    w.set(RECEIPTS=False)
+    assert "last_read_seq" not in _list(w, w.ada)[0]["members"][0]
+
+
+def test_a_retry_with_the_same_client_id_is_written_once(room):
+    w = room
+    cid, _ = _direct(w, w.ada, w.bob)
+    first = _say(w, w.ada, cid, "once", client_id="abcd1234efgh")
+    again = _say(w, w.ada, cid, "once", client_id="abcd1234efgh")
+    assert first == again and _texts(w, w.bob, cid) == ["once"]
+    with _db(w) as db:
+        assert _status(chat.post, db, _me(db, w.ada), cid, "x", client_id="bad id!")[0] == 400
+    assert _page(w, w.bob, cid)["messages"][0]["client_id"] is None      # only its sender sees it
+    assert _page(w, w.ada, cid)["messages"][0]["client_id"] == "abcd1234efgh"
+
+
+def test_empty_and_too_long_messages_are_refused(room):
+    w = room
+    cid, _ = _direct(w, w.ada, w.bob)
+    w.set(MAX_LENGTH=10)
+    with _db(w) as db:
+        assert _status(chat.post, db, _me(db, w.ada), cid, "   ")[0] == 400
+        assert _status(chat.post, db, _me(db, w.ada), cid, "x" * 11)[0] == 400
+
+
+def test_a_non_member_is_answered_as_if_nothing_existed(room):
+    w = room
+    cid, _ = _direct(w, w.ada, w.bob)
+    mid = _say(w, w.ada, cid, "private")
+    with _db(w) as db:
+        cy = _me(db, w.cy)
+        for call in (lambda: chat.page(db, cy, cid), lambda: chat.post(db, cy, cid, "hi"),
+                     lambda: chat.get_message(db, cy, mid), lambda: chat.edit(db, cy, mid, "x"),
+                     lambda: chat.delete(db, cy, mid, "me"), lambda: chat.mark_read(db, cy, cid, 1),
+                     lambda: chat.clear_for_me(db, cy, cid), lambda: chat.set_muted(db, cy, cid, True),
+                     lambda: chat.rename(db, cy, cid, "x"), lambda: chat.leave(db, cy, cid),
+                     lambda: chat.page(db, cy, "not-an-id"), lambda: chat.get_message(db, cy, uuid.uuid4())):
+            with pytest.raises(chat.ChatError) as e:
+                call()
+            assert e.value.status == 404
+        assert chat.list_for(db, cy) == []
+
+
+def test_editing_marks_the_message_and_only_its_sender_may(room):
+    w = room
+    cid, _ = _direct(w, w.ada, w.bob)
+    mid = _say(w, w.ada, cid, "helo")
+    with _db(w) as db:
+        chat.edit(db, _me(db, w.ada), mid, "hello")
+        assert _status(chat.edit, db, _me(db, w.bob), mid, "mine now")[0] == 403
+    shown = _page(w, w.bob, cid)["messages"][0]
+    assert shown["text"] == "hello" and shown["edited_at"]
+    w.set(ALLOW_EDIT=False)
+    with _db(w) as db:
+        assert _status(chat.edit, db, _me(db, w.ada), mid, "again")[0] == 403
+    w.set(ALLOW_EDIT=True, EDIT_WINDOW=5)
+    with w.engine.begin() as c:
+        t = w.md.tables["chat_messages"]
+        c.execute(t.update().where(t.c.id == mid).values(created_at=datetime.utcnow() - timedelta(minutes=6)))
+    with _db(w) as db:
+        assert "within 5 minutes" in _status(chat.edit, db, _me(db, w.ada), mid, "late")[1]
+
+
+def test_deleting_for_oneself_and_for_everyone(room):
+    w = room
+    cid, _ = _direct(w, w.ada, w.bob)
+    keep = _say(w, w.ada, cid, "keep")
+    gone = _say(w, w.ada, cid, "gone")
+    with _db(w) as db:
+        chat.delete(db, _me(db, w.bob), keep, "me")
+    assert _texts(w, w.bob, cid) == ["gone"] and _texts(w, w.ada, cid) == ["keep", "gone"]
+    with _db(w) as db:
+        assert _status(chat.delete, db, _me(db, w.bob), gone, "everyone")[0] == 403    # not bob's
+        chat.delete(db, _me(db, w.ada), gone, "everyone")
+        assert _status(chat.delete, db, _me(db, w.ada), gone, "nobody")[0] == 400
+    row = _rows(w, "chat_messages", id=gone)[0]
+    assert row["enc_body"] is None and row["deleted_at"] is not None
+    shown = [x for x in _page(w, w.bob, cid)["messages"] if x["id"] == str(gone)][0]
+    assert shown["deleted"] and shown["text"] is None
+    assert _list(w, w.bob)[0]["last_message"]["deleted"] is True
+    w.set(ALLOW_DELETE_ALL=False)
+    other = _say(w, w.ada, cid, "stays")
+    with _db(w) as db:
+        assert _status(chat.delete, db, _me(db, w.ada), other, "everyone")[0] == 403
+
+
+def test_a_reply_quotes_only_what_the_reader_sees(room):
+    w = room
+    gid = _group(w, w.ada, "Team", [w.bob])
+    before = _say(w, w.ada, gid, "before dee came")
+    with _db(w) as db:
+        chat.add_members(db, _me(db, w.ada), gid, [w.dee])
+    _say(w, w.bob, gid, "answering", reply_to=str(before))
+    bob_view = [x for x in _page(w, w.bob, gid)["messages"] if x["text"] == "answering"][0]
+    assert bob_view["reply_to"]["text"] == "before dee came"
+    dee_view = [x for x in _page(w, w.dee, gid)["messages"] if x["text"] == "answering"][0]
+    assert dee_view["reply_to"] == {"id": str(before), "missing": True}
+    with _db(w) as db:       # dee cannot reply to it either, nor anyone to a message of another chat
+        assert _status(chat.post, db, _me(db, w.dee), gid, "x", reply_to=str(before))[0] == 400
+        other, _ = chat.open_direct(db, _me(db, w.ada), w.cy)
+        assert _status(chat.post, db, _me(db, w.ada), other.id, "x", reply_to=str(before))[0] == 400
+
+
+# --------------------------------------------------------------------------- groups
+
+def test_a_group_has_an_owner_who_adds_and_removes_people(room):
+    w = room
+    gid = _group(w, w.ada, "  Launch\n plans ", [w.bob, w.eve, w.sid])
+    conv = [c for c in _list(w, w.bob) if c["id"] == str(gid)][0]
+    assert conv["title"] == "Launch plans" and conv["kind"] == "group"
+    assert {p["username"] for p in conv["members"]} == {"ada", "bob"}            # eve and sid out of reach
+    with _db(w) as db:
+        assert _status(chat.add_members, db, _me(db, w.bob), gid, [w.cy])[0] == 403
+        assert chat.add_members(db, _me(db, w.ada), gid, [w.cy, w.bob]) == [str(w.cy)]
+        assert _status(chat.remove_member, db, _me(db, w.bob), gid, w.cy)[0] == 403
+        chat.remove_member(db, _me(db, w.ada), gid, w.cy)
+        assert _status(chat.page, db, _me(db, w.cy), gid)[0] == 404
+    events = [x["system"]["event"] for x in _page(w, w.ada, gid)["messages"] if x["kind"] == "system"]
+    assert events == ["created", "added", "removed"]
+
+
+def test_groups_follow_the_settings(room):
+    w = room
+    w.set(MAX_GROUP=3)
+    with _db(w) as db:
+        assert _status(chat.create_group, db, _me(db, w.ada), "Big", [w.bob, w.cy, w.dee])[0] == 400
+        gid = chat.create_group(db, _me(db, w.ada), "Small", [w.bob, w.cy]).id
+        assert _status(chat.add_members, db, _me(db, w.ada), gid, [w.dee])[0] == 400
+        assert _status(chat.create_group, db, _me(db, w.ada), "  ", [w.bob])[0] == 400
+        w.set(GROUPS=False)
+        assert _status(chat.create_group, db, _me(db, w.ada), "Off", [w.bob])[0] == 403
+
+
+def test_someone_added_later_sees_nothing_from_before(room):
+    w = room
+    gid = _group(w, w.ada, "Team", [w.bob])
+    _say(w, w.ada, gid, "secret plan")
+    with _db(w) as db:
+        chat.add_members(db, _me(db, w.ada), gid, [w.cy])
+    _say(w, w.bob, gid, "welcome")
+    assert _texts(w, w.cy, gid) == ["welcome"]
+    conv = [c for c in _list(w, w.cy) if c["id"] == str(gid)][0]
+    assert conv["unread"] == 1
+
+
+def test_leaving_hands_the_group_on_and_the_last_one_out_deletes_it(room):
+    w = room
+    gid = _group(w, w.ada, "Team", [w.bob, w.cy])
+    with _db(w) as db:
+        chat.leave(db, _me(db, w.ada), gid)
+    roles = {r["user_id"]: r["place"] for r in _rows(w, "chat_members", conversation_id=gid)}
+    assert w.ada not in roles and sorted(roles.values()) == ["member", "owner"]
+    with _db(w) as db:
+        chat.leave(db, _me(db, w.bob), gid)
+        chat.leave(db, _me(db, w.cy), gid)
+    assert _rows(w, "chat_conversations", id=gid) == []
+    assert _rows(w, "chat_messages", conversation_id=gid) == []
+    cid, _ = _direct(w, w.ada, w.bob)
+    with _db(w) as db:
+        assert _status(chat.leave, db, _me(db, w.ada), cid)[0] == 400       # a conversation between two
+
+
+def test_renaming_and_muting(room):
+    w = room
+    gid = _group(w, w.ada, "Old", [w.bob])
+    with _db(w) as db:
+        chat.rename(db, _me(db, w.bob), gid, "New")
+        chat.set_muted(db, _me(db, w.bob), gid, True)
+    bob = [c for c in _list(w, w.bob) if c["id"] == str(gid)][0]
+    assert bob["title"] == "New" and bob["muted"] is True
+    assert [c for c in _list(w, w.ada) if c["id"] == str(gid)][0]["muted"] is False
+    cid, _ = _direct(w, w.ada, w.cy)
+    with _db(w) as db:
+        assert _status(chat.rename, db, _me(db, w.ada), cid, "x")[0] == 400
+
+
+def test_delete_chat_for_me_hides_the_past_until_someone_writes_again(room):
+    w = room
+    cid, _ = _direct(w, w.ada, w.bob)
+    _say(w, w.ada, cid, "old")
+    with _db(w) as db:
+        chat.clear_for_me(db, _me(db, w.bob), cid)
+    assert _list(w, w.bob) == [] and _texts(w, w.bob, cid) == []
+    assert _texts(w, w.ada, cid) == ["old"]
+    _say(w, w.ada, cid, "new")
+    assert [c["title"] for c in _list(w, w.bob)] == ["ada"]
+    assert _texts(w, w.bob, cid) == ["new"] and _list(w, w.bob)[0]["unread"] == 1
+
+
+# --------------------------------------------------------------------------- live and retention
+
+def test_a_chat_nudge_reaches_its_own_account_only_and_carries_no_text(room, monkeypatch):
+    import json
+    from app.api import api_server as api
+    w = room
+    sent = []
+    monkeypatch.setattr(api, "_guarded_publish_many", lambda channel, frames: sent.extend((channel, f) for f in frames))
+    cid, _ = _direct(w, w.ada, w.bob)
+    chat.nudge([w.bob, w.ada], cid, "message", seq=5, actor=w.ada, message_id=uuid.uuid4())
+    assert [c for c, _ in sent] == [socket_frames.EVENTS_CHANNEL] * 2
+    data = json.loads(sent[0][1])
+    assert data["event"]["type"] == "chat" and data["event"]["owner_user_id"] == str(w.bob)
+    bob = socket_frames.Viewer(str(w.bob), False, False)
+    frame = socket_frames.frame_for(bob, socket_frames.EVENTS_CHANNEL, dict(data, text="smuggled"))
+    assert frame == {"event": {"type": "chat", "chat_event": "message", "conversation_id": str(cid), "seq": 5,
+                               "actor_id": str(w.ada), "message_id": data["event"]["message_id"],
+                               "owner_user_id": str(w.bob)}}
+    data["event"]["text"] = "smuggled"
+    assert "text" not in socket_frames.frame_for(bob, socket_frames.EVENTS_CHANNEL, data)["event"]
+    ada = socket_frames.Viewer(str(w.ada), False, False)
+    assert socket_frames.frame_for(ada, socket_frames.EVENTS_CHANNEL, data) is None
+    temp = socket_frames.Viewer(str(w.bob), True, False)
+    assert socket_frames.frame_for(temp, socket_frames.EVENTS_CHANNEL, data) is None
+    data["event"]["chat_event"] = "anything"
+    assert socket_frames.frame_for(bob, socket_frames.EVENTS_CHANNEL, data) is None
+    sent.clear()
+    chat.nudge([w.bob], cid, "anything")
+    assert sent == []                                         # nothing anyone could receive is published
+
+
+def test_the_retention_job_deletes_old_messages_and_none_while_the_window_is_unknown(room, monkeypatch):
+    from app.core import retention
+    w = room
+    cid, _ = _direct(w, w.ada, w.bob)
+    old = _say(w, w.ada, cid, "old")
+    _say(w, w.ada, cid, "new")
+    with w.engine.begin() as c:
+        t = w.md.tables["chat_messages"]
+        c.execute(t.update().where(t.c.id == old).values(created_at=datetime.utcnow() - timedelta(days=40)))
+    job = [j for j in retention.JOBS if j.name == "chat_messages"][0]
+    assert job.held is True                                       # a legal hold's switch stops it
+
+    def run():
+        job.run(retention.Pass(w.factory, batch_rows=100))
+
+    w.set(RETENTION_DAYS=30)
+    monkeypatch.setattr(cs, "_chain_days", lambda: None)
+    assert cs.retention_days() is None
+    run()
+    assert _texts(w, w.bob, cid) == ["old", "new"]                # the chain cannot say: nothing deleted
+    monkeypatch.setattr(cs, "_chain_days", lambda: 60)
+    assert cs.retention_days() == 60                              # whichever keeps longer
+    run()
+    assert _texts(w, w.bob, cid) == ["old", "new"]
+    monkeypatch.setattr(cs, "_chain_days", lambda: 10)
+    assert cs.retention_days() == 30
+    run()
+    assert _texts(w, w.bob, cid) == ["new"]
+    w.set(RETENTION_DAYS=0)
+    assert cs.retention_days() == 0
+
+
+# --------------------------------------------------------------------------- the main vault
+
+def test_the_main_vault_is_made_once_named_after_its_owner_with_two_fixed_folders(room, monkeypatch):
+    from app.core import default_vault as dv
+    w = room
+    with _db(w) as db:
+        made = dv.ensure(db, _me(db, w.ada))
+        db.commit()
+    with _db(w) as db:
+        again = dv.ensure(db, _me(db, w.ada))
+    assert made.vault_id == again.vault_id
+    vault = _rows(w, "vaults", id=made.vault_id)[0]
+    assert vault["owner_id"] == w.ada and vault["type"] == "standard"
+    with _db(w) as db:
+        assert dv.vault_name(db, _me(db, w.ada)) == "Ada Vault"
+        roles = dv.system_roles(db, [made.shared_folder_id, made.downloads_folder_id])
+        assert roles == {str(made.shared_folder_id): "shared", str(made.downloads_folder_id): "downloads"} or \
+            roles == {made.shared_folder_id: "shared", made.downloads_folder_id: "downloads"}
+        assert dv.refusal_for_folder(db, made.shared_folder_id) == dv.FOLDER_REFUSAL.format(name="Shared")
+        assert dv.refusal_for_vault_delete(db, made.vault_id) == dv.VAULT_REFUSAL
+        assert dv.is_default_vault(db, made.vault_id)
+    from app.core import account_limits
+    with _db(w) as db:
+        assert account_limits.owned_vaults(db, w.ada) == 0          # not counted against the owner's vault limit
+
+
+# --------------------------------------------------------------------------- hardening
+
+def test_system_lines_keep_ids_and_read_names_as_they_are_now(room):
+    w = room
+    gid = _group(w, w.ada, "Plans", [w.bob])
+    with _db(w) as db:
+        chat.add_members(db, _me(db, w.ada), gid, [w.cy])
+    raw = [chat.unseal(r["id"], r["enc_body"], "body") for r in _rows(w, "chat_messages", conversation_id=gid)
+           if r["kind"] == "system"]
+    assert raw and all("cy" not in body and "bob" not in body for body in raw)   # ids only, no username kept
+    added = [x for x in _page(w, w.bob, gid)["messages"] if x["kind"] == "system"
+             and x["system"]["event"] == "added"][-1]
+    assert added["system"]["actor_name"] == "ada"
+    assert added["system"]["targets"] == [{"id": str(w.cy), "username": "cy"}]
+    with w.engine.begin() as c:                                   # cy's account renamed: the line reads the name now
+        t = w.md.tables["users"]
+        c.execute(t.update().where(t.c.id == w.cy).values(username="cy2"))
+    added = [x for x in _page(w, w.bob, gid)["messages"] if x["kind"] == "system"
+             and x["system"]["event"] == "added"][-1]
+    assert added["system"]["targets"][0]["username"] == "cy2"
+
+
+def test_text_loses_direction_overrides_and_keeps_emoji_joiners():
+    family = "\U0001F468‍\U0001F469‍\U0001F467"
+    assert chat.clean_text("invoice‮fdp.exe", limit=100) == "invoicefdp.exe"
+    assert chat.clean_text("a⁦b⁩c­x﻿", limit=100) == "abcx"
+    assert chat.clean_text(f"hi {family}", limit=100) == f"hi {family}"
+    assert chat.clean_text("שלום‏ world", limit=100) == "שלום‏ world"
+    assert chat.clean_text("a\x85b\x9bc", limit=100) == "abc"                       # C1 controls
+    assert chat.clean_title("Q4‮ audit") == "Q4 audit"
+
+
+def test_hiding_a_message_twice_is_hiding_it(room):
+    w = room
+    cid, _ = _direct(w, w.ada, w.bob)
+    mid = _say(w, w.ada, cid, "once")
+    with _db(w) as db:
+        chat.delete(db, _me(db, w.bob), mid, "me")
+    with _db(w) as db:                                            # asked again: a message they no longer see
+        assert _status(chat.delete, db, _me(db, w.bob), mid, "me")[0] == 404
+    assert _texts(w, w.bob, cid) == []
+    assert len(_rows(w, "chat_message_hides", message_id=mid)) == 1
+
+
+def _files_on(w, monkeypatch):
+    monkeypatch.setattr(chat, "_sharing_on", lambda db: True)
+
+
+def test_files_are_refused_to_an_account_that_may_not_download(room, monkeypatch):
+    w = room
+    _files_on(w, monkeypatch)
+    cid, _ = _direct(w, w.ada, w.bob)
+    w.denied.add("FILE_DOWNLOAD")
+    with _db(w) as db:
+        status, detail = _status(chat.post, db, _me(db, w.ada), cid, "here", files=[(uuid.uuid4(), uuid.uuid4())])
+    assert status == 403 and "download" in detail
+    assert _texts(w, w.bob, cid) == []                              # nothing written
+
+
+def test_a_message_asks_for_a_bounded_number_of_copies(room, monkeypatch):
+    w = room
+    _files_on(w, monkeypatch)
+    for other in (w.bob, w.cy, w.dee):
+        _befriend(w, w.ada, other)                                # people who take files from ada
+    gid = _group(w, w.ada, "Many", [w.bob, w.cy, w.dee])
+    monkeypatch.setattr(chat, "MAX_COPIES_PER_MESSAGE", 5)
+    files = [(uuid.uuid4(), uuid.uuid4()), (uuid.uuid4(), uuid.uuid4())]     # 2 files x 3 people = 6 copies
+    with _db(w) as db:
+        status, detail = _status(chat.post, db, _me(db, w.ada), gid, "", files=files)
+    assert status == 400 and "at most 5 copies" in detail
+
+
+def test_a_copy_goes_only_while_the_send_stands(room):
+    w = room
+    gid = _group(w, w.ada, "Files", [w.bob, w.cy])
+    mid = _say(w, w.ada, gid, "x")
+    with _db(w) as db:
+        msg = db.query(m.ChatMessage).filter(m.ChatMessage.id == mid).one()
+        assert chat._still_sending(db, msg, _me(db, w.ada), w.bob)
+        chat.remove_member(db, _me(db, w.ada), gid, w.bob)
+    with _db(w) as db:
+        msg = db.query(m.ChatMessage).filter(m.ChatMessage.id == mid).one()
+        assert not chat._still_sending(db, msg, _me(db, w.ada), w.bob)    # removed meanwhile
+        assert chat._still_sending(db, msg, _me(db, w.ada), w.cy)
+    with w.engine.begin() as c:
+        t = w.md.tables["users"]
+        c.execute(t.update().where(t.c.id == w.ada).values(is_active=False))
+    with _db(w) as db:
+        msg = db.query(m.ChatMessage).filter(m.ChatMessage.id == mid).one()
+        assert not chat._still_sending(db, msg, _me(db, w.ada), w.cy)     # the sender suspended
+
+
+def test_delivery_runs_in_workers_of_its_own(monkeypatch):
+    import threading
+    seen = []
+    done = threading.Event()
+    monkeypatch.setattr(chat, "deliver_pending", lambda ids: [f"c-{i}" for i in ids])
+
+    def changed(cid):
+        seen.append((cid, threading.current_thread().name))
+        if len(seen) == 2:
+            done.set()
+    chat.deliver_later([1, 2], changed)
+    assert done.wait(5)
+    assert [c for c, _ in seen] == ["c-1", "c-2"]
+    assert all(name.startswith("chat-delivery-") for _, name in seen)
+
+
+def test_an_attachment_opens_only_from_a_message_its_holder_sees(room):
+    w = room
+    cid, _ = _direct(w, w.ada, w.bob)
+    mid = _say(w, w.ada, cid, "with a file")
+    aid = uuid.uuid4()
+    _insert(w, "chat_attachments", id=aid, message_id=mid, holder_id=w.bob, size_bytes=1, state="failed",
+            position=0, reason="no_room")
+    with _db(w) as db:
+        assert chat.open_attachment(db, _me(db, w.bob), aid)["state"] == "failed"
+        chat.delete(db, _me(db, w.bob), mid, "me")
+    with _db(w) as db:
+        assert _status(chat.open_attachment, db, _me(db, w.bob), aid)[0] == 404
+
+
+def test_only_internal_accounts_that_may_create_vaults_get_a_main_vault(room):
+    from app.core import default_vault as dv
+    w = room
+    with _db(w) as db:
+        assert dv.may_have_one(db, _me(db, w.ada))
+        assert not dv.may_have_one(db, _me(db, w.eve))              # external
+        assert not dv.may_have_one(db, _me(db, w.sid))              # suspended
+        with pytest.raises(dv.Unavailable) as e:
+            dv.ensure(db, _me(db, w.eve))
+        assert e.value.reason == dv.NOT_ALLOWED
+    w.denied.add("VAULT_CREATE")
+    with _db(w) as db:
+        assert not dv.may_have_one(db, _me(db, w.bob))
+        with pytest.raises(dv.Unavailable):
+            dv.ensure(db, _me(db, w.bob))
+    assert _rows(w, "default_vaults") == []
