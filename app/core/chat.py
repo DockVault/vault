@@ -233,16 +233,21 @@ def unseal(row_id, token: Optional[str], field: str) -> Optional[str]:
         return None
 
 
-# Formatting characters kept: the joiners that build emoji and the scripts that need them, and the marks that set a
-# line's direction. The overrides and isolates (which can show "exe.pdf" for "fdp.exe") and the rest are removed.
-_KEPT_FORMAT = {"\u200c", "\u200d", "\u200e", "\u200f"}
+# Removed from what people write: control characters (but new lines and tabs), the embeddings, overrides and isolates
+# that reorder a line (which can show "exe.pdf" for "fdp.exe"), the invisible characters that hide or split words
+# (zero-width space, word joiner, byte-order mark, the interlinear annotation marks), lone surrogates and the line and
+# paragraph separators. Everything else stays: the joiners and tags emoji are built from, the marks that set a line's
+# direction (LRM, RLM, the Arabic letter mark), and characters newer than this server's Unicode tables.
+_HIDDEN = frozenset(
+    [chr(c) for c in range(0x202A, 0x202F)] + [chr(c) for c in range(0x2066, 0x206A)]
+    + ["\u200b", "\u2060", "\ufeff", "\u180e", "\ufff9", "\ufffa", "\ufffb", "\u2028", "\u2029"])
 
 
 def _shown(ch) -> bool:
     import unicodedata
-    if ch in _KEPT_FORMAT:
-        return True
-    return unicodedata.category(ch) not in ("Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp")
+    if ch in _HIDDEN:
+        return False
+    return unicodedata.category(ch) not in ("Cc", "Cs")
 
 
 def clean_text(text, *, limit: int) -> str:
@@ -727,8 +732,7 @@ def messages_out(db, me, rows) -> list:
             if r.id in hidden or r.seq <= floors.get(r.conversation_id, 1 << 62):
                 continue
             replies[r.id] = r
-    rnames = _usernames(db, list({r.sender_id for r in replies.values() if r.sender_id}))
-    names.update(rnames)
+    names.update(_names_for(db, list(replies.values())))
     out = []
     for m in rows:
         d = message_dict(m, names, files.get(m.id, []))
@@ -831,6 +835,17 @@ def post(db, me, conversation_id, text, *, client_id=None, reply_to=None, files=
             raise
         return Posted(done, conv, False, [])
     return Posted(msg, conv, True, pending)
+
+
+def already_written(db, me, conversation_id, client_id):
+    """The message ``me`` already wrote in the conversation with ``client_id`` (a retry), or None. Refused (404) for a
+    conversation ``me`` is not in."""
+    from app.core.models import ChatMessage
+    conv, _ = membership(db, conversation_id, me.id)
+    if not isinstance(client_id, str) or not CLIENT_ID.fullmatch(client_id):
+        return None
+    return (db.query(ChatMessage).filter(ChatMessage.conversation_id == conv.id, ChatMessage.sender_id == me.id,
+                                         ChatMessage.client_id == client_id).first())
 
 
 def _still_reachable(db, me, conversation_id) -> None:
@@ -943,9 +958,7 @@ def _check_files(db, me, conv, files, passwords) -> list:
         raise ChatError(400, f"A message carries at most {most} files.")
     others = [i for i in member_ids(db, conv.id) if str(i) != str(me.id)]
     _refuse_strangers_for_files(db, me, others)
-    if len(files) * len(others) > MAX_COPIES_PER_MESSAGE:
-        raise ChatError(400, f"A message makes at most {MAX_COPIES_PER_MESSAGE} copies (files times the people who "
-                             f"get them). Send fewer files, or send them to fewer people.")
+    _refuse_too_many_copies([Source(None, None, "", None, 0)] * len(files), others)
     service = VaultService(db, PermissionService(db))
     seen = set()
     out = []
@@ -974,10 +987,18 @@ def _check_files(db, me, conv, files, passwords) -> list:
             raise ChatError(403, "You may not send one of the files you picked.")
         out.append(Source(vault_id, file_id, f.original_name or f.name or "file", f.mime_type,
                           int(f.size_bytes or 0)))
-    if sum(s.size for s in out) * len(others) > MAX_COPY_BYTES_PER_MESSAGE:
+    _refuse_too_many_copies(out, others)
+    return out
+
+
+def _refuse_too_many_copies(sources, others) -> None:
+    """At most MAX_COPIES_PER_MESSAGE copies (files times recipients) and MAX_COPY_BYTES_PER_MESSAGE of them."""
+    if len(sources) * len(others) > MAX_COPIES_PER_MESSAGE:
+        raise ChatError(400, f"A message makes at most {MAX_COPIES_PER_MESSAGE} copies (files times the people who "
+                             f"get them). Send fewer files, or send them to fewer people.")
+    if sum(s.size for s in sources) * len(others) > MAX_COPY_BYTES_PER_MESSAGE:
         raise ChatError(400, "These files are too large to send to this many people at once. Send fewer files, or "
                              "send them to fewer people.")
-    return out
 
 
 def _refuse_strangers_for_files(db, me, others) -> None:
@@ -1016,6 +1037,7 @@ def _write_attachment_rows(db, me, conv, msg, sources) -> list:
     # checked is asked the same question first.
     others = [i for i in member_ids(db, conv.id) if str(i) != str(me.id)]
     _refuse_strangers_for_files(db, me, others)
+    _refuse_too_many_copies(sources, others)
     pending = []
     for pos, src in enumerate(sources):
         row = ChatAttachment(id=uuid.uuid4(), message_id=msg.id, holder_id=me.id, vault_id=src.vault_id,
@@ -1151,6 +1173,9 @@ def _deliver_one(db, aid):
         return _fail(db, aid, "no_room")
     # The copy is written. Its row, locked, decides whether it stays: the message deleted for everyone meanwhile
     # (which removes the rows), the recipient removed or the sender no longer able to send, and the copy goes again.
+    # The conversation's lock first (as post, add_members and remove_member take it), so a removal is either seen
+    # here or waits until this copy's row is written.
+    _lock(db, msg.conversation_id)
     row = (db.query(ChatAttachment).filter(ChatAttachment.id == aid, ChatAttachment.state == "pending")
            .with_for_update().first())
     msg = db.query(ChatMessage).filter(ChatMessage.id == row.message_id).first() if row is not None else None

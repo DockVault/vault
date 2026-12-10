@@ -544,13 +544,20 @@ def test_system_lines_keep_ids_and_read_names_as_they_are_now(room):
 
 
 def test_text_loses_direction_overrides_and_keeps_emoji_joiners():
-    family = "\U0001F468‍\U0001F469‍\U0001F467"
-    assert chat.clean_text("invoice‮fdp.exe", limit=100) == "invoicefdp.exe"
-    assert chat.clean_text("a⁦b⁩c­x﻿", limit=100) == "abcx"
+    zwj = "\u200d"
+    family = "\U0001F468" + zwj + "\U0001F469" + zwj + "\U0001F467"
+    assert chat.clean_text("invoice\u202efdp.exe", limit=100) == "invoicefdp.exe"         # an override
+    assert chat.clean_text("a\u2066b\u2069c\u200bx\ufeff", limit=100) == "abcx"         # isolates, hidden
     assert chat.clean_text(f"hi {family}", limit=100) == f"hi {family}"
-    assert chat.clean_text("שלום‏ world", limit=100) == "שלום‏ world"
-    assert chat.clean_text("a\x85b\x9bc", limit=100) == "abc"                       # C1 controls
-    assert chat.clean_title("Q4‮ audit") == "Q4 audit"
+    rtl = "\u05e9\u05dc\u05d5\u05dd\u200f world"
+    assert chat.clean_text(rtl, limit=100) == rtl                                        # a direction mark
+    england = "\U0001F3F4\U000E0067\U000E0062\U000E0065\U000E006E\U000E0067\U000E007F"
+    assert chat.clean_text(england, limit=100) == england                                # tags kept
+    assert chat.clean_text("\u0627\u061c1", limit=100) == "\u0627\u061c1"                    # Arabic letter mark
+    assert chat.clean_text("new \U0001FAEA", limit=100) == "new \U0001FAEA"                # newer than the tables
+    assert chat.clean_text("co\u00adop", limit=100) == "co\u00adop"                    # soft hyphen kept
+    assert chat.clean_text("a\x85b\x9bc", limit=100) == "abc"                                # C1 controls
+    assert chat.clean_title("Q4\u202e audit") == "Q4 audit"
 
 
 def test_hiding_a_message_twice_is_hiding_it(room):

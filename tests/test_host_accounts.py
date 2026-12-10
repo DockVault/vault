@@ -776,7 +776,9 @@ def test_delete_person_without_with_data_is_refused(world, capsys):
 # --------------------------------------------------------------------------- the vaults' rows, at once
 
 # What a table needs beyond what _a_row gives it (a check constraint names the values it takes).
-_ROW_NEEDS = {"vault_key_proofs": {"source": "create"}}
+_ROW_NEEDS = {"vault_key_proofs": {"source": "create"}, "system_folders": {"role": "shared"},
+              "chat_attachments": {"state": "delivered"}, "chat_conversations": {"kind": "group"},
+              "chat_members": {"place": "member"}, "chat_messages": {"kind": "text"}}
 _TARGETS = ("vaults", "files", "folders")
 
 
@@ -863,7 +865,20 @@ def test_the_rows_deleted_at_once_are_the_rows_the_orms_cascades_delete(world, t
     at_once.dispose()
     assert by_statements == by_orm
     assert by_orm["vaults"] == before["vaults"] - 1 and by_orm["files"] == before["files"] - 2
-    assert all(by_orm[name] < before[name] for name in children), "every child of the deleted vault went"
+    # A table whose every reference to a vault, folder or file is ON DELETE SET NULL keeps its rows (a chat
+    # attachment stays in its message, shown as no longer available) with those references cleared.
+    nulled = {t.name for t in world.md.sorted_tables if t.name in children
+              and all(fk.ondelete == "SET NULL" for fk in t.foreign_keys if fk.column.table.name in _TARGETS)}
+    assert all(by_orm[name] < before[name] for name in children if name not in nulled), \
+        "every child of the deleted vault went"
+    with world.engine.connect() as c:
+        for name in nulled:
+            table = world.md.tables[name]
+            for fk in [fk for fk in table.foreign_keys if fk.column.table.name == "vaults"]:
+                left = c.execute(sa.select(sa.func.count()).select_from(table)
+                                 .where(fk.parent == vaults["goes"])).scalar()
+                assert left == 0, (name, fk.parent.name)
+            assert by_orm[name] == before[name], name
 
 
 def _case(w, auditor, *, status="active", number="C-2026-0001"):

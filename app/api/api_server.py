@@ -15936,8 +15936,11 @@ async def delete_user(
         if keeping is not None:
             hold_refusals.record(db, current_user, hold_refusals.VAULT, keeping, vault_id=main_id)
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=hold_refusals.vault_text(keeping))
+        # Only a case that covers the main vault refuses here: one about the person alone does not stop this
+        # deletion, with or without a main vault (as before main vaults).
         in_the_way = case_in_the_way(db, user.id, [main_id])
-        if in_the_way is not None and in_the_way[0] == IN_A_CASE:
+        if (in_the_way is not None and in_the_way[0] == IN_A_CASE
+                and case_in_the_way(db, user.id, []) is None):
             db.rollback()
             raise HTTPException(status_code=status.HTTP_409_CONFLICT,
                                 detail=IN_A_CASE.format(name=user.username, case=_case_name(in_the_way[1]),
@@ -15992,6 +15995,7 @@ async def delete_user(
             db.add(AuditLogger(db).build_row(action="vault_deleted", status="success", user=current_user,
                                              resource_type="vault", resource_id=str(main_id),
                                              details={"main_vault": True, "with_account": str(user_id)}))
+            # Its statements run now: the vaults trigger refuses here a hold placed after the checks above.
             main_service.delete_vaults_rows_at_once([main_id], current_user)
         db.delete(user)
         db.commit()
@@ -16003,6 +16007,13 @@ async def delete_user(
     except Exception as exc:
         db.rollback()
         if main_id is not None and hold_refusals.is_trigger_refusal(exc):
+            # Recorded under the case that holds it, as the vault's own deletion records a refusal.
+            try:
+                keeping = hold_refusals.vault_keeping(db, main_id)
+                hold_refusals.record(db, current_user, hold_refusals.VAULT, keeping or hold_refusals.Keeping(),
+                                     vault_id=main_id)
+            except Exception:  # noqa: BLE001 -- the refusal stands without its record
+                db.rollback()
             raise HTTPException(status_code=status.HTTP_409_CONFLICT,
                                 detail="A legal hold placed meanwhile keeps this person's main vault: nothing was "
                                        "deleted.")

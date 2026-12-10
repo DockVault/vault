@@ -328,6 +328,15 @@ def send_message(conversation_id: uuid.UUID, body: NewMessage, request: Request,
     password), each other member gets a copy in their main vault's Shared folder, made just after the answer. A
     retry with the same ``client_id`` answers the message already written."""
     _ready(current_user)
+    if body.client_id:
+        # A retry of a message already written (its answer lost) is answered with it, before any charge or second
+        # factor: it sends nothing new.
+        try:
+            done = chat.already_written(db, current_user, conversation_id, body.client_id)
+        except chat.ChatError as exc:
+            _raise(exc)
+        if done is not None:
+            return {"message": chat.messages_out(db, current_user, [done])[0], "made": False}
     _charge(current_user, chat.SEND_LIMIT)
     if body.files:
         _charge(current_user, chat.FILES_LIMIT)
