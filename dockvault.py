@@ -1184,9 +1184,9 @@ def crypto_policy_status_lines(env):
         taken = value.lower() in _CRYPTO_FALSE if choices == ("false",) else value in choices
         if not taken:
             lines.append(("%s=%s in .env is not a value this release takes (%s): the vault refuses to start with "
-                          "it." % (name, value, ", ".join(choices)), "red"))
+                          "it." % (name, server_text(value), ", ".join(choices)), "red"))
     lines.append(("set in .env: %s. Checked and reported only in this release: they take effect with the "
-                  "post-quantum writer." % ", ".join("%s=%s" % pair for pair in named), "grey"))
+                  "post-quantum writer." % ", ".join("%s=%s" % (n, server_text(v)) for n, v in named), "grey"))
     return lines
 
 
@@ -1424,10 +1424,6 @@ def build_env_lines(cfg):
     for _cfg_key, _env_name, _default in CONTAINER_LOG_ENV_KEYS:
         if str(cfg.get(_cfg_key) or "").strip() not in ("", _default):
             bare(_env_name, str(cfg[_cfg_key]).strip())
-    # And the crypto policy, same rule.
-    for _cfg_key, _env_name, _default in CRYPTO_ENV_KEYS:
-        if str(cfg.get(_cfg_key) or "").strip() not in ("", _default):
-            bare(_env_name, str(cfg[_cfg_key]).strip())
     # A dedicated pepper for account-invitation token hashes. Always written so invitation hashes are
     # decoupled from the JWT secret (the app falls back to the JWT secret only when this is absent).
     if cfg.get("invite_token_pepper"):
@@ -1440,6 +1436,10 @@ def build_env_lines(cfg):
     # generated derives the chain's key from ENCRYPTION_KEY until one is added here.
     if cfg.get("audit_chain_key"):
         bare("AUDIT_CHAIN_KEY", "'%s'" % cfg["audit_chain_key"])
+    # And the crypto policy, written only when a value differs from the vault's default.
+    for _cfg_key, _env_name, _default in CRYPTO_ENV_KEYS:
+        if str(cfg.get(_cfg_key) or "").strip() not in ("", _default):
+            bare(_env_name, str(cfg[_cfg_key]).strip())
     return lines
 
 
@@ -3296,9 +3296,6 @@ def new_set_config(current_env, new_prefix, new_id):
            for cfg_key, env_name, _default in ADMIN_SURFACE_ENV_KEYS},
         # And the port on this host the administration on demand is published on.
         "admin_host_port": (current_env.get("ADMIN_HOST_PORT") or "").strip() or None,
-        # And the crypto policy.
-        **{cfg_key: (current_env.get(env_name) or "").strip() or None
-           for cfg_key, env_name, _default in CRYPTO_ENV_KEYS},
         "invite_token_pepper": (current_env.get("INVITE_TOKEN_PEPPER") or "").strip() or gen_hex(32),
         # A new set is new data: its audit fingerprints get a key of their own, and so does its audit chain.
         "audit_fingerprint_key": gen_hex(32),
@@ -3337,6 +3334,9 @@ def new_set_config(current_env, new_prefix, new_id):
            if str(current_env.get(name) or "").strip()},
         # And the certificate authorities of a single sign-on provider inside the network.
         "sso_ca_bundle": (current_env.get("SSO_CA_BUNDLE") or "").strip() or None,
+        # And the crypto policy.
+        **{cfg_key: (current_env.get(env_name) or "").strip() or None
+           for cfg_key, env_name, _default in CRYPTO_ENV_KEYS},
     }
     return cfg
 
@@ -12701,12 +12701,6 @@ def build_parser():
     cs.add_argument("--target", dest="target", help="downgrade-blockers: the version to go back to (X.Y.Z)")
     cs.add_argument("--non-interactive", dest="non_interactive", action="store_true", help="use flags, never prompt")
 
-    cr = parsers["crypto"]
-    cr.add_argument("crypto_action", nargs="?", default="inventory", choices=("inventory",),
-                    help="inventory (the default): stored keys by suite and kind, and the crypto providers in use")
-    cr.add_argument("--json", dest="json", action="store_true",
-                    help="the inventory as JSON, with its schema_version, instead of text")
-
     au = parsers["audit"]
     au.add_argument("audit_action", nargs="?", default="verify",
                     choices=("verify", "acknowledge", "rekey", "after-record", "accept-database-head",
@@ -12796,6 +12790,12 @@ def build_parser():
                                  help="also seal .env into .env.enc after removing the containers")
     parsers["down"].add_argument("--yes", dest="yes", action="store_true",
                                  help="skip the confirmation prompt (required to remove containers non-interactively)")
+
+    cr = parsers["crypto"]
+    cr.add_argument("crypto_action", nargs="?", default="inventory", choices=("inventory",),
+                    help="inventory (the default): stored keys by suite and kind, and the crypto providers in use")
+    cr.add_argument("--json", dest="json", action="store_true",
+                    help="the inventory as JSON, with its schema_version, instead of text")
     return p
 
 

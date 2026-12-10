@@ -156,14 +156,7 @@ REFUSED = [
     (cp.ALLOWED_SUITES, "default,dv-jwt-hs256", "default stands alone"),
     (cp.ALLOWED_SUITES, ALL_ALLOWED + ",dv-nothing", "dv-nothing is not a suite of the registry"),
     (cp.ALLOWED_SUITES, ALL_ALLOWED + ",dv-jwt-hs384", "names dv-jwt-hs384 twice"),
-    (cp.ALLOWED_SUITES, ALL_ALLOWED + ",dv-wrap-direct-p384-aeskw-v1",
-     "dv-wrap-direct-p384-aeskw-v1 is legacy-read-only"),
-    (cp.ALLOWED_SUITES, ALL_ALLOWED + ",dv-wrap-direct-mlkem1024-p384-v3",
-     "dv-wrap-direct-mlkem1024-p384-v3 is reserved"),
-    (cp.ALLOWED_SUITES, ALL_ALLOWED.replace("dv-jwt-hs256,", ""), "leaves out dv-jwt-hs256"),
     (cp.PREFERRED_WRAP_SUITE, "p384-v9", "must name a wrap level of the registry: p384-v1, p384-v2"),
-    (cp.PREFERRED_WRAP_SUITE, "p384-v1", "holds dv-wrap-direct-default-label, which is legacy-read-only"),
-    (cp.PREFERRED_WRAP_SUITE, "mlkem1024-p384-v3", "holds dv-wrap-direct-mlkem1024-p384-v3, which is reserved"),
     (cp.MIN_WRAP_SUITE, "P384-V2", "must name a wrap level"),
     (cp.REQUIRE_PQ_FOR_NEW_VAULTS, True, "no post-quantum wrap level is usable"),
     (cp.REWRAP, "on-unlock", "can only be off: this release has no re-wrap job"),
@@ -174,7 +167,6 @@ REFUSED = [
     (cp.REQUIRED_KEY_SUITES, "dv-key-p384,dv-key-p384", "names dv-key-p384 twice"),
     (cp.REQUIRED_KEY_SUITES, "dv-key-p384,dv-wrap-direct-p384-gcm-v2", "is not a key type of the registry"),
     (cp.REQUIRED_KEY_SUITES, "dv-key-p384,dv-key-pure-mlkem768", "dv-key-pure-mlkem768 is reserved"),
-    (cp.ENVELOPE_KDF_COST, 599999, "must be at least 600000, the registry's floor"),
     (cp.ENVELOPE_KDF_COST, 10_000_001, "must be at most 10000000"),
     (cp.ENVELOPE_KDF_COST, True, "must be a whole number"),
     (cp.PQ_EXPERIMENTAL, "allow", "needs the version-2 private-key envelope's writer and signed key bundles"),
@@ -212,13 +204,68 @@ def test_a_value_the_policy_takes_starts(env, key, value):
     assert _crypto_problems() == []
 
 
+# Values valid on their own that do not match this build's registry: said at the start, refused only once the policy
+# is in effect (a later release's registry must not stop an upgrade over a setting that changes nothing).
+MISMATCHED = [
+    (cp.ALLOWED_SUITES, ALL_ALLOWED + ",dv-wrap-direct-p384-aeskw-v1",
+     "dv-wrap-direct-p384-aeskw-v1 is legacy-read-only"),
+    (cp.ALLOWED_SUITES, ALL_ALLOWED + ",dv-wrap-direct-mlkem1024-p384-v3",
+     "dv-wrap-direct-mlkem1024-p384-v3 is reserved"),
+    (cp.ALLOWED_SUITES, ALL_ALLOWED.replace("dv-jwt-hs256,", ""), "leaves out dv-jwt-hs256"),
+    (cp.PREFERRED_WRAP_SUITE, "p384-v1", "holds dv-wrap-direct-default-label, which is legacy-read-only"),
+    (cp.PREFERRED_WRAP_SUITE, "mlkem1024-p384-v3", "holds dv-wrap-direct-mlkem1024-p384-v3, which is reserved"),
+    (cp.ENVELOPE_KDF_COST, 599999, "must be at least 600000, the registry's floor"),
+]
+
+
+@pytest.mark.parametrize("key,value,why", MISMATCHED)
+def test_a_value_that_no_longer_matches_the_registry_is_said_at_the_start_and_refused_only_in_effect(
+        env, monkeypatch, key, value, why):
+    spec = reg.spec_for(key)
+    setattr(env, key, value)
+    if key == cp.PREFERRED_WRAP_SUITE:
+        env.crypto_min_wrap_suite = value                               # the floor never above the preferred level
+    assert _refused(key, value) == "" and _crypto_problems() == []
+    assert [n for n in reg.notices(env) if why in n and "reported only" in n], reg.notices(env)
+    assert [m for m in cp.mismatches({key: reg._from_env(spec, value)}) if why in m]
+    monkeypatch.setattr(cp, "IN_EFFECT", True)
+    assert why in _refused(key, value)
+    assert [p for p in _crypto_problems() if p.startswith(f"{key.upper()} is not valid (") and why in p]
+    assert reg.notices(env) == []
+
+
 def test_an_explicit_list_that_leaves_out_a_suite_this_build_writes_names_the_suite_and_the_env_line(env):
-    """An upgrade whose build writes a suite an explicit list leaves out stops the start, and says what to add where."""
+    """An upgrade whose build writes a suite an explicit list leaves out says so at the start, and what to add where;
+    it starts."""
     env.crypto_allowed_suites = ALL_ALLOWED.replace("dv-jwt-hs256,", "")
-    assert _crypto_problems() == [
-        "CRYPTO_ALLOWED_SUITES is not valid (crypto_allowed_suites leaves out dv-jwt-hs256, which this build writes "
-        "for session-token: a writer would have no suite of its own to choose. Add dv-jwt-hs256 to "
-        "CRYPTO_ALLOWED_SUITES in .env, or set it to default)"]
+    assert _crypto_problems() == []
+    assert reg.notices(env) == [
+        "crypto_allowed_suites leaves out dv-jwt-hs256, which this build writes for session-token: a writer would "
+        "have no suite of its own to choose. Add dv-jwt-hs256 to CRYPTO_ALLOWED_SUITES in .env, or set it to default "
+        "(reported only in this release: nothing reads the crypto policy yet)"]
+
+
+def test_a_later_registry_that_adds_a_preferred_suite_or_raises_the_floor_does_not_stop_the_start(env, monkeypatch):
+    """Today's explicit values, read by a build whose registry moved on: each said, none refused."""
+    env.crypto_allowed_suites = ALL_ALLOWED
+    env.crypto_required_key_suites = "dv-key-p384"
+    env.crypto_envelope_kdf_cost = 600000
+    monkeypatch.setattr(cp, "REGISTRY", _dummy_registry())
+    monkeypatch.setattr(cp, "default_key_suites", lambda: ("dv-key-p384", DUMMY_KEY["name"]))
+    monkeypatch.setattr(cp, "kdf_writer_floor", lambda: 700000)
+    assert _crypto_problems() == []
+    said = " ".join(reg.notices(env))
+    assert f"leaves out {DUMMY_KEY['name']}" in said and "must be at least 700000" in said
+    assert [m for m in cp.report()["mismatches"] if "must be at least 700000" in m]
+    monkeypatch.setattr(cp, "IN_EFFECT", True)
+    refused = " ".join(_crypto_problems())
+    assert f"leaves out {DUMMY_KEY['name']}" in refused and "must be at least 700000" in refused
+
+
+def test_the_configured_work_factor_default_is_the_registrys_floor():
+    """A registry that raises the floor is a change to config.py, .env.example and dockvault.py in the same build."""
+    assert Settings.model_fields[cp.ENVELOPE_KDF_COST].default == cp.kdf_writer_floor() == reg.spec_for(
+        cp.ENVELOPE_KDF_COST).default
 
 
 def test_a_floor_above_the_preferred_level_is_refused_together(env):
@@ -264,12 +311,17 @@ def test_a_suite_and_a_wrap_level_added_to_the_registry_are_taken_with_no_change
     assert cp.pq_level_usable() and _refused(cp.REQUIRE_PQ_FOR_NEW_VAULTS, True) == ""
     # An allowed list without its suite leaves the preferred level with a suite no writer may write.
     env.crypto_allowed_suites = ",".join(n for n in cp.default_allowed() if n != DUMMY_WRAP["name"])
-    assert _crypto_problems() == [f"CRYPTO_PREFERRED_WRAP_SUITE (dummy-v9) holds {DUMMY_WRAP['name']}, which "
-                                  "CRYPTO_ALLOWED_SUITES does not allow"]
+    assert _crypto_problems() == []
+    together = (f"CRYPTO_PREFERRED_WRAP_SUITE (dummy-v9) holds {DUMMY_WRAP['name']}, which CRYPTO_ALLOWED_SUITES "
+                "does not allow")
+    assert [n for n in reg.notices(env) if n.startswith(together)]
+    monkeypatch.setattr(cp, "IN_EFFECT", True)
+    assert together in _crypto_problems()
+    monkeypatch.setattr(cp, "IN_EFFECT", False)
     # A new key type waits for the version-2 envelope's writer, and is taken once it ships.
     both = f"dv-key-p384,{DUMMY_KEY['name']}"
     assert "needs the version-2 private-key envelope" in _refused(cp.REQUIRED_KEY_SUITES, both)
-    assert "leaves out dv-key-p384" in _refused(cp.REQUIRED_KEY_SUITES, DUMMY_KEY["name"])
+    assert "leaves out dv-key-p384" in cp.key_suites_mismatch([DUMMY_KEY["name"]])
     monkeypatch.setattr(cp, "ENVELOPE_V2_WRITER", True)
     assert _refused(cp.REQUIRED_KEY_SUITES, both) == ""
     assert (ROOT / "app" / "core" / "crypto_policy.py").read_bytes() == source
@@ -381,3 +433,26 @@ def test_the_switch_values_status_takes_are_the_ones_the_vault_starts_with(name)
         else:
             vault_takes = _refused(key, raw) == ""
         assert said_red == (not vault_takes), (name, raw)
+
+
+def test_status_prints_each_crypto_value_from_env_cleaned_for_the_terminal():
+    dv = _dockvault()
+    hostile = "cnsa2\x1b]0;owned\x07\x1b[2J\x9b2J"
+    lines = dv.crypto_policy_status_lines({"CRYPTO_PROFILE": hostile, "CRYPTO_ALLOWED_SUITES": "a\x1b[31mb"})
+    said = "".join(text for text, _colour in lines)
+    assert lines and not [c for c in ("\x1b", "\x07", "\x9b") if c in said] and "owned" not in said
+    assert "CRYPTO_PROFILE=cnsa2" in said and "CRYPTO_ALLOWED_SUITES=ab" in said
+
+
+def test_the_tool_writes_and_keeps_the_crypto_lines_after_the_ones_before_them():
+    """Appended at the end: the crypto lines come after every line the tool wrote before them, and the kept values
+    after every value a fresh volume set kept before them."""
+    dv = _dockvault()
+    given = {"CRYPTO_PROFILE": "cnsa2", "SSO_CA_BUNDLE": "/x.pem"}
+    cfg = dv.new_set_config(given, "prefix-1", "dep-1")
+    keys = list(cfg)
+    assert keys.index("sso_ca_bundle") < min(keys.index(k) for k in cp.KEYS)
+    assert keys[-len(cp.KEYS):] == list(cp.KEYS)
+    lines = dv.build_env_lines({**cfg, "server_name": "localhost"})
+    names = [line.split("=")[0] for line in lines if "=" in line and not line.startswith("#")]
+    assert names.index("AUDIT_CHAIN_KEY") < names.index("CRYPTO_PROFILE")

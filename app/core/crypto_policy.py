@@ -168,16 +168,34 @@ def _list_problem(key: str, value) -> Optional[str]:
     return None
 
 
+# A value valid on its own may stop matching the registry a later build ships: a suite added as preferred, one demoted,
+# a floor raised. The registry changes between releases and the operator's .env does not, so while nothing reads the
+# policy (IN_EFFECT) such a mismatch is said (mismatches(), the start's warnings, report()) and never stops the start.
+def _when_in_effect(why: Optional[str]) -> Optional[str]:
+    return why if IN_EFFECT else None
+
+
 def allowed_problem(value) -> Optional[str]:
     """Why CRYPTO_ALLOWED_SUITES cannot be ``value``, or None."""
     why = _list_problem(ALLOWED_SUITES, value)
     if why is not None or _named(value) == (DEFAULT,):
         return why
+    known = {s.name for s in _registry().suites}
+    for name in _named(value):
+        if name not in known:
+            return f"{ALLOWED_SUITES}: {name} is not a suite of the registry"
+    return _when_in_effect(allowed_mismatch(value))
+
+
+def allowed_mismatch(value) -> Optional[str]:
+    """Where a valid CRYPTO_ALLOWED_SUITES no longer matches this build's registry, or None."""
+    if _list_problem(ALLOWED_SUITES, value) is not None or _named(value) == (DEFAULT,):
+        return None
     reg = _registry()
     known = {s.name for s in reg.suites}
     for name in _named(value):
         if name not in known:
-            return f"{ALLOWED_SUITES}: {name} is not a suite of the registry"
+            continue
         status = reg.by_name(name).status
         if status not in WRITABLE:
             return (f"{ALLOWED_SUITES}: {name} is {status}, and only a preferred or allowed suite may be "
@@ -200,8 +218,13 @@ def level_problem(key: str, value) -> Optional[str]:
 def preferred_level_problem(value) -> Optional[str]:
     """Why CRYPTO_PREFERRED_WRAP_SUITE cannot be ``value``, or None: a level a writer cannot write is refused."""
     why = level_problem(PREFERRED_WRAP_SUITE, value)
-    if why is not None:
-        return why
+    return why if why is not None else _when_in_effect(preferred_level_mismatch(value))
+
+
+def preferred_level_mismatch(value) -> Optional[str]:
+    """Where a valid CRYPTO_PREFERRED_WRAP_SUITE no longer matches this build's registry, or None."""
+    if level_problem(PREFERRED_WRAP_SUITE, value) is not None:
+        return None
     reg = _registry()
     for name in reg.wrap_level(value).suites:
         status = reg.by_name(name).status
@@ -239,17 +262,29 @@ def key_suites_problem(value) -> Optional[str]:
             return f"{REQUIRED_KEY_SUITES}: {name} is not a key type of the registry"
         if not keys[name].usable:
             return f"{REQUIRED_KEY_SUITES}: {name} is reserved, and nothing makes such a key"
-    for name in default_key_suites():
-        if name not in _named(value):
-            return f"{REQUIRED_KEY_SUITES} leaves out {name}, the key type every member holds"
     extra = [n for n in _named(value) if n not in default_key_suites()]
     if extra and not ENVELOPE_V2_WRITER:
         return (f"{REQUIRED_KEY_SUITES}: {extra[0]} needs the version-2 private-key envelope, which this "
                 "release does not write")
+    return _when_in_effect(key_suites_mismatch(value))
+
+
+def key_suites_mismatch(value) -> Optional[str]:
+    """Where a valid CRYPTO_REQUIRED_KEY_SUITES no longer matches this build's registry, or None."""
+    if _list_problem(REQUIRED_KEY_SUITES, value) is not None or _named(value) == (DEFAULT,):
+        return None
+    for name in default_key_suites():
+        if name not in _named(value):
+            return f"{REQUIRED_KEY_SUITES} leaves out {name}, the key type every member holds"
     return None
 
 
 def kdf_cost_problem(value) -> Optional[str]:
+    return _when_in_effect(kdf_cost_mismatch(value))
+
+
+def kdf_cost_mismatch(value) -> Optional[str]:
+    """Where a valid CRYPTO_ENVELOPE_KDF_COST no longer matches this build's registry, or None."""
     floor = kdf_writer_floor()
     if floor is None:
         return f"{ENVELOPE_KDF_COST}: the registry gives no writer floor to check it against"
@@ -300,11 +335,11 @@ _spec(PQ_EXPERIMENTAL, "enum", OFF, "Experimental post-quantum wraps", choices=P
 _spec(PQ_VAULT_OPT_IN, "enum", "owners-and-admins", "Who may opt a vault in", choices=PQ_VAULT_OPT_IN_CHOICES,
       help=_LATER)
 _spec(PROFILE, "enum", "default", "Crypto profile", choices=PROFILE_CHOICES,
-      help="default already uses every choice of the NSA's CNSA 2.0 algorithms that costs nothing. cnsa2 adds those "
-           "that cost compatibility or effort: a stronger name index (every vault's names indexed again), an "
-           "ECDSA P-384 SSH host key (clients are asked to trust it once), the 1024-level post-quantum TLS group "
-           "first, and SHA-512 where a key is derived from a password. It names a profile, never an approval or a "
-           "validation: the crypto inventory says what this deployment uses. " + _LATER)
+      help="cnsa2 will add, with the post-quantum writer, choices from the NSA's CNSA 2.0 algorithms that cost "
+           "compatibility or effort: a stronger name index (every vault's names indexed again), an ECDSA P-384 SSH "
+           "host key (clients are asked to trust it once), the 1024-level post-quantum TLS group first, and SHA-512 "
+           "where a key is derived from a password. It names a profile, never an approval or a validation: the "
+           "crypto inventory says where each algorithm in use stands. " + _LATER)
 
 
 @registry.register_contract(beyond_chain_inputs=True)
@@ -325,12 +360,50 @@ def _contract(settings) -> list:
     if preferred is not None and floor is not None and reg.wrap_position(floor) > reg.wrap_position(preferred):
         problems.append(f"CRYPTO_MIN_WRAP_SUITE ({floor}) is above CRYPTO_PREFERRED_WRAP_SUITE ({preferred}): "
                         "a writer could write no new wrap")
-    if preferred is not None and allowed is not None:
-        left_out = [n for n in reg.wrap_level(preferred).suites if n not in resolve_allowed(allowed)]
-        if left_out:
-            problems.append(f"CRYPTO_PREFERRED_WRAP_SUITE ({preferred}) holds {left_out[0]}, which "
-                            "CRYPTO_ALLOWED_SUITES does not allow")
+    why = _together_mismatch(preferred, allowed)
+    if why is not None and IN_EFFECT:
+        problems.append(why)
     return problems
+
+
+def _together_mismatch(preferred, allowed) -> Optional[str]:
+    if preferred is None or allowed is None:
+        return None
+    left_out = [n for n in _registry().wrap_level(preferred).suites if n not in resolve_allowed(allowed)]
+    if left_out:
+        return (f"CRYPTO_PREFERRED_WRAP_SUITE ({preferred}) holds {left_out[0]}, which CRYPTO_ALLOWED_SUITES does "
+                "not allow")
+    return None
+
+
+def mismatches(values: Optional[dict] = None) -> list:
+    """Where the values in force, each valid on its own, no longer match this build's registry, in plain words.
+    ``values`` maps each key to its value (the values in force when not given)."""
+    if values is None:
+        values = {key: registry.resolve(key) for key in KEYS}
+    found = [allowed_mismatch(values.get(ALLOWED_SUITES)),
+             preferred_level_mismatch(values.get(PREFERRED_WRAP_SUITE)),
+             key_suites_mismatch(values.get(REQUIRED_KEY_SUITES)),
+             kdf_cost_mismatch(values.get(ENVELOPE_KDF_COST)) if values.get(ENVELOPE_KDF_COST) is not None else None,
+             _together_mismatch(values.get(PREFERRED_WRAP_SUITE), values.get(ALLOWED_SUITES))]
+    return [why for why in found if why is not None]
+
+
+@registry.register_notice
+def _notice(settings) -> list:
+    """The start's warnings: each mismatch of the .env values with this build's registry, said and not refused while
+    nothing reads the policy."""
+    if IN_EFFECT:
+        return []
+    values = {}
+    for key in KEYS:
+        spec = registry.spec_for(key)
+        if spec is None:
+            continue
+        raw = registry._from_env(spec, getattr(settings, key, spec.default))
+        values[key] = raw if registry.check_value(spec, raw) is None else None
+    return [f"{why} (reported only in this release: nothing reads the crypto policy yet)"
+            for why in mismatches(values)]
 
 
 # --------------------------------------------------------------------------- the values in force
@@ -383,4 +456,5 @@ def report() -> dict:
         "required_key_suites": list(policy.required_key_suites),
         "wrap_levels": list(wrap_levels()),
         "envelope_kdf_floor": kdf_writer_floor(),
+        "mismatches": mismatches(),
     }

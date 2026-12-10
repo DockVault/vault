@@ -259,6 +259,8 @@ _CONTRACTS: list = []
 # startup contract applies them to the deployment's settings, and the chain does not judge an env seal by them,
 # since the seal does not record what they read (check_contract(..., chain_inputs_only=True)).
 _BEYOND_CHAIN_INPUTS: list = []
+# The checks whose findings the start says as warnings and never refuses on (register_notice()).
+_NOTICES: list = []
 _modules_loaded = False
 _modules_lock = threading.Lock()
 
@@ -368,6 +370,26 @@ def register_contract(check: Optional[Callable[[Any], list]] = None, *, beyond_c
             _BEYOND_CHAIN_INPUTS.append(fn)
         return fn
     return add(check) if check is not None else add
+
+
+def register_notice(check: Callable[[Any], list]) -> Callable[[Any], list]:
+    """Add a check to the start's warnings: ``check(settings)`` returns what to say, in plain words, without
+    refusing the start (a value valid on its own that a module reports and does not act on). A decorator."""
+    if check not in _NOTICES:
+        _NOTICES.append(check)
+    return check
+
+
+def notices(settings=None) -> list[str]:
+    """What the start says as warnings for this deployment's .env. Never raises: a check that fails says so."""
+    settings = settings if settings is not None else _deployment_settings()
+    said = []
+    for check in list(_NOTICES):
+        try:
+            said.extend(check(settings))
+        except Exception as exc:  # noqa: BLE001 -- a warning never stops the start
+            said.append(f"a settings check could not run ({type(exc).__name__})")
+    return said
 
 
 def _load_spec_modules() -> None:
@@ -830,6 +852,8 @@ def start(session_factory=None, *, interval: float = REFRESH_SECONDS, load_now: 
     unknown = unknown_locked_tokens()
     if unknown:
         _say(f"Warning: SETTINGS_LOCKED_KEYS names no setting or group: {', '.join(unknown)}")
+    for note in notices():
+        _say(f"Warning: {note}")
     factory = session_factory or _default_session_factory
     if load_now:
         refresh(factory)
