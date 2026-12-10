@@ -264,6 +264,9 @@ def answer(observations, provider_report: dict, registry=None, unavailable: Opti
 MEETS = "meets"
 SHORT = "does not meet"
 CANNOT_TELL = "cannot tell"
+# Nothing stored to judge: never "meets", since the first keys written may be suites the profile does not accept
+# (``new_keys`` says which).
+NOTHING = "nothing stored to judge"
 
 # The setting that names the crypto profile in force, and what the answer says when it could not be read.
 PROFILE_KEY = "crypto_profile"
@@ -342,20 +345,33 @@ def _verdict(meets: list, unknown: int) -> str:
         return SHORT
     if None in meets or unknown:
         return CANNOT_TELL
+    if not meets:
+        return NOTHING
     return MEETS
 
 
 def profile_verdict(counted: dict, profile: str, registry=None) -> dict:
     """Per use (kind) of what was counted, and over all of it, whether ``profile`` accepts the suites in use: every
     suite it does not accept is named with its count; a suite that cannot be judged, or any value counted as
-    unknown, makes the verdict "cannot tell", never "meets". Only what the counts show is judged."""
+    unknown, makes the verdict "cannot tell", never "meets". A use whose store also holds other kinds counts that
+    store's unknown values as ``possibly_unknown``: they may be of this use. With nothing stored, the verdict says
+    so, never "meets". ``new_keys``: whether the profile accepts the suite the registry prefers for each use, the
+    suite a new key of it is written with. Only what the counts and the registry show is judged."""
     reg = _registry(registry)
     out = {"name": profile, "verdict": CANNOT_TELL, "uses": [], "short_of": [], "not_judged": [],
-           "unknown": counted.get("unknown"), "statement": [], "limits": LIMITS}
+           "unknown": counted.get("unknown"), "statement": [], "limits": LIMITS, "new_keys": []}
     if counted.get("kinds") is None:
         return out
+    shared = {}
+    for store in counted.get("stores") or []:
+        if len(store["kinds"]) > 1:
+            for kind in store["kinds"]:
+                shared[kind] = shared.get(kind, 0) + store["unknown"]
     every = []
     for kind in counted["kinds"]:
+        for suite in reg.preferred(kind["kind"]):
+            out["new_keys"].append({"kind": kind["kind"], "suite": suite.name,
+                                    "meets": suite_meets(suite, profile)})
         suites = []
         for x in kind["suites"]:
             if not x["count"]:
@@ -371,11 +387,12 @@ def profile_verdict(counted: dict, profile: str, registry=None) -> dict:
                 out["not_judged"].append(row)
             out["statement"].append("%s, %s (%d): %s." % (kind["kind"], suite.name, x["count"], "; ".join(
                 "%s %s, %s" % (p["role"], p["alg"], STANDING[p["cnsa"]]) for p in parts)))
-        if suites or kind["unknown"]:
+        possibly = shared.get(kind["kind"], 0)
+        if suites or kind["unknown"] or possibly:
             meets = [s["meets"] for s in suites]
             every.extend(meets)
-            out["uses"].append({"kind": kind["kind"], "verdict": _verdict(meets, kind["unknown"]),
-                                "suites": suites, "unknown": kind["unknown"]})
+            out["uses"].append({"kind": kind["kind"], "verdict": _verdict(meets, kind["unknown"] + possibly),
+                                "suites": suites, "unknown": kind["unknown"], "possibly_unknown": possibly})
     out["verdict"] = _verdict(every if profile in PROFILES else [None], counted["unknown"])
     return out
 

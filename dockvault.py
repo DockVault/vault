@@ -4186,6 +4186,10 @@ def crypto_inventory_lines(answer):
         if number(profile.get("unknown")):
             lines.append(("    unknown (no suite of this registry), so it cannot tell: %d"
                           % number(profile.get("unknown")), "yellow"))
+        for row in profile.get("new_keys") or []:
+            if isinstance(row, dict) and row.get("meets") is False:
+                lines.append(("    new keys are written with %s (%s), which it does not accept"
+                              % (name(row.get("suite")), name(row.get("kind"))), "yellow"))
         for text in profile.get("statement") or []:
             lines.append(("    " + name(text), None))
         if profile.get("limits"):

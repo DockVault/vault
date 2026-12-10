@@ -789,9 +789,13 @@ def before_the_app(args, *, run_dir=None, clock=None, sleep=None, counts=None):
             return {"ok": False, "error": SETTINGS_INVALID}, 2
         on_demand = str(settings.admin_surface or "").strip().lower() == "on_demand"
         if args.action == "crypto-inventory":
-            # Counts and names only, read within a bound (app/core/crypto_inventory.py); it writes nothing.
+            # Counts and names only, read within a bound (app/core/crypto_inventory.py); it writes nothing. Under the
+            # caller's alarm the bound ends before it, so the providers are still answered with the counts left out.
             from app.core import crypto_inventory
-            return (counts or crypto_inventory.from_the_database)(), 0
+            left = _alarm_left()
+            seconds = crypto_inventory.SECONDS if left is None else max(
+                0.0, min(crypto_inventory.SECONDS, left - ALARM_MARGIN_SECONDS))
+            return (counts or crypto_inventory.from_the_database)(seconds=seconds), 0
         if args.action == "status":
             from app.core import data_requirements, deployment_profile, host_accounts
             answer = {"ok": True, "surface": "user" if on_demand else "combined",

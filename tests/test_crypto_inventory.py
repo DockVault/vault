@@ -330,7 +330,8 @@ def test_on_postgresql_every_statement_runs_under_the_statement_timeout_and_noth
     db = _Recorder()
     assert inv.read(db) == []
     first, *rest = db.sent
-    assert "statement_timeout" in first[0] and first[1] == {"ms": str(inv.STATEMENT_MS)}
+    # Set for the read's own transaction only (is_local true), so a pooled connection keeps no timeout after it.
+    assert "set_config('statement_timeout', :ms, true)" in first[0] and first[1] == {"ms": str(inv.STATEMENT_MS)}
     assert rest and rest[-1] == ("ROLLBACK", None)
     assert all(text.lstrip().upper().startswith("SELECT") for text, _ in rest[:-1])
 
@@ -366,8 +367,17 @@ def test_the_host_action_answers_before_the_app_and_only_reads(monkeypatch):
     monkeypatch.setattr(host_operator, "_container_settings", lambda: types.SimpleNamespace(admin_surface="combined"))
     args, refused = host_operator._parse(["crypto-inventory"])
     assert refused is None
-    answer, code = host_operator.before_the_app(args, counts=lambda: {"ok": True, "here": 1})
-    assert (answer, code) == ({"ok": True, "here": 1}, 0)
+    asked = []
+    answer, code = host_operator.before_the_app(args, counts=lambda seconds: asked.append(seconds) or {"ok": True})
+    assert (answer, code) == ({"ok": True}, 0)
+    # Under the caller's alarm the read's bound ends before it; with none, the inventory's own bound.
+    monkeypatch.setattr(host_operator, "_alarm_left", lambda: 10)
+    host_operator.before_the_app(args, counts=lambda seconds: asked.append(seconds) or {"ok": True})
+    monkeypatch.setattr(host_operator, "_alarm_left", lambda: 1)
+    host_operator.before_the_app(args, counts=lambda seconds: asked.append(seconds) or {"ok": True})
+    monkeypatch.setattr(host_operator, "_alarm_left", lambda: 600)
+    host_operator.before_the_app(args, counts=lambda seconds: asked.append(seconds) or {"ok": True})
+    assert asked == [inv.SECONDS, 10 - host_operator.ALARM_MARGIN_SECONDS, 0.0, inv.SECONDS]
 
 
 class _Ran:
@@ -391,7 +401,8 @@ def _tool(monkeypatch, capsys, ran, *argv):
     return calls, code, capsys.readouterr().out
 
 
-# Escape sequences in their 7-bit forms and a C1 control (a CSI some terminals act on, which JSON does not escape).
+# Escape sequences in their 7-bit forms and a control character from U+0080..U+009F (a CSI some terminals act
+# on, which JSON does not escape).
 HOSTILE = "\x1b]0;owned\x07\x1b[2J\x9b2J"
 
 
@@ -423,7 +434,8 @@ def test_an_image_without_the_action_is_told_to_update(monkeypatch, capsys):
     stderr = "usage: ...\npython -m app.core.host_operator: error: argument action: invalid choice: 'crypto-inventory'"
     calls, code, out = _tool(monkeypatch, capsys, _Ran(stderr=stderr))
     assert code == 1 and dv.NO_CRYPTO_INVENTORY in out and len(calls) == 1
-    calls, code, out = _tool(monkeypatch, capsys, _Ran(stderr="/usr/bin/python: No module named app.core.host_operator"))
+    calls, code, out = _tool(monkeypatch, capsys,
+                             _Ran(stderr="/usr/bin/python: No module named app.core.host_operator"))
     assert code == 1 and dv.NO_CRYPTO_INVENTORY in out
 
 
@@ -599,12 +611,18 @@ def test_the_profile_in_force_is_read_from_the_settings_registry(monkeypatch):
 # Product files: the server's code, the web app and the host tool.
 PRODUCT_SUFFIXES = (".py", ".js", ".html", ".css", ".json", ".txt", ".md", ".svg")
 CLAIMS = ("cnsa 2.0 compliant", "cnsa compliant", "cnsa-compliant", "cnsa certified", "meets cnsa", "military-grade",
-          "military grade", "approved for classified")
+          "military grade", "approved for classified", "already uses every")
+# Where CNSA may be named: the inventory, the profile setting (its label and help only), and the design document.
+NAMED_IN = {"app/core/crypto_inventory.py", "app/core/crypto_policy.py", "docs/design/vault-crypto-suite-registry.md"}
 
 
 def _product_files():
-    yield ROOT / "dockvault.py"
-    for top in ("app", "static"):
+    """The server's code, the web app, the host tool, and what operators read: .env.example, the README, the
+    security policy and the documents."""
+    for name in ("dockvault.py", ".env.example", "README.md", ".github/SECURITY.md"):
+        if (ROOT / name).is_file():
+            yield ROOT / name
+    for top in ("app", "static", "docs"):
         for path in sorted((ROOT / top).rglob("*")):
             if path.is_file() and path.suffix in PRODUCT_SUFFIXES and "__pycache__" not in path.parts:
                 yield path
@@ -621,7 +639,7 @@ def test_cnsa_is_named_only_by_the_inventory_and_the_profile_setting_and_nothing
             named[rel] = text.count("CNSA")
         claims += ["%s: %s" % (rel, c) for c in CLAIMS if c in text.lower()]
     spec = settings_registry.spec_for("crypto_profile")
-    assert set(named) <= {"app/core/crypto_inventory.py", "app/core/crypto_policy.py"}, named
+    assert set(named) <= NAMED_IN, named
     # In the policy module, only the profile setting's own label and help name it.
     assert named.get("app/core/crypto_policy.py", 0) == (spec.label + spec.help).count("CNSA")
     assert not claims, claims
@@ -634,4 +652,62 @@ def test_cnsa_is_named_only_by_the_inventory_and_the_profile_setting_and_nothing
 
 def test_the_scan_for_cnsa_sees_a_product_file():
     files = {p.relative_to(ROOT).as_posix() for p in _product_files()}
-    assert {"dockvault.py", "static/index.html", "app/core/crypto_inventory.py"} <= files
+    assert {"dockvault.py", "static/index.html", "app/core/crypto_inventory.py", ".env.example", "README.md",
+            ".github/SECURITY.md", "docs/crypto-suites.json", "docs/design/vault-crypto-suite-registry.md"} <= files
+
+
+# Where each component algorithm stands, row by row: a change to any row is a change to this test.
+CNSA_PINNED = {
+    "AES-256-GCM": "2.0", "AES-256 key wrap": "2.0", "SHA-384": "2.0", "SHA-512": "2.0", "HKDF-SHA384": "2.0",
+    "HKDF-SHA512": "2.0", "HMAC-SHA384": "2.0", "HMAC-SHA512": "2.0", "PBKDF2-HMAC-SHA384": "2.0",
+    "PBKDF2-HMAC-SHA512": "2.0", "ML-KEM-1024": "2.0", "MLKEM1024-P384": "2.0", "ML-DSA-87": "2.0",
+    "ECDH P-384": "1.0", "ECDSA P-384 with SHA-384": "1.0",
+    "SHA-256": "outside", "HKDF-SHA256": "outside", "HMAC-SHA256": "outside", "HMAC-SHA1": "outside",
+    "PBKDF2-HMAC-SHA256": "outside", "Argon2id": "outside", "Fernet (AES-128-CBC with HMAC-SHA256)": "outside",
+    "ECDSA P-256 with SHA-256": "outside", "Ed25519": "outside", "RSASSA-PKCS1-v1_5 with SHA-256": "outside",
+    "RSASSA-PSS with SHA-256": "outside", "ML-KEM-768": "outside", "ML-KEM-768 with X25519": "outside",
+    "ML-DSA-65": "outside", "ML-DSA-65 with ECDSA P-384": "outside", "HQC": "outside", "FN-DSA": "outside",
+    "SLH-DSA": "outside",
+}
+
+
+def test_where_each_algorithm_stands_is_pinned_row_by_row_and_every_registry_algorithm_has_a_row():
+    assert inv.CNSA == CNSA_PINNED
+    algs = {c.alg for s in REG.suites for c in s.components}
+    # The one component that names no algorithm of its own: the envelope's KDF is another suite's.
+    assert algs - set(inv.CNSA) == {"named by an envelope-kdf suite"}
+
+
+def test_a_use_whose_store_holds_other_kinds_cannot_tell_while_that_store_holds_unknown_values():
+    [shared] = [s for s in st.STORES if len(s.kinds) > 1]
+    suite = next(x for x in REG.of_kind(shared.kinds[0]) if x.usable)
+    observed = [(shared, suite.name, 5), (shared, inv.UNKNOWN, 3)]
+    verdict = inv.answer(observed, {}, profile="default")["profile"]
+    uses = {u["kind"]: u for u in verdict["uses"]}
+    assert set(shared.kinds) <= set(uses)
+    for kind in shared.kinds:
+        assert (uses[kind]["verdict"], uses[kind]["unknown"], uses[kind]["possibly_unknown"]) == (
+            inv.CANNOT_TELL, 0, 3), kind
+    assert verdict["verdict"] == inv.CANNOT_TELL
+    clean = inv.answer(observed[:1], {}, profile="default")["profile"]
+    assert {u["kind"]: u["verdict"] for u in clean["uses"]} == {shared.kinds[0]: inv.MEETS}
+
+
+def test_with_nothing_stored_the_verdict_says_so_never_meets_and_names_what_new_keys_are_written_with():
+    for profile in ("default", "cnsa2"):
+        verdict = inv.answer([], {}, profile=profile)["profile"]
+        assert (verdict["verdict"], verdict["uses"]) == (inv.NOTHING, []), profile
+        lines = dv.crypto_inventory_lines(inv.answer([], {}, profile=profile))
+        assert ("  Crypto profile %s, for the stored keys counted above: %s" % (profile, inv.NOTHING), "yellow") \
+            in lines
+    cnsa = inv.answer([], {}, profile="cnsa2")["profile"]
+    short = [r for r in cnsa["new_keys"] if r["meets"] is False]
+    assert short and {(r["kind"], r["suite"]) for r in short} == {
+        (k, x.name) for k in {r["kind"] for r in cnsa["new_keys"]} for x in REG.preferred(k)
+        if not {c.alg for c in x.components} <= CNSA2_ALGS}
+    lines = dv.crypto_inventory_lines(inv.answer([], {}, profile="cnsa2"))
+    for r in short:
+        assert ("    new keys are written with %s (%s), which it does not accept" % (r["suite"], r["kind"]),
+                "yellow") in lines
+    default = inv.answer([], {}, profile="default")["profile"]
+    assert default["new_keys"] and all(r["meets"] is True for r in default["new_keys"])
