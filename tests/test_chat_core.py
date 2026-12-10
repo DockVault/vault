@@ -650,6 +650,33 @@ def test_an_attachment_opens_only_from_a_message_its_holder_sees(room):
         assert _status(chat.open_attachment, db, _me(db, w.bob), aid)[0] == 404
 
 
+def test_a_thumbnail_is_offered_only_for_a_file_in_a_vault_of_ones_own_with_no_password(room, monkeypatch):
+    """The page draws a small picture of an attached file by itself only when the file is in a vault the person owns
+    and that vault has no password: a file reached through someone else's vault (or a share, which counts its
+    previews) is never fetched unasked."""
+    from app.core.authorization import PermissionService
+    monkeypatch.setattr(PermissionService, "can_access_vault", lambda self, user, vault_id: True)
+    w = room
+    cid, _ = _direct(w, w.ada, w.bob)
+    mid = _say(w, w.ada, cid, "a picture")
+
+    def attached(owner, password=None):
+        vid, fid, aid = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+        _insert(w, "vaults", id=vid, name="v", owner_id=owner, type="standard", password_hash=password)
+        _insert(w, "files", id=fid, vault_id=vid, name="p.png", original_name="p.png", size_bytes=10,
+                storage_path="x", mime_type="image/png")
+        _insert(w, "chat_attachments", id=aid, message_id=mid, holder_id=w.bob, file_id=fid, size_bytes=10,
+                state="delivered", position=0)
+        with _db(w) as db:
+            out = chat.open_attachment(db, _me(db, w.bob), aid)
+        assert out["available"]
+        return out["thumbnail"]
+
+    assert attached(w.bob) is True                       # the copy in bob's own vault
+    assert attached(w.bob, password="x") is False        # bob's own, but behind a password
+    assert attached(w.cy) is False                       # a vault of someone else's that bob may read
+
+
 def test_only_internal_accounts_that_may_create_vaults_get_a_main_vault(room):
     from app.core import default_vault as dv
     w = room

@@ -21462,9 +21462,12 @@ const uploadManager = {
         if (tray) tray.remove();
     },
 
-    _vaultHeaders() {
+    // The password typed for the vault open now goes only to that vault: an upload into another one (the chat's, into
+    // the person's main vault, or a row left running after moving to another vault) is never sent it.
+    _vaultHeaders(vaultId) {
         const h = { 'Authorization': `Bearer ${authToken}` };
-        if (state.currentVault && state.currentVault.has_password && state.vaultPassword) {
+        if (state.currentVault && state.currentVault.has_password && state.vaultPassword
+                && vaultId != null && String(state.currentVault.id) === String(vaultId)) {
             h['X-Vault-Password'] = state.vaultPassword;
         }
         return h;
@@ -21619,7 +21622,7 @@ const uploadManager = {
         const probe = this._transientRun();
         try {
             const r = await this._send(probe, `${API_BASE}/vaults/${vaultId}/uploads`,
-                { headers: this._vaultHeaders() });
+                { headers: this._vaultHeaders(vaultId) });
             if (!r.ok) return;
             sessions = await r.json();
         } catch (_) { return; } finally { this._endTransientRun(probe); }
@@ -21774,7 +21777,7 @@ const uploadManager = {
     async _init(it) {
         const r = await this._send(it, `${API_BASE}/vaults/${it.vaultId}/uploads`, {
             method: 'POST',
-            headers: { ...this._vaultHeaders(), 'Content-Type': 'application/json' },
+            headers: { ...this._vaultHeaders(it.vaultId), 'Content-Type': 'application/json' },
             body: JSON.stringify({
                 // ZK: never send the plaintext name/MIME — only the browser-encrypted blobs
                 // + blind index. Standard: send the plaintext name/MIME as before.
@@ -22023,7 +22026,7 @@ const uploadManager = {
                 // so we only replay the missing ones.
                 let detail = null;
                 try {
-                    const s = await this._send(it, `${API_BASE}/vaults/${it.vaultId}/uploads/${it.sessionId}`, { headers: this._vaultHeaders() });
+                    const s = await this._send(it, `${API_BASE}/vaults/${it.vaultId}/uploads/${it.sessionId}`, { headers: this._vaultHeaders(it.vaultId) });
                     if (s.ok) { detail = await s.json(); it.received = new Set(detail.received_chunks || []); }
                 } catch (_) { /* fall back to re-sending all chunks (server is idempotent) */ }
                 it.needsServerSync = false;
@@ -22106,7 +22109,7 @@ const uploadManager = {
                 }
                 const r = await this._send(it, `${API_BASE}/vaults/${it.vaultId}/uploads/${it.sessionId}/chunks/${i}`, {
                     method: 'PUT',
-                    headers: { ...this._vaultHeaders(), 'Content-Type': 'application/octet-stream' },
+                    headers: { ...this._vaultHeaders(it.vaultId), 'Content-Type': 'application/octet-stream' },
                     body: buf,
                 });
                 buf = null;   // the request is over: nothing here keeps this chunk's bytes alive
@@ -22184,8 +22187,8 @@ const uploadManager = {
             const c = await this._send(it, `${API_BASE}/vaults/${it.vaultId}/uploads/${it.sessionId}/complete`, {
                 method: 'POST',
                 headers: zkComplete
-                    ? { ...this._vaultHeaders(), 'Content-Type': 'application/json' }
-                    : this._vaultHeaders(),
+                    ? { ...this._vaultHeaders(it.vaultId), 'Content-Type': 'application/json' }
+                    : this._vaultHeaders(it.vaultId),
                 body: zkComplete ? JSON.stringify({ file_id: it.clientFileId }) : undefined,
             });
             if (!c.ok) {
@@ -22215,7 +22218,7 @@ const uploadManager = {
                 if (c.status === 409 && e.detail && e.detail.code === 'stale_zk_epoch') {
                     try {
                         await this._send(it, `${API_BASE}/vaults/${it.vaultId}/uploads/${it.sessionId}`,
-                            { method: 'DELETE', headers: this._vaultHeaders() });
+                            { method: 'DELETE', headers: this._vaultHeaders(it.vaultId) });
                     } catch (_) { /* best effort */ }
                     if (it.isZk && it.sessionId) await zkUploadStore.delete(it.sessionId);  // ciphertext unsalvageable
                     it.sessionId = null;
@@ -22278,7 +22281,7 @@ const uploadManager = {
         let gone = false;
         try {
             const r = await this._send(it, `${API_BASE}/vaults/${it.vaultId}/uploads/${it.sessionId}`,
-                { method: 'DELETE', headers: this._vaultHeaders() });
+                { method: 'DELETE', headers: this._vaultHeaders(it.vaultId) });
             gone = r.ok || r.status === 404;
         } catch (_) { gone = false; }
         if (!gone) {
@@ -22349,7 +22352,7 @@ const uploadManager = {
         if (!s || !s.complete) {
             try {
                 const r = await this._send(it, `${API_BASE}/vaults/${it.vaultId}/uploads/${it.sessionId}`,
-                    { headers: this._vaultHeaders() });
+                    { headers: this._vaultHeaders(it.vaultId) });
                 if (!r.ok) return false;
                 const d = await r.json();
                 s = { complete: (d.received_chunks || []).length >= it.totalChunks,
@@ -22591,7 +22594,7 @@ const uploadManager = {
             let gone = false;
             try {
                 const d = await this._send(it, `${API_BASE}/vaults/${it.vaultId}/files/${r.deleteId}/delete`,
-                    { method: 'POST', headers: this._vaultHeaders() });
+                    { method: 'POST', headers: this._vaultHeaders(it.vaultId) });
                 gone = d.ok || d.status === 404;   // already gone is gone
             } catch (_) { gone = false; }
             if (!gone) {
@@ -22657,7 +22660,7 @@ const uploadManager = {
             }
             let held = [];
             const s = await this._send(it, `${API_BASE}/vaults/${it.vaultId}/uploads/${it.sessionId}`,
-                { headers: this._vaultHeaders() });
+                { headers: this._vaultHeaders(it.vaultId) });
             if (s.ok) held = (await s.json()).received_chunks || [];
             const lib = eccLib();
             const dek = await zkGetWriteDek(it.vaultId, it.zkKeyVersion, 'uploaded');
@@ -22691,7 +22694,7 @@ const uploadManager = {
     async _restartAsNewAttempt(it, file) {
         try {
             await this._send(it, `${API_BASE}/vaults/${it.vaultId}/uploads/${it.sessionId}`,
-                { method: 'DELETE', headers: this._vaultHeaders() });
+                { method: 'DELETE', headers: this._vaultHeaders(it.vaultId) });
         } catch (_) { /* best effort; the server also refuses a different token on that session */ }
         if (it.sessionId) await zkUploadStore.delete(it.sessionId);
         it.sessionId = null; it.zkResume = null; it.zkStream = null; it.frameMacs = null;
@@ -22868,7 +22871,7 @@ const uploadManager = {
             let gone = false;
             try {
                 const r = await this._send(it, `${API_BASE}/vaults/${it.vaultId}/uploads/${it.sessionId}`, {
-                    method: 'DELETE', headers: this._vaultHeaders(),
+                    method: 'DELETE', headers: this._vaultHeaders(it.vaultId),
                 }, onBehalfOf);
                 gone = r.ok || r.status === 404;   // already gone is gone
             } catch (_) { gone = false; }

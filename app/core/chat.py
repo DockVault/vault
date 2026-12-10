@@ -1461,6 +1461,10 @@ def open_attachment(db, me, attachment_id) -> dict:
                 "folder_id": str(f.folder_id) if f.folder_id else None, "folder_name": folder_name,
                 "name": f.original_name or f.name or out["name"], "mime": f.mime_type or out["mime"],
                 "size": int(f.size_bytes or 0), "vault_has_password": bool(vault and vault.password_hash),
+                # Whether the page may draw a small picture of it by itself: only a file in a vault of ``me``'s own
+                # with no password. One reached through someone else's vault or a share is never fetched unasked
+                # (a share counts its previews).
+                "thumbnail": bool(vault is not None and vault.owner_id == me.id and not vault.password_hash),
                 "vault_name": vault.name if vault is not None and vault.type == "standard" else None,
                 "folder_role": default_vault.system_role(db, f.folder_id)})
     return out

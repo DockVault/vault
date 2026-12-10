@@ -247,13 +247,22 @@
         if (t.loading) {
             // A load already on its way may have been asked before what this one is for was posted (a nudge that
             // arrives while the conversation is still loading): a load of what is newer runs again once it lands.
-            if (o.after == null && !o.before) return t.loading;
-            return t.loading.then(() => loadThread(id, { after: lastSeq(id) }));
+            if (o.after == null) return t.loading;
+            // One follow-up however many nudges arrive meanwhile: it asks for everything newer at once, and runs
+            // whether the load it waited for worked or not.
+            if (!t.again) {
+                t.again = t.loading.catch(() => null).then(() => {
+                    t.again = null;
+                    return loadThread(id, { after: lastSeq(id) });
+                });
+            }
+            return t.again;
         }
         let path = `/chat/conversations/${encodeURIComponent(id)}/messages?limit=50`;
         if (o.before) path += `&before=${o.before}`;
         if (o.after != null) path += `&after=${o.after}`;
-        t.loading = (async () => {
+        let mine = null;
+        mine = (async () => {
             try {
                 const out = await api(path);
                 if (out.conversation) putConversation(out.conversation);
@@ -261,7 +270,7 @@
                 else if (o.after == null) t.hasOlder = !!out.has_older;
                 mergeMessages(id, out.messages || [], o.after == null && !o.before ? 'replace' : 'merge');
                 if (o.after != null && out.has_newer) {
-                    t.loading = null;
+                    if (t.loading === mine) t.loading = null;
                     const last = lastSeq(id);
                     return loadThread(id, { after: last });
                 }
@@ -269,11 +278,13 @@
                 if (e && e.status === 404) forget(id);
                 else throw e;
             } finally {
-                t.loading = null;
+                // Only this load's own mark: a load it handed over to (more pages of what is newer) keeps its own.
+                if (t.loading === mine) t.loading = null;
             }
             return null;
         })();
-        return t.loading;
+        t.loading = mine;
+        return mine;
     }
 
     function lastSeq(id) {
@@ -830,6 +841,15 @@
                 showToast('Uploading is not available here. Attach files from your vaults.', 'info');
                 return;
             }
+            // A main vault given a password takes no upload from here: the password is asked only on the vault's own
+            // page, and an upload sent without it would only fail (and count against the vault's password limit).
+            try {
+                const v = await api(`/vaults/${encodeURIComponent(main.vault_id)}`);
+                if (v && v.has_password) {
+                    showToast('Your main vault has a password. Upload the files there, then attach them from your vaults.', 'info');
+                    return;
+                }
+            } catch (_) { /* the upload itself says what is wrong */ }
             // Through the vault's own uploader (in parts, resumable, shown in the upload tray), into the root of the
             // main vault, under a name no file there has: an upload never replaces a file of the person's.
             let taken = new Set();
@@ -1573,10 +1593,12 @@
         }
         card.thumbJob = () => {
             if (thumbs.has(f.id)) { const got = thumbs.get(f.id); if (typeof got === 'string') put(got); return; }
-            const task = (async () => {
+            const gen = thumbGen;
+            const task = thumbSlot(async () => {
                 try {
                     const a = (await api(`/chat/attachments/${encodeURIComponent(f.id)}`)).attachment;
-                    if (!a.available || a.vault_has_password || (a.size || 0) > THUMB_MAX) return null;
+                    if (!a.available || !a.thumbnail || a.vault_has_password || (a.size || 0) > THUMB_MAX) return null;
+                    if (gen !== thumbGen) return null;
                     const resp = await fetch(`${API_BASE}/vaults/${encodeURIComponent(a.vault_id)}/files/${encodeURIComponent(a.file_id)}/preview`,
                         { headers: { 'Authorization': `Bearer ${authToken}` } });
                     if (!resp.ok) return null;
@@ -1585,16 +1607,43 @@
                     // any other type is not drawn, so the address can never open as a page of this origin.
                     const raster = String(blob.type || '').split(';')[0].trim().toLowerCase();
                     if (!/^image\/(png|jpeg|gif|webp|avif|bmp)$/.test(raster)) return null;
+                    if (gen !== thumbGen) return null;
                     return URL.createObjectURL(new Blob([blob], { type: raster }));
                 } catch (_) { return null; }
-            })();
+            });
             thumbs.set(f.id, task);
-            task.then((url) => { thumbs.set(f.id, url); put(url); });
+            task.then((url) => {
+                // Signed out (or the list forgotten) while it was on its way: the address is let go, not kept.
+                if (gen !== thumbGen) { if (url) URL.revokeObjectURL(url); return; }
+                thumbs.set(f.id, url);
+                put(url);
+            });
         };
         thumbWatch.observe(card);
     }
 
+    // Thumbnails are fetched two at a time, so a conversation full of pictures never takes every transfer the page
+    // may run (a real download or upload waits behind them otherwise).
+    let thumbGen = 0;
+    let thumbsRunning = 0;
+    const thumbQueue = [];
+    function thumbSlot(job) {
+        return new Promise((resolve) => {
+            thumbQueue.push(() => {
+                thumbsRunning += 1;
+                job().then(resolve, () => resolve(null)).finally(() => {
+                    thumbsRunning -= 1;
+                    const next = thumbQueue.shift();
+                    if (next) next();
+                });
+            });
+            if (thumbsRunning < 2) thumbQueue.shift()();
+        });
+    }
+
     function forgetThumbs() {
+        thumbGen += 1;
+        thumbQueue.length = 0;
         thumbs.forEach((u) => { if (typeof u === 'string') URL.revokeObjectURL(u); });
         thumbs.clear();
         if (thumbWatch) { thumbWatch.disconnect(); thumbWatch = null; }
@@ -2361,9 +2410,11 @@
         if (!S.ready) return;
         S.presenceTimer = setTimeout(heartbeat, PRESENCE_EVERY_MS);
         if (!setting('presence', false)) { setOnline([]); return; }
+        const who = S.me;
         try {
             const out = await api('/chat/presence', { method: 'POST' });
-            if (!S.ready) return;
+            // The account that asked is still the one signed in: an answer for the last one is not shown to the next.
+            if (!S.ready || S.me !== who) return;
             if (S.config) {
                 S.config.settings.presence = !!out.enabled;
                 S.config.show_online = out.shown !== false;

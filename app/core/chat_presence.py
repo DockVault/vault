@@ -52,7 +52,11 @@ def unmark(user_id) -> None:
 
 
 def partners(db, user) -> list:
-    """The active accounts who share a conversation with ``user`` and let others see when they are online."""
+    """The active accounts who share a conversation with ``user``, let others see when they are online, and whom
+    ``user`` may message under the reach rule in force now. A conversation stays when the rule narrows (a contact
+    removed, who may reach a person changed), and a group can hold people its members may not message: neither shows
+    when someone is online to a person who could not write to them."""
+    from app.core import chat
     from app.core.models import ChatMember, User
     mine = db.query(ChatMember.conversation_id).filter(ChatMember.user_id == user.id)
     rows = (db.query(User.id)
@@ -64,7 +68,11 @@ def partners(db, user) -> list:
             .distinct()
             .limit(MOST)
             .all())
-    return [r[0] for r in rows]
+    ids = [r[0] for r in rows]
+    if not ids:
+        return []
+    reachable = chat.may_message(db, user, ids)
+    return [i for i in ids if str(i) in reachable]
 
 
 def online_partners(db, user) -> list:

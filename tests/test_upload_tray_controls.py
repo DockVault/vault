@@ -1187,7 +1187,7 @@ def test_the_source_half_on_code_only():
     # this NAME land after I was dropped", and `.some` on a Set is a crash at the fire point.
     manager = js[js.index("const uploadManager = {"):js.index("    reset() {")]
     assert manager.count("    _landed: [],\n") == 1 and "_landed: new Set()" not in manager
-    assert "_landed = new Set()" not in js[js.index("const uploadManager = {"):js.index("    _vaultHeaders() {")]
+    assert "_landed = new Set()" not in js[js.index("const uploadManager = {"):js.index("    _vaultHeaders(vaultId) {")]
     cancel = _code(js, "async cancel(id, forReplacement) {")
     assert cancel.count("gone = r.ok || r.status === 404;") == 1
     assert "if (!gone) {" in cancel and cancel.index("if (!gone) {") < cancel.index("this.items.delete(id);")
@@ -1268,3 +1268,14 @@ def test_the_source_half_on_code_only():
     # The refusal is decided on the row as it is THEN; no snapshot of it is taken at entry.
     assert "waitingForFile" not in cancel and cancel.count("if (it.status === 'needs-file') {") == 1
     assert cancel.index("it.cancelled = false;") < cancel.index("if (it.status === 'needs-file') {")
+
+
+def test_the_open_vaults_password_goes_only_to_that_vault():
+    """An upload into another vault than the one open (the chat's, into the person's main vault; a row left running
+    after moving to another vault) is never sent the password typed for the open one."""
+    js = APP_JS.read_text(encoding="utf-8")
+    headers = _code(js, "_vaultHeaders(vaultId) {")
+    assert "String(state.currentVault.id) === String(vaultId)" in headers and "vaultId != null" in headers
+    # (mutation: drop the vault argument from any call -> red.)
+    assert "_vaultHeaders()" not in js
+    assert js.count("this._vaultHeaders(it.vaultId)") >= 10

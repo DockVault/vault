@@ -1,5 +1,5 @@
 """Who is online in the chat (app/core/chat_presence.py): marked by a page's heartbeat, read only for the people one
-shares a conversation with, hidden (both ways) by a person's own choice and by the administrator's setting, never
+shares a conversation with and may still message, hidden (both ways) by a person's own choice and by the administrator's setting, never
 for an account that is no longer active."""
 import pytest
 
@@ -103,6 +103,19 @@ def test_an_account_no_longer_active_is_never_online(online):
         t = w.md.tables["users"]
         c.execute(t.update().where(t.c.id == w.bob).values(is_active=False))
     assert _beat(w, w.ada)["online"] == []
+
+
+def test_a_conversation_that_stays_shows_nobody_one_may_no_longer_message(online):
+    """The reach rule narrowed (here to contacts, and nobody is a contact): the conversations stay, and so does
+    the right to read them, but nobody in them shows as online to someone who could not write to them."""
+    w = online
+    _beat(w, w.bob)
+    _beat(w, w.dee)
+    assert set(_beat(w, w.ada)["online"]) == {str(w.bob), str(w.dee)}
+    w.set(REACH=cs.REACH_CONTACTS)
+    assert _beat(w, w.ada)["online"] == []
+    w.set(REACH=cs.REACH_EVERYONE)
+    assert set(_beat(w, w.ada)["online"]) == {str(w.bob), str(w.dee)}
 
 
 def test_presence_fails_quietly_when_the_cache_cannot_be_reached(online, monkeypatch):

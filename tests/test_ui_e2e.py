@@ -316,6 +316,41 @@ def test_vault_chunked_upload_via_ui(logged_in: Page, admin):
         admin.delete_vault(vid)
 
 
+def test_vault_chunked_upload_into_a_password_vault_via_ui(logged_in: Page, admin):
+    """Uploading into a password-protected vault the person has unlocked sends its password with every part, and the
+    file lands; the password goes only to the vault it was typed for."""
+    page = logged_in
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    secret = _u("pw") + "-Aa1!"
+    vault = admin.create_vault(name=_u("uipwupload"), password=secret)
+    vid = vault["id"]
+    try:
+        page.click('.sidebar-item[data-section="vaults"]')
+        page.wait_for_selector(f'.open-vault-btn[data-vault-id="{vid}"]', timeout=10000)
+        page.click(f'.open-vault-btn[data-vault-id="{vid}"]')
+        expect(page.locator("#confirm-modal-input")).to_be_visible(timeout=10000)
+        page.fill("#confirm-modal-input", secret)
+        page.click("#confirm-modal-confirm-btn")
+        expect(page.locator("#vault-view-section")).to_be_visible(timeout=10000)
+
+        fname = _u("pwupload") + ".txt"
+        page.set_input_files("#file-upload-input", files=[{
+            "name": fname, "mimeType": "text/plain", "buffer": b"into a password vault " * 64,
+        }])
+        landed = False
+        for _ in range(30):
+            r = admin.get(f"/vaults/{vid}/files", headers={"X-Vault-Password": secret})
+            if r.ok and any(it.get("name") == fname for it in r.json()["items"]):
+                landed = True
+                break
+            page.wait_for_timeout(500)
+        assert landed, "the upload into the password-protected vault never landed"
+        assert not errors, f"uncaught JS errors during upload: {errors}"
+    finally:
+        admin.delete_vault(vid, vault_password=secret)
+
+
 def test_vault_settings_button_opens_modal(logged_in: Page, admin):
     """The Settings-tab buttons must actually open their modals (regression for the
     missing openModal()/role-case bugs)."""
