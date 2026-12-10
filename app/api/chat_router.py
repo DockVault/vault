@@ -14,6 +14,7 @@ import uuid
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -254,20 +255,24 @@ def mark_read(conversation_id: uuid.UUID, body: dict, current_user: User = Depen
     _ready(current_user)
     _charge(current_user, chat.READ_LIMIT)
     try:
-        seq = chat.mark_read(db, current_user, conversation_id, (body or {}).get("seq"))
+        seq, moved = chat.read_up_to(db, current_user, conversation_id, (body or {}).get("seq"))
     except chat.ChatError as exc:
         _raise(exc)
-    told = _members(db, conversation_id) if cs.value(cs.RECEIPTS) else [current_user.id]
-    chat.nudge(told, conversation_id, "read", seq=seq, actor=current_user.id)
+    if moved:
+        told = _members(db, conversation_id) if cs.value(cs.RECEIPTS) else [current_user.id]
+        chat.nudge(told, conversation_id, "read", seq=seq, actor=current_user.id)
     return {"last_read_seq": seq}
 
 
 @router.post("/chat/conversations/{conversation_id}/typing")
 def typing(conversation_id: uuid.UUID, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """Tell the others the caller is typing (nothing is stored). Ignored while typing indicators are off."""
+    """Tell the others the caller is typing (nothing is stored). Ignored while typing indicators are off; refused, as
+    sending is, to someone the caller may no longer message."""
     _ready(current_user)
     try:
-        chat.membership(db, conversation_id, current_user.id)
+        conv, _member = chat.membership(db, conversation_id, current_user.id)
+        if conv.kind == chat.DIRECT:
+            chat._still_reachable(db, current_user, conv.id)
     except chat.ChatError as exc:
         _raise(exc)
     if not cs.value(cs.TYPING):
@@ -355,12 +360,14 @@ def send_message(conversation_id: uuid.UUID, body: NewMessage, request: Request,
     msg, conv = posted.message, posted.conversation
     if posted.made:
         if body.files:
+            sent = list(dict.fromkeys((str(f.vault_id), str(f.file_id)) for f in body.files))
             _audit(db, request, current_user, "chat_files_sent", resource_id=conv.id,
-                   details={"count": len(body.files), "recipients": len(_others(db, conv.id, current_user.id))})
+                   details={"count": len(sent), "recipients": len(_others(db, conv.id, current_user.id)),
+                            "vault_ids": sorted({v for v, _ in sent}), "file_ids": [f for _, f in sent]})
         chat.nudge(_members(db, conv.id), conv.id, "message", seq=msg.seq, actor=current_user.id,
                    message_id=msg.id)
         if posted.pending:
-            chat.deliver_later(posted.pending, _delivered)
+            chat.deliver_later(posted.pending, _delivered, sender=current_user.id)
     return {"message": chat.messages_out(db, current_user, [msg])[0], "made": posted.made}
 
 
@@ -471,9 +478,8 @@ def _told_of_end(db, request, user, call) -> None:
 
 @router.get("/chat/calls/config")
 def call_config(current_user: User = Depends(get_current_user)):
-    """Whether the caller may make and take calls, what the deployment allows in them, and the STUN and TURN servers
-    with a TURN credential made for them now. Never cached; rate-limited."""
-    from fastapi.responses import JSONResponse
+    """Whether the caller may make and take calls, what the deployment allows in them, and the STUN servers (the
+    relay's credential comes only with a call). Never cached; rate-limited."""
     if not calls.refusal(current_user):
         _charge(current_user, calls.CONFIG_LIMIT)
     return JSONResponse(calls.config(current_user), headers={"Cache-Control": "no-store"})
@@ -516,7 +522,24 @@ def start_call(conversation_id: uuid.UUID, body: CallStart, request: Request,
             calls.nudge(uid, call, "ring", actor=current_user.id)
         # The caller's other tabs learn that this one is calling.
         calls.nudge(current_user.id, call, "ring", actor=current_user.id, device=body.device)
-    return {"call": calls.call_dict(call, current_user.id)}
+    out = {"call": calls.call_dict(call, current_user.id)}
+    if call.state != calls.ENDED:
+        # The relay's credential, made for this call only.
+        out["ice_servers"] = calls.ice_servers(current_user, relay=True)
+    return JSONResponse(out, headers={"Cache-Control": "no-store"})
+
+
+@router.get("/chat/calls/{call_id}/ice")
+def call_ice(call_id: uuid.UUID, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """The servers for a call the caller is in while it rings or goes on, the relay's credential included (the person
+    rung asks for it as they answer). Never cached; rate-limited."""
+    _call_ready(current_user)
+    _charge(current_user, calls.CONFIG_LIMIT)
+    try:
+        servers = calls.relay_for(db, current_user, call_id)
+    except chat.ChatError as exc:
+        _raise(exc)
+    return JSONResponse({"ice_servers": servers}, headers={"Cache-Control": "no-store"})
 
 
 @router.post("/chat/calls/{call_id}/answer")

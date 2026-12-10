@@ -137,11 +137,13 @@
             return box;
         }
         if (row.kind === 'enum') {
-            // One of the setting's choices; one the server does not offer is refused there, saying why.
+            // One of the setting's choices, in words where the page has them; one the server does not offer is refused
+            // there, saying why.
             const list = el('select', 'form-control retention-choice');
             list.id = id;
+            const words = CHOICE_WORDS[row.key] || {};
             (row.choices || []).forEach((choice) => {
-                const option = el('option', null, String(choice));
+                const option = el('option', null, words[choice] || String(choice));
                 option.value = String(choice);
                 list.appendChild(option);
             });
@@ -157,6 +159,15 @@
         field.value = String(row.value);
         return field;
     }
+
+    // What a choice says on the page, for a setting whose values are words of the code (the value itself otherwise).
+    const CHOICE_WORDS = {
+        chat_reach: {
+            directory: 'As people chose (who may find them)',
+            contacts: 'Contacts only',
+            everyone: 'Everyone (a company directory)',
+        },
+    };
 
     function readInput(row, field) {
         if (row.kind === 'bool') return field.checked;

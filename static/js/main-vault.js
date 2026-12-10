@@ -1,6 +1,7 @@
 /*
- * Each person's main vault (GET /vaults/default, app/api/default_vault_router.py): made the first time it is needed,
- * named after the person, holding the fixed Shared folder, where files people send in a chat arrive.
+ * Each person's main vault (GET /vaults/default, app/api/default_vault_router.py): made at the first sign-in (or when a
+ * file is sent to the person), named after the person, holding the fixed Shared folder, where files people send in a
+ * chat arrive.
  *
  * - The Vaults item of the side menu opens the list of vaults, or the main vault itself, as the person chose on the
  *   Vaults page ("Vaults opens"); the choice is kept with the account (PUT /users/me/preferences, vaults_open).

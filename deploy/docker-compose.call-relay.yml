@@ -16,8 +16,9 @@
 # CALL_RELAY_MAX_PORT (49160 to 49359 by default: about a hundred calls at once). Behind a 1:1 NAT (a cloud server
 # with a public address the host does not see), set CALL_RELAY_EXTERNAL_IP to that public address.
 #
-# It never relays to private, loopback, link-local or reserved addresses, so it cannot be used to reach this host's
-# own services or the network behind it. A deployment used only inside a private network, whose relay addresses are
+# It never relays to private, loopback, link-local or reserved addresses, nor to any address of this host (read from
+# its interfaces as it starts, and CALL_RELAY_EXTERNAL_IP), so it cannot be used to reach this host's own services or
+# the network behind it. A deployment used only inside a private network, whose relay addresses are
 # private ones, names the ranges it may relay to in CALL_RELAY_ALLOWED_PEERS (comma-separated, e.g.
 # 10.0.0.0-10.255.255.255).
 
@@ -32,8 +33,10 @@ services:
     tmpfs:
       - /tmp:size=4m,mode=0700,uid=65534,gid=65534
       - /var/lib/coturn:size=4m,mode=0700,uid=65534,gid=65534
+    # The image marks its turnserver with the capability to bind low ports, and a program so marked does not start
+    # unless the container may hold it: that one, and no other. It never gains it (no-new-privileges, as nobody), so
+    # it binds only ports from 1024 up: CALL_RELAY_PORT below 1024 is not supported.
     cap_drop: [ALL]
-    # The image's turnserver carries the capability to bind low ports; it is given that one and no other.
     cap_add: [NET_BIND_SERVICE]
     security_opt:
       - no-new-privileges:true
@@ -90,9 +93,14 @@ services:
                        2001:db8::-2001:db8:ffff:ffff:ffff:ffff:ffff:ffff; do
             echo "denied-peer-ip=$$range"
           done
-          # Nor to the host's own public address: the relay runs on the host's network, so that would reach the
-          # host's other services from inside its firewall.
+          # Nor to the host itself: the relay runs on the host's network, so an address of the host would reach the
+          # host's other services from inside its firewall. Every address of the host's interfaces, read as the relay
+          # starts (a new address needs a restart of the relay), and the public address of a 1:1 NAT.
           if [ -n "$${CALL_RELAY_EXTERNAL_IP}" ]; then echo "denied-peer-ip=$${CALL_RELAY_EXTERNAL_IP}"; fi
+          awk '/32 host LOCAL/ { print prev } { prev = $$2 }' /proc/net/fib_trie 2>/dev/null | sort -u \
+            | while read -r own; do echo "denied-peer-ip=$$own"; done
+          awk '{ print $$1 }' /proc/net/if_inet6 2>/dev/null | sed 's/\(....\)/\1:/g; s/:$$//' | sort -u \
+            | while read -r own; do echo "denied-peer-ip=$$own"; done
           echo "$${CALL_RELAY_ALLOWED_PEERS}" | tr ',' '\n' | while read -r range; do
             if [ -n "$$range" ]; then echo "allowed-peer-ip=$$range"; fi
           done

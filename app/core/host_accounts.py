@@ -638,31 +638,47 @@ def case_in_the_way(db, user_id, vault_ids) -> Optional[tuple]:
     """(the kind of refusal, the case) when a compliance case keeps the account: the person is a case's auditor (its
     account is kept with the case, closed or not: AN_AUDITOR), or an open case (waiting, active or suspended) is
     about the person, or covers or asks for a vault they own or a folder in one (IN_A_CASE). None otherwise."""
-    from sqlalchemy import select
-    from app.core import case_rules as rules
-    from app.core.models import (ComplianceCase, ComplianceCasePerson, ComplianceCaseScope, ComplianceCaseVault,
-                                 Folder)
+    from app.core.models import ComplianceCasePerson, ComplianceCaseScope
     audited = audited_case(db, user_id)
     if audited is not None:
         return AN_AUDITOR, audited
     ids = set(r[0] for r in db.query(ComplianceCasePerson.case_id).filter(ComplianceCasePerson.user_id == user_id))
     ids |= set(r[0] for r in db.query(ComplianceCaseScope.case_id).filter(
         ComplianceCaseScope.kind == "custodian", ComplianceCaseScope.target_id == user_id))
+    ids |= _cases_covering(db, vault_ids)
+    case = _first_open(db, ids)
+    return (IN_A_CASE, case) if case is not None else None
+
+
+def open_case_covering(db, vault_ids):
+    """The open compliance case (the earliest asked for) that covers or asks for one of ``vault_ids`` or a folder in
+    one, whoever it is about; None when none does."""
+    return _first_open(db, _cases_covering(db, vault_ids))
+
+
+def _cases_covering(db, vault_ids) -> set:
+    from sqlalchemy import select
+    from app.core.models import ComplianceCaseScope, ComplianceCaseVault, Folder
     vault_ids = list(vault_ids)
-    if vault_ids:
-        ids |= set(r[0] for r in db.query(ComplianceCaseVault.case_id).filter(
-            ComplianceCaseVault.vault_id.in_(vault_ids)))
-        ids |= set(r[0] for r in db.query(ComplianceCaseScope.case_id).filter(
-            ComplianceCaseScope.kind == "vault", ComplianceCaseScope.target_id.in_(vault_ids)))
-        folders = select(Folder.id).where(Folder.vault_id.in_(vault_ids))
-        ids |= set(r[0] for r in db.query(ComplianceCaseScope.case_id).filter(
-            ComplianceCaseScope.kind == "folder", ComplianceCaseScope.target_id.in_(folders)))
+    if not vault_ids:
+        return set()
+    ids = set(r[0] for r in db.query(ComplianceCaseVault.case_id).filter(ComplianceCaseVault.vault_id.in_(vault_ids)))
+    ids |= set(r[0] for r in db.query(ComplianceCaseScope.case_id).filter(
+        ComplianceCaseScope.kind == "vault", ComplianceCaseScope.target_id.in_(vault_ids)))
+    folders = select(Folder.id).where(Folder.vault_id.in_(vault_ids))
+    ids |= set(r[0] for r in db.query(ComplianceCaseScope.case_id).filter(
+        ComplianceCaseScope.kind == "folder", ComplianceCaseScope.target_id.in_(folders)))
+    return ids
+
+
+def _first_open(db, ids):
+    from app.core import case_rules as rules
+    from app.core.models import ComplianceCase
     if not ids:
         return None
-    case = (db.query(ComplianceCase).filter(ComplianceCase.id.in_(sorted(ids, key=str)),
+    return (db.query(ComplianceCase).filter(ComplianceCase.id.in_(sorted(ids, key=str)),
                                             ComplianceCase.status.in_(rules.OPEN))
             .order_by(ComplianceCase.requested_at).first())
-    return (IN_A_CASE, case) if case is not None else None
 
 
 # What delete-person's refusal names to do instead, when a case keeps the account (see suspend_instead).

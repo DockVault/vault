@@ -54,6 +54,11 @@
         return d || new Date(NaN);
     }
 
+    // The parts of a node a keyboard reaches, in order.
+    function focusablesIn(node) {
+        return Array.from(node.querySelectorAll('button:not([disabled]), a[href], [role="button"], [tabindex="0"]'));
+    }
+
     function el(tag, cls, text) {
         const node = document.createElement(tag);
         if (cls) node.className = cls;
@@ -466,12 +471,13 @@
         emit('messages', id);
     }
 
-    let typingSentAt = 0;
+    // When each conversation last heard that this person types (typing in one says nothing about another).
+    const typingSentAt = new Map();
     function typed(id) {
         if (!setting('typing_indicators', true)) return;
         const now = Date.now();
-        if (now - typingSentAt < TYPING_SEND_EVERY_MS) return;
-        typingSentAt = now;
+        if (now - (typingSentAt.get(id) || 0) < TYPING_SEND_EVERY_MS) return;
+        typingSentAt.set(id, now);
         api(`/chat/conversations/${encodeURIComponent(id)}/typing`, { method: 'POST' }).catch(() => {});
     }
 
@@ -528,6 +534,7 @@
     // Delete for me, or for everyone: a small dialog of its own (the shared confirm offers one choice).
     function chooseDeleteScope() {
         return new Promise((resolve) => {
+            const opener = document.activeElement;
             const modal = el('div', 'modal chat-delete-modal');
             modal.setAttribute('role', 'dialog');
             modal.setAttribute('aria-modal', 'true');
@@ -552,16 +559,26 @@
                 modal.classList.remove('active');
                 document.removeEventListener('keydown', onKey, true);
                 setTimeout(() => modal.remove(), 0);
+                if (opener && opener.isConnected && typeof opener.focus === 'function') opener.focus({ preventScroll: true });
                 resolve(v);
             };
-            const onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); done(null); } };
+            // Escape cancels; Tab goes round the dialog's three buttons and never behind it.
+            const order = [cancel, me, all];
+            const onKey = (e) => {
+                if (e.key === 'Escape') { e.stopPropagation(); done(null); return; }
+                if (e.key !== 'Tab') return;
+                const at = order.indexOf(document.activeElement);
+                e.preventDefault();
+                order[(at + (e.shiftKey ? order.length - 1 : 1) + order.length) % order.length].focus();
+            };
             document.addEventListener('keydown', onKey, true);
             cancel.addEventListener('click', () => done(null));
             me.addEventListener('click', () => done('me'));
             all.addEventListener('click', () => done('everyone'));
             modal.addEventListener('click', (e) => { if (e.target === modal) done(null); });
             modal.classList.add('active');
-            all.focus();
+            // The focus starts on Cancel: Enter on opening deletes nothing.
+            cancel.focus();
         });
     }
 
@@ -590,9 +607,13 @@
             r.classList.add('chat-conv');
             this.empty = el('div', 'chat-empty');
             this.scroller = el('div', 'chat-scroll');
+            // The list is redrawn whole on each change, so it is not itself read out: each new message from someone
+            // else is said once in a region of its own (this.announcer).
             this.scroller.setAttribute('role', 'log');
-            this.scroller.setAttribute('aria-live', 'polite');
-            this.scroller.setAttribute('aria-relevant', 'additions');
+            this.scroller.setAttribute('aria-live', 'off');
+            this.announcer = el('div', 'sr-only');
+            this.announcer.setAttribute('aria-live', 'polite');
+            this.announcer.setAttribute('aria-atomic', 'true');
             this.older = button('btn btn-ghost btn-sm chat-older', 'Earlier messages');
             this.older.hidden = true;
             this.older.addEventListener('click', () => this.loadOlder());
@@ -604,7 +625,7 @@
             this.jump = button('chat-jump', null, 'chevron-down', 'Go to the newest message');
             this.jump.hidden = true;
             this.jump.addEventListener('click', () => this.scrollToEnd(true));
-            r.append(this.empty, this.scroller, this.jump, this.typingLine, this.composer);
+            r.append(this.empty, this.scroller, this.jump, this.typingLine, this.composer, this.announcer);
             this.scroller.addEventListener('scroll', () => {
                 const s = this.scroller;
                 this.stuckToBottom = s.scrollHeight - s.scrollTop - s.clientHeight < 48;
@@ -739,6 +760,15 @@
             const c = conv(this.id);
             this.older.hidden = !t.hasOlder;
             const wasAtEnd = this.stuckToBottom;
+            // What had the focus in the list (a message's button), found again in the message's new node.
+            const active = document.activeElement;
+            let restore = null;
+            if (active && this.list.contains(active)) {
+                for (const [k, n] of this.nodes) {
+                    if (n.contains(active)) { restore = { k, i: focusablesIn(n).indexOf(active) }; break; }
+                }
+            }
+            const said = [];
             const frag = document.createDocumentFragment();
             const fresh = new Map();
             let prev = null;
@@ -762,13 +792,25 @@
                     (at - serverTime(prev.created_at)) < GROUP_GAP_MS;
                 const key = m.id || m.client_id;
                 const node = this.bubble(m, c, grouped);
-                if (!this.nodes.has(key) && this.nodes.size) node.classList.add('is-new');
+                if (!this.nodes.has(key) && this.nodes.size) {
+                    node.classList.add('is-new');
+                    if (String(m.sender_id) !== String(S.me) && !m.deleted) {
+                        const files = (m.files || []).length;
+                        said.push(`${m.sender_name || 'Someone'}: ${m.text ? m.text.slice(0, 300) : (files ? `sent ${files === 1 ? 'a file' : files + ' files'}` : '')}`);
+                    }
+                }
                 fresh.set(key, node);
                 frag.appendChild(node);
                 prev = m;
             });
             this.nodes = fresh;
             this.list.replaceChildren(frag);
+            if (restore) {
+                const n = fresh.get(restore.k);
+                const target = n && (focusablesIn(n)[restore.i] || focusablesIn(n)[0]);
+                if (target) target.focus({ preventScroll: true });
+            }
+            if (said.length) this.announcer.textContent = said.join('. ');
             this.renderReceipts();
             if (wasAtEnd) this.scrollToEnd();
             else this.jump.hidden = false;
@@ -1094,6 +1136,16 @@
                     `Unlock "${a.vault_name || 'vault'}"`, { password: true, placeholder: 'Vault password' });
                 if (!password) return;
             }
+            // Kept only once the vault takes it (its folder listed with it), so a wrong one is asked again next time.
+            try {
+                const where = a.folder_id ? `?folder_id=${encodeURIComponent(a.folder_id)}` : '';
+                await api(`/vaults/${encodeURIComponent(a.vault_id)}/files${where}`, { headers: { 'X-Vault-Password': password } });
+            } catch (e) {
+                previewPasswords.delete(a.vault_id);
+                // The vault's own answer (a wrong password, too many tries) says what happened.
+                showToast((e && e.message) || 'That is not the vault’s password.', 'error');
+                return;
+            }
             previewPasswords.set(a.vault_id, password);
         }
         const inShared = a.folder_role === 'shared';
@@ -1200,8 +1252,15 @@
         const list = document.getElementById('chat-list');
         if (!list) return;
         const convs = filteredConversations();
+        // A conversation that had the focus keeps it through the redraw.
+        const active = document.activeElement;
+        const focusedId = active && list.contains(active) && active.dataset ? active.dataset.conversationId : null;
         list.replaceChildren();
         convs.forEach((c) => list.appendChild(listItem(c)));
+        if (focusedId) {
+            const again = Array.from(list.querySelectorAll('.chat-item')).find((n) => n.dataset.conversationId === focusedId);
+            if (again) again.focus({ preventScroll: true });
+        }
         const known = new Set();
         convs.forEach((c) => { if (c.kind === 'direct') (c.members || []).forEach((p) => known.add(p.id)); });
         const people = S.people.filter((p) => !known.has(p.id));
@@ -1522,7 +1581,9 @@
         const mine = String(s.actor) === String(S.me);
         const video = call.kind === 'video';
         const len = call.seconds || 0;
-        const human = len < 60 ? `${len} s` : (len < 3600 ? `${Math.round(len / 60)} min` : `${Math.floor(len / 3600)} h ${Math.round((len % 3600) / 60)} min`);
+        // Whole minutes past the first, so an hour never reads "1 h 60 min".
+        const mins = Math.round(len / 60);
+        const human = len < 60 ? `${len} s` : (mins < 60 ? `${mins} min` : `${Math.floor(mins / 60)} h ${mins % 60} min`);
         let text;
         let tone = '';
         if (call.outcome === 'answered') text = `${video ? 'Video call' : 'Call'} · ${human}`;
@@ -1873,6 +1934,11 @@
         S.search = '';
         S.people = [];
         previewPasswords.clear();
+        typingSentAt.clear();
+        // Nothing of the person who signed out stays on the page for the next one: their search, their chat's head.
+        document.querySelectorAll('.chat-search').forEach((input) => { input.value = ''; });
+        const head = document.getElementById('chat-main-head');
+        if (head) head.replaceChildren();
         clearTimeout(S.listTimer);
         try { sessionStorage.removeItem(FLOAT_KEY); sessionStorage.removeItem('dockvault.chat.active'); } catch (_) {}
         const f = floatEl();

@@ -573,6 +573,7 @@ def test_hiding_a_message_twice_is_hiding_it(room):
 
 def _files_on(w, monkeypatch):
     monkeypatch.setattr(chat, "_sharing_on", lambda db: True)
+    monkeypatch.setattr(chat, "_may_share", lambda db, me: True)
 
 
 def test_files_are_refused_to_an_account_that_may_not_download(room, monkeypatch):
@@ -665,3 +666,142 @@ def test_only_internal_accounts_that_may_create_vaults_get_a_main_vault(room):
         with pytest.raises(dv.Unavailable):
             dv.ensure(db, _me(db, w.bob))
     assert _rows(w, "default_vaults") == []
+
+
+# --------------------------------------------------------------------------- policy edges and races
+
+def test_an_edit_racing_a_delete_for_everyone_never_puts_text_back(room, monkeypatch):
+    """The sender edits in one tab while deleting for everyone in another, the delete committing between the edit's
+    checks and its write: the edit is refused and the deleted message holds no text."""
+    w = room
+    cid, _ = _direct(w, w.ada, w.bob)
+    mid = _say(w, w.ada, cid, "the original words")
+    real_clean = chat.clean_text
+    fired = {}
+
+    def clean_then_delete(text, *, limit):
+        if not fired:
+            fired["x"] = True
+            with _db(w) as other_tab:
+                chat.delete(other_tab, _me(other_tab, w.ada), mid, "everyone")
+        return real_clean(text, limit=limit)
+
+    monkeypatch.setattr(chat, "clean_text", clean_then_delete)
+    with _db(w) as db:
+        assert _status(chat.edit, db, _me(db, w.ada), mid, "edited words") == (409, "This message was deleted.")
+    with _db(w) as db:
+        row = db.query(m.ChatMessage).filter(m.ChatMessage.id == mid).one()
+        assert row.deleted_at is not None and row.enc_body is None and row.edited_at is None
+
+
+def test_an_edit_does_not_reach_someone_out_of_reach(room):
+    w = room
+    cid, _ = _direct(w, w.ada, w.bob)
+    mid = _say(w, w.ada, cid, "hello")
+    w.set(REACH=cs.REACH_CONTACTS)                 # bob is out of ada's reach now
+    with _db(w) as db:
+        assert _status(chat.edit, db, _me(db, w.ada), mid, "new words") == (
+            403, "You can no longer send messages to this person.")
+    assert _texts(w, w.bob, cid) == ["hello"]
+    _befriend(w, w.ada, w.bob)                     # back in reach: editing works again
+    with _db(w) as db:
+        chat.edit(db, _me(db, w.ada), mid, "new words")
+    assert _texts(w, w.bob, cid) == ["new words"]
+
+
+def _share_tag(w, **values):
+    base = {"name": f"tag-{uuid.uuid4().hex[:6]}", "is_active": True, "allowed_user_ids": [],
+            "allowed_department_ids": [], "blocked_user_ids": [], "auto_enroll_new_users": False}
+    base.update(values)
+    return _insert(w, "share_tags", **base)
+
+
+def test_files_go_only_from_someone_a_share_type_admits(room, monkeypatch):
+    w = room
+    monkeypatch.setattr(chat, "_sharing_on", lambda db: True)
+    with _db(w) as db:
+        assert not chat._may_share(db, _me(db, w.ada))                 # no share type at all
+    _share_tag(w, auto_enroll_new_users=True, blocked_user_ids=[str(w.ada)])
+    with _db(w) as db:
+        assert not chat._may_share(db, _me(db, w.ada))                 # blocked wins over enrolment
+        assert chat._may_share(db, _me(db, w.bob))
+    _share_tag(w, auto_enroll_new_users=True, is_active=False)
+    with _db(w) as db:
+        assert not chat._may_share(db, _me(db, w.ada))                 # an inactive type admits nobody
+    _share_tag(w, allowed_user_ids=[str(w.ada)])
+    with _db(w) as db:
+        assert chat._may_share(db, _me(db, w.ada))                     # another type admits her by name
+    with w.engine.begin() as c:
+        t = w.md.tables["share_tags"]
+        c.execute(t.update().values(is_active=False))
+    cid, _ = _direct(w, w.ada, w.bob)
+    with _db(w) as db:
+        assert _status(chat.post, db, _me(db, w.ada), cid, "here", files=[(uuid.uuid4(), uuid.uuid4())]) == (
+            403, "Your account may not share files, so it may not send them in a chat.")
+    assert _texts(w, w.bob, cid) == []
+
+
+def test_text_drops_invisible_tags_but_keeps_flags_and_blank_looking_text_is_empty():
+    england = "\U0001F3F4\U000E0067\U000E0062\U000E0065\U000E006E\U000E0067\U000E007F"
+    hidden = "hi\U000E0061\U000E0062 there"
+    assert chat.clean_text(hidden, limit=100) == "hi there"
+    assert chat.clean_text(f"go {england}!", limit=100) == f"go {england}!"
+    for blank in ("ㅤ", "⠀⠀", " ᅟᅠ ", "ﾠ\nㅤ"):
+        assert chat.clean_text(blank, limit=100) == ""
+    assert chat.clean_text("aㅤb", limit=100) == "aㅤb"        # inside text it stays
+    assert chat.clean_title("ㅤㅤ") is None
+
+
+def test_a_group_whose_owner_is_gone_is_owned_by_its_longest_standing_member(room):
+    w = room
+    gid = _group(w, w.ada, "Team", [w.bob, w.cy])
+    with w.engine.begin() as c:                    # ada's account deleted: her membership goes with it
+        t = w.md.tables["chat_members"]
+        c.execute(t.delete().where(t.c.conversation_id == gid, t.c.user_id == w.ada))
+        c.execute(t.update().where(t.c.conversation_id == gid, t.c.user_id == w.cy)
+                  .values(joined_at=datetime.utcnow() + timedelta(minutes=5)))
+    shown = {x["id"]: x for x in _list(w, w.bob)}[str(gid)]
+    assert shown["role"] == "owner"
+    assert [p["role"] for p in shown["members"] if p["id"] == str(w.bob)] == ["owner"]
+    with _db(w) as db:                             # cy is not the heir
+        assert _status(chat.add_members, db, _me(db, w.cy), gid, [w.dee])[0] == 403
+    with _db(w) as db:
+        assert chat.add_members(db, _me(db, w.bob), gid, [w.dee]) == [str(w.dee)]
+    assert {r["user_id"]: r["place"] for r in _rows(w, "chat_members", conversation_id=gid)}[w.bob] == "owner"
+
+
+def test_reading_again_tells_nobody(room):
+    w = room
+    cid, _ = _direct(w, w.ada, w.bob)
+    _say(w, w.ada, cid, "one")
+    with _db(w) as db:
+        seq, moved = chat.read_up_to(db, _me(db, w.bob), cid, 10 ** 6)
+    assert moved and seq >= 1
+    with _db(w) as db:
+        assert chat.read_up_to(db, _me(db, w.bob), cid, seq) == (seq, False)
+        assert chat.read_up_to(db, _me(db, w.bob), cid, 0) == (seq, False)
+
+
+def test_reach_everyone_finds_hidden_people_by_username_never_by_their_email(room):
+    w = room
+    w.set(REACH=cs.REACH_EVERYONE)
+    with w.engine.begin() as c:
+        t = w.md.tables["users"]
+        c.execute(t.update().where(t.c.id == w.cy).values(findable_by="nobody"))
+    with _db(w) as db:
+        ada = _me(db, w.ada)
+        assert [p["username"] for p in chat.search_people(db, ada, "cy@ex")] == []      # her address stays hidden
+        assert [p["username"] for p in chat.search_people(db, ada, "cy")] == ["cy"]    # her name finds her
+        assert [p["username"] for p in chat.search_people(db, ada, "bob@ex")] == ["bob"]
+    _befriend(w, w.ada, w.cy)
+    with _db(w) as db:                              # a contact's address is one ada already sees
+        assert [p["username"] for p in chat.search_people(db, _me(db, w.ada), "cy@ex")] == ["cy"]
+
+
+def test_deliveries_take_turns_by_sender():
+    q = chat._TakingTurns()
+    for n in range(3):
+        q.put("heavy", (f"h{n}", None))
+    q.put("light", ("l0", None))
+    q.put("other", ("o0", None))
+    assert [q.get()[0] for _ in range(5)] == ["h0", "l0", "o0", "h1", "h2"]

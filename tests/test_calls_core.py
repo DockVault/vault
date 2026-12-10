@@ -405,7 +405,13 @@ def test_the_turn_credential_is_the_rest_scheme_and_expires(phone, monkeypatch):
     before = int(time.time())
     with _db(w) as db:
         cfg = calls.config(_me(db, w.ada))
-    stun, turn = cfg["ice_servers"]
+    # Asking for the settings gives no relay credential: it is made only for a call the person is in.
+    assert cfg["ice_servers"] == [{"urls": ["stun:stun.example:3478"]}]
+    call_id, _, _ = _start(w, w.ada, w.cid)
+    with _db(w) as db:
+        stun, turn = calls.relay_for(db, _me(db, w.ada), call_id)
+        assert calls.relay_for(db, _me(db, w.bob), call_id)[1]["username"].endswith(uuid.UUID(str(w.bob)).hex)
+        assert _status(calls.relay_for, db, _me(db, w.cy), call_id)[0] == 404        # not in the call
     assert stun == {"urls": ["stun:stun.example:3478"]}
     assert turn["urls"] == ["turn:relay.example:3478?transport=udp", "turn:relay.example:3478?transport=tcp"]
     expiry, who = turn["username"].split(":")
@@ -415,12 +421,15 @@ def test_the_turn_credential_is_the_rest_scheme_and_expires(phone, monkeypatch):
     assert before + 600 <= int(expiry) <= int(time.time()) + 1200
     assert who == uuid.UUID(str(w.ada)).hex
     with _db(w) as db:
-        again = calls.config(_me(db, w.ada))["ice_servers"][1]["username"]
+        again = calls.relay_for(db, _me(db, w.ada), call_id)[1]["username"]
     assert again == turn["username"] or int(again.split(":")[0]) == int(expiry) + 600
     want = base64.b64encode(hmac.new(secret.encode(), turn["username"].encode(), hashlib.sha1).digest()).decode()
     assert turn["credential"] == want
     assert cfg["relay"] and cfg["relay_only"]
-    assert secret not in json.dumps(cfg)
+    assert secret not in json.dumps(cfg) and secret not in json.dumps(turn)
+    _do(w, calls.end, w.ada, call_id, TAB_A)                                   # over: no credential for it
+    with _db(w) as db:
+        assert _status(calls.relay_for, db, _me(db, w.ada), call_id)[0] == 409
 
 
 # --------------------------------------------------------------------------- retention
@@ -488,6 +497,20 @@ def test_setup_writes_the_relays_lines_and_a_fresh_set_keeps_them():
     assert dv.call_relay_on(dv.parse_env(text)) and not dv.call_relay_on(dv.parse_env(plain))
 
 
+def test_the_relays_public_address_is_written_only_when_given_and_only_a_public_ipv4():
+    cfg = {"call_relay": "on", "call_relay_host": "vault.example.com", "call_turn_secret": "ab" * 32,
+           "call_turn_urls": dv.call_relay_urls("vault.example.com"), "call_relay_external_ip": "8.8.4.4"}
+    assert "CALL_RELAY_EXTERNAL_IP=8.8.4.4" in "\n".join(dv.build_env_lines(dict(_minimal_cfg(), **cfg)))
+    cfg.pop("call_relay_external_ip")
+    assert "CALL_RELAY_EXTERNAL_IP" not in "\n".join(dv.build_env_lines(dict(_minimal_cfg(), **cfg)))
+    assert dv.relay_public_ipv4("8.8.4.4")
+    for wrong in ("10.1.2.3", "192.168.1.9", "127.0.0.1", "203.0.113.9", "::1", "2001:4860::8888", "vault", ""):
+        assert not dv.relay_public_ipv4(wrong), wrong
+    assert dv.relay_address_guess("8.8.4.4") == "8.8.4.4"
+    assert dv.relay_address_guess("127.0.0.1") is None                    # a private address offers nothing
+    assert dv.relay_address_guess("") is None
+
+
 def _minimal_cfg():
     return {"server_name": "vault.example.com", "encryption_key": "k" * 44, "jwt_secret_key": "j" * 64,
             "vault_db_password": "p" * 32, "redis_password": "r" * 48, "admin_username": "admin",
@@ -521,9 +544,66 @@ def test_the_relay_never_relays_to_private_or_loopback_addresses_and_drops_privi
                    "fe80::-", "64:ff9b:1::-", "fec0::-", "2001:db8::-", "100.64.0.0-100.127.255.255"):
         assert denied in script
     assert 'denied-peer-ip=$${CALL_RELAY_EXTERNAL_IP}' in script         # nor to the host's own address
+    assert "/proc/net/fib_trie" in script and "/proc/net/if_inet6" in script   # nor any address of its interfaces
     assert "max-bps=" in script and "total-quota=$$((" in script        # bounded, within the port range
     assert "use-auth-secret" in script and "no-tcp-relay" in script and "no-multicast-peers" in script
     assert "--static-auth-secret" not in script                           # never on a command line
     assert service["cap_drop"] == ["ALL"] and service["cap_add"] == ["NET_BIND_SERVICE"]
     assert service["read_only"] is True and "no-new-privileges:true" in service["security_opt"]
     assert re.search(r"@sha256:[0-9a-f]{64}$", service["image"])
+
+
+# --------------------------------------------------------------------------- policy edges and races
+
+def test_a_person_in_a_call_cannot_answer_a_second_one_until_they_hang_up(phone):
+    w = phone
+    cyb, _ = _direct(w, w.cy, w.bob)
+    first, _, _ = _start(w, w.ada, w.cid, device=TAB_A)
+    second, _, _ = _start(w, w.cy, cyb, device=TAB_A2)
+    _do(w, calls.answer, w.bob, first, TAB_B)
+    with _db(w) as db:
+        assert _status(calls.answer, db, _me(db, w.bob), second, TAB_B2) == (
+            409, "You are in another call. Hang it up first.")
+    assert _row(w, second)["state"] == calls.RINGING                      # it still rings
+    _do(w, calls.end, w.bob, first, TAB_B)
+    _do(w, calls.answer, w.bob, second, TAB_B2)
+    assert _row(w, second)["state"] == calls.ACTIVE
+
+
+def _sdp(video_direction=None, port=9):
+    lines = ["v=0", "o=- 1 2 IN IP4 127.0.0.1", "s=-", "t=0 0", "m=audio 9 UDP/TLS/RTP/SAVPF 111", "a=sendrecv",
+             f"m=video {port} UDP/TLS/RTP/SAVPF 96", "a=rtpmap:96 VP8/90000"]
+    if video_direction:
+        lines.append(f"a={video_direction}")
+    return "\r\n".join(lines) + "\r\n"
+
+
+def test_with_video_and_screen_off_no_picture_is_offered_or_agreed_to(phone):
+    w = phone
+    w.set(CALL_VIDEO=False, CALL_SCREEN=False)
+    call_id, _, _ = _start(w, w.ada, w.cid)
+    _do(w, calls.answer, w.bob, call_id, TAB_B)
+    for direction in (None, "sendrecv", "sendonly"):                 # none written is sendrecv
+        with _db(w) as db:
+            assert _status(calls.signal, db, _me(db, w.ada), call_id, TAB_A,
+                           {"type": "offer", "sdp": _sdp(direction)})[0] == 403
+            assert _status(calls.signal, db, _me(db, w.bob), call_id, TAB_B,
+                           {"type": "answer", "sdp": _sdp(direction)})[0] == 403
+    with _db(w) as db:
+        for ok in (_sdp("recvonly"), _sdp("inactive"), _sdp("sendrecv", port=0), SDP):
+            assert calls.signal(db, _me(db, w.ada), call_id, TAB_A, {"type": "offer", "sdp": ok}).data["sdp"] == ok
+    w.set(CALL_SCREEN=True)                          # a screen may be shown: the picture is the page's to keep
+    with _db(w) as db:
+        calls.signal(db, _me(db, w.ada), call_id, TAB_A, {"type": "offer", "sdp": _sdp("sendrecv")})
+
+
+def test_only_the_tab_in_a_call_hangs_it_up(phone):
+    w = phone
+    call_id, _, _ = _start(w, w.ada, w.cid)
+    _do(w, calls.answer, w.bob, call_id, TAB_B)
+    for device in (None, TAB_B2):
+        with _db(w) as db:
+            assert _status(calls.end, db, _me(db, w.bob), call_id, device)[0] == 409
+    assert _row(w, call_id)["state"] == calls.ACTIVE
+    _do(w, calls.end, w.bob, call_id, TAB_B)
+    assert _row(w, call_id)["state"] == calls.ENDED

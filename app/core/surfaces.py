@@ -128,6 +128,7 @@ ROUTES = {
     "GET /chat/attachments/{attachment_id}": USER,
     "GET /chat/unread": USER,
     "GET /chat/calls/config": USER,
+    "GET /chat/calls/{call_id}/ice": USER,
     "GET /chat/calls/live": USER,
     "POST /chat/conversations/{conversation_id}/calls": USER,
     "POST /chat/calls/{call_id}/answer": USER,

@@ -25,9 +25,14 @@ read. The server's part is the call's record and its setup:
 How each call ended is written in the conversation as a line (a missed call, a call of 12 minutes), naming the
 caller by id as the other lines do.
 
-The relay's credentials are made here for each person and call (``ice_servers``): the TURN REST scheme (a name of
-an expiry time and the account, and an HMAC-SHA1 of it under ``CALL_TURN_SECRET``), so the relay needs no list of
-accounts and a credential is useless after CALL_TURN_TTL_SECONDS.
+The relay's credentials are made here (``ice_servers``), only for a person in a call that rings or goes on (the
+answer to a start, and ``relay_for``): the TURN REST scheme (a name of an expiry time and the account, and an
+HMAC-SHA1 of it under ``CALL_TURN_SECRET``), so the relay needs no list of accounts and a credential is useless
+after one to two CALL_TURN_TTL_SECONDS.
+
+What an administrator turns off is refused here too, not only in the page: with video and screen sharing both off,
+a session description that would send a picture is refused (``_sends_video``). Camera and screen travel on the same
+track, so with one of them on, which of the two is sent is the page's to keep.
 """
 from __future__ import annotations
 
@@ -235,6 +240,9 @@ def call_dict(call, me_id=None) -> dict:
         "answered_at": chat._iso(call.answered_at),
         "ended_at": chat._iso(call.ended_at),
         "ring_seconds": RING_SECONDS,
+        # The other side's tab, to the people in the call (the name its answer told): a page that missed the answer
+        # learns from this where its setup messages go.
+        "peer_device": (call.callee_device if party == "caller" else call.caller_device) if party else None,
     }
 
 
@@ -296,9 +304,9 @@ def start(db, me, conversation_id, kind: str, device: str) -> Ring:
 
 
 def _my_turn(db, user_id) -> None:
-    """One start at a time for a caller (PostgreSQL): two tabs pressing call at once cannot both ring. Taken before
-    the conversation's lock, and nothing that holds a conversation's lock takes it, so the two never wait on each
-    other."""
+    """One start or answer at a time for a person (PostgreSQL): two tabs pressing call at once cannot both ring, and
+    two tabs answering two calls at once cannot both answer. Taken before the conversation's lock, and nothing that
+    holds a conversation's lock takes it, so the two never wait on each other."""
     if db.get_bind().dialect.name != "postgresql":
         return
     from sqlalchemy import text
@@ -306,9 +314,12 @@ def _my_turn(db, user_id) -> None:
 
 
 def answer(db, me, call_id, device: str):
-    """The person rung answers in this tab. Refused (409) once the call was answered elsewhere, ended or missed."""
+    """The person rung answers in this tab. Refused (409) once the call was answered elsewhere, ended or missed, and
+    while they are in another call that goes on (the page hangs that one up first). Taken under the person's turn,
+    as a start is, so two answers at once in two tabs cannot both put them in a call."""
     require(me)
     device = _device(device)
+    _my_turn(db, me.id)
     call = _locked_call(db, call_id)
     if _party(call, me) != "callee":
         raise chat.ChatError(403, "Only the person called can answer.")
@@ -317,6 +328,9 @@ def answer(db, me, call_id, device: str):
         raise chat.ChatError(409, "This call was answered elsewhere or has ended." if call.state == ACTIVE
                              else "This call has ended.")
     now = datetime.utcnow()
+    for other in _live(db, user_ids=[me.id]):
+        if other.id != call.id and other.state == ACTIVE and not _over(other, now):
+            raise chat.ChatError(409, "You are in another call. Hang it up first.")
     call.state = ACTIVE
     call.callee_device = device
     call.answered_at = now
@@ -351,9 +365,10 @@ def end(db, me, call_id, device: Optional[str] = None, *, failed: bool = False) 
     was = call.state
     if call.state == ENDED or _expire(db, call):
         return Change(call, was != ENDED)
-    if call.state == ACTIVE and device is not None:
+    if call.state == ACTIVE:
+        # Only the tab in the call hangs it up: a request without a tab's name is one of another tab.
         mine = call.caller_device if party == "caller" else call.callee_device
-        if device != mine:
+        if device is None or device != mine:
             raise chat.ChatError(409, "This call is going on in another window.")
     if call.state == RINGING:
         if party == "callee":
@@ -415,13 +430,39 @@ def clean_signal(data) -> dict:
     return {"type": "candidate", "candidate": {"candidate": text, "sdpMid": mid, "sdpMLineIndex": index}}
 
 
+def _sends_video(sdp: str) -> bool:
+    """Whether a session description offers or agrees to send a picture: a video section with a port other than 0
+    whose direction is sendrecv or sendonly (sendrecv when none is written, as the standard says)."""
+    sending = False
+    in_video, port_open, direction = False, False, None
+
+    def _close():
+        return in_video and port_open and direction in (None, "sendrecv", "sendonly")
+
+    for line in sdp.replace("\r\n", "\n").split("\n"):
+        line = line.strip()
+        if line.startswith("m="):
+            sending = sending or _close()
+            parts = line[2:].split()
+            in_video = bool(parts) and parts[0] == "video"
+            port_open = len(parts) > 1 and parts[1] != "0"
+            direction = None
+        elif in_video and line in ("a=sendrecv", "a=sendonly", "a=recvonly", "a=inactive"):
+            direction = line[2:]
+    return sending or _close()
+
+
 def signal(db, me, call_id, device: str, data) -> Signal:
-    """A setup message from this side's tab to the other side's, while the call is going on."""
+    """A setup message from this side's tab to the other side's, while the call is going on. With video and screen
+    sharing both off, one that would send a picture is refused."""
     require(me)
     device = _device(device)
     cleaned = clean_signal(data)
     if len(json.dumps(cleaned)) > MAX_SDP + 1024:
         raise chat.ChatError(400, "The call setup message is too long.")
+    if (cleaned["type"] in ("offer", "answer") and not cs.value(cs.CALL_VIDEO) and not cs.value(cs.CALL_SCREEN)
+            and _sends_video(cleaned["sdp"])):
+        raise chat.ChatError(403, "Video and screen sharing are turned off in calls on this vault.")
     from app.core.models import ChatCall
     call = db.query(ChatCall).filter(ChatCall.id == _uuid(call_id)).first()
     party = _party(call, me)
@@ -458,10 +499,11 @@ def live_for(db, me):
 
 # --------------------------------------------------------------------------- the relay
 
-def ice_servers(user) -> list:
-    """The STUN and TURN servers a call of ``user`` may use, with TURN credentials made for them now (the TURN REST
-    scheme the relay checks with its shared secret). Empty when none is set up: the browsers then connect only
-    directly, which works on one network."""
+def ice_servers(user, *, relay: bool = False) -> list:
+    """The STUN servers, and with ``relay`` the TURN servers with a credential made for ``user`` now (the TURN REST
+    scheme the relay checks with its shared secret). The relay's credential is given only for a call the person is
+    in (``relay_for``, and the answer to a start), never to anyone who merely asks. Empty when nothing is set up: the
+    browsers then connect only directly, which works on one network."""
     from app.core.config import settings
     out = []
     stun = [u.strip() for u in (getattr(settings, "call_stun_urls", "") or "").split(",") if u.strip()]
@@ -469,7 +511,7 @@ def ice_servers(user) -> list:
         out.append({"urls": stun})
     turn = [u.strip() for u in (getattr(settings, "call_turn_urls", "") or "").split(",") if u.strip()]
     secret = getattr(settings, "call_turn_secret", "") or ""
-    if turn and secret:
+    if relay and turn and secret:
         ttl = int(getattr(settings, "call_turn_ttl_seconds", 7200) or 7200)
         # The expiry is rounded to the TTL, so a person's credential (and so its name) is the same for a while: the
         # relay's quota per name is then a quota per person, not per page load. Valid between one and two TTLs.
@@ -500,6 +542,18 @@ def config(user) -> dict:
         "ring_seconds": RING_SECONDS,
         "alive_seconds": ALIVE_SECONDS,
     }
+
+
+def relay_for(db, me, call_id) -> list:
+    """The servers, the relay's credential included, for a call ``me`` is in while it rings or goes on. Refused (404
+    to anyone else, 409 once it is over) so a credential is only ever made for a call."""
+    require(me)
+    from app.core.models import ChatCall
+    call = db.query(ChatCall).filter(ChatCall.id == _uuid(call_id)).first()
+    _party(call, me)
+    if call.state == ENDED or _over(call):
+        raise chat.ChatError(409, "This call has ended.")
+    return ice_servers(me, relay=True)
 
 
 # --------------------------------------------------------------------------- the live part

@@ -177,8 +177,18 @@ def search_people(db, me, text: str, limit: int = 20) -> list:
     elif reach == cs.REACH_EVERYONE:
         if len(text) < contacts.MIN_PREFIX:
             return []
-        conditions = [User.id != me.id, _active_internal(),
-                      or_(User.username.ilike(like, escape="\\"), User.email.ilike(like, escape="\\"))]
+        # Anyone may be found by their username here; by an email address only someone whose address the member lists
+        # would show (contacts.emails_shown): a contact, or under prefix discovery someone findable by anyone, and
+        # everyone to an administrator. Otherwise the search would spell hidden addresses out, a prefix at a time.
+        if _acts_as_admin(me):
+            by_email = User.email.ilike(like, escape="\\")
+        else:
+            from sqlalchemy import and_, func
+            shown = contacts.contact_exists(me.id, User.id)
+            if pol.discovery == contacts.PREFIX and not pol.contacts_only:
+                shown = or_(shown, func.coalesce(User.findable_by, pol.findable) == contacts.ANYONE)
+            by_email = and_(User.email.ilike(like, escape="\\"), shown)
+        conditions = [User.id != me.id, _active_internal(), or_(User.username.ilike(like, escape="\\"), by_email)]
         scope = None if _acts_as_admin(me) else _department_scope(db, me.id)
         if scope is not None:
             conditions.append(or_(scope, contacts.contact_exists(me.id, User.id)))
@@ -250,14 +260,38 @@ def _shown(ch) -> bool:
     return unicodedata.category(ch) not in ("Cc", "Cs")
 
 
+# Characters that draw nothing although they are letters or symbols (the Hangul fillers, the blank braille pattern):
+# kept inside text, but a message or a name made only of them and spaces is empty.
+_BLANK_LOOKING = frozenset(["ㅤ", "ᅟ", "ᅠ", "ﾠ", "⠀"])
+_FLAG = "\U0001F3F4"
+
+
+def _is_tag(ch) -> bool:
+    return 0xE0000 <= ord(ch) <= 0xE007F
+
+
+def _without_stray_tags(text: str) -> str:
+    """The Unicode tag characters (U+E0000-E007F) draw nothing, so they can carry text nobody sees. Their one use is a
+    subdivision flag (England's, Scotland's): the black flag followed by tags. Those are kept; any other tag goes."""
+    out = []
+    for ch in text:
+        if _is_tag(ch) and not (out and (out[-1] == _FLAG or _is_tag(out[-1]))):
+            continue
+        out.append(ch)
+    return "".join(out)
+
+
 def clean_text(text, *, limit: int) -> str:
-    """``text`` as a message holds it: a string, control characters other than new lines and tabs removed, new lines
-    normalised, trimmed; refused (400) when empty or longer than ``limit``."""
+    """``text`` as a message holds it: a string, control characters other than new lines and tabs removed, invisible
+    tag characters removed (but in a flag), new lines normalised, trimmed; empty when it holds nothing that draws;
+    refused (400) when longer than ``limit``."""
     if not isinstance(text, str):
         raise ChatError(400, "A message is text.")
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     text = "".join(ch for ch in text if ch in "\n\t" or _shown(ch))
-    text = text.strip()
+    text = _without_stray_tags(text).strip()
+    if all(ch.isspace() or ch in _BLANK_LOOKING for ch in text):
+        text = ""
     if len(text) > limit:
         raise ChatError(400, f"A message holds at most {limit} characters.")
     return text
@@ -438,9 +472,8 @@ def add_members(db, me, conversation_id, people) -> list:
     conv, member = membership(db, conversation_id, me.id)
     if conv.kind != GROUP:
         raise ChatError(400, "People can be added to a group only.")
-    if member.place != "owner":
-        raise ChatError(403, "Only the group's owner can add people.")
     conv = _lock(db, conv.id)
+    _require_owner(db, conv, me, "Only the group's owner can add people.")
     present = {str(i) for i in member_ids(db, conv.id)}
     wanted = [str(p) for p in dict.fromkeys(people or []) if str(p) not in present]
     allowed = may_message(db, me, wanted)
@@ -457,6 +490,23 @@ def add_members(db, me, conversation_id, people) -> list:
     return sorted(allowed)
 
 
+def _require_owner(db, conv, me, refusal: str) -> None:
+    """Under the group's lock: ``me`` owns it, read again now (an owner who left meanwhile handed it on). A group whose
+    owner's account was deleted (the membership goes with the account, and nothing hands the group on there) is handed
+    to its longest-standing member here, as leaving hands it on."""
+    from app.core.models import ChatMember
+    rows = (db.query(ChatMember).filter(ChatMember.conversation_id == conv.id)
+            .order_by(ChatMember.joined_at, ChatMember.user_id).populate_existing().all())
+    if rows and not any(r.place == "owner" for r in rows):
+        rows[0].place = "owner"
+        db.flush()
+    mine = next((r for r in rows if str(r.user_id) == str(me.id)), None)
+    if mine is None:
+        raise ChatError(404, NOT_FOUND)
+    if mine.place != "owner":
+        raise ChatError(403, refusal)
+
+
 def remove_member(db, me, conversation_id, user_id) -> None:
     from app.core.models import ChatMember
     conv, member = membership(db, conversation_id, me.id)
@@ -464,9 +514,8 @@ def remove_member(db, me, conversation_id, user_id) -> None:
         raise ChatError(400, "People can be removed from a group only.")
     if str(user_id) == str(me.id):
         return leave(db, me, conversation_id)
-    if member.place != "owner":
-        raise ChatError(403, "Only the group's owner can remove people.")
     conv = _lock(db, conv.id)
+    _require_owner(db, conv, me, "Only the group's owner can remove people.")
     row = db.query(ChatMember).filter(ChatMember.conversation_id == conv.id, ChatMember.user_id == user_id).first()
     if row is None:
         raise ChatError(404, "That person is not in the group.")
@@ -513,16 +562,23 @@ def set_muted(db, me, conversation_id, muted: bool) -> None:
 
 
 def mark_read(db, me, conversation_id, seq) -> int:
+    return read_up_to(db, me, conversation_id, seq)[0]
+
+
+def read_up_to(db, me, conversation_id, seq) -> tuple:
+    """``(the seq read up to now, whether it moved)``: the mark only moves forward, never past the last message. The
+    others are told only when it moved, so repeating a read tells nobody anything."""
     conv, member = membership(db, conversation_id, me.id)
     try:
         seq = int(seq)
     except (TypeError, ValueError):
         raise ChatError(400, "seq is a number.")
     seq = max(0, min(seq, int(conv.last_seq or 0)))
-    if seq > (member.last_read_seq or 0):
+    moved = seq > (member.last_read_seq or 0)
+    if moved:
         member.last_read_seq = seq
         db.commit()
-    return int(member.last_read_seq or 0)
+    return int(member.last_read_seq or 0), moved
 
 
 def _floor(member) -> int:
@@ -536,9 +592,15 @@ def conversation_dict(db, me, conv, member, *, members=None, last=None, unread: 
                    .join(User, User.id == ChatMember.user_id)
                    .filter(ChatMember.conversation_id == conv.id).all())
     receipts = bool(cs.value(cs.RECEIPTS))
+    # A group whose owner's account was deleted is shown as owned by its longest-standing member, who becomes its
+    # owner on their first change of it (_require_owner).
+    heir = None
+    if conv.kind == GROUP and members and not any(m.place == "owner" for m, _u, _a in members):
+        heir = str(min(members, key=lambda r: (r[0].joined_at or datetime.min, str(r[0].user_id)))[0].user_id)
     people = []
     for m, username, active in members:
-        entry = {"id": str(m.user_id), "username": username, "role": m.place, "active": bool(active)}
+        role = "owner" if str(m.user_id) == heir else m.place
+        entry = {"id": str(m.user_id), "username": username, "role": role, "active": bool(active)}
         if receipts:
             entry["last_read_seq"] = int(m.last_read_seq or 0)
         people.append(entry)
@@ -547,7 +609,7 @@ def conversation_dict(db, me, conv, member, *, members=None, last=None, unread: 
         other = next((p for p in people if p["id"] != str(me.id)), None)
         title = other["username"] if other else "Conversation"
     return {"id": str(conv.id), "kind": conv.kind, "title": title, "members": people,
-            "role": member.place, "muted": bool(member.muted),
+            "role": "owner" if str(member.user_id) == heir else member.place, "muted": bool(member.muted),
             "last_seq": int(conv.last_seq or 0), "last_read_seq": int(member.last_read_seq or 0),
             "floor_seq": _floor(member), "unread": int(unread),
             "last_message_at": _iso(conv.last_message_at), "created_at": _iso(conv.created_at),
@@ -879,14 +941,26 @@ def _editable(msg, me, window_key: str, allow_key: str, what: str) -> None:
 
 
 def edit(db, me, message_id, text):
+    """Change the text of ``me``'s own message. New words are a new message to the reader: in a conversation between
+    two people the other must still be one ``me`` may message, as for sending. The text is written only while the
+    message is not deleted, in the same statement, so an edit racing a delete for everyone never puts text back."""
+    from app.core.models import ChatMessage
     msg, conv, member = get_message(db, me, message_id)
     _editable(msg, me, cs.EDIT_WINDOW, cs.ALLOW_EDIT, "edit")
+    if conv.kind == DIRECT:
+        _still_reachable(db, me, conv.id)
     text = clean_text(text, limit=int(cs.value(cs.MAX_LENGTH)))
     if not text and not _has_files(db, msg.id):
         raise ChatError(400, "A message needs text; delete it instead.")
-    msg.enc_body = seal(msg.id, text, "body")
-    msg.edited_at = datetime.utcnow()
+    written = (db.query(ChatMessage)
+               .filter(ChatMessage.id == msg.id, ChatMessage.deleted_at.is_(None))
+               .update({ChatMessage.enc_body: seal(msg.id, text, "body"), ChatMessage.edited_at: datetime.utcnow()},
+                       synchronize_session=False))
+    if written != 1:
+        db.rollback()
+        raise ChatError(409, "This message was deleted.")
     db.commit()
+    db.refresh(msg)
     return msg, conv
 
 
@@ -945,6 +1019,27 @@ def _sharing_on(db) -> bool:
         return False
 
 
+def _may_share(db, me) -> bool:
+    """Whether ``me`` may create an internal share with at least one active share type (its create-allowlist:
+    blocked people, allowed people and departments, everyone else when it enrols new users). A file sent in a chat
+    gives its recipients a copy, which is more than a share gives, so a person an administrator keeps from sharing
+    sends no files either. Unreadable counts as no."""
+    from app.core import sharing_policy
+    from app.core.models import ShareTag, user_groups
+    try:
+        groups = [str(r[0]) for r in db.query(user_groups.c.group_id).filter(user_groups.c.user_id == me.id)]
+        for tag in db.query(ShareTag).filter(ShareTag.is_active.is_(True)).all():
+            allowlist = {"is_active": tag.is_active, "blocked_user_ids": tag.blocked_user_ids,
+                         "allowed_user_ids": tag.allowed_user_ids,
+                         "allowed_department_ids": tag.allowed_department_ids,
+                         "auto_enroll_new_users": tag.auto_enroll_new_users}
+            if sharing_policy.user_can_create_with_tag(allowlist, me.id, groups):
+                return True
+    except Exception:  # noqa: BLE001 -- the most closed answer
+        return False
+    return False
+
+
 def _check_files(db, me, conv, files, passwords) -> list:
     """Each file of ``files`` as a Source, after asking what a download asks (the vault's permission and password,
     a Standard vault, a file without a password of its own) and that the recipients may be sent files."""
@@ -961,6 +1056,8 @@ def _check_files(db, me, conv, files, passwords) -> list:
     # the copy and download routes ask.
     if endpoint_permission_denial(db, me, "FILE_DOWNLOAD") is not None:
         raise ChatError(403, "Your account may not download files, so it may not send them either.")
+    if not _may_share(db, me):
+        raise ChatError(403, "Your account may not share files, so it may not send them in a chat.")
     most = int(cs.value(cs.MAX_FILES))
     if len(files) > most:
         raise ChatError(400, f"A message carries at most {most} files.")
@@ -1061,23 +1158,60 @@ def _write_attachment_rows(db, me, conv, msg, sources) -> list:
     return pending
 
 
+# Copies a worker makes before it turns to the next sender's (deliver_later).
+DELIVERY_BATCH = 10
+
+
+class _TakingTurns:
+    """The delivery workers' queue, taken in turns by sender: each sender's batches wait in their own line, and the
+    workers serve the lines in rotation, one batch from each. So one person who sends many large files waits behind
+    their own sends, never in front of everyone else's."""
+
+    def __init__(self):
+        from collections import OrderedDict, deque
+        self._lines = OrderedDict()           # sender -> deque of (ids, on_changed)
+        self._deque = deque
+        self._ready = threading.Condition()
+
+    def put(self, sender, item) -> None:
+        with self._ready:
+            line = self._lines.get(sender)
+            if line is None:
+                line = self._lines[sender] = self._deque()
+            line.append(item)
+            self._ready.notify()
+
+    def get(self):
+        with self._ready:
+            while not self._lines:
+                self._ready.wait()
+            sender, line = next(iter(self._lines.items()))
+            item = line.popleft()
+            del self._lines[sender]
+            if line:                          # the sender's next batch waits at the back of the rotation
+                self._lines[sender] = line
+            return item
+
+
 _deliveries = None
 _deliveries_turn = threading.Lock()
 
 
-def deliver_later(attachment_ids, on_changed) -> None:
-    """Hand ``attachment_ids`` to this process's delivery workers and return at once. At most DELIVERY_WORKERS
-    messages' copies are made at a time, in threads of their own, so a burst of sends neither takes the threads that
-    answer requests nor runs hundreds of copies at once. ``on_changed(conversation_id)`` is called (in a worker) for
-    each conversation whose files changed. A copy the process did not reach before stopping shows as interrupted."""
+def deliver_later(attachment_ids, on_changed, *, sender=None) -> None:
+    """Hand ``attachment_ids`` to this process's delivery workers and return at once. At most DELIVERY_WORKERS copies
+    are made at a time, in threads of their own, so a burst of sends neither takes the threads that answer requests
+    nor runs hundreds of copies at once; the copies go in batches of DELIVERY_BATCH, the senders' batches in turns
+    (_TakingTurns). ``on_changed(conversation_id)`` is called (in a worker) for each conversation whose files changed,
+    once a batch. A copy the process did not reach before stopping shows as interrupted."""
     global _deliveries
     with _deliveries_turn:
         if _deliveries is None:
-            import queue
-            _deliveries = queue.Queue()
+            _deliveries = _TakingTurns()
             for n in range(DELIVERY_WORKERS):
                 threading.Thread(target=_delivery_worker, name=f"chat-delivery-{n}", daemon=True).start()
-    _deliveries.put((list(attachment_ids), on_changed))
+    ids = list(attachment_ids)
+    for start in range(0, len(ids), DELIVERY_BATCH):
+        _deliveries.put(str(sender), (ids[start:start + DELIVERY_BATCH], on_changed))
 
 
 def _delivery_worker() -> None:
@@ -1091,8 +1225,6 @@ def _delivery_worker() -> None:
                     pass
         except Exception:  # noqa: BLE001 -- deliver_pending never raises; a worker never dies
             pass
-        finally:
-            _deliveries.task_done()
 
 
 def deliver_pending(attachment_ids) -> list:
@@ -1194,10 +1326,28 @@ def _deliver_one(db, aid):
         return _fail(db, aid, "withdrawn") if row is not None else (msg.conversation_id if msg is not None else None)
     row.state, row.reason, row.source_file_id = "delivered", None, None
     row.vault_id, row.file_id = target.vault_id, new_file.id
+    conversation_id = msg.conversation_id
     db.add(SharedItem(file_id=new_file.id, holder_id=recipient.id, sender_id=sender.id,
-                      conversation_id=msg.conversation_id, via="chat"))
+                      conversation_id=conversation_id, via="chat"))
     db.commit()
-    return msg.conversation_id
+    _audit_delivered(db, sender, recipient, source, target.vault_id, new_file.id, conversation_id)
+    return conversation_id
+
+
+def _audit_delivered(db, sender, recipient, source, dest_vault_id, new_file_id, conversation_id) -> None:
+    """The audit row of one delivered copy, as a file copy's: the file it came from, the vault it went to and the new
+    file's id, so a file a chat carried can be followed from its source to every copy. The sender is the actor.
+    Written after the copy's own commit; a failure to write it leaves the copy (as the router's rows do)."""
+    try:
+        from app.services.audit_logger import AuditLogger
+        AuditLogger(db).log_action(
+            action="chat_file_delivered", status="success", user=sender, resource_type="file",
+            resource_id=str(new_file_id),
+            details={"source_file_id": str(source.id), "source_vault_id": str(source.vault_id),
+                     "dest_vault_id": str(dest_vault_id), "new_file_id": str(new_file_id),
+                     "recipient_user_id": str(recipient.id), "resource_id": str(conversation_id)})
+    except Exception:  # noqa: BLE001 -- the copy stands without its row
+        pass
 
 
 def _still_sending(db, msg, sender, recipient_id) -> bool:

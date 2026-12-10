@@ -350,8 +350,9 @@
 .chat-delete-modal .modal-footer { flex-wrap: wrap; }
 
 /* ---- the floating window ------------------------------------------------------------- */
+/* Above the page, below every dialog (1000 and up): a dialog the window opens (the file picker, a preview) covers it. */
 .chat-float {
-    position: fixed; right: 1.25rem; bottom: 1.25rem; z-index: 1150;
+    position: fixed; right: 1.25rem; bottom: 1.25rem; z-index: 980;
     width: 360px; height: min(540px, calc(100vh - 6rem));
     display: flex; flex-direction: column;
     background: var(--surface-0); border: 1px solid var(--line, var(--surface-3));

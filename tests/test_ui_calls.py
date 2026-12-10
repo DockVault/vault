@@ -9,6 +9,9 @@ Two Chromium browsers, each with a fake microphone and camera, sign in as two pe
   * a video call accepted with video: the picture arrives both ways and is shown; turning the camera off hides it
     on the other side;
   * a declined call: the caller is told, and both read the line;
+  * the keyboard: a ringing card never takes the focus from someone typing; an answered call takes it, keeps Tab
+    inside, shrinks on Escape and gives the focus back where it was; a camera pressed twice at once opens one camera,
+    and leaving closes every microphone and camera the page opened;
   * nothing of this writes an error to the console.
 """
 import re
@@ -45,8 +48,18 @@ def pair(admin):
             pass
 
 
+# Every microphone and camera track the page is given, so a test can see whether any is left running.
+TRACKS = """(() => {
+    window.__tracks = [];
+    const md = navigator.mediaDevices;
+    const real = md.getUserMedia.bind(md);
+    md.getUserMedia = async (c) => { const s = await real(c); s.getTracks().forEach((t) => window.__tracks.push(t)); return s; };
+})();"""
+
+
 def _page(browser, user, errors):
     ctx = browser.new_context(base_url=BASE_URL, permissions=["microphone", "camera"])
+    ctx.add_init_script(TRACKS)
     page = ctx.new_page()
     page.on("console", lambda m: errors.append(f"{user['_username']}: {m.text}") if m.type == "error" else None)
     page.on("pageerror", lambda e: errors.append(f"{user['_username']}: {e}"))
@@ -242,4 +255,68 @@ def test_a_person_who_signs_in_while_rung_sees_the_call(media_browser, pair):
     _connected(b)
     a.locator(".call-stage").get_by_role("button", name="Leave").click()
     expect(b.locator(".call-stage")).to_have_count(0, timeout=10000)
+    assert errors == [], errors
+
+
+def _live(page: Page, kind: str) -> int:
+    return page.evaluate("(k) => window.__tracks.filter((t) => t.kind === k && t.readyState === 'live').length", kind)
+
+
+def _focus_in(page: Page, selector: str) -> bool:
+    return page.evaluate("(s) => !!document.activeElement && !!document.activeElement.closest(s)", selector)
+
+
+def test_the_call_keeps_the_keyboard_and_leaves_no_device_open(media_browser, pair):
+    ada, bob = pair
+    _conversation(bob, ada)
+    errors = []
+    a = _page(media_browser, ada, errors)
+    b = _page(media_browser, bob, errors)
+    _open_conversation(a, bob["_username"])
+    _open_conversation(b, ada["_username"])
+    composer = b.locator(".chat-main textarea.chat-input")
+    composer.click()
+    b.keyboard.type("half a sentence")
+
+    a.locator("#chat-main-head .chat-call-btn[data-call=audio]").click()
+    card = b.locator(".call-incoming")
+    expect(card).to_be_visible(timeout=10000)
+    # The card rings without taking the focus: bob goes on typing where he was.
+    assert _focus_in(b, "textarea.chat-input")
+    b.keyboard.type(", finished")
+    expect(composer).to_have_value("half a sentence, finished")
+
+    card.get_by_role("button", name="Accept", exact=True).click()
+    _connected(a)
+    _connected(b)
+    # The call fills bob's window and has the focus; Tab goes round its controls and never behind it.
+    b.wait_for_function("() => document.activeElement && document.activeElement.closest('.call-stage')", timeout=5000)
+    for _ in range(12):
+        b.keyboard.press("Tab")
+        assert _focus_in(b, ".call-stage")
+    b.keyboard.press("Shift+Tab")
+    assert _focus_in(b, ".call-stage")
+    # A control keeps the focus while the call redraws (ada mutes: bob's call shows it).
+    b.locator(".call-stage .call-btn[data-key=mic]").focus()
+    a.locator(".call-stage .call-btn[data-key=mic]").click()
+    expect(b.locator(".call-badge", has_text="Muted")).to_be_visible(timeout=8000)
+    assert b.evaluate("() => document.activeElement.dataset.key") == "mic"
+    # Escape shrinks it and gives the focus back to the message bob was writing.
+    b.keyboard.press("Escape")
+    expect(b.locator(".call-mini")).to_be_visible()
+    assert _focus_in(b, "textarea.chat-input")
+
+    # Two presses of the camera at once open one camera at most, and the button says what is on.
+    a.locator(".call-stage .call-btn[data-key=cam]").dblclick()
+    a.wait_for_timeout(2500)
+    on = a.evaluate("() => !!window.Calls._state.call.camOn")
+    assert _live(a, "video") == (1 if on else 0)
+    assert a.locator(".call-stage .call-btn[data-key=cam]").get_attribute("aria-pressed") == str(not on).lower()
+
+    a.locator(".call-stage").get_by_role("button", name="Leave").click()
+    expect(b.locator(".call-mini")).to_have_count(0, timeout=10000)
+    # Nothing the call opened keeps recording, on either side.
+    for page in (a, b):
+        page.wait_for_function("() => window.__tracks.length && window.__tracks.every((t) => t.readyState === 'ended')",
+                               timeout=5000)
     assert errors == [], errors

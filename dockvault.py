@@ -731,6 +731,34 @@ def _port_or(value, default):
     return p if 1 <= p <= 65535 else default
 
 
+def relay_public_ipv4(text):
+    """True if ``text`` is a public (globally routed) IPv4 address: what CALL_RELAY_EXTERNAL_IP may be."""
+    import ipaddress
+    try:
+        return ipaddress.IPv4Address((text or "").strip()).is_global
+    except ValueError:
+        return False
+
+
+def relay_address_guess(host):
+    """The public IPv4 address the relay's name stands for, to offer as CALL_RELAY_EXTERNAL_IP, or None: the name
+    itself when it is one, else what it resolves to (nothing when it does not resolve, or not to a public address)."""
+    import socket
+    host = (host or "").strip()
+    if relay_public_ipv4(host):
+        return host
+    if not host:
+        return None
+    try:
+        found = socket.getaddrinfo(host, None, socket.AF_INET)
+    except (OSError, UnicodeError):
+        return None
+    for entry in found:
+        if relay_public_ipv4(entry[4][0]):
+            return entry[4][0]
+    return None
+
+
 def plain_host_name(name):
     """True if `name` is a plain host name / IP (letters, digits, dots, hyphens only): the characters the setup
     scripts allow before a name flows into .env, a certificate's subject and docker's arguments."""
@@ -7750,6 +7778,20 @@ class DockVault:
         if relay and not plain_host_name(relay_host or ""):
             self._fail("--call-relay needs --call-relay-host: the address browsers reach the relay at (a host name "
                        "or IPv4 address)")
+        # Behind a 1:1 NAT (most cloud servers) the host does not see its public address: the relay must be told it,
+        # or it hands browsers an address they cannot reach (and it is never relayed to).
+        relay_external = (a("call_relay_external_ip") or "").strip() or None
+        if relay_external and not relay_public_ipv4(relay_external):
+            self._fail("--call-relay-external-ip must be a public IPv4 address")
+        if relay and interactive and not relay_external:
+            guess = relay_address_guess(relay_host)
+            while True:
+                relay_external = ask("This host's public IPv4 address, if the host does not see it itself (a cloud "
+                                     "server behind 1:1 NAT); leave it empty otherwise", pal, guess or "").strip()
+                if not relay_external or relay_public_ipv4(relay_external):
+                    break
+                print(pal.paint("  a public IPv4 address, or empty", "red"))
+            relay_external = relay_external or None
 
         # What the audit log may record of personal data at most (RECORDING_PRESETS).
         preset, lock_levels = a("recording_preset"), bool(a("lock_recording_levels"))
@@ -7840,6 +7882,7 @@ class DockVault:
             "call_relay_host": relay_host if relay else None,
             "call_turn_secret": gen_hex(32) if relay else None,
             "call_turn_urls": call_relay_urls(relay_host) if relay else None,
+            "call_relay_external_ip": relay_external if relay else None,
             # SFTP staging tmpfs size — install-time only (a deploy-time infra knob, not a live
             # limit, so it is not in the Limits menu). --sftp-staging-tmpfs-mb or hand-edit .env.
             "sftp_staging_tmpfs_mb": (getattr(args, "sftp_staging_tmpfs_mb", None) if args else None),
@@ -13068,6 +13111,9 @@ def build_parser():
     sp.add_argument("--call-relay-host", dest="call_relay_host",
                     help="the address browsers reach the call relay at (this host's public name or IPv4 address); "
                          "implies --call-relay")
+    sp.add_argument("--call-relay-external-ip", dest="call_relay_external_ip",
+                    help="with --call-relay: this host's public IPv4 address when the host does not see it itself "
+                         "(a cloud server behind 1:1 NAT); written as CALL_RELAY_EXTERNAL_IP")
     sp.add_argument("--admin-api-port", dest="admin_api_port", type=int,
                     help="the port inside the container the administration listens on while it runs on demand "
                          "(8001 by default)")

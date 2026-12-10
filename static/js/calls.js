@@ -37,7 +37,16 @@
         tone: null,            // the tone playing (ring or ringback)
         root: null,
         gen: 0,                // counts sign-outs: work begun for one person is dropped for the next
+        focusBefore: null,     // where the focus was before the call filled the window
+        lastOutside: null,     // the last element focused outside the call and its cards
     };
+
+    // The focus a full-window call gives back: the last place focused outside the call (not the Accept button of
+    // a card, which is gone by then).
+    document.addEventListener('focusin', (e) => {
+        const t = e.target;
+        if (t && t.closest && !t.closest('#call-root, #call-incoming-stack')) C.lastOutside = t;
+    });
 
     // ------------------------------------------------------------------ small helpers
 
@@ -202,6 +211,13 @@
         }
     }
 
+    // A call that failed while it was being placed or taken: ended if it is still this page's call, else (another call
+    // was taken meanwhile) only its own microphone and camera are stopped, and the other call goes on.
+    function dropFailed(call) {
+        if (C.call === call) finish('quiet');
+        else stopStream(call.local);
+    }
+
     function stopStream(stream) {
         if (stream) stream.getTracks().forEach((t) => { try { t.stop(); } catch (_) { /* gone */ } });
     }
@@ -245,10 +261,17 @@
         }
     }
 
+    // With video and screen sharing both off, no picture is offered or agreed to (the server refuses one that is).
+    function pictureAllowed() {
+        const cfg = C.config || {};
+        return cfg.video !== false || cfg.screen_share !== false;
+    }
+
     function makePeer(call) {
         const cfg = C.config || {};
         const pc = new RTCPeerConnection({
-            iceServers: cfg.ice_servers || [],
+            // The relay's credential comes with the call (the start's answer, or asked for on answering).
+            iceServers: call.ice || cfg.ice_servers || [],
             iceTransportPolicy: cfg.relay_only ? 'relay' : 'all',
             bundlePolicy: 'max-bundle',
             rtcpMuxPolicy: 'require',
@@ -339,7 +362,7 @@
         try {
             call.local = await getMedia(kind === 'video');
         } catch (e) {
-            finish('quiet');
+            dropFailed(call);
             toast(e.message, 'error');
             return;
         }
@@ -350,7 +373,7 @@
         try {
             out = await post(`/chat/conversations/${encodeURIComponent(conversationId)}/calls`, { kind, device: DEVICE });
         } catch (e) {
-            finish('quiet');
+            dropFailed(call);
             toast((e && e.message) || 'The call could not be started.', 'error');
             return;
         }
@@ -362,6 +385,7 @@
             return;
         }
         call.id = out.call.id;
+        if (Array.isArray(out.ice_servers)) call.ice = out.ice_servers;
         // A frame the other side's answer raised can come before this answer did.
         const early = C.early.splice(0).filter((ev) => ev.call_id === call.id);
         if (out.call.state === 'ended') {
@@ -375,7 +399,8 @@
             const pc = makePeer(call);
             const mic = call.local.getAudioTracks()[0];
             pc.addTransceiver(mic, { direction: 'sendrecv', streams: [call.local] });
-            pc.addTransceiver(call.cam || 'video', { direction: 'sendrecv', streams: [call.local] });
+            if (pictureAllowed()) pc.addTransceiver(call.cam || 'video', { direction: 'sendrecv', streams: [call.local] });
+            else pc.addTransceiver('video', { direction: 'recvonly' });
             const offer = await pc.createOffer();
             await pc.setLocalDescription(offer);
         })();
@@ -408,6 +433,15 @@
         await sendSignal(call, { type: 'offer', sdp: call.pc.localDescription.sdp });
         const held = call.pendingLocal.splice(0);
         held.forEach((d) => sendSignal(call, d));
+    }
+
+    // The socket's word that the call was answered can be lost (a moment without the socket): the call as the server
+    // answers it then says so, and the call goes on as if the word had come.
+    function answeredMeanwhile(call, info) {
+        if (C.call === call && call.role === 'caller' && call.state === 'ringing' && info.state === 'active'
+            && info.id === call.id && info.peer_device) {
+            onAnswered({ call_id: call.id, device: info.peer_device });
+        }
     }
 
     // ---- taking a call
@@ -446,8 +480,8 @@
         flashTitle(`Call from ${peer.username}`);
         // It rings no longer than the server lets it.
         setTimeout(() => dropIncoming(info.id), ((C.config && C.config.ring_seconds) || 45) * 1000 + 2000);
-        const focus = card.querySelector('.is-accept');
-        if (focus) focus.focus({ preventScroll: true });
+        // Focus is never moved to the card: a key pressed while typing must not answer a call (with the camera on).
+        // The card is announced (alertdialog) and reached with the keyboard like any other part of the page.
     }
 
     function stack() {
@@ -505,7 +539,7 @@
         try {
             call.local = await getMedia(!!withVideo && cfg.video !== false);
         } catch (e) {
-            finish('quiet');
+            dropFailed(call);
             toast(e.message, 'error');
             post(`/chat/calls/${encodeURIComponent(id)}/decline`).catch(() => {});
             return;
@@ -513,11 +547,25 @@
         call.cam = call.local.getVideoTracks()[0] || null;
         call.camOn = !!call.cam;
         if (C.call !== call) { stopStream(call.local); return; }
-        makePeer(call);
+        if (cfg.relay) {
+            // The relay's credential is made for this call only; without it the call still tries directly.
+            try { call.ice = (await api(`/chat/calls/${encodeURIComponent(id)}/ice`)).ice_servers; } catch (_) { /* direct */ }
+            if (C.call !== call) { stopStream(call.local); return; }
+        }
+        try {
+            makePeer(call);
+        } catch (e) {
+            // The connection could not even be set up (a relay address the browser refuses): the call is declined,
+            // not left "connecting" with the microphone open.
+            dropFailed(call);
+            toast('The call could not be set up on this browser.', 'error');
+            post(`/chat/calls/${encodeURIComponent(id)}/decline`).catch(() => {});
+            return;
+        }
         try {
             await post(`/chat/calls/${encodeURIComponent(id)}/answer`, { device: DEVICE });
         } catch (e) {
-            finish('quiet');
+            dropFailed(call);
             toast((e && e.message) || 'The call has ended.', 'info');
             return;
         }
@@ -549,7 +597,8 @@
                     for (const t of call.pc.getTransceivers()) {
                         const k = t.receiver && t.receiver.track && t.receiver.track.kind;
                         if (k === 'audio') { await t.sender.replaceTrack(mic); t.sender.setStreams && t.sender.setStreams(call.local); t.direction = 'sendrecv'; }
-                        if (k === 'video') { await t.sender.replaceTrack(call.cam || null); t.sender.setStreams && t.sender.setStreams(call.local); t.direction = 'sendrecv'; }
+                        if (k === 'video' && pictureAllowed()) { await t.sender.replaceTrack(call.cam || null); t.sender.setStreams && t.sender.setStreams(call.local); t.direction = 'sendrecv'; }
+                        if (k === 'video' && !pictureAllowed()) t.direction = 'recvonly';
                     }
                 }
                 const answer = await call.pc.createAnswer();
@@ -584,6 +633,7 @@
             try {
                 const out = await post(`/chat/calls/${encodeURIComponent(call.id)}/alive`, { device: DEVICE });
                 if (out && out.call && out.call.state === 'ended') finish('ended');
+                else if (out && out.call) answeredMeanwhile(call, out.call);
             } catch (e) {
                 // 404: the call is gone; 403: calls were turned off (or this account may no longer use them).
                 if (e && (e.status === 404 || e.status === 403)) finish('ended');
@@ -663,7 +713,14 @@
 
     async function toggleCam() {
         const call = C.call;
-        if (!call || !call.pc) return;
+        // One change of the camera at a time: a second press while the camera opens would open a second one that
+        // nothing would ever stop.
+        if (!call || !call.pc || call.camBusy) return;
+        call.camBusy = true;
+        try { await switchCamera(call); } finally { call.camBusy = false; }
+    }
+
+    async function switchCamera(call) {
         if (call.camOn) {
             if (call.cam) { call.cam.stop(); call.local.removeTrack(call.cam); call.cam = null; }
             call.camOn = false;
@@ -677,7 +734,7 @@
                 toast('The camera could not be opened.', 'error');
                 return;
             }
-            if (C.call !== call) { stopStream(stream); return; }
+            if (C.call !== call || call.camOn) { stopStream(stream); return; }
             call.cam = stream.getVideoTracks()[0];
             call.local.addTrack(call.cam);
             call.camOn = true;
@@ -689,8 +746,15 @@
 
     async function toggleScreen() {
         const call = C.call;
-        if (!call || !call.pc) return;
-        if (call.sharing) { stopScreen(call); return; }
+        // One choice of a screen at a time: a second press while the browser asks would start a second capture that
+        // nothing would ever stop.
+        if (!call || !call.pc || call.screenBusy) return;
+        call.screenBusy = true;
+        try { await switchScreen(call); } finally { call.screenBusy = false; }
+    }
+
+    async function switchScreen(call) {
+        if (call.sharing) { await stopScreen(call); return; }
         if (C.config && C.config.screen_share === false) { toast('Showing a screen is turned off on this vault.', 'info'); return; }
         if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) { toast('This browser cannot show a screen.', 'info'); return; }
         let stream;
@@ -699,7 +763,7 @@
         } catch (_) {
             return;   // the person chose nothing
         }
-        if (C.call !== call) { stopStream(stream); return; }
+        if (C.call !== call || call.sharing) { stopStream(stream); return; }
         const track = stream.getVideoTracks()[0];
         try { track.contentHint = 'detail'; } catch (_) { /* not supported */ }
         track.onended = () => { if (C.call === call && call.sharing) stopScreen(call); };
@@ -725,7 +789,7 @@
         const call = C.call;
         if (!call) return;
         const old = document.getElementById('call-devices');
-        if (old) { old.remove(); return; }
+        if (old) { closeDevices(); return; }
         let list = [];
         try { list = await navigator.mediaDevices.enumerateDevices(); } catch (_) { /* none */ }
         const box = el('div', 'call-devices');
@@ -738,6 +802,7 @@
             const wrap = el('label', 'call-devices-row');
             wrap.appendChild(el('span', null, label));
             const sel = el('select', 'form-input');
+            sel.dataset.key = 'device-' + kind;
             items.forEach((d, i) => {
                 const o = el('option', null, d.label || `${label} ${i + 1}`);
                 o.value = d.deviceId;
@@ -759,8 +824,27 @@
         }
         if (!box.children.length) box.appendChild(el('div', 'call-devices-none', 'No devices to choose from.'));
         (anchor.closest('.call-controls') || document.body).appendChild(box);
-        const close = (e) => { if (!box.contains(e.target) && e.target !== anchor && !anchor.contains(e.target)) { box.remove(); document.removeEventListener('pointerdown', close, true); } };
+        // A press outside closes it (its own button toggles it); the listener goes with the menu, however it goes.
+        const close = (e) => {
+            if (!box.isConnected) { document.removeEventListener('pointerdown', close, true); return; }
+            const opener = document.querySelector('.call-btn[data-key="devices"]');
+            if (!box.contains(e.target) && !(opener && opener.contains(e.target))) closeDevices();
+        };
+        box.closeListener = close;
         document.addEventListener('pointerdown', close, true);
+        const first = box.querySelector('select');
+        if (first) first.focus({ preventScroll: true });
+    }
+
+    function closeDevices() {
+        const box = document.getElementById('call-devices');
+        if (!box) return false;
+        if (box.closeListener) document.removeEventListener('pointerdown', box.closeListener, true);
+        const hadFocus = box.contains(document.activeElement);
+        box.remove();
+        const opener = document.querySelector('.call-btn[data-key="devices"]');
+        if (hadFocus && opener) opener.focus({ preventScroll: true });
+        return true;
     }
 
     // A device opened for a call that ended meanwhile, or that could not be put in, is closed again (or the
@@ -848,7 +932,15 @@
     function render() {
         const call = C.call;
         const r = root();
-        if (!call) { r.replaceChildren(); r.className = 'call-root'; return; }
+        if (!call) { r.replaceChildren(); r.className = 'call-root'; returnFocus(); return; }
+        // The control that had the focus keeps it through the redraw (each change of the call redraws it).
+        // (The call itself, focused as it opened, has no key: it takes the focus again.)
+        const focusedKey = r.contains(document.activeElement)
+            ? ((document.activeElement.dataset && document.activeElement.dataset.key) || 'call') : null;
+        const opening = call.view === 'full' && r.dataset.view !== 'full';
+        if (opening) C.focusBefore = C.lastOutside;
+        const closing = call.view !== 'full' && r.dataset.view === 'full';
+        r.dataset.view = call.view;
         r.className = 'call-root is-' + call.view;
         const keepAudio = document.getElementById('call-remote-audio');
         const keepVideo = document.getElementById('call-remote-video');
@@ -925,7 +1017,7 @@
             lock.appendChild(document.createTextNode(' Encrypted between your browsers'));
             lock.title = 'Sound, picture and screen go between the two browsers, encrypted, and never through the vault.';
             bar.appendChild(lock);
-            bar.appendChild(roundButton('is-ghost', 'minimize', 'Shrink the call', shrink));
+            bar.appendChild(keyed(roundButton('is-ghost', 'minimize', 'Shrink the call', shrink), 'shrink'));
             frame.appendChild(bar);
         } else {
             const cap = el('div', 'call-mini-cap');
@@ -942,35 +1034,80 @@
         const mic = roundButton(call.muted ? 'is-off' : '', call.muted ? 'mic-off' : 'mic', call.muted ? 'Unmute' : 'Mute', toggleMic);
         mic.setAttribute('aria-pressed', String(call.muted));
         mic.disabled = !call.local;
-        controls.appendChild(mic);
+        controls.appendChild(keyed(mic, 'mic'));
         if (call.view === 'full') {
             if (!C.config || C.config.video !== false) {
                 const cam = roundButton(call.camOn ? '' : 'is-off', call.camOn ? 'video' : 'video-off', call.camOn ? 'Turn camera off' : 'Turn camera on', toggleCam);
                 cam.setAttribute('aria-pressed', String(!call.camOn));
                 cam.disabled = !call.pc;
-                controls.appendChild(cam);
+                controls.appendChild(keyed(cam, 'cam'));
             }
             if (!C.config || C.config.screen_share !== false) {
                 const scr = roundButton(call.sharing ? 'is-active' : '', 'monitor', call.sharing ? 'Stop showing your screen' : 'Show your screen', toggleScreen);
                 scr.setAttribute('aria-pressed', String(call.sharing));
                 scr.disabled = call.state !== 'connected';
-                controls.appendChild(scr);
+                controls.appendChild(keyed(scr, 'screen'));
             }
             const dev = roundButton('', 'settings', 'Microphone, camera and speaker', (e) => chooseDevices(e.currentTarget));
             dev.disabled = !live;
-            controls.appendChild(dev);
+            controls.appendChild(keyed(dev, 'devices'));
         } else {
-            controls.appendChild(roundButton('', 'maximize', 'Open the call', expand));
+            controls.appendChild(keyed(roundButton('', 'maximize', 'Open the call', expand), 'expand'));
         }
-        controls.appendChild(roundButton('is-danger is-wide', 'phone-off', call.state === 'ringing' ? 'Cancel' : 'Leave', () => hangUp('ended')));
+        controls.appendChild(keyed(roundButton('is-danger is-wide', 'phone-off', call.state === 'ringing' ? 'Cancel' : 'Leave', () => hangUp('ended')), 'leave'));
         frame.appendChild(controls);
+        const devices = document.getElementById('call-devices');
+        if (devices) {
+            if (call.view === 'full') controls.appendChild(devices);
+            else closeDevices();
+        }
+        if (call.view === 'full') {
+            // The call fills the window: the keyboard stays in it (Tab goes round its buttons), and Escape shrinks it.
+            frame.setAttribute('aria-modal', 'true');
+            frame.tabIndex = -1;
+            frame.addEventListener('keydown', stageKeys);
+        }
 
         r.replaceChildren(frame);
+        const again = focusedKey && frame.querySelector(`[data-key="${focusedKey}"]`);
+        // Shrinking gives the focus back to the page; otherwise a control keeps it, or the call takes it as it opens.
+        if (closing && returnFocus()) { /* back on the page */ }
+        else if (again && !again.disabled) again.focus({ preventScroll: true });
+        else if ((focusedKey || opening) && call.view === 'full') frame.focus({ preventScroll: true });
         attachRemote(call);
         if (self.srcObject) self.play().catch(() => {});
         if (call.view === 'mini') {
             frame.addEventListener('dblclick', (e) => { if (!e.target.closest('button')) expand(); });
         }
+    }
+
+    function keyed(button, key) {
+        button.dataset.key = key;
+        return button;
+    }
+
+    function stageKeys(e) {
+        if (e.key === 'Escape') { e.preventDefault(); if (!closeDevices()) shrink(); return; }
+        if (e.key !== 'Tab') return;
+        const items = Array.from(e.currentTarget.querySelectorAll('button:not([disabled]), select, [tabindex="0"]'))
+            .filter((b) => b.offsetParent !== null);
+        if (!items.length) { e.preventDefault(); return; }
+        const first = items[0];
+        const last = items[items.length - 1];
+        if (e.shiftKey && (document.activeElement === first || document.activeElement === e.currentTarget)) {
+            e.preventDefault(); last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+            e.preventDefault(); first.focus();
+        }
+    }
+
+    // Where the focus was before the call filled the window, given back when it shrinks or ends.
+    function returnFocus() {
+        const to = C.focusBefore;
+        C.focusBefore = null;
+        if (!to || !to.isConnected || typeof to.focus !== 'function') return false;
+        to.focus({ preventScroll: true });
+        return document.activeElement === to;
     }
 
     function tick(call) {
@@ -980,7 +1117,7 @@
 
     function renderEnded(call, why) {
         const r = root();
-        if (why === 'quiet' || why === 'elsewhere') { r.replaceChildren(); r.className = 'call-root'; return; }
+        if (why === 'quiet' || why === 'elsewhere') { r.replaceChildren(); r.className = 'call-root'; r.dataset.view = ''; returnFocus(); return; }
         const card = el('div', 'call-ended');
         card.setAttribute('role', 'status');
         card.appendChild(bigAvatar(call.peer.username, 'is-small'));
@@ -990,7 +1127,10 @@
         else t.appendChild(el('div', 'call-ended-sub', call.peer.username));
         card.appendChild(t);
         r.className = 'call-root is-ended';
+        const hadFocus = r.contains(document.activeElement);
+        r.dataset.view = '';
         r.replaceChildren(card);
+        if (hadFocus || C.focusBefore) returnFocus();
         setTimeout(() => { if (!C.call && r.firstChild === card) { card.classList.add('is-out'); setTimeout(() => { if (!C.call) r.replaceChildren(); }, 250); } }, 1800);
     }
 
@@ -1070,6 +1210,7 @@
             const out = await api('/chat/calls/live');
             (out.calls || []).forEach((c) => {
                 if (c.state === 'ringing' && c.you === 'callee') showIncoming({ id: c.id, conversation_id: c.conversation_id, kind: c.kind });
+                if (C.call && C.call.id === c.id) answeredMeanwhile(C.call, c);
             });
         } catch (_) { /* calls are not offered */ }
     }
@@ -1087,6 +1228,8 @@
         if (C.call) hangUp('ended');
         Array.from(C.incoming.keys()).forEach(dropIncoming);
         C.config = null;
+        C.focusBefore = null;
+        C.lastOutside = null;
     }
 
     window.Calls = {

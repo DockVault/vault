@@ -115,8 +115,53 @@ def test_a_conversation_live_with_typing_editing_and_deleting(page: Page, pair, 
     row = page.locator(".chat-main .chat-row.is-mine", has_text="hello, edited")
     row.hover()
     row.locator(".chat-act[title=Delete]").click()
+    dialog = page.locator(".chat-delete-modal")
+    expect(dialog).to_be_visible()
+    # The focus starts on Cancel (Enter deletes nothing), Tab stays in the dialog, Escape cancels.
+    assert page.evaluate("() => document.activeElement.textContent") == "Cancel"
+    for _ in range(4):
+        page.keyboard.press("Tab")
+        assert page.evaluate("() => !!document.activeElement.closest('.chat-delete-modal')")
+    page.keyboard.press("Escape")
+    expect(dialog).to_have_count(0)
+    assert page.evaluate("() => document.activeElement.getAttribute('title')") == "Delete"   # back where it was
+    expect(page.locator(".chat-main .chat-row.is-mine", has_text="hello, edited")).to_be_visible()
+    row.hover()
+    row.locator(".chat-act[title=Delete]").click()
     page.locator(".chat-delete-modal .btn-danger").click()
     expect(page.locator(".chat-main .chat-deleted", has_text="You deleted this message")).to_be_visible()
+    # Deleted for everyone: bob's copy of the conversation holds no text of it.
+    gone = [m for m in bob_c.get(f"/chat/conversations/{cid}/messages").json()["messages"]
+            if m.get("sender_id") == ada["id"]]
+    assert gone and all(m.get("deleted") and not m.get("text") for m in gone), gone
+    assert errors == []
+
+
+def test_new_messages_are_announced_once_and_sign_out_leaves_nothing_behind(page: Page, pair, errors):
+    ada, bob = pair
+    bob_c = _client(bob)
+    cid = _direct(bob_c, ada)
+    bob_c.post(f"/chat/conversations/{cid}/messages", json={"text": "already here"})
+    _login(page, ada["_username"], ada["_password"])
+    _open_chats(page)
+    page.locator(f'.chat-item[data-conversation-id="{cid}"]').click()
+    log = page.locator(".chat-main .chat-scroll")
+    expect(log).to_have_attribute("aria-live", "off")             # the redrawn list is not read out again
+    announcer = page.locator(".chat-main .chat-conv > .sr-only[aria-live=polite]")
+    expect(announcer).to_have_text("")
+    bob_c.post(f"/chat/conversations/{cid}/messages", json={"text": "a new one"})
+    expect(announcer).to_have_text(f"{bob['_username']}: a new one", timeout=10000)
+    # A conversation with the focus keeps it while the list redraws.
+    item = page.locator(f'.chat-item[data-conversation-id="{cid}"]')
+    item.focus()
+    bob_c.post(f"/chat/conversations/{cid}/messages", json={"text": "and another"})
+    expect(announcer).to_have_text(f"{bob['_username']}: and another", timeout=10000)
+    assert page.evaluate("() => document.activeElement.dataset.conversationId") == cid
+    page.fill(".chat-search", bob["_username"][:5])
+    # Signing out: the next person at this browser sees nothing of the search or the conversation's head.
+    page.evaluate("() => window.Chat && window.Chat.reset && window.Chat.reset()")
+    assert page.locator(".chat-search").input_value() == ""
+    expect(page.locator("#chat-main-head")).to_be_empty()
     assert errors == []
 
 
@@ -227,9 +272,10 @@ def test_the_main_vault_on_the_vaults_page(page: Page, pair, errors):
     expect(first.locator(".vault-badge-main")).to_have_count(0)                   # its name says whose it is
     expect(first.locator(".vault-del")).to_have_count(0)
 
-    page.select_option("#vaults-open-mode", "default")
-    page.wait_for_timeout(500)
-    assert ada_c.get("/users/me/preferences").json().get("vaults_open", "default") == "default"
+    assert ada_c.get("/users/me/preferences").json().get("vaults_open") != "default"    # the list, to start
+    with page.expect_response(lambda r: r.url.endswith("/users/me/preferences") and r.request.method == "PUT"):
+        page.select_option("#vaults-open-mode", "default")
+    assert ada_c.get("/users/me/preferences").json().get("vaults_open") == "default"
     page.click('.sidebar-item[data-section="dashboard"]')
     page.click('.sidebar-item[data-section="vaults"]')
     expect(page.locator("#vault-view-section")).to_be_visible(timeout=10000)
@@ -258,4 +304,8 @@ def test_an_administrator_has_a_chat_tab_in_settings(page: Page, admin, errors):
     expect(panel).to_be_visible()
     expect(panel.locator("[data-setting]").first).to_be_visible(timeout=10000)
     expect(panel).to_contain_text("Who may message whom")
+    # Its choices in words, not the values the code keeps.
+    reach = panel.locator("select#retention-input-chat_reach option")
+    expect(reach).to_have_text(["As people chose (who may find them)", "Contacts only",
+                                "Everyone (a company directory)"])
     assert errors == []

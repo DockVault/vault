@@ -1172,3 +1172,21 @@ def test_the_counts_statements_are_held_to_their_limit_on_postgres(monkeypatch):
     assert said == [("SELECT set_config('statement_timeout', :ms, true)",
                      {"ms": str(host_accounts.COUNTS_STATEMENT_MS)})]
     assert answer["counts_unavailable"] == host_accounts.COUNTS_FAILED
+
+
+def test_a_case_covering_a_vault_is_found_whoever_else_a_case_is_about(world):
+    """The administrator's delete of a person asks whether an open case covers the person's main vault: a case that
+    covers it refuses even when that case (or another) also names the person, and a case about the person alone
+    does not cover a vault."""
+    p = _two_people(world)
+    named_only = _case(world, _person(world, "carol"), status="pending", number=None)
+    _insert(world, "compliance_case_people", case_id=named_only, user_id=p.alice, why="named")
+    with world.factory() as db:
+        assert host_accounts.open_case_covering(db, [p.shared]) is None
+    covering = _case(world, _person(world, "dave"), status="pending", number=None)
+    _insert(world, "compliance_case_people", case_id=covering, user_id=p.alice, why="named")
+    _insert(world, "compliance_case_scopes", case_id=covering, kind="vault", target_id=p.shared)
+    with world.factory() as db:
+        found = host_accounts.open_case_covering(db, [p.shared])
+        assert found is not None and found.id == covering
+        assert host_accounts.open_case_covering(db, []) is None

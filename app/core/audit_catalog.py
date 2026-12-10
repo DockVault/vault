@@ -231,6 +231,7 @@ ACTIONS: Tuple[AuditAction, ...] = (
     AuditAction("chat_left", "chat", "Left a group chat", "info"),
     AuditAction("chat_message_deleted", "chat", "Message deleted for everyone", "info"),
     AuditAction("chat_files_sent", "chat", "Files sent in a chat", "notice"),
+    AuditAction("chat_file_delivered", "chat", "File delivered through a chat", "info"),
     AuditAction("chat_call", "chat", "Call", "info"),
     AuditAction("default_vault_created", "vaults", "Main vault made", "info"),
     AuditAction("note_send", "shares", "Note sent to a member", "info"),

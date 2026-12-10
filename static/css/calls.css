@@ -98,7 +98,7 @@
 /* ---- the stage ---------------------------------------------------------------------------- */
 .call-stage {
     position: fixed; inset: 0; z-index: 1300;
-    display: grid; grid-template-rows: auto 1fr auto;
+    display: grid; grid-template-rows: auto 1fr auto; grid-template-columns: minmax(0, 1fr);
     background:
         radial-gradient(1200px 700px at 50% 38%, color-mix(in srgb, var(--call-brand) 16%, transparent), transparent 70%),
         var(--call-bg);
@@ -116,7 +116,7 @@
 }
 .call-top-who { display: flex; align-items: baseline; gap: .65rem; min-width: 0; flex: 1; }
 .call-top-name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.call-top-status { color: var(--call-dim); font-variant-numeric: tabular-nums; font-size: var(--text-sm, .875rem); }
+.call-top-status { flex-shrink: 0; color: var(--call-dim); font-variant-numeric: tabular-nums; font-size: var(--text-sm, .875rem); }
 .call-top-secure {
     display: inline-flex; align-items: center; gap: .35rem;
     color: var(--call-dim); font-size: var(--text-xs, .75rem);
@@ -251,7 +251,7 @@ body:has(.chat-float:not([hidden])) .call-mini { right: calc(360px + 2.25rem); }
     .call-top-secure { display: none; }
     .call-self { width: 112px; aspect-ratio: 3 / 4; right: .75rem; bottom: .75rem; }
     .call-badges { left: .75rem; bottom: .75rem; max-width: calc(100% - 140px); }
-    .call-stage .call-controls { gap: .45rem; }
+    .call-stage .call-controls { gap: .45rem; flex-wrap: wrap; }
     .call-stage .call-controls .call-btn { width: 46px; height: 46px; }
     .call-mini, body:has(.chat-float:not([hidden])) .call-mini { left: .5rem; right: .5rem; width: auto; bottom: .5rem; }
 }

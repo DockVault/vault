@@ -10,11 +10,13 @@ call fills the window: the other person's picture (or their initials, with a rin
 own picture small in the corner, and a bar of controls: mute, camera on or off, show a screen (the whole screen, a
 window or a browser tab), the microphone, camera and speaker in use, and Leave. "Shrink the call" turns it into a
 small window in the corner that stays while the person moves to any other page of the app; "Open the call" brings it
-back. The top of the call says how long it has lasted and "Encrypted between your browsers".
+back. The top of the call says how long it has lasted and "Encrypted between your browsers". With the keyboard, the
+call takes the focus when it fills the window, Tab goes round its controls without leaving it, Escape shrinks it, and
+the focus goes back where it was when the call shrinks or ends; a control keeps the focus while the call redraws.
 
 **Being called.** A card appears in the corner of whatever page the person is on, with who is calling, a ring tone
 (made by the page, no sound files), and Decline / Accept (and, for a video call, Accept with video). The page's title
-blinks while it rings. Every tab of the person rings; answering in one stops the others. A page opened while a call
+blinks while it rings. The card never takes the focus, so a person typing goes on typing. Every tab of the person rings; answering in one stops the others. A page opened while a call
 rings shows the card at once.
 
 **In the conversation.** Each call leaves one line, read by both: "Call · 12 min", "Video call · 40 s", "Missed call"
@@ -63,7 +65,7 @@ again within 15 s.
 | Hide network addresses | An administrator's setting, off by default (`chat_call_relay_only`). | Peer to peer, each browser learns the other's network address, like any call app. Forcing the relay hides them at the cost of a little delay. |
 | Ring time | 45 s, then missed. | What phones do. |
 | Several tabs | Every tab rings; one answers; the others stop. The call lives in the tab that answered. | |
-| A second call | Refused while one rings or goes on in the conversation, or while the caller is in a call or calling someone; a person in a call (or calling someone) is answered "busy" at once. Being rung is not being in a call: a person rung can be rung by someone else too (the cards stack) and can still call someone. Accepting an incoming call while in one ends the first. | So nobody can keep a person "busy" by ringing them over and over. |
+| A second call | Refused while one rings or goes on in the conversation, or while the caller is in a call or calling someone; a person in a call (or calling someone) is answered "busy" at once. Being rung is not being in a call: a person rung can be rung by someone else too (the cards stack) and can still call someone. Accepting an incoming call while in one hangs up the first in that tab; the server refuses the answer while another of the person's calls is still answered (another tab's). | So nobody can keep a person "busy" by ringing them over and over. |
 | Ringing again after a decline | The caller's next call in that conversation waits 15 s. The person who declined may call back at once. | Stops a caller ringing again the moment they are declined. |
 | Recording | None. | Nothing of a call's content ever reaches the server. |
 | Post-quantum | Not now; see section 6. | Browsers negotiate WebRTC's encryption themselves. |
@@ -73,24 +75,42 @@ again within 15 s.
 - **Who may call**: a signed-in person who may use the chat (not a temporary credential, not an external account),
   while calls are on, only someone they may still message (the chat's reach rule), only in a conversation they are a
   member of. Anyone else is answered "no such call" for every step, the same as a call that does not exist.
+- **One call at a time**: answering is refused ("You are in another call") while the person is in another answered
+  call, from any tab (the page hangs up its own call first). Answering takes the same per-person lock as calling, so
+  two calls answered at once in two tabs cannot both go through.
+- **Only the tab in the call** ends an answered call: the hang-up names its tab, and another tab of the same person
+  (or a request naming no tab) is refused. A call still ringing can be cancelled or declined from any of the person's
+  tabs.
+- **Video and screen off means no picture**: when the administrator turned off both video and showing a screen, the
+  server refuses a session description that would send a picture (a video section with a port and a direction other
+  than "receive only" or "inactive"), not only the page's buttons. With only one of them off, the picture channel
+  stays (a screen is sent on it), and which of the two is sent is the browser's to keep.
 - **Setup messages** pass only while the call is answered, only from the tab in the call to the other side's tab.
   Each is rebuilt from the fields WebRTC writes (a session description that starts `v=0`, at most 32 KiB; a
   candidate that starts `candidate:`, with its media id and index), so nothing else a sender adds is passed on. The
   socket rebuilds every frame from its known fields too (`app/core/socket_frames.py`).
 - **Rate limits** per account: 12 calls a minute, 900 setup messages a minute, 60 keep-alives a minute, 30 fetches
-  of the call configuration (which carries a relay credential) a minute. One call is started at a time per person
+  of the call configuration or of a call's relay credential a minute. One call is started at a time per person
   (an advisory lock on PostgreSQL), so two tabs pressing call at once cannot both ring.
-- **The relay's credentials** follow the TURN REST scheme: the vault gives each person a name of an expiry time and
-  their account id, and an HMAC-SHA1 of it under the secret it shares with the relay. The expiry is rounded to
+- **The relay's credentials** are given only for a call: the caller receives one in the answer that starts the call,
+  the person called fetches one for that call (`GET /chat/calls/{id}/ice`) when they accept, and only a party of a
+  call still ringing or going on gets one. The page's general configuration (`GET /chat/calls/config`) carries the
+  STUN address only. They follow the TURN REST scheme: the vault gives each person a name of an expiry time and
+  their account id, and an HMAC-SHA1 of it under the secret it shares with the relay. The relay itself cannot tell
+  one call from another: a credential given for a call stays usable until it expires, after the call too. The expiry is rounded to
   `CALL_TURN_TTL_SECONDS` (2 hours by default), so a credential is valid between one and two TTLs and keeps its name
   for a while: the relay's quota per name is then a quota per person, not per page load. The relay keeps no list of
   accounts, and a credential is useless after it expires. The page's configuration that carries it is never cached
   (`Cache-Control: no-store`).
 - **The relay** never relays to private, loopback, link-local, multicast, documentation, NAT64 or reserved addresses
-  (IPv4 and IPv6), nor to the host's own public address when `CALL_RELAY_EXTERNAL_IP` is set, so it cannot be used to
-  reach the host's own services or the network behind it. Browsers reach it over UDP or TCP on port 3478; toward the
-  other browser it relays UDP only. It runs as an unprivileged user with every capability dropped but the one to bind
-  its port, on a read-only file system. Its secret is passed in the container's environment (readable by whoever can
+  (IPv4 and IPv6), nor to any address of the host's own interfaces (read when the relay starts: an address added
+  later needs a restart of the relay), nor to `CALL_RELAY_EXTERNAL_IP`, the public address of a host behind a 1:1
+  NAT (`dockvault.py setup` asks for it and offers what the relay's name resolves to), so it cannot be used to reach
+  the host's own services or the network behind it. Browsers reach it over UDP or TCP on port 3478; toward the
+  other browser it relays UDP only. It runs as an unprivileged user (nobody), with no new privileges and every
+  capability dropped but the one to bind low ports, which the container must allow only because the image marks its
+  program with it (without it the program does not start); as nobody it never holds it, so the port stays at 1024 or
+  above. Its file system is read-only. Its secret is passed in the container's environment (readable by whoever can
   inspect the host's containers, as the vault's own secrets are) and written to a file in memory, never on a command
   line. Quotas: 12 relays per person at once, no more relays in all than the ports of its range, each at most 5 Mbit/s
   each way. Turning `CALL_RELAY` off in `.env` makes `dockvault.py` stop naming the relay's compose file, which leaves
@@ -98,7 +118,9 @@ again within 15 s.
 - **The page** may use the microphone, the camera and the screen, for itself only: `Permissions-Policy:
   microphone=(self), camera=(self), display-capture=(self)`; no frame of another origin may.
 - **Privacy**: peer to peer, each browser learns the other's network address (the candidates it is told). Turn on
-  "Hide network addresses in calls" (with the relay) to stop that. The audit log records each call's end: the
+  "Hide network addresses in calls" (with the relay) to stop that. Each browser applies it to itself (it gathers and
+  sends relay addresses only); the server does not inspect candidates for it. A person who changes their own page can
+  reveal their own address, never learn the other's: the other's page still sends only the relay's. The audit log records each call's end: the
   conversation, audio or video, how it ended and its length. The relay's container log records each relayed session
   (the addresses, the account's id, the amounts); see `docs/data-inventory.md`.
 - **What "encrypted between your browsers" means.** The media is encrypted by keys the two browsers agree; neither
