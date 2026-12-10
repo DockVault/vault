@@ -1,0 +1,349 @@
+"""The crypto inventory: how many stored keys of each suite and kind there are, and the providers in use.
+
+It reads every store of ``app/core/crypto_stores.py`` and counts what each holds by the registry suite that
+wrote it (``docs/crypto-suites.json``), then adds the crypto providers: their libraries and versions, whether
+they passed their self-tests, and any provider dropped because it failed one. The host tool asks for it
+(``python -m app.core.host_operator crypto-inventory``; ``dockvault.py crypto inventory``, ``--json``).
+
+**What it reads, and how.** A store that names its suite by a label column is counted by a GROUP BY on that
+column. A store whose label is a member of a JSON column, or whose suite is in a JSON value (the team-key object, a
+private-key envelope), is read in bounded batches. A store whose suite is in its value's own header is counted
+by a GROUP BY on the value's first characters, so the rest of the value is never read. Every statement runs
+under a statement timeout on PostgreSQL, and the whole read within ``SECONDS``. It writes nothing.
+
+**What it says.** Counts, and the names of suites, kinds, tables, columns, providers and libraries: never a
+value, a label read from a row, or anyone's identifier. A value whose suite this registry does not know, or
+does not give the store's kind, is counted as ``unknown``, never left out. Every suite of a store's kinds is
+listed, with 0 when nothing holds it, so a suite added to the registry file is counted with no change here.
+
+The classification and the answer are pure (the standard library and the registry reader); the database and
+the providers are imported only where they are read.
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import json
+from typing import Iterable, Optional, Tuple
+
+from app.core import crypto_stores, crypto_suites
+
+# The answer's shape. A change that removes or renames a member, or changes what one means, raises it.
+SCHEMA_VERSION = 1
+
+# What a value counts as when no suite of its store's kinds is known to hold it.
+UNKNOWN = "unknown"
+
+# A version-2 value opens with this magic, then its version byte and its purpose byte
+# (docs/design/vault-zk-envelope-v2.md, section 6.1).
+V2_MAGIC = b"DVZ2"
+HEADER_BYTES = 6
+# The base64 characters read for a header: 12 characters are 9 bytes, the header and some more.
+HEADER_CHARS = 12
+
+# The rows read at once from a store read in batches.
+BATCH = 500
+# How long the whole read may take, in seconds, and one statement of it on PostgreSQL, in milliseconds.
+SECONDS = 60.0
+STATEMENT_MS = 15000
+
+# A Standard vault with no seal method recorded is read as sealed under its password when it has one, else under
+# the master key (app/core/vault_key_utils.py): the store's table, and the label each case reads as.
+UNLABELLED_SEAL = {"vaults": ("password", "master_key")}
+
+READ_FAILED = ("The database could not be read, so no counts are given; the providers stand. The container's "
+               "standard error says why.")
+READ_LATE = "The database did not answer within {seconds:g} seconds, so no counts are given; the providers stand."
+
+
+def _registry(registry):
+    return registry if registry is not None else crypto_suites.REGISTRY
+
+
+def _name_if_held(suite, store) -> str:
+    return suite.name if suite is not None and suite.kind in store.kinds else UNKNOWN
+
+
+# --------------------------------------------------------------------------- one value to its suite
+
+def suite_of_label(store, label, registry=None) -> str:
+    """The suite a label store's label names, or UNKNOWN (no label, a label this registry does not know, or one of
+    a kind the store does not hold)."""
+    return _name_if_held(_registry(registry).by_label(label), store)
+
+
+def _decoded(text, chars: Optional[int] = None) -> Optional[bytes]:
+    if not isinstance(text, str) or not text:
+        return None
+    part = text[:chars] if chars is not None else text
+    try:
+        return base64.b64decode(part, validate=True)
+    except (ValueError, binascii.Error):
+        return None
+
+
+def suite_of_header(store, raw: Optional[bytes], length: Optional[int] = None, registry=None) -> str:
+    """The suite of a header store's value from its first bytes ``raw``: a version-2 value by its version and
+    purpose bytes; a value with no version-2 header by its length (``length``, in bytes, when known), among the
+    suites of its kinds that have no version. UNKNOWN when neither names one suite."""
+    reg = _registry(registry)
+    if raw is None:
+        return UNKNOWN
+    usable = [s for kind in store.kinds for s in reg.of_kind(kind) if s.usable]
+    if raw[:len(V2_MAGIC)] == V2_MAGIC and len(raw) >= HEADER_BYTES:
+        found = [s for s in usable
+                 if s.params.get("version") == raw[4] and s.params.get("purpose") == raw[5]]
+    elif length is not None:
+        found = [s for s in usable if "version" not in s.params and s.params.get("length") == length]
+    else:
+        found = []
+    return found[0].name if len(found) == 1 else UNKNOWN
+
+
+def suite_of_prefix(store, prefix, registry=None) -> str:
+    """The suite of a header store's base64 value from its first HEADER_CHARS characters."""
+    return suite_of_header(store, _decoded(prefix, HEADER_CHARS), registry=registry)
+
+
+def suite_of_wrap_text(store, text, registry=None) -> str:
+    """The suite of one whole base64 wrap of a header store (an entry of a JSON object of entries)."""
+    raw = _decoded(text)
+    return suite_of_header(store, raw, len(raw) if raw is not None else None, registry)
+
+
+def _json(value):
+    if isinstance(value, (dict, list)):
+        return value
+    if not isinstance(value, str):
+        return None
+    try:
+        return json.loads(value)
+    except ValueError:
+        return None
+
+
+def suite_of_versioned(store, value, registry=None) -> str:
+    """The suite of a JSON value that names its version in ``store.version_member``: the one suite of the store's
+    kinds with that version, or, for a value with no version member, the one usable suite with none."""
+    obj = _json(value)
+    if not isinstance(obj, dict):
+        return UNKNOWN
+    version = obj.get(store.version_member)
+    reg = _registry(registry)
+    found = [s for kind in store.kinds for s in reg.of_kind(kind) if s.usable and s.params.get("version") == version]
+    return found[0].name if len(found) == 1 else UNKNOWN
+
+
+def suites_of_entries(store, value, registry=None) -> list:
+    """The suite of each entry of a JSON object of wraps (``store.entry_member`` of each entry); one UNKNOWN for a
+    value that is not such an object, and one for each entry that holds no wrap."""
+    obj = _json(value)
+    if not isinstance(obj, dict):
+        return [UNKNOWN]
+    return [suite_of_wrap_text(store, e.get(store.entry_member) if isinstance(e, dict) else None, registry)
+            for e in obj.values()]
+
+
+def seal_label(store, metadata, has_password=None):
+    """The label of a seal store's row: its JSON metadata's label member, or, for a table whose rows read an
+    unrecorded label from whether the row has a password (UNLABELLED_SEAL), that reading. None when there is
+    neither."""
+    obj = _json(metadata)
+    label = obj.get(store.label_member) if isinstance(obj, dict) else None
+    if label is None and store.table in UNLABELLED_SEAL and has_password is not None:
+        with_password, without = UNLABELLED_SEAL[store.table]
+        label = with_password if has_password else without
+    return label
+
+
+# --------------------------------------------------------------------------- the answer
+
+def _kinds_of_stores(registry) -> list:
+    """Every kind a store holds, in the registry's order."""
+    held = {k for s in crypto_stores.STORES for k in s.kinds}
+    return [k.name for k in registry.kinds if k.name in held]
+
+
+def counts(observations: Iterable[Tuple[object, str, int]], registry=None) -> dict:
+    """The counts part of the answer from ``(store, suite name or UNKNOWN, count)``, each store of the list
+    present whether anything was observed in it or not.
+
+    ``stores``: per store, the count of each suite of its kinds and of ``unknown``. ``kinds``: per kind, the count
+    of each of its suites over every store, and ``unknown`` over the stores of that kind alone; an unknown value of
+    a store of more than one kind has no kind to be counted under, so it is counted in its store and in the
+    answer's ``unknown`` only. ``unknown``: every value counted as unknown."""
+    reg = _registry(registry)
+    per_store = {(s.table, s.column): {} for s in crypto_stores.STORES}
+    for store, name, n in observations:
+        bucket = per_store[(store.table, store.column)]
+        bucket[name] = bucket.get(name, 0) + int(n)
+    kind_names = _kinds_of_stores(reg)
+    per_kind = {k: {"suites": {}, "unknown": 0} for k in kind_names}
+    stores, every_unknown = [], 0
+    for s in crypto_stores.STORES:
+        bucket = per_store[(s.table, s.column)]
+        suites = [{"suite": x.name, "kind": x.kind, "count": bucket.get(x.name, 0)}
+                  for kind in s.kinds for x in reg.of_kind(kind)]
+        unknown = bucket.get(UNKNOWN, 0)
+        every_unknown += unknown
+        stores.append({"table": s.table, "column": s.column, "kinds": list(s.kinds), "made_by": s.made_by,
+                       "told_by": s.told_by, "suites": suites, "unknown": unknown,
+                       "total": sum(x["count"] for x in suites) + unknown})
+        for x in suites:
+            held = per_kind[x["kind"]]["suites"]
+            held[x["suite"]] = held.get(x["suite"], 0) + x["count"]
+        if len(s.kinds) == 1:
+            per_kind[s.kinds[0]]["unknown"] += unknown
+    kinds = []
+    for kind in kind_names:
+        entry = per_kind[kind]
+        suites = [{"suite": x.name, "status": x.status, "count": entry["suites"].get(x.name, 0)}
+                  for x in reg.of_kind(kind)]
+        kinds.append({"kind": kind, "suites": suites, "unknown": entry["unknown"],
+                      "total": sum(x["count"] for x in suites) + entry["unknown"]})
+    return {"kinds": kinds, "stores": stores, "unknown": every_unknown}
+
+
+def providers(provider_set=None) -> dict:
+    """The crypto providers: those in use with their library and its version, those dropped because a self-test
+    failed (by family, name and the kind of failure), the libraries this build links, and whether every provider
+    passed its self-test."""
+    if provider_set is None:
+        from app.core.crypto_providers import PROVIDERS as provider_set
+    report = provider_set.report()
+    in_use = [{"family": p["family"], "name": p["name"], "library": p["library"], "version": p["version"]}
+              for p in report["providers"]]
+    dropped = [{"family": d["family"], "name": d["name"], "error": d["error"]} for d in report["dropped"]]
+    return {"self_test": "failed" if dropped else "passed", "cross_check": report["cross_check"],
+            "in_use": in_use, "dropped": dropped, "libraries": libraries()}
+
+
+def libraries() -> list:
+    """The crypto libraries this build links, with their versions (None where one cannot be read)."""
+    found = []
+    try:
+        import cryptography
+        found.append({"name": "cryptography", "version": cryptography.__version__})
+    except Exception:  # noqa: BLE001 -- said as unknown, never a failure of the inventory
+        found.append({"name": "cryptography", "version": None})
+    try:
+        from cryptography.hazmat.backends.openssl.backend import backend
+        found.append({"name": "OpenSSL", "version": backend.openssl_version_text()})
+    except Exception:  # noqa: BLE001
+        found.append({"name": "OpenSSL", "version": None})
+    return found
+
+
+def answer(observations, provider_report: dict, registry=None, unavailable: Optional[str] = None) -> dict:
+    """The whole answer: the counts (absent, with ``counts_unavailable`` saying why, when the database was not
+    read) and the providers."""
+    reg = _registry(registry)
+    out = {"ok": True, "schema_version": SCHEMA_VERSION, "registry_schema_version": reg.schema_version}
+    if unavailable is None:
+        out.update(counts(observations, reg))
+        out["counts_unavailable"] = None
+    else:
+        out.update({"kinds": None, "stores": None, "unknown": None, "counts_unavailable": unavailable})
+    out["providers"] = provider_report
+    return out
+
+
+# --------------------------------------------------------------------------- the database
+
+def observe(db, registry=None):
+    """Read every store of the list from ``db`` and yield ``(store, suite name or UNKNOWN, count)``. Reads only."""
+    from sqlalchemy import column, func, select, table
+
+    reg = _registry(registry)
+    for store in crypto_stores.STORES:
+        value = column(store.column)
+        if store.told_by == crypto_stores.LABEL and store.label_member is None:
+            label = column(store.label_column)
+            t = table(store.table, value, label)
+            rows = db.execute(select(label, func.count()).select_from(t).where(value.isnot(None)).group_by(label))
+            for got, n in rows:
+                yield store, suite_of_label(store, got, reg), n
+        elif store.told_by == crypto_stores.HEADER and store.purpose is not None and store.entry_member is None:
+            prefix = func.substr(value, 1, HEADER_CHARS)
+            t = table(store.table, value)
+            rows = db.execute(select(prefix, func.count()).select_from(t).where(value.isnot(None)).group_by(prefix))
+            for got, n in rows:
+                yield store, suite_of_prefix(store, got, reg), n
+        else:
+            yield from _observe_in_batches(db, store, reg)
+
+
+def _observe_in_batches(db, store, reg):
+    from sqlalchemy import String, cast, column, select, table
+
+    # The key as text, so that the batches read the same on every database whatever the key's type.
+    key_column, value = column("id"), column(store.column)
+    key = cast(key_column, String)
+    wanted = [key, value]
+    if store.label_member is not None:
+        wanted.append(column(store.label_column))
+        if store.table in UNLABELLED_SEAL:
+            wanted.append(column("password_hash").isnot(None))
+    t = table(store.table, key_column, value)
+    last = None
+    while True:
+        query = select(*wanted).select_from(t).where(value.isnot(None)).order_by(key).limit(BATCH)
+        if last is not None:
+            query = query.where(key > last)
+        rows = db.execute(query).all()
+        if not rows:
+            return
+        for row in rows:
+            if store.label_member is not None:
+                has_password = row[3] if len(row) > 3 else None
+                yield store, suite_of_label(store, seal_label(store, row[2], has_password), reg), 1
+            elif store.entry_member is not None:
+                for name in suites_of_entries(store, row[1], reg):
+                    yield store, name, 1
+            else:
+                yield store, suite_of_versioned(store, row[1], reg), 1
+        last = rows[-1][0]
+
+
+def read(db, registry=None) -> list:
+    """Every observation of ``db``, as a list, under PostgreSQL's statement timeout."""
+    if db.get_bind().dialect.name == "postgresql":
+        from sqlalchemy import text
+        db.execute(text("SELECT set_config('statement_timeout', :ms, true)"), {"ms": str(STATEMENT_MS)})
+    try:
+        return list(observe(db, registry))
+    finally:
+        db.rollback()
+
+
+def from_the_database(seconds: float = SECONDS, provider_set=None) -> dict:
+    """The answer, the counts read through this container's own database connection within ``seconds``: late or
+    failing, the counts are left out and ``counts_unavailable`` says why, and the providers stand. What went wrong
+    is written on standard error."""
+    import threading
+    import traceback
+
+    report = providers(provider_set)
+    try:
+        from app.core import database
+        database.initialize_consumers()
+    except Exception:  # noqa: BLE001 -- the counts are not given; the providers stand
+        traceback.print_exc()
+        return answer((), report, unavailable=READ_FAILED)
+    got = {}
+
+    def work():
+        try:
+            with database.SessionLocal() as db:
+                got["rows"] = read(db)
+        except Exception:  # noqa: BLE001
+            got["failed"] = True
+            traceback.print_exc()
+
+    worker = threading.Thread(target=work, name="crypto-inventory", daemon=True)
+    worker.start()
+    worker.join(seconds)
+    if "rows" in got:
+        return answer(got["rows"], report)
+    return answer((), report, unavailable=READ_FAILED if got.get("failed") else READ_LATE.format(seconds=seconds))

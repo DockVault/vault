@@ -10,7 +10,7 @@ A wrap is stored in one of a few columns, and each column tells the suite of wha
 
 This module lists those columns as data, each with the registry kinds (``docs/crypto-suites.json``) it holds, so
 code that must reach every stored wrap, such as a count by suite or a change of suite, reads one list instead of
-knowing the tables. Nothing in the application reads it yet.
+knowing the tables. The crypto inventory (``app/core/crypto_inventory.py``) counts every store of it.
 
 **What is a store here.** A column whose value is a key wrapped by a member's browser to another key (the
 registry's wrap kinds), the private key a member's passphrase protects (``envelope``), or a Standard vault's key

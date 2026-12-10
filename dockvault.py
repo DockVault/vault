@@ -15,6 +15,8 @@ Run with NO arguments for the interactive menu:
                    lift or put back a passkey requirement
   Administration   on a deployment that serves it on demand: start it for a set time, stop it, its
                    status; where it may be reached from, and clearing the narrowing set in Settings
+  Crypto           the crypto inventory: stored keys by the suite and kind that wrote them, and the
+                   crypto providers in use (crypto inventory, --json for the same as JSON)
 
 Or run a subcommand directly for unattended use:
 
@@ -61,6 +63,7 @@ MENU = [
               "reached from"),
     ("cases", "Cases - compliance access: approve an auditor right or a case when no administrator can"),
     ("audit", "Audit log - retention, verify the integrity chain, unarchive, compact"),
+    ("crypto", "Crypto - inventory: stored keys by suite and kind, the crypto providers in use"),
 ]
 
 
@@ -4114,6 +4117,63 @@ def checks_newer_data(version):
     neither can be relied on to refuse."""
     parsed = parse_semver(version)
     return bool(parsed) and parsed >= parse_semver(FIRST_NEWER_DATA_CHECK)
+
+
+# What `crypto inventory` says when the running image's host tool has no crypto inventory.
+NO_CRYPTO_INVENTORY = ("The running image has no crypto inventory: it is older than the release that added it. Update "
+                       "the vault (python dockvault.py update), then run this again.")
+
+
+def crypto_inventory_lines(answer):
+    """What `crypto inventory` prints for the host tool's answer, as [(text, colour)]. Every name read from the
+    answer is passed through server_text, so nothing in it acts on the terminal; only counts and names are in it."""
+    def name(value):
+        return server_text(value, "?")
+
+    def number(value):
+        return value if isinstance(value, int) and not isinstance(value, bool) else 0
+    lines = [("\n  Crypto inventory (answer schema %s, registry schema %s)" % (
+        name(answer.get("schema_version")), name(answer.get("registry_schema_version"))), "cyan")]
+    if answer.get("counts_unavailable"):
+        lines.append(("  " + name(answer.get("counts_unavailable")), "yellow"))
+    else:
+        lines.append(("  Stored keys, by kind and the suite that wrote them:", None))
+        for kind in answer.get("kinds") or []:
+            if not isinstance(kind, dict):
+                continue
+            lines.append(("    %s: %d" % (name(kind.get("kind")), number(kind.get("total"))), None))
+            for suite in kind.get("suites") or []:
+                if isinstance(suite, dict) and number(suite.get("count")):
+                    lines.append(("      %s (%s): %d" % (name(suite.get("suite")), name(suite.get("status")),
+                                                         number(suite.get("count"))), None))
+            if number(kind.get("unknown")):
+                lines.append(("      unknown (no suite of this registry): %d" % number(kind.get("unknown")), "yellow"))
+        lines.append(("  Where they are stored:", None))
+        for store in answer.get("stores") or []:
+            if not isinstance(store, dict):
+                continue
+            unknown = number(store.get("unknown"))
+            lines.append(("    %s.%s: %d%s" % (name(store.get("table")), name(store.get("column")),
+                                              number(store.get("total")),
+                                              ", %d unknown" % unknown if unknown else ""),
+                          "yellow" if unknown else None))
+    providers = answer.get("providers") if isinstance(answer.get("providers"), dict) else {}
+    passed = providers.get("self_test") == "passed"
+    lines.append(("  Crypto providers: %s" % ("every one passed its self-test" if passed
+                                               else "a provider failed its self-test"), "green" if passed else "red"))
+    for p in providers.get("in_use") or []:
+        if isinstance(p, dict):
+            lines.append(("    %s: %s (%s %s)" % (name(p.get("family")), name(p.get("name")), name(p.get("library")),
+                                                   name(p.get("version"))), None))
+    for d in providers.get("dropped") or []:
+        if isinstance(d, dict):
+            lines.append(("    dropped, not used: %s %s (%s)" % (name(d.get("family")), name(d.get("name")),
+                                                                  name(d.get("error"))), "red"))
+    libraries = [lib for lib in providers.get("libraries") or [] if isinstance(lib, dict)]
+    if libraries:
+        lines.append(("  Libraries: " + ", ".join("%s %s" % (name(lib.get("name")), name(lib.get("version")))
+                                                  for lib in libraries), None))
+    return lines
 
 
 # What `python -m app.core.host_operator ...` prints in an image that has no host operator module
@@ -11152,6 +11212,42 @@ class DockVault:
         self._fail("the account tool did not answer. Is the deployment running? "
                    "(python dockvault.py status)")
 
+    def crypto(self, args=None):
+        """The crypto inventory of the running deployment: how many stored keys each suite and kind wrote, where they
+        are stored, and the crypto providers in use with their libraries and versions. It reads only. With --json, the
+        host tool's answer as JSON (its schema_version says its shape); otherwise as text."""
+        as_json = bool(args is not None and getattr(args, "json", False))
+        ok, why = docker_available()
+        if not ok:
+            self._fail("Docker is not available: %s" % why)
+        answer, older = None, False
+        for service in ("vault", "vault-api"):
+            try:
+                r = self._run_dc("exec", "-T", service, "python", "-m", "app.core.host_operator", "crypto-inventory",
+                                 timeout=180)
+            except (OSError, subprocess.SubprocessError):
+                continue
+            answer = parse_operator_answer(getattr(r, "stdout", ""))
+            if answer is not None:
+                break
+            stderr = getattr(r, "stderr", "") or ""
+            if "invalid choice" in stderr or _NO_HOST_OPERATOR.search(stderr):
+                older = True
+                break
+        if older:
+            self._fail(NO_CRYPTO_INVENTORY)
+        if answer is None:
+            self._fail("the vault did not answer. Is the deployment running? (python dockvault.py status)")
+        if not answer.get("ok"):
+            self._fail(server_text(answer.get("error")) or "the inventory could not be read")
+        if as_json:
+            # ASCII only: anything else, a control character above all, is written as an escape and never reaches
+            # the terminal as itself.
+            print(json.dumps(answer, indent=2, ensure_ascii=True))
+            return
+        for text, colour in crypto_inventory_lines(answer):
+            print(self.pal.paint(text, colour) if colour else text)
+
     def _account_or_fail(self, username):
         answer = self._run_account_tool("lookup", "--username", username)
         if not answer.get("ok"):
@@ -12587,6 +12683,12 @@ def build_parser():
     cs.add_argument("--reason", dest="reason", help="reject: why (the auditor sees it); revoke-auditor: optional")
     cs.add_argument("--target", dest="target", help="downgrade-blockers: the version to go back to (X.Y.Z)")
     cs.add_argument("--non-interactive", dest="non_interactive", action="store_true", help="use flags, never prompt")
+
+    cr = parsers["crypto"]
+    cr.add_argument("crypto_action", nargs="?", default="inventory", choices=("inventory",),
+                    help="inventory (the default): stored keys by suite and kind, and the crypto providers in use")
+    cr.add_argument("--json", dest="json", action="store_true",
+                    help="the inventory as JSON, with its schema_version, instead of text")
 
     au = parsers["audit"]
     au.add_argument("audit_action", nargs="?", default="verify",

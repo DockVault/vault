@@ -35,6 +35,7 @@ network::
     python -m app.core.host_operator set-entitlements --username alice --confirm-username alice
                                                 [--zero-knowledge on|off|default] [--public-links on|off|default]
     python -m app.core.host_operator limits --username alice
+    python -m app.core.host_operator crypto-inventory
 
 It is the way round the rule that a second change to someone's sign-in details within 14 days needs a
 second administrator (app/core/credential_changes.py): on a deployment with one administrator, or
@@ -109,6 +110,12 @@ left as it is. Off keeps what they made: their zero-knowledge vaults stay usable
 that does not exist until it is on again. Recorded as ``set-limits`` is; it answers what ``limits`` answers, with
 ``changed``.
 
+``crypto-inventory`` counts the stored keys by the suite and kind that wrote them, and names the crypto providers in
+use, their libraries and versions, and any dropped because a self-test failed (app/core/crypto_inventory.py). It
+reads only, and answers counts and names: never a value or anyone's identifier. It loads the database layer, never the
+web app; when the database does not answer in time the counts are null, ``counts_unavailable`` says so, and the
+providers stand.
+
 ``admin-access`` shows where the administration can be reached from: ADMIN_ALLOWED_NETWORKS and
 ADMIN_ALLOWED_HOSTS, the narrowing administrators set in Settings, Security (app/core/admin_access_settings.py) as it
 is in force and as it is stored, whether SETTINGS_LOCKED_KEYS sets it aside, and what the start says about it, without
@@ -151,7 +158,7 @@ ACTIONS = ("lookup", "list", "reset-password", "reset-second-factor", "approve",
            "clear-passkey-requirement", "restore-passkey-requirement", "passkey-addresses",
            "admin-access", "clear-admin-access", "admin-surface", "status",
            "invite", "revoke-invite", "suspend", "reactivate", "delete-person", "set-limits", "limits",
-           "set-entitlements")
+           "set-entitlements", "crypto-inventory")
 
 # The options that go with one action only: (the option, its argparse name, the action).
 ONE_ACTIONS_OPTIONS = (("--email", "email", "invite"), ("--ttl-hours", "ttl_hours", "invite"),
@@ -165,7 +172,7 @@ ONE_ACTIONS_OPTIONS = (("--email", "email", "invite"), ("--ttl-hours", "ttl_hour
 ADMIN_SURFACE_ACTIONS = ("start", "stop", "status")
 # The actions answered before the web app is loaded (app/core/admin_on_demand.py): they must answer within a short
 # alarm, and loading the web app alone takes seconds.
-BEFORE_THE_APP = ("admin-surface", "status")
+BEFORE_THE_APP = ("admin-surface", "status", "crypto-inventory")
 # The actions that change something wait for the vault's start, as the administration on demand does: until the
 # schema is marked ready for this version (app/core/one_at_a_time.py), the first start of a new release may not have
 # added what they write yet, and each is refused (STILL_STARTING, exit 2) before it reads or writes anything. The
@@ -766,8 +773,9 @@ def _surface_answer(view, port) -> dict:
 
 
 def before_the_app(args, *, run_dir=None, clock=None, sleep=None, counts=None):
-    """``(answer, exit status)`` of ``status`` and ``admin-surface``, worked out without loading the web app.
-    ``counts``: what reads status's counts (host_accounts.counts_from_the_database by default)."""
+    """``(answer, exit status)`` of ``status``, ``admin-surface`` and ``crypto-inventory``, worked out without loading
+    the web app. ``counts``: what reads status's counts (host_accounts.counts_from_the_database by default), or
+    crypto-inventory's answer (crypto_inventory.from_the_database by default)."""
     import time
     clock = clock or time.monotonic
     sleep = sleep or time.sleep
@@ -780,6 +788,10 @@ def before_the_app(args, *, run_dir=None, clock=None, sleep=None, counts=None):
             traceback.print_exc()
             return {"ok": False, "error": SETTINGS_INVALID}, 2
         on_demand = str(settings.admin_surface or "").strip().lower() == "on_demand"
+        if args.action == "crypto-inventory":
+            # Counts and names only, read within a bound (app/core/crypto_inventory.py); it writes nothing.
+            from app.core import crypto_inventory
+            return (counts or crypto_inventory.from_the_database)(), 0
         if args.action == "status":
             from app.core import data_requirements, deployment_profile, host_accounts
             answer = {"ok": True, "surface": "user" if on_demand else "combined",
