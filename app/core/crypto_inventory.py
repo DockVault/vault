@@ -16,6 +16,12 @@ value, a label read from a row, or anyone's identifier. A value whose suite this
 does not give the store's kind, is counted as ``unknown``, never left out. Every suite of a store's kinds is
 listed, with 0 when nothing holds it, so a suite added to the registry file is counted with no change here.
 
+**The profile.** From the counts, per kind and over all of them, whether the crypto profile in force
+(``CRYPTO_PROFILE``) accepts the suites in use, judged by each suite's registry components (``CNSA`` says where
+each algorithm stands). A suite it does not accept is named with its count; a suite it cannot judge, or any value
+counted as unknown, makes the verdict "cannot tell", never "meets". It states where each algorithm in use stands,
+use by use, and never that the product as a whole meets a standard (``LIMITS``).
+
 The classification and the answer are pure (the standard library and the registry reader); the database and
 the providers are imported only where they are read.
 """
@@ -235,9 +241,10 @@ def libraries() -> list:
     return found
 
 
-def answer(observations, provider_report: dict, registry=None, unavailable: Optional[str] = None) -> dict:
+def answer(observations, provider_report: dict, registry=None, unavailable: Optional[str] = None,
+           profile: Optional[str] = None) -> dict:
     """The whole answer: the counts (absent, with ``counts_unavailable`` saying why, when the database was not
-    read) and the providers."""
+    read) and the providers; given the crypto profile in force, also ``profile``: whether each use meets it."""
     reg = _registry(registry)
     out = {"ok": True, "schema_version": SCHEMA_VERSION, "registry_schema_version": reg.schema_version}
     if unavailable is None:
@@ -246,7 +253,141 @@ def answer(observations, provider_report: dict, registry=None, unavailable: Opti
     else:
         out.update({"kinds": None, "stores": None, "unknown": None, "counts_unavailable": unavailable})
     out["providers"] = provider_report
+    if profile is not None:
+        out["profile"] = profile_verdict(out, profile, reg)
     return out
+
+
+# --------------------------------------------------------------------------- the profile
+
+# The verdict for a use, and for the whole of what was counted.
+MEETS = "meets"
+SHORT = "does not meet"
+CANNOT_TELL = "cannot tell"
+
+# The setting that names the crypto profile in force, and what the answer says when it could not be read.
+PROFILE_KEY = "crypto_profile"
+PROFILE_NOT_READ = "not read"
+
+# Where each component algorithm of the registry stands in the NSA's CNSA suites: "2.0" is listed in CNSA 2.0, or
+# built only on algorithms it lists; "1.0" is listed in CNSA 1.0 and not in 2.0; "outside" is in neither. An
+# algorithm not here has no rule, and a suite that uses one is not judged: the answer cannot tell. Appended at the
+# end only.
+CNSA = {
+    "AES-256-GCM": "2.0",
+    "AES-256 key wrap": "2.0",
+    "SHA-384": "2.0",
+    "SHA-512": "2.0",
+    "HKDF-SHA384": "2.0",
+    "HKDF-SHA512": "2.0",
+    "HMAC-SHA384": "2.0",
+    "HMAC-SHA512": "2.0",
+    "PBKDF2-HMAC-SHA384": "2.0",
+    "PBKDF2-HMAC-SHA512": "2.0",
+    "ML-KEM-1024": "2.0",
+    "MLKEM1024-P384": "2.0",
+    "ML-DSA-87": "2.0",
+    "ECDH P-384": "1.0",
+    "ECDSA P-384 with SHA-384": "1.0",
+    "SHA-256": "outside",
+    "HKDF-SHA256": "outside",
+    "HMAC-SHA256": "outside",
+    "HMAC-SHA1": "outside",
+    "PBKDF2-HMAC-SHA256": "outside",
+    "Argon2id": "outside",
+    "Fernet (AES-128-CBC with HMAC-SHA256)": "outside",
+    "ECDSA P-256 with SHA-256": "outside",
+    "Ed25519": "outside",
+    "RSASSA-PKCS1-v1_5 with SHA-256": "outside",
+    "RSASSA-PSS with SHA-256": "outside",
+    "ML-KEM-768": "outside",
+    "ML-KEM-768 with X25519": "outside",
+    "ML-DSA-65": "outside",
+    "ML-DSA-65 with ECDSA P-384": "outside",
+    "HQC": "outside",
+    "FN-DSA": "outside",
+    "SLH-DSA": "outside",
+}
+STANDING = {"2.0": "a CNSA 2.0 algorithm", "1.0": "a CNSA 1.0 algorithm, not CNSA 2.0",
+            "outside": "outside CNSA 2.0", None: "no rule for it here, not judged"}
+
+# The default profile accepts a suite whose registry status still lets it be read or written.
+DEFAULT_STATUSES = ("preferred", "allowed", "legacy-read-only", "experimental")
+PROFILES = ("default", "cnsa2")
+
+LIMITS = ("Only the stored keys counted here are judged: transport (TLS, SFTP), the second factor and the browser's "
+          "code are not. This software has not been validated or approved for national-security systems.")
+
+
+def standing(alg: str) -> Optional[str]:
+    """Where a component algorithm stands in the CNSA suites ("2.0", "1.0", "outside"), or None with no rule."""
+    return CNSA.get(alg)
+
+
+def suite_meets(suite, profile: str) -> Optional[bool]:
+    """Whether ``profile`` accepts ``suite``: True, False, or None when it cannot be told (a component with no
+    rule, a suite with no components, or a profile with no rule)."""
+    if profile == "default":
+        return suite.status in DEFAULT_STATUSES
+    if profile == "cnsa2":
+        found = [standing(c.alg) for c in suite.components]
+        if any(s is not None and s != "2.0" for s in found):
+            return False
+        return True if found and None not in found else None
+    return None
+
+
+def _verdict(meets: list, unknown: int) -> str:
+    if False in meets:
+        return SHORT
+    if None in meets or unknown:
+        return CANNOT_TELL
+    return MEETS
+
+
+def profile_verdict(counted: dict, profile: str, registry=None) -> dict:
+    """Per use (kind) of what was counted, and over all of it, whether ``profile`` accepts the suites in use: every
+    suite it does not accept is named with its count; a suite that cannot be judged, or any value counted as
+    unknown, makes the verdict "cannot tell", never "meets". Only what the counts show is judged."""
+    reg = _registry(registry)
+    out = {"name": profile, "verdict": CANNOT_TELL, "uses": [], "short_of": [], "not_judged": [],
+           "unknown": counted.get("unknown"), "statement": [], "limits": LIMITS}
+    if counted.get("kinds") is None:
+        return out
+    every = []
+    for kind in counted["kinds"]:
+        suites = []
+        for x in kind["suites"]:
+            if not x["count"]:
+                continue
+            suite = reg.by_name(x["suite"])
+            meets = suite_meets(suite, profile)
+            parts = [{"role": c.role, "alg": c.alg, "cnsa": standing(c.alg)} for c in suite.components]
+            suites.append({"suite": suite.name, "count": x["count"], "meets": meets, "components": parts})
+            row = {"suite": suite.name, "kind": kind["kind"], "count": x["count"]}
+            if meets is False:
+                out["short_of"].append(row)
+            elif meets is None:
+                out["not_judged"].append(row)
+            out["statement"].append("%s, %s (%d): %s." % (kind["kind"], suite.name, x["count"], "; ".join(
+                "%s %s, %s" % (p["role"], p["alg"], STANDING[p["cnsa"]]) for p in parts)))
+        if suites or kind["unknown"]:
+            meets = [s["meets"] for s in suites]
+            every.extend(meets)
+            out["uses"].append({"kind": kind["kind"], "verdict": _verdict(meets, kind["unknown"]),
+                                "suites": suites, "unknown": kind["unknown"]})
+    out["verdict"] = _verdict(every if profile in PROFILES else [None], counted["unknown"])
+    return out
+
+
+def read_profile() -> str:
+    """The crypto profile in force, as the settings registry resolves it, or PROFILE_NOT_READ."""
+    try:
+        from app.core import settings_registry
+        value = settings_registry.resolve(PROFILE_KEY)
+    except Exception:  # noqa: BLE001 -- said as not read, and the verdict cannot tell
+        return PROFILE_NOT_READ
+    return value if isinstance(value, str) else PROFILE_NOT_READ
 
 
 # --------------------------------------------------------------------------- the database
@@ -330,7 +471,8 @@ def from_the_database(seconds: float = SECONDS, provider_set=None) -> dict:
         database.initialize_consumers()
     except Exception:  # noqa: BLE001 -- the counts are not given; the providers stand
         traceback.print_exc()
-        return answer((), report, unavailable=READ_FAILED)
+        return answer((), report, unavailable=READ_FAILED, profile=read_profile())
+    profile = read_profile()
     got = {}
 
     def work():
@@ -345,5 +487,6 @@ def from_the_database(seconds: float = SECONDS, provider_set=None) -> dict:
     worker.start()
     worker.join(seconds)
     if "rows" in got:
-        return answer(got["rows"], report)
-    return answer((), report, unavailable=READ_FAILED if got.get("failed") else READ_LATE.format(seconds=seconds))
+        return answer(got["rows"], report, profile=profile)
+    return answer((), report, unavailable=READ_FAILED if got.get("failed") else READ_LATE.format(seconds=seconds),
+                  profile=profile)

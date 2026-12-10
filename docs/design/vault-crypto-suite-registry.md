@@ -269,6 +269,18 @@ and names, never a value, a label read from a row or an identifier. The host too
 `python -m app.core.host_operator crypto-inventory` (JSON, with `schema_version`), shown by
 `dockvault.py crypto inventory` (text) and `--json`.
 
+**Profile.** From the counts, the inventory says per kind, and over all of it, whether the crypto profile in force
+(`CRYPTO_PROFILE`, read through the settings registry) accepts the suites in use. `default` accepts a suite whose
+status still lets it be read or written; `cnsa2` accepts a suite every component of which is a CNSA 2.0 algorithm
+(`crypto_inventory.CNSA` says where each component algorithm stands: CNSA 2.0, CNSA 1.0 only, or outside). A
+suite the profile does not accept is named with its count; a suite with a component no rule covers, or any value
+counted as unknown, makes the verdict "cannot tell", never "meets". It states where each algorithm in use stands,
+use by use, judges only the stored keys counted (not transport, the second factor or the browser's code), and
+says the software has not been validated or approved for national-security systems. Nothing else in the product
+names CNSA but the profile setting's own label and help, and nothing claims the product as a whole meets it; a test
+holds both. The profile is added as `profile` (the answer's other members unchanged) and as lines after the
+existing text.
+
 ## 9. Changing the registry
 
 **Adding a suite** of an existing kind touches: the registry file, the copy inside
@@ -307,5 +319,5 @@ summary and its components' specs may still be made more exact.
 | `tests/test_crypto_suites_new_entry.py` | A suite added to a copy of the registry, and a new kind, reach both readers and the key-wrap view with no code edit: a wrap of each of the three kinds the view serves is accepted as that kind and no other, and moving a kind's writer to it moves that kind's written label alone; a second writer for a kind is refused; a new wrap level reaches both readers in its place; the inventory counts a new wrap under its name and an unknown label as unknown. |
 | `tests/test_crypto_policy.py` | Each setting of the crypto policy is registered, set only in `.env`, and by default what the vault writes today; each value a rule refuses stops the start naming its line; a suite, a key type and a wrap level added to a copy of the registry are taken with no change to the policy; nothing imports the policy; the settings are in `config.py`, `.env.example` and `dockvault.py`, which writes, keeps and reports them. |
 | `tests/test_crypto_policy_panel.py` | A change in the panel asks for `admin.crypto_policy.write` through the route's real guard: refused without a receipt, with one for another action or another session, and from a temporary credential; taken once with the right one, with its audit row; never below the `.env` floor; refused while locked or set only by `.env`; the boot contract refuses an unguarded key. |
-| `tests/test_crypto_inventory.py` | Every store seeded in SQLite is counted by suite and kind, the unknown counted and never dropped, in batches that cross their bound; a suite added to the registry is counted under its name; the answer's shape is pinned and holds no stored value, label or identifier; a dropped provider is shown; the statement timeout on PostgreSQL, the time bound, the host action before the web app, and the host tool's text cleaned for the terminal; an image without the action is told to update. |
+| `tests/test_crypto_inventory.py` | Every store seeded in SQLite is counted by suite and kind, the unknown counted and never dropped, in batches that cross their bound; a suite added to the registry is counted under its name; the answer's shape is pinned and holds no stored value, label or identifier; a dropped provider is shown; the statement timeout on PostgreSQL, the time bound, the host action before the web app, and the host tool's text cleaned for the terminal; an image without the action is told to update. The profile: `default` met, `cnsa2` not met by the classical suites in use and each named with its count, each family judged by where its algorithm stands, a new suite judged with no code change, an unknown value making it "cannot tell", the counts and the text before it unchanged, and CNSA named nowhere else in the product. |
 | `tests/test_crypto_stores.py` | Every model column a rule marks by its name as one that may hold wrapped material is a store in `crypto_stores`, a store's label column, or named as not a store; every kind named is a registry kind, and every kind that protects a key has a store; every label the code writes into a store is a registry label of one of its kinds; each header store's purpose byte is its kind's, and the server checks that byte where it checks one. |

@@ -4173,6 +4173,23 @@ def crypto_inventory_lines(answer):
     if libraries:
         lines.append(("  Libraries: " + ", ".join("%s %s" % (name(lib.get("name")), name(lib.get("version")))
                                                   for lib in libraries), None))
+    profile = answer.get("profile")
+    if isinstance(profile, dict):
+        lines.append(("  Crypto profile %s, for the stored keys counted above: %s" % (
+            name(profile.get("name")), name(profile.get("verdict"))),
+            {"meets": "green", "does not meet": "red"}.get(profile.get("verdict"), "yellow")))
+        for heading, key, colour in (("not accepted", "short_of", "red"), ("cannot be judged", "not_judged", "yellow")):
+            for row in profile.get(key) or []:
+                if isinstance(row, dict):
+                    lines.append(("    %s: %s (%s): %d" % (heading, name(row.get("suite")), name(row.get("kind")),
+                                                          number(row.get("count"))), colour))
+        if number(profile.get("unknown")):
+            lines.append(("    unknown (no suite of this registry), so it cannot tell: %d"
+                          % number(profile.get("unknown")), "yellow"))
+        for text in profile.get("statement") or []:
+            lines.append(("    " + name(text), None))
+        if profile.get("limits"):
+            lines.append(("  " + name(profile.get("limits")), None))
     return lines
 
 

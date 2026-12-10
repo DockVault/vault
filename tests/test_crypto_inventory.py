@@ -437,3 +437,201 @@ def test_counts_unavailable_are_said_and_no_count_is_made_up():
     lines = dv.crypto_inventory_lines(inv.answer([], report, unavailable=inv.READ_LATE.format(seconds=60)))
     texts = [t for t, _ in lines]
     assert "  " + inv.READ_LATE.format(seconds=60) in texts and "Where they are stored:" not in "".join(texts)
+
+
+# --------------------------------------------------------------------------- the profile
+
+ROOT = cs.DEFAULT_PATH.parents[1]
+# Where each family's algorithms stand, written out here and not read from the module: one CNSA 2.0 algorithm and
+# one that is not, per family.
+FAMILIES = {
+    "kem": ("ML-KEM-1024", "ECDH P-384"),
+    "kdf": ("HKDF-SHA384", "HKDF-SHA256"),
+    "aead": ("AES-256-GCM", "Fernet (AES-128-CBC with HMAC-SHA256)"),
+    "hash": ("SHA-384", "SHA-256"),
+    "mac": ("HMAC-SHA384", "HMAC-SHA256"),
+    "signature": ("ML-DSA-87", "ECDSA P-256 with SHA-256"),
+    "password-hash": ("PBKDF2-HMAC-SHA512", "Argon2id"),
+    "key-wrap": ("AES-256 key wrap", None),
+}
+CNSA2_ALGS = {good for good, _bad in FAMILIES.values()} | {"SHA-512", "HMAC-SHA512", "MLKEM1024-P384"}
+DUMMY_CNSA = dict(DUMMY, id="0x0206", name="dv-wrap-direct-dummy-v10", label="DUMMY-MLKEM1024-P384-GCM-DIRECT-V10",
+                  components=[{"role": "kem", "alg": "MLKEM1024-P384"}, {"role": "kdf", "alg": "HKDF-SHA384"},
+                              {"role": "aead", "alg": "AES-256-GCM"}], params={"hkdf_info": "dummy-direct-v10"})
+
+
+def _with(*suites):
+    data = json.loads(cs.DEFAULT_PATH.read_text("utf-8"))
+    data["suites"].extend(suites)
+    data["suites"].sort(key=lambda s: int(s["id"], 16))
+    return cs.parse_registry(data)
+
+
+def _in_use(registry=REG, names=None, n=3):
+    """n values of each named suite (every usable one when none are named) in each store of its kind."""
+    return [(s, x.name, n) for s in st.STORES for k in s.kinds for x in registry.of_kind(k)
+            if x.usable and (names is None or x.name in names)]
+
+
+def _suite(*algs, status="allowed"):
+    return types.SimpleNamespace(status=status, components=tuple(types.SimpleNamespace(role="r", alg=a) for a in algs))
+
+
+def _judged(verdict):
+    return {(u["kind"], s["suite"]): s["count"] for u in verdict["uses"] for s in u["suites"]}
+
+
+def _counted(answer):
+    return {(k["kind"], x["suite"]): x["count"] for k in answer["kinds"] for x in k["suites"] if x["count"]}
+
+
+def test_the_default_profile_is_met_by_every_suite_the_registry_lets_be_read():
+    answer = inv.answer(_in_use(), {"self_test": "passed"}, profile="default")
+    verdict = answer["profile"]
+    assert (verdict["name"], verdict["verdict"], verdict["short_of"], verdict["not_judged"]) == (
+        "default", inv.MEETS, [], [])
+    assert verdict["uses"] and all(u["verdict"] == inv.MEETS for u in verdict["uses"])
+    assert _judged(verdict) == _counted(answer)                      # every suite in use is judged, with its count
+    assert inv.suite_meets(_suite(status="deprecated"), "default") is False
+    assert inv.suite_meets(_suite(status="disabled"), "default") is False
+
+
+def test_cnsa2_is_not_met_by_the_classical_suites_in_use_and_names_each_with_its_count(database):
+    seeds = seed(Seeds())
+    with database(seeds)() as db:
+        rows = inv.read(db)
+    answer = inv.answer(rows, {"self_test": "passed"}, profile="cnsa2")
+    verdict = answer["profile"]
+    expected = {key: n for key, n in _counted(answer).items()
+                if not {c.alg for c in REG.by_name(key[1]).components} <= CNSA2_ALGS}
+    assert verdict["verdict"] == inv.SHORT and verdict["unknown"] == answer["unknown"] > 0
+    assert {(r["kind"], r["suite"]): r["count"] for r in verdict["short_of"]} == expected
+    assert any(c.alg == "ECDH P-384" for kind, name in expected for c in REG.by_name(name).components)
+    assert _judged(verdict) == _counted(answer) and verdict["not_judged"] == []
+    for kind, name in expected:
+        assert any(line.startswith("%s, %s (%d): " % (kind, name, expected[(kind, name)]))
+                   for line in verdict["statement"]), name
+    texts = [t for t, _ in dv.crypto_inventory_lines(answer)]
+    assert "  Crypto profile cnsa2, for the stored keys counted above: does not meet" in texts
+    for kind, name in expected:
+        assert "    not accepted: %s (%s): %d" % (name, kind, expected[(kind, name)]) in texts
+    assert "  " + inv.LIMITS in texts
+
+
+@pytest.mark.parametrize("family", sorted(FAMILIES))
+def test_each_family_is_judged_by_where_its_algorithm_stands_in_cnsa(family):
+    good, bad = FAMILIES[family]
+    assert inv.standing(good) == "2.0" and inv.suite_meets(_suite(good), "cnsa2") is True
+    if bad is not None:
+        assert inv.standing(bad) in ("1.0", "outside") and inv.suite_meets(_suite(bad), "cnsa2") is False
+        assert inv.suite_meets(_suite(good, bad), "cnsa2") is False
+
+
+def test_sha256_falls_short_sha384_with_aes256gcm_meets_and_p384_is_told_from_p256():
+    assert inv.suite_meets(_suite("SHA-256"), "cnsa2") is False
+    assert inv.suite_meets(_suite("SHA-384", "AES-256-GCM"), "cnsa2") is True
+    # Neither curve is CNSA 2.0; P-384 is CNSA 1.0, P-256 is in neither, and the statement says which.
+    assert (inv.standing("ECDH P-384"), inv.standing("ECDSA P-384 with SHA-384")) == ("1.0", "1.0")
+    assert inv.standing("ECDSA P-256 with SHA-256") == "outside"
+    assert inv.suite_meets(_suite("ECDH P-384", "AES-256-GCM"), "cnsa2") is False
+    assert inv.STANDING["1.0"] != inv.STANDING["outside"]
+
+
+def test_a_suite_added_to_the_registry_is_judged_with_no_change_to_the_code(database):
+    registry = _with(DUMMY, DUMMY_CNSA)
+    alone = inv.answer(_in_use(registry, {DUMMY_CNSA["name"]}), {}, registry, profile="cnsa2")["profile"]
+    assert alone["verdict"] == inv.MEETS and _judged(alone) == {("wrap-direct", DUMMY_CNSA["name"]): 3}
+    both = inv.answer(_in_use(registry, {DUMMY["name"], DUMMY_CNSA["name"]}), {}, registry, profile="cnsa2")["profile"]
+    assert both["verdict"] == inv.SHORT
+    assert [(r["suite"], r["count"]) for r in both["short_of"]] == [(DUMMY["name"], 3)]
+    seeded = _answer(database(seed(Seeds(registry))), registry)
+    judged = inv.profile_verdict(seeded, "cnsa2", registry)
+    [direct] = [u for u in judged["uses"] if u["kind"] == "wrap-direct"]
+    assert {"suite": DUMMY_CNSA["name"], "count": 1, "meets": True} == {
+        k: v for k, v in next(s for s in direct["suites"] if s["suite"] == DUMMY_CNSA["name"]).items()
+        if k != "components"}
+
+
+def test_a_value_counted_as_unknown_makes_the_verdict_cannot_tell_never_meets():
+    registry = _with(DUMMY_CNSA)
+    [index_store] = [s for s in st.STORES if s.table == "vault_member_index_keys"]
+    [shared] = [s for s in st.STORES if len(s.kinds) > 1]
+    for store, profile, observed in ((index_store, "default", _in_use()),
+                                     (shared, "default", _in_use()),
+                                     (shared, "cnsa2", _in_use(registry, {DUMMY_CNSA["name"]}))):
+        clean = inv.answer(observed, {}, registry, profile=profile)["profile"]
+        assert clean["verdict"] == inv.MEETS, profile
+        verdict = inv.answer(observed + [(store, inv.UNKNOWN, 1)], {}, registry, profile=profile)["profile"]
+        assert (verdict["verdict"], verdict["unknown"]) == (inv.CANNOT_TELL, 1), (store.table, profile)
+        lines = dv.crypto_inventory_lines({"profile": verdict})
+        assert ("    unknown (no suite of this registry), so it cannot tell: 1", "yellow") in lines
+    # A suite with an algorithm no rule covers, a profile not read, and counts not read cannot tell either.
+    assert inv.suite_meets(_suite("A-KEM-NOBODY-RULED-ON", "AES-256-GCM"), "cnsa2") is None
+    assert inv.answer(_in_use(), {}, profile=inv.PROFILE_NOT_READ)["profile"]["verdict"] == inv.CANNOT_TELL
+    assert inv.answer([], {}, profile=inv.PROFILE_NOT_READ)["profile"]["verdict"] == inv.CANNOT_TELL
+    gone = inv.answer([], {}, unavailable=inv.READ_FAILED, profile="default")["profile"]
+    assert (gone["verdict"], gone["uses"]) == (inv.CANNOT_TELL, [])
+
+
+def test_the_profile_adds_to_the_answer_and_its_text_and_changes_nothing_already_there(database):
+    with database(seed(Seeds()))() as db:
+        rows = inv.read(db)
+    report = inv.providers()
+    plain = inv.answer(rows, report)
+    for profile in ("default", "cnsa2"):
+        judged = inv.answer(rows, report, profile=profile)
+        assert set(judged) - set(plain) == {"profile"} and {k: judged[k] for k in plain} == plain
+        before, after = dv.crypto_inventory_lines(plain), dv.crypto_inventory_lines(judged)
+        assert after[:len(before)] == before and len(after) > len(before)
+    assert "profile" not in inv.answer(rows, report)
+
+
+def test_the_profile_in_force_is_read_from_the_settings_registry(monkeypatch):
+    from app.core import settings_registry
+
+    assert inv.read_profile() == "default"
+    monkeypatch.setattr(settings_registry, "resolve", lambda key: {"crypto_profile": "cnsa2"}[key])
+    assert inv.read_profile() == "cnsa2"
+    monkeypatch.setattr(settings_registry, "resolve", lambda key: 1 / 0)
+    assert inv.read_profile() == inv.PROFILE_NOT_READ
+
+
+# Product files: the server's code, the web app and the host tool.
+PRODUCT_SUFFIXES = (".py", ".js", ".html", ".css", ".json", ".txt", ".md", ".svg")
+CLAIMS = ("cnsa 2.0 compliant", "cnsa compliant", "cnsa-compliant", "cnsa certified", "meets cnsa", "military-grade",
+          "military grade", "approved for classified")
+
+
+def _product_files():
+    yield ROOT / "dockvault.py"
+    for top in ("app", "static"):
+        for path in sorted((ROOT / top).rglob("*")):
+            if path.is_file() and path.suffix in PRODUCT_SUFFIXES and "__pycache__" not in path.parts:
+                yield path
+
+
+def test_cnsa_is_named_only_by_the_inventory_and_the_profile_setting_and_nothing_claims_the_product_meets_it():
+    from app.core import settings_registry
+
+    named, claims = {}, []
+    for path in _product_files():
+        text = path.read_text(encoding="utf-8", errors="replace")
+        rel = path.relative_to(ROOT).as_posix()
+        if "CNSA" in text:
+            named[rel] = text.count("CNSA")
+        claims += ["%s: %s" % (rel, c) for c in CLAIMS if c in text.lower()]
+    spec = settings_registry.spec_for("crypto_profile")
+    assert set(named) <= {"app/core/crypto_inventory.py", "app/core/crypto_policy.py"}, named
+    # In the policy module, only the profile setting's own label and help name it.
+    assert named.get("app/core/crypto_policy.py", 0) == (spec.label + spec.help).count("CNSA")
+    assert not claims, claims
+    for profile in ("default", "cnsa2"):
+        verdict = inv.answer(_in_use(), {}, profile=profile)["profile"]
+        said = " ".join(verdict["statement"] + [verdict["limits"]]).lower()
+        assert not [c for c in CLAIMS if c in said]
+        assert "has not been validated or approved for national-security systems" in said
+
+
+def test_the_scan_for_cnsa_sees_a_product_file():
+    files = {p.relative_to(ROOT).as_posix() for p in _product_files()}
+    assert {"dockvault.py", "static/index.html", "app/core/crypto_inventory.py"} <= files
