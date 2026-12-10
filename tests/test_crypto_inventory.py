@@ -391,7 +391,8 @@ def _tool(monkeypatch, capsys, ran, *argv):
     return calls, code, capsys.readouterr().out
 
 
-HOSTILE = "\x1b]0;owned\x07\x1b[2J"
+# Escape sequences in their 7-bit forms and a C1 control (a CSI some terminals act on, which JSON does not escape).
+HOSTILE = "\x1b]0;owned\x07\x1b[2J\x9b2J"
 
 
 def _hostile_answer():
@@ -408,7 +409,7 @@ def test_the_host_tool_asks_the_container_and_prints_it_cleaned_for_the_terminal
     calls, code, out = _tool(monkeypatch, capsys, _Ran(stdout="noise\n" + json.dumps(_hostile_answer())), *argv)
     assert code is None and calls[0][:3] == ("exec", "-T", "vault")
     assert calls[0][3:] == ("python", "-m", "app.core.host_operator", "crypto-inventory")
-    assert "\x1b" not in out and "\x07" not in out
+    assert "\x1b" not in out and "\x07" not in out and "\x9b" not in out
     if "--json" in argv:
         printed = json.loads(out)                                   # written as escapes, read back whole
         assert printed["schema_version"] == inv.SCHEMA_VERSION and printed["stores"][0]["table"] == "vaults" + HOSTILE
