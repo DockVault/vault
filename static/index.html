@@ -35,7 +35,7 @@
     <link rel="stylesheet" href="/static/css/account-pages.css?v=20261207a" integrity="sha384-gmBpcf/osdY9OO3CbT2SB4almUfqyX0CpzXjimRKPfcN1qgDyH+cOXxV6KEa5XhT">
     <!-- The changes the browser makes to the person's stored data (static/js/client_task_views.js). -->
     <link rel="stylesheet" href="/static/css/client-tasks.css?v=20261213a" integrity="sha384-waQBJ7W3p7WjR++8uEJlBnlqc23hl4ply0RBR69jJv8hFPzIjjZQoP2uQQ9TbFmx">
-    <link rel="stylesheet" href="/static/css/chat.css?v=20261210c" integrity="sha384-bNsj9aRiAg3B85+xxf2tcf7Dy5MEnZftBCDjNuimNunqNgm+/ZVF6MnqKKOWsOAB">
+    <link rel="stylesheet" href="/static/css/chat.css?v=20261210e" integrity="sha384-ISwtthaxidIgddeqPlFqd+GBAP0qdPCAtxZchmp6lXj3agJ5rCTTVGxLJbC1ENRT">
     <link rel="stylesheet" href="/static/css/calls.css?v=20261210b" integrity="sha384-l00Yb0yLnKv+HiVoNecw56qyBgEJtumQJgEHjbq36ZoLwSu56odO39PEbnQUB4n8">
     <!-- Phone-width layout shared by both skins; after them so it wins at the same specificity. -->
     <link rel="stylesheet" href="/static/css/mobile.css?v=20261207a" integrity="sha384-J5zVyomDvi9yOSgyj9aQqDWWbLd2/q+WE25pDvMJnQEJKg/jC32FSHNt/lhVM6pU">
@@ -90,6 +90,14 @@
         <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></symbol>
         <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></symbol>
         <symbol id="i-more" viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></symbol>
+        <symbol id="i-more-h" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></symbol>
+        <symbol id="i-reply" viewBox="0 0 24 24"><polyline points="9 17 4 12 9 7"/><path d="M20 18v-2a4 4 0 0 0-4-4H4"/></symbol>
+        <symbol id="i-send" viewBox="0 0 24 24"><path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4 20-7z"/></symbol>
+        <symbol id="i-smile" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></symbol>
+        <symbol id="i-paperclip" viewBox="0 0 24 24"><path d="m21.4 11.1-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/></symbol>
+        <symbol id="i-window" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><rect x="12" y="11" width="7" height="6" rx="1"/></symbol>
+        <symbol id="i-sidebar" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/></symbol>
+        <symbol id="i-log-out" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></symbol>
         <symbol id="i-hash" viewBox="0 0 24 24"><line x1="4" y1="9" x2="20" y2="9"/><line x1="4" y1="15" x2="20" y2="15"/><line x1="10" y1="3" x2="8" y2="21"/><line x1="16" y1="3" x2="14" y2="21"/></symbol>
         <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></symbol>
         <symbol id="i-file-text" viewBox="0 0 24 24"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v5h5"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><line x1="10" y1="9" x2="8" y2="9"/></symbol>
@@ -4599,7 +4607,7 @@
     <script src="/static/js/client_tasks.js?v=20261217a" integrity="sha384-WBZ1lGhtNAQb8MpoKJe0KSOrUhxa5+4jx0gxknWq/IrBHzeZxA5rvaRXphNW3L6a"></script>
     <script src="/static/js/client_task_views.js?v=20261213a" integrity="sha384-McLG/RydKnobXn07mcq8xjw7D33ElirJkTZMS4rE0p2O2G7xDUSiOv1hmBpMqCxy"></script>
     <script src="/static/js/client_task_admin.js?v=20261217a" integrity="sha384-lOCvSgBRXhMLXysIGmTrhwkuuMqkjtwsXeWBlzMSmZmdwMkxtyEuPzvyKanKN2o9"></script>
-    <script src="/static/js/app.js?v=20261217a" integrity="sha384-uR2DwbzzU9j9ehTUOjpSAYZ/Jk7lJK43nP5tf4glZBSwQavJEL/er5bZXuDlx+17"></script>
+    <script src="/static/js/app.js?v=20261217a" integrity="sha384-LmcCvejEK2LervjXZecKc9GJKHs9vrIFE6+5ykKYOwknPiodfKnhTH9pjKOzsz85"></script>
     <script src="/static/js/dashboard-actions.js?v=20261213a" integrity="sha384-HtF0pfVKPxGp84lh1uHrRVEXU+cR6YtNMi2GaHdpaJXI/bA1Pz/wqmIL5oTEL/or"></script>
     <script src="/static/js/session-watch.js?v=20261126c" integrity="sha384-BrR3Lxl5DEE/Z5tYog6svLmUlgD8QJHPTLCBf61K6nhb4v1r5K63MxiwPctZ3ooi"></script>
     <script src="/static/js/settings-help.js?v=20261207a" integrity="sha384-gvthdrdHyiU9iwpq7PrNdT3YcxAp67FQ8o5fu2a/yQsegNOq7IhiT6ubza68rP2c"></script>
@@ -4622,8 +4630,9 @@
     <script src="/static/js/settings-decoys.js?v=20261217a" integrity="sha384-n+5oC6OIcsmybs2PsBN6jXJpUags+SCuB8dTlH+IW7xveMjl6SCXOUOfzCGs1GRe"></script>
     <script src="/static/js/main-vault.js?v=20261210c" integrity="sha384-qnGmb14h1WHzpisWE5E6+XTqLlA6U07T5/9Y8udNyHkAape5DNmqmuHUkQx8Y8zV"></script>
     <script src="/static/js/chat-picker.js?v=20261210a" integrity="sha384-B9M/8RQBxgfaP6aTixnbIA7ARBwLcpqDivWzrKDpVCxlTuziSblRpS4qs0Dud3Rm"></script>
-    <script src="/static/js/chat.js?v=20261210c" integrity="sha384-llwBzOj6CT++X+gvvEbaKt/rbGGhY5KjDXt8ftcWl5GP1TwjoCauoWFJKmsqnpZf"></script>
-    <script src="/static/js/calls.js?v=20261210e" integrity="sha384-h76ziA94V1+oyr0zdqr9HORj3SkKNEF7TqI4vEjQ2UuwLU+C/LTlFHIb4VTXzY7D"></script>
+    <script src="/static/js/chat-emoji.js?v=20261210a" integrity="sha384-jpUB/1NTs17tWBuKYTyVYt4RJGCixoP74yhE8otjxL+0B8VuiccWK/3V32aCQkfg"></script>
+    <script src="/static/js/chat.js?v=20261210g" integrity="sha384-iQiB6WOiVmPY0KEd/QxcbaamF0n0XHQdokHQqQiesJh/niEw1I3yoqmnSYfb1l8y"></script>
+    <script src="/static/js/calls.js?v=20261210f" integrity="sha384-ctPjmjFDTgj8C/JirmA4onATI+MVWEqCH75uvWdjfXva3Sb5biDTi0uSC0vh1Pf6"></script>
 </body>
 </html>
 

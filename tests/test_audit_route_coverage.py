@@ -34,6 +34,14 @@ NOT_RECORDED = {
         "the caller's own read position",
     ("app/api/chat_router.py", "POST /chat/conversations/{conversation_id}/typing"):
         "a passing typing signal; nothing is stored",
+    ("app/api/chat_router.py", "POST /chat/presence"):
+        "the web app's online heartbeat: a mark in the cache that expires, nothing stored",
+    ("app/api/chat_router.py", "DELETE /chat/presence"):
+        "removes the caller's own online mark from the cache",
+    ("app/api/chat_router.py", "POST /chat/calls/{call_id}/answer"):
+        "part of a call, which is recorded when it ends (how it ended and its length)",
+    ("app/api/chat_router.py", "POST /chat/calls/{call_id}/signal"):
+        "a call's setup messages, passed between the two tabs in the call; the call is recorded when it ends",
     ("app/api/activity_search_router.py", "POST /activity/events/search"):
         "a read of the Events list, posted so what was typed stays out of the request line",
     ("app/api/activity_search_router.py", "POST /activity/summary/search"):

@@ -548,7 +548,7 @@
         call.camOn = !!call.cam;
         if (C.call !== call) { stopStream(call.local); return; }
         if (cfg.relay) {
-            // The relay's credential is made for this call only; without it the call still tries directly.
+            // The relay's credential comes only with a call; without it the call still tries directly.
             try { call.ice = (await api(`/chat/calls/${encodeURIComponent(id)}/ice`)).ice_servers; } catch (_) { /* direct */ }
             if (C.call !== call) { stopStream(call.local); return; }
         }
@@ -790,8 +790,11 @@
         if (!call) return;
         const old = document.getElementById('call-devices');
         if (old) { closeDevices(); return; }
+        // One menu at a time: a second press while the devices are read does nothing.
+        if (C.devicesOpening) return;
+        C.devicesOpening = true;
         let list = [];
-        try { list = await navigator.mediaDevices.enumerateDevices(); } catch (_) { /* none */ }
+        try { list = await navigator.mediaDevices.enumerateDevices(); } catch (_) { /* none */ } finally { C.devicesOpening = false; }
         const box = el('div', 'call-devices');
         box.id = 'call-devices';
         box.setAttribute('role', 'dialog');
@@ -1087,7 +1090,7 @@
     }
 
     function stageKeys(e) {
-        if (e.key === 'Escape') { e.preventDefault(); if (!closeDevices()) shrink(); return; }
+        if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); if (!closeDevices()) shrink(); return; }
         if (e.key !== 'Tab') return;
         const items = Array.from(e.currentTarget.querySelectorAll('button:not([disabled]), select, [tabindex="0"]'))
             .filter((b) => b.offsetParent !== null);

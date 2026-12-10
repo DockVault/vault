@@ -301,6 +301,8 @@ class User(Base):
     # other account. Added to existing deployments by the lightweight migrations, with its index; a release that does
     # not know it ignores it.
     admin_run_id = Column(String(32), nullable=True)
+    # Whether others in the chat see when this person is online (app/core/chat_presence.py). NULL: yes.
+    chat_show_online = Column(Boolean, nullable=True)
 
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)

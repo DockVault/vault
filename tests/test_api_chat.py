@@ -188,6 +188,11 @@ def test_the_main_vault_is_made_once_with_its_two_fixed_folders(people):
         assert r.status_code in (403, 404, 405), (r.request.method, r.request.url, r.status_code, r.text)
     items = {i["name"] for i in _ok(ada.get(f"/vaults/{first['vault_id']}/files"))["items"]}
     assert "Shared" in items
+    # Someone else is answered as for any vault they cannot see: the refusal never tells them it is a main vault.
+    eve, _ = people("Eve")
+    stranger = eve.delete_vault(first["vault_id"])
+    assert stranger.status_code in (403, 404), stranger.text
+    assert "main vault" not in stranger.text
     refused = ada.delete_vault(first["vault_id"])
     assert refused.status_code == 409, refused.text
     assert "main vault" in refused.json()["detail"]

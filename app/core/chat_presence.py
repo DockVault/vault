@@ -1,0 +1,93 @@
+"""Who is online in the chat, for the people one shares a conversation with.
+
+A signed-in page on the Chats feature says it is there once a minute (POST /chat/presence). The mark is a key in
+Redis that expires on its own (``TTL`` seconds), so a closed tab, a lost connection or a signed-out session stops
+showing as online within that time; nothing about presence is written to the database or the audit log.
+
+The answer to each heartbeat is the caller's conversation partners who are online now. It is empty, for everyone,
+while the administrator's ``chat_presence`` setting is off. A person who chose not to show when they are online
+(``users.chat_show_online`` false) is never marked, and sees nobody's status either: showing is mutual. An account
+that is no longer active is never reported. Only people who share a conversation with the caller are ever named,
+so the heartbeat cannot be used to ask about anyone else.
+"""
+from __future__ import annotations
+
+from app.core import chat_settings as cs
+
+TTL = 75
+KEY = "chat:online:"
+# A page sends one heartbeat a minute; a few more are allowed for tabs and reloads.
+LIMIT = (6, 60, "chat_presence")
+# The most partners one answer looks up (the members of the caller's conversations, without repeats).
+MOST = 2000
+
+
+def shows(user) -> bool:
+    """Whether ``user`` lets others see when they are online (their own choice; unset means yes)."""
+    return getattr(user, "chat_show_online", None) is not False
+
+
+def enabled() -> bool:
+    return bool(cs.value(cs.PRESENCE))
+
+
+def _redis():
+    from app.core.database import redis_client
+    return redis_client
+
+
+def mark(user) -> None:
+    """Mark ``user`` online for TTL seconds. Best-effort."""
+    try:
+        _redis().set(KEY + str(user.id), "1", ex=TTL)
+    except Exception as exc:  # noqa: BLE001 -- presence is a hint; the chat works without it
+        print(f"⚠ chat presence not marked: {type(exc).__name__}")
+
+
+def unmark(user_id) -> None:
+    try:
+        _redis().delete(KEY + str(user_id))
+    except Exception as exc:  # noqa: BLE001
+        print(f"⚠ chat presence not cleared: {type(exc).__name__}")
+
+
+def partners(db, user) -> list:
+    """The active accounts who share a conversation with ``user`` and let others see when they are online."""
+    from app.core.models import ChatMember, User
+    mine = db.query(ChatMember.conversation_id).filter(ChatMember.user_id == user.id)
+    rows = (db.query(User.id)
+            .join(ChatMember, ChatMember.user_id == User.id)
+            .filter(ChatMember.conversation_id.in_(mine.scalar_subquery()),
+                    User.id != user.id,
+                    User.is_active.is_(True),
+                    User.chat_show_online.isnot(False))
+            .distinct()
+            .limit(MOST)
+            .all())
+    return [r[0] for r in rows]
+
+
+def online_partners(db, user) -> list:
+    """The ids (strings) of ``user``'s partners online now; empty while presence is off or ``user`` hides theirs."""
+    if not enabled() or not shows(user):
+        return []
+    ids = partners(db, user)
+    if not ids:
+        return []
+    try:
+        found = _redis().mget([KEY + str(i) for i in ids])
+    except Exception as exc:  # noqa: BLE001
+        print(f"⚠ chat presence not read: {type(exc).__name__}")
+        return []
+    return sorted(str(i) for i, v in zip(ids, found) if v)
+
+
+def heartbeat(db, user) -> dict:
+    """The page is here: mark the caller (when presence is on and they show it) and answer who is online."""
+    if not enabled():
+        return {"enabled": False, "shown": shows(user), "online": []}
+    if shows(user):
+        mark(user)
+    else:
+        unmark(user.id)
+    return {"enabled": True, "shown": shows(user), "online": online_partners(db, user)}

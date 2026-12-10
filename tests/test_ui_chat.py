@@ -9,9 +9,14 @@ main-vault.js).
   * the Vaults page: the main vault first with its mark and no delete, its fixed folders with no checkbox, rename,
     move or delete, and "Vaults opens: my main vault" opening it from the side menu;
   * an administrator's Settings has a Chat tab with the chat's settings;
+  * a message's menu (right click), the reply toolbar, the keyboard through the messages, search within the
+    conversation, and a link to a conversation (one's own opens; another's opens nothing);
+  * who is online, both ways, and hiding it (then nobody's is shown, and nobody sees one's own);
+  * a file uploaded from the computer goes to the main vault and is sent with the message;
   * nothing of this writes an error to the console.
 """
 import re
+import time
 
 import pytest
 from playwright.sync_api import Page, expect
@@ -148,6 +153,8 @@ def test_new_messages_are_announced_once_and_sign_out_leaves_nothing_behind(page
     log = page.locator(".chat-main .chat-scroll")
     expect(log).to_have_attribute("aria-live", "off")             # the redrawn list is not read out again
     announcer = page.locator(".chat-main .chat-conv > .sr-only[aria-live=polite]")
+    # What was there when the conversation opened is shown, and not read out.
+    expect(page.locator(".chat-main .chat-text", has_text="already here")).to_be_visible()
     expect(announcer).to_have_text("")
     bob_c.post(f"/chat/conversations/{cid}/messages", json={"text": "a new one"})
     expect(announcer).to_have_text(f"{bob['_username']}: a new one", timeout=10000)
@@ -173,7 +180,8 @@ def test_the_floating_window_stays_on_other_pages(page: Page, pair, errors):
     _login(page, ada["_username"], ada["_password"])
     _open_chats(page)
     page.locator(f'.chat-item[data-conversation-id="{cid}"]').click()
-    page.locator('.chat-head-tools .chat-tool[title="Open in a floating window"]').click()
+    page.locator('.chat-head-tools .chat-tool[title="More options"]').click()
+    page.locator(".chat-menu .chat-menu-item", has_text="Open in a floating window").click()
     float_ = page.locator("#chat-float")
     expect(float_).to_be_visible()
     expect(float_.locator(".chat-bubble").first).to_have_css("border-top-style", "solid")   # drawn as on the page
@@ -204,7 +212,8 @@ def test_files_picked_are_sent_and_shown_in_the_recipients_shared_folder(page: P
     _login(page, ada["_username"], ada["_password"])
     _open_chats(page)
     page.locator(f'.chat-item[data-conversation-id="{cid}"]').click()
-    page.locator('.chat-main .chat-tool[title="Attach files from your vaults"]').click()
+    page.locator('.chat-main .chat-tool[title="Attach files"]').click()
+    page.locator(".chat-menu .chat-menu-item", has_text="From your vaults").click()
     picker = page.locator("#chat-picker-modal")
     expect(picker).to_be_visible()
     picker.locator(".chat-picker-vault", has_text=vault["name"]).click()
@@ -308,4 +317,129 @@ def test_an_administrator_has_a_chat_tab_in_settings(page: Page, admin, errors):
     reach = panel.locator("select#retention-input-chat_reach option")
     expect(reach).to_have_text(["As people chose (who may find them)", "Contacts only",
                                 "Everyone (a company directory)"])
+    assert errors == []
+
+
+def test_message_menus_keyboard_search_and_a_link_to_the_conversation(page: Page, pair, errors):
+    ada, bob = pair
+    bob_c = _client(bob)
+    cid = _direct(bob_c, ada)
+    for text in ("alpha one", "beta two", "alpha three"):
+        bob_c.post(f"/chat/conversations/{cid}/messages", json={"text": text})
+    _login(page, ada["_username"], ada["_password"])
+    _open_chats(page)
+    page.locator(f'.chat-item[data-conversation-id="{cid}"]').click()
+    row = page.locator(".chat-main .chat-row", has_text="beta two")
+    expect(row).to_be_visible()
+
+    # A right click opens the message's menu: someone else's message can be replied to and copied, not edited.
+    row.locator(".chat-bubble").click(button="right")
+    menu = page.locator(".chat-menu")
+    expect(menu).to_be_visible()
+    expect(menu.locator(".chat-menu-item", has_text="Reply")).to_be_visible()
+    expect(menu.locator(".chat-menu-item", has_text="Copy text")).to_be_visible()
+    expect(menu.locator(".chat-menu-item", has_text="Edit")).to_have_count(0)
+    page.keyboard.press("Escape")
+    expect(menu).to_have_count(0)
+
+    # Reply from the toolbar: the banner names whom, the message box has the focus.
+    row.hover()
+    row.locator(".chat-act[title=Reply]").click()
+    expect(page.locator(".chat-composer-banner")).to_contain_text("Replying to")
+    assert page.evaluate("() => document.activeElement.classList.contains('chat-input')")
+    page.keyboard.press("Escape")
+    expect(page.locator(".chat-composer-banner")).to_be_hidden()
+
+    # The keyboard moves through the messages and Escape returns to the message box.
+    page.locator(".chat-main .chat-messages").focus()
+    page.keyboard.press("End")
+    assert page.evaluate("() => document.activeElement.classList.contains('chat-row')")
+    page.keyboard.press("ArrowUp")
+    assert "beta two" in page.evaluate("() => document.activeElement.textContent")
+    page.keyboard.press("Escape")
+    assert page.evaluate("() => document.activeElement.classList.contains('chat-input')")
+
+    # Search in the conversation finds both "alpha" messages and marks the current one.
+    page.locator('.chat-main .chat-tool[title="Search in this conversation"]').click()
+    find = page.locator(".chat-main .chat-find-input")
+    expect(find).to_be_focused()
+    find.fill("alpha")
+    expect(page.locator(".chat-main .chat-find-count")).to_contain_text("of 2")
+    expect(page.locator(".chat-main .chat-row.is-match")).to_have_count(2)
+    expect(page.locator(".chat-main .chat-row.is-current")).to_have_count(1)
+    find.press("Escape")
+    expect(page.locator(".chat-main .chat-row.is-match")).to_have_count(0)
+
+    # A link to the conversation opens it, pasted into this tab from another page or loaded afresh; a link to a
+    # conversation that is not one's own opens nothing and says so.
+    page.click('.sidebar-item[data-section="vaults"]')
+    expect(page.locator("#vaults-section")).to_be_visible()
+    page.goto(f"/#chat={cid}")
+    expect(page.locator("#chats-section")).to_be_visible(timeout=10000)
+    expect(page.locator(f'.chat-item.is-active[data-conversation-id="{cid}"]')).to_be_visible(timeout=10000)
+    page.click('.sidebar-item[data-section="vaults"]')
+    expect(page.locator("#vaults-section")).to_be_visible()
+    page.goto("/")
+    expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
+    page.goto(f"/#chat={cid}")
+    page.reload()
+    expect(page.locator(f'.chat-item.is-active[data-conversation-id="{cid}"]')).to_be_visible(timeout=15000)
+    page.goto("/#chat=00000000-0000-4000-8000-000000000000")
+    expect(page.get_by_text("That conversation is not one of yours.")).to_be_visible(timeout=10000)
+    expect(page.locator(".chat-item.is-active")).to_have_count(1)   # the one open stays open
+    assert errors == []
+
+
+def test_who_is_online_and_hiding_it(page: Page, pair, errors):
+    ada, bob = pair
+    bob_c = _client(bob)
+    cid = _direct(bob_c, ada)
+    assert bob_c.post("/chat/presence").json()["enabled"] is True
+    _login(page, ada["_username"], ada["_password"])
+    _open_chats(page)
+    item = page.locator(f'.chat-item[data-conversation-id="{cid}"]')
+    expect(item.locator(".chat-presence.is-online")).to_be_visible(timeout=10000)
+    item.click()
+    expect(page.locator(".chat-main .chat-head-sub")).to_have_text("Online")
+    # bob sees ada, as she sees him.
+    assert ada["id"] in [str(i) for i in bob_c.post("/chat/presence").json()["online"]]
+
+    # Hiding it: ada sees nobody's, and nobody sees hers.
+    page.locator('.chat-rail .chat-tool[title="Chat options"]').click()
+    page.locator(".chat-menu .chat-menu-item", has_text="Hide when I am online").click()
+    expect(item.locator(".chat-presence.is-online")).to_have_count(0, timeout=10000)
+    assert ada["id"] not in [str(i) for i in bob_c.post("/chat/presence").json()["online"]]
+    ada_c = _client(ada)
+    assert ada_c.get("/chat/config").json()["show_online"] is False
+    ada_c.put("/chat/me", json={"show_online": True}).raise_for_status()
+    assert errors == []
+
+
+def test_a_file_uploaded_from_the_computer_is_sent(page: Page, pair, errors):
+    ada, bob = pair
+    bob_c = _client(bob)
+    cid = _direct(bob_c, ada)
+    _login(page, ada["_username"], ada["_password"])
+    _open_chats(page)
+    page.locator(f'.chat-item[data-conversation-id="{cid}"]').click()
+    page.locator('.chat-main .chat-tool[title="Attach files"]').click()
+    with page.expect_file_chooser() as chooser:
+        page.locator(".chat-menu .chat-menu-item", has_text="Upload from this computer").click()
+    chooser.value.set_files(files=[{"name": "notes.txt", "mimeType": "text/plain", "buffer": b"from the computer"}])
+    chip = page.locator(".chat-main .chat-chip", has_text="notes.txt")
+    expect(chip).to_be_visible()
+    expect(chip).not_to_have_class(re.compile(r"is-uploading"), timeout=15000)
+    page.locator(".chat-main .chat-input").fill("here it is")
+    page.locator(".chat-main .chat-input").press("Enter")
+    expect(page.locator(".chat-main .chat-row.is-mine .chat-file-name", has_text="notes.txt")).to_be_visible(
+        timeout=15000)
+    # The card shows at once; bob's copy once the message has been sent and the file delivered to him.
+    got = []
+    for _ in range(30):
+        got = [(f["name"], f.get("state")) for m in bob_c.get(f"/chat/conversations/{cid}/messages").json()["messages"]
+               for f in (m.get("files") or [])]
+        if ("notes.txt", "delivered") in got:
+            break
+        time.sleep(0.5)
+    assert ("notes.txt", "delivered") in got, got
     assert errors == []

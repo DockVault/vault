@@ -1029,6 +1029,9 @@ def _may_share(db, me) -> bool:
     try:
         groups = [str(r[0]) for r in db.query(user_groups.c.group_id).filter(user_groups.c.user_id == me.id)]
         for tag in db.query(ShareTag).filter(ShareTag.is_active.is_(True)).all():
+            # A share type that only lets people view, or allows no download, does not stand for giving a copy.
+            if getattr(tag, "force_view_only", False) or getattr(tag, "max_downloads_cap", None) == 0:
+                continue
             allowlist = {"is_active": tag.is_active, "blocked_user_ids": tag.blocked_user_ids,
                          "allowed_user_ids": tag.allowed_user_ids,
                          "allowed_department_ids": tag.allowed_department_ids,
@@ -1329,23 +1332,25 @@ def _deliver_one(db, aid):
     conversation_id = msg.conversation_id
     db.add(SharedItem(file_id=new_file.id, holder_id=recipient.id, sender_id=sender.id,
                       conversation_id=conversation_id, via="chat"))
+    # Read before the commit, which expires what was loaded: a source file deleted meanwhile still has its row.
+    facts = {"source_file_id": str(source.id), "source_vault_id": str(source.vault_id),
+             "dest_vault_id": str(target.vault_id), "new_file_id": str(new_file.id),
+             "recipient_user_id": str(recipient.id), "resource_id": str(conversation_id)}
     db.commit()
-    _audit_delivered(db, sender, recipient, source, target.vault_id, new_file.id, conversation_id)
+    _audit_delivered(db, sender, facts)
     return conversation_id
 
 
-def _audit_delivered(db, sender, recipient, source, dest_vault_id, new_file_id, conversation_id) -> None:
+def _audit_delivered(db, sender, facts: dict) -> None:
     """The audit row of one delivered copy, as a file copy's: the file it came from, the vault it went to and the new
     file's id, so a file a chat carried can be followed from its source to every copy. The sender is the actor.
-    Written after the copy's own commit; a failure to write it leaves the copy (as the router's rows do)."""
+    Written after the copy's own commit, from ids read before it; a failure to write it leaves the copy (as the
+    router's rows do)."""
     try:
         from app.services.audit_logger import AuditLogger
         AuditLogger(db).log_action(
             action="chat_file_delivered", status="success", user=sender, resource_type="file",
-            resource_id=str(new_file_id),
-            details={"source_file_id": str(source.id), "source_vault_id": str(source.vault_id),
-                     "dest_vault_id": str(dest_vault_id), "new_file_id": str(new_file_id),
-                     "recipient_user_id": str(recipient.id), "resource_id": str(conversation_id)})
+            resource_id=facts["new_file_id"], details=dict(facts))
     except Exception:  # noqa: BLE001 -- the copy stands without its row
         pass
 

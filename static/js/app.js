@@ -2158,6 +2158,9 @@ function _dropAHashThisPageDidNotWrite() {
     if (how === 'push' || how === 'replace') {
         if (authToken) {
             try { history.replaceState(dvHistoryState(st), '', location.href); } catch (_) {}
+            // A conversation's link followed or pasted into this signed-in tab opens it now (at sign-in and on a
+            // reload the link is read where the page starts). A step back or forward never reopens one.
+            if (/^#chat=/i.test(location.hash)) openChatFromHash();
             return;
         }
         _hashForSignIn = location.hash;
@@ -2284,7 +2287,7 @@ document.getElementById('login-form').addEventListener('submit', async (e) => {
 
         // A copied link to an Activity search, opened before signing in, opens it now; a link to Your
         // account opens that dialog. Only a link this page was loaded with (_hashForSignIn).
-        openActivityFromHash() || openAccountFromHash();
+        openActivityFromHash() || openAccountFromHash() || openChatFromHash();
 
         // Prompt a keyless user who's been invited to a ZK vault to set up a key.
         zkMaybePromptPendingInvites();
@@ -20934,6 +20937,20 @@ function openActivityFromHash() {
     return false;
 }
 
+// A link to a chat (#chat=<conversation id>, copied from the conversation's menu) opens the Chats page on it, for
+// the person signed in with their own account; whether it is one of theirs is the chat's to say (window.Chat.want).
+// The hash never reaches the server, and it is dropped either way. Returns true if it opened the page.
+function openChatFromHash() {
+    const m = /^#chat=([0-9a-f-]{36})$/i.exec(location.hash);
+    if (!m) return false;
+    try { history.replaceState(null, '', location.pathname + location.search); } catch (_) {}
+    const temporary = isScopedTemp || !!(sessionAccess && sessionAccess.is_temp_session);
+    if (!currentUser || temporary || !window.Chat) return false;
+    window.Chat.want(m[1]);
+    navigateToSection('chats');
+    return true;
+}
+
 // A link to "Your account" (#profile, sent by email about the account's SSH keys) opens that dialog once
 // the person is signed in with their own account. The hash never reaches the server, and it is dropped
 // either way so the dialog does not open again on the next load.
@@ -21516,12 +21533,12 @@ const uploadManager = {
     // `place` is where the batch was PREPARED for -- the folder the names were checked against and
     // the vault whose key sealed them -- not wherever the user has navigated to since.
     enqueueNamed(entries, place) {
-        if (!entries || !entries.length || !state.currentVault) return;
+        if (!entries || !entries.length || (!place && !state.currentVault)) return;
         const vaultId = place ? place.vaultId : state.currentVault.id;
         const folderId = place ? (place.folderId || null) : (state.currentFolderId || null);
         const minted = [];   // { name, id } of this batch, in order
         for (const { file, name, keyVersion, encName, encMime, nameBi, nameBiCandidates, clientFileId, blobId,
-                      zkPlain, replaces: chosen }
+                      zkPlain, replaces: chosen, watch }
                 of entries) {
             const id = this._newId();
             // Two files of one name in one drop: the first is not in the tray yet when the question
@@ -21548,6 +21565,9 @@ const uploadManager = {
                 zkPlain: zkPlain || null, zkPipelined: !!zkPlain, zkStream: null, frameMacs: null,
                 // What this upload replaces, fired for THIS item once the server holds all of it.
                 replaces: replaces || null,
+                // Who else waits for this file (the chat's message box): told the committed file when it lands,
+                // and why when it fails or is cancelled. Never persisted: after a reload nobody is waiting.
+                watch: watch || null,
                 // Until the session opens, the size shown is the plaintext's; the declared totals
                 // are the session's (the exact ciphertext length), set when the transfer starts.
                 fileName: name || file.name, totalSize: file.size,
@@ -22218,6 +22238,11 @@ const uploadManager = {
             this._noteLanded(it, epoch);
             it.status = 'done';
             this.render();
+            if (it.watch) {
+                const committed = await c.json().catch(() => null);
+                const w = it.watch; it.watch = null;
+                try { w.done(committed); } catch (_) { /* the watcher's own failure is not the upload's */ }
+            }
             if (it.replacedCount) {
                 const n = it.replacedCount; it.replacedCount = 0;
                 this._say(it, () => showInfo(n === 1 ? `The earlier upload of "${it.fileName}" was replaced by this one.`
@@ -22234,6 +22259,7 @@ const uploadManager = {
             it.status = 'error';
             it.error = err.message || String(err);
             this.render();
+            if (it.watch) { const w = it.watch; it.watch = null; try { w.failed(it.error); } catch (_) { /* ignored */ } }
         } finally {
             this._aborts.delete(it._abort);
             it._running = false;
@@ -22832,6 +22858,7 @@ const uploadManager = {
         const onBehalfOf = (forReplacement && typeof forReplacement === 'object') ? forReplacement : undefined;
         it.cancelled = true;
         it.paused = true;
+        if (it.watch) { const w = it.watch; it.watch = null; try { w.failed('The upload was cancelled.'); } catch (_) { /* ignored */ } }
         if (it.sessionId) {
             // Drawn NOW, before the request goes out. The controls follow the row's state, but only
             // a render applies them -- and a row that is waiting for its file gets no other render,
@@ -27358,7 +27385,7 @@ async function enterAuthedSession() {
 
     // Restore the section/vault/folder the user was on before a refresh.
     let restored = false;
-    try { restored = openActivityFromHash() || await restoreLastView(); } catch (e) { console.error('Restore failed:', e); }
+    try { restored = openActivityFromHash() || openChatFromHash() || await restoreLastView(); } catch (e) { console.error('Restore failed:', e); }
     if (!restored) loadDashboardStats();
 
     // Load the notification bell after a refresh too.

@@ -8,14 +8,36 @@ taken while building it, so a reviewer can disagree with a decision rather than 
 **Chats.** A new "Chats" item in the side menu. The page has the conversations on the left (people and groups, with
 the last message, its time and an unread count, and a search box that also finds people to start a chat with) and
 the open conversation in the middle: message bubbles grouped by sender and day, a typing indicator, "edited" marks,
-read state, replies, and a composer that sends with Enter (Shift+Enter for a new line). Each message has its actions
-on hover or keyboard focus (always shown on a narrow screen): reply, edit (one's own), and delete, which asks
-"for me" or "for everyone" (Cancel has the focus, so Enter deletes nothing). There is no copy action: the text is
-selectable. A conversation can be **detached** into
+read state, replies, and a composer that sends with Enter (Shift+Enter for a new line), grows with what is written,
+has an emoji panel, and says why when nothing can be written (the other person's account is no longer active). Each
+message has a small toolbar on hover or keyboard focus (reply, edit one's own, delete, more) and the same actions,
+with "Copy text", "Download" and "Show in Shared", on a right click or the keyboard's menu key; delete asks "for me"
+or "for everyone" (Cancel has the focus, so Enter deletes nothing). A message that failed to send says so and offers
+to try again. The list shows, per conversation, the last message's time, an unread count, who is typing, whether a
+direct contact is online, and for a group two of its people stacked; it folds to its pictures. The head of an open
+conversation has the call buttons, a search within the conversation, the details panel and a menu (open in a
+floating window, copy a link to it, mute, rename, add people, delete the chat for me, leave). A group's owner renames
+it in place by clicking its name. A conversation can be **detached** into
 a small floating window that stays on screen while the person moves to any other page (Vaults, Activity, Settings),
 and survives a reload of the page in the same tab.
 
-**Attachments.** The "+" button beside the message box opens an overlay over the page: the person's vaults, then the folders and files of the
+**Keyboard.** Every list is reachable without a mouse: arrows, Home and End move through conversations and through
+messages (Escape returns to the message box), Enter opens, the menu key or Shift+F10 opens a message's actions, and
+menus and the emoji panel take arrows and Escape. Motion stops under the system's reduced-motion setting.
+
+**A link to a conversation.** "Copy link" gives `…/#chat=<conversation id>`. Opened by a member, it signs in as usual
+and opens that conversation; opened by anyone else, it says the conversation is not theirs. The id is a random UUID
+and grants nothing: every route still checks membership.
+
+**Who is online.** A direct contact and the people of a group show whether they are online (the web app is open
+and signed in). See section 3, "Presence".
+
+**Attachments.** The paperclip beside the message box offers "From your vaults" and "Upload from this computer".
+Upload puts the files in the person's default vault: in its root, under a name no file there has (an upload never
+replaces one of the person's files), through the vault page's own uploader (in parts, resumable, shown in the upload
+tray, with all the upload checks and limits). Each file is attached once its upload is committed; until then its
+chip says "Uploading" and the message cannot be sent, and a failed or cancelled upload takes its chip away with a
+toast saying why. "From your vaults" opens an overlay over the page: the person's vaults, then the folders and files of the
 one they open. A password-protected Standard vault asks for its password first (and remembers it as the vault page
 does). Files can be picked across folders and vaults, up to the administrator's maximum, and are sent with the
 message. Zero-knowledge vaults are listed but cannot be opened from the picker yet: the server cannot read their
@@ -49,10 +71,12 @@ vault at Shared, scrolls to the file and highlights it twice with a pulse betwee
 | Message length | `chat_max_message_length` (default 4000 characters, at most 20000). | Bounded input. |
 | Attachments | `chat_attachments_enabled` (on), `chat_max_files_per_message` (default 10, at most 50). Also refused when the deployment turned sharing off, to an account without the file-download permission (a copy kept by someone else is a download), and to an account no share type's allowlist admits (whoever may not make a share may not hand out a copy either). A message with files asks the second factor the sharing policy asks for a share (`share.create`), when it asks one. Files of a password-protected Standard vault may be sent once its password is given (unlike a share, which the vault's password could not protect after it was made: here the recipient gets a copy, not access). One message makes at most 500 copies (files × recipients) and 10 GiB of them; at most 20 messages with files per 10 minutes per person; each process makes two messages' copies at a time, in threads of their own. | Admin decides the maximum, as asked; the owner asked for the password prompt; the bounds keep one person from tying up the server or filling a large group's storage. |
 | What does "Shared" hold? | The recipient's copies of files sent to them, under their original names (a clash gets " (2)", " (3)"…), with the sender, time and conversation beside each. | The owner's later sentences describe Shared as a received-files folder showing the sender; uuid names would make the folder unusable in the file browser and over SFTP. The sender's own file stays where it was. |
-| Opening a file from a chat | Clicking a file opens it over the chat in the vault's own viewer, read through the vault's preview route (the same gates, limits and audit record as a preview from the vault), with "Show in Shared" (the sender: "Show in its vault") beside Download. A file of a password-protected vault asks the password once; it is kept in the page until sign-out. No thumbnails are drawn in the message: each would be a recorded preview of every image whenever the chat is opened. "Show in Shared" opens the folder, scrolls to the file and tints its row twice before it fades. | The owner asked for a live preview without going to the folder, and a better highlight. |
+| Opening a file from a chat | Clicking a file opens it over the chat in the vault's own viewer, read through the vault's preview route (the same gates, limits and audit record as a preview from the vault), with "Show in Shared" (the sender: "Show in its vault") beside Download. A file of a password-protected vault asks the password once; it is kept in the page until sign-out. A file card shows the name, the kind and size, where it went, Download, and for an image a thumbnail. A thumbnail is read through the same preview route, so it is recorded as a preview like any other: it is fetched only when the card scrolls into view, once per page, never for a file of a password-protected vault (that would ask the password unprompted) and never above 8 MB. "Show in Shared" opens the folder, scrolls to the file and tints its row twice before it fades. | The owner asked for a live preview without going to the folder, a better highlight, and thumbnails on file cards; the bounds keep a long image-heavy chat from recording a preview of every image the moment it opens. |
 | A "Downloads" folder? | None. A download is the browser's download; a received file stays in Shared until its owner moves it like any other file. | The owner removed it: it had no purpose a browser download or an ordinary move does not serve. |
 | Default vault name | "*First name*'s Vault": the first word of the person's name at their identity provider when they sign in through one, otherwise the part of the username before `.`, `_`, `-`, `@` or a space, capitalised ("alice.smith" → "Alice's Vault"). | Accounts have no first-name field. |
 | Default vault and limits | It is a Standard vault with no password, made through the normal create path (owner's storage budget, vault size default). It is not counted against the person's vault limit (it is the one vault the system gives everybody). Where the deployment requires zero-knowledge vaults for the person, no default vault is made: the Vaults switch is not offered and files cannot be sent to them (the sender is told). | A system-provided vault should never fail because the person already made their allowed vaults; it must never bypass a zero-knowledge requirement. |
+| Who is online | On (`chat_presence`). Shown only to people who share a conversation, and only between people who both show it: whoever hides it ("Hide when I am online" in the Chats menu, `users.chat_show_online`) sees nobody's. Accounts no longer active are never shown. | Teams shows it; the owner asked for an enterprise chat. Reciprocity keeps it from being a way to watch others unseen. |
+| Search in a conversation | In the browser, over the messages already loaded ("Search older messages" loads more). | Message text is sealed per row at rest; a server-side search would need an index of the text, a store of plaintext the design avoids. |
 | Temporary credentials | Refused on every chat route; the Chats item is hidden for them. | A credential is not a person. |
 | Who gets a main vault | Internal, active accounts that may create vaults (`VAULT_CREATE`). An external account, or one whose administrator took vault creation away, has none; files sent to it fail with that reason. | A system-given vault must not hand a vault to an account the administrator kept from having one. |
 | Deleting an account | The main vault goes with the account, in the same transaction. The administrators' delete refuses while the person owns other vaults, and while any open compliance case covers the main vault (whoever else the case is about); the host's delete-person runs its own legal-hold and case checks first. A file the person received from others in Shared goes with it: it was their copy. | The main vault cannot be deleted on its own, so it must not keep a leaver's account from being deleted; a case must never lose a vault it covers. |
@@ -94,6 +118,15 @@ vault at Shared, scrolls to the file and highlights it twice with a pulse betwee
   does; a read mark tells the others only when it moves.
 - **Search**: under the company-directory reach, an address is matched only where it would be shown (an
   administrator, a contact, or someone findable by anyone), so a prefix of an email cannot be guessed letter by letter.
+- **Presence**: whether someone is online is never stored in the database. The web app sends a heartbeat every
+  55 seconds; the server keeps a mark in the cache that expires 75 seconds later and is removed at sign-out. The
+  answer to a heartbeat names only people who share a conversation with the caller, are active, and show their
+  presence, and only when the caller shows theirs; at most 2000 are looked up. Heartbeats are rate-limited (6 a
+  minute). A cache failure answers "nobody online" rather than an error. Changing the choice is recorded
+  (`privacy_changed`, old and new value only).
+- **Links and menus**: a conversation link carries only its id (checked to be a UUID before use); the page never
+  opens a conversation the person is not a member of. Menus, the emoji panel and thumbnails are built with DOM calls
+  and `textContent`; a thumbnail is an object URL of the preview's bytes, revoked at sign-out.
 - **Idempotency**: each send carries a client id; a retry after a lost answer returns the same message rather than a
   second one.
 - **Audit**: starting a conversation, adding and removing people, deleting for everyone, files sent (how many, to
@@ -108,7 +141,8 @@ vault at Shared, scrolls to the file and highlights it twice with a pulse betwee
 
 ## 4. Data
 
-New tables only; no column is added to an existing table:
+New tables, and one nullable column on `users`, `chat_show_online` (null or true: shown; false: hidden). An older
+release ignores the column.
 
 - `chat_conversations`, `chat_members`, `chat_messages`, `chat_message_hides`, `chat_attachments`;
 - `default_vaults` (person → their default vault), `system_folders` (folder → its fixed role), `shared_items`
@@ -116,8 +150,8 @@ New tables only; no column is added to an existing table:
 
 Leaving `files`, `folders` and `vaults` untouched keeps the legal-hold triggers, the upgrade path and older releases
 unaffected. An older release ignores the new tables. **Not done on this branch:** the `docs/upgrade-matrix.json`
-entry for the release that ships it (new tables only, so going back loses nothing but the chats themselves and the
-fixed-folder protection); it belongs to the release's own change.
+entry for the release that ships it (new tables and one nullable column, so going back loses nothing but the chats
+themselves, the fixed-folder protection and the presence choice); it belongs to the release's own change.
 
 ## 5. Routes
 
@@ -127,7 +161,8 @@ Chat (`app/api/chat_router.py`): `GET /chat/config`, `GET /chat/people`, `GET|PO
 `POST /chat/conversations/{id}/clear`, `GET|POST /chat/conversations/{id}/messages`,
 `POST /chat/conversations/{id}/read`, `POST /chat/conversations/{id}/typing`, `PATCH /chat/messages/{id}`,
 `POST /chat/messages/{id}/delete`, `GET /chat/attachments/{id}`,
-`GET /chat/unread`. Calls (`feat/calls`) add their own routes, listed in `docs/design/calls.md`.
+`GET /chat/unread`, `PUT /chat/me` (the person's own chat choices: whether they show when online),
+`POST|DELETE /chat/presence` (the web app's heartbeat, answering which of the person's contacts are online). Calls (`feat/calls`) add their own routes, listed in `docs/design/calls.md`.
 
 Default vault: `GET /vaults/default` (makes it when missing; answers its id and the two folders, or why there is
 none). The vault listing marks the default vault (`is_default`), the folder listing marks fixed folders
@@ -141,9 +176,51 @@ new Settings tab, Chat.
 - **Zero-knowledge attachments.** The server cannot read a zero-knowledge file, so it cannot copy it to a recipient.
   It needs the browser to re-wrap the file key to the recipient's public key (the key-member machinery), which is a
   design of its own.
-- **End-to-end encrypted messages.** Messages are sealed at rest under the deployment key, as notes are. End-to-end
-  messaging needs per-device keys and a key directory; the zero-knowledge key infrastructure could carry it later.
+- **End-to-end encrypted messages.** Not built, by decision: see section 7.
 - **Message search across conversations, reactions, push to a phone.** Out of scope for a first release. (Calls
   are built on `feat/calls`: `docs/design/calls.md`.)
 - **Legal hold and compliance export of chats.** Chats are not covered by a legal hold or a compliance case yet; the
   retention setting defaults to keeping messages, so nothing is deleted unless an administrator asks.
+
+## 7. Encryption: what is decided, what is built for later, what is left to decide
+
+**Decided.** Messages, group names and attachment names stay readable by the deployment, sealed at rest under the
+deployment key (AES-256-GCM, a key per row derived with HKDF, the field and row bound in the AAD), as a Standard vault's
+files are. The deployment can therefore keep them for audit, apply retention, and (once built) hold and export them
+for a compliance case. They are protected in transit by TLS and at rest by the seal, not end to end: whoever runs the
+server with its `ENCRYPTION_KEY` can read them. Calls are encrypted between the two browsers (DTLS-SRTP), with the
+limit `docs/design/calls.md` section 4 states.
+
+**Built so that end-to-end conversations can be added beside these without converting anything:**
+
+- *Every sealed value says how it is sealed.* A message body starts with the marker `chenc1:`, and the reading code
+  refuses a value without a marker it knows. A conversation sealed in the browsers would store values under a marker
+  of its own, which the server stores and returns without reading; old and new rows can sit in one table unambiguously.
+- *No content on the live socket.* The socket carries only a nudge (conversation, sequence number, kind); the page
+  fetches messages over HTTPS. Ciphertext from the browsers would travel the same way.
+- *People already have key pairs the server cannot use.* Everyone who uses zero-knowledge vaults has a P-384 key pair
+  (`UserKeyPair`); the server holds the public key, the private key is wrapped in the browser. A conversation key can be
+  wrapped to each member's public key, as a zero-knowledge vault's key is wrapped to its members today.
+- *Membership changes are single, recorded events.* Joining, leaving and removal are each one server-written line, by
+  account id: the points where a group key would be renewed already exist.
+- *Attachments are copies, made per recipient.* For an end-to-end conversation they would be re-wrapped in the browser
+  instead, the same work zero-knowledge attachments need (section 6).
+
+**Left to decide** (each changes what the deployment can audit):
+
+1. *Where the choice sits*: an administrator's policy for the whole deployment, a per-conversation choice, or a kind
+   of conversation chosen like a vault's type (Standard or zero-knowledge).
+2. *Audit against secrecy*: an end-to-end conversation cannot be retained by the server for audit, held, exported or
+   searched by the server. Either that is accepted for such conversations, or a compliance key is wrapped in as an
+   extra member (escrow), which the members must be told about.
+3. *The group key scheme*: one conversation key wrapped to each member and renewed when someone leaves (simple, no
+   forward secrecy within a period), or Messaging Layer Security (RFC 9420: forward secrecy and recovery after a
+   compromise, built for large groups).
+4. *Devices*: keys per account (as zero-knowledge vaults today) or per device (a lost device can be cut off alone).
+5. *Post-quantum*: wrapping conversation keys with a hybrid of ML-KEM and the current curve, as the vault keys will be.
+6. *Calls*: first, the browsers sign their DTLS fingerprints with the people's identity keys, which closes the
+   server-in-the-middle limit for calls between two people; group calls need a media server and frame encryption
+   (SFrame, RFC 9605), keyed by the same group scheme.
+
+Whatever is chosen, the server still sees who talks to whom, when, and how much: end-to-end encryption hides content,
+not that metadata.

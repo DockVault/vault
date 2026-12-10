@@ -303,23 +303,34 @@ def start(db, me, conversation_id, kind: str, device: str) -> Ring:
     return Ring(call, [other], ended)
 
 
-def _my_turn(db, user_id) -> None:
+def _my_turn(db, *user_ids) -> None:
     """One start or answer at a time for a person (PostgreSQL): two tabs pressing call at once cannot both ring, and
-    two tabs answering two calls at once cannot both answer. Taken before the conversation's lock, and nothing that
-    holds a conversation's lock takes it, so the two never wait on each other."""
+    two answers that would put the same person in two calls cannot both go through. An answer takes both people's
+    turns, in the order of their ids; a start takes one. Taken before the conversation's lock, and nothing that holds
+    a conversation's lock takes one, so they never wait on each other in a circle."""
     if db.get_bind().dialect.name != "postgresql":
         return
     from sqlalchemy import text
-    db.execute(text("SELECT pg_advisory_xact_lock(:c, hashtext(:k))"), {"c": CALLER_LOCK, "k": str(user_id)})
+    from app.core import settings_store
+    for uid in sorted({str(u) for u in user_ids}):
+        db.execute(text("SELECT pg_advisory_xact_lock(:c, hashtext(:k))"), {"c": CALLER_LOCK, "k": uid})
+        # What this transaction read of the settings before the wait is dropped: a read under the turn sees them as
+        # they are now (calls turned off meanwhile, say), as every turn does.
+        settings_store.forget(db)
 
 
 def answer(db, me, call_id, device: str):
     """The person rung answers in this tab. Refused (409) once the call was answered elsewhere, ended or missed, and
     while they are in another call that goes on (the page hangs that one up first). Taken under the person's turn,
-    as a start is, so two answers at once in two tabs cannot both put them in a call."""
+    as a start is, so two answers at once in two tabs cannot both put them in a call. Refused too while the person
+    answering is ringing someone else (their page hangs that up first), and while the caller is in another call that
+    goes on: nobody is ever in two answered calls. Both people's turns are taken, so an answer to a call of each of
+    them at the same moment waits for the other."""
+    from app.core.models import ChatCall
     require(me)
     device = _device(device)
-    _my_turn(db, me.id)
+    peek = db.get(ChatCall, _uuid(call_id))
+    _my_turn(db, me.id, *([peek.caller_id] if peek is not None else []))
     call = _locked_call(db, call_id)
     if _party(call, me) != "callee":
         raise chat.ChatError(403, "Only the person called can answer.")
@@ -328,9 +339,16 @@ def answer(db, me, call_id, device: str):
         raise chat.ChatError(409, "This call was answered elsewhere or has ended." if call.state == ACTIVE
                              else "This call has ended.")
     now = datetime.utcnow()
-    for other in _live(db, user_ids=[me.id]):
-        if other.id != call.id and other.state == ACTIVE and not _over(other, now):
+    for other in _live(db, user_ids=[me.id, call.caller_id]):
+        if other.id == call.id or _over(other, now):
+            continue
+        mine = str(me.id) in (str(other.caller_id), str(other.callee_id))
+        if mine and other.state == ACTIVE:
             raise chat.ChatError(409, "You are in another call. Hang it up first.")
+        if mine and str(other.caller_id) == str(me.id):
+            raise chat.ChatError(409, "You are calling someone else. Hang up that call first.")
+        if not mine and other.state == ACTIVE:
+            raise chat.ChatError(409, "They are in another call now.")
     call.state = ACTIVE
     call.callee_device = device
     call.answered_at = now
@@ -431,13 +449,15 @@ def clean_signal(data) -> dict:
 
 
 def _sends_video(sdp: str) -> bool:
-    """Whether a session description offers or agrees to send a picture: a video section with a port other than 0
-    whose direction is sendrecv or sendonly (sendrecv when none is written, as the standard says)."""
+    """Whether a session description offers or agrees to send a picture: a video section that is open (a port other
+    than 0, or port 0 with ``a=bundle-only``, which under BUNDLE is a live section) whose direction is sendrecv or
+    sendonly (sendrecv when none is written, as the standard says). A section with more than one direction line is
+    refused (ChatError 400): browsers do not agree on which one counts."""
     sending = False
-    in_video, port_open, direction = False, False, None
+    in_video, port_open, bundled, direction = False, False, False, None
 
     def _close():
-        return in_video and port_open and direction in (None, "sendrecv", "sendonly")
+        return in_video and (port_open or bundled) and direction in (None, "sendrecv", "sendonly")
 
     for line in sdp.replace("\r\n", "\n").split("\n"):
         line = line.strip()
@@ -446,8 +466,13 @@ def _sends_video(sdp: str) -> bool:
             parts = line[2:].split()
             in_video = bool(parts) and parts[0] == "video"
             port_open = len(parts) > 1 and parts[1] != "0"
+            bundled = False
             direction = None
-        elif in_video and line in ("a=sendrecv", "a=sendonly", "a=recvonly", "a=inactive"):
+        elif line == "a=bundle-only":
+            bundled = True
+        elif line in ("a=sendrecv", "a=sendonly", "a=recvonly", "a=inactive"):
+            if direction is not None and in_video:
+                raise chat.ChatError(400, "Not a valid session description.")
             direction = line[2:]
     return sending or _close()
 

@@ -152,7 +152,8 @@ def test_a_saved_file_is_handed_over_as_plain_bytes_under_its_own_name(saved, in
 #   app.js        a picture of the mail editor, which the server types from the picture's own bytes when an
 #                 administrator uploads it, and the recovery kit, which the page builds itself as JSON;
 #   client_task_admin.js   the client tasks' export, whose type the server fixes itself (CSV).
-# Every other one is re-made under a type the page chose: none takes the type a file was stored with.
+# Every other one is re-made under a type the page chose: none takes the type a file was stored with (chat.js's
+# thumbnail keeps a raster picture's type only after checking it against a fixed list of six).
 OBJECT_ADDRESSES = {
     "activity.js": ["blob"],
     "app.js": [
@@ -163,6 +164,7 @@ OBJECT_ADDRESSES = {
         "new Blob([blob], {\n                type: isPdf ? 'application/pdf' : _previewBlobType(tag, type, ext) })",
     ],
     "chat.js": [
+        "new Blob([blob], { type: raster })",
         "new Blob([blob], { type: 'application/octet-stream' })",
     ],
     "compliance.js": [

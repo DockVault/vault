@@ -543,8 +543,10 @@ def test_the_relay_never_relays_to_private_or_loopback_addresses_and_drops_privi
                    "172.16.0.0-172.31.255.255", "192.168.0.0-192.168.255.255", "::-::1", "fc00::-",
                    "fe80::-", "64:ff9b:1::-", "fec0::-", "2001:db8::-", "100.64.0.0-100.127.255.255"):
         assert denied in script
-    assert 'denied-peer-ip=$${CALL_RELAY_EXTERNAL_IP}' in script         # nor to the host's own address
+    assert 'hosts="$$hosts $${CALL_RELAY_EXTERNAL_IP}"' in script         # nor to the host's own address
+    assert 'for own in $$hosts; do echo "denied-peer-ip=$$own"; done' in script
     assert "/proc/net/fib_trie" in script and "/proc/net/if_inet6" in script   # nor any address of its interfaces
+    assert 'awk -v hosts="$$hosts"' in script                             # allowed ranges lose the host's addresses
     assert "max-bps=" in script and "total-quota=$$((" in script        # bounded, within the port range
     assert "use-auth-secret" in script and "no-tcp-relay" in script and "no-multicast-peers" in script
     assert "--static-auth-secret" not in script                           # never on a command line
@@ -570,6 +572,52 @@ def test_a_person_in_a_call_cannot_answer_a_second_one_until_they_hang_up(phone)
     assert _row(w, second)["state"] == calls.ACTIVE
 
 
+def test_nobody_is_ever_in_two_answered_calls(phone):
+    w = phone
+    cya, _ = _direct(w, w.cy, w.ada)
+    from_cy, _, _ = _start(w, w.cy, cya, device=TAB_B2)
+    to_bob, state, _ = _start(w, w.ada, w.cid, device=TAB_A)        # being rung, she may still call
+    assert state == calls.RINGING
+    with _db(w) as db:                                               # but not answer while she rings someone
+        assert _status(calls.answer, db, _me(db, w.ada), from_cy, TAB_A2) == (
+            409, "You are calling someone else. Hang up that call first.")
+    # Were she in a call with cy all the same (two answers at once), bob could not answer hers.
+    now = datetime.utcnow()
+    _age(w, from_cy, state=calls.ACTIVE, answered_at=now, caller_seen_at=now, callee_seen_at=now,
+         callee_device=TAB_A2)
+    with _db(w) as db:
+        assert _status(calls.answer, db, _me(db, w.bob), to_bob, TAB_B) == (409, "They are in another call now.")
+    assert _row(w, to_bob)["state"] == calls.RINGING
+    _do(w, calls.end, w.ada, from_cy, TAB_A2)
+    _do(w, calls.answer, w.bob, to_bob, TAB_B)
+    assert _row(w, to_bob)["state"] == calls.ACTIVE
+
+
+def _allowed_ranges(allowed, hosts):
+    """Run the relay's own awk program (from the compose file) over ``allowed`` with the host addresses ``hosts``:
+    (the allowed-peer-ip lines, the warnings)."""
+    import subprocess
+    text = RELAY_FILE.read_text(encoding="utf-8")
+    start = text.index('awk -v hosts="$$hosts" \'') + len('awk -v hosts="$$hosts" \'')
+    end = text.index("            }'", start) + len("            }")
+    program = text[start:end].replace("$$", "$")
+    out = subprocess.run([shutil.which("awk"), "-v", f"hosts={hosts}", program], input="\n".join(allowed) + "\n",
+                         capture_output=True, text=True, timeout=20)
+    return out.stdout.split(), out.stderr
+
+
+@pytest.mark.skipif(shutil.which("awk") is None, reason="needs awk")
+def test_a_range_the_relay_may_reach_never_holds_an_address_of_the_host():
+    lines, warned = _allowed_ranges(["10.0.0.0-10.255.255.255", " 192.168.1.5 ", "fd00::-fd00::ff",
+                                     "10.0.0.9-10.0.0.1", "999.1.1.1", "172.16.0.0-172.16.0.3"],
+                                    "10.0.0.4 10.0.0.0 172.16.0.3 10.255.255.255 8.8.8.8 10.0.0.5")
+    assert lines == ["allowed-peer-ip=10.0.0.1-10.0.0.3", "allowed-peer-ip=10.0.0.6-10.255.255.254",
+                     "allowed-peer-ip=192.168.1.5-192.168.1.5", "allowed-peer-ip=172.16.0.0-172.16.0.2"]
+    assert "IPv6 range in CALL_RELAY_ALLOWED_PEERS is not used: fd00::-fd00::ff" in warned
+    assert "not used: 10.0.0.9-10.0.0.1" in warned and "not used: 999.1.1.1" in warned
+    assert _allowed_ranges(["10.0.0.7"], "10.0.0.7")[0] == []              # a single address of the host: nothing
+
+
 def _sdp(video_direction=None, port=9):
     lines = ["v=0", "o=- 1 2 IN IP4 127.0.0.1", "s=-", "t=0 0", "m=audio 9 UDP/TLS/RTP/SAVPF 111", "a=sendrecv",
              f"m=video {port} UDP/TLS/RTP/SAVPF 96", "a=rtpmap:96 VP8/90000"]
@@ -589,6 +637,12 @@ def test_with_video_and_screen_off_no_picture_is_offered_or_agreed_to(phone):
                            {"type": "offer", "sdp": _sdp(direction)})[0] == 403
             assert _status(calls.signal, db, _me(db, w.bob), call_id, TAB_B,
                            {"type": "answer", "sdp": _sdp(direction)})[0] == 403
+    bundled = _sdp("sendrecv", port=0) + "a=bundle-only\r\n"            # port 0 under BUNDLE is a live section
+    twice = _sdp("sendrecv") + "a=recvonly\r\n"                         # browsers disagree on which one counts
+    with _db(w) as db:
+        assert _status(calls.signal, db, _me(db, w.ada), call_id, TAB_A, {"type": "offer", "sdp": bundled})[0] == 403
+        assert _status(calls.signal, db, _me(db, w.ada), call_id, TAB_A, {"type": "offer", "sdp": twice}) == (
+            400, "Not a valid session description.")
     with _db(w) as db:
         for ok in (_sdp("recvonly"), _sdp("inactive"), _sdp("sendrecv", port=0), SDP):
             assert calls.signal(db, _me(db, w.ada), call_id, TAB_A, {"type": "offer", "sdp": ok}).data["sdp"] == ok

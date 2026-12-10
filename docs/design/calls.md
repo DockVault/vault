@@ -75,15 +75,18 @@ again within 15 s.
 - **Who may call**: a signed-in person who may use the chat (not a temporary credential, not an external account),
   while calls are on, only someone they may still message (the chat's reach rule), only in a conversation they are a
   member of. Anyone else is answered "no such call" for every step, the same as a call that does not exist.
-- **One call at a time**: answering is refused ("You are in another call") while the person is in another answered
-  call, from any tab (the page hangs up its own call first). Answering takes the same per-person lock as calling, so
-  two calls answered at once in two tabs cannot both go through.
+- **One call at a time**: nobody is ever in two answered calls. Answering is refused while the person answering is
+  in another answered call ("You are in another call") or is ringing someone else ("You are calling someone else"),
+  and while the caller has meanwhile been answered by someone else ("They are in another call now"). Answering takes
+  the per-person lock of both people, in a fixed order, so two answers racing in two tabs, or two people answering
+  each other's calls at once, cannot both go through.
 - **Only the tab in the call** ends an answered call: the hang-up names its tab, and another tab of the same person
   (or a request naming no tab) is refused. A call still ringing can be cancelled or declined from any of the person's
   tabs.
 - **Video and screen off means no picture**: when the administrator turned off both video and showing a screen, the
-  server refuses a session description that would send a picture (a video section with a port and a direction other
-  than "receive only" or "inactive"), not only the page's buttons. With only one of them off, the picture channel
+  server refuses a session description that would send a picture (a video section with a port, or marked
+  `bundle-only`, and a direction other than "receive only" or "inactive"), not only the page's buttons. A video
+  section with two direction lines is refused as malformed, so a browser cannot be shown one and act on the other. With only one of them off, the picture channel
   stays (a screen is sent on it), and which of the two is sent is the browser's to keep.
 - **Setup messages** pass only while the call is answered, only from the tab in the call to the other side's tab.
   Each is rebuilt from the fields WebRTC writes (a session description that starts `v=0`, at most 32 KiB; a
@@ -106,7 +109,11 @@ again within 15 s.
   (IPv4 and IPv6), nor to any address of the host's own interfaces (read when the relay starts: an address added
   later needs a restart of the relay), nor to `CALL_RELAY_EXTERNAL_IP`, the public address of a host behind a 1:1
   NAT (`dockvault.py setup` asks for it and offers what the relay's name resolves to), so it cannot be used to reach
-  the host's own services or the network behind it. Browsers reach it over UDP or TCP on port 3478; toward the
+  the host's own services or the network behind it. `CALL_RELAY_ALLOWED_PEERS` opens IPv4 ranges for a deployment
+  used inside a private network; the host's own addresses are cut out of each range before it is allowed (an allowed
+  range is checked before a denied one in the relay, so a range holding the host would otherwise reopen it), and an
+  IPv6 range or anything that is not a range is logged and not used. An empty list of the host's addresses is logged
+  as a warning. Browsers reach it over UDP or TCP on port 3478; toward the
   other browser it relays UDP only. It runs as an unprivileged user (nobody), with no new privileges and every
   capability dropped but the one to bind low ports, which the container must allow only because the image marks its
   program with it (without it the program does not start); as nobody it never holds it, so the port stays at 1024 or

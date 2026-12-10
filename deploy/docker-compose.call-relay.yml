@@ -96,14 +96,42 @@ services:
           # Nor to the host itself: the relay runs on the host's network, so an address of the host would reach the
           # host's other services from inside its firewall. Every address of the host's interfaces, read as the relay
           # starts (a new address needs a restart of the relay), and the public address of a 1:1 NAT.
-          if [ -n "$${CALL_RELAY_EXTERNAL_IP}" ]; then echo "denied-peer-ip=$${CALL_RELAY_EXTERNAL_IP}"; fi
-          awk '/32 host LOCAL/ { print prev } { prev = $$2 }' /proc/net/fib_trie 2>/dev/null | sort -u \
-            | while read -r own; do echo "denied-peer-ip=$$own"; done
-          awk '{ print $$1 }' /proc/net/if_inet6 2>/dev/null | sed 's/\(....\)/\1:/g; s/:$$//' | sort -u \
-            | while read -r own; do echo "denied-peer-ip=$$own"; done
-          echo "$${CALL_RELAY_ALLOWED_PEERS}" | tr ',' '\n' | while read -r range; do
-            if [ -n "$$range" ]; then echo "allowed-peer-ip=$$range"; fi
-          done
+          hosts=$$(awk '/32 host LOCAL/ { print prev } { prev = $$2 }' /proc/net/fib_trie 2>/dev/null | sort -u | tr '\n' ' ')
+          if [ -z "$$hosts" ]; then echo "call relay: this host's IPv4 addresses could not be read" >&2; fi
+          if [ -n "$${CALL_RELAY_EXTERNAL_IP}" ]; then hosts="$$hosts $${CALL_RELAY_EXTERNAL_IP}"; fi
+          for own in $$hosts; do echo "denied-peer-ip=$$own"; done
+          own6=$$(awk '{ print $$1 }' /proc/net/if_inet6 2>/dev/null | sed 's/\(....\)/\1:/g; s/:$$//' | sort -u)
+          if [ -z "$$own6" ]; then echo "call relay: this host's IPv6 addresses could not be read" >&2; fi
+          for own in $$own6; do echo "denied-peer-ip=$$own"; done
+          # The ranges CALL_RELAY_ALLOWED_PEERS opens (IPv4 only), less every address of the host: in coturn an
+          # address both allowed and denied is allowed, so a private range holding the host would open the host again.
+          echo "$${CALL_RELAY_ALLOWED_PEERS}" | tr ',' '\n' | awk -v hosts="$$hosts" '
+            function num(a,  p, i) {
+              if (a !~ /^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+$$/) return -1
+              split(a, p, ".")
+              for (i = 1; i <= 4; i++) if (p[i] + 0 > 255) return -1
+              return ((p[1] * 256 + p[2]) * 256 + p[3]) * 256 + p[4]
+            }
+            function dot(x) {
+              return (int(x / 16777216) % 256) "." (int(x / 65536) % 256) "." (int(x / 256) % 256) "." (x % 256)
+            }
+            BEGIN { k = split(hosts, h, " ") }
+            { gsub(/[ \t]/, "") }
+            $$0 == "" { next }
+            /:/ { print "call relay: an IPv6 range in CALL_RELAY_ALLOWED_PEERS is not used: " $$0 > "/dev/stderr"; next }
+            {
+              lo = $$0; hi = $$0
+              if (index($$0, "-")) { lo = substr($$0, 1, index($$0, "-") - 1); hi = substr($$0, index($$0, "-") + 1) }
+              a = num(lo); b = num(hi)
+              if (a < 0 || b < 0 || a > b) { print "call relay: not an IPv4 range, not used: " $$0 > "/dev/stderr"; next }
+              m = 0
+              for (i = 1; i <= k; i++) { x = num(h[i]); if (x >= a && x <= b) c[++m] = x }
+              for (i = 2; i <= m; i++) { v = c[i]; j = i - 1; while (j > 0 && c[j] > v) { c[j + 1] = c[j]; j-- } c[j + 1] = v }
+              s = a
+              for (i = 1; i <= m; i++) { if (c[i] > s) print "allowed-peer-ip=" dot(s) "-" dot(c[i] - 1); if (c[i] + 1 > s) s = c[i] + 1 }
+              if (s <= b) print "allowed-peer-ip=" dot(s) "-" dot(b)
+              split("", c)
+            }'
         } > "$$conf"
         exec turnserver -c "$$conf"
     logging:

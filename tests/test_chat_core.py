@@ -728,6 +728,10 @@ def test_files_go_only_from_someone_a_share_type_admits(room, monkeypatch):
     _share_tag(w, auto_enroll_new_users=True, is_active=False)
     with _db(w) as db:
         assert not chat._may_share(db, _me(db, w.ada))                 # an inactive type admits nobody
+    _share_tag(w, allowed_user_ids=[str(w.ada)], force_view_only=True)
+    _share_tag(w, allowed_user_ids=[str(w.ada)], max_downloads_cap=0)
+    with _db(w) as db:
+        assert not chat._may_share(db, _me(db, w.ada))                 # view only, or no download: not a copy
     _share_tag(w, allowed_user_ids=[str(w.ada)])
     with _db(w) as db:
         assert chat._may_share(db, _me(db, w.ada))                     # another type admits her by name

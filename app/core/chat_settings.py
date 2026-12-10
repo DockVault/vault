@@ -11,7 +11,8 @@
 - ``chat_groups_enabled`` and ``chat_max_group_members``: group conversations and their size.
 - ``chat_allow_edit`` / ``chat_edit_window_minutes`` and ``chat_allow_delete_for_everyone`` /
   ``chat_delete_window_minutes``: what a sender may do with their own messages, and for how long (0: always).
-- ``chat_typing_indicators``, ``chat_read_receipts``: the live signals.
+- ``chat_typing_indicators``, ``chat_read_receipts``, ``chat_presence``: the live signals (who is online:
+  app/core/chat_presence.py; each person may hide their own, and then sees nobody's).
 - ``chat_max_message_length``: the longest message, in characters.
 - ``chat_attachments_enabled``, ``chat_max_files_per_message``: sending files from Standard vaults.
 - ``chat_calls_enabled``, ``chat_call_video``, ``chat_call_screen_share``: audio and video calls between two people
@@ -43,6 +44,7 @@ ALLOW_DELETE_ALL = "chat_allow_delete_for_everyone"
 DELETE_WINDOW = "chat_delete_window_minutes"
 TYPING = "chat_typing_indicators"
 RECEIPTS = "chat_read_receipts"
+PRESENCE = "chat_presence"
 MAX_LENGTH = "chat_max_message_length"
 ATTACHMENTS = "chat_attachments_enabled"
 MAX_FILES = "chat_max_files_per_message"
@@ -58,7 +60,7 @@ REACH_EVERYONE = "everyone"
 REACH_CHOICES = (REACH_DIRECTORY, REACH_CONTACTS, REACH_EVERYONE)
 
 KEYS = (ENABLED, REACH, GROUPS, MAX_GROUP, ALLOW_EDIT, EDIT_WINDOW, ALLOW_DELETE_ALL, DELETE_WINDOW, TYPING,
-        RECEIPTS, MAX_LENGTH, ATTACHMENTS, MAX_FILES, RETENTION_DAYS, CALLS, CALL_VIDEO, CALL_SCREEN, CALL_RELAY_ONLY)
+        RECEIPTS, PRESENCE, MAX_LENGTH, ATTACHMENTS, MAX_FILES, RETENTION_DAYS, CALLS, CALL_VIDEO, CALL_SCREEN, CALL_RELAY_ONLY)
 
 
 def _spec(key, kind, default, label, help_, *, level=registry.ESSENTIAL, **extra):
@@ -115,6 +117,9 @@ _spec(TYPING, "bool", True, "Typing indicator",
       "Whether the others in a conversation see that someone is typing.", level=registry.ADVANCED)
 _spec(RECEIPTS, "bool", True, "Read receipts",
       "Whether a sender sees that their message was read.", level=registry.ADVANCED)
+_spec(PRESENCE, "bool", True, "Show who is online",
+      "Whether people see which of the people they talk with are online now. Each person may hide their own, and "
+      "then sees nobody's. Nothing about it is stored.", level=registry.ADVANCED)
 _spec(MAX_LENGTH, "int", 4000, "Longest message",
       "The most characters one message may hold.", minimum=100, maximum=20000, unit="characters",
       level=registry.ADVANCED)
@@ -165,6 +170,7 @@ def config() -> dict:
         "delete_window_minutes": int(value(DELETE_WINDOW) or 0),
         "typing_indicators": bool(value(TYPING)),
         "read_receipts": bool(value(RECEIPTS)),
+        "presence": bool(value(PRESENCE)),
         "max_message_length": int(value(MAX_LENGTH)),
         "attachments": bool(value(ATTACHMENTS)),
         "max_files_per_message": int(value(MAX_FILES)),

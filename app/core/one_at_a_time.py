@@ -36,6 +36,7 @@ from sqlalchemy import text
 #   0x6163  app/core/audit_integrity.py       the writers of the audit log's seals
 #   0x6170  app/core/audit_privacy.py         the writer of a version of the recording levels
 #   0x6273  app/core/one_at_a_time.py         the start's work and the background loops (below)
+#   0x636c  app/core/calls.py                 a person's turn at starting or answering a call
 #   0x6372  app/core/compliance_marker.py     the compliance records' marker
 #   0x6374  app/core/contacts.py              a pair's turn at their contact and their contact requests
 #   0x6476  app/core/default_vault.py         a person's turn at making their default vault

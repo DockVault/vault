@@ -83,7 +83,56 @@ def chat_config(current_user: User = Depends(get_current_user), db: Session = De
         settings["discovery"] = contacts.policy(db).discovery
     except Exception:  # noqa: BLE001 -- the page's hint only
         settings["discovery"] = None
-    return {"available": why is None, "reason": why, "settings": settings, "me": str(current_user.id)}
+    from app.core import chat_presence
+    return {"available": why is None, "reason": why, "settings": settings, "me": str(current_user.id),
+            "show_online": chat_presence.shows(current_user)}
+
+
+class MyChat(BaseModel):
+    show_online: Optional[bool] = None
+
+
+@router.put("/chat/me")
+def update_my_chat(body: MyChat, request: Request, current_user: User = Depends(get_current_user),
+                   db: Session = Depends(get_db)):
+    """The caller's own chat choices: ``show_online``, whether the people they talk with see when they are online
+    (hiding it also hides everyone else's from them). Recorded as ``privacy_changed``."""
+    from app.core import chat_presence
+    _ready(current_user)
+    _charge(current_user, chat.CHANGE_LIMIT)
+    user = db.query(User).filter(User.id == current_user.id).first()
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    if body.show_online is not None and chat_presence.shows(user) != body.show_online:
+        old = chat_presence.shows(user)
+        user.chat_show_online = None if body.show_online else False
+        db.commit()
+        if not body.show_online:
+            chat_presence.unmark(user.id)
+        _audit(db, request, user, "privacy_changed", resource_id=user.id,
+               details={"changes": {"chat_show_online": {"old": old, "new": bool(body.show_online)}}})
+    return {"show_online": chat_presence.shows(user)}
+
+
+@router.post("/chat/presence")
+def presence(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """The caller's page is here (sent about once a minute while it is open): marks the caller online for a short
+    time, unless they hide it, and answers which of the people they share a conversation with are online now:
+    ``{"enabled", "shown", "online": [ids]}``. Nothing is stored."""
+    from app.core import chat_presence
+    _ready(current_user)
+    _charge(current_user, chat_presence.LIMIT)
+    return chat_presence.heartbeat(db, current_user)
+
+
+@router.delete("/chat/presence")
+def presence_gone(current_user: User = Depends(get_current_user)):
+    """The caller's page is closing or signing out: stop showing them as online now rather than when the mark
+    expires."""
+    from app.core import chat_presence
+    _ready(current_user)
+    chat_presence.unmark(current_user.id)
+    return {"status": "gone"}
 
 
 @router.get("/chat/people")
@@ -269,6 +318,8 @@ def typing(conversation_id: uuid.UUID, current_user: User = Depends(get_current_
     """Tell the others the caller is typing (nothing is stored). Ignored while typing indicators are off; refused, as
     sending is, to someone the caller may no longer message."""
     _ready(current_user)
+    # Charged first: the reach check below reads the people rules, and is no cheaper for a refusal.
+    _charge(current_user, chat.TYPING_LIMIT)
     try:
         conv, _member = chat.membership(db, conversation_id, current_user.id)
         if conv.kind == chat.DIRECT:
@@ -277,7 +328,6 @@ def typing(conversation_id: uuid.UUID, current_user: User = Depends(get_current_
         _raise(exc)
     if not cs.value(cs.TYPING):
         return {"status": "off"}
-    _charge(current_user, chat.TYPING_LIMIT)
     chat.nudge(_others(db, conversation_id, current_user.id), conversation_id, "typing", actor=current_user.id)
     return {"status": "sent"}
 
@@ -524,7 +574,7 @@ def start_call(conversation_id: uuid.UUID, body: CallStart, request: Request,
         calls.nudge(current_user.id, call, "ring", actor=current_user.id, device=body.device)
     out = {"call": calls.call_dict(call, current_user.id)}
     if call.state != calls.ENDED:
-        # The relay's credential, made for this call only.
+        # The relay's credential, given with a call the person is in (it is the person's, valid until it expires).
         out["ice_servers"] = calls.ice_servers(current_user, relay=True)
     return JSONResponse(out, headers={"Cache-Control": "no-store"})
 

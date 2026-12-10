@@ -318,6 +318,9 @@ DETAIL_KEYS.update({
     "changes.*": IDENTIFIER,
     "changes.email": EMAIL,
     "changes.password": IDENTIFIER,
+    # whether the chat shows when a person is online, before and after (true or false)
+    "changes.chat_show_online.old": IDENTIFIER,
+    "changes.chat_show_online.new": IDENTIFIER,
     # the filters of an export: what was typed into the person, search and credential boxes is typed text,
     # and the address is an address
     "filters": NESTED,

@@ -23595,10 +23595,6 @@ async def delete_vault(
 
     # Get vault first to check permissions and validate password
     try:
-        # Inside the route's error handling, so a failure of the read answers the route's own text.
-        _main = _default_vault.refusal_for_vault_delete(db, vault_id)
-        if _main:
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_main)
         # require_password=True because we're deleting (destructive operation)
         vault = vault_service.get_vault(vault_id, current_user, effective_vault_password, require_password=True)
         # None for a zero-knowledge vault without a label: its real name is sealed in the browser and
@@ -23616,6 +23612,10 @@ async def delete_vault(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Only the vault owner or an admin can delete this vault"
             )
+        # Asked only of someone allowed to delete the vault, so the answer tells nobody else whose main vault it is.
+        _main = _default_vault.refusal_for_vault_delete(db, vault_id)
+        if _main:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_main)
 
         # A legal hold that keeps anything of the vault refuses its deletion: 409, recorded under the case
         # (app/core/hold_refusals.py). The database refuses it too (the vaults trigger), below.
@@ -32145,6 +32145,8 @@ END $$;""",
             # use. Nullable, so an earlier release writes its rows without naming it.
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS admin_run_id VARCHAR(32)",
             "CREATE INDEX IF NOT EXISTS ix_users_admin_run_id ON users (admin_run_id) WHERE admin_run_id IS NOT NULL",
+            # Whether others in the chat see when the person is online (NULL: yes; app/core/chat_presence.py).
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS chat_show_online BOOLEAN",
             # Email becomes optional. This ALTER is what makes an UPGRADED install match a fresh
             # one: create_all() only ever creates tables, so without this line the model would say
             # nullable while every existing deployment kept NOT NULL -- and creating an email-less

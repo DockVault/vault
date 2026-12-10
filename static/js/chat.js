@@ -44,6 +44,9 @@
         people: [],
         float: null,             // {id, minimized}
         floatView: null,
+        online: new Set(),       // the people one talks with who are online now (chat_presence)
+        presenceTimer: null,
+        wanted: null,            // a conversation a copied link asked for, opened with the page
     };
 
     // ------------------------------------------------------------------ small helpers
@@ -240,8 +243,13 @@
 
     async function loadThread(id, opts) {
         const t = thread(id);
-        if (t.loading) return t.loading;
         const o = opts || {};
+        if (t.loading) {
+            // A load already on its way may have been asked before what this one is for was posted (a nudge that
+            // arrives while the conversation is still loading): a load of what is newer runs again once it lands.
+            if (o.after == null && !o.before) return t.loading;
+            return t.loading.then(() => loadThread(id, { after: lastSeq(id) }));
+        }
         let path = `/chat/conversations/${encodeURIComponent(id)}/messages?limit=50`;
         if (o.before) path += `&before=${o.before}`;
         if (o.after != null) path += `&after=${o.after}`;
@@ -582,6 +590,68 @@
         });
     }
 
+    // A small menu of actions, at a point (a right click) or under a button. Arrow keys move, Enter runs, Escape
+    // closes and gives the focus back. items: [{label, icon, run, danger}] (falsy entries are skipped).
+    let openMenuNode = null;
+    function closeMenu(restore) {
+        if (!openMenuNode) return;
+        const m = openMenuNode;
+        openMenuNode = null;
+        if (m.cleanup) m.cleanup();
+        m.remove();
+        if (restore && m.opener && m.opener.isConnected) m.opener.focus({ preventScroll: true });
+    }
+
+    function popMenu(items, where) {
+        closeMenu(false);
+        const list = items.filter(Boolean);
+        if (!list.length) return;
+        const menu = el('div', 'chat-menu');
+        menu.setAttribute('role', 'menu');
+        menu.opener = where.opener || document.activeElement;
+        list.forEach((it) => {
+            const b = button('chat-menu-item' + (it.danger ? ' is-danger' : ''), it.label, it.icon);
+            b.setAttribute('role', 'menuitem');
+            b.tabIndex = -1;
+            b.addEventListener('click', () => { closeMenu(false); it.run(); });
+            menu.appendChild(b);
+        });
+        document.body.appendChild(menu);
+        const r = where.anchor ? where.anchor.getBoundingClientRect() : null;
+        const w = menu.offsetWidth;
+        const h = menu.offsetHeight;
+        let x = r ? (where.alignEnd ? r.right - w : r.left) : where.x;
+        let y = r ? r.bottom + 4 : where.y;
+        if (r && y + h > window.innerHeight - 8) y = r.top - h - 4;
+        x = Math.max(8, Math.min(x, window.innerWidth - w - 8));
+        y = Math.max(8, Math.min(y, window.innerHeight - h - 8));
+        menu.style.left = x + 'px';
+        menu.style.top = y + 'px';
+        const entries = () => Array.from(menu.querySelectorAll('.chat-menu-item'));
+        menu.addEventListener('keydown', (e) => {
+            const all = entries();
+            const at = all.indexOf(document.activeElement);
+            if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeMenu(true); }
+            else if (e.key === 'ArrowDown') { e.preventDefault(); all[(at + 1) % all.length].focus(); }
+            else if (e.key === 'ArrowUp') { e.preventDefault(); all[(at - 1 + all.length) % all.length].focus(); }
+            else if (e.key === 'Home') { e.preventDefault(); all[0].focus(); }
+            else if (e.key === 'End') { e.preventDefault(); all[all.length - 1].focus(); }
+            else if (e.key === 'Tab') { e.preventDefault(); closeMenu(true); }
+        });
+        const away = (e) => { if (!menu.contains(e.target)) closeMenu(false); };
+        const gone = () => closeMenu(false);
+        document.addEventListener('pointerdown', away, true);
+        window.addEventListener('resize', gone);
+        document.addEventListener('scroll', gone, true);
+        menu.cleanup = () => {
+            document.removeEventListener('pointerdown', away, true);
+            window.removeEventListener('resize', gone);
+            document.removeEventListener('scroll', gone, true);
+        };
+        openMenuNode = menu;
+        entries()[0].focus({ preventScroll: true });
+    }
+
     // ------------------------------------------------------------------ the conversation view
 
     class ConversationView {
@@ -618,14 +688,26 @@
             this.older.hidden = true;
             this.older.addEventListener('click', () => this.loadOlder());
             this.list = el('div', 'chat-messages');
+            // Arrow keys move between messages once one has the focus (Shift+Tab from the message box reaches the
+            // list); the context-menu key or Shift+F10 opens its actions; Escape goes back to the message box.
+            this.list.tabIndex = 0;
+            this.list.setAttribute('aria-label', 'Messages. Use the arrow keys to move between them.');
+            this.list.addEventListener('focus', (e) => {
+                if (e.target !== this.list) return;
+                const rows = this.rows();
+                const last = rows[rows.length - 1];
+                if (last) last.focus({ preventScroll: false });
+            });
+            this.list.addEventListener('keydown', (e) => this.listKeys(e));
             this.scroller.append(this.older, this.list);
+            this.findBar = this.buildFind();
             this.typingLine = el('div', 'chat-typing');
             this.typingLine.setAttribute('aria-live', 'polite');
             this.composer = this.buildComposer();
             this.jump = button('chat-jump', null, 'chevron-down', 'Go to the newest message');
             this.jump.hidden = true;
             this.jump.addEventListener('click', () => this.scrollToEnd(true));
-            r.append(this.empty, this.scroller, this.jump, this.typingLine, this.composer, this.announcer);
+            r.append(this.empty, this.findBar, this.scroller, this.jump, this.typingLine, this.composer, this.announcer);
             this.scroller.addEventListener('scroll', () => {
                 const s = this.scroller;
                 this.stuckToBottom = s.scrollHeight - s.scrollTop - s.clientHeight < 48;
@@ -642,8 +724,26 @@
             this.chips = el('div', 'chat-chips');
             this.chips.hidden = true;
             const row = el('div', 'chat-composer-row');
-            this.attach = button('chat-tool', null, 'plus', 'Attach files from your vaults');
-            this.attach.addEventListener('click', () => this.pickFiles());
+            this.attach = button('chat-tool', null, 'paperclip', 'Attach files');
+            this.attach.setAttribute('aria-haspopup', 'menu');
+            this.attach.addEventListener('click', () => popMenu([
+                { label: 'From your vaults', icon: 'vault', run: () => this.pickFiles() },
+                { label: 'Upload from this computer', icon: 'upload', run: () => this.fileInput.click() },
+            ], { anchor: this.attach, opener: this.attach }));
+            this.fileInput = el('input');
+            this.fileInput.type = 'file';
+            this.fileInput.multiple = true;
+            this.fileInput.hidden = true;
+            this.fileInput.addEventListener('change', () => {
+                const chosen = Array.from(this.fileInput.files || []);
+                this.fileInput.value = '';
+                if (chosen.length) this.uploadFiles(chosen);
+            });
+            this.emoji = button('chat-tool', null, 'smile', 'Emoji');
+            this.emoji.addEventListener('click', () => {
+                if (!window.ChatEmoji) return;
+                window.ChatEmoji.open(this.emoji, (e) => this.insertText(e));
+            });
             this.input = el('textarea', 'chat-input');
             this.input.rows = 1;
             this.input.placeholder = 'Write a message';
@@ -666,12 +766,102 @@
                     if (mine && this.mayEdit(mine)) { e.preventDefault(); this.startEdit(mine); }
                 }
             });
-            this.sendBtn = button('chat-send', null, 'chevron-right', 'Send');
+            this.sendBtn = button('chat-send', null, 'send', 'Send (Enter)');
             this.sendBtn.addEventListener('click', () => this.sendNow());
-            row.append(this.attach, this.input, this.sendBtn);
-            this.counter = el('div', 'chat-counter');
-            box.append(this.banner, this.chips, row, this.counter);
+            const tools = el('div', 'chat-composer-tools');
+            tools.append(this.attach, this.emoji);
+            row.append(this.input, tools, this.sendBtn);
+            const foot = el('div', 'chat-composer-foot');
+            const hint = el('span', 'chat-hint');
+            hint.append(el('kbd', null, 'Enter'), document.createTextNode(' to send · '), el('kbd', null, 'Shift'),
+                document.createTextNode(' + '), el('kbd', null, 'Enter'), document.createTextNode(' for a new line'));
+            this.counter = el('span', 'chat-counter');
+            foot.append(hint, this.counter);
+            box.append(this.banner, this.chips, row, foot, this.fileInput);
             return box;
+        }
+
+        insertText(t) {
+            const i = this.input;
+            if (i.disabled) return;
+            const a = i.selectionStart == null ? i.value.length : i.selectionStart;
+            const b = i.selectionEnd == null ? a : i.selectionEnd;
+            i.value = i.value.slice(0, a) + t + i.value.slice(b);
+            const at = a + t.length;
+            i.focus();
+            i.setSelectionRange(at, at);
+            this.autosize();
+            this.updateSend();
+        }
+
+        // Whether this person can write here: not to an account that is no longer active.
+        writable() {
+            const c = conv(this.id);
+            if (!c || c.kind !== 'direct') return { ok: true };
+            const other = (c.members || []).find((p) => p.id !== String(S.me));
+            if (other && !other.active) return { ok: false, why: `${other.username}'s account is no longer active` };
+            return { ok: true, name: other ? other.username : '' };
+        }
+
+        updatePlaceholder() {
+            const w = this.writable();
+            this.input.disabled = !w.ok;
+            this.composer.classList.toggle('is-closed', !w.ok);
+            const c = conv(this.id);
+            this.input.placeholder = !w.ok ? w.why
+                : (this.editing ? 'Edit your message' : (c && c.kind === 'group' ? `Message ${c.title || 'the group'}`
+                    : (w.name ? `Message ${w.name}` : 'Write a message')));
+        }
+
+        // Files chosen on this computer: put in the person's main vault (its top folder), then attached as files of
+        // the vault are. Shown as chips while they go up.
+        async uploadFiles(list) {
+            const most = setting('max_files_per_message', 10);
+            const room = most - this.files.length;
+            if (room <= 0) { showToast(`A message carries at most ${most} files.`, 'info'); return; }
+            const take = list.slice(0, room);
+            if (list.length > room) showToast(`A message carries at most ${most} files: ${room} added.`, 'info');
+            const main = window.MainVault ? await window.MainVault.main() : null;
+            if (!main || !main.available) {
+                showToast((main && main.detail) || 'You have no main vault to upload into. Attach files from your vaults.', 'info');
+                return;
+            }
+            if (typeof uploadManager === 'undefined' || typeof uploadManager.enqueueNamed !== 'function') {
+                showToast('Uploading is not available here. Attach files from your vaults.', 'info');
+                return;
+            }
+            // Through the vault's own uploader (in parts, resumable, shown in the upload tray), into the root of the
+            // main vault, under a name no file there has: an upload never replaces a file of the person's.
+            let taken = new Set();
+            try {
+                const root = await api(`/vaults/${encodeURIComponent(main.vault_id)}/files`);
+                taken = new Set(((root && root.items) || []).map((i) => i.name));
+            } catch (_) { /* the server refuses a clash anyway */ }
+            const conversation = this.id;
+            const entries = [];
+            for (const f of take) {
+                const name = typeof uniqueUploadName === 'function' ? uniqueUploadName(f.name, taken) : f.name;
+                taken.add(name);
+                const chip = { name, size: f.size, mime: f.type || '', uploading: true };
+                this.files.push(chip);
+                const settle = () => { if (this.id === conversation) { this.renderChips(); this.updateSend(); } };
+                entries.push({ file: f, name, watch: {
+                    done: (up) => {
+                        if (!up || !up.id) { this.files = this.files.filter((x) => x !== chip); settle(); return; }
+                        Object.assign(chip, { vault_id: main.vault_id, file_id: up.id, name: up.name || name,
+                            size: up.size || f.size, mime: up.mime_type || f.type || '', uploading: false });
+                        settle();
+                    },
+                    failed: (why) => {
+                        this.files = this.files.filter((x) => x !== chip);
+                        showToast(`${name}: ${why || 'could not be uploaded'}`, 'error');
+                        settle();
+                    },
+                } });
+            }
+            this.renderChips();
+            this.updateSend();
+            uploadManager.enqueueNamed(entries, { vaultId: main.vault_id, folderId: null });
         }
 
         autosize() {
@@ -684,11 +874,13 @@
             const text = this.input.value.trim();
             const most = setting('max_message_length', 4000);
             const over = this.input.value.length > most;
-            this.sendBtn.disabled = (!text && !this.files.length) || over;
+            const uploading = this.files.some((f) => f.uploading);
+            this.sendBtn.disabled = (!text && !this.files.length) || over || uploading || this.input.disabled;
             const left = most - this.input.value.length;
             this.counter.textContent = left < 200 ? `${left} characters left` : '';
             this.counter.classList.toggle('is-over', over);
             this.attach.hidden = !setting('attachments', true) || !!this.editing;
+            this.composer.classList.toggle('is-ready', !this.sendBtn.disabled);
         }
 
         show(id) {
@@ -704,6 +896,7 @@
             this.renderChips();
             this.updateSend();
             this.autosize();
+            this.updatePlaceholder();
             const has = !!this.id;
             this.empty.hidden = has;
             this.scroller.hidden = !has;
@@ -711,13 +904,28 @@
             this.typingLine.hidden = !has;
             this.root.classList.toggle('is-empty', !has);
             if (!has) {
-                this.empty.replaceChildren(icon('users', 'icon-lg'), el('p', 'chat-empty-title', 'No conversation open'),
-                    el('p', 'text-secondary text-sm', 'Pick a conversation, or find someone to message.'));
+                const art = el('div', 'chat-empty-art');
+                art.appendChild(icon('message', 'icon-lg'));
+                const acts = el('div', 'chat-empty-actions');
+                const find = button('btn btn-primary btn-sm', 'New message', 'message');
+                find.addEventListener('click', () => {
+                    const q = document.querySelector('#chats-section .chat-search');
+                    if (q) q.focus();
+                });
+                acts.appendChild(find);
+                if (setting('groups', true) && !this.compact) {
+                    const grp = button('btn btn-outline btn-sm', 'New group', 'users');
+                    grp.addEventListener('click', () => startGroup());
+                    acts.appendChild(grp);
+                }
+                this.empty.replaceChildren(art, el('p', 'chat-empty-title', 'Pick a conversation'),
+                    el('p', 'chat-empty-sub', 'Or start one: search for a person by name, or make a group.'), acts);
                 return;
             }
             this.stuckToBottom = true;
             const t = thread(this.id);
             if (t.loaded) this.render();
+            else this.skeleton();
             loadThread(this.id).then(() => { this.render(); this.scrollToEnd(); }).catch((e) => {
                 showToast((e && e.message) || 'The conversation could not be opened', 'error');
             });
@@ -754,8 +962,150 @@
             if (this.id && visibleIn(this.id)) markRead(this.id);
         }
 
+        rows() {
+            return Array.from(this.list.querySelectorAll('.chat-row[data-message-id]'));
+        }
+
+        listKeys(e) {
+            const row = e.target.closest ? e.target.closest('.chat-row') : null;
+            if (!row || e.target !== row) return;
+            const rows = this.rows();
+            const at = rows.indexOf(row);
+            const go = (i) => { const to = rows[Math.max(0, Math.min(rows.length - 1, i))]; if (to) to.focus(); };
+            if (e.key === 'ArrowDown') { e.preventDefault(); go(at + 1); }
+            else if (e.key === 'ArrowUp') { e.preventDefault(); go(at - 1); }
+            else if (e.key === 'Home') { e.preventDefault(); go(0); }
+            else if (e.key === 'End') { e.preventDefault(); go(rows.length - 1); }
+            else if (e.key === 'Escape') { e.preventDefault(); if (!this.input.disabled) this.input.focus(); }
+            else if (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey) || e.key === 'Enter') {
+                const more = row.querySelector('.chat-act[aria-haspopup]');
+                if (more) { e.preventDefault(); more.click(); }
+            }
+        }
+
+        // Search in this conversation: the messages loaded on the page, older ones loaded on request. The text never
+        // leaves the browser for this (it is stored encrypted, one key per message).
+        buildFind() {
+            const bar = el('div', 'chat-find');
+            bar.hidden = true;
+            bar.setAttribute('role', 'search');
+            const ic = icon('search');
+            this.findInput = el('input', 'chat-find-input');
+            this.findInput.type = 'search';
+            this.findInput.placeholder = 'Search in this conversation';
+            this.findInput.setAttribute('aria-label', 'Search in this conversation');
+            this.findInput.autocomplete = 'off';
+            this.findCount = el('span', 'chat-find-count');
+            this.findCount.setAttribute('aria-live', 'polite');
+            const prev = button('chat-tool', null, 'chevron-up', 'Previous match');
+            const next = button('chat-tool', null, 'chevron-down', 'Next match');
+            this.findMore = button('chat-link chat-find-more', 'Search older messages');
+            this.findMore.hidden = true;
+            const close = button('chat-tool', null, 'x', 'Close search');
+            bar.append(ic, this.findInput, this.findCount, this.findMore, prev, next, close);
+            let timer = null;
+            this.findInput.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => this.runFind(true), 120); });
+            this.findInput.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter') { e.preventDefault(); this.stepFind(e.shiftKey ? -1 : 1); }
+                else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); this.closeFind(); }
+            });
+            prev.addEventListener('click', () => this.stepFind(-1));
+            next.addEventListener('click', () => this.stepFind(1));
+            close.addEventListener('click', () => this.closeFind());
+            this.findMore.addEventListener('click', async () => {
+                await this.loadOlder();
+                this.runFind(false);
+            });
+            this.found = [];
+            this.foundAt = -1;
+            return bar;
+        }
+
+        openFind() {
+            if (!this.id) return;
+            this.findBar.hidden = false;
+            this.findInput.focus();
+            this.findInput.select();
+            this.runFind(true);
+        }
+
+        closeFind() {
+            this.findBar.hidden = true;
+            this.findInput.value = '';
+            this.runFind(true);
+            if (!this.input.disabled) this.input.focus();
+        }
+
+        runFind(jump) {
+            const q = this.findBar.hidden ? '' : this.findInput.value.trim().toLowerCase();
+            this.list.querySelectorAll('.chat-row.is-match').forEach((n) => n.classList.remove('is-match', 'is-current'));
+            const marks = [];
+            this.found = [];
+            if (q) {
+                this.rows().forEach((row) => {
+                    const text = row.querySelector('.chat-text');
+                    if (!text || !text.firstChild) return;
+                    const hay = text.textContent.toLowerCase();
+                    let i = hay.indexOf(q);
+                    if (i < 0) return;
+                    this.found.push(row);
+                    row.classList.add('is-match');
+                    while (i >= 0 && marks.length < 500) {
+                        try {
+                            const range = new Range();
+                            range.setStart(text.firstChild, i);
+                            range.setEnd(text.firstChild, i + q.length);
+                            marks.push(range);
+                        } catch (_) { break; }
+                        i = hay.indexOf(q, i + q.length);
+                    }
+                });
+            }
+            if (window.CSS && CSS.highlights && typeof Highlight === 'function') {
+                if (marks.length) CSS.highlights.set('chat-find', new Highlight(...marks));
+                else CSS.highlights.delete('chat-find');
+            }
+            const t = thread(this.id);
+            this.findMore.hidden = !q || !t.hasOlder;
+            if (jump) this.foundAt = this.found.length - 1;
+            else this.foundAt = Math.min(this.foundAt, this.found.length - 1);
+            this.showFound();
+        }
+
+        stepFind(dir) {
+            if (!this.found.length) return;
+            this.foundAt = (this.foundAt + dir + this.found.length) % this.found.length;
+            this.showFound();
+        }
+
+        showFound() {
+            const q = this.findInput.value.trim();
+            this.found.forEach((n) => n.classList.remove('is-current'));
+            if (!q) { this.findCount.textContent = ''; return; }
+            if (!this.found.length) { this.findCount.textContent = 'No matches'; return; }
+            const row = this.found[this.foundAt];
+            row.classList.add('is-current');
+            row.scrollIntoView({ block: 'center', behavior: reducedMotion() ? 'auto' : 'smooth' });
+            this.findCount.textContent = `${this.foundAt + 1} of ${this.found.length}`;
+        }
+
+        // While a conversation loads: the outline of a few messages, not an empty page.
+        skeleton() {
+            const frag = document.createDocumentFragment();
+            [['', 46], ['', 30], ['is-mine', 38], ['', 58], ['is-mine', 26]].forEach(([side, w]) => {
+                const row = el('div', 'chat-skel ' + side);
+                const bar = el('span', 'chat-skel-bar');
+                bar.style.width = w + '%';
+                row.appendChild(bar);
+                frag.appendChild(row);
+            });
+            this.list.replaceChildren(frag);
+            this.list.setAttribute('aria-busy', 'true');
+        }
+
         render() {
             if (!this.id) return;
+            this.list.removeAttribute('aria-busy');
             const t = thread(this.id);
             const c = conv(this.id);
             this.older.hidden = !t.hasOlder;
@@ -769,6 +1119,9 @@
                 }
             }
             const said = [];
+            // New is newer than the newest shown: earlier messages loaded above are not news.
+            const before = this.nodes.size ? (this.newestSeq || 0) : Infinity;
+            let newest = 0;
             const frag = document.createDocumentFragment();
             const fresh = new Map();
             let prev = null;
@@ -792,7 +1145,8 @@
                     (at - serverTime(prev.created_at)) < GROUP_GAP_MS;
                 const key = m.id || m.client_id;
                 const node = this.bubble(m, c, grouped);
-                if (!this.nodes.has(key) && this.nodes.size) {
+                if (m.seq > newest) newest = m.seq;
+                if (this.nodes.size && !this.nodes.has(key) && (!m.seq || m.seq > before)) {
                     node.classList.add('is-new');
                     if (String(m.sender_id) !== String(S.me) && !m.deleted) {
                         const files = (m.files || []).length;
@@ -804,7 +1158,16 @@
                 prev = m;
             });
             this.nodes = fresh;
+            this.newestSeq = newest;
             this.list.replaceChildren(frag);
+            // The last message of a run from one person shows its time; the others show it on hover.
+            const rows = Array.from(this.list.children);
+            rows.forEach((n, i) => {
+                if (!n.classList.contains('chat-row')) return;
+                const next = rows[i + 1];
+                if (!next || !next.classList.contains('chat-row') || !next.classList.contains('is-grouped')) n.classList.add('is-tail');
+            });
+            if (!this.findBar.hidden) this.runFind(false);
             if (restore) {
                 const n = fresh.get(restore.k);
                 const target = n && (focusablesIn(n)[restore.i] || focusablesIn(n)[0]);
@@ -836,15 +1199,29 @@
         bubble(m, c, grouped) {
             const mine = String(m.sender_id) === String(S.me);
             const row = el('div', 'chat-row' + (mine ? ' is-mine' : '') + (grouped ? ' is-grouped' : ''));
-            if (m.id) row.dataset.messageId = m.id;
+            if (m.id) { row.dataset.messageId = m.id; row.tabIndex = -1; }
             if (m.seq) row.dataset.seq = String(m.seq);
-            if (!mine) {
-                const av = el('div', 'chat-avatar');
-                if (!grouped) av.appendChild(avatar({ id: m.sender_id, username: m.sender_name || '?' }, true));
-                row.appendChild(av);
-            }
+            // The gutter beside the bubble: the sender's picture on the first message of a run, else the time, shown
+            // on hover. The first message of a run says when (and, in a group, who) above it.
+            const at = serverTime(m.created_at);
+            const timed = !isNaN(at.getTime());
+            const stamp = () => {
+                const t = el('time', 'chat-time', clock(at));
+                t.dateTime = m.created_at;
+                t.title = at.toLocaleString();
+                return t;
+            };
+            const gutter = el('div', 'chat-avatar');
+            if (!mine && !grouped) gutter.appendChild(avatar({ id: m.sender_id, username: m.sender_name || '?' }, true));
+            else if (grouped && timed) gutter.appendChild(stamp()).classList.add('chat-stamp');
+            row.appendChild(gutter);
             const col = el('div', 'chat-col');
-            if (!mine && !grouped && c && c.kind === 'group') col.appendChild(el('div', 'chat-sender', m.sender_name || 'Someone'));
+            if (!grouped) {
+                const head = el('div', 'chat-msg-head');
+                if (!mine && c && c.kind === 'group') head.appendChild(el('span', 'chat-sender', m.sender_name || 'Someone'));
+                if (timed) head.appendChild(stamp());
+                col.appendChild(head);
+            }
             const bub = el('div', 'chat-bubble' + (m.deleted ? ' is-deleted' : '') + (m._state === 'failed' ? ' is-failed' : ''));
             if (m.reply_to && !m.deleted) bub.appendChild(this.quote(m.reply_to));
             if (m.deleted) {
@@ -858,24 +1235,19 @@
                 bub.appendChild(files);
             }
             const meta = el('div', 'chat-meta');
-            const at = serverTime(m.created_at);
             if (m.edited_at && !m.deleted) {
-                const ed = el('span', 'chat-edited', 'edited');
+                const ed = el('span', 'chat-edited', 'Edited');
                 ed.title = 'Edited ' + serverTime(m.edited_at).toLocaleString();
                 meta.appendChild(ed);
             }
-            if (!isNaN(at.getTime())) {
-                const t = el('time', 'chat-time', clock(at));
-                t.dateTime = m.created_at;
-                t.title = at.toLocaleString();
-                meta.appendChild(t);
-            }
-            if (m._state === 'sending') meta.appendChild(el('span', 'chat-state', 'Sending'));
-            if (mine && !m._local) meta.appendChild(el('span', 'chat-receipt'));
-            bub.appendChild(meta);
+            if (m._state === 'sending') meta.appendChild(el('span', 'chat-state', 'Sending…'));
+            if (meta.children.length) bub.appendChild(meta);
             col.appendChild(bub);
+            if (mine && !m._local) col.appendChild(el('span', 'chat-receipt'));
             if (m._state === 'failed') {
                 const fail = el('div', 'chat-failed');
+                fail.setAttribute('role', 'alert');
+                fail.appendChild(icon('alert-triangle'));
                 fail.appendChild(el('span', null, m._error || 'Not sent'));
                 const again = button('chat-link', 'Try again');
                 again.addEventListener('click', () => retry(this.id, m));
@@ -885,7 +1257,14 @@
                 col.appendChild(fail);
             }
             row.appendChild(col);
-            if (!m._local && !m.deleted) row.appendChild(this.actions(m, mine));
+            if (!m._local && !m.deleted) {
+                row.appendChild(this.actions(m, mine));
+                row.addEventListener('contextmenu', (e) => {
+                    if (e.target.closest('a, input, textarea') || String(window.getSelection() || '')) return;
+                    e.preventDefault();
+                    popMenu(this.messageMenu(m, mine), { x: e.clientX, y: e.clientY, opener: row.querySelector('.chat-act') });
+                });
+            }
             return row;
         }
 
@@ -917,16 +1296,17 @@
 
         fileCard(f, mine) {
             const card = el('div', 'chat-file is-' + (f.state || 'sending'));
-            const ic = el('span', 'chat-file-icon');
+            const ic = el('span', 'chat-file-icon is-' + fileIcon(f));
             ic.appendChild(icon(fileIcon(f), 'icon'));
             const text = el('div', 'chat-file-text');
             text.appendChild(el('span', 'chat-file-name', f.name || 'file'));
             const sub = el('span', 'chat-file-sub');
-            if (f.state === 'pending' || f.state === 'sending') sub.textContent = mine ? 'Sending' : 'Arriving';
+            if (f.state === 'pending' || f.state === 'sending') sub.textContent = mine ? 'Sending…' : 'Arriving…';
             else if (f.state === 'failed') sub.textContent = REASONS[f.reason] || REASONS.error;
-            else sub.textContent = bytes(f.size) + (f.state === 'delivered' ? ' · in your Shared folder' : '');
+            else sub.textContent = [fileKind(f), bytes(f.size), f.state === 'delivered' ? 'in your Shared folder' : ''].filter(Boolean).join(' · ');
             text.appendChild(sub);
             card.append(ic, text);
+            if (f.available && isImage(f) && !String(f.id).startsWith('local-')) thumbnail(f, card, ic);
             if (f.available && !String(f.id).startsWith('local-')) {
                 // The card itself opens the file here, over the chat; the folder button goes to it in the vault.
                 card.classList.add('is-openable');
@@ -939,17 +1319,23 @@
                     if ((e.key === 'Enter' || e.key === ' ') && e.target === card) { e.preventDefault(); previewFile(f.id); }
                 });
                 const acts = el('div', 'chat-file-actions');
+                const down = button('chat-file-btn', null, 'download', `Download ${f.name || 'file'}`);
+                down.addEventListener('click', () => downloadAttachment(f.id));
                 const show = button('chat-file-btn', null, 'folder', f.state === 'delivered' ? 'Show in Shared' : 'Show in its vault');
                 show.addEventListener('click', () => openFile(f.id, {}));
-                acts.append(show);
+                acts.append(down, show);
                 card.appendChild(acts);
             }
             return card;
         }
 
+        // Beside a message, on hover or focus: Reply, Edit (one's own), Delete, and More (everything, also on a right
+        // click or the context-menu key).
         actions(m, mine) {
             const bar = el('div', 'chat-actions');
-            const reply = button('chat-act', null, 'chevron-left', 'Reply');
+            bar.setAttribute('role', 'toolbar');
+            bar.setAttribute('aria-label', 'Message actions');
+            const reply = button('chat-act', null, 'reply', 'Reply');
             reply.addEventListener('click', () => this.startReply(m));
             bar.appendChild(reply);
             if (mine && m.kind === 'text' && this.mayEdit(m)) {
@@ -962,7 +1348,30 @@
                 del.addEventListener('click', () => deleteMessage(this.id, m));
                 bar.appendChild(del);
             }
+            const more = button('chat-act', null, 'more-h', 'More actions');
+            more.setAttribute('aria-haspopup', 'menu');
+            more.addEventListener('click', () => popMenu(this.messageMenu(m, mine), { anchor: more, alignEnd: mine, opener: more }));
+            bar.appendChild(more);
+            bar.addEventListener('keydown', (e) => {
+                if (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey)) {
+                    e.preventDefault();
+                    popMenu(this.messageMenu(m, mine), { anchor: more, alignEnd: mine, opener: more });
+                }
+            });
             return bar;
+        }
+
+        messageMenu(m, mine) {
+            const files = (m.files || []).filter((f) => f.available && !String(f.id).startsWith('local-'));
+            return [
+                { label: 'Reply', icon: 'reply', run: () => this.startReply(m) },
+                m.text && { label: 'Copy text', icon: 'copy', run: () => copyText(m.text) },
+                mine && m.kind === 'text' && this.mayEdit(m) && { label: 'Edit', icon: 'edit', run: () => this.startEdit(m) },
+                files.length === 1 && { label: 'Download', icon: 'download', run: () => downloadAttachment(files[0].id) },
+                files.length === 1 && { label: files[0].state === 'delivered' ? 'Show in Shared' : 'Show in its vault',
+                    icon: 'folder', run: () => openFile(files[0].id, {}) },
+                m.kind === 'text' && { label: 'Delete…', icon: 'trash', danger: true, run: () => deleteMessage(this.id, m) },
+            ];
         }
 
         mayEdit(m) {
@@ -1011,6 +1420,7 @@
         startEdit(m) {
             this.replyTo = null;
             this.editing = m;
+            this.updatePlaceholder();
             this.files = [];
             this.renderChips();
             this.input.value = m.text || '';
@@ -1025,6 +1435,7 @@
             const wasEditing = !!this.editing;
             this.replyTo = null;
             this.editing = null;
+            this.updatePlaceholder();
             if (wasEditing) this.input.value = '';
             this.renderBanner();
             this.autosize();
@@ -1037,6 +1448,10 @@
             const m = this.editing || this.replyTo;
             b.hidden = !m;
             if (!m) return;
+            b.classList.toggle('is-edit', !!this.editing);
+            const mark = el('span', 'chat-banner-icon');
+            mark.appendChild(icon(this.editing ? 'edit' : 'reply'));
+            b.appendChild(mark);
             const what = el('div', 'chat-banner-text');
             what.appendChild(el('strong', null, this.editing ? 'Editing your message' : `Replying to ${m.sender_name || 'someone'}`));
             if (this.replyTo) what.appendChild(el('span', null, m.text || (m.files && m.files.length ? 'Files' : '')));
@@ -1050,10 +1465,10 @@
             box.replaceChildren();
             box.hidden = !this.files.length;
             this.files.forEach((f, i) => {
-                const chip = el('span', 'chat-chip');
+                const chip = el('span', 'chat-chip' + (f.uploading ? ' is-uploading' : ''));
                 chip.appendChild(icon(fileIcon(f), 'icon-sm'));
                 chip.appendChild(el('span', 'chat-chip-name', f.name));
-                chip.appendChild(el('span', 'chat-chip-size', bytes(f.size)));
+                chip.appendChild(el('span', 'chat-chip-size', f.uploading ? 'Uploading…' : bytes(f.size)));
                 const x = button('chat-chip-x', null, 'x', `Remove ${f.name}`);
                 x.addEventListener('click', () => { this.files.splice(i, 1); this.renderChips(); this.updateSend(); });
                 chip.appendChild(x);
@@ -1087,6 +1502,7 @@
             }
             if (!text && !this.files.length) return;
             if (text.length > setting('max_message_length', 4000)) return;
+            if (this.files.some((f) => f.uploading)) { showToast('Wait for the upload to finish, then send.', 'info'); return; }
             const extra = { replyTo: this.replyTo, files: this.files.slice(), passwords: Object.assign({}, this.passwords) };
             this.input.value = '';
             this.replyTo = null;
@@ -1097,6 +1513,91 @@
             this.stuckToBottom = true;
             await send(this.id, text, extra);
         }
+    }
+
+    function isImage(f) {
+        return /^image\/(png|jpe?g|gif|webp|avif|bmp)$/i.test(String(f.mime || ''));
+    }
+
+    // What kind of file, in a word: the extension in capitals ("PDF", "DOCX"), else the kind of its type.
+    function fileKind(f) {
+        const m = String(f.name || '').match(/\.([a-z0-9]{1,6})$/i);
+        if (m) return m[1].toUpperCase();
+        const mime = String(f.mime || '');
+        return mime ? mime.split('/')[0].replace(/^./, (c) => c.toUpperCase()) : '';
+    }
+
+    function reducedMotion() {
+        return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+    }
+
+    function copyText(text) {
+        const done = () => showToast('Copied', 'success');
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).then(done, () => showToast('Could not copy', 'error'));
+        } else showToast('Copying is not available in this browser', 'info');
+    }
+
+    // A small picture of an image file, drawn once it scrolls into view and kept for this page: read through the
+    // vault's preview route (the same gates and record as opening it), never for a vault that asks a password, and
+    // only up to THUMB_MAX.
+    const THUMB_MAX = 8 * 1024 * 1024;
+    const thumbs = new Map();
+    let thumbWatch = null;
+    function thumbnail(f, card, ic) {
+        if ((f.size || 0) > THUMB_MAX) return;
+        const put = (url) => {
+            if (!url || !ic.isConnected) return;
+            const img = el('img', 'chat-file-thumb');
+            img.alt = '';
+            img.src = url;
+            ic.replaceChildren(img);
+            ic.classList.add('has-thumb');
+        };
+        if (thumbs.has(f.id)) {
+            const got = thumbs.get(f.id);
+            if (typeof got === 'string') setTimeout(() => put(got), 0);
+            else if (got && got.then) got.then(put);
+            return;
+        }
+        if (!('IntersectionObserver' in window)) return;
+        if (!thumbWatch) {
+            thumbWatch = new IntersectionObserver((entries) => {
+                entries.forEach((e) => {
+                    if (!e.isIntersecting) return;
+                    thumbWatch.unobserve(e.target);
+                    const job = e.target.thumbJob;
+                    if (job) job();
+                });
+            }, { rootMargin: '200px' });
+        }
+        card.thumbJob = () => {
+            if (thumbs.has(f.id)) { const got = thumbs.get(f.id); if (typeof got === 'string') put(got); return; }
+            const task = (async () => {
+                try {
+                    const a = (await api(`/chat/attachments/${encodeURIComponent(f.id)}`)).attachment;
+                    if (!a.available || a.vault_has_password || (a.size || 0) > THUMB_MAX) return null;
+                    const resp = await fetch(`${API_BASE}/vaults/${encodeURIComponent(a.vault_id)}/files/${encodeURIComponent(a.file_id)}/preview`,
+                        { headers: { 'Authorization': `Bearer ${authToken}` } });
+                    if (!resp.ok) return null;
+                    const blob = await resp.blob();
+                    // Only a raster picture, re-made under its own fixed type: an SVG (which can carry script) or
+                    // any other type is not drawn, so the address can never open as a page of this origin.
+                    const raster = String(blob.type || '').split(';')[0].trim().toLowerCase();
+                    if (!/^image\/(png|jpeg|gif|webp|avif|bmp)$/.test(raster)) return null;
+                    return URL.createObjectURL(new Blob([blob], { type: raster }));
+                } catch (_) { return null; }
+            })();
+            thumbs.set(f.id, task);
+            task.then((url) => { thumbs.set(f.id, url); put(url); });
+        };
+        thumbWatch.observe(card);
+    }
+
+    function forgetThumbs() {
+        thumbs.forEach((u) => { if (typeof u === 'string') URL.revokeObjectURL(u); });
+        thumbs.clear();
+        if (thumbWatch) { thumbWatch.disconnect(); thumbWatch = null; }
     }
 
     function fileIcon(f) {
@@ -1127,27 +1628,8 @@
         }
         if (!a.available) { showToast('This file is no longer there: it was deleted or moved to another vault.', 'info'); return; }
         if (typeof openFilePreview !== 'function') { openFile(attachmentId, { preview: true }); return; }
-        let password = null;
-        if (a.vault_has_password) {
-            password = previewPasswords.get(a.vault_id)
-                || ((typeof state !== 'undefined' && state.getRememberedVaultPassword) ? state.getRememberedVaultPassword(a.vault_id) : null);
-            if (!password) {
-                password = await showPrompt('The file is in a password-protected vault. Enter its password to preview it.',
-                    `Unlock "${a.vault_name || 'vault'}"`, { password: true, placeholder: 'Vault password' });
-                if (!password) return;
-            }
-            // Kept only once the vault takes it (its folder listed with it), so a wrong one is asked again next time.
-            try {
-                const where = a.folder_id ? `?folder_id=${encodeURIComponent(a.folder_id)}` : '';
-                await api(`/vaults/${encodeURIComponent(a.vault_id)}/files${where}`, { headers: { 'X-Vault-Password': password } });
-            } catch (e) {
-                previewPasswords.delete(a.vault_id);
-                // The vault's own answer (a wrong password, too many tries) says what happened.
-                showToast((e && e.message) || 'That is not the vault’s password.', 'error');
-                return;
-            }
-            previewPasswords.set(a.vault_id, password);
-        }
+        const password = await unlock(a, 'preview it');
+        if (password === false) return;
         const inShared = a.folder_role === 'shared';
         const headers = { 'Authorization': `Bearer ${authToken}` };
         if (password) headers['X-Vault-Password'] = password;
@@ -1162,6 +1644,57 @@
                 run: () => { if (window.MainVault) window.MainVault.reveal(a, { from: 'chats' }); },
             },
         });
+    }
+
+    // The password of the vault a file is in, when it has one: one typed before on this page, one the vault page
+    // remembers, or asked now. Kept only once the vault takes it (its folder listed with it), so a wrong one is asked
+    // again next time. null: the vault has none; false: not given, or refused (said).
+    async function unlock(a, what) {
+        if (!a.vault_has_password) return null;
+        let password = previewPasswords.get(a.vault_id)
+            || ((typeof state !== 'undefined' && state.getRememberedVaultPassword) ? state.getRememberedVaultPassword(a.vault_id) : null);
+        if (!password) {
+            password = await showPrompt(`The file is in a password-protected vault. Enter its password to ${what}.`,
+                `Unlock "${a.vault_name || 'vault'}"`, { password: true, placeholder: 'Vault password' });
+            if (!password) return false;
+        }
+        try {
+            const where = a.folder_id ? `?folder_id=${encodeURIComponent(a.folder_id)}` : '';
+            await api(`/vaults/${encodeURIComponent(a.vault_id)}/files${where}`, { headers: { 'X-Vault-Password': password } });
+        } catch (e) {
+            previewPasswords.delete(a.vault_id);
+            // Someone who may open the file but not list its folder is refused the listing (403) before the password
+            // is looked at: the file's own request then checks it, and it is not kept.
+            if (e && e.status === 403) return password;
+            // The vault's own answer (a wrong password, too many tries) says what happened.
+            showToast((e && e.message) || 'That is not the vault’s password.', 'error');
+            return false;
+        }
+        previewPasswords.set(a.vault_id, password);
+        return password;
+    }
+
+    // The Download of a file card: straight to the browser's downloads, or, above CHAT_DOWNLOAD_MAX, to the file in
+    // its vault (whose download streams it).
+    async function downloadAttachment(attachmentId) {
+        let a;
+        try {
+            a = (await api(`/chat/attachments/${encodeURIComponent(attachmentId)}`)).attachment;
+        } catch (e) {
+            showToast((e && e.message) || 'The file could not be downloaded', 'error');
+            return;
+        }
+        if (!a.available) { showToast('This file is no longer there: it was deleted or moved to another vault.', 'info'); return; }
+        if ((a.size || 0) > CHAT_DOWNLOAD_MAX) {
+            showToast('A large file is downloaded from its vault: opening it there.', 'info');
+            if (window.MainVault) window.MainVault.reveal(a, { from: 'chats' });
+            return;
+        }
+        const password = await unlock(a, 'download it');
+        if (password === false) return;
+        const headers = { 'Authorization': `Bearer ${authToken}` };
+        if (password) headers['X-Vault-Password'] = password;
+        downloadHere(a, headers);
     }
 
     // A browser download of a file opened from a chat, from the vault's download route (the same gates as a download
@@ -1216,10 +1749,28 @@
         detail = shell.querySelector('.chat-detail');
 
         const head = el('div', 'chat-rail-head');
+        const collapse = button('chat-tool chat-collapse', null, 'sidebar', 'Collapse the conversation list');
+        collapse.addEventListener('click', () => setRailCollapsed(!shell.classList.contains('rail-collapsed')));
+        head.appendChild(collapse);
         head.appendChild(el('h2', 'chat-rail-title', 'Chats'));
-        const newGroup = button('btn btn-outline btn-sm', 'New group', 'plus');
+        const headTools = el('div', 'chat-rail-tools');
+        const newGroup = button('chat-tool', null, 'users', 'New group');
         newGroup.addEventListener('click', () => startGroup());
-        head.appendChild(newGroup);
+        newGroup.hidden = !setting('groups', true);
+        const mine = button('chat-tool', null, 'more-h', 'Chat options');
+        mine.setAttribute('aria-haspopup', 'menu');
+        mine.addEventListener('click', () => {
+            const shown = !(S.config && S.config.show_online === false);
+            popMenu([
+                { label: 'New group', icon: 'users', run: () => startGroup() },
+                setting('presence', false) && {
+                    label: shown ? 'Hide when I am online' : 'Show when I am online', icon: 'eye',
+                    run: () => setShowOnline(!shown),
+                },
+            ], { anchor: mine, alignEnd: true, opener: mine });
+        });
+        headTools.append(newGroup, mine);
+        head.appendChild(headTools);
         const search = el('input', 'form-control chat-search');
         search.type = 'search';
         search.placeholder = 'Search conversations or people';
@@ -1238,7 +1789,24 @@
         const body = el('div', 'chat-main-body');
         main.append(top, body);
         pageView = new ConversationView(body, {});
+        let collapsed = false;
+        try { collapsed = localStorage.getItem('dockvault.chat.rail') === 'collapsed'; } catch (_) { collapsed = false; }
+        setRailCollapsed(collapsed, true);
         renderHead();
+    }
+
+    function setRailCollapsed(on, quiet) {
+        const shell = document.querySelector('#chats-section .chat-shell');
+        if (!shell) return;
+        shell.classList.toggle('rail-collapsed', !!on);
+        const b = shell.querySelector('.chat-collapse');
+        if (b) {
+            const words = on ? 'Expand the conversation list' : 'Collapse the conversation list';
+            b.title = words;
+            b.setAttribute('aria-label', words);
+            b.setAttribute('aria-expanded', String(!on));
+        }
+        if (!quiet) { try { localStorage.setItem('dockvault.chat.rail', on ? 'collapsed' : 'open'); } catch (_) {} }
     }
 
     function filteredConversations() {
@@ -1297,21 +1865,19 @@
         item.setAttribute('aria-selected', String(c.id === S.activeId));
         item.tabIndex = 0;
         item.dataset.conversationId = c.id;
-        const others = (c.members || []).filter((p) => p.id !== String(S.me));
         const av = el('div', 'chat-item-avatar');
-        if (c.kind === 'group') {
-            const g = el('span', 'chat-group-avatar');
-            g.appendChild(icon('users', 'icon-sm'));
-            av.appendChild(g);
-        } else if (others[0]) av.appendChild(avatar(others[0]));
+        av.appendChild(conversationAvatar(c));
         const text = el('div', 'chat-item-text');
         const line1 = el('div', 'chat-item-line');
         line1.appendChild(el('span', 'chat-item-title', c.title || 'Conversation'));
         line1.appendChild(el('span', 'chat-item-time', listTime(c.last_message ? c.last_message.created_at : c.created_at)));
         const line2 = el('div', 'chat-item-line');
-        line2.appendChild(el('span', 'chat-item-preview', preview(c)));
+        line2.appendChild(el('span', 'chat-item-preview' + (typingNames(c.id).length ? ' is-typing' : ''), preview(c)));
         if (c.muted) {
-            const m = el('span', 'chat-item-muted', 'Muted');
+            const m = el('span', 'chat-item-muted');
+            m.appendChild(icon('bell', 'icon-xs'));
+            m.title = 'Muted';
+            m.setAttribute('aria-label', 'Muted');
             line2.appendChild(m);
         } else if (c.unread) {
             line2.appendChild(el('span', 'chat-item-count', c.unread > 99 ? '99+' : String(c.unread)));
@@ -1320,8 +1886,46 @@
         item.append(av, text);
         const go = () => openConversation(c.id);
         item.addEventListener('click', go);
-        item.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } });
+        item.addEventListener('keydown', (e) => listItemKeys(e, go));
         return item;
+    }
+
+    function listItemKeys(e, go) {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); return; }
+        const all = Array.from(document.querySelectorAll('#chat-list .chat-item'));
+        const at = all.indexOf(e.currentTarget);
+        const to = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: all.length - 1 }[e.key];
+        if (to === undefined) return;
+        e.preventDefault();
+        const n = all[Math.max(0, Math.min(all.length - 1, to))];
+        if (n) n.focus();
+    }
+
+    // A conversation's picture: the other person (with whether they are online), or for a group up to two of its
+    // people stacked, with how many more.
+    function conversationAvatar(c, big) {
+        const others = (c.members || []).filter((p) => p.id !== String(S.me));
+        const box = el('span', 'chat-cavatar' + (big ? ' is-big' : ''));
+        if (c.kind === 'group') {
+            box.classList.add('is-group');
+            const shown = others.filter((p) => p.active).slice(0, 2);
+            if (!shown.length) {
+                const g = el('span', 'chat-group-avatar');
+                g.appendChild(icon('users', 'icon-sm'));
+                box.appendChild(g);
+            } else {
+                shown.forEach((p, i) => {
+                    const a = el('span', 'chat-stack chat-stack-' + i);
+                    a.appendChild(avatar(p, true));
+                    box.appendChild(a);
+                });
+                if (others.length > 2) box.appendChild(el('span', 'chat-stack-more', '+' + (others.length - 2)));
+            }
+        } else if (others[0]) {
+            box.appendChild(avatar(others[0]));
+            if (others[0].active) box.appendChild(presenceDot(others[0].id));
+        }
+        return box;
     }
 
     function preview(c) {
@@ -1349,7 +1953,9 @@
         item.setAttribute('role', 'option');
         item.tabIndex = 0;
         const av = el('div', 'chat-item-avatar');
-        av.appendChild(avatar(p));
+        const box = el('span', 'chat-cavatar');
+        box.appendChild(avatar(p));
+        av.appendChild(box);
         const text = el('div', 'chat-item-text');
         const l1 = el('div', 'chat-item-line');
         l1.appendChild(el('span', 'chat-item-title', p.username));
@@ -1359,7 +1965,7 @@
         item.append(av, text);
         const go = () => startDirect(p.id);
         item.addEventListener('click', go);
-        item.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } });
+        item.addEventListener('keydown', (e) => listItemKeys(e, go));
         return item;
     }
 
@@ -1537,23 +2143,84 @@
         back.addEventListener('click', () => openConversation(null));
         head.appendChild(back);
         const av = el('div', 'chat-head-avatar');
-        if (c.kind === 'group') {
-            const g = el('span', 'chat-group-avatar');
-            g.appendChild(icon('users', 'icon-sm'));
-            av.appendChild(g);
-        } else if (others[0]) av.appendChild(avatar(others[0]));
+        av.appendChild(conversationAvatar(c, true));
         const text = el('div', 'chat-head-text');
-        text.appendChild(el('div', 'chat-head-title', c.title || 'Conversation'));
-        const sub = c.kind === 'group' ? `${(c.members || []).length} people` : (others[0] && !others[0].active ? 'Account no longer active' : 'Direct message');
-        text.appendChild(el('div', 'chat-head-sub', sub));
+        const owner = c.kind === 'group' && c.role === 'owner';
+        const title = owner ? button('chat-head-title is-editable', c.title || 'Conversation', null, null)
+            : el('div', 'chat-head-title', c.title || 'Conversation');
+        if (owner) {
+            title.title = 'Rename the group';
+            title.addEventListener('click', () => editTitle(c, title));
+        }
+        text.appendChild(title);
+        let sub;
+        if (c.kind === 'group') {
+            const names = (c.members || []).filter((p) => p.id !== String(S.me)).map((p) => p.username);
+            const words = `${(c.members || []).length} people · ` + (names.length > 3 ? names.slice(0, 3).join(', ') + ` and ${names.length - 3} more` : ['You'].concat(names).join(', '));
+            sub = button('chat-head-sub is-link', words);
+            sub.title = 'Show the people in this group';
+            sub.addEventListener('click', () => { toggleDetail(true); renderHead(); renderDetail(); });
+        } else if (others[0] && !others[0].active) {
+            sub = el('div', 'chat-head-sub', 'Account no longer active');
+        } else {
+            sub = el('div', 'chat-head-sub');
+            if (others[0]) {
+                sub.dataset.presenceText = others[0].id;
+                sub.textContent = presenceWords(others[0].id);
+            }
+        }
+        text.appendChild(sub);
         const tools = el('div', 'chat-head-tools');
         callButtons(c).forEach((b) => tools.appendChild(b));
-        const detach = button('chat-tool', null, 'copy', 'Open in a floating window');
-        detach.addEventListener('click', () => openFloat(c.id));
+        if (callButtons(c).length) tools.appendChild(el('span', 'chat-head-sep'));
+        const find = button('chat-tool', null, 'search', 'Search in this conversation');
+        find.addEventListener('click', () => { if (pageView) pageView.openFind(); });
         const info = button('chat-tool' + (detailOpen() ? ' is-on' : ''), null, 'info', 'Details');
+        info.setAttribute('aria-pressed', String(detailOpen()));
         info.addEventListener('click', () => { toggleDetail(); renderHead(); });
-        tools.append(detach, info);
+        const more = button('chat-tool', null, 'more-h', 'More options');
+        more.setAttribute('aria-haspopup', 'menu');
+        more.addEventListener('click', () => popMenu([
+            { label: 'Open in a floating window', icon: 'window', run: () => openFloat(c.id) },
+            { label: 'Copy link to this conversation', icon: 'link', run: () => copyLink(c) },
+            { label: c.muted ? 'Unmute' : 'Mute', icon: 'bell', run: () => toggleMute(c) },
+            owner && { label: 'Rename group', icon: 'edit', run: () => renameGroup(c) },
+            owner && { label: 'Add people', icon: 'plus', run: () => addPeople(c) },
+            c.kind === 'group' && { label: 'People in this group', icon: 'users', run: () => { toggleDetail(true); renderHead(); renderDetail(); } },
+            { label: 'Delete chat for me…', icon: 'trash', danger: true, run: () => clearForMe(c) },
+            c.kind === 'group' && { label: 'Leave group…', icon: 'log-out', danger: true, run: () => leaveGroup(c) },
+        ], { anchor: more, alignEnd: true, opener: more }));
+        tools.append(find, info, more);
         head.append(av, text, tools);
+    }
+
+    // The group's name, edited where it is shown: Enter keeps it, Escape (or leaving it unchanged) puts it back.
+    function editTitle(c, node) {
+        const input = el('input', 'chat-head-edit');
+        input.value = c.title || '';
+        input.maxLength = 80;
+        input.setAttribute('aria-label', 'Group name');
+        node.replaceWith(input);
+        input.focus();
+        input.select();
+        let done = false;
+        const finish = async (save) => {
+            if (done) return;
+            done = true;
+            const v = input.value.trim();
+            if (save && v && v !== c.title) {
+                const ok = await renameGroup(c, v);
+                if (ok) return;
+            }
+            renderHead();
+            const again = document.querySelector('#chat-main-head .chat-head-title');
+            if (again) again.focus();
+        };
+        input.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') { e.preventDefault(); finish(true); }
+            else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(false); }
+        });
+        input.addEventListener('blur', () => finish(true));
     }
 
     // Audio and video call buttons (static/js/calls.js), for a conversation between two people while calls are on.
@@ -1614,6 +2281,142 @@
         return line;
     }
 
+    // ------------------------------------------------------------------ conversation actions (header menu, details)
+
+    async function renameGroup(c, value) {
+        const v = value !== undefined ? value
+            : await showPrompt('The new name, seen by everyone in the group.', 'Rename group', { defaultValue: c.title || '' });
+        if (!v || !v.trim() || v.trim() === c.title) return false;
+        try {
+            const out = await api(`/chat/conversations/${encodeURIComponent(c.id)}`, { method: 'PATCH', body: JSON.stringify({ title: v.trim() }) });
+            putConversation(out.conversation);
+            renderDetail();
+            renderHead();
+            return true;
+        } catch (e) { showToast(e.message || 'The group was not renamed', 'error'); return false; }
+    }
+
+    async function addPeople(c) {
+        const ids = (c.members || []).map((p) => p.id);
+        const chosen = await choosePeople({ title: 'Add people', action: 'Add', exclude: ids, present: ids.length - 1 });
+        if (!chosen) return;
+        try {
+            const out = await api(`/chat/conversations/${encodeURIComponent(c.id)}/members`, {
+                method: 'POST', body: JSON.stringify({ people: chosen.people.map((p) => p.id) }),
+            });
+            putConversation(out.conversation);
+            renderDetail();
+            renderHead();
+        } catch (e) { showToast(e.message || 'Nobody was added', 'error'); }
+    }
+
+    async function toggleMute(c) {
+        try {
+            const out = await api(`/chat/conversations/${encodeURIComponent(c.id)}`, { method: 'PATCH', body: JSON.stringify({ muted: !c.muted }) });
+            putConversation(out.conversation);
+            updateBadge();
+            renderDetail();
+            renderHead();
+            showToast(out.conversation.muted ? 'Muted: no count or sound for this chat.' : 'Unmuted', 'info');
+        } catch (e) { showToast(e.message || 'Not changed', 'error'); }
+    }
+
+    async function clearForMe(c) {
+        const ok = await showConfirm('Everything said so far is removed from your view. The others keep the chat as it is, and it comes back to your list when someone writes in it again.', 'Delete chat for you?', null, 'Delete for me');
+        if (!ok) return;
+        try {
+            await api(`/chat/conversations/${encodeURIComponent(c.id)}/clear`, { method: 'POST' });
+            S.threads.delete(c.id);
+            forget(c.id);
+            renderDetail();
+        } catch (e) { showToast(e.message || 'Not deleted', 'error'); }
+    }
+
+    async function leaveGroup(c) {
+        const ok = await showConfirm('You stop seeing this group and its messages. Someone in it can add you again.', 'Leave group?', null, 'Leave');
+        if (!ok) return;
+        try {
+            await api(`/chat/conversations/${encodeURIComponent(c.id)}/leave`, { method: 'POST' });
+            forget(c.id);
+            renderDetail();
+        } catch (e) { showToast(e.message || 'You did not leave', 'error'); }
+    }
+
+    // A link to the conversation, for the people in it: it opens the chat after their sign-in; anyone else is told
+    // it is not one of theirs (nothing about it is shown).
+    function copyLink(c) {
+        copyText(`${location.origin}${location.pathname}#chat=${c.id}`);
+    }
+
+    // ------------------------------------------------------------------ who is online
+
+    const PRESENCE_EVERY_MS = 55 * 1000;
+
+    function presenceShown() {
+        return !!(S.config && S.config.settings && S.config.settings.presence && S.config.show_online !== false);
+    }
+
+    async function heartbeat() {
+        clearTimeout(S.presenceTimer);
+        if (!S.ready) return;
+        S.presenceTimer = setTimeout(heartbeat, PRESENCE_EVERY_MS);
+        if (!setting('presence', false)) { setOnline([]); return; }
+        try {
+            const out = await api('/chat/presence', { method: 'POST' });
+            if (!S.ready) return;
+            if (S.config) {
+                S.config.settings.presence = !!out.enabled;
+                S.config.show_online = out.shown !== false;
+            }
+            setOnline(out.online || []);
+        } catch (_) { /* a hint only: the next beat tries again */ }
+    }
+
+    function setOnline(ids) {
+        const next = new Set(ids.map(String));
+        const same = next.size === S.online.size && Array.from(next).every((i) => S.online.has(i));
+        S.online = next;
+        if (!same) paintPresence();
+    }
+
+    function isOnline(id) { return presenceShown() && S.online.has(String(id)); }
+
+    // A dot on an avatar, kept in step by paintPresence without redrawing anything.
+    function presenceDot(personId) {
+        const d = el('span', 'chat-presence');
+        d.dataset.presence = String(personId);
+        d.setAttribute('aria-hidden', 'true');
+        if (isOnline(personId)) d.classList.add('is-online');
+        return d;
+    }
+
+    function paintPresence() {
+        const on = presenceShown();
+        document.querySelectorAll('.chat-presence[data-presence]').forEach((d) => {
+            d.classList.toggle('is-online', on && S.online.has(d.dataset.presence));
+            d.hidden = !on;
+        });
+        document.querySelectorAll('[data-presence-text]').forEach((n) => {
+            n.textContent = presenceWords(n.dataset.presenceText);
+        });
+    }
+
+    function presenceWords(id) {
+        if (!presenceShown()) return 'Direct message';
+        return S.online.has(String(id)) ? 'Online' : 'Offline';
+    }
+
+    async function setShowOnline(show) {
+        try {
+            const out = await api('/chat/me', { method: 'PUT', body: JSON.stringify({ show_online: !!show }) });
+            if (S.config) S.config.show_online = out.show_online !== false;
+            showToast(out.show_online ? 'Others now see when you are online.' : 'You no longer show as online, and you do not see who is.', 'info');
+            heartbeat();
+            paintPresence();
+            renderHead();
+        } catch (e) { showToast(e.message || 'Not changed', 'error'); }
+    }
+
     function detailOpen() {
         const shell = document.querySelector('#chats-section .chat-shell');
         return !!(shell && !shell.classList.contains('detail-closed'));
@@ -1645,15 +2448,7 @@
             const row = el('div', 'chat-detail-row');
             row.appendChild(el('span', 'chat-detail-value', c.title || ''));
             const rename = button('btn btn-ghost btn-sm', 'Rename', 'edit');
-            rename.addEventListener('click', async () => {
-                const v = await showPrompt('The new name, seen by everyone in the group.', 'Rename group', { defaultValue: c.title || '' });
-                if (!v || !v.trim() || v.trim() === c.title) return;
-                try {
-                    const out = await api(`/chat/conversations/${encodeURIComponent(c.id)}`, { method: 'PATCH', body: JSON.stringify({ title: v.trim() }) });
-                    putConversation(out.conversation);
-                    renderDetail();
-                } catch (e) { showToast(e.message || 'The group was not renamed', 'error'); }
-            });
+            rename.addEventListener('click', () => renameGroup(c));
             row.appendChild(rename);
             name.appendChild(row);
             detail.appendChild(name);
@@ -1664,18 +2459,7 @@
         ph.appendChild(el('h4', null, `People · ${(c.members || []).length}`));
         if (c.kind === 'group' && c.role === 'owner') {
             const add = button('btn btn-ghost btn-sm', 'Add', 'plus');
-            add.addEventListener('click', async () => {
-                const ids = (c.members || []).map((p) => p.id);
-                const chosen = await choosePeople({ title: 'Add people', action: 'Add', exclude: ids, present: ids.length - 1 });
-                if (!chosen) return;
-                try {
-                    const out = await api(`/chat/conversations/${encodeURIComponent(c.id)}/members`, {
-                        method: 'POST', body: JSON.stringify({ people: chosen.people.map((p) => p.id) }),
-                    });
-                    putConversation(out.conversation);
-                    renderDetail();
-                } catch (e) { showToast(e.message || 'Nobody was added', 'error'); }
-            });
+            add.addEventListener('click', () => addPeople(c));
             ph.appendChild(add);
         }
         people.appendChild(ph);
@@ -1683,7 +2467,10 @@
         (c.members || []).slice().sort((a, b) => (a.role === 'owner' ? -1 : 0) - (b.role === 'owner' ? -1 : 0) ||
             String(a.username).localeCompare(String(b.username))).forEach((p) => {
             const li = el('li', 'chat-member');
-            li.appendChild(People.chip({ id: p.id, username: p.username }, { small: true }));
+            const chip = el('span', 'chat-member-chip');
+            chip.appendChild(People.chip({ id: p.id, username: p.username }, { small: true }));
+            if (p.id !== String(S.me)) chip.appendChild(presenceDot(p.id));
+            li.appendChild(chip);
             const tags = el('span', 'chat-member-tags');
             if (p.id === String(S.me)) tags.appendChild(el('span', 'chat-tag', 'You'));
             if (c.kind === 'group' && p.role === 'owner') tags.appendChild(el('span', 'chat-tag', 'Owner'));
@@ -1730,37 +2517,13 @@
 
         const acts = el('section', 'chat-detail-section chat-detail-actions');
         const mute = button('btn btn-outline btn-sm', c.muted ? 'Unmute' : 'Mute', 'bell');
-        mute.addEventListener('click', async () => {
-            try {
-                const out = await api(`/chat/conversations/${encodeURIComponent(c.id)}`, { method: 'PATCH', body: JSON.stringify({ muted: !c.muted }) });
-                putConversation(out.conversation);
-                updateBadge();
-                renderDetail();
-            } catch (e) { showToast(e.message || 'Not changed', 'error'); }
-        });
+        mute.addEventListener('click', () => toggleMute(c));
         const clear = button('btn btn-outline btn-sm', 'Delete chat for me', 'trash');
-        clear.addEventListener('click', async () => {
-            const ok = await showConfirm('Everything said so far is removed from your view. The others keep the chat as it is, and it comes back to your list when someone writes in it again.', 'Delete chat for you?', null, 'Delete for me');
-            if (!ok) return;
-            try {
-                await api(`/chat/conversations/${encodeURIComponent(c.id)}/clear`, { method: 'POST' });
-                S.threads.delete(c.id);
-                forget(c.id);
-                renderDetail();
-            } catch (e) { showToast(e.message || 'Not deleted', 'error'); }
-        });
+        clear.addEventListener('click', () => clearForMe(c));
         acts.append(mute, clear);
         if (c.kind === 'group') {
-            const leave = button('btn btn-outline btn-sm chat-danger', 'Leave group', 'logout');
-            leave.addEventListener('click', async () => {
-                const ok = await showConfirm('You stop seeing this group and its messages. Someone in it can add you again.', 'Leave group?', null, 'Leave');
-                if (!ok) return;
-                try {
-                    await api(`/chat/conversations/${encodeURIComponent(c.id)}/leave`, { method: 'POST' });
-                    forget(c.id);
-                    renderDetail();
-                } catch (e) { showToast(e.message || 'You did not leave', 'error'); }
-            });
+            const leave = button('btn btn-outline btn-sm chat-danger', 'Leave group', 'log-out');
+            leave.addEventListener('click', () => leaveGroup(c));
             acts.appendChild(leave);
         }
         detail.appendChild(acts);
@@ -1903,6 +2666,7 @@
             toggleDetail(pref !== 'closed' && window.innerWidth > 1180);
             await loadConversations();
             restoreFloat();
+            heartbeat();
             S.loading = null;
             return null;
         })();
@@ -1915,12 +2679,33 @@
         buildPage();
         await loadConversations();
         let wanted = S.activeId;
+        if (S.wanted) {
+            const asked = S.wanted;
+            S.wanted = null;
+            if (conv(asked)) wanted = asked;
+            else showToast('That conversation is not one of yours.', 'info');
+        }
         if (!wanted) { try { wanted = sessionStorage.getItem('dockvault.chat.active') || null; } catch (_) { wanted = null; } }
         if (wanted && conv(wanted)) openConversation(wanted);
         else { renderList(); renderDetail(); }
     }
 
+    // A copied link (#chat=<id>): the Chats page opens on it, when it is one of the person's conversations.
+    function want(id) {
+        S.wanted = /^[0-9a-f-]{36}$/i.test(String(id || '')) ? String(id).toLowerCase() : null;
+    }
+
     function reset() {
+        // No longer online, now rather than when the mark runs out (while the session still holds its token).
+        clearTimeout(S.presenceTimer);
+        S.presenceTimer = null;
+        if (S.ready && typeof authToken !== 'undefined' && authToken) api('/chat/presence', { method: 'DELETE' }).catch(() => {});
+        S.online = new Set();
+        S.wanted = null;
+        closeMenu(false);
+        if (window.ChatEmoji) window.ChatEmoji.close();
+        forgetThumbs();
+        if (window.CSS && CSS.highlights) CSS.highlights.delete('chat-find');
         S.ready = false;
         S.loading = null;
         S.config = null;
@@ -1955,10 +2740,16 @@
     }
 
     window.addEventListener('dockvault:chat', (e) => { onNudge(e.detail).catch(() => {}); });
-    window.addEventListener('dockvault:catch-up', () => {
+    function catchUpThreads() {
         if (!S.ready) return;
         loadConversations();
         S.threads.forEach((t, id) => { if (t.loaded) loadThread(id, { after: lastSeq(id) }).catch(() => {}); });
+    }
+    window.addEventListener('dockvault:catch-up', catchUpThreads);
+    // A message posted between the conversation's first load and the socket's subscription is told to no one: once
+    // the socket opens (and has had a moment to subscribe), what is newer is asked again.
+    window.addEventListener('dockvault:socket', (e) => {
+        if (e.detail && e.detail.state === 'open') setTimeout(catchUpThreads, 1500);
     });
     document.addEventListener('visibilitychange', () => {
         if (document.hidden || !S.ready) return;
@@ -1969,5 +2760,5 @@
     // Signed in (app.js showScreen): the side menu's item and its count, and a floating window left open in this tab.
     window.addEventListener('dockvault:signed-in', () => { start(); });
 
-    window.Chat = { start, openPage, reset, openFloat, openConversation, _state: S };
+    window.Chat = { start, openPage, reset, openFloat, openConversation, want, _state: S };
 })();
