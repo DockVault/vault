@@ -2133,3 +2133,19 @@ def test_a_database_an_earlier_build_of_the_rooms_made_is_brought_up_to_date():
     step = src[src.index("conname = 'ck_room_state'"):]
     step = step[:step.index("END $$;")]
     assert "NOT LIKE '%erased%'" in step and str(states.sqltext) in step
+
+
+def test_the_vaults_own_delete_route_never_deletes_a_room_vault(monkeypatch):
+    """Not even for an administrator in the room: the room deletes its vaults, asking its own rules."""
+    import importlib
+    from types import SimpleNamespace
+    api = importlib.import_module("app.api.api_server")
+    src = open(api.__file__, encoding="utf-8").read()
+    route = src[src.index("async def delete_vault("):]
+    route = route[:route.index("\n@app.")]
+    assert route.index("if not _is_vault_owner_or_admin(vault, current_user):") < route.index(
+        "vault_service.delete_vault(vault_id, current_user)")
+    monkeypatch.setattr(api, "acts_as_admin", lambda user: True)
+    an_administrator = SimpleNamespace(id=uuid.uuid4())
+    assert api._is_vault_owner_or_admin(SimpleNamespace(room_id=uuid.uuid4(), owner_id=None), an_administrator) is False
+    assert api._is_vault_owner_or_admin(SimpleNamespace(room_id=None, owner_id=uuid.uuid4()), an_administrator) is True

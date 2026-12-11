@@ -108,10 +108,11 @@ def test_people_from_outside_join_only_through_the_list(room_of, people):
     assert config["available"] and not config["may_create"] and config["external"]
     assert eve.post("/rooms", json={"name": "mine"}).status_code == 403
     seen = _ok(eve.get(f"/rooms/{rid}"))
-    assert seen["role"] == "manager" and seen["allow"][0]["value"] == dom
+    assert seen["role"] == "manager" and "allow" not in seen        # the list names the other sides: not shown
 
     # A manager from outside adds only people from outside the list lets in.
-    assert _add(eve, rid, olga_u["id"]).status_code == 403
+    r = _add(eve, rid, olga_u["id"])           # one answer for every account they may not add: nothing to probe
+    assert r.status_code == 404 and r.json()["detail"] == "No one you may add has that account.", r.text
     _ok(_add(eve, rid, erin_u["id"]))
     assert "email" not in _ok(erin.get(f"/rooms/{rid}/members"))["members"][0]
     assert _add(eve, rid, erin_u["id"], role="manager").status_code == 403
@@ -306,7 +307,8 @@ def test_a_rooms_files_reach_its_people_and_stay_in_the_room(room_of, people):
     # Nobody grants access to it, or deletes it, from the vault's own routes: the room does.
     r = ada.post(f"/vaults/{vid}/permissions", json={"user_id": bob_u["id"], "level": "read"})
     assert r.status_code == 403, r.text
-    assert ada.delete(f"/vaults/{vid}").status_code == 403
+    r = ada.post(f"/vaults/{vid}/delete")
+    assert r.status_code == 403 and "owner" in r.json()["detail"], r.text
 
     # Read-only: people from outside see the files listed, but open none (a preview is the file too), take nothing
     # away and add nothing.
@@ -358,6 +360,15 @@ def test_a_room_vault_takes_no_password_and_a_rooms_only_admin_stays_one_of_the_
     assert _ok(ada.get(f"/rooms/{rid}"))["role"] == "admin"
 
 
+def _put_setting(admin, key, value):
+    """Change a managed setting: each change asks for the administrator's password again (admin.retention.write)."""
+    step = admin.post("/auth/second-factor/step-up", json={
+        "action": "admin.retention.write", "method": "password", "code": admin._credentials[1]})
+    assert step.status_code == 200, step.text
+    return admin.put(f"/settings/managed/{key}", json={"value": value},
+                     headers={"X-Second-Factor": step.json()["receipt"]})
+
+
 def _stored_setting(admin, key):
     body = _ok(admin.get("/settings/managed"))
     rows = body if isinstance(body, list) else body.get("settings", [])
@@ -395,14 +406,16 @@ def test_with_the_rules_on_people_from_outside_get_nothing_outside_their_rooms(a
     eve, eve_u = people("eve", role="external", domain="acme.example")
     group = _ok(admin.post("/groups", json={"name": unique("Partners")}), 200)
     try:
-        _ok(admin.put("/settings/managed/externals_only_through_rooms", json={"value": True}))
-        _ok(admin.put("/settings/managed/external_temp_credentials", json={"value": False}))
+        _ok(_put_setting(admin, "externals_only_through_rooms", True))
+        _ok(_put_setting(admin, "external_temp_credentials", False))
         r = _until(lambda: (lambda r: r if r.status_code == 409 else None)(
             admin.post(f"/groups/{group['id']}/members", json={"user_ids": [eve_u["id"]]})))
         assert r is not None and "secure rooms" in r.json()["detail"], "an account from outside joined a group"
+        # Refused: by the room rule, or before it by the permission an account from outside is never granted.
         r = _until(lambda: (lambda r: r if r.status_code == 403 else None)(eve.post("/auth/temp-credentials", json={})))
-        assert r is not None and "temporary credentials" in r.json()["detail"]
+        assert r is not None, "an account from outside made a temporary credential"
+        assert ("temporary credentials" in r.json()["detail"] or "TEMP_CREDS_MANAGE" in r.json()["detail"]), r.text
     finally:
         for k, v in before.items():
-            admin.put(f"/settings/managed/{k}", json={"value": v})
+            _put_setting(admin, k, v)
         admin.delete(f"/groups/{group['id']}")

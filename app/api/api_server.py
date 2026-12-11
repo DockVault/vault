@@ -23657,7 +23657,9 @@ async def delete_vault(
         # READ first with no admin special-case, so the admin arm here only covers an admin who
         # is a MEMBER of the vault; a tenant-wide "admin deletes any vault" would need a
         # pre-get_vault admin bypass (a separate product decision, out of scope). Fails closed.
-        if vault.owner_id != current_user.id and not acts_as_admin(current_user):
+        # A secure room's vault has no owner and is deleted in its room, which asks the room's rules (its state, a
+        # legal hold): never here, an administrator who is in the room neither (_is_vault_owner_or_admin).
+        if not _is_vault_owner_or_admin(vault, current_user):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Only the vault owner or an admin can delete this vault"
