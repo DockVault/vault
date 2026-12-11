@@ -1,0 +1,149 @@
+# Secure rooms
+
+Status: built on branch `feat/rooms`, on top of `feat/calls` (not released). This document records what was built
+and every decision taken while building it, so a reviewer can disagree with a decision rather than discover it.
+
+## 1. What a secure room is
+
+A closed space where the vault's own people work with people from outside it: a client, a partner, the other side of
+a deal. A room has its own members, roles, channels (chats) and files. Nobody from outside joins unless the room lets
+them in, and nobody sees a room they are not in: a room, a channel or a file one is not in answers "not found", never
+"forbidden".
+
+An account from outside is the vault's existing **external** account. With the rules in section 8 on, it reaches the
+vault only through its rooms: its side menu shows Rooms alone, and it lands there.
+
+## 2. Roles
+
+| | Admin | Manager | Member |
+|---|---|---|---|
+| Who | The vault's own people only. The maker is the first. | Anyone in the room | Anyone in the room |
+| The list of who may come in, the guest maximum, the second-factor rule, closing, keeping, deleting | yes | no | no |
+| Invite | anyone the list lets in | the vault's own: anyone the list lets in; from outside: only addresses or domains already on the list | no |
+| Add and remove people in the room | yes | yes (a manager from outside: only their own side's guests) | no |
+| Make channels, add and remove people in them | yes | yes (one from outside: not internal-only channels) | no |
+| Read every channel | yes | their channels | their channels |
+| Files: add | yes | yes | yes, while the room is open |
+| Files: delete | yes | yes | no |
+
+An **overseer** is a manager marked to read every channel except the internal-only ones (for example the senior
+person of a client's side).
+
+Rules that hold whatever the table says:
+
+- A room always has an admin from the vault's own people. The last one cannot leave or be demoted, and an account
+  that is the only admin of a room cannot be made an account from outside (the administrator is told which room).
+- An account made external loses its admin role and overseer mark in every room at once, and leaves every
+  internal-only channel.
+- The vault's administrators see every room's name, state, dates, admins and how many are in it, never what is
+  written or kept in it. An administrator may **take over** a room (make themselves its admin) to recover one whose
+  admins are gone or to read a closed one: it is written in the audit log and said in the room's General channel.
+
+## 3. Who may come in
+
+Deny by default. An admin lets in a **domain** (anyone with a confirmed address at it) or an **address** (that one
+person). A domain of a public mail service (gmail.com and the like) asks to be confirmed, since it lets in anyone.
+Taking an entry off the list says who in the room it no longer covers; they stay until removed.
+
+A room's admin sets its **guest maximum**, within the deployment's ceiling. A managing operator sets three ceilings
+in `.env`: `PLAN_MAX_ROOMS`, `PLAN_MAX_GUESTS_PER_ROOM`, `PLAN_MAX_GUESTS_TOTAL` (-1: no limit). Guests take no user
+place (`PLAN_MAX_USERS`): an account an invitation made takes a guest place while it is active, in a room or not,
+and a user place once an administrator makes it one of the vault's own.
+
+## 4. Invitations
+
+An admin or manager invites an address with a role. The invitation is a link, valid 7 days, that the inviter copies
+or the vault emails. Opening it shows a page of its own, before any stored session is read: the token leaves the
+address bar at once and is never stored. The invited person asks for a code, which the vault emails to the invited
+address, and then either makes an account (a username and a password) or, already signed in on that browser with the
+same address, joins with that account. The address is therefore always proven. Without mail set up, a new guest
+cannot prove an address; the invitations page says so.
+
+Limits: 200 open invitations in a room, 50 made in a room an hour, 5 to one address in a room a day by one inviter,
+5 wrong codes per code, a code every 60 seconds at most. An invitation to an address that has one open already replaces
+it only when its maker may withdraw the old one (an admin, or whoever made it). Tokens and codes are kept as digests.
+
+**Sign-in for guests is a username and a password** (owner decision). A room's admin may require that only a sign-in
+that used a **second factor** reaches the room; turning it on needs the admin's own sign-in to have used one. A
+member shut out by the rule may still leave the room.
+
+## 5. Channels
+
+Every room has a **General** channel everyone in it is in. Other channels are private: their people, plus the room's
+admins and overseers. A channel may be **internal-only**: nobody from outside is ever in it, whatever added them.
+A channel is the chat's own conversation view, with everything the chat has, except:
+
+- no attachments: a channel's files are its vault (section 6);
+- no calls yet;
+- its name and people are changed in the room, not with a group's controls.
+
+A channel never appears in the Chats list, and someone from outside sees no people search, presence or contacts:
+only the members of the room they are looking at.
+
+## 6. Files
+
+A room keeps its files in vaults of its own, which nobody owns (`vaults.room_id`, owner NULL): **room-wide vaults**
+(everyone in the room) and **one vault per channel** (that channel's people), made the first time someone opens the
+channel's files. The design proposed one room vault with a folder per channel; a vault per channel was built instead,
+because the vault's whole access check is per vault, so a channel's files can never reach someone outside the channel
+through a folder rule missed somewhere. Each opens in the normal Files view.
+
+What each person may do comes from the room, asked in the vault access check: read for everyone the vault reaches,
+add while the room is open, delete for admins and managers. Nobody manages a room vault's access, members, groups,
+shares, links or password: the room decides. A room vault's files stay in the room: they are not copied, moved or
+shared out of it.
+
+A room vault may be marked **read-only for guests**: people from outside see its files listed, but cannot open,
+preview, download or add any. (Unmarked, a guest may download.) Standard vaults only; zero-knowledge room vaults are
+later work.
+
+## 7. A room's life
+
+`open` -> `closed` -> `erased`.
+
+- **Closing**: an admin closes the room, or it closes by itself at the date its admins set. A closed room is read
+  only; its open invitations are withdrawn; nobody from outside reaches it any more (not its channels, not its
+  files). The vault's own people in it still read it. It cannot be opened again.
+- **Keeping**: its admins choose how many days a closed room is kept, within the deployment's longest
+  (`rooms_retention_max_days`, no limit by default; a limit set later also shortens what rooms chose before). A room
+  that chose nothing is kept the deployment's longest, or until deleted while that has no limit.
+- **Erasing**: the pruner erases a closed room past its keeping time (`rooms_erasure`, which the pruner's hold switch
+  stops); an admin may erase a closed room at once. Its channels and messages, vaults and files, invitations, list
+  and everyone but its admins are deleted. The room's row stays with its name, dates and admins.
+- **Legal holds**: a hold on any of the room's vaults, or on anyone in the room, keeps the whole room: it is neither
+  erased by the pruner nor deleted by its admin (who is told why).
+
+## 8. People from outside, outside rooms
+
+Three settings (Settings, Chat):
+
+| Setting | In code (an upgrade) | Written at a new deployment's first start |
+|---|---|---|
+| `externals_only_through_rooms` | off | on |
+| `external_temp_credentials` | on | off |
+| `external_sftp` | on | off |
+
+With `externals_only_through_rooms` on, an account from outside is given nothing outside a room: nobody (an
+administrator neither) can reach it to grant a vault, a key or a note; it joins no group, by hand or through single
+sign-on; a department with someone from outside in it is granted no vault; it claims no share. What it held before
+stays until someone removes it. The defaults keep what such accounts could do before an upgrade, because existing
+deployments may rely on it; a new deployment starts closed.
+
+## 9. The record
+
+Every change to a room writes an audit row naming the room by id, never by name, and never what was written: rooms
+made, renamed, closed, erased, taken over; people added, removed, leaving, their roles; the list; the guest maximum
+and second-factor rule; channels and room vaults; invitations made, withdrawn, sent a code and used; the closing date
+and keeping time. A room's name is sealed at rest, as a chat's title is. `docs/data-inventory.md` lists every table
+and column.
+
+## 10. Not built yet
+
+- The room report (who was in the room when, who opened what), exportable and sealed.
+- Read-only access for guests after closing, until a date.
+- Calls in channels; zero-knowledge room vaults; upload requests; branding per room; watermarked previews.
+- Rooms as a scope of legal holds and compliance cases (today a hold on a room's vault or person keeps it).
+- Counting room vaults' storage against a limit.
+- Showing an administrator, before turning `externals_only_through_rooms` on, what accounts from outside hold
+  outside rooms.
+- A guest changing their address.
