@@ -2211,8 +2211,9 @@ class Room(Base):
     deleted: the row stays, with its name, dates and admins). ``closes_at``: when it closes by itself (None: when an
     admin closes it). ``retention_days``: how long after closing it is erased (None: the deployment's longest, or
     never while that has no limit). ``max_guests``: the most external members (and open invitations to externals) it takes, set by its
-    admins within PLAN_MAX_GUESTS_PER_ROOM (None: the ceiling). A whole new table, created by create_all(), so it
-    needs no lightweight-migration entry."""
+    admins within PLAN_MAX_GUESTS_PER_ROOM (None: the ceiling). A whole new table, created by create_all(); the
+    columns and the state added after its first build have lightweight-migration entries, for a database an earlier
+    build made."""
     __tablename__ = 'rooms'
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)

@@ -32239,6 +32239,18 @@ END $$;""",
             # Secure rooms (app/core/rooms.py): an account a room's invitation made, and a room's second-factor rule.
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS room_guest BOOLEAN",
             "ALTER TABLE rooms ADD COLUMN IF NOT EXISTS require_second_factor BOOLEAN",
+            # A room's life: how long it is kept after closing and when it was erased, and the state "erased", which a
+            # database made by an earlier build of the rooms refuses (its check named only active and closed).
+            "ALTER TABLE rooms ADD COLUMN IF NOT EXISTS retention_days INTEGER",
+            "ALTER TABLE rooms ADD COLUMN IF NOT EXISTS erased_at TIMESTAMP",
+            """DO $$ BEGIN
+                   IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ck_room_state'
+                              AND conrelid = 'rooms'::regclass
+                              AND pg_get_constraintdef(oid) NOT LIKE '%erased%') THEN
+                       ALTER TABLE rooms DROP CONSTRAINT ck_room_state;
+                       ALTER TABLE rooms ADD CONSTRAINT ck_room_state CHECK (state IN ('active', 'closed', 'erased'));
+                   END IF;
+               END $$;""",
             "ALTER TABLE chat_conversations ADD COLUMN IF NOT EXISTS room_id UUID REFERENCES rooms(id) ON DELETE CASCADE",
             "ALTER TABLE chat_conversations ADD COLUMN IF NOT EXISTS channel VARCHAR(16)",
             "ALTER TABLE chat_conversations ADD COLUMN IF NOT EXISTS internal_only BOOLEAN",

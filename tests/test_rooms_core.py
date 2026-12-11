@@ -2119,3 +2119,17 @@ def test_a_new_guest_account_takes_a_place_under_the_vaults_guest_total(deal, mo
     uid, _ = _new(w, t1, code)              # the other invitation withdrawn: it fits (a refusal spends no code)
     with w.factory() as db:
         assert R.guests_total(db) == before + 1 and R._guest_elsewhere(db, uid) is True
+
+
+def test_a_database_an_earlier_build_of_the_rooms_made_is_brought_up_to_date():
+    """The rooms table's first build had these columns and states; everything added since has an upgrade step."""
+    import importlib
+    src = open(importlib.import_module("app.api.api_server").__file__, encoding="utf-8").read()
+    first_build = {"id", "enc_name", "state", "created_by", "created_at", "closes_at", "closed_at", "max_guests"}
+    for column in m.Room.__table__.columns:
+        if column.name not in first_build:
+            assert f"ALTER TABLE rooms ADD COLUMN IF NOT EXISTS {column.name} " in src, column.name
+    states = next(c for c in m.Room.__table__.constraints if c.name == "ck_room_state")
+    step = src[src.index("conname = 'ck_room_state'"):]
+    step = step[:step.index("END $$;")]
+    assert "NOT LIKE '%erased%'" in step and str(states.sqltext) in step
