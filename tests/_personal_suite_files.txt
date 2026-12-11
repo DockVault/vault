@@ -33,6 +33,7 @@ tests/test_api_email_change_verification.py
 tests/test_api_email_confirmation_live.py
 tests/test_api_email_optional.py
 tests/test_api_endpoint_denial_audit.py
+tests/test_api_expiry_reminders.py
 tests/test_api_extend_expiry.py
 tests/test_api_features.py
 tests/test_api_file_authz_status.py
@@ -88,14 +89,23 @@ tests/test_api_session_extend.py
 tests/test_api_session_revocation.py
 tests/test_api_settings_policy.py
 tests/test_api_share_audience_revocation.py
+tests/test_api_share_audit.py
+tests/test_api_share_authz.py
 tests/test_api_share_claim.py
+tests/test_api_share_claims_list.py
 tests/test_api_share_direct_push.py
+tests/test_api_share_downloads.py
 tests/test_api_share_force_view_only.py
+tests/test_api_share_hardening.py
 tests/test_api_share_input_hardening.py
 tests/test_api_share_policy.py
 tests/test_api_share_push_scope.py
+tests/test_api_share_revoke.py
+tests/test_api_share_scope.py
 tests/test_api_share_tags.py
 tests/test_api_share_view_only_preview.py
+tests/test_api_share_viewonly.py
+tests/test_api_shared_with_me.py
 tests/test_api_shares.py
 tests/test_api_sign_in_pipeline_live.py
 tests/test_api_sign_out.py
@@ -123,6 +133,7 @@ tests/test_api_vault_manager.py
 tests/test_api_vault_member_count.py
 tests/test_api_vault_password_remember.py
 tests/test_api_vault_size_quota.py
+tests/test_api_vault_storage_grants.py
 tests/test_api_vault_type.py
 tests/test_api_vault_views.py
 tests/test_api_vaults.py
@@ -248,6 +259,7 @@ tests/test_settings_test_email_tls_live.py
 tests/test_sftp_log_minimization.py
 tests/test_sftp_versions_live.py
 tests/test_sftp_while_held_live.py
+tests/test_share_concurrency.py
 tests/test_sign_in_addresses_live.py
 tests/test_sign_in_lock_order_live.py
 tests/test_smart_lockout_live.py
@@ -452,6 +464,7 @@ tests/test_upgrade_schema_divergence.py
 tests/test_upload_completion_answers_others_live.py
 tests/test_upload_link_dialog.py
 tests/test_upload_object_id.py
+tests/test_upload_session_principal.py
 tests/test_value_removal_live.py
 tests/test_vault_id_minting.py
 tests/test_vault_last_access_live.py
