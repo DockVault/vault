@@ -10,6 +10,13 @@ any of it is open.
 and is reserved, every label keeps the length rule of section 5.1, and the sizes and the example of
 section 5.3 are recomputed from the rules here.
 
+Frozen vectors are in `tests/fixtures/crypto/hybrid-wrap-v3/`, made once by the test-only reference in
+`tests/hybrid_wrap_v3_reference.py`; `tests/test_hybrid_wrap_v3_vectors.py` holds this document, the
+reference and the vectors to each other. The server's library seals with randomness of its own, so a
+vector is reproduced from its KEM output: the reference decapsulates that output with the recipient's key
+and computes every other byte of the wrap. A refusal vector gives the answer and the step of section 11.
+These vectors are not the published ones section 15 still owes.
+
 ## 1. What this adds, and what it leaves alone
 
 A zero-knowledge vault's data key is wrapped to each member's P-384 public key, and the server stores
