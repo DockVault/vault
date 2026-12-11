@@ -19788,6 +19788,14 @@ function _previewSaveHint(withDownload) {
         : 'This sign-in cannot download files.';
 }
 
+// A stored type whose bytes are never text, whatever the file's name: a WebAssembly module, a web bundle and every
+// multipart type. The server answers each of them as plain text, so only the stored type tells them apart. The
+// compliance case viewer keeps the same list (viewerShowsText in compliance.js).
+function _previewNeverText(type) {
+    const s = String(type || '').split(';')[0].trim().toLowerCase();
+    return s === 'application/wasm' || s === 'application/webbundle' || s.startsWith('multipart/');
+}
+
 // What a preview can show of a file, from its type and name. The preview decides by these after the fetch, and,
 // for a person with no Download button, before it when the file's type is stored (see openFilePreview).
 function _previewKinds(type, ext) {
@@ -19796,7 +19804,9 @@ function _previewKinds(type, ext) {
         isPdf: type.includes('pdf') || ext === 'pdf',
         isVideo: type.startsWith('video/') || ['mp4', 'webm', 'mov'].includes(ext),
         isAudio: type.startsWith('audio/') || ['mp3', 'wav', 'flac'].includes(ext),
-        isText: type.startsWith('text/') || ['txt', 'md', 'json', 'csv', 'log', 'xml', 'yml', 'yaml', 'js', 'css', 'html', 'py', 'sh', 'ini'].includes(ext),
+        isText: !_previewNeverText(type) && (type.startsWith('text/')
+            || ['txt', 'md', 'json', 'csv', 'log', 'xml', 'yml', 'yaml', 'js', 'css', 'html', 'py', 'sh', 'ini']
+                .includes(ext)),
     };
 }
 
@@ -20015,7 +20025,7 @@ async function openFilePreview(fileId, fileName, mime) {
             _renderPdfNotInline(bodyEl);
             return;
         }
-        const _isTextish = _mt0.startsWith('text/') || WINDOWABLE_TEXT_EXTS.has(_ext0);
+        const _isTextish = !_previewNeverText(_mt0) && (_mt0.startsWith('text/') || WINDOWABLE_TEXT_EXTS.has(_ext0));
         if (_isTextish && _fsize > TEXT_PREVIEW_WINDOW_BYTES && !isZkVault(state.currentVault)) {
             await _renderTextWindow(bodyEl, fileId, fileName, _fsize, headers);
             return;

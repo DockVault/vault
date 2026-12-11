@@ -126,6 +126,7 @@ LIFTED = "\n".join([
     # What a preview can show of a type, and what it says of a file it shows nothing of.
     _block("function viaShareViewOnly(vault) {", "\n}\n"),
     _block("function _previewSaveHint(withDownload) {", "\n}\n"),
+    _block("function _previewNeverText(type) {", "\n}\n"),
     _block("function _previewKinds(type, ext) {", "\n}\n"),
     _block("function _renderNoInlinePreview(bodyEl) {", "\n}\n"),
     PREVIEW,
