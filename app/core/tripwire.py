@@ -106,7 +106,7 @@ DETECTORS: Dict[str, Detector] = {}
 
 # The modules that register detectors when they are imported (load_detectors). A test fails for a module of the app
 # that registers one and is not listed here.
-DETECTOR_MODULES = ("app.core.tripwire_heartbeat",)
+DETECTOR_MODULES = ("app.core.tripwire_heartbeat", "app.core.response_tripwire")
 
 
 class EvidenceRefused(ValueError):

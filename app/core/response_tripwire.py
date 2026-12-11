@@ -1,0 +1,624 @@
+"""The response filter: each response of the web server is read for the decoys' values before it goes out.
+
+A decoy (app/core/tripwire_decoys.py) is a made-up secret put where no code path reads it for a response. A response
+that holds one, raw or in a usual encoding (app/core/tripwire_canary.py), shows that something read what it should not
+have and printed it: a dump of a table, a file read through a path it should not reach, an error page that prints the
+environment, a template that prints data back, a listing that returns every row. ResponseTripwireMiddleware is a pure
+ASGI middleware, registered right outside BodyLimitMiddleware, so every layer outside it (the CORS, rate-limit and
+security-header layers) wraps what it lets out.
+
+What it reads:
+
+- A response that declares its length, up to the cap (RESPONSE_TRIPWIRE_MAX_BODY_MB, 4 MiB by default): its start and
+  its body are held until the body is whole, the body is read once, and every message then goes out as it came, in
+  the same order, the same objects. A body of more than ON_LOOP_BYTES is read in a worker thread, not on the event
+  loop.
+- Not read, and let out as it comes: a response that declares no length (a stream: an export, a log), one that
+  declares more than the cap, one sent with a content-encoding, and one whose application sent more than it declared
+  or a message other than its body. Each is counted in UNREAD by why.
+- The request, for the abuse guard: its path, its query, its headers and the first REQUEST_BODY_READ bytes of its
+  body as the application reads it.
+- Not the successful responses (2xx) of a route of EXEMPT: each entry names the methods, the route and why those
+  responses are not read. The route's other responses (a refusal, an error) and its requests are read all the same,
+  and every other route is read, so a new route is read until someone writes an exemption with its reason.
+
+What it does, by each detector's mode (tripwire.mode; off, or observe, the default):
+
+- a decoy in the response that the request did not send: a detection of response_hit (critical): the decoy's id, the
+  route's template, the method, the status, the client's address and where it was found; never the value;
+- a decoy the request sent (the abuse guard): a detection of decoy_presented (a warning), whether or not the response
+  holds it too, and never one of response_hit for it: whoever sent the value already had it, so the response leaked
+  nothing to them. Someone who learned a value cannot make the vault report a leak by having it echoed back;
+- either detector off: none of its detections; both off, or the switch off (below): nothing is read.
+
+In observe mode every response goes out unchanged; this release has no other mode. The detections are sent (emit,
+app/core/tripwire.py) after the response has gone out, in a worker thread.
+
+The filter never fails a request because of its own fault: a fault (reading the modes, deriving the decoys, reading
+a response or a request, sending a detection) lets the response go out unchanged, is counted in FAULTS by its stage,
+is written on the error output and raises the security alert FAULT_EVENT (each at most once a cool-down for its stage,
+from each process), so the administrators know the filter is blind. An error of the application is passed on as it
+was, after whatever the filter held of its response has gone out.
+
+RESPONSE_TRIPWIRE=off in .env turns the filter off whatever the modes say: it reads nothing and holds nothing. It is
+read from the deployment's settings, not from the database, so it works when the settings table cannot be read.
+
+What the filter cannot catch: a value sent by another way than this server's responses (a request the server makes,
+the SFTP data channel), a value encoded to hide it (a cipher, compression, a value cut across responses), and a read
+of the database by someone who holds its password. It is a tripwire for the common, clumsy case, not data-loss
+prevention.
+"""
+from __future__ import annotations
+
+import json
+import re
+import sys
+import threading
+import time
+from collections import Counter
+from typing import Callable, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Tuple
+
+from app.core import tripwire
+
+KiB = 1024
+MiB = 1024 * KiB
+
+# The detectors, whose modes are tripwire.MODE_DETECTORS's.
+RESPONSE_HIT_ID = "response_hit"
+PRESENTED_ID = "decoy_presented"
+
+RESPONSE_DETECTOR = tripwire.register(tripwire.Detector(
+    id=RESPONSE_HIT_ID, action=tripwire.RESPONSE_HIT, label=tripwire.MODE_DETECTORS[RESPONSE_HIT_ID][0],
+    meaning="something read a decoy no response should hold (from a table, a file or the environment) and printed it",
+    self_test={"event": "response_hit_self_test", "decoy_id": "self-test"}))
+PRESENTED_DETECTOR = tripwire.register(tripwire.Detector(
+    id=PRESENTED_ID, action=tripwire.DECOY_PRESENTED, label=tripwire.MODE_DETECTORS[PRESENTED_ID][0],
+    meaning="someone who knows a decoy's value sent it to the vault: a probe, or a copy of .env pasted into it",
+    self_test={"event": "decoy_presented_self_test", "decoy_id": "self-test"}))
+SEVERITY = {RESPONSE_HIT_ID: tripwire.CRITICAL, PRESENTED_ID: tripwire.WARNING}
+
+# How much of a request's body the abuse guard reads, from its start.
+REQUEST_BODY_READ = 64 * KiB
+# A body longer than this is read in a worker thread rather than on the event loop.
+ON_LOOP_BYTES = 256 * KiB
+# The cap's bounds and default, in MiB (RESPONSE_TRIPWIRE_MAX_BODY_MB).
+MAX_BODY_MB_DEFAULT, MAX_BODY_MB_LOW, MAX_BODY_MB_HIGH = 4, 1, 64
+# The switch's values (RESPONSE_TRIPWIRE).
+ON, OFF = "on", "off"
+
+# Where a decoy was found, as a detection's event.
+IN_RESPONSE = "response.body"
+IN_PATH, IN_QUERY, IN_HEADERS, IN_BODY = "request.path", "request.query", "request.headers", "request.body"
+
+# The security alert a fault raises (at most once a cool-down for each stage, from each process).
+FAULT_EVENT = "response_filter_fault"
+
+
+# --------------------------------------------------------------------------- the routes not read
+
+class Exemption(NamedTuple):
+    methods: Tuple[str, ...]
+    template: str      # the route's own path; {name} is one path segment
+    reason: str        # why its successful responses are not read: a sentence, which a test holds to the route
+
+
+_READ = ("GET",)
+_FILE_BYTES = ("the bytes of a stored file, streamed from storage as they are read: a Standard vault's file is "
+               "decrypted with its own key as it is read, so a path that reached another file would fail to decrypt "
+               "rather than print it; a zero-knowledge vault's file is ciphertext, random bytes; a byte range resumes "
+               "the same file. Reading them would cost the transfer's throughput and find nothing")
+EXEMPT: Tuple[Exemption, ...] = (
+    Exemption(_READ, "/vaults/{vault_id}/files/{file_id}/download", "A download: " + _FILE_BYTES + "."),
+    Exemption(_READ, "/vaults/{vault_id}/files/{file_id}/preview", "A preview: " + _FILE_BYTES + "."),
+    Exemption(_READ, "/public-links/{token}/download/{file_id}", "A public link's download: " + _FILE_BYTES + "."),
+    Exemption(_READ, "/compliance/cases/{case_id}/files/{file_id}/content",
+              "A file shown in a compliance case: " + _FILE_BYTES + "."),
+)
+# The least an exemption's reason says.
+REASON_MIN = 60
+
+
+def _check_exemptions(exemptions: Sequence[Exemption]) -> Tuple[Exemption, ...]:
+    for entry in exemptions:
+        if not (entry.methods and all(isinstance(m, str) and m == m.upper() and m for m in entry.methods)):
+            raise ValueError(f"an exemption names its methods in capitals: {entry.template!r}")
+        if not (isinstance(entry.template, str) and entry.template.startswith("/")):
+            raise ValueError("an exemption names a route's path")
+        if not (isinstance(entry.reason, str) and len(entry.reason.strip()) >= REASON_MIN):
+            raise ValueError(f"the exemption of {entry.template} says why its responses are not read")
+    return tuple(exemptions)
+
+
+def _compile(template: str):
+    return re.compile("^" + "/".join(
+        "[^/]+" if seg.startswith("{") and seg.endswith("}") else re.escape(seg)
+        for seg in template.split("/")) + "$")
+
+
+_COMPILED = tuple((frozenset(e.methods), _compile(e.template), e) for e in _check_exemptions(EXEMPT))
+
+
+def exemption_for(method: str, path: str) -> Optional[Exemption]:
+    """The exemption a request falls under (its successful responses are not read), or None."""
+    method = (method or "").upper()
+    path = path or "/"
+    if len(path) > 1:
+        path = path.rstrip("/") or "/"
+    for methods, pattern, entry in _COMPILED:
+        if method in methods and pattern.match(path):
+            return entry
+    return None
+
+
+# --------------------------------------------------------------------------- the decoys looked for
+
+class Scanner:
+    """The decoys' matchers, one per decoy, so that a body holding two is found holding both."""
+
+    def __init__(self, matchers: Mapping[str, object]):
+        self._matchers = tuple(matchers.items())
+
+    def __repr__(self) -> str:
+        return f"Scanner({len(self._matchers)} decoys)"
+
+    def find(self, pieces: Sequence) -> Dict[str, str]:
+        """decoy id -> the encoding it was first found in, for every decoy found in ``pieces``, the parts of one body
+        in order (a value cut between two parts is found)."""
+        found: Dict[str, str] = {}
+        for decoy_id, matcher in self._matchers:
+            tail = b""
+            for piece in pieces:
+                hit = matcher.scan(piece, tail)
+                if hit is not None:
+                    found[decoy_id] = hit.encoding
+                    break
+                tail = matcher.carry(piece, tail)
+        return found
+
+
+def build_scanner(secret: Optional[str] = None) -> Scanner:
+    """A scanner for every decoy armed (app/core/tripwire_decoys.py), under the key of ``secret`` (by default
+    ENCRYPTION_KEY). Raises tripwire_canary.DecoyKeyUnavailable when there is no key."""
+    from app.core import tripwire_canary, tripwire_decoys
+    return Scanner({decoy_id: tripwire_canary.matcher([decoy_id], epoch, secret=secret)
+                    for decoy_id, epoch in tripwire_decoys.armed()})
+
+
+# The scanner this process built, kept; a failure to build one is kept RETRY_SECONDS, then tried again.
+RETRY_SECONDS = 60.0
+_built_lock = threading.Lock()
+_built: Dict[str, object] = {"scanner": None, "failed": None, "until": 0.0}
+
+
+class ScannerUnavailable(RuntimeError):
+    """The decoys could not be derived just now (named by the type of the error that stopped it)."""
+
+
+def scanner() -> Scanner:
+    """This process's scanner, built at its first use. Raises ScannerUnavailable while a failure is kept."""
+    found = _built["scanner"]
+    if found is not None:
+        return found
+    with _built_lock:
+        if _built["scanner"] is None:
+            if _built["failed"] is not None and time.monotonic() < _built["until"]:
+                raise ScannerUnavailable(_built["failed"])
+            try:
+                _built["scanner"] = build_scanner()
+            except Exception as exc:  # noqa: BLE001 - kept, and the filter's fault
+                _built.update(failed=type(exc).__name__, until=time.monotonic() + RETRY_SECONDS)
+                raise ScannerUnavailable(type(exc).__name__) from None
+        return _built["scanner"]
+
+
+def forget() -> None:
+    """Drop the scanner kept, and any failure kept: the next response builds it again."""
+    with _built_lock:
+        _built.update(scanner=None, failed=None, until=0.0)
+
+
+# --------------------------------------------------------------------------- the switch, the cap and the modes
+
+def switched_on() -> bool:
+    """Whether RESPONSE_TRIPWIRE lets the filter run (anything but off)."""
+    from app.core.config import settings
+    return str(getattr(settings, "response_tripwire", ON) or ON).strip().lower() != OFF
+
+
+def max_body_bytes() -> int:
+    """The largest body the filter holds and reads (RESPONSE_TRIPWIRE_MAX_BODY_MB), in bytes."""
+    from app.core.config import settings
+    value = getattr(settings, "response_tripwire_max_body_mb", MAX_BODY_MB_DEFAULT)
+    if not isinstance(value, int) or isinstance(value, bool):
+        value = MAX_BODY_MB_DEFAULT
+    return min(max(value, MAX_BODY_MB_LOW), MAX_BODY_MB_HIGH) * MiB
+
+
+# --------------------------------------------------------------------------- what went wrong
+
+_counts_lock = threading.Lock()
+# Faults of the filter by stage; responses not read by why.
+FAULTS: Counter = Counter()
+UNREAD: Counter = Counter()
+_STAGE_WORDS = {"start": "deciding what to read", "derive": "deriving the decoys' values",
+                "read": "reading a response", "release": "letting a held response out",
+                "request": "reading a request", "report": "sending a detection"}
+_last_alert: Dict[str, float] = {}
+
+
+def _count(counter: Counter, key: str) -> None:
+    with _counts_lock:
+        counter[key] += 1
+
+
+def _alert_due(stage: str) -> bool:
+    now = time.monotonic()
+    with _counts_lock:
+        last = _last_alert.get(stage)
+        if last is not None and now - last < tripwire.cooldown_seconds():
+            return False
+        _last_alert[stage] = now
+        return True
+
+
+def _fault_line(stage: str, error: str) -> None:
+    try:
+        sys.stderr.write(tripwire.LINE_PREFIX + json.dumps(
+            {"detector": RESPONSE_HIT_ID, "output": "response_filter", "stage": stage, "failed": error},
+            sort_keys=True) + "\n")
+        sys.stderr.flush()
+    except Exception:  # noqa: BLE001 - the error output itself may be gone
+        pass
+
+
+def raise_fault_alert(stage: str, error: str) -> None:
+    """The security alert FAULT_EVENT for a fault at ``stage``, through SecurityMonitor (whose cool-down folds a
+    repeat into the alert already open). Run in a worker thread; raises what the database raises."""
+    from app.core.database import started_session
+    from app.services.security_monitor import SecurityAlertLevel, SecurityMonitor
+    db = started_session()
+    try:
+        SecurityMonitor(db)._raise_alert(
+            event_type=FAULT_EVENT, severity=SecurityAlertLevel.WARNING,
+            message=(f"The response filter failed while {_STAGE_WORDS.get(stage, 'it ran')} ({error}) and let the "
+                     "response go out unread, so a decoy's value in it would not have been seen. The vault answered "
+                     "as it would without the filter."),
+            details={"detector": RESPONSE_HIT_ID, "stage": stage, "error": error, "faults": FAULTS[stage]})
+    finally:
+        try:
+            db.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _note_fault(stage: str, exc: BaseException, faults: List[Tuple[str, str]]) -> None:
+    """Count a fault; the first of a cool-down at its stage is written on the error output and kept in ``faults`` for
+    its alert. Never raises."""
+    try:
+        error = type(exc).__name__
+        _count(FAULTS, stage)
+        if _alert_due(stage):
+            _fault_line(stage, error)
+            faults.append((stage, error))
+    except Exception:  # noqa: BLE001 - counting a fault never becomes one the request sees
+        pass
+
+
+# --------------------------------------------------------------------------- the evidence
+
+def _kept(field: str, value) -> Optional[object]:
+    """``value`` when the detection's evidence filter keeps it whole as ``field``, else None (it is left out)."""
+    if value is None:
+        return None
+    try:
+        return value if tripwire.FIELDS[field](value) == value else None
+    except Exception:  # noqa: BLE001 - the field's check refuses by raising
+        return None
+
+
+def _route_of(scope) -> Optional[str]:
+    route = scope.get("route") if isinstance(scope, dict) else None
+    return _kept("route", getattr(route, "path", None))
+
+
+def _client_address() -> Optional[str]:
+    from app.core.net_utils import current_client_ip
+    address = current_client_ip()
+    return address if isinstance(address, str) and _kept("client_ip", address) is not None else None
+
+
+class Detection(NamedTuple):
+    detector: str
+    severity: str
+    evidence: Dict[str, object]
+
+
+def detections(found_in_response: Mapping[str, str], presented: Mapping[str, str], *, scope, status: Optional[int],
+               response_mode: str, presented_mode: str, address: Optional[str]) -> List[Detection]:
+    """What a request and its response make: a detection of decoy_presented for each decoy the request sent (where
+    it first was), and one of response_hit for each decoy the response holds that the request did not send; each
+    only when its detector observes."""
+    common: Dict[str, object] = {}
+    for field, value in (("route", _route_of(scope)), ("method", _kept("method", scope.get("method"))),
+                         ("status", _kept("status", status)), ("client_ip", address)):
+        if value is not None:
+            common[field] = value
+    out: List[Detection] = []
+    if presented_mode == tripwire.OBSERVE:
+        for decoy_id, where in presented.items():
+            if _kept("decoy_id", decoy_id) is not None:
+                out.append(Detection(PRESENTED_ID, SEVERITY[PRESENTED_ID], dict(common, decoy_id=decoy_id,
+                                                                                event=where)))
+    if response_mode == tripwire.OBSERVE:
+        for decoy_id in found_in_response:
+            if decoy_id not in presented and _kept("decoy_id", decoy_id) is not None:
+                out.append(Detection(RESPONSE_HIT_ID, SEVERITY[RESPONSE_HIT_ID],
+                                     dict(common, decoy_id=decoy_id, event=IN_RESPONSE)))
+    return out
+
+
+def report(found: Sequence[Detection], faults: Sequence[Tuple[str, str]]) -> None:
+    """Send each detection out (tripwire.emit), and raise the alert of each fault. Never raises: a detection that
+    cannot be sent is a fault of its own (the others are still sent), and so is an alert that cannot be raised."""
+    faults = list(faults)
+    for detection in found:
+        try:
+            tripwire.emit(detection.detector, detection.severity, detection.evidence)
+        except Exception as exc:  # noqa: BLE001 - a detection never fails the request it was seen in
+            _note_fault("report", exc, faults)
+    for stage, error in faults:
+        try:
+            raise_fault_alert(stage, error)
+        except Exception as exc:  # noqa: BLE001
+            _fault_line("report", type(exc).__name__)
+
+
+async def _off_loop(fn: Callable, *args):
+    from starlette.concurrency import run_in_threadpool
+    return await run_in_threadpool(fn, *args)
+
+
+# --------------------------------------------------------------------------- the request
+
+def _request_parts(scope, body: bytes) -> Tuple[Tuple[str, bytes], ...]:
+    path = scope.get("path") or ""
+    raw = scope.get("raw_path")
+    paths = [path.encode("utf-8", "surrogateescape")]
+    if isinstance(raw, (bytes, bytearray)) and raw != paths[0]:
+        paths.append(bytes(raw))
+    headers = b"\n".join(bytes(name) + b": " + bytes(value) for name, value in scope.get("headers") or ())
+    return ((IN_PATH, b"\n".join(paths)), (IN_QUERY, bytes(scope.get("query_string") or b"")),
+            (IN_HEADERS, headers), (IN_BODY, body))
+
+
+def presented_in(found: Scanner, scope, body: bytes) -> Dict[str, str]:
+    """decoy id -> where the request first holds it, for every decoy the request holds."""
+    out: Dict[str, str] = {}
+    for where, data in _request_parts(scope, body):
+        if data:
+            for decoy_id in found.find([data]):
+                out.setdefault(decoy_id, where)
+    return out
+
+
+# --------------------------------------------------------------------------- the middleware
+
+_INIT, _HOLDING, _PASSING, _SENT = "init", "holding", "passing", "sent"
+
+
+def _header(headers: Iterable, name: bytes) -> Optional[bytes]:
+    for key, value in headers or ():
+        if bytes(key).lower() == name:
+            return bytes(value)
+    return None
+
+
+class _Cycle:
+    """One request and its response, as the filter sees them."""
+
+    def __init__(self, scope, receive, send, *, response_mode: str, presented_mode: str, cap: int,
+                 get_scanner: Callable[[], Scanner], exemption: Optional[Exemption] = None):
+        self.scope, self._receive, self._send = scope, receive, send
+        self.exemption = exemption
+        self.response_mode, self.presented_mode, self.cap = response_mode, presented_mode, cap
+        self.get_scanner = get_scanner
+        self.state = _INIT
+        self.held: List[dict] = []
+        self.size = 0
+        self.status: Optional[int] = None
+        self.found: Dict[str, str] = {}
+        self.faults: List[Tuple[str, str]] = []
+        self.body_read = bytearray()
+        self.unusable = False      # the scanner could not be had: nothing more is read
+
+    def _scanner(self) -> Optional[Scanner]:
+        if self.unusable:
+            return None
+        try:
+            return self.get_scanner()
+        except Exception as exc:  # noqa: BLE001 - the filter's own fault: the response goes out unread
+            self.unusable = True
+            _note_fault("derive", exc, self.faults)
+            return None
+
+    async def receive(self):
+        message = await self._receive()
+        if message.get("type") == "http.request" and len(self.body_read) < REQUEST_BODY_READ:
+            try:
+                piece = message.get("body") or b""
+                self.body_read += piece[:REQUEST_BODY_READ - len(self.body_read)]
+            except Exception as exc:  # noqa: BLE001
+                _note_fault("request", exc, self.faults)
+        return message
+
+    def _hold(self, start: dict) -> Optional[str]:
+        """None when the response is to be held and read, or why it is not."""
+        if self.response_mode != tripwire.OBSERVE:
+            return "mode"
+        status = start.get("status")
+        if self.exemption is not None and isinstance(status, int) and 200 <= status < 300:
+            return "exempt"
+        headers = start.get("headers") or ()
+        encoding = _header(headers, b"content-encoding")
+        if encoding is not None and encoding.strip().lower() not in (b"", b"identity"):
+            return "encoded"
+        declared = _header(headers, b"content-length")
+        if declared is None:
+            return "stream"
+        try:
+            length = int(declared)
+        except ValueError:
+            return "stream"
+        if length < 0 or length > self.cap:
+            return "over_cap"
+        return None
+
+    async def send(self, message):
+        kind = message.get("type")
+        if self.state == _INIT and kind == "http.response.start":
+            try:
+                self.status = message.get("status")
+                why = self._hold(message)
+            except Exception as exc:  # noqa: BLE001
+                _note_fault("start", exc, self.faults)
+                why = "fault"
+            if why is None:
+                self.held.append(message)
+                self.state = _HOLDING
+                return
+            if why != "mode":
+                _count(UNREAD, why)
+            self.state = _PASSING
+            await self._send(message)
+            return
+        if self.state != _HOLDING:
+            await self._send(message)
+            return
+        if kind == "http.response.body":
+            body = message.get("body") or b""
+            self.size += len(body)
+            self.held.append(message)
+            if self.size > self.cap:
+                _count(UNREAD, "overflow")
+                await self.release()
+                self.state = _PASSING
+                return
+            if not message.get("more_body", False):
+                await self._read_held()
+                await self.release()
+                self.state = _SENT
+            return
+        # A message other than the body (trailers, a path to send): what is held goes out, then it, unread.
+        _count(UNREAD, "other")
+        await self.release()
+        self.state = _PASSING
+        await self._send(message)
+
+    async def _read_held(self) -> None:
+        found = self._scanner()
+        if found is None:
+            return
+        pieces = [m.get("body") or b"" for m in self.held[1:]]
+        try:
+            if self.size > ON_LOOP_BYTES:
+                self.found = await _off_loop(found.find, pieces)
+            else:
+                self.found = found.find(pieces)
+        except Exception as exc:  # noqa: BLE001 - the filter's own fault: the response goes out as it came
+            self.found = {}
+            _note_fault("read", exc, self.faults)
+
+    async def release(self) -> None:
+        """Let out every message held, in order, as it came."""
+        held, self.held = self.held, []
+        for message in held:
+            await self._send(message)
+
+    async def release_quietly(self) -> None:
+        """Let out what is held when the application failed: its error is the one that goes on."""
+        try:
+            await self.release()
+        except Exception as exc:  # noqa: BLE001
+            _note_fault("release", exc, self.faults)
+
+    async def finish(self) -> None:
+        """After the application returned: let out anything still held, then send what was found."""
+        if self.held:
+            _count(UNREAD, "unfinished")
+            await self.release_quietly()
+        found_in_response = self.found if self.response_mode == tripwire.OBSERVE else {}
+        presented: Dict[str, str] = {}
+        if self.presented_mode == tripwire.OBSERVE or found_in_response:
+            found = self._scanner()
+            if found is not None:
+                try:
+                    presented = presented_in(found, self.scope, bytes(self.body_read))
+                except Exception as exc:  # noqa: BLE001
+                    _note_fault("request", exc, self.faults)
+        made: List[Detection] = []
+        try:
+            made = detections(found_in_response, presented, scope=self.scope, status=self.status,
+                              response_mode=self.response_mode, presented_mode=self.presented_mode,
+                              address=_client_address() if (found_in_response or presented) else None)
+        except Exception as exc:  # noqa: BLE001
+            _note_fault("report", exc, self.faults)
+        await self.report(made)
+
+    async def report(self, made: Sequence[Detection]) -> None:
+        if made or self.faults:
+            try:
+                await _off_loop(report, list(made), list(self.faults))
+            except Exception as exc:  # noqa: BLE001 - a worker thread that could not be had
+                _note_fault("report", exc, [])
+
+
+class ResponseTripwireMiddleware:
+    """Pure ASGI: read each response for the decoys' values before it goes out (see the module's docstring).
+
+    ``classify(method, path)`` answers the exemption a request falls under, or None (exemption_for); ``scanner()``
+    answers the decoys' scanner (by default this process's, built at its first use)."""
+
+    def __init__(self, app, classify: Callable[[str, str], Optional[Exemption]] = exemption_for,
+                 scanner: Optional[Callable[[], Scanner]] = None):
+        self.app = app
+        self.classify = classify
+        self.get_scanner = scanner
+
+    def _cycle(self, scope, receive, send) -> Optional[_Cycle]:
+        """The cycle that reads this request and its response, or None when nothing is to be read."""
+        if not switched_on():
+            return None
+        response_mode, presented_mode = tripwire.mode(RESPONSE_HIT_ID), tripwire.mode(PRESENTED_ID)
+        if response_mode == tripwire.OFF and presented_mode == tripwire.OFF:
+            return None
+        return _Cycle(scope, receive, send, response_mode=response_mode, presented_mode=presented_mode,
+                      cap=max_body_bytes(), get_scanner=self.get_scanner or scanner,
+                      exemption=self.classify(scope.get("method", ""), scope.get("path", "")))
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        faults: List[Tuple[str, str]] = []
+        try:
+            cycle = self._cycle(scope, receive, send)
+        except Exception as exc:  # noqa: BLE001 - the filter's own fault: the request goes on unread
+            cycle = None
+            _note_fault("start", exc, faults)
+        if cycle is None:
+            await self.app(scope, receive, send)
+            if faults:
+                try:
+                    await _off_loop(report, [], faults)
+                except Exception:  # noqa: BLE001
+                    pass
+            return
+        try:
+            await self.app(scope, cycle.receive, cycle.send)
+        except BaseException:
+            await cycle.release_quietly()
+            raise
+        try:
+            await cycle.finish()
+        except Exception as exc:  # noqa: BLE001 - the response has gone out; nothing of this reaches it
+            _note_fault("report", exc, [])

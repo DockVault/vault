@@ -399,6 +399,10 @@ TRIPWIRE_DETECTOR_ID = re.compile(r"[a-z][a-z0-9_]{1,39}")
 DECOY_ENV_KEY = "BACKUP_ENCRYPTION_KEY_OLD"
 DECOY_ENV_ID = "env-variable"
 DECOY_EPOCH = 1
+# The response filter (see .env.example, "Detection"): RESPONSE_TRIPWIRE (on, the default, or off) and the largest
+# response body it reads, RESPONSE_TRIPWIRE_MAX_BODY_MB. Setup asks for neither; each one the current .env sets is
+# kept, as written, across a fresh volume set, and an install that never set them is written without them.
+RESPONSE_FILTER_ENV_KEYS = ("RESPONSE_TRIPWIRE", "RESPONSE_TRIPWIRE_MAX_BODY_MB")
 # A size as Docker reads it (a number, then k/m/g/t/p, optionally "i" and "b"; decimal units).
 _LOG_SIZE = re.compile(r"^(\d+(?:\.\d+)?) ?([kmgtp])?i?b?$", re.IGNORECASE)
 _LOG_SIZE_UNITS = {None: 1, "k": 10 ** 3, "m": 10 ** 6, "g": 10 ** 9, "t": 10 ** 12, "p": 10 ** 15}
@@ -1418,6 +1422,12 @@ def build_env_lines(cfg):
     # What each detector does when it fires: each value the .env before this one set, as it was written; none
     # otherwise (observe).
     for name in DETECTION_ENV_KEYS:
+        value = str(cfg.get(name.lower()) or "").strip()
+        if value:
+            bare(name, value)
+    # The response filter's switch and cap: each value the .env before this one set, as it was written; none
+    # otherwise (on, 4 MiB).
+    for name in RESPONSE_FILTER_ENV_KEYS:
         value = str(cfg.get(name.lower()) or "").strip()
         if value:
             bare(name, value)
@@ -3321,6 +3331,9 @@ def new_set_config(current_env, new_prefix, new_id):
         "sso_ca_bundle": (current_env.get("SSO_CA_BUNDLE") or "").strip() or None,
         # And what each detector does when it fires, each value the current .env sets.
         **{name.lower(): str(current_env[name]).strip() for name in DETECTION_ENV_KEYS
+           if str(current_env.get(name) or "").strip()},
+        # And the response filter's switch and cap, each value the current .env sets.
+        **{name.lower(): str(current_env[name]).strip() for name in RESPONSE_FILTER_ENV_KEYS
            if str(current_env.get(name) or "").strip()},
     }
     return cfg

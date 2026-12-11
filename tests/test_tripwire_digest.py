@@ -102,14 +102,14 @@ def test_the_digest_counts_each_detector_in_its_week(summed):
     finally:
         s.close()
 
-    ids = sorted({"heartbeat", TESTED.id, MODED.id})
+    ids = sorted({"decoy_presented", "heartbeat", TESTED.id, MODED.id})
     assert counts == {
-        digest.DETECTIONS: dict(zip(ids, (0, 1, 2))),
-        digest.EXPECTED: dict(zip(ids, (0, 0, 1))),
-        digest.SELF_TESTS: dict(zip(ids, (0, 0, 1))),
-        digest.ENTRIES: dict(zip(ids, (0, 1, 1))),
+        digest.DETECTIONS: dict(zip(ids, (0, 0, 1, 2))),
+        digest.EXPECTED: dict(zip(ids, (0, 0, 0, 1))),
+        digest.SELF_TESTS: dict(zip(ids, (0, 0, 0, 1))),
+        digest.ENTRIES: dict(zip(ids, (0, 0, 1, 1))),
     }, counts
-    assert ids == ["heartbeat", "response_hit", "test_detector"]
+    assert ids == ["decoy_presented", "heartbeat", "response_hit", "test_detector"]
 
 
 def _entry_marked(db_factory, detector_id):
@@ -181,16 +181,21 @@ def test_the_pruner_records_the_summary_and_emails_every_active_administrator(su
         done.row_id, "success", "detectors", None, None, None)
     week = {"since": (now - timedelta(days=7)).isoformat() + "Z", "until": now.isoformat() + "Z"}
     assert row.details == {**week,
-                           "detections": {"heartbeat": 0, "response_hit": 0, "test_detector": 1},
-                           "expected_detections": {"heartbeat": 0, "response_hit": 0, "test_detector": 0},
-                           "self_tests": {"heartbeat": 0, "response_hit": 0, "test_detector": 1},
-                           "expected_entries": {"heartbeat": 0, "response_hit": 0, "test_detector": 0}}
+                           "detections": {"decoy_presented": 0, "heartbeat": 0, "response_hit": 0,
+                                          "test_detector": 1},
+                           "expected_detections": {"decoy_presented": 0, "heartbeat": 0, "response_hit": 0,
+                                                   "test_detector": 0},
+                           "self_tests": {"decoy_presented": 0, "heartbeat": 0, "response_hit": 0,
+                                          "test_detector": 1},
+                           "expected_entries": {"decoy_presented": 0, "heartbeat": 0, "response_hit": 0,
+                                                "test_detector": 0}}
     # Every active administrator with an address, and nobody else.
     assert [(key, r["email"], r["username"]) for key, r, _ in summed["sent"]["emails"]] == [
         (digest.EMAIL_ACTION, "admin1@example.com", "admin1")]
     (_, _, context), = summed["sent"]["emails"]
     assert context["when"] == digest.week_text(now - timedelta(days=7), now)
     assert context["change"] == (
+        "Decoy value in a request (decoy_presented, observe): 0 alerts, 0 marked expected, 0 self-tests. "
         "A server process stopped beating (heartbeat, always on): 0 alerts, 0 marked expected, 0 self-tests. "
         "Decoy value in a response (response_hit, observe): 0 alerts, 0 marked expected, 0 self-tests. "
         f"{TESTED.label} (test_detector, always on): 1 alert, 0 marked expected, 1 self-test.")

@@ -334,6 +334,13 @@ async def _request_validation_error_handler(request: StarletteRequest, exc: Requ
 from app.core.body_limit import BodyLimitMiddleware  # noqa: E402
 app.add_middleware(BodyLimitMiddleware)
 
+# Each response, and the request it answers, is read for the decoys' values before it goes out (see
+# app/core/response_tripwire.py). Added right after the body limit, so it sees the body limit's own 413
+# and every response the exception handlers write, and every other layer wraps what it lets out. In
+# observe mode every response goes out unchanged; RESPONSE_TRIPWIRE=off turns it off.
+from app.core.response_tripwire import ResponseTripwireMiddleware  # noqa: E402
+app.add_middleware(ResponseTripwireMiddleware)
+
 # A WebSocket's messages and connects are bounded too (see app/core/websocket_guard.py): every
 # message the application reads is at most a few KiB, checked before it is parsed, and one address
 # may open only so many sockets a minute. The HTTP rate limiter and the body limit never see one.
