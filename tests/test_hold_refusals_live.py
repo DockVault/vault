@@ -9,7 +9,9 @@
     old names a hold kept;
   * a hold that kept only the old name of something renamed (a zero-knowledge folder's, sealed under an older
     epoch, or a file's) keeps the vault and that epoch's key through the release's window, so an undone release
-    finds both; after the purge both go.
+    finds both; after the purge both go;
+  * an account a hold keeps is not deleted: a held case's custodian, and the owner of a vault a hold alone keeps
+    (409, ``held_by_case``, recorded under the case).
 
 test_hold_refusals.py covers the same offline; test_legal_holds_live.py the holds themselves.
 """
@@ -357,6 +359,9 @@ def test_a_custodians_account_is_kept_while_the_cases_hold_stands(admin):
             r = admin.delete_user(otto["id"])
             assert r.status_code == 409, r.text
             assert f"custodian of case {number}" in r.json()["detail"]
+            if not personal():
+                assert r.json()["reason"] == "held_by_case", r.text
+                assert r.json()["held_by_case"] == {"may_disable": True, "cases": [{"id": cid, "number": number}]}
             assert psql(f"SELECT count(*) FROM users WHERE id = '{otto['id']}'") == "1"
             assert _blocked(cid, "account") == "1"
             assert psql(f"SELECT details ->> 'target_user_id' FROM audit_logs WHERE action = 'hold_blocked_delete' "
@@ -397,3 +402,33 @@ def test_a_custodians_account_is_kept_while_the_cases_hold_stands(admin):
             olga_c.delete_vault(vid)
             for person in (otto, olga, uma):
                 admin.delete_user(person["id"])
+
+
+def test_the_owner_of_a_vault_a_hold_alone_keeps_is_refused_for_the_hold(admin, admins):
+    """A hold an administrator places on a person's only vault opens no case about anyone: deleting the person is
+    refused for the hold all the same, recorded under its case, with the offer to disable them instead."""
+    from _owner_notice_helpers import owner_with_vault
+    olga, olga_c, vid = owner_with_vault(admin)
+    case = None
+    try:
+        case = _place(admins["ada"], [vid])
+        number, name = case["number"], olga["_username"]
+        r = admin.delete_user(olga["id"])
+        assert r.status_code == 409, r.text
+        assert f"under a legal hold until case {number}" in r.json()["detail"], r.text
+        if not personal():
+            assert r.json()["detail"] == (f"A vault {name} owns is under a legal hold until case {number} ends: "
+                                          "neither the vault nor the account can be deleted while it is."), r.text
+            assert r.json()["reason"] == "held_by_case", r.text
+            assert r.json()["held_by_case"] == {"may_disable": True,
+                                                "cases": [{"id": case["id"], "number": number}]}, r.text
+            assert _blocked(case["id"], "account") == "1"
+            assert psql(f"SELECT details ->> 'target_user_id' FROM audit_logs WHERE action = 'hold_blocked_delete' "
+                        f"AND case_id = '{case['id']}' AND details ->> 'kind' = 'account'") == olga["id"]
+        assert psql(f"SELECT is_active FROM users WHERE id = '{olga['id']}'") == "t"
+        assert psql(f"SELECT count(*) FROM vaults WHERE id = '{vid}'") == "1"
+    finally:
+        if case:
+            _forget([case["id"]], [vid])
+        olga_c.delete_vault(vid)
+        admin.delete_user(olga["id"])
