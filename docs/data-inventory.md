@@ -943,8 +943,9 @@ Detection:
   request sent it), naming the decoy's id, never the value. A stream, or a body larger than
   `RESPONSE_TRIPWIRE_MAX_BODY_MB` (4 by default), it reads piece by piece as it goes out, keeping only the last
   bytes of each piece (one fewer than the longest form of a decoy's value) to find a value cut between two, and
-  nothing once the response ends. It does not read a stored file's bytes (a download, a preview, a public link's
-  download, a file shown in a compliance case), a compressed response or a WebSocket's frames, and
-  `RESPONSE_TRIPWIRE=off` stops it. A fault of its own lets
+  nothing once the response or the socket ends; it reads the frames the server sends on a WebSocket the
+  same way, and the first 64 KiB of the frames a client sends for the values it sent. It does not read a stored
+  file's bytes (a download, a preview, a public link's download, a file shown in a compliance case) or a compressed
+  response, and `RESPONSE_TRIPWIRE=off` stops it. A fault of its own lets
   the response out unchanged, writes a `[tripwire]` line naming the stage and the error's type, and raises a
   security alert, `response_filter_fault`, with the same and a count; no request's or response's content.

@@ -18,6 +18,9 @@ What it reads:
   held is read, then the rest as it comes). Each piece is read after the end of the pieces before it (each decoy's
   tail, the longest of its needles less one byte), so a value cut between two pieces is found, and then goes on as it
   came. A piece of more than ON_LOOP_BYTES is read in a worker thread. Each is counted in STREAMED by why.
+- A WebSocket: each frame the server sends, text or bytes, is read the same way, the frames of one socket as one
+  stream, so a value cut between two frames is found. The handshake (its path, query and headers) and the first
+  REQUEST_BODY_READ bytes of the frames the client sends are read for the abuse guard. A close's reason is not read.
 - Not read, and let out as it comes: a response sent with a content-encoding (see "Where compression sits" below),
   and a message other than the body (trailers, a path to send) with what was held before it. Each is counted in
   UNREAD by why.
@@ -37,11 +40,12 @@ What it does, by each detector's mode (tripwire.mode; off, or observe, the defau
   nothing to them. Someone who learned a value cannot make the vault report a leak by having it echoed back;
 - either detector off: none of its detections; both off, or the switch off (below): nothing is read.
 
-In observe mode every response goes out unchanged; this release has no other mode. The detections of a held response
-are sent (emit, app/core/tripwire.py) after it has gone out, in a worker thread. A decoy found in a piece read as it
-passes is sent at once, in a worker thread, before that piece goes on: a stream may stop at any piece (the client
-gone, the application failing), and what went out before is a leak whether or not the rest follows. Each decoy is
-told once a response.
+In observe mode every response and every frame goes out unchanged; this release has no other mode. The detections of
+a held response are sent (emit, app/core/tripwire.py) after it has gone out, in a worker thread. A decoy found in a
+piece read as it passes, or in a frame, is sent at once, in a worker thread, before that piece or frame goes on: a
+stream may stop at any piece (the client gone, the application failing) and a socket may stay open for hours, and
+what went out before is a leak whether or not the rest follows. Each decoy is told once a response, and once a
+socket for each detector.
 
 The filter never fails a request because of its own fault: a fault (reading the modes, deriving the decoys, reading
 a response or a request, sending a detection) lets the response go out unchanged, is counted in FAULTS by its stage,
@@ -56,8 +60,9 @@ Where compression sits. A compressed body hides a value, so where compression ha
 The vault compresses nothing itself: no layer of the application compresses a response or sets its content-encoding,
 and the only layer inside the filter is the body limit (app/core/body_limit.py), which never changes a response's
 body. A layer added outside the filter, or a reverse proxy in front of the vault, compresses what the filter has
-already read. A response that reaches the filter with a content-encoding is let out unread and counted.
-tests/test_response_tripwire_streams.py holds the application to this.
+already read. The WebSocket server's per-message compression is off (app/core/websocket_guard.py), and it would work
+below the application, on frames the filter has read. A response that reaches the filter with a content-encoding is
+let out unread and counted. tests/test_response_tripwire_streams.py holds the application to this.
 
 What the filter cannot catch: a value sent by another way than this server's responses (a request the server makes,
 the SFTP data channel), a value encoded to hide it (a cipher, compression, a value cut across responses), and a read
@@ -66,6 +71,7 @@ prevention.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import sys
@@ -102,10 +108,11 @@ MAX_BODY_MB_DEFAULT, MAX_BODY_MB_LOW, MAX_BODY_MB_HIGH = 4, 1, 64
 # The switch's values (RESPONSE_TRIPWIRE).
 ON, OFF = "on", "off"
 
-# Where a decoy was found, as a detection's event: a held response's body, a piece of a response read as it passed;
-# the request's path, query, headers or body.
-IN_RESPONSE, IN_STREAM = "response.body", "response.stream"
+# Where a decoy was found, as a detection's event: a held response's body, a piece of a response read as it passed, a
+# frame the server sent; the request's path, query, headers or body, or a frame the client sent.
+IN_RESPONSE, IN_STREAM, IN_FRAME = "response.body", "response.stream", "response.frame"
 IN_PATH, IN_QUERY, IN_HEADERS, IN_BODY = "request.path", "request.query", "request.headers", "request.body"
+IN_CLIENT_FRAME = "request.frame"
 
 # The security alert a fault raises (at most once a cool-down for each stage, from each process).
 FAULT_EVENT = "response_filter_fault"
@@ -170,13 +177,15 @@ def exemption_for(method: str, path: str) -> Optional[Exemption]:
 # --------------------------------------------------------------------------- the decoys looked for
 
 class Stream:
-    """One body read a piece at a time, in order. Each decoy's matcher keeps the end of what it read before (its tail),
-    so a value cut between two pieces is found in the piece where it ends; a decoy found is not looked for again."""
+    """One body (or one socket's frames) read a piece at a time, in order. Each decoy's matcher keeps the end of what
+    it read before (its tail), so a value cut between two pieces is found in the piece where it ends; a decoy found is
+    not looked for again. Its pieces may be read from two tasks (a socket's), one at a time."""
 
     def __init__(self, matchers: Sequence[Tuple[str, object]]):
         self._matchers = tuple(matchers)
         self._tails: Dict[str, bytes] = {decoy_id: b"" for decoy_id, _matcher in self._matchers}
         self.found: Dict[str, str] = {}
+        self._lock = threading.Lock()
 
     def __repr__(self) -> str:
         return f"Stream({len(self._matchers)} decoys, {len(self.found)} found)"
@@ -185,16 +194,17 @@ class Stream:
         """decoy id -> the encoding it was found in, for each decoy first found in ``pieces``, the next parts of the
         body in order."""
         new: Dict[str, str] = {}
-        for piece in pieces:
-            for decoy_id, matcher in self._matchers:
-                if decoy_id in self.found:
-                    continue
-                tail = self._tails[decoy_id]
-                hit = matcher.scan(piece, tail)
-                if hit is not None:
-                    self.found[decoy_id] = new[decoy_id] = hit.encoding
-                else:
-                    self._tails[decoy_id] = matcher.carry(piece, tail)
+        with self._lock:
+            for piece in pieces:
+                for decoy_id, matcher in self._matchers:
+                    if decoy_id in self.found:
+                        continue
+                    tail = self._tails[decoy_id]
+                    hit = matcher.scan(piece, tail)
+                    if hit is not None:
+                        self.found[decoy_id] = new[decoy_id] = hit.encoding
+                    else:
+                        self._tails[decoy_id] = matcher.carry(piece, tail)
         return new
 
 
@@ -369,6 +379,17 @@ def _client_address() -> Optional[str]:
     return address if isinstance(address, str) and _kept("client_ip", address) is not None else None
 
 
+def _socket_address(scope) -> Optional[str]:
+    """A WebSocket's client address, as the HTTP side would record it (no layer stamps one for a socket)."""
+    try:
+        from starlette.requests import HTTPConnection
+        from app.core.net_utils import client_ip
+        address = client_ip(HTTPConnection(scope))
+    except Exception:  # noqa: BLE001 - the address is left out of the evidence
+        return None
+    return address if isinstance(address, str) and _kept("client_ip", address) is not None else None
+
+
 class Detection(NamedTuple):
     detector: str
     severity: str
@@ -428,6 +449,14 @@ async def _read_on(reader: Stream, pieces: Sequence) -> Dict[str, str]:
     return reader.read(pieces)
 
 
+def _frame(message) -> bytes:
+    """A WebSocket message's data: its text in UTF-8, or its bytes."""
+    text = message.get("text")
+    if text is not None:
+        return text.encode("utf-8", "surrogatepass")
+    return bytes(message.get("bytes") or b"")
+
+
 # --------------------------------------------------------------------------- the request
 
 def _request_parts(scope, body: bytes) -> Tuple[Tuple[str, bytes], ...]:
@@ -468,25 +497,14 @@ def _header(headers: Iterable, name: bytes) -> Optional[bytes]:
     return None
 
 
-class _Cycle:
-    """One request and its response, as the filter sees them."""
+class _Reading:
+    """What reads one request and its response, or one WebSocket: the scanner, had at its first use, and the faults
+    met on the way."""
 
-    def __init__(self, scope, receive, send, *, response_mode: str, presented_mode: str, cap: int,
-                 get_scanner: Callable[[], Scanner], exemption: Optional[Exemption] = None):
-        self.scope, self._receive, self._send = scope, receive, send
-        self.exemption = exemption
-        self.response_mode, self.presented_mode, self.cap = response_mode, presented_mode, cap
+    def __init__(self, get_scanner: Callable[[], Scanner]):
         self.get_scanner = get_scanner
-        self.state = _INIT
-        self.held: List[dict] = []
-        self.size = 0
-        self.status: Optional[int] = None
-        self.found: Dict[str, str] = {}
         self.faults: List[Tuple[str, str]] = []
-        self.body_read = bytearray()
         self.unusable = False      # the scanner could not be had: nothing more is read
-        self.passing: Optional[Stream] = None   # the response read as it passes
-        self.passing_stopped = False            # a fault stopped that read
 
     def _scanner(self) -> Optional[Scanner]:
         if self.unusable:
@@ -508,6 +526,25 @@ class _Cycle:
         except Exception as exc:  # noqa: BLE001
             _note_fault(stage, exc, self.faults)
             return None
+
+
+class _Cycle(_Reading):
+    """One request and its response, as the filter sees them."""
+
+    def __init__(self, scope, receive, send, *, response_mode: str, presented_mode: str, cap: int,
+                 get_scanner: Callable[[], Scanner], exemption: Optional[Exemption] = None):
+        super().__init__(get_scanner)
+        self.scope, self._receive, self._send = scope, receive, send
+        self.exemption = exemption
+        self.response_mode, self.presented_mode, self.cap = response_mode, presented_mode, cap
+        self.state = _INIT
+        self.held: List[dict] = []
+        self.size = 0
+        self.status: Optional[int] = None
+        self.found: Dict[str, str] = {}
+        self.body_read = bytearray()
+        self.passing: Optional[Stream] = None   # the response read as it passes
+        self.passing_stopped = False            # a fault stopped that read
 
     async def receive(self):
         message = await self._receive()
@@ -698,6 +735,126 @@ class _Cycle:
                 _note_fault("report", exc, [])
 
 
+class _Socket(_Reading):
+    """One WebSocket, as the filter sees it: each frame the server sends is read, after the frames before it, before it
+    goes on; its handshake (when the client connects) and the first REQUEST_BODY_READ bytes of the frames the client
+    sends are read for the abuse guard. A detection is sent when it is made (a socket may stay open for hours), each
+    once a socket, and so is a fault's alert. The frames the server sends may come from two tasks: each is read, and
+    goes on, in turn, so they are read in the order they go out and the event loop never waits for a read in a worker
+    thread."""
+
+    def __init__(self, scope, receive, send, *, response_mode: str, presented_mode: str,
+                 get_scanner: Callable[[], Scanner]):
+        super().__init__(get_scanner)
+        self.scope, self._receive, self._send = scope, receive, send
+        self.response_mode, self.presented_mode = response_mode, presented_mode
+        self.sent: Optional[Stream] = None       # the frames the server sends
+        self.came: Optional[Stream] = None       # the frames the client sends, their first REQUEST_BODY_READ bytes
+        self.stopped: set = set()                # the reads a fault stopped: "sent", "came"
+        self.received = 0
+        self.from_client: Dict[str, str] = {}    # decoy id -> where the client first sent it
+        self.handshake: Optional[Dict[str, str]] = None
+        self.told: set = set()                   # (detector, decoy id) sent
+        self.sending = asyncio.Lock()            # one frame the server sends read and sent at a time
+
+    def _stream_of(self, side: str, stage: str) -> Optional[Stream]:
+        if side in self.stopped:
+            return None
+        found = getattr(self, side)
+        if found is None:
+            found = self._new_stream(stage)
+            if found is None:
+                self.stopped.add(side)
+                return None
+            setattr(self, side, found)
+        return found
+
+    async def receive(self):
+        message = await self._receive()
+        if message.get("type") == "websocket.connect":
+            # The handshake is whole once the client connects: a decoy it holds is told now, not when the socket ends.
+            if self.presented_mode == tripwire.OBSERVE:
+                await self._tell({})
+            return message
+        if message.get("type") == "websocket.receive" and self.received < REQUEST_BODY_READ:
+            new: Dict[str, str] = {}
+            try:
+                piece = _frame(message)[:REQUEST_BODY_READ - self.received]
+                self.received += len(piece)
+                came = self._stream_of("came", "request")
+                if came is not None and piece:
+                    new = came.read([piece])
+            except Exception as exc:  # noqa: BLE001 - the filter's own fault: the frame goes on as it came
+                self.stopped.add("came")
+                _note_fault("request", exc, self.faults)
+            for decoy_id in new:
+                self.from_client.setdefault(decoy_id, IN_CLIENT_FRAME)
+            if (new and self.presented_mode == tripwire.OBSERVE) or self.faults:
+                await self._tell({})
+        return message
+
+    async def send(self, message):
+        if message.get("type") != "websocket.send" or self.response_mode != tripwire.OBSERVE:
+            await self._send(message)
+            return
+        async with self.sending:
+            new: Dict[str, str] = {}
+            sent = self._stream_of("sent", "read")
+            if sent is not None:
+                try:
+                    new = await _read_on(sent, [_frame(message)])
+                except Exception as exc:  # noqa: BLE001 - the filter's own fault: the frame goes on as it came
+                    self.stopped.add("sent")
+                    _note_fault("read", exc, self.faults)
+            if new or self.faults:
+                await self._tell(new)
+            await self._send(message)
+
+    def _presented(self) -> Dict[str, str]:
+        """decoy id -> where the client first sent it: its handshake (read once), then its frames read so far."""
+        if self.handshake is None:
+            self.handshake = {}
+            found = self._scanner()
+            if found is not None:
+                try:
+                    self.handshake = presented_in(found, self.scope, b"")
+                except Exception as exc:  # noqa: BLE001
+                    _note_fault("request", exc, self.faults)
+        presented = dict(self.handshake)
+        for decoy_id, where in self.from_client.items():
+            presented.setdefault(decoy_id, where)
+        return presented
+
+    async def _tell(self, hits: Mapping[str, str]) -> None:
+        """Send now what is still to be sent: a detection of response_hit for each decoy of ``hits`` (found in a frame
+        the server sends) that the client had not sent, one of decoy_presented for each decoy the client has sent so
+        far, each once a socket, and the faults' alerts."""
+        made: List[Detection] = []
+        try:
+            if hits or self.presented_mode == tripwire.OBSERVE:
+                made = detections(hits, self._presented(), scope=self.scope, status=None,
+                                  response_mode=self.response_mode, presented_mode=self.presented_mode,
+                                  address=_socket_address(self.scope), hit_event=IN_FRAME)
+                made = [d for d in made if (d.detector, d.evidence.get("decoy_id")) not in self.told]
+                self.told.update((d.detector, d.evidence.get("decoy_id")) for d in made)
+        except Exception as exc:  # noqa: BLE001
+            _note_fault("report", exc, self.faults)
+        faults, self.faults = self.faults, []
+        if made or faults:
+            try:
+                await _off_loop(report, made, faults)
+            except Exception as exc:  # noqa: BLE001 - a worker thread that could not be had
+                _note_fault("report", exc, [])
+
+    async def release_quietly(self) -> None:
+        """Nothing of a socket is held."""
+
+    async def finish(self) -> None:
+        """After the application returned: send what is still to be sent (a fault, or a decoy the handshake held when
+        the application never read the client's connect)."""
+        await self._tell({})
+
+
 class ResponseTripwireMiddleware:
     """Pure ASGI: read each response for the decoys' values before it goes out (see the module's docstring).
 
@@ -710,19 +867,23 @@ class ResponseTripwireMiddleware:
         self.classify = classify
         self.get_scanner = scanner
 
-    def _cycle(self, scope, receive, send) -> Optional[_Cycle]:
-        """The cycle that reads this request and its response, or None when nothing is to be read."""
+    def _cycle(self, scope, receive, send):
+        """What reads this request and its response (_Cycle), or this WebSocket (_Socket), or None when nothing is to
+        be read."""
         if not switched_on():
             return None
         response_mode, presented_mode = tripwire.mode(RESPONSE_HIT_ID), tripwire.mode(PRESENTED_ID)
         if response_mode == tripwire.OFF and presented_mode == tripwire.OFF:
             return None
+        if scope.get("type") == "websocket":
+            return _Socket(scope, receive, send, response_mode=response_mode, presented_mode=presented_mode,
+                           get_scanner=self.get_scanner or scanner)
         return _Cycle(scope, receive, send, response_mode=response_mode, presented_mode=presented_mode,
                       cap=max_body_bytes(), get_scanner=self.get_scanner or scanner,
                       exemption=self.classify(scope.get("method", ""), scope.get("path", "")))
 
     async def __call__(self, scope, receive, send):
-        if scope.get("type") != "http":
+        if scope.get("type") not in ("http", "websocket"):
             await self.app(scope, receive, send)
             return
         faults: List[Tuple[str, str]] = []

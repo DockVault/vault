@@ -456,18 +456,17 @@ def test_a_message_other_than_the_body_lets_out_what_is_held_then_goes_out_itsel
     assert rt.UNREAD == Counter({"other": 1})
 
 
-def test_a_websocket_and_a_lifespan_pass_straight_through(state):
+def test_a_lifespan_passes_straight_through(state):
     seen = []
 
     async def app(scope, receive, send):
-        seen.append(scope["type"])
+        seen.append((scope["type"], receive, send))
 
     async def run():
-        for kind in ("websocket", "lifespan"):
-            await rt.ResponseTripwireMiddleware(app, scanner=lambda: 1 / 0)({"type": kind}, None, None)
+        await rt.ResponseTripwireMiddleware(app, scanner=lambda: 1 / 0)({"type": "lifespan"}, "receive", "send")
 
     run_coroutine(run())
-    assert seen == ["websocket", "lifespan"] and not rt.FAULTS
+    assert seen == [("lifespan", "receive", "send")] and not rt.FAULTS
 
 
 # --------------------------------------------------------------------------- its own faults

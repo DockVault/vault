@@ -2,18 +2,19 @@
 
 A response that declares no length (a stream: the Activity page's export, a case's export), one that declares more
 than the cap, and one that grows past the cap are not held: each piece is read as it passes, after the end of the
-pieces before it, so a value cut between two pieces is found, and then goes on unchanged. The WebSocket scenarios are
-captured here too; their frames are let out unread.
+pieces before it, so a value cut between two pieces is found, and then goes on unchanged. A WebSocket's frames are
+read the same way, those the server sends for a leak, those the client sends (the first 64 KiB) for the abuse guard.
 
 The responses and frames below were captured once, from the code before the filter read them, as they left the
 innermost layer (BodyLimitMiddleware) around a stand-in application: every message the application sent and every
 message it received, in order. tests/fixtures/response-tripwire/stream-outputs.json holds them. With the filter
 outside that layer, in observe mode, each must still pass exactly as captured; FOUND is what the filter finds in each.
-Then: a value cut at every place between two pieces, found once; the routes whose streams are not read; a detection
-told before the piece that held it goes on; the read of large pieces off the event loop; the filter's own faults; and
-where compression sits. The decoys' values are derived from a key made for
+Then: a value cut at every place between two pieces or two frames, found once; the routes whose streams are not read;
+a detection told before the piece that held it goes on; the read of large pieces off the event loop; the abuse guard
+on a socket; the filter's own faults; and where compression sits. The decoys' values are derived from a key made for
 the test (SECRET), never from a real one.
 """
+import asyncio
 import base64
 import hashlib
 import json
@@ -359,7 +360,8 @@ def test_the_scenarios_hold_the_decoys_the_filter_is_to_find():
 HIT, PRESENTED = rt.RESPONSE_HIT_ID, rt.PRESENTED_ID
 ENV, ROW, FILE_VALUE = token("env-variable"), token("database-row"), token("storage-file")
 # What the filter finds in each scenario, in observe mode: (detector, decoy, where). A scenario not named finds nothing:
-# an exempt route's file bytes, an encoded stream and a WebSocket are not read, and the rest hold no decoy.
+# an exempt route's file bytes and an encoded stream are not read, a close's reason is not read, and the rest hold no
+# decoy.
 FOUND = {
     "an-export-holds-a-decoy-on-one-line": {(HIT, "database-row", "response.stream")},
     "an-export-cuts-a-decoy-between-two-pieces": {(HIT, "env-variable", "response.stream")},
@@ -373,6 +375,14 @@ FOUND = {
     "a-stream-holds-two-decoys": {(HIT, "env-variable", "response.stream"), (HIT, "storage-file", "response.stream")},
     # Told before the piece that held it went on, so the application's failure after it loses nothing.
     "a-stream-stops-after-a-decoy-went-out": {(HIT, "database-row", "response.stream")},
+    "a-frame-holds-a-decoy": {(HIT, "database-row", "response.frame")},
+    "a-bytes-frame-holds-a-decoy-in-hex": {(HIT, "storage-file", "response.frame")},
+    "a-decoy-cut-between-two-frames": {(HIT, "env-variable", "response.frame")},
+    "a-client-frame-presents-a-decoy-and-it-is-echoed": {(PRESENTED, "database-row", "request.frame")},
+    "a-decoy-in-the-handshake-query-and-a-frame": {(PRESENTED, "storage-file", "request.query")},
+    "one-decoy-presented-and-another-leaked": {(PRESENTED, "env-variable", "request.frame"),
+                                               (HIT, "database-row", "response.frame")},
+    "the-application-fails-after-a-frame-holds-a-decoy": {(HIT, "database-row", "response.frame")},
 }
 # How each HTTP scenario is counted: (STREAMED, UNREAD). A socket is counted in neither.
 COUNTED = {
@@ -484,9 +494,22 @@ def test_through_the_filter_a_stream_cut_at_every_place_is_found_once_and_goes_o
         assert state.made == [(HIT, "database-row", "response.stream")], cut
 
 
-def test_a_decoy_is_told_once_a_response(state):
+def test_through_the_filter_a_value_cut_at_every_place_between_two_frames_is_found_once(state):
+    frame = '{"type": "event", "detail": "' + ROW + '"}'
+    for cut in range(len(frame) + 1):
+        state.made.clear()
+        scenario = Socket("cut", [ACCEPT, _text(frame[:cut]), _text(frame[cut:]), CLOSE])
+        assert drive(filtered, scenario) == drive(innermost, scenario), cut
+        assert state.made == [(HIT, "database-row", "response.frame")], cut
+
+
+def test_a_decoy_is_told_once_a_response_and_once_a_socket(state):
     drive(filtered, Http("thrice", "GET", "/activity/export", _stream_messages([ROW.encode()] * 3)))
     assert state.made == [(HIT, "database-row", "response.stream")]
+    state.made.clear()
+    drive(filtered, Socket("thrice", [ACCEPT, ("in",), ("in",), _text(ROW), _text(ROW), _bytes(ROW.encode()), CLOSE],
+                           client=[_in_text(ENV), _in_text(ENV)]))
+    assert state.made == [(PRESENTED, "env-variable", "request.frame"), (HIT, "database-row", "response.frame")]
 
 
 # --------------------------------------------------------------------------- what is read, and when
@@ -578,14 +601,20 @@ def _ordered(app_messages, *, scope, fail_on=None):
 
 
 HTTP_SCOPE = {"type": "http", "method": "GET", "path": "/activity/export", "headers": []}
+SOCKET_SCOPE = {"type": "websocket", "path": "/ws/monitor", "headers": [], "client": (ADDRESS, 50000)}
 
 
-def test_a_decoy_in_a_piece_is_told_before_it_goes_on(state, monkeypatch):
+def test_a_decoy_in_a_piece_or_a_frame_is_told_before_it_goes_on(state, monkeypatch):
     log, emit, run = _ordered(_stream_messages([b"a,b\n", ROW.encode() + b"\n"]), scope=HTTP_SCOPE)
     monkeypatch.setattr(tripwire, "emit", emit)
     run_coroutine(run())
     assert [entry[0] for entry in log] == ["sent", "sent", "told", "sent", "sent"]
     assert log[3] == ("sent", "http.response.body", ROW.encode() + b"\n")
+    log, emit, run = _ordered([ACCEPT, _text("hello"), _text(ROW), CLOSE], scope=SOCKET_SCOPE)
+    monkeypatch.setattr(tripwire, "emit", emit)
+    run_coroutine(run())
+    assert [entry[0] for entry in log] == ["sent", "sent", "told", "sent", "sent"]
+    assert log[3] == ("sent", "websocket.send", ROW.encode())
 
 
 def test_a_client_gone_as_the_piece_holding_a_decoy_goes_out_loses_nothing(state, monkeypatch):
@@ -594,6 +623,138 @@ def test_a_client_gone_as_the_piece_holding_a_decoy_goes_out_loses_nothing(state
     with pytest.raises(OSError):
         run_coroutine(run())
     assert ("told", HIT, "database-row") in log and state.made == [(HIT, "database-row", "response.stream")]
+
+
+# --------------------------------------------------------------------------- a socket
+
+def test_a_socket_detection_names_its_route_and_the_clients_address_and_no_method_or_status(state):
+    from fastapi import FastAPI, WebSocket
+    app = FastAPI()
+
+    @app.websocket("/ws/{room}")
+    async def room(websocket: WebSocket, room: str):
+        await websocket.accept()
+        said = await websocket.receive_text()
+        await websocket.send_text(json.dumps({"room": room, "said": said, "note": ROW}))
+        await websocket.close()
+
+    app.add_middleware(rt.ResponseTripwireMiddleware, scanner=_scanner)
+    sent = []
+    incoming = [{"type": "websocket.connect"}, _in_text("hello"), {"type": "websocket.disconnect", "code": 1000}]
+
+    async def receive():
+        return incoming.pop(0) if incoming else {"type": "websocket.disconnect", "code": 1000}
+
+    async def send(message):
+        sent.append(message)
+
+    scope = dict(SOCKET_SCOPE, path="/ws/lobby", raw_path=b"/ws/lobby", query_string=b"", root_path="",
+                 scheme="wss", server=("vault.example", 443), subprotocols=[], asgi={"version": "3.0"})
+    run_coroutine(app(scope, receive, send))
+    assert [m["type"] for m in sent] == ["websocket.accept", "websocket.send", "websocket.close"]
+    assert state.evidence == [(HIT, tripwire.CRITICAL, {"decoy_id": "database-row", "event": "response.frame",
+                                                        "route": "/ws/{room}", "client_ip": ADDRESS})]
+
+
+def test_a_decoy_in_the_handshake_is_told_when_the_client_connects_not_when_the_socket_ends(state):
+    """A socket may stay open for hours: the handshake is whole once the client connects, and a decoy it holds is
+    told then, once, before the application goes on; one the application never read the connect of is told when it
+    ends."""
+    seen = []
+
+    async def app(scope, receive, send):
+        await receive()
+        seen.append(list(state.made))
+        await send(ACCEPT)
+        await send(_text(FILE_VALUE))
+        await send(CLOSE)
+
+    async def receive():
+        return {"type": "websocket.connect"}
+
+    async def send(message):
+        pass
+
+    scope = dict(SOCKET_SCOPE, query_string=f"q={FILE_VALUE}".encode())
+    run_coroutine(rt.ResponseTripwireMiddleware(app, scanner=_scanner)(scope, receive, send))
+    assert seen == [[(PRESENTED, "storage-file", "request.query")]]
+    assert state.made == [(PRESENTED, "storage-file", "request.query")]
+    state.made.clear()
+
+    async def never_reads(scope, receive, send):
+        await send({"type": "websocket.close", "code": 1008})
+
+    run_coroutine(rt.ResponseTripwireMiddleware(never_reads, scanner=_scanner)(scope, receive, send))
+    assert state.made == [(PRESENTED, "storage-file", "request.query")]
+    state.made.clear()
+    state.modes[PRESENTED] = tripwire.OFF
+    seen.clear()
+    run_coroutine(rt.ResponseTripwireMiddleware(app, scanner=_scanner)(scope, receive, send))
+    assert seen == [[]] and state.made == []
+
+
+def test_only_the_first_64_kib_of_the_clients_frames_are_read(state):
+    filler = [_in_text("a" * (4 * KiB)) for _ in range(rt.REQUEST_BODY_READ // (4 * KiB))]
+    steps = [ACCEPT] + [("in",)] * (len(filler) + 1) + [_text(ROW), CLOSE]
+    drive(filtered, Socket("past", steps, client=filler + [_in_text(ROW)]))
+    # Sent past what is read, the value counts as a leak when the server sends it.
+    assert state.made == [(HIT, "database-row", "response.frame")]
+    state.made.clear()
+    within = filler[:-1] + [_in_text("a" * (4 * KiB - len(ROW)) + ROW)]
+    drive(filtered, Socket("within", [ACCEPT] + [("in",)] * len(within) + [_text(ROW), CLOSE], client=within))
+    assert state.made == [(PRESENTED, "database-row", "request.frame")]
+    state.made.clear()
+    # A frame that crosses the 64 KiB is read up to them: a value it holds across that line was not read whole.
+    across = filler[:-1] + [_in_text("a" * (4 * KiB - len(ROW) // 2) + ROW)]
+    drive(filtered, Socket("across", [ACCEPT] + [("in",)] * len(across) + [_text(ROW), CLOSE], client=across))
+    assert state.made == [(HIT, "database-row", "response.frame")]
+
+
+def test_with_presented_off_a_frames_echo_is_still_no_leak_and_nothing_is_told(state):
+    state.modes[PRESENTED] = tripwire.OFF
+    drive(filtered, Socket("echo", [ACCEPT, ("in",), _text(ROW), CLOSE], client=[_in_text(ROW)]))
+    drive(filtered, Socket("query", [ACCEPT, _text(FILE_VALUE), CLOSE], query=f"q={FILE_VALUE}".encode()))
+    assert state.made == []
+    drive(filtered, Socket("leak", [ACCEPT, _text(ROW), CLOSE]))
+    assert state.made == [(HIT, "database-row", "response.frame")]
+
+
+def test_with_the_leak_detector_off_no_frame_is_read_and_a_presented_value_is_still_told(state):
+    state.modes[HIT] = tripwire.OFF
+    get = Recording()
+    drive(lambda app: filtered(app, get=lambda: get),
+          Socket("off", [ACCEPT, ("in",), _text(ROW), _bytes(ROW.encode()), CLOSE], client=[_in_text(ENV)]))
+    assert get.pieces == [ENV.encode()]
+    assert state.made == [(PRESENTED, "env-variable", "request.frame")]
+
+
+def test_the_switch_off_or_both_detectors_off_leave_a_socket_as_it_is(state):
+    got = []
+
+    async def app(scope, receive, send):
+        got.append((receive, send))
+
+    async def receive():
+        return {"type": "websocket.connect"}
+
+    async def send(message):
+        pass
+
+    built = []
+
+    def get():
+        built.append(1)
+        return _scanner()
+
+    for turn in ("switch", "modes"):
+        if turn == "switch":
+            settings.response_tripwire = "off"
+        else:
+            settings.response_tripwire = "on"
+            state.modes.update({HIT: tripwire.OFF, PRESENTED: tripwire.OFF})
+        run_coroutine(rt.ResponseTripwireMiddleware(app, scanner=get)(dict(SOCKET_SCOPE, query_string=ROW.encode()),
+                                                                      receive, send))
+    assert got == [(receive, send), (receive, send)] and built == [] and state.made == []
 
 
 # --------------------------------------------------------------------------- its own faults
@@ -625,12 +786,53 @@ def test_a_stream_whose_read_fails_goes_out_as_it_came_and_is_read_no_further(st
     assert rt.FAULTS == Counter({"read": 1}) and state.alerts == [("read", "ValueError")]
 
 
+def test_a_socket_whose_frames_cannot_be_read_passes_as_it_came_and_its_alert_goes_out_at_once(state):
+    broken = _Broken()
+    scenario = Socket("broken", [ACCEPT, _text(ROW), ("in",), _text(ROW), CLOSE], client=[_in_text("hello")])
+    assert drive(lambda app: filtered(app, get=lambda: broken), scenario) == drive(innermost, scenario)
+    assert broken.reads == 2 and state.made == []   # one read of a frame sent, one of a frame received
+    assert rt.FAULTS == Counter({"read": 1, "request": 1})
+    assert state.alerts == [("read", "ValueError"), ("request", "ValueError")]
+
+
+def test_a_socket_whose_decoys_cannot_be_derived_passes_as_it_came_with_one_alert(state):
+    def underived():
+        raise tripwire_canary.DecoyKeyUnavailable("no key")
+
+    scenario = Socket("underived", [ACCEPT, _text(ROW), ("in",), _text(ROW), CLOSE], client=[_in_text(ENV)],
+                      query=f"q={FILE_VALUE}".encode())
+    assert drive(lambda app: filtered(app, get=underived), scenario) == drive(innermost, scenario)
+    assert state.made == [] and rt.FAULTS == Counter({"derive": 1})
+    assert state.alerts == [("derive", "DecoyKeyUnavailable")]
+
+
+def test_a_socket_fault_is_alerted_while_the_socket_stays_open(state):
+    """The alert goes out with the frame that met the fault, not when the socket ends, hours later perhaps."""
+    alerted_before_next = []
+
+    async def app(scope, receive, send):
+        await send(ACCEPT)
+        await send(_text(ROW))
+        alerted_before_next.append(list(state.alerts))
+        await send(CLOSE)
+
+    async def receive():
+        return {"type": "websocket.connect"}
+
+    async def send(message):
+        pass
+
+    run_coroutine(rt.ResponseTripwireMiddleware(app, scanner=lambda: _Broken())(SOCKET_SCOPE, receive, send))
+    assert alerted_before_next == [[("read", "ValueError")]]
+
+
 # --------------------------------------------------------------------------- where compression sits
 
 def test_nothing_inside_the_filter_compresses_and_the_vault_sets_no_content_encoding():
-    """A compressed body hides a value: the vault compresses nothing itself, and the only layer inside the filter is
-    the body limit."""
+    """A compressed body hides a value: the vault compresses nothing itself, the only layer inside the filter is the
+    body limit, and the WebSocket server's per-message compression is off (and would work below the filter)."""
     from app.api import api_server
+    from app.core import websocket_guard
     from app.core.body_limit import BodyLimitMiddleware
     classes = [m.cls for m in api_server.app.user_middleware]
     inside = classes[classes.index(rt.ResponseTripwireMiddleware) + 1:]
@@ -640,7 +842,66 @@ def test_nothing_inside_the_filter_compresses_and_the_vault_sets_no_content_enco
     sources = {p.relative_to(ROOT).as_posix() for p in (ROOT / "app").rglob("*.py")
                if setting.search(p.read_text(encoding="utf-8"))}
     assert sources == {"app/core/response_tripwire.py"}
+    assert websocket_guard.server_options()["ws_per_message_deflate"] is False
     assert "Where compression sits" in rt.__doc__ and "content-encoding" in rt.__doc__
+
+
+def test_two_reads_of_one_stream_take_turns():
+    """A socket's frames may be sent from two tasks, and a large one is read in a worker thread: one Stream's reads take
+    turns, so each reads after the whole of the one before it."""
+    entered, release = threading.Event(), threading.Event()
+    order = []
+
+    class Slow:
+        def scan(self, chunk, tail=b""):
+            order.append(chunk)
+            if chunk == b"first":
+                entered.set()
+                release.wait(5)
+            return None
+
+        def carry(self, chunk, tail=b""):
+            return chunk[-3:]
+
+    stream = rt.Stream([("decoy", Slow())])
+    first = threading.Thread(target=stream.read, args=([b"first"],))
+    first.start()
+    assert entered.wait(5)
+    second = threading.Thread(target=stream.read, args=([b"second"],))
+    second.start()
+    second.join(0.3)
+    waited = second.is_alive()
+    release.set()
+    first.join(5)
+    second.join(5)
+    assert waited and order == [b"first", b"second"]
+
+
+def test_a_sockets_frames_from_two_tasks_are_read_in_the_order_they_go_out(state):
+    """A large frame is read in a worker thread; a frame another task sends meanwhile waits its turn, so the frames
+    are read in the order they go out, and nothing is read on the event loop while the worker holds the read."""
+    get = Recording()
+    large, small = b"L" * (rt.ON_LOOP_BYTES + 1), b"small"
+    out = []
+
+    async def app(scope, receive, send):
+        await send(ACCEPT)
+
+        async def other():
+            await asyncio.sleep(0)
+            await send(_bytes(small))
+
+        await asyncio.gather(send(_bytes(large)), other())
+        await send(CLOSE)
+
+    async def receive():
+        return {"type": "websocket.connect"}
+
+    async def send(message):
+        out.append(message.get("bytes"))
+
+    run_coroutine(rt.ResponseTripwireMiddleware(app, scanner=lambda: get)(SOCKET_SCOPE, receive, send))
+    assert get.pieces == [large, small] and out == [None, large, small, None]
 
 
 def test_a_stream_followed_by_trailers_is_read_up_to_them_and_counted(state):
