@@ -243,8 +243,11 @@ def test_the_scenarios_hold_the_decoys_the_filter_is_to_find():
 
 HIT, PRESENTED = response_tripwire.RESPONSE_HIT_ID, response_tripwire.PRESENTED_ID
 # What the filter finds in each scenario, in observe mode: (detector, decoy, where). A scenario not named finds nothing:
-# a stream and a body over the cap are not read, an exempt download's bytes are not read, and the rest hold no decoy.
+# an exempt download's bytes are not read, and the rest hold no decoy. A stream and a body over the cap are read as
+# they pass (tests/test_response_tripwire_streams.py).
 FOUND = {
+    "a-stream": {(HIT, "database-row", "response.stream")},
+    "over-the-cap": {(HIT, "storage-file", "response.stream")},
     "a-listing-holds-a-decoy-raw": {(HIT, "database-row", "response.body")},
     "a-page-holds-a-decoy-in-base64-in-two-pieces": {(HIT, "env-variable", "response.body")},
     "an-error-holds-a-decoy-in-hex": {(HIT, "storage-file", "response.body")},

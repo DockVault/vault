@@ -660,7 +660,7 @@ class Settings(BaseSettings):
     # The response filter (app/core/response_tripwire.py), which reads each response and request for the decoys'
     # values: off stops it whatever the detectors' modes say (read from here, never from the database, so it works
     # when the settings table cannot be read); on (the default) lets it run. RESPONSE_TRIPWIRE_MAX_BODY_MB (1-64) is
-    # the largest response body it holds and reads; a larger one goes out unread.
+    # the largest response body it holds and reads whole; a larger one is read piece by piece as it goes out.
     response_tripwire: str = Field(default="on")
     response_tripwire_max_body_mb: int = Field(default=4, ge=1, le=64)
 

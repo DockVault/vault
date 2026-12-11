@@ -13,14 +13,20 @@ What it reads:
   its body are held until the body is whole, the body is read once, and every message then goes out as it came, in
   the same order, the same objects. A body of more than ON_LOOP_BYTES is read in a worker thread, not on the event
   loop.
-- Not read, and let out as it comes: a response that declares no length (a stream: an export, a log), one that
-  declares more than the cap, one sent with a content-encoding, and one whose application sent more than it declared
-  or a message other than its body. Each is counted in UNREAD by why.
+- A response that is not held, read as it passes: one that declares no length (a stream: the Activity page's export,
+  a case's export), one that declares more than the cap, and one whose application sends more than the cap (what was
+  held is read, then the rest as it comes). Each piece is read after the end of the pieces before it (each decoy's
+  tail, the longest of its needles less one byte), so a value cut between two pieces is found, and then goes on as it
+  came. A piece of more than ON_LOOP_BYTES is read in a worker thread. Each is counted in STREAMED by why.
+- Not read, and let out as it comes: a response sent with a content-encoding (see "Where compression sits" below),
+  and a message other than the body (trailers, a path to send) with what was held before it. Each is counted in
+  UNREAD by why.
 - The request, for the abuse guard: its path, its query, its headers and the first REQUEST_BODY_READ bytes of its
   body as the application reads it.
-- Not the successful responses (2xx) of a route of EXEMPT: each entry names the methods, the route and why those
-  responses are not read. The route's other responses (a refusal, an error) and its requests are read all the same,
-  and every other route is read, so a new route is read until someone writes an exemption with its reason.
+- Not the successful responses (2xx) of a route of EXEMPT, held or streamed: each entry names the methods, the route
+  and why those responses are not read. The route's other responses (a refusal, an error) and its requests are read
+  all the same, and every other route is read, so a new route is read until someone writes an exemption with its
+  reason.
 
 What it does, by each detector's mode (tripwire.mode; off, or observe, the default):
 
@@ -31,8 +37,11 @@ What it does, by each detector's mode (tripwire.mode; off, or observe, the defau
   nothing to them. Someone who learned a value cannot make the vault report a leak by having it echoed back;
 - either detector off: none of its detections; both off, or the switch off (below): nothing is read.
 
-In observe mode every response goes out unchanged; this release has no other mode. The detections are sent (emit,
-app/core/tripwire.py) after the response has gone out, in a worker thread.
+In observe mode every response goes out unchanged; this release has no other mode. The detections of a held response
+are sent (emit, app/core/tripwire.py) after it has gone out, in a worker thread. A decoy found in a piece read as it
+passes is sent at once, in a worker thread, before that piece goes on: a stream may stop at any piece (the client
+gone, the application failing), and what went out before is a leak whether or not the rest follows. Each decoy is
+told once a response.
 
 The filter never fails a request because of its own fault: a fault (reading the modes, deriving the decoys, reading
 a response or a request, sending a detection) lets the response go out unchanged, is counted in FAULTS by its stage,
@@ -42,6 +51,13 @@ was, after whatever the filter held of its response has gone out.
 
 RESPONSE_TRIPWIRE=off in .env turns the filter off whatever the modes say: it reads nothing and holds nothing. It is
 read from the deployment's settings, not from the database, so it works when the settings table cannot be read.
+
+Where compression sits. A compressed body hides a value, so where compression happens decides what the filter sees.
+The vault compresses nothing itself: no layer of the application compresses a response or sets its content-encoding,
+and the only layer inside the filter is the body limit (app/core/body_limit.py), which never changes a response's
+body. A layer added outside the filter, or a reverse proxy in front of the vault, compresses what the filter has
+already read. A response that reaches the filter with a content-encoding is let out unread and counted.
+tests/test_response_tripwire_streams.py holds the application to this.
 
 What the filter cannot catch: a value sent by another way than this server's responses (a request the server makes,
 the SFTP data channel), a value encoded to hide it (a cipher, compression, a value cut across responses), and a read
@@ -86,8 +102,9 @@ MAX_BODY_MB_DEFAULT, MAX_BODY_MB_LOW, MAX_BODY_MB_HIGH = 4, 1, 64
 # The switch's values (RESPONSE_TRIPWIRE).
 ON, OFF = "on", "off"
 
-# Where a decoy was found, as a detection's event.
-IN_RESPONSE = "response.body"
+# Where a decoy was found, as a detection's event: a held response's body, a piece of a response read as it passed;
+# the request's path, query, headers or body.
+IN_RESPONSE, IN_STREAM = "response.body", "response.stream"
 IN_PATH, IN_QUERY, IN_HEADERS, IN_BODY = "request.path", "request.query", "request.headers", "request.body"
 
 # The security alert a fault raises (at most once a cool-down for each stage, from each process).
@@ -152,6 +169,35 @@ def exemption_for(method: str, path: str) -> Optional[Exemption]:
 
 # --------------------------------------------------------------------------- the decoys looked for
 
+class Stream:
+    """One body read a piece at a time, in order. Each decoy's matcher keeps the end of what it read before (its tail),
+    so a value cut between two pieces is found in the piece where it ends; a decoy found is not looked for again."""
+
+    def __init__(self, matchers: Sequence[Tuple[str, object]]):
+        self._matchers = tuple(matchers)
+        self._tails: Dict[str, bytes] = {decoy_id: b"" for decoy_id, _matcher in self._matchers}
+        self.found: Dict[str, str] = {}
+
+    def __repr__(self) -> str:
+        return f"Stream({len(self._matchers)} decoys, {len(self.found)} found)"
+
+    def read(self, pieces: Sequence) -> Dict[str, str]:
+        """decoy id -> the encoding it was found in, for each decoy first found in ``pieces``, the next parts of the
+        body in order."""
+        new: Dict[str, str] = {}
+        for piece in pieces:
+            for decoy_id, matcher in self._matchers:
+                if decoy_id in self.found:
+                    continue
+                tail = self._tails[decoy_id]
+                hit = matcher.scan(piece, tail)
+                if hit is not None:
+                    self.found[decoy_id] = new[decoy_id] = hit.encoding
+                else:
+                    self._tails[decoy_id] = matcher.carry(piece, tail)
+        return new
+
+
 class Scanner:
     """The decoys' matchers, one per decoy, so that a body holding two is found holding both."""
 
@@ -161,19 +207,14 @@ class Scanner:
     def __repr__(self) -> str:
         return f"Scanner({len(self._matchers)} decoys)"
 
+    def stream(self) -> Stream:
+        """A body to read a piece at a time (Stream)."""
+        return Stream(self._matchers)
+
     def find(self, pieces: Sequence) -> Dict[str, str]:
         """decoy id -> the encoding it was first found in, for every decoy found in ``pieces``, the parts of one body
         in order (a value cut between two parts is found)."""
-        found: Dict[str, str] = {}
-        for decoy_id, matcher in self._matchers:
-            tail = b""
-            for piece in pieces:
-                hit = matcher.scan(piece, tail)
-                if hit is not None:
-                    found[decoy_id] = hit.encoding
-                    break
-                tail = matcher.carry(piece, tail)
-        return found
+        return self.stream().read(pieces)
 
 
 def build_scanner(secret: Optional[str] = None) -> Scanner:
@@ -237,9 +278,10 @@ def max_body_bytes() -> int:
 # --------------------------------------------------------------------------- what went wrong
 
 _counts_lock = threading.Lock()
-# Faults of the filter by stage; responses not read by why.
+# Faults of the filter by stage; responses not read by why; responses read as they passed, not held, by why.
 FAULTS: Counter = Counter()
 UNREAD: Counter = Counter()
+STREAMED: Counter = Counter()
 _STAGE_WORDS = {"start": "deciding what to read", "derive": "deriving the decoys' values",
                 "read": "reading a response", "release": "letting a held response out",
                 "request": "reading a request", "report": "sending a detection"}
@@ -334,10 +376,11 @@ class Detection(NamedTuple):
 
 
 def detections(found_in_response: Mapping[str, str], presented: Mapping[str, str], *, scope, status: Optional[int],
-               response_mode: str, presented_mode: str, address: Optional[str]) -> List[Detection]:
+               response_mode: str, presented_mode: str, address: Optional[str],
+               hit_event: str = IN_RESPONSE) -> List[Detection]:
     """What a request and its response make: a detection of decoy_presented for each decoy the request sent (where
-    it first was), and one of response_hit for each decoy the response holds that the request did not send; each
-    only when its detector observes."""
+    it first was), and one of response_hit (its event ``hit_event``) for each decoy the response holds that the
+    request did not send; each only when its detector observes."""
     common: Dict[str, object] = {}
     for field, value in (("route", _route_of(scope)), ("method", _kept("method", scope.get("method"))),
                          ("status", _kept("status", status)), ("client_ip", address)):
@@ -353,7 +396,7 @@ def detections(found_in_response: Mapping[str, str], presented: Mapping[str, str
         for decoy_id in found_in_response:
             if decoy_id not in presented and _kept("decoy_id", decoy_id) is not None:
                 out.append(Detection(RESPONSE_HIT_ID, SEVERITY[RESPONSE_HIT_ID],
-                                     dict(common, decoy_id=decoy_id, event=IN_RESPONSE)))
+                                     dict(common, decoy_id=decoy_id, event=hit_event)))
     return out
 
 
@@ -376,6 +419,13 @@ def report(found: Sequence[Detection], faults: Sequence[Tuple[str, str]]) -> Non
 async def _off_loop(fn: Callable, *args):
     from starlette.concurrency import run_in_threadpool
     return await run_in_threadpool(fn, *args)
+
+
+async def _read_on(reader: Stream, pieces: Sequence) -> Dict[str, str]:
+    """reader.read(pieces): in a worker thread when they hold more than ON_LOOP_BYTES, else on the event loop."""
+    if sum(len(piece) for piece in pieces) > ON_LOOP_BYTES:
+        return await _off_loop(reader.read, list(pieces))
+    return reader.read(pieces)
 
 
 # --------------------------------------------------------------------------- the request
@@ -404,6 +454,11 @@ def presented_in(found: Scanner, scope, body: bytes) -> Dict[str, str]:
 # --------------------------------------------------------------------------- the middleware
 
 _INIT, _HOLDING, _PASSING, _SENT = "init", "holding", "passing", "sent"
+# Read as it passes, not held.
+_STREAMING = "streaming"
+# Why a response is read as it passes rather than held: it declares no length (or one that is no number), or more
+# than the cap.
+READ_PASSING = frozenset({"stream", "over_cap"})
 
 
 def _header(headers: Iterable, name: bytes) -> Optional[bytes]:
@@ -430,6 +485,8 @@ class _Cycle:
         self.faults: List[Tuple[str, str]] = []
         self.body_read = bytearray()
         self.unusable = False      # the scanner could not be had: nothing more is read
+        self.passing: Optional[Stream] = None   # the response read as it passes
+        self.passing_stopped = False            # a fault stopped that read
 
     def _scanner(self) -> Optional[Scanner]:
         if self.unusable:
@@ -439,6 +496,17 @@ class _Cycle:
         except Exception as exc:  # noqa: BLE001 - the filter's own fault: the response goes out unread
             self.unusable = True
             _note_fault("derive", exc, self.faults)
+            return None
+
+    def _new_stream(self, stage: str) -> Optional[Stream]:
+        """A Stream of the scanner, or None (a fault at ``stage`` when the scanner makes none)."""
+        found = self._scanner()
+        if found is None:
+            return None
+        try:
+            return found.stream()
+        except Exception as exc:  # noqa: BLE001
+            _note_fault(stage, exc, self.faults)
             return None
 
     async def receive(self):
@@ -486,9 +554,22 @@ class _Cycle:
                 self.held.append(message)
                 self.state = _HOLDING
                 return
-            if why != "mode":
-                _count(UNREAD, why)
-            self.state = _PASSING
+            if why in READ_PASSING:
+                _count(STREAMED, why)
+                self.state = _STREAMING
+            else:
+                if why != "mode":
+                    _count(UNREAD, why)
+                self.state = _PASSING
+            await self._send(message)
+            return
+        if self.state == _STREAMING:
+            if kind == "http.response.body":
+                await self._read_passing([message.get("body") or b""])
+            else:
+                # A message other than the body (trailers, a path to send): it, and anything after it, unread.
+                _count(UNREAD, "other")
+                self.state = _PASSING
             await self._send(message)
             return
         if self.state != _HOLDING:
@@ -499,9 +580,11 @@ class _Cycle:
             self.size += len(body)
             self.held.append(message)
             if self.size > self.cap:
-                _count(UNREAD, "overflow")
+                # It grew past the cap: what is held is read and let out, and the rest is read as it passes.
+                _count(STREAMED, "overflow")
+                self.state = _STREAMING
+                await self._read_passing([m.get("body") or b"" for m in self.held[1:]])
                 await self.release()
-                self.state = _PASSING
                 return
             if not message.get("more_body", False):
                 await self._read_held()
@@ -527,6 +610,49 @@ class _Cycle:
         except Exception as exc:  # noqa: BLE001 - the filter's own fault: the response goes out as it came
             self.found = {}
             _note_fault("read", exc, self.faults)
+
+    async def _read_passing(self, pieces: List[bytes]) -> None:
+        """Read the next pieces of a response that is not held, after those before them; a decoy first found in them
+        is told now (_tell_now), before they go on. A fault stops the read of this response: the rest goes out
+        unread."""
+        if self.passing_stopped:
+            return
+        if self.passing is None:
+            self.passing = self._new_stream("read")
+            if self.passing is None:
+                self.passing_stopped = True
+                return
+        try:
+            new = await _read_on(self.passing, pieces)
+        except Exception as exc:  # noqa: BLE001 - the filter's own fault: the response goes on as it comes
+            self.passing_stopped = True
+            _note_fault("read", exc, self.faults)
+            return
+        if new:
+            await self._tell_now(new)
+
+    async def _tell_now(self, new: Mapping[str, str]) -> None:
+        """Send the detections of the decoys ``new``, just found in a piece read as it passes, before it goes on: the
+        request read so far tells a value it sent (presented, told when it ends) from one the response leaked."""
+        presented: Dict[str, str] = {}
+        found = self._scanner()
+        if found is not None:
+            try:
+                presented = presented_in(found, self.scope, bytes(self.body_read))
+            except Exception as exc:  # noqa: BLE001
+                _note_fault("request", exc, self.faults)
+        made: List[Detection] = []
+        try:
+            made = detections(new, presented, scope=self.scope, status=self.status,
+                              response_mode=self.response_mode, presented_mode=tripwire.OFF,
+                              address=_client_address(), hit_event=IN_STREAM)
+        except Exception as exc:  # noqa: BLE001
+            _note_fault("report", exc, self.faults)
+        if made:
+            try:
+                await _off_loop(report, list(made), [])
+            except Exception as exc:  # noqa: BLE001 - a worker thread that could not be had
+                _note_fault("report", exc, self.faults)
 
     async def release(self) -> None:
         """Let out every message held, in order, as it came."""

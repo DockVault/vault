@@ -940,8 +940,11 @@ Detection:
 - The response filter reads each response of the web server, and the request it answers (its path, query, headers
   and the first 64 KiB of its body), for the decoys' values before the response goes out, and keeps nothing of
   either: a value it finds is a detection as above (`tripwire_response_hit`, or `tripwire_decoy_presented` when the
-  request sent it), naming the decoy's id, never the value. It does not read a stored file's bytes (a download, a
-  preview, a public link's download, a file shown in a compliance case), a stream or a body larger than
-  `RESPONSE_TRIPWIRE_MAX_BODY_MB` (4 by default), and `RESPONSE_TRIPWIRE=off` stops it. A fault of its own lets
+  request sent it), naming the decoy's id, never the value. A stream, or a body larger than
+  `RESPONSE_TRIPWIRE_MAX_BODY_MB` (4 by default), it reads piece by piece as it goes out, keeping only the last
+  bytes of each piece (one fewer than the longest form of a decoy's value) to find a value cut between two, and
+  nothing once the response ends. It does not read a stored file's bytes (a download, a preview, a public link's
+  download, a file shown in a compliance case), a compressed response or a WebSocket's frames, and
+  `RESPONSE_TRIPWIRE=off` stops it. A fault of its own lets
   the response out unchanged, writes a `[tripwire]` line naming the stage and the error's type, and raises a
   security alert, `response_filter_fault`, with the same and a count; no request's or response's content.

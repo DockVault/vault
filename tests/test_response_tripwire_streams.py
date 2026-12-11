@@ -2,19 +2,27 @@
 
 A response that declares no length (a stream: the Activity page's export, a case's export), one that declares more
 than the cap, and one that grows past the cap are not held: each piece is read as it passes, after the end of the
-pieces before it, so a value cut between two pieces is found, and then goes on unchanged. A WebSocket's frames are
-read the same way, those the server sends for a leak, those the client sends (the first 64 KiB) for the abuse guard.
+pieces before it, so a value cut between two pieces is found, and then goes on unchanged. The WebSocket scenarios are
+captured here too; their frames are let out unread.
 
 The responses and frames below were captured once, from the code before the filter read them, as they left the
 innermost layer (BodyLimitMiddleware) around a stand-in application: every message the application sent and every
-message it received, in order. tests/fixtures/response-tripwire/stream-outputs.json holds them. The decoys' values
-are derived from a key made for the test (SECRET), never from a real one.
+message it received, in order. tests/fixtures/response-tripwire/stream-outputs.json holds them. With the filter
+outside that layer, in observe mode, each must still pass exactly as captured; FOUND is what the filter finds in each.
+Then: a value cut at every place between two pieces, found once; the routes whose streams are not read; a detection
+told before the piece that held it goes on; the read of large pieces off the event loop; the filter's own faults; and
+where compression sits. The decoys' values are derived from a key made for
+the test (SECRET), never from a real one.
 """
 import base64
 import hashlib
 import json
+import re
+import threading
 import uuid
+from collections import Counter
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -23,7 +31,8 @@ from _bare_api_env import set_bare_api_env
 
 set_bare_api_env()
 
-from app.core import tripwire_canary  # noqa: E402
+from app.core import response_tripwire as rt, tripwire, tripwire_canary  # noqa: E402
+from app.core.config import settings  # noqa: E402
 from test_response_tripwire_frozen import SECRET, innermost, token  # noqa: E402
 
 pytestmark = pytest.mark.unit
@@ -343,3 +352,303 @@ def test_the_scenarios_hold_the_decoys_the_filter_is_to_find():
     names = [s.name for s in scenarios()]
     assert len(names) == len(set(names)) == len(frozen())
     assert uuid.UUID(VAULT) and uuid.UUID(FILE) and uuid.UUID(CASE) and uuid.UUID(EXPORT)
+
+
+# --------------------------------------------------------------------------- the filter around the same layer
+
+HIT, PRESENTED = rt.RESPONSE_HIT_ID, rt.PRESENTED_ID
+ENV, ROW, FILE_VALUE = token("env-variable"), token("database-row"), token("storage-file")
+# What the filter finds in each scenario, in observe mode: (detector, decoy, where). A scenario not named finds nothing:
+# an exempt route's file bytes, an encoded stream and a WebSocket are not read, and the rest hold no decoy.
+FOUND = {
+    "an-export-holds-a-decoy-on-one-line": {(HIT, "database-row", "response.stream")},
+    "an-export-cuts-a-decoy-between-two-pieces": {(HIT, "env-variable", "response.stream")},
+    "a-case-export-holds-a-decoy-in-base64-in-three-pieces": {(HIT, "storage-file", "response.stream")},
+    "a-stream-of-large-pieces": {(HIT, "storage-file", "response.stream")},
+    "a-body-that-outgrows-what-it-declared": {(HIT, "database-row", "response.stream")},
+    "a-body-over-the-cap-cut-at-a-decoy": {(HIT, "env-variable", "response.stream")},
+    "an-exempt-routes-refusal-streamed": {(HIT, "database-row", "response.stream")},
+    "a-stream-echoes-what-the-request-sent": {(PRESENTED, "database-row", "request.body")},
+    "a-decoy-in-the-query-and-in-the-stream": {(PRESENTED, "storage-file", "request.query")},
+    "a-stream-holds-two-decoys": {(HIT, "env-variable", "response.stream"), (HIT, "storage-file", "response.stream")},
+    # Told before the piece that held it went on, so the application's failure after it loses nothing.
+    "a-stream-stops-after-a-decoy-went-out": {(HIT, "database-row", "response.stream")},
+}
+# How each HTTP scenario is counted: (STREAMED, UNREAD). A socket is counted in neither.
+COUNTED = {
+    "a-body-that-outgrows-what-it-declared": ({"overflow": 1}, {}),
+    "a-body-over-the-cap-cut-at-a-decoy": ({"over_cap": 1}, {}),
+    "an-exempt-download-streamed": ({}, {"exempt": 1}),
+    "an-exempt-range": ({}, {"exempt": 1}),
+    "an-encoded-stream": ({}, {"encoded": 1}),
+}
+_SCANNER = []
+
+
+def _scanner():
+    if not _SCANNER:
+        _SCANNER.append(rt.build_scanner(SECRET))
+    return _SCANNER[0]
+
+
+def filtered(app, get=_scanner):
+    """The filter, as the application installs it: right outside the innermost layer, with the decoys of SECRET."""
+    return rt.ResponseTripwireMiddleware(innermost(app), scanner=get)
+
+
+@pytest.fixture
+def state(monkeypatch):
+    """Both detectors in observe mode (``modes`` changes them), the switch on at 4 MiB; each detection recorded in
+    ``made`` as (detector, decoy, where), with its evidence in ``evidence``, and each fault's alert in ``alerts``; the
+    counts start at zero."""
+    modes = {HIT: tripwire.OBSERVE, PRESENTED: tripwire.OBSERVE}
+    made, evidence, alerts = [], [], []
+
+    def emit(detector_id, severity, kept):
+        made.append((detector_id, kept["decoy_id"], kept["event"]))
+        evidence.append((detector_id, severity, dict(kept)))
+
+    monkeypatch.setattr(tripwire, "mode", lambda detector_id: modes[detector_id])
+    monkeypatch.setattr(tripwire, "emit", emit)
+    monkeypatch.setattr(rt, "raise_fault_alert", lambda stage, error: alerts.append((stage, error)))
+    for name in ("FAULTS", "UNREAD", "STREAMED"):
+        monkeypatch.setattr(rt, name, Counter())
+    monkeypatch.setattr(rt, "_last_alert", {})
+    monkeypatch.setattr(settings, "response_tripwire", "on", raising=False)
+    monkeypatch.setattr(settings, "response_tripwire_max_body_mb", 4, raising=False)
+    return SimpleNamespace(modes=modes, made=made, evidence=evidence, alerts=alerts)
+
+
+@pytest.mark.parametrize("scenario", scenarios(), ids=lambda s: s.name)
+def test_in_observe_mode_each_stream_and_frame_passes_as_it_did_before_the_filter(state, scenario):
+    assert drive(filtered, scenario) == frozen()[scenario.name]
+    assert set(state.made) == FOUND.get(scenario.name, set()) and len(state.made) == len(set(state.made))
+    assert state.alerts == [] and not rt.FAULTS
+    streamed, unread = COUNTED.get(scenario.name, ({"stream": 1} if scenario.kind == "http" else {}, {}))
+    assert (dict(rt.STREAMED), dict(rt.UNREAD)) == (streamed, unread)
+
+
+def test_found_and_counted_name_only_scenarios_that_exist():
+    names = {s.name for s in scenarios()}
+    assert set(FOUND) <= names and set(COUNTED) <= names
+
+
+# --------------------------------------------------------------------------- a value cut anywhere
+
+def _bodies(value):
+    """Bodies that hold ``value``: raw in JSON, in base64 at each of the three places a group can start, in hex and
+    in upper case."""
+    data = value.encode()
+    return [b'{"v": "' + data + b'"}'] + [b"<p>" + base64.b64encode(b"ab"[:n] + data) + b"</p>" for n in range(3)] + [
+        b"x=" + data.hex().encode() + b";", b"<" + data.upper() + b">"]
+
+
+def _read_apart(pieces):
+    """What a Stream finds reading ``pieces`` one call at a time: decoy id -> the number of calls that found it."""
+    stream = _scanner().stream()
+    calls = Counter()
+    for piece in pieces:
+        calls.update(list(stream.read([piece])))
+    return calls
+
+
+def test_a_value_cut_anywhere_between_pieces_read_apart_is_found_once():
+    for decoy_id, value in (("env-variable", ENV), ("database-row", ROW), ("storage-file", FILE_VALUE)):
+        for body in _bodies(value):
+            for cut in range(len(body) + 1):
+                assert _read_apart([body[:cut], body[cut:]]) == {decoy_id: 1}, (decoy_id, body, cut)
+            for a in range(0, len(body) + 1, 3):
+                for b in range(a, len(body) + 1, 4):
+                    assert _read_apart([body[:a], body[a:b], body[b:]]) == {decoy_id: 1}, (decoy_id, a, b)
+            # One byte at a time: the value is carried across as many pieces as it has bytes.
+            assert _read_apart([body[i:i + 1] for i in range(len(body))]) == {decoy_id: 1}
+        near = b'{"v": "' + value[:-1].encode() + b'"}'
+        for cut in range(len(near) + 1):
+            assert _read_apart([near[:cut], near[cut:]]) == {}
+
+
+def _stream_messages(pieces, status=200, headers=()):
+    return ([{"type": "http.response.start", "status": status, "headers": [(b"content-type", b"text/csv"),
+                                                                           *headers]}]
+            + [{"type": "http.response.body", "body": p, "more_body": True} for p in pieces]
+            + [{"type": "http.response.body", "body": b"", "more_body": False}])
+
+
+def test_through_the_filter_a_stream_cut_at_every_place_is_found_once_and_goes_out_as_it_came(state):
+    body = b'2026-12-11,note,' + ROW.encode() + b"\n"
+    for cut in range(len(body) + 1):
+        state.made.clear()
+        scenario = Http("cut", "GET", "/activity/export", _stream_messages([body[:cut], body[cut:]]))
+        plain = drive(innermost, scenario)
+        assert drive(filtered, scenario) == plain, cut
+        assert state.made == [(HIT, "database-row", "response.stream")], cut
+
+
+def test_a_decoy_is_told_once_a_response(state):
+    drive(filtered, Http("thrice", "GET", "/activity/export", _stream_messages([ROW.encode()] * 3)))
+    assert state.made == [(HIT, "database-row", "response.stream")]
+
+
+# --------------------------------------------------------------------------- what is read, and when
+
+class Recording:
+    """A scanner that records each piece it reads (and the thread it read it on), then reads it as SECRET's does."""
+
+    def __init__(self):
+        self.pieces, self.threads = [], []
+
+    def stream(self):
+        inner, outer = _scanner().stream(), self
+
+        class Recorded:
+            def read(self, pieces):
+                outer.pieces.extend(bytes(p) for p in pieces)
+                outer.threads.append(threading.get_ident())
+                return inner.read(pieces)
+        return Recorded()
+
+    def find(self, pieces):
+        return _scanner().find(pieces)
+
+
+def test_an_exempt_routes_stream_is_not_read_at_all_and_its_refusal_is(state):
+    get = Recording()
+    download = f"/vaults/{VAULT}/files/{FILE}/download"
+    drive(lambda app: filtered(app, get=lambda: get),
+          Http("exempt", "GET", download, _stream_messages([b"bytes ", ROW.encode()])))
+    assert get.pieces == [] and state.made == [] and rt.UNREAD == Counter({"exempt": 1})
+    drive(lambda app: filtered(app, get=lambda: get),
+          Http("refused", "GET", download, _stream_messages([b"Not found ", ROW.encode()], status=404)))
+    assert b"".join(get.pieces) == b"Not found " + ROW.encode()
+    assert state.made == [(HIT, "database-row", "response.stream")]
+
+
+def test_a_large_piece_is_read_off_the_event_loop_and_a_small_one_on_it(state):
+    get = Recording()
+    loop_thread = []
+
+    async def app(scope, receive, send):
+        loop_thread.append(threading.get_ident())
+        for message in _stream_messages([b"s" * 10, b"l" * (rt.ON_LOOP_BYTES + 1), ROW.encode()]):
+            await send(message)
+
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    run_coroutine(rt.ResponseTripwireMiddleware(app, scanner=lambda: get)(
+        {"type": "http", "method": "GET", "path": "/activity/export", "headers": []}, receive, send))
+    small, large, last, end = get.threads
+    assert small == last == end == loop_thread[0] and large != loop_thread[0]
+    assert state.made == [(HIT, "database-row", "response.stream")]
+
+
+def _ordered(app_messages, *, scope, fail_on=None):
+    """Run ``app_messages`` through the filter; each message sent and each detection told is written into one log,
+    in the order they happen. ``fail_on`` makes the client's side fail (OSError) when a message holding it is sent."""
+    log = []
+
+    async def app(scope, receive, send):
+        for message in app_messages:
+            await send(message)
+
+    async def send(message):
+        data = message.get("body") or message.get("bytes") or (message.get("text") or "").encode()
+        if fail_on is not None and fail_on in data:
+            raise OSError("the client is gone")
+        log.append(("sent", message["type"], data))
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def run():
+        await rt.ResponseTripwireMiddleware(app, scanner=_scanner)(scope, receive, send)
+
+    told = tripwire.emit
+
+    def emit(detector_id, severity, kept):
+        log.append(("told", detector_id, kept["decoy_id"]))
+        told(detector_id, severity, kept)
+
+    return log, emit, run
+
+
+HTTP_SCOPE = {"type": "http", "method": "GET", "path": "/activity/export", "headers": []}
+
+
+def test_a_decoy_in_a_piece_is_told_before_it_goes_on(state, monkeypatch):
+    log, emit, run = _ordered(_stream_messages([b"a,b\n", ROW.encode() + b"\n"]), scope=HTTP_SCOPE)
+    monkeypatch.setattr(tripwire, "emit", emit)
+    run_coroutine(run())
+    assert [entry[0] for entry in log] == ["sent", "sent", "told", "sent", "sent"]
+    assert log[3] == ("sent", "http.response.body", ROW.encode() + b"\n")
+
+
+def test_a_client_gone_as_the_piece_holding_a_decoy_goes_out_loses_nothing(state, monkeypatch):
+    log, emit, run = _ordered(_stream_messages([b"a,b\n", ROW.encode()]), scope=HTTP_SCOPE, fail_on=ROW.encode())
+    monkeypatch.setattr(tripwire, "emit", emit)
+    with pytest.raises(OSError):
+        run_coroutine(run())
+    assert ("told", HIT, "database-row") in log and state.made == [(HIT, "database-row", "response.stream")]
+
+
+# --------------------------------------------------------------------------- its own faults
+
+class _Broken:
+    """A scanner whose stream cannot read: each read raises; a whole body is read as SECRET's is."""
+
+    def __init__(self):
+        self.reads = 0
+
+    def stream(self):
+        outer = self
+
+        class Failing:
+            def read(self, pieces):
+                outer.reads += 1
+                raise ValueError("the read failed")
+        return Failing()
+
+    def find(self, pieces):
+        return _scanner().find(pieces)
+
+
+def test_a_stream_whose_read_fails_goes_out_as_it_came_and_is_read_no_further(state):
+    broken = _Broken()
+    scenario = Http("broken", "GET", "/activity/export", _stream_messages([b"a", ROW.encode(), b"b"]))
+    assert drive(lambda app: filtered(app, get=lambda: broken), scenario) == drive(innermost, scenario)
+    assert broken.reads == 1 and state.made == []
+    assert rt.FAULTS == Counter({"read": 1}) and state.alerts == [("read", "ValueError")]
+
+
+# --------------------------------------------------------------------------- where compression sits
+
+def test_nothing_inside_the_filter_compresses_and_the_vault_sets_no_content_encoding():
+    """A compressed body hides a value: the vault compresses nothing itself, and the only layer inside the filter is
+    the body limit."""
+    from app.api import api_server
+    from app.core.body_limit import BodyLimitMiddleware
+    classes = [m.cls for m in api_server.app.user_middleware]
+    inside = classes[classes.index(rt.ResponseTripwireMiddleware) + 1:]
+    assert inside == [BodyLimitMiddleware]
+    assert not [c for c in classes if re.search(r"gzip|brotli|zstd|deflate|compress", c.__name__, re.I)]
+    setting = re.compile(r"content[-_]encoding", re.I)
+    sources = {p.relative_to(ROOT).as_posix() for p in (ROOT / "app").rglob("*.py")
+               if setting.search(p.read_text(encoding="utf-8"))}
+    assert sources == {"app/core/response_tripwire.py"}
+    assert "Where compression sits" in rt.__doc__ and "content-encoding" in rt.__doc__
+
+
+def test_a_stream_followed_by_trailers_is_read_up_to_them_and_counted(state):
+    messages = ([{"type": "http.response.start", "status": 200, "headers": [], "trailers": True}]
+                + [{"type": "http.response.body", "body": ROW.encode(), "more_body": False},
+                   {"type": "http.response.trailers", "headers": [(b"x-note", FILE_VALUE.encode())],
+                    "more_trailers": False}])
+    scenario = Http("trailers", "GET", "/activity/export", messages)
+    assert drive(filtered, scenario) == drive(innermost, scenario)
+    assert state.made == [(HIT, "database-row", "response.stream")]
+    assert rt.STREAMED == Counter({"stream": 1}) and rt.UNREAD == Counter({"other": 1})

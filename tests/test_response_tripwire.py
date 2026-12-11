@@ -62,6 +62,7 @@ def state(monkeypatch):
     monkeypatch.setattr(rt, "raise_fault_alert", lambda stage, error: alerts.append((stage, error)))
     monkeypatch.setattr(rt, "FAULTS", Counter())
     monkeypatch.setattr(rt, "UNREAD", Counter())
+    monkeypatch.setattr(rt, "STREAMED", Counter())
     monkeypatch.setattr(rt, "_last_alert", {})
     monkeypatch.setattr(settings, "response_tripwire", "on", raising=False)
     monkeypatch.setattr(settings, "response_tripwire_max_body_mb", 4, raising=False)
@@ -187,10 +188,13 @@ def test_each_value_is_found_wherever_the_body_is_cut_and_a_near_miss_is_not():
         assert scanner().find([near]) == {} and scanner().find([b"", b""]) == {}
 
 
-def test_a_stream_is_not_read(state):
+def test_a_stream_is_read_as_it_passes(state):
     status, _h, data, _s = asgi(a_service(), "GET", "/stream")
     assert status == 200 and ROW.encode() in data
-    assert state.made == [] and rt.UNREAD == Counter({"stream": 1})
+    assert state.made == [(HIT, tripwire.CRITICAL, {"decoy_id": "database-row", "event": "response.stream",
+                                                    "route": "/stream", "method": "GET", "status": 200,
+                                                    "client_ip": ADDRESS})]
+    assert rt.STREAMED == Counter({"stream": 1}) and not rt.UNREAD
 
 
 # --------------------------------------------------------------------------- the routes not read
@@ -393,38 +397,54 @@ def test_a_response_is_held_until_its_body_is_whole_then_let_out_the_same_messag
     assert found(state) == {(HIT, "database-row", "response.body")}
 
 
-def test_a_body_at_the_cap_is_read_and_one_past_it_is_not(state):
+def test_a_body_at_the_cap_is_held_and_one_past_it_is_read_as_it_passes(state):
     settings.response_tripwire_max_body_mb = 1
     at = b"x" * (MiB - len(ROW)) + ROW.encode()
     _run(_stand_in(_response(at, pieces=4)))
-    assert found(state) == {(HIT, "database-row", "response.body")}
+    assert found(state) == {(HIT, "database-row", "response.body")} and not rt.STREAMED
     state.made.clear()
     past = at + b"y"
-    sent = _run(_stand_in(_response(past, pieces=4)))
-    assert state.made == [] and rt.UNREAD == Counter({"over_cap": 1})
-    assert b"".join(m.get("body", b"") for m in sent) == past
+    messages = _response(past, pieces=4)
+    sent = _run(_stand_in(messages))
+    assert found(state) == {(HIT, "database-row", "response.stream")}
+    assert rt.STREAMED == Counter({"over_cap": 1}) and not rt.UNREAD
+    assert len(sent) == len(messages) and all(a is b for a, b in zip(sent, messages))
 
 
-def test_a_body_that_outgrows_what_it_declared_past_the_cap_is_let_out_as_it_came_unread(state):
+@pytest.mark.parametrize("pieces", [
+    [ROW.encode() + b"z" * (MiB // 2), b"z" * MiB],          # the value in what was held
+    [b"z" * MiB, b"z" * 10, b"z" * MiB, ROW.encode()],        # after the piece that crossed the cap
+    [b"z" * MiB + ROW.encode()[:10], ROW.encode()[10:]],      # cut where the cap was crossed
+], ids=["held", "after", "cut"])
+def test_a_body_that_outgrows_what_it_declared_past_the_cap_is_read_as_it_passes(state, pieces):
+    """What was held when it grew past the cap is read, then the rest as it comes, after it."""
     settings.response_tripwire_max_body_mb = 1
-    body = ROW.encode() + b"z" * MiB
-    messages = _response(body, pieces=8, length=100)
+    messages = [{"type": "http.response.start", "status": 200, "headers": [(b"content-length", b"100")]}] + [
+        {"type": "http.response.body", "body": p, "more_body": i < len(pieces) - 1} for i, p in enumerate(pieces)]
     sent = _run(_stand_in(messages))
     assert len(sent) == len(messages) and all(a is b for a, b in zip(sent, messages))
-    assert state.made == [] and rt.UNREAD == Counter({"overflow": 1})
+    assert found(state) == {(HIT, "database-row", "response.stream")}
+    assert rt.STREAMED == Counter({"overflow": 1}) and not rt.UNREAD
 
 
-@pytest.mark.parametrize("headers, why", [
-    ([(b"content-type", b"text/csv")], "stream"),
-    ([(b"content-length", b"12"), (b"content-encoding", b"gzip")], "encoded"),
-    ([(b"content-length", b"twelve")], "stream"),
-])
-def test_a_response_it_cannot_read_whole_goes_out_unread_and_is_counted(state, headers, why):
+@pytest.mark.parametrize("headers", [[(b"content-type", b"text/csv")], [(b"content-length", b"twelve")]],
+                         ids=["no-length", "no-number"])
+def test_a_response_with_no_length_it_can_hold_is_read_as_it_passes_and_is_counted(state, headers):
     messages = [{"type": "http.response.start", "status": 200, "headers": headers},
                 {"type": "http.response.body", "body": ROW.encode(), "more_body": False}]
     sent = _run(_stand_in(messages))
     assert len(sent) == 2 and all(a is b for a, b in zip(sent, messages))
-    assert state.made == [] and rt.UNREAD == Counter({why: 1})
+    assert found(state) == {(HIT, "database-row", "response.stream")}
+    assert rt.STREAMED == Counter({"stream": 1}) and not rt.UNREAD
+
+
+def test_an_encoded_response_goes_out_unread_and_is_counted(state):
+    messages = [{"type": "http.response.start", "status": 200,
+                 "headers": [(b"content-length", b"32"), (b"content-encoding", b"gzip")]},
+                {"type": "http.response.body", "body": ROW.encode(), "more_body": False}]
+    sent = _run(_stand_in(messages))
+    assert len(sent) == 2 and all(a is b for a, b in zip(sent, messages))
+    assert state.made == [] and rt.UNREAD == Counter({"encoded": 1}) and not rt.STREAMED
 
 
 def test_a_message_other_than_the_body_lets_out_what_is_held_then_goes_out_itself(state):
@@ -698,11 +718,14 @@ def test_no_decoys_value_reaches_the_audit_log_its_export_the_alert_or_the_error
     app = a_service()
     asgi(app, "GET", "/notes/n")
     asgi(app, "GET", f"/notes/{ENV}")      # one value presented, and the note's own leaked again
+    asgi(app, "GET", "/stream")            # read as it passes, and told before its piece goes on
     rows = [r for r in _rows(wired["db"], AuditLog) if r.action in (tripwire.RESPONSE_HIT, tripwire.DECOY_PRESENTED)]
-    assert sorted(r.action for r in rows) == sorted([tripwire.RESPONSE_HIT] * 2 + [tripwire.DECOY_PRESENTED])
+    assert sorted(r.action for r in rows) == sorted([tripwire.RESPONSE_HIT] * 3 + [tripwire.DECOY_PRESENTED])
     hit = next(r for r in rows if r.action == tripwire.RESPONSE_HIT)
     assert hit.details["decoy_id"] == "database-row" and hit.details["route"] == "/notes/{note_id}"
     assert hit.ip_address == ADDRESS
+    streamed = [r for r in rows if r.details.get("event") == "response.stream"]
+    assert len(streamed) == 1 and streamed[0].details["route"] == "/stream" and streamed[0].ip_address == ADDRESS
 
     views = [activity_events.row_view(r) for r in rows]
     exported = b""

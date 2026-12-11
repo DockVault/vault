@@ -400,8 +400,8 @@ DECOY_ENV_KEY = "BACKUP_ENCRYPTION_KEY_OLD"
 DECOY_ENV_ID = "env-variable"
 DECOY_EPOCH = 1
 # The response filter (see .env.example, "Detection"): RESPONSE_TRIPWIRE (on, the default, or off) and the largest
-# response body it reads, RESPONSE_TRIPWIRE_MAX_BODY_MB. Setup asks for neither; each one the current .env sets is
-# kept, as written, across a fresh volume set, and an install that never set them is written without them.
+# response body it holds and reads whole, RESPONSE_TRIPWIRE_MAX_BODY_MB. Setup asks for neither; each one the current
+# .env sets is kept, as written, across a fresh volume set, and an install that never set them is written without them.
 RESPONSE_FILTER_ENV_KEYS = ("RESPONSE_TRIPWIRE", "RESPONSE_TRIPWIRE_MAX_BODY_MB")
 # A size as Docker reads it (a number, then k/m/g/t/p, optionally "i" and "b"; decimal units).
 _LOG_SIZE = re.compile(r"^(\d+(?:\.\d+)?) ?([kmgtp])?i?b?$", re.IGNORECASE)
