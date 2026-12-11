@@ -93,6 +93,22 @@ def test_the_captured_tokens_are_fernet_with_the_fixed_parts(frozen):
     assert sealed == 7
 
 
+def test_holding_the_writer_changes_its_time_and_iv_and_nothing_else():
+    """The installed library's own encrypt writes the token _encrypt_from_parts makes of that token's time and IV,
+    so HeldFernet, which calls _encrypt_from_parts with TIME and IV, writes what encrypt would at that time with that
+    IV; and it reads as the library does."""
+    key = outputs.KEY.encode("ascii")
+    fernet = Fernet(key)
+    for plaintext in (b"", b"x", "pässwort".encode("utf-8"), b"0123456789abcdef" * 3):
+        token = fernet.encrypt(plaintext)
+        raw = base64.urlsafe_b64decode(token)
+        assert fernet._encrypt_from_parts(plaintext, int.from_bytes(raw[1:9], "big"), raw[9:25]) == token
+    held = outputs.HeldFernet(key)
+    assert held.encrypt(b"x") == fernet._encrypt_from_parts(b"x", outputs.TIME, outputs.IV)
+    assert held.encrypt(b"x") == held.encrypt(b"x")
+    assert held.decrypt(fernet.encrypt(b"x")) == b"x"
+
+
 def test_the_captured_answers_cover_every_way_a_value_is_read(frozen):
     """Both readers: a token that opens, one that does not (lenient: the value itself; strict: refused), an empty
     value, and legacy plaintext; and every value of the AES-256-GCM format among them is kept apart."""

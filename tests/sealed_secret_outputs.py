@@ -7,8 +7,8 @@ before at-rest sealing) or ``decrypt_secret_strict`` (which refuses such a value
 
 ``capture()`` runs those three functions over fixed public inputs under a fixed deployment key:
 
-* the writer, with the clock and the random source Fernet draws from held to fixed values, so each token it
-  writes is fixed byte for byte;
+* the writer, with the time and IV of each Fernet token it writes held to fixed values (``HeldFernet``), so each
+  token it writes is fixed byte for byte;
 * both readers, over Fernet tokens (good, changed, truncated, under another key, with text around them) and
   over values that are not Fernet tokens (empty, legacy plaintext, and texts that come close to the
   AES-256-GCM sealed-secret format of ``docs/design/vault-sealed-secret-v1.md`` without being of it).
@@ -39,7 +39,6 @@ import types
 from pathlib import Path
 from unittest import mock
 
-from cryptography import fernet as fernet_module
 from cryptography.fernet import Fernet
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -198,14 +197,30 @@ def _answer(security, function, value) -> dict:
     return json.loads(distinct.pop()) if len(distinct) == 1 else {"by_purpose": answers}
 
 
+class HeldFernet:
+    """The library's Fernet, with the time and IV of each token it writes held to TIME and IV.
+
+    The library's ``encrypt`` is ``_encrypt_from_parts`` at the clock's time with 16 random bytes as the IV. From
+    cryptography 51 both are read inside its compiled code, where nothing can hold them, so ``encrypt`` here calls
+    ``_encrypt_from_parts`` with the fixed two. Every other call is the library's own."""
+
+    def __init__(self, key):
+        self._fernet = Fernet(key)
+
+    def encrypt(self, data: bytes) -> bytes:
+        return self._fernet._encrypt_from_parts(data, TIME, IV)
+
+    def __getattr__(self, name):
+        return getattr(self._fernet, name)
+
+
 @contextlib.contextmanager
 def _deployment(key: str):
-    """The security module, with ``key`` as the deployment key and Fernet's clock and random source fixed."""
+    """The security module, with ``key`` as the deployment key and the time and IV of each Fernet token fixed."""
     from app.core import security
     settings = types.SimpleNamespace(encryption_key=key)
     with mock.patch.object(security, "_runtime_settings", lambda: settings), \
-            mock.patch.object(fernet_module, "time", types.SimpleNamespace(time=lambda: TIME)), \
-            mock.patch.object(fernet_module, "os", types.SimpleNamespace(urandom=lambda n: IV[:n])):
+            mock.patch.object(security, "Fernet", HeldFernet):
         yield security
 
 
