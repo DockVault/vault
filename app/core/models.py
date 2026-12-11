@@ -2207,8 +2207,10 @@ class SystemFolder(Base):
 class Room(Base):
     """A secure room (app/core/rooms.py): a closed space where the deployment's people work with people from
     outside it. Its name is sealed at rest in ``enc_name`` (security.encrypt_chat_field, bound to this row).
-    ``state``: ``active``, or ``closed`` (read-only). ``closes_at``: when it closes by itself (None: when an admin
-    closes it). ``max_guests``: the most external members (and open invitations to externals) it takes, set by its
+    ``state``: ``active``, ``closed`` (read-only, and closed to people from outside) or ``erased`` (what it held
+    deleted: the row stays, with its name, dates and admins). ``closes_at``: when it closes by itself (None: when an
+    admin closes it). ``retention_days``: how long after closing it is erased (None: the deployment's longest, or
+    never while that has no limit). ``max_guests``: the most external members (and open invitations to externals) it takes, set by its
     admins within PLAN_MAX_GUESTS_PER_ROOM (None: the ceiling). A whole new table, created by create_all(), so it
     needs no lightweight-migration entry."""
     __tablename__ = 'rooms'
@@ -2220,12 +2222,14 @@ class Room(Base):
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
     closes_at = Column(DateTime, nullable=True)
     closed_at = Column(DateTime, nullable=True)
+    retention_days = Column(Integer, nullable=True)
+    erased_at = Column(DateTime, nullable=True)
     max_guests = Column(Integer, nullable=True)
     # Set by its admins: only a sign-in that used a second factor reaches the room. Nullable: NULL is off.
     require_second_factor = Column(Boolean, nullable=True, default=False)
 
     __table_args__ = (
-        CheckConstraint("state IN ('active', 'closed')", name='ck_room_state'),
+        CheckConstraint("state IN ('active', 'closed', 'erased')", name='ck_room_state'),
     )
 
 

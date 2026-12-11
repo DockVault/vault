@@ -1232,6 +1232,8 @@
                 added: `${who} added ${names}`,
                 removed: `${who} removed ${names}`,
                 left: `${who} left`,
+                room_closed: `${who} closed the room. Nothing more can be added to it.`,
+                room_taken_over: `${who}, an administrator of this vault, made themselves an admin of the room`,
             }[s.event] || 'The conversation changed';
             const line = el('div', 'chat-system', text);
             line.dataset.seq = String(m.seq || '');

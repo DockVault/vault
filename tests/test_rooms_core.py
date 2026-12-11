@@ -424,6 +424,7 @@ def test_a_closed_room_changes_nothing_but_one_may_still_leave(place):
     rid = _room(w)
     _allow(w, rid, "domain", "acme.example")
     _add(w, rid, w.ada, w.eve)
+    _add(w, rid, w.ada, w.bob)
     with w.factory() as db:
         room = db.get(m.Room, rid)
         room.state = R.CLOSED
@@ -432,15 +433,16 @@ def test_a_closed_room_changes_nothing_but_one_may_still_leave(place):
         ada = _me(db, w.ada)
         for call in (lambda: R.rename(db, ada, rid, "y"),
                      lambda: R.add_allow(db, ada, rid, "domain", "x.example"),
-                     lambda: R.add_member(db, ada, rid, w.bob),
+                     lambda: R.add_member(db, ada, rid, w.erin),
                      lambda: R.set_role(db, ada, rid, w.eve, role=R.MANAGER),
                      lambda: R.remove_member(db, ada, rid, w.eve),
                      lambda: R.set_guest_maximum(db, ada, rid, 1)):
             with pytest.raises(R.RoomError) as e:
                 call()
             assert e.value.status == 409 and e.value.detail == R.READ_ONLY
-        R.remove_member(db, _me(db, w.eve), rid, w.eve)
-    assert _role(w, rid, w.eve) is None
+        R.remove_member(db, _me(db, w.bob), rid, w.bob)            # someone from outside no longer reaches it
+        assert _status(R.remove_member, db, _me(db, w.eve), rid, w.eve) == (404, R.NOT_FOUND)
+    assert _role(w, rid, w.bob) is None and _role(w, rid, w.eve) is not None
 
 
 def test_the_settings_are_registered_on_the_chat_page():
@@ -1457,3 +1459,177 @@ def test_an_invitation_withdrawn_while_its_acceptance_waits_is_not_used(deal, mo
             404, R.INVITATION_NOT_FOUND)
     with w.factory() as db:
         assert db.query(m.User).filter(m.User.username == "nina").first() is None
+
+
+# --------------------------------------------------------------------------- a room's life
+
+from datetime import timedelta  # noqa: E402
+
+
+def _pass(w, now=None):
+    from app.core import retention
+    return retention.Pass(w.factory, now=now or datetime.utcnow(), batch_rows=100)
+
+
+def _close(w, rid=None, by=None):
+    with w.factory() as db:
+        R.close(db, _me(db, by or w.ada), rid or w.rid)
+
+
+def test_a_closed_room_is_read_only_and_gone_for_people_from_outside(deal):
+    w = deal
+    vid = _vault_of(w, w.rid, w.ada)
+    inv, token = _invite(w, w.rid, w.ada, "erika@acme.example")
+    with w.factory() as db:
+        assert _status(R.close, db, _me(db, w.eve), w.rid) == (403, "Only the room's admins may do that.")
+        assert _status(R.close, db, _me(db, w.bob), w.rid)[0] == 403
+    _close(w)
+    with w.factory() as db:
+        eve = _me(db, w.eve)
+        assert _status(R.find, db, eve, w.rid) == (404, R.NOT_FOUND)
+        assert R.my_rooms(db, eve) == []
+        assert R.vault_powers(db, eve, db.get(m.Vault, vid)) is None
+        assert _chat_status(chat.page, db, eve, w.general) == (404, chat.NOT_FOUND)
+        bob = _me(db, w.bob)                                        # the vault's own people still read it
+        assert R.find(db, bob, w.rid)[0].state == R.CLOSED and len(R.my_rooms(db, bob)) == 1
+        assert R.vault_powers(db, bob, db.get(m.Vault, vid))["write"] is False
+        assert chat.page(db, bob, w.general)["messages"]
+        assert _status(R.rename, db, _me(db, w.ada), w.rid, "New") == (409, R.READ_ONLY)
+        assert _status(R.close, db, _me(db, w.ada), w.rid) == (409, R.READ_ONLY)
+        assert _inv(w, inv).revoked_at is not None and R.resolve(db, token) is None
+        lines = [msg["system"]["event"] for msg in chat.page(db, bob, w.general)["messages"] if msg["kind"] == "system"]
+        assert lines[-1] == "room_closed"
+
+
+def test_a_rooms_closing_date_and_retention_are_its_admins_within_the_vaults_limit(deal):
+    w = deal
+    soon = datetime.utcnow() + timedelta(days=3)
+    with w.factory() as db:
+        assert _status(R.set_life, db, _me(db, w.eve), w.rid, closes_at=soon)[0] == 403
+        assert _status(R.set_life, db, _me(db, w.ada), w.rid, closes_at=datetime.utcnow() - timedelta(minutes=1)) == (
+            400, "The closing date is in the past.")
+        for bad in (0, -3, True, "9"):
+            assert _status(R.set_life, db, _me(db, w.ada), w.rid, retention_days=bad)[0] == 400
+        room = R.set_life(db, _me(db, w.ada), w.rid, closes_at=soon, retention_days=400)
+        assert room.closes_at == soon and room.retention_days == 400 and R.retention_of(room) == 400
+    w.values[rs.RETENTION_MAX] = 90
+    with w.factory() as db:
+        room = db.get(m.Room, w.rid)
+        assert R.retention_of(room) == 90                           # the limit applies to what was chosen before
+        assert _status(R.set_life, db, _me(db, w.ada), w.rid, retention_days=91) == (
+            400, "This vault keeps a closed room at most 90 days.")
+        room = R.set_life(db, _me(db, w.ada), w.rid, retention_days=None)
+        assert R.retention_of(room) == 90
+    _close(w)
+    with w.factory() as db:
+        assert _status(R.set_life, db, _me(db, w.ada), w.rid, closes_at=soon) == (409, R.READ_ONLY)
+        assert R.set_life(db, _me(db, w.ada), w.rid, retention_days=30).retention_days == 30   # closed: still
+
+
+def test_the_pruner_closes_a_room_whose_date_has_come(deal):
+    w = deal
+    later = _room(w, name="Later")
+    with w.factory() as db:
+        R.set_life(db, _me(db, w.ada), w.rid, closes_at=datetime.utcnow() + timedelta(hours=1))
+        R.set_life(db, _me(db, w.ada), later, closes_at=datetime.utcnow() + timedelta(days=5))
+    assert R.close_due(_pass(w)).cleared == 0
+    done = R.close_due(_pass(w, datetime.utcnow() + timedelta(hours=2)))
+    assert done.cleared == 1
+    with w.factory() as db:
+        assert db.get(m.Room, w.rid).state == R.CLOSED and db.get(m.Room, later).state == R.ACTIVE
+        assert db.query(m.AuditLog).filter(m.AuditLog.action == "retention_pruned").count() == 1
+
+
+def test_a_closed_room_past_its_retention_is_erased_down_to_its_record(deal):
+    w = deal
+    vid = _vault_of(w, w.rid, w.ada)
+    cid = _channel(w, w.rid, w.ada, "Plans", people=[w.bob])
+    cvid, _ = _channel_vault(w, w.rid, w.ada, cid)
+    _say(w, w.general, w.bob, "hello")
+    _invite(w, w.rid, w.ada, "erika@acme.example")
+    kept = _room(w, name="Kept")
+    with w.factory() as db:
+        R.set_life(db, _me(db, w.ada), w.rid, retention_days=10)
+    _close(w)
+    _close(w, kept)                                                 # no retention, no limit: kept until deleted
+    assert R.erase_due(_pass(w, datetime.utcnow() + timedelta(days=9))).deleted == 0
+    done = R.erase_due(_pass(w, datetime.utcnow() + timedelta(days=11)))
+    assert done.deleted == 1
+    with w.factory() as db:
+        room = db.get(m.Room, w.rid)
+        assert room.state == R.ERASED and room.erased_at is not None and R.name_of(room) == "Deal room"
+        assert db.get(m.Room, kept).state == R.CLOSED
+        assert db.get(m.Vault, vid) is None and db.get(m.Vault, cvid) is None
+        assert db.query(m.ChatConversation).filter(m.ChatConversation.room_id == w.rid).count() == 0
+        assert db.query(m.RoomInvitation).filter(m.RoomInvitation.room_id == w.rid).count() == 0
+        assert db.query(m.RoomAllowEntry).filter(m.RoomAllowEntry.room_id == w.rid).count() == 0
+        assert [mm.user_id for mm in db.query(m.RoomMember).filter(m.RoomMember.room_id == w.rid)] == [w.ada]
+        assert _status(R.find, db, _me(db, w.ada), w.rid) == (404, R.NOT_FOUND)     # its admin too
+        assert [r.id for r, _ in R.my_rooms(db, _me(db, w.ada))] == [kept]
+    w.values[rs.RETENTION_MAX] = 5                                  # a limit set later reaches the kept room
+    assert R.erase_due(_pass(w, datetime.utcnow() + timedelta(days=6))).deleted == 1
+
+
+def test_a_legal_hold_keeps_a_whole_room(deal, monkeypatch):
+    from app.core import hold_refusals
+    w = deal
+    vid = _vault_of(w, w.rid, w.ada)
+    with w.factory() as db:
+        R.set_life(db, _me(db, w.ada), w.rid, retention_days=1)
+    _close(w)
+    monkeypatch.setattr(hold_refusals, "vault_keeping", lambda db, vault_id, now=None: "kept" if vault_id == vid else None)
+    later = datetime.utcnow() + timedelta(days=2)
+    assert R.erase_due(_pass(w, later)).deleted == 0
+    with w.factory() as db:
+        assert _status(R.delete_room, db, _me(db, w.ada), w.rid) == (409, R.ROOM_HELD)
+        assert db.get(m.Room, w.rid).state == R.CLOSED and db.get(m.Vault, vid) is not None
+    monkeypatch.setattr(hold_refusals, "vault_keeping", lambda db, vault_id, now=None: None)
+    monkeypatch.setattr(hold_refusals, "custodian_keeping",
+                        lambda db, user_id, now=None: "kept" if user_id == w.eve else None)
+    assert R.erase_due(_pass(w, later)).deleted == 0                # someone in it held: kept too
+    monkeypatch.setattr(hold_refusals, "custodian_keeping", lambda db, user_id, now=None: None)
+    assert R.erase_due(_pass(w, later)).deleted == 1
+
+
+def test_a_room_is_deleted_only_closed_and_only_by_its_admins(deal):
+    w = deal
+    vid = _vault_of(w, w.rid, w.ada)
+    with w.factory() as db:
+        assert _status(R.delete_room, db, _me(db, w.ada), w.rid) == (409, R.CLOSE_FIRST)
+    _close(w)
+    with w.factory() as db:
+        assert _status(R.delete_room, db, _me(db, w.bob), w.rid)[0] == 403
+        assert _status(R.delete_room, db, _me(db, w.eve), w.rid) == (404, R.NOT_FOUND)
+        R.delete_room(db, _me(db, w.ada), w.rid)
+    with w.factory() as db:
+        assert db.get(m.Room, w.rid).state == R.ERASED and db.get(m.Vault, vid) is None
+
+
+def test_a_vault_administrator_takes_over_a_room_on_the_record(deal, monkeypatch):
+    from app.core import admin_power
+    w = deal
+    sam = _person(w, "sam", role=m.RoleEnum.ADMIN, email="sam@vault.example")
+    monkeypatch.setattr(admin_power, "administration_served_here", lambda: True)
+    with w.factory() as db:
+        assert _status(R.overview, db, _me(db, w.bob)) == (403, "Only the vault's administrators may do that.")
+        assert _status(R.take_over, db, _me(db, w.bob), w.rid)[0] == 403
+        listed = R.overview(db, _me(db, sam))
+        assert [(r["name"], [a["username"] for a in r["admins"]], r["members"], r["guests"]) for r in listed] == [
+            ("Deal room", ["ada"], 3, 1)]
+        assert set(listed[0]) >= {"state", "created_at", "closed_at", "erased_at", "retention_days"}
+        assert _status(R.find, db, _me(db, sam), w.rid) == (404, R.NOT_FOUND)   # not without taking over
+        R.take_over(db, _me(db, sam), w.rid)
+    assert _role(w, w.rid, sam) == (R.ADMIN, False)
+    assert _seat(w, w.general, sam) is not None
+    with w.factory() as db:
+        lines = [msg["system"] for msg in chat.page(db, _me(db, w.bob), w.general)["messages"] if msg["kind"] == "system"]
+        assert lines[-1]["event"] == "room_taken_over" and lines[-1]["actor"] == str(sam)
+    monkeypatch.setattr(admin_power, "administration_served_here", lambda: False)
+    with w.factory() as db:                                        # not where administration is not served
+        assert _status(R.take_over, db, _me(db, sam), w.rid)[0] == 403
+    monkeypatch.setattr(admin_power, "administration_served_here", lambda: True)
+    _close(w)
+    with w.factory() as db:
+        R.delete_room(db, _me(db, w.ada), w.rid)
+        assert _status(R.take_over, db, _me(db, sam), w.rid) == (404, R.NOT_FOUND)
+        assert R.overview(db, _me(db, sam))[0]["state"] == R.ERASED

@@ -282,20 +282,28 @@ def membership(db, room_id, user_id):
 
 
 def find(db, me, room_id, *, second_factor: bool = True):
-    """``(room, my membership)`` for a room ``me`` is in. Not found otherwise, whether or not the room exists. A room
-    that asks for a sign-in with a second factor refuses one without it (``second_factor`` False: only to leave it,
-    which shows nothing of the room)."""
+    """``(room, my membership)`` for a room ``me`` is in. Not found otherwise, whether or not the room exists; also
+    an erased room, and a closed one for someone from outside. A room that asks for a sign-in with a second factor
+    refuses one without it (``second_factor`` False: only to leave it, which shows nothing of the room)."""
     from app.core.models import Room
     require(me)
     rid = _uuid(room_id)
     mine = membership(db, rid, me.id)
     room = db.get(Room, rid) if mine is not None else None
-    if room is None:
+    if room is None or not reachable(room, me):
         raise RoomError(404, NOT_FOUND)
     why = second_factor_refusal(room, me) if second_factor else None
     if why:
         raise RoomError(403, why)
     return room, mine
+
+
+def reachable(room, user) -> bool:
+    """Whether ``room``'s state lets ``user``, one of its members, in: an open room; a closed one only for the
+    deployment's own people; an erased one for nobody."""
+    if room.state == ACTIVE:
+        return True
+    return room.state == CLOSED and not is_external(user)
 
 
 def _writable(room) -> None:
@@ -460,7 +468,7 @@ def my_rooms(db, me) -> list:
     require(me)
     rows = (db.query(Room, RoomMember).join(RoomMember, RoomMember.room_id == Room.id)
             .filter(RoomMember.user_id == me.id).order_by(Room.created_at.desc()).all())
-    return [(r, m) for r, m in rows]
+    return [(r, m) for r, m in rows if reachable(r, me)]
 
 
 def listed(db, room, mine, me) -> dict:
@@ -484,6 +492,11 @@ def view(db, room, mine) -> dict:
         "overseer": bool(mine.overseer),
         "created_at": room.created_at.isoformat() if room.created_at else None,
         "closes_at": room.closes_at.isoformat() if room.closes_at else None,
+        "closed_at": room.closed_at.isoformat() if room.closed_at else None,
+        "retention_days": room.retention_days,
+        "retention_effective_days": retention_of(room),
+        "retention_ceiling_days": retention_ceiling(),
+        "erasure_due_at": due.isoformat() if (due := erasure_due_at(room)) else None,
         "members": db.query(RoomMember).filter(RoomMember.room_id == room.id).count(),
         "guests": guests,
         "guest_maximum": guest_maximum(room),
@@ -1046,7 +1059,7 @@ def vault_powers(db, user, vault) -> Optional[dict]:
         return None
     member = membership(db, vault.room_id, user.id)
     room = db.get(Room, vault.room_id)
-    if member is None or room is None or second_factor_refusal(room, user):
+    if member is None or room is None or not reachable(room, user) or second_factor_refusal(room, user):
         return None
     outside = is_external(user)
     if vault.channel_id is not None:
@@ -1579,3 +1592,276 @@ def accept_signed_in(db, me, token, *, code=None):
         raise
     db.commit()
     return db.get(Room, inv.room_id)
+
+
+# --------------------------------------------------------------------------- a room's life
+#
+# active -> closed (its closing date, or an admin) -> erased (its retention after closing, or an admin deleting it).
+# A closed room is read only, and closed to people from outside it: they no longer find it, its channels or its
+# files. Its admins still read it. Erasing deletes its channels with what was written in them, its vaults with their
+# files, its invitations, its list and everyone but its admins; the row stays, with its name, dates and admins. A
+# legal hold on any of its vaults, or on anyone in it, keeps the whole room.
+
+ERASED = "erased"
+CLOSE_FIRST = "Close the room before deleting it."
+ROOM_HELD = "A legal hold keeps what this room holds: it cannot be erased until the hold ends."
+LONGEST_CLOSING_DAYS = 36500
+
+
+def retention_ceiling() -> Optional[int]:
+    """The longest a closed room is kept, in days (rooms_retention_max_days), or None: no limit."""
+    try:
+        days = int(rs.value(rs.RETENTION_MAX) or 0)
+    except (TypeError, ValueError):
+        return None
+    return days if days > 0 else None
+
+
+def retention_of(room) -> Optional[int]:
+    """How many days after closing ``room`` is erased: what its admins chose, within the deployment's limit; the
+    limit when they chose nothing; None (kept until deleted) while neither says."""
+    ceiling = retention_ceiling()
+    days = room.retention_days
+    if days is None:
+        return ceiling
+    return min(days, ceiling) if ceiling is not None else days
+
+
+def erasure_due_at(room):
+    from datetime import timedelta
+    days = retention_of(room)
+    if room.state != CLOSED or room.closed_at is None or days is None:
+        return None
+    return room.closed_at + timedelta(days=days)
+
+
+_UNSET = object()
+
+
+def set_life(db, me, room_id, *, closes_at=_UNSET, retention_days=_UNSET):
+    """Set when the room closes by itself (an open room's admins; None: when an admin closes it) and how long after
+    closing it is kept (its admins, open or closed; None: the deployment's longest). Within the deployment's
+    limit."""
+    from datetime import timedelta
+    room, mine = _hold(db, me, room_id)
+    _need_admin(mine, me)
+    if room.state == ERASED:
+        raise RoomError(404, NOT_FOUND)
+    if closes_at is not _UNSET:
+        _writable(room)
+        if closes_at is not None:
+            now = _now()
+            if closes_at.tzinfo is not None:
+                from datetime import timezone
+                closes_at = closes_at.astimezone(timezone.utc).replace(tzinfo=None)
+            if closes_at <= now:
+                raise RoomError(400, "The closing date is in the past.")
+            if closes_at > now + timedelta(days=LONGEST_CLOSING_DAYS):
+                raise RoomError(400, "The closing date is too far ahead.")
+        room.closes_at = closes_at
+    if retention_days is not _UNSET:
+        if retention_days is not None:
+            if isinstance(retention_days, bool) or not isinstance(retention_days, int) or retention_days < 1:
+                raise RoomError(400, "Keep it a whole number of days, 1 or more.")
+            ceiling = retention_ceiling()
+            if ceiling is not None and retention_days > ceiling:
+                raise RoomError(400, f"This vault keeps a closed room at most {ceiling} days.")
+            if retention_days > LONGEST_CLOSING_DAYS:
+                raise RoomError(400, f"Keep it at most {LONGEST_CLOSING_DAYS} days.")
+        room.retention_days = retention_days
+    db.commit()
+    return room
+
+
+def _close(db, room, actor) -> None:
+    """Close ``room`` (the caller holds its turn and commits): read only from now on, its open invitations
+    withdrawn, a line in General when an admin did it."""
+    from app.core.models import RoomInvitation
+    now = _now()
+    room.state = CLOSED
+    room.closed_at = now
+    (db.query(RoomInvitation)
+     .filter(RoomInvitation.room_id == room.id, RoomInvitation.revoked_at.is_(None),
+             RoomInvitation.accepted_at.is_(None))
+     .update({RoomInvitation.revoked_at: now}, synchronize_session=False))
+    if actor is not None:
+        _general_line(db, room.id, actor, "room_closed", ())
+
+
+def close(db, me, room_id):
+    """Close the room (its admins). It cannot be opened again."""
+    room, mine = _hold(db, me, room_id)
+    _need_admin(mine, me)
+    _writable(room)
+    _close(db, room, me)
+    db.commit()
+    return room
+
+
+def _held(db, room, vaults) -> Optional[str]:
+    """Why a legal hold keeps ``room``, or None: one of its vaults kept, or someone in it a held custodian."""
+    from app.core import hold_refusals
+    from app.core.models import RoomMember
+    for vault in vaults:
+        if hold_refusals.vault_keeping(db, vault.id) is not None:
+            return ROOM_HELD
+    for (user_id,) in db.query(RoomMember.user_id).filter(RoomMember.room_id == room.id).all():
+        if hold_refusals.custodian_keeping(db, user_id) is not None:
+            return ROOM_HELD
+    return None
+
+
+def _erase(db, room, actor) -> list:
+    """Erase ``room`` in the caller's transaction (it holds the turn, commits, then removes the vaults' directories
+    with _remove_vault_dirs). Refused, nothing deleted, while a legal hold keeps it. Returns the vault ids deleted."""
+    from app.core.authorization import PermissionService
+    from app.core.models import ChatConversation, RoomAllowEntry, RoomInvitation, RoomMember, Vault
+    from app.services.vault_service import VaultService
+    vaults = db.query(Vault).filter(Vault.room_id == room.id).all()
+    why = _held(db, room, vaults)
+    if why:
+        raise RoomError(409, why)
+    ids = [v.id for v in vaults]
+    VaultService(db, PermissionService(db)).delete_vaults_rows_at_once(ids, actor)
+    for conv in db.query(ChatConversation).filter(ChatConversation.room_id == room.id).all():
+        db.delete(conv)
+    db.query(RoomInvitation).filter(RoomInvitation.room_id == room.id).delete(synchronize_session=False)
+    db.query(RoomAllowEntry).filter(RoomAllowEntry.room_id == room.id).delete(synchronize_session=False)
+    (db.query(RoomMember).filter(RoomMember.room_id == room.id, RoomMember.room_role != ADMIN)
+     .delete(synchronize_session=False))
+    room.state = ERASED
+    room.erased_at = _now()
+    db.flush()
+    return ids
+
+
+def delete_room(db, me, room_id) -> None:
+    """Erase a closed room now (its admins), whatever its retention says. A legal hold refuses."""
+    room, mine = _hold(db, me, room_id)
+    _need_admin(mine, me)
+    if room.state != CLOSED:
+        raise RoomError(409, CLOSE_FIRST)
+    gone = _erase(db, room, me)
+    db.commit()
+    _remove_vault_dirs(db, gone)
+
+
+def close_due(p):
+    """The pruner's job: close the open rooms whose closing date has come, each in a transaction of its own under
+    its turn."""
+    from app.core import retention
+    from app.core.models import Room
+    done = retention.JobResult()
+    with p.transaction() as db:
+        due = [r for (r,) in db.query(Room.id).filter(Room.state == ACTIVE, Room.closes_at.isnot(None),
+                                                         Room.closes_at <= p.now).all()]
+    for rid in due:
+        if not p.time_left():
+            break
+        with p.transaction() as db:
+            _turn(db, rid)
+            db.expire_all()
+            room = db.get(Room, rid)
+            if room is None or room.state != ACTIVE or room.closes_at is None or room.closes_at > p.now:
+                continue
+            _close(db, room, None)
+            one = retention.JobResult(cleared=1)
+            p.record(db, one, "rooms")
+            done.cleared += 1
+    return done
+
+
+def erase_due(p):
+    """The pruner's job: erase the closed rooms whose retention has run out, each in a transaction of its own under
+    its turn; a held room is left for a later pass. Stopped by the hold switch."""
+    from app.core import retention
+    from app.core.models import Room
+    done = retention.JobResult()
+    with p.transaction() as db:
+        due = [r.id for r in db.query(Room).filter(Room.state == CLOSED).all()
+               if (at := erasure_due_at(r)) is not None and at <= p.now]
+    for rid in due:
+        if not p.time_left() or p.held_now():
+            break
+        gone = []
+        try:
+            with p.transaction() as db:
+                _turn(db, rid)
+                db.expire_all()
+                room = db.get(Room, rid)
+                if room is None or room.state != CLOSED or (at := erasure_due_at(room)) is None or at > p.now:
+                    continue
+                gone = _erase(db, room, None)
+                one = retention.JobResult(deleted=1, oldest=room.closed_at, newest=room.closed_at)
+                p.record(db, one, "rooms")
+                done.add(1, room.closed_at, room.closed_at)
+        except RoomError:
+            continue                    # held: kept, and asked again next pass
+        _remove_vault_dirs_by_id(p, gone)
+    return done
+
+
+def _remove_vault_dirs_by_id(p, ids) -> None:
+    if not ids:
+        return
+    db = p.session_factory()
+    try:
+        _remove_vault_dirs(db, ids)
+    finally:
+        db.close()
+
+
+# --------------------------------------------------------------------------- the deployment's administrators
+
+def _need_deployment_admin(me) -> None:
+    from app.core.admin_power import acts_as_admin
+    require(me)
+    if is_external(me) or not acts_as_admin(me):
+        raise RoomError(403, "Only the vault's administrators may do that.")
+
+
+def overview(db, me) -> list:
+    """Every room, for the deployment's administrators: its name, state, dates, admins and how many are in it.
+    Nothing of what is written or kept in it."""
+    from app.core.models import Room, RoomMember, User
+    _need_deployment_admin(me)
+    out = []
+    for room in db.query(Room).order_by(Room.created_at.desc()).all():
+        admins = (db.query(User.id, User.username).join(RoomMember, RoomMember.user_id == User.id)
+                  .filter(RoomMember.room_id == room.id, RoomMember.room_role == ADMIN).all())
+        iso = (lambda v: v.isoformat() if v else None)
+        out.append({
+            "id": str(room.id), "name": name_of(room), "state": room.state,
+            "created_at": iso(room.created_at), "closes_at": iso(room.closes_at), "closed_at": iso(room.closed_at),
+            "erased_at": iso(room.erased_at), "retention_days": retention_of(room),
+            "erasure_due_at": iso(erasure_due_at(room)),
+            "admins": [{"id": str(i), "username": u} for i, u in admins],
+            "members": db.query(RoomMember).filter(RoomMember.room_id == room.id).count(),
+            "guests": len(guest_ids(db, room.id)),
+        })
+    return out
+
+
+def take_over(db, me, room_id):
+    """A deployment administrator makes themselves an admin of a room (to recover one whose admins are gone, or to
+    read a closed one): audited by the caller, and said in its General channel. Not an erased room."""
+    from app.core.models import Room, RoomMember
+    _need_deployment_admin(me)
+    rid = _uuid(room_id)
+    _turn(db, rid)
+    db.expire_all()
+    room = db.get(Room, rid)
+    if room is None or room.state == ERASED:
+        raise RoomError(404, NOT_FOUND)
+    mine = membership(db, rid, me.id)
+    if mine is None:
+        db.add(RoomMember(room_id=rid, user_id=me.id, room_role=ADMIN, invited_by=None))
+    else:
+        mine.room_role = ADMIN
+        mine.overseer = False
+        mine.side = None
+    db.flush()
+    _sync(db, rid, me.id)
+    _general_line(db, rid, me, "room_taken_over", ())
+    db.commit()
+    return room

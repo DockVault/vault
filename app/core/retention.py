@@ -668,6 +668,19 @@ def prune_chat_messages(p: Pass) -> JobResult:
     return chat.prune_messages(p)
 
 
+def close_rooms(p: Pass) -> JobResult:
+    """Secure rooms whose closing date has come, closed (app/core/rooms.py). Deletes nothing."""
+    from app.core import rooms
+    return rooms.close_due(p)
+
+
+def erase_rooms(p: Pass) -> JobResult:
+    """Closed secure rooms past their retention, erased: their channels, files, invitations and guests; the room's
+    name, dates and admins stay. A legal hold keeps a room (app/core/rooms.py)."""
+    from app.core import rooms
+    return rooms.erase_due(p)
+
+
 def archive_audit_rows(p: Pass) -> JobResult:
     """Audit days older than the row window, moved whole into compressed daily blocks once checked against
     their seals (app/core/audit_archive.py). Deletes nothing, so the hold does not stop it."""
@@ -725,6 +738,8 @@ JOBS: list[Job] = [
     Job("notifications", "Notifications older than their window", prune_notifications),
     Job("chat_messages", "Chat messages older than their window", prune_chat_messages, held=True),
     Job("chat_calls", "The record of calls older than the chat's window", prune_chat_calls, held=True),
+    Job("rooms_closing", "Secure rooms whose closing date has come", close_rooms),
+    Job("rooms_erasure", "Closed secure rooms past their retention", erase_rooms, held=True),
     Job("retired_passkeys", "Passkeys retired 30 days ago", prune_retired_passkeys),
     Job("security_alerts", "Resolved security alerts", prune_resolved_alerts, held=True),
     Job("security_records", "Failed sign-ins kept in full", prune_security_records, held=True),

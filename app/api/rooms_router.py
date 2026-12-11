@@ -101,8 +101,10 @@ def rooms_config(current_user: User = Depends(get_current_user), db: Session = D
             mail = bool(email_send.smtp_configured(db))
         except Exception:  # noqa: BLE001 -- the page's hint only
             mail = False
+    from app.core.admin_power import acts_as_admin
     return {"available": why is None, "reason": why, "may_create": making is None, "create_reason": making,
-            "external": rooms.is_external(current_user), "enabled": bool(rs.value(rs.ENABLED)), "mail": mail}
+            "external": rooms.is_external(current_user), "enabled": bool(rs.value(rs.ENABLED)), "mail": mail,
+            "administers": why is None and not rooms.is_external(current_user) and acts_as_admin(current_user)}
 
 
 @router.get("/rooms")
@@ -132,6 +134,31 @@ def create_room(body: NewRoom, request: Request, current_user: User = Depends(ge
         _raise(exc)
     _audit(db, request, current_user, "room_created", resource_id=room.id)
     return _view(db, current_user, room.id)
+
+
+@router.get("/rooms/administration")
+def rooms_administration(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Every room, for the vault's administrators: name, state, dates, admins and how many are in it; nothing that
+    was written or kept in one."""
+    try:
+        return {"rooms": rooms.overview(db, current_user)}
+    except rooms.RoomError as exc:
+        _raise(exc)
+
+
+@router.post("/rooms/{room_id}/take-over")
+def take_over_room(room_id: str, request: Request, current_user: User = Depends(get_current_user),
+                   db: Session = Depends(get_db)):
+    """A vault administrator makes themselves an admin of the room (to recover one whose admins are gone, or to
+    read a closed one). Audited, and said in the room's General channel."""
+    _charge(current_user, rooms.CHANGE_LIMIT)
+    try:
+        room = rooms.take_over(db, current_user, room_id)
+    except rooms.RoomError as exc:
+        _raise(exc)
+    _audit(db, request, current_user, "room_taken_over", resource_id=room.id)
+    _nudge_room(db, room.id)
+    return {"id": str(room.id)}
 
 
 @router.get("/rooms/{room_id}")
@@ -172,6 +199,80 @@ def change_room(room_id: str, body: RoomChange, request: Request, current_user: 
         return _view(db, current_user, room_id)
     except rooms.RoomError as exc:
         _raise(exc)
+
+
+class RoomLife(BaseModel):
+    # An ISO date and time (UTC when it names no zone), or null: closed only by an admin.
+    closes_at: Optional[str] = Field(None, max_length=64)
+    # Days kept after closing, or null: the vault's longest.
+    retention_days: Optional[int] = None
+
+
+@router.put("/rooms/{room_id}/life")
+def change_life(room_id: str, body: RoomLife, request: Request, current_user: User = Depends(get_current_user),
+                db: Session = Depends(get_db)):
+    """Set when the room closes by itself and how long after closing it is kept (its admins). Only the fields sent
+    change."""
+    from datetime import datetime
+    _ready(current_user)
+    _charge(current_user, rooms.CHANGE_LIMIT)
+    sent = body.model_fields_set
+    changes = {}
+    try:
+        if "closes_at" in sent:
+            if body.closes_at is None:
+                changes["closes_at"] = None
+            else:
+                try:
+                    changes["closes_at"] = datetime.fromisoformat(body.closes_at.replace("Z", "+00:00"))
+                except ValueError:
+                    raise rooms.RoomError(400, "That is not a date and time.")
+        if "retention_days" in sent:
+            changes["retention_days"] = body.retention_days
+        if not changes:
+            raise rooms.RoomError(400, "Nothing to change.")
+        room = rooms.set_life(db, current_user, room_id, **changes)
+        details = {}
+        if "closes_at" in changes:
+            details["closes_at"] = room.closes_at.isoformat() if room.closes_at else None
+        if "retention_days" in changes:
+            details["retention_days"] = room.retention_days
+        _audit(db, request, current_user, "room_life_changed", resource_id=room.id, details=details)
+        return _view(db, current_user, room_id)
+    except rooms.RoomError as exc:
+        _raise(exc)
+
+
+@router.post("/rooms/{room_id}/close")
+def close_room(room_id: str, request: Request, current_user: User = Depends(get_current_user),
+               db: Session = Depends(get_db)):
+    """Close the room (its admins): read only from now on, and closed to people from outside it. It cannot be
+    opened again."""
+    _ready(current_user)
+    _charge(current_user, rooms.CHANGE_LIMIT)
+    try:
+        room = rooms.close(db, current_user, room_id)
+    except rooms.RoomError as exc:
+        _raise(exc)
+    _audit(db, request, current_user, "room_closed", resource_id=room.id)
+    _nudge_room(db, room.id)
+    return _view(db, current_user, room_id)
+
+
+@router.delete("/rooms/{room_id}")
+def delete_room(room_id: str, request: Request, current_user: User = Depends(get_current_user),
+                db: Session = Depends(get_db)):
+    """Erase a closed room now (its admins): its channels, files, invitations and guests. Its name, dates and admins
+    stay, for the record. A legal hold refuses."""
+    _ready(current_user)
+    _charge(current_user, rooms.CHANGE_LIMIT)
+    try:
+        rid = rooms._uuid(room_id)
+        rooms.delete_room(db, current_user, rid)
+    except rooms.RoomError as exc:
+        _raise(exc)
+    _audit(db, request, current_user, "room_deleted", resource_id=rid)
+    return {"deleted": True}
 
 
 # --------------------------------------------------------------------------- people

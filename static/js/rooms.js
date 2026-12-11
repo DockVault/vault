@@ -138,6 +138,7 @@
         const head = el('div', 'rooms-head');
         head.appendChild(el('h2', 'text-2xl font-bold', 'Secure rooms'));
         if (R.config && R.config.may_create) head.appendChild(btn('btn btn-primary btn-sm', 'New room', newRoom));
+        if (R.config && R.config.administers) head.appendChild(btn('btn btn-secondary btn-sm', 'Every room', showAdministration));
         const list = el('div', 'rooms-list');
         root.replaceChildren(head, list);
         let rooms = [];
@@ -738,6 +739,139 @@
 
         body.replaceChildren(name, guests, allow, factor);
         if (closed) body.querySelectorAll('input, button, select').forEach((n) => { n.disabled = true; });
+        body.appendChild(lifeSection(room));
+    }
+
+    function localInput(iso) {
+        // A server time (UTC) as the value of a datetime-local field, in this browser's time.
+        if (!iso) return '';
+        const at = typeof parseServerTime === 'function' ? parseServerTime(iso) : new Date(iso);
+        if (isNaN(at.getTime())) return '';
+        const pad = (n) => String(n).padStart(2, '0');
+        return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}T${pad(at.getHours())}:${pad(at.getMinutes())}`;
+    }
+
+    function shownTime(iso) {
+        const at = typeof parseServerTime === 'function' ? parseServerTime(iso) : new Date(iso);
+        return isNaN(at.getTime()) ? String(iso) : at.toLocaleString();
+    }
+
+    function lifeSection(room) {
+        const closed = room.state === 'closed';
+        const box = section('Closing and keeping');
+        const ceiling = room.retention_ceiling_days;
+        box.appendChild(el('p', 'text-secondary text-sm', closed
+            ? `Closed ${shownTime(room.closed_at)}. Nothing more can be added, and nobody from outside reaches it.`
+            : 'A closed room is read only, and nobody from outside reaches it any more. It cannot be opened again.'));
+        if (!closed) {
+            const when = el('input', 'form-control');
+            when.type = 'datetime-local';
+            when.value = localInput(room.closes_at);
+            when.setAttribute('aria-label', 'Close the room by itself at');
+            box.append(el('label', 'text-sm', 'Close by itself at (empty: only when an admin closes it)'), when,
+                btn('btn btn-secondary btn-sm', 'Save the date', () => putLife({
+                    closes_at: when.value ? new Date(when.value).toISOString() : null })));
+        }
+        const keep = el('input', 'form-control');
+        keep.type = 'number';
+        keep.min = '1';
+        if (ceiling) keep.max = String(ceiling);
+        keep.value = room.retention_days === null || room.retention_days === undefined ? '' : String(room.retention_days);
+        keep.placeholder = ceiling ? `${ceiling} (this vault's longest)` : 'Until an admin deletes it';
+        keep.setAttribute('aria-label', 'Days to keep the room after closing');
+        box.append(el('label', 'text-sm', 'Days to keep it after closing, then erase it'), keep,
+            btn('btn btn-secondary btn-sm', 'Save the days', () => putLife({
+                retention_days: keep.value === '' ? null : parseInt(keep.value, 10) })));
+        if (room.erasure_due_at) {
+            box.appendChild(el('p', 'text-secondary text-sm', `To be erased after ${shownTime(room.erasure_due_at)}, unless a legal hold keeps it.`));
+        }
+        const actions = el('div', 'rooms-actions');
+        if (!closed) actions.appendChild(btn('btn btn-danger btn-sm', 'Close the room', closeRoom));
+        else actions.appendChild(btn('btn btn-danger btn-sm', 'Delete the room now', deleteRoom));
+        box.appendChild(actions);
+        return box;
+    }
+
+    async function putLife(change) {
+        try {
+            await post(`/rooms/${enc(R.room.id)}/life`, change, 'PUT');
+            done('Saved.');
+            await openRoom(R.room.id);
+        } catch (e) { fail(e, 'The room could not be changed'); }
+    }
+
+    async function closeRoom() {
+        const ok = await showConfirm('Close this room? It becomes read only, everyone from outside loses it at once, '
+            + 'its open invitations are withdrawn, and it cannot be opened again.', 'Close the room', false, 'Close it');
+        if (!ok) return;
+        try {
+            await post(`/rooms/${enc(R.room.id)}/close`, {});
+            done('The room is closed.');
+            await openRoom(R.room.id);
+        } catch (e) { fail(e, 'The room could not be closed'); }
+    }
+
+    async function deleteRoom() {
+        const typed = await showConfirm('Erase this room now: its channels and what was written in them, its files, '
+            + 'its invitations and its guests. Its name, dates and admins stay for the record.', 'Delete the room',
+            R.room.name, 'Erase it');
+        if (!typed) return;
+        try {
+            await api(`/rooms/${enc(R.room.id)}`, { method: 'DELETE' });
+            done('The room is erased.');
+            R.room = null;
+            await showList();
+        } catch (e) { fail(e, 'The room could not be erased'); }
+    }
+
+    // ------------------------------------------------------------------ the vault's administrators
+
+    async function showAdministration() {
+        if (window.Chat && window.Chat.unmountChannel) window.Chat.unmountChannel();
+        R.room = null;
+        const root = page();
+        if (!root) return;
+        const head = el('div', 'rooms-head');
+        head.append(btn('btn btn-ghost btn-sm', '← Rooms', showList, 'Back to the rooms'),
+            el('h2', 'text-2xl font-bold', 'Every room in this vault'));
+        const note = el('p', 'text-secondary text-sm', 'What each room holds is its members\' alone. Taking over makes '
+            + 'you one of its admins; it is recorded, and said in the room.');
+        const table = el('table', 'table rooms-table');
+        const headRow = el('tr');
+        ['Room', 'State', 'Admins', 'People', 'From outside', ''].forEach((t) => headRow.appendChild(el('th', null, t)));
+        const thead = el('thead');
+        thead.appendChild(headRow);
+        const tbody = el('tbody');
+        table.append(thead, tbody);
+        root.replaceChildren(head, note, table);
+        let rooms = [];
+        try { rooms = (await api('/rooms/administration')).rooms || []; } catch (e) { fail(e, 'The rooms could not be read'); return; }
+        if (!rooms.length) { tbody.appendChild(el('tr')).appendChild(el('td', 'text-secondary', 'No rooms yet.')); return; }
+        rooms.forEach((room) => {
+            const tr = el('tr');
+            const state = room.state === 'erased' ? `Erased ${shownTime(room.erased_at)}`
+                : (room.state === 'closed' ? `Closed ${shownTime(room.closed_at)}` : 'Open');
+            tr.append(el('td', null, room.name), el('td', null, state),
+                el('td', null, (room.admins || []).map((a) => a.username).join(', ') || 'None'),
+                el('td', null, String(room.members)), el('td', null, String(room.guests)));
+            const cell = el('td');
+            if (room.state !== 'erased') {
+                cell.appendChild(btn('btn btn-secondary btn-sm', 'Take over', () => takeOver(room), `Take over ${room.name}`));
+            }
+            tr.appendChild(cell);
+            tbody.appendChild(tr);
+        });
+    }
+
+    async function takeOver(room) {
+        const ok = await showConfirm(`Make yourself an admin of "${room.name}"? It is recorded in the audit log and said `
+            + 'in the room\'s General channel.', 'Take over a room', false, 'Take over');
+        if (!ok) return;
+        try {
+            await post(`/rooms/${enc(room.id)}/take-over`, {});
+            done('You are an admin of the room.');
+            await openRoom(room.id);
+        } catch (e) { fail(e, 'The room could not be taken over'); }
     }
 
     function section(title) {
