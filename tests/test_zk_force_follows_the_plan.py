@@ -29,7 +29,10 @@ from app.core.models import Group, RoleEnum, SystemSetting, User, Vault, user_gr
 
 pytestmark = pytest.mark.unit
 
-TABLES = (User.__table__, Group.__table__, user_groups, Vault.__table__, SystemSetting.__table__)
+# A vault may belong to a secure room or a room's channel: the tables its keys name.
+from app.core.models import ChatConversation, Room  # noqa: E402
+TABLES = (User.__table__, Group.__table__, user_groups, Room.__table__, ChatConversation.__table__, Vault.__table__,
+          SystemSetting.__table__)
 REQUIRED = "This organization requires zero-knowledge vaults. Choose the Zero-knowledge type."
 NOT_ENABLED = "Zero-knowledge vaults are not enabled on this deployment."
 KINDS = ("standard", "zero_knowledge")

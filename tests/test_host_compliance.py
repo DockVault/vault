@@ -34,6 +34,7 @@ from app.core import independence as ind  # noqa: E402
 from app.core.models import (AdminGrant, AuditLog, AuditorGrant, ComplianceCase, ComplianceCasePerson,  # noqa: E402
                              ComplianceCaseVault, CredentialChange, DataRequirement, LegalHoldVault, RoleEnum,
                              SecondFactorEnrollment, User, Vault)
+from app.core.models import ChatConversation, Room  # noqa: E402
 from app.core.security import seal_case_field  # noqa: E402
 
 pytestmark = pytest.mark.unit
@@ -48,7 +49,7 @@ def db():
         copies = sa.MetaData()
         for model in (User, AdminGrant, CredentialChange, AuditLog, AuditorGrant, SecondFactorEnrollment,
                       ComplianceCase, ComplianceCasePerson, ComplianceCaseVault, DataRequirement, LegalHoldVault,
-                      Vault):
+                      Room, ChatConversation, Vault):     # a vault may belong to a secure room or its channel
             table = model.__table__.to_metadata(copies)
             for column in table.columns:
                 if column.server_default is not None and "now()" in str(getattr(column.server_default, "arg", "")):

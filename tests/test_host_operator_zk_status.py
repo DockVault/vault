@@ -24,16 +24,17 @@ from app.core import audit_privacy  # noqa: E402
 from app.core import database  # noqa: E402
 from app.core import host_operator  # noqa: E402
 from app.core.config import settings  # noqa: E402
-from app.core.models import (AuditLog, File, Folder, Group, ManagedSetting, RoleEnum, SystemSetting,  # noqa: E402
-                             User, Vault, user_groups)
+from app.core.models import (AuditLog, ChatConversation, File, Folder, Group, ManagedSetting, RoleEnum,  # noqa: E402
+                             Room, SystemSetting, User, Vault, user_groups)
 
 pytestmark = pytest.mark.unit
 
 KEYS = {"zero_knowledge_enabled", "must_use_zk", "plan_zero_knowledge", "max_zk_vaults", "zk_vault_count",
         "zk_vaults", "files_unsealed", "folders_unsealed", "vaults_affected"}
 SWITCHES = {"zero_knowledge_enabled", "must_use_zk", "plan_zero_knowledge"}
-TABLES = (User.__table__, Group.__table__, user_groups, Vault.__table__, Folder.__table__, File.__table__,
-          SystemSetting.__table__, AuditLog.__table__, ManagedSetting.__table__)
+# A vault may belong to a secure room or a room's channel: the tables its keys name.
+TABLES = (User.__table__, Group.__table__, user_groups, Room.__table__, ChatConversation.__table__, Vault.__table__,
+          Folder.__table__, File.__table__, SystemSetting.__table__, AuditLog.__table__, ManagedSetting.__table__)
 
 # Names a zero-knowledge vault could leak through a careless summary: none may reach the answer.
 NAMES = ("Quarterly-Plan-Owner-Copy.pdf", "Board Minutes 2026", "Payroll Vault Seven", "Legal Hold Archive",
