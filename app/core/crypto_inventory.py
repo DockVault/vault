@@ -433,17 +433,17 @@ def observe(db, registry=None):
 
 
 def _observe_in_batches(db, store, reg):
-    from sqlalchemy import String, cast, column, select, table
+    from sqlalchemy import column, select, table
 
-    # The key as text, so that the batches read the same on every database whatever the key's type.
-    key_column, value = column("id"), column(store.column)
-    key = cast(key_column, String)
+    # Each batch starts after the last key read and is ordered by the key, both on the key's own type: one order
+    # on every database, and the primary key's index serves each batch with no sort of the table.
+    key, value = column("id"), column(store.column)
     wanted = [key, value]
     if store.label_member is not None:
         wanted.append(column(store.label_column))
         if store.table in UNLABELLED_SEAL:
             wanted.append(column("password_hash").isnot(None))
-    t = table(store.table, key_column, value)
+    t = table(store.table, key, value)
     last = None
     while True:
         query = select(*wanted).select_from(t).where(value.isnot(None)).order_by(key).limit(BATCH)
@@ -465,10 +465,12 @@ def _observe_in_batches(db, store, reg):
 
 
 def read(db, registry=None) -> list:
-    """Every observation of ``db``, as a list, under PostgreSQL's statement timeout."""
+    """Every observation of ``db``, as a list; on PostgreSQL under the statement timeout, in a read-only
+    transaction, both set for that transaction alone."""
     if db.get_bind().dialect.name == "postgresql":
         from sqlalchemy import text
-        db.execute(text("SELECT set_config('statement_timeout', :ms, true)"), {"ms": str(STATEMENT_MS)})
+        db.execute(text("SELECT set_config('statement_timeout', :ms, true), "
+                        "set_config('transaction_read_only', 'on', true)"), {"ms": str(STATEMENT_MS)})
     try:
         return list(observe(db, registry))
     finally:
