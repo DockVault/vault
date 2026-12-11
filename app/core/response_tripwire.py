@@ -41,12 +41,14 @@ What it does, by each detector's mode (tripwire.mode; off, or observe, the defau
   nothing to them. Someone who learned a value cannot make the vault report a leak by having it echoed back;
 - either detector off: none of its detections; both off, or the switch off (below): nothing is read.
 
-In observe mode every response and every frame goes out unchanged; this release has no other mode. The detections of
-a held response are sent (emit, app/core/tripwire.py) after it has gone out, in a worker thread. A decoy found in a
-piece read as it passes, or in a frame, is sent at once, in a worker thread, before that piece or frame goes on: a
-stream may stop at any piece (the client gone, the application failing) and a socket may stay open for hours, and
-what went out before is a leak whether or not the rest follows. Each decoy is told once a response, and once a
-socket for each detector.
+In observe mode every response and every frame goes out unchanged; this release has no other mode. What the filter finds
+is sent out (emit, app/core/tripwire.py, and each fault's alert) by a thread of its own, the reporting thread
+(queue_report): the filter puts the report in that thread's queue and goes on, so nothing that goes out ever waits on
+the database, Redis or mail. The detections of a held response are queued after it has gone out. A decoy found in a
+piece read as it passes, or in a frame, is queued at once, before that piece or frame goes on: a stream may stop at any
+piece (the client gone, the application failing) and a socket may stay open for hours, and what went out before is a
+leak whether or not the rest follows. A report still waiting when the process stops is lost. Each decoy is told once a
+response, and once a socket for each detector.
 
 The filter never fails a request because of its own fault: a fault (reading the modes, deriving the decoys, reading
 a response or a request, sending a detection) lets the response go out unchanged, is counted in FAULTS by its stage,
@@ -73,7 +75,9 @@ prevention.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
+import queue
 import re
 import sys
 import threading
@@ -337,7 +341,7 @@ def _fault_line(stage: str, error: str) -> None:
 
 def raise_fault_alert(stage: str, error: str) -> None:
     """The security alert FAULT_EVENT for a fault at ``stage``, through SecurityMonitor (whose cool-down folds a
-    repeat into the alert already open). Run in a worker thread; raises what the database raises."""
+    repeat into the alert already open). Run on the reporting thread; raises what the database raises."""
     from app.core.database import started_session
     from app.services.security_monitor import SecurityAlertLevel, SecurityMonitor
     db = started_session()
@@ -447,6 +451,76 @@ def report(found: Sequence[Detection], faults: Sequence[Tuple[str, str]]) -> Non
             raise_fault_alert(stage, error)
         except Exception as exc:  # noqa: BLE001
             _fault_line("report", type(exc).__name__)
+
+
+# How many reports may wait for the reporting thread; one more is not queued but counted as a fault of "report".
+REPORTS_WAITING = 1024
+
+
+class _Reporter:
+    """The one thread of this process that sends the filter's reports (report): its detections and its faults'
+    alerts. Nothing that goes out waits for it: put adds a report to its queue, with the request's context (the
+    audit row takes the request's method, route and browser from it), and returns, so a slow or failing database, Redis
+    or mail server never holds a response, a piece of a stream or a frame. The thread is started at the first report,
+    and again when it is gone. A report still waiting when the process stops is lost."""
+
+    def __init__(self, size: int = REPORTS_WAITING):
+        self._queue: queue.Queue = queue.Queue(maxsize=size)
+        self._lock = threading.Lock()
+        self._done = threading.Condition(self._lock)
+        self._thread: Optional[threading.Thread] = None
+        self._waiting = 0
+
+    def __repr__(self) -> str:
+        return f"_Reporter({self._waiting} waiting)"
+
+    def put(self, made: Sequence[Detection], faults: Sequence[Tuple[str, str]]) -> None:
+        """Queue the report and return. Raises queue.Full when REPORTS_WAITING reports are waiting already."""
+        item = (contextvars.copy_context(), list(made), list(faults))
+        with self._lock:
+            if self._thread is None or not self._thread.is_alive():
+                self._thread = threading.Thread(target=self._run, name="response-filter-report", daemon=True)
+                self._thread.start()
+            self._queue.put_nowait(item)
+            self._waiting += 1
+
+    def _run(self) -> None:
+        while True:
+            context, made, faults = self._queue.get()
+            try:
+                context.run(report, made, faults)
+            except Exception:  # noqa: BLE001 - report never raises; the thread goes on whatever it met
+                pass
+            finally:
+                with self._done:
+                    self._waiting -= 1
+                    self._done.notify_all()
+
+    def wait(self, timeout: float) -> bool:
+        """Whether every report queued has been sent, waiting at most ``timeout`` seconds."""
+        deadline = time.monotonic() + timeout
+        with self._done:
+            while self._waiting:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return False
+                self._done.wait(left)
+            return True
+
+
+REPORTER = _Reporter()
+
+
+def queue_report(made: Sequence[Detection], faults: Sequence[Tuple[str, str]]) -> None:
+    """Give a report to the reporting thread (REPORTER) and return at once: nothing the filter lets out waits on the
+    database, Redis or mail. Never raises: a report that cannot be queued (REPORTS_WAITING are waiting, or the thread
+    cannot be started) is a fault of "report", counted and written on the error output."""
+    if not made and not faults:
+        return
+    try:
+        REPORTER.put(made, faults)
+    except Exception as exc:  # noqa: BLE001 - a report never fails the request it was made in
+        _note_fault("report", exc, [])
 
 
 async def _off_loop(fn: Callable, *args):
@@ -684,8 +758,8 @@ class _Cycle(_Reading):
             await self._tell_now(new)
 
     async def _tell_now(self, new: Mapping[str, str]) -> None:
-        """Send the detections of the decoys ``new``, just found in a piece read as it passes, before it goes on: the
-        request read so far tells a value it sent (presented, told when it ends) from one the response leaked."""
+        """Queue the detections of the decoys ``new``, just found in a piece read as it passes, before it goes on:
+        the request read so far tells a value it sent (presented, told when it ends) from one the response leaked."""
         presented: Dict[str, str] = {}
         found = self._scanner()
         if found is not None:
@@ -700,11 +774,7 @@ class _Cycle(_Reading):
                               address=_client_address(), hit_event=IN_STREAM)
         except Exception as exc:  # noqa: BLE001
             _note_fault("report", exc, self.faults)
-        if made:
-            try:
-                await _off_loop(report, list(made), [])
-            except Exception as exc:  # noqa: BLE001 - a worker thread that could not be had
-                _note_fault("report", exc, self.faults)
+        queue_report(made, [])
 
     async def release(self) -> None:
         """Let out every message held, in order, as it came."""
@@ -743,11 +813,7 @@ class _Cycle(_Reading):
         await self.report(made)
 
     async def report(self, made: Sequence[Detection]) -> None:
-        if made or self.faults:
-            try:
-                await _off_loop(report, list(made), list(self.faults))
-            except Exception as exc:  # noqa: BLE001 - a worker thread that could not be had
-                _note_fault("report", exc, [])
+        queue_report(made, self.faults)
 
 
 # What a socket's server sends that is read: a frame, and a close (its reason, which the client is shown).
@@ -757,10 +823,10 @@ _SERVER_FRAMES = frozenset({"websocket.send", "websocket.close"})
 class _Socket(_Reading):
     """One WebSocket, as the filter sees it: each frame the server sends, and the reason of its close, is read, after
     the frames before it, before it goes on; its handshake (when the client connects) and the first REQUEST_BODY_READ
-    bytes of the frames the client sends are read for the abuse guard. A detection is sent when it is made (a socket may
-    stay open for hours), each once a socket, and so is a fault's alert. The frames the server sends may come from two
-    tasks: each is read, and goes on, in turn, so they are read in the order they go out and the event loop never waits
-    for a read in a worker thread."""
+    bytes of the frames the client sends are read for the abuse guard. A detection is queued when it is made (a socket
+    may stay open for hours), each once a socket, and so is a fault's alert. The frames the server sends may come from
+    two tasks: each is read, and goes on, in turn, so they are read in the order they go out and the event loop never
+    waits for a read in a worker thread."""
 
     def __init__(self, scope, receive, send, *, response_mode: str, presented_mode: str,
                  get_scanner: Callable[[], Scanner]):
@@ -847,7 +913,7 @@ class _Socket(_Reading):
         return presented
 
     async def _tell(self, hits: Mapping[str, str]) -> None:
-        """Send now what is still to be sent: a detection of response_hit for each decoy of ``hits`` (found in a frame
+        """Queue now what is still to be sent: a detection of response_hit for each decoy of ``hits`` (found in a frame
         the server sends) that the client had not sent, one of decoy_presented for each decoy the client has sent so
         far, each once a socket, and the faults' alerts."""
         made: List[Detection] = []
@@ -861,11 +927,7 @@ class _Socket(_Reading):
         except Exception as exc:  # noqa: BLE001
             _note_fault("report", exc, self.faults)
         faults, self.faults = self.faults, []
-        if made or faults:
-            try:
-                await _off_loop(report, made, faults)
-            except Exception as exc:  # noqa: BLE001 - a worker thread that could not be had
-                _note_fault("report", exc, [])
+        queue_report(made, faults)
 
     async def release_quietly(self) -> None:
         """Nothing of a socket is held."""
@@ -915,11 +977,7 @@ class ResponseTripwireMiddleware:
             _note_fault("start", exc, faults)
         if cycle is None:
             await self.app(scope, receive, send)
-            if faults:
-                try:
-                    await _off_loop(report, [], faults)
-                except Exception:  # noqa: BLE001
-                    pass
+            queue_report([], faults)
             return
         try:
             await self.app(scope, cycle.receive, cycle.send)

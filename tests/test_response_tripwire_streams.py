@@ -10,16 +10,19 @@ innermost layer (BodyLimitMiddleware) around a stand-in application: every messa
 message it received, in order. tests/fixtures/response-tripwire/stream-outputs.json holds them. With the filter
 outside that layer, in observe mode, each must still pass exactly as captured; FOUND is what the filter finds in each.
 Then: a value cut at every place between two pieces or two frames, found once; the routes whose streams are not read;
-a detection told before the piece that held it goes on; the read of large pieces off the event loop; the abuse guard
-on a socket; the filter's own faults; and where compression sits. The decoys' values are derived from a key made for
+a detection queued before the piece that held it goes on, to a reporting thread that nothing going out waits for;
+the read of large pieces off the event loop; the abuse guard on a socket; the filter's own faults; and where
+compression sits. The decoys' values are derived from a key made for
 the test (SECRET), never from a real one.
 """
 import asyncio
 import base64
+import contextvars
 import hashlib
 import json
 import re
 import threading
+import time
 import uuid
 from collections import Counter
 from pathlib import Path
@@ -422,6 +425,9 @@ def state(monkeypatch):
     monkeypatch.setattr(tripwire, "mode", lambda detector_id: modes[detector_id])
     monkeypatch.setattr(tripwire, "emit", emit)
     monkeypatch.setattr(rt, "raise_fault_alert", lambda stage, error: alerts.append((stage, error)))
+    # Reports are sent on the caller's thread, so a test reads them once the request ends; the reporting thread is
+    # tested on its own, below.
+    monkeypatch.setattr(rt, "queue_report", rt.report)
     for name in ("FAULTS", "UNREAD", "STREAMED"):
         monkeypatch.setattr(rt, name, Counter())
     monkeypatch.setattr(rt, "_last_alert", {})
@@ -944,3 +950,164 @@ def test_a_stream_followed_by_trailers_is_read_up_to_them_and_counted(state):
     assert drive(filtered, scenario) == drive(innermost, scenario)
     assert state.made == [(HIT, "database-row", "response.stream")]
     assert rt.STREAMED == Counter({"stream": 1}) and rt.UNREAD == Counter({"other": 1})
+
+
+# --------------------------------------------------------------------------- the reporting thread
+
+QUEUE_REPORT = rt.queue_report      # the real one; the fixtures above send reports on the caller's thread instead
+# The longest a piece or frame holding a decoy, or the end of a held response, may take to go out while the alert path
+# is slow or failing. Queuing a report is a put on a queue (and, at the first report, a thread's start), well under a
+# millisecond; 100 ms leaves room for a loaded test machine and is fifty times shorter than SLOW, so a piece that waited
+# on the alert path fails by far.
+BOUND = 0.1
+# How long the slow alert path takes to send one detection.
+SLOW = 5.0
+SEEN = contextvars.ContextVar("seen_by_the_report", default=None)
+IN_STREAM = rt.IN_STREAM
+
+
+@pytest.fixture
+def reporting(state, monkeypatch):
+    """The real queue_report, to a reporting thread of the test's own, whose emit waits on ``gate`` (at most SLOW
+    seconds) and then raises when ``failing`` is set; each detection it sends is recorded in ``state.made``, with the
+    thread and the context it ran in."""
+    reporter = rt._Reporter()
+    gate, entered = threading.Event(), threading.Event()
+    sent_on = []
+    out = SimpleNamespace(reporter=reporter, gate=gate, entered=entered, failing=False, sent_on=sent_on)
+
+    def emit(detector_id, severity, kept):
+        entered.set()
+        gate.wait(SLOW)
+        sent_on.append((threading.get_ident(), SEEN.get()))
+        if out.failing:
+            raise RuntimeError("the alert path is down")
+        state.made.append((detector_id, kept["decoy_id"], kept["event"]))
+
+    def alert(stage, error):
+        gate.wait(SLOW)
+        state.alerts.append((stage, error))
+        if out.failing:
+            raise RuntimeError("the alert path is down")
+
+    monkeypatch.setattr(rt, "queue_report", QUEUE_REPORT)
+    monkeypatch.setattr(rt, "REPORTER", reporter)
+    monkeypatch.setattr(tripwire, "emit", emit)
+    monkeypatch.setattr(rt, "raise_fault_alert", alert)
+    yield out
+    gate.set()
+    assert reporter.wait(2 * SLOW)
+
+
+def _timed(app_messages, scope, client=()):
+    """Run ``app_messages`` through the filter: (the seconds from the application's sending of each message holding
+    ROW to its arrival at the client, longest first; the seconds from the application's last message to the filter's
+    return)."""
+    took, sent_at, ended = [], {}, {}
+
+    async def app(scope, receive, send):
+        for message in app_messages:
+            if message == ("in",):
+                await receive()
+                continue
+            sent_at[id(message)] = time.monotonic()
+            await send(message)
+        ended["at"] = time.monotonic()
+
+    async def send(message):
+        data = message.get("body") or message.get("bytes") or (message.get("text") or message.get("reason") or "")
+        if ROW in (data.decode() if isinstance(data, bytes) else data):
+            took.append(time.monotonic() - sent_at[id(message)])
+
+    incoming = [{"type": "http.request", "body": b"", "more_body": False}] if scope["type"] == "http" else (
+        [{"type": "websocket.connect"}] + list(client))
+
+    async def receive():
+        return incoming.pop(0) if incoming else {"type": "websocket.disconnect", "code": 1000}
+
+    async def run():
+        await rt.ResponseTripwireMiddleware(app, scanner=_scanner)(scope, receive, send)
+        return time.monotonic() - ended["at"]
+
+    returned = run_coroutine(run())
+    return sorted(took, reverse=True), returned
+
+
+def _held(body):
+    return [_start(200, len(body), b"application/json"), {"type": "http.response.body", "body": body,
+                                                          "more_body": False}]
+
+
+CASES = (
+    ("a stream's piece", lambda: _stream_messages([b"a,b\n", ROW.encode() + b"\n", b"c\n"]), HTTP_SCOPE,
+     (HIT, "database-row", "response.stream")),
+    ("a frame", lambda: [ACCEPT, _text("hello"), _text(ROW), CLOSE], SOCKET_SCOPE,
+     (HIT, "database-row", "response.frame")),
+    ("a close's reason", lambda: [ACCEPT, {"type": "websocket.close", "code": 1008, "reason": "x " + ROW}],
+     SOCKET_SCOPE, (HIT, "database-row", "response.frame")),
+    ("a held response", lambda: _held(json.dumps({"value": ROW}).encode()),
+     dict(HTTP_SCOPE, path="/notes/n"), (HIT, "database-row", "response.body")),
+)
+
+
+@pytest.mark.parametrize("failing", [False, True], ids=["slow", "failing"])
+def test_a_hit_goes_out_at_once_while_the_alert_path_is_slow_or_failing(reporting, state, failing, capsys):
+    """A hit is queued for the reporting thread and the piece, frame or response that held it goes on: within BOUND,
+    while that thread waits SLOW seconds on the alert path, and when the alert path then fails."""
+    reporting.failing = failing
+    for name, messages, scope, _found in CASES:
+        took, returned = _timed(messages(), scope)
+        assert len(took) == 1 and took[0] < BOUND and returned < BOUND, (name, took, returned)
+    # Each was still waiting on the alert path when it went out, so the bound above measured something.
+    assert reporting.entered.wait(SLOW) and state.made == [] and state.alerts == []
+    reporting.gate.set()
+    assert reporting.reporter.wait(2 * SLOW)
+    # All on the reporting thread, one after the other.
+    assert [thread for thread, _seen in reporting.sent_on] == [reporting.reporter._thread.ident] * len(CASES)
+    if failing:
+        assert state.made == [] and rt.FAULTS == Counter({"report": len(CASES)})
+        assert state.alerts == [("report", "RuntimeError")]
+        assert '"stage": "report"' in capsys.readouterr().err
+    else:
+        assert state.made == [found for _name, _messages, _scope, found in CASES] and not rt.FAULTS
+
+
+def test_the_report_carries_the_requests_context_to_the_reporting_thread(reporting, state):
+    """The audit row takes the request's method, route and browser from the request's context: the reporting thread
+    sends each report in the context it was queued in."""
+    reporting.gate.set()
+
+    async def run():
+        SEEN.set("the request")
+        rt.queue_report([rt.Detection(HIT, tripwire.CRITICAL, {"decoy_id": "database-row", "event": IN_STREAM})], [])
+
+    run_coroutine(run())
+    assert reporting.reporter.wait(SLOW)
+    assert [seen for _thread, seen in reporting.sent_on] == ["the request"] and SEEN.get() is None
+
+
+def test_a_full_queue_drops_the_report_as_a_fault_and_never_waits(reporting, state, monkeypatch, capsys):
+    reporter = rt._Reporter(size=2)
+    monkeypatch.setattr(rt, "REPORTER", reporter)
+    detection = rt.Detection(HIT, tripwire.CRITICAL, {"decoy_id": "database-row", "event": IN_STREAM})
+    rt.queue_report([detection], [])
+    assert reporting.entered.wait(SLOW)          # the thread holds the first; two more wait in the queue
+    rt.queue_report([detection], [])
+    rt.queue_report([detection], [])
+    start = time.monotonic()
+    rt.queue_report([detection], [])
+    assert time.monotonic() - start < BOUND and rt.FAULTS == Counter({"report": 1})
+    assert '"failed": "Full"' in capsys.readouterr().err
+    reporting.gate.set()
+    assert reporter.wait(2 * SLOW) and len(state.made) == 3
+
+
+def test_the_reporting_thread_is_started_again_once_it_is_gone(reporting, state):
+    reporting.gate.set()
+    gone = threading.Thread(target=lambda: None)
+    gone.start()
+    gone.join()
+    reporting.reporter._thread = gone
+    rt.queue_report([rt.Detection(HIT, tripwire.CRITICAL, {"decoy_id": "database-row", "event": IN_STREAM})], [])
+    assert reporting.reporter.wait(SLOW) and state.made == [(HIT, "database-row", IN_STREAM)]
+    assert reporting.reporter._thread is not gone and reporting.reporter._thread.name == "response-filter-report"

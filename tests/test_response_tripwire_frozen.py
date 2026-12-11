@@ -282,6 +282,8 @@ def observing(monkeypatch):
     monkeypatch.setattr(tripwire, "emit", lambda detector_id, severity, evidence: made.append(
         (detector_id, evidence["decoy_id"], evidence["event"])))
     monkeypatch.setattr(response_tripwire, "raise_fault_alert", lambda stage, error: alerts.append((stage, error)))
+    # Reports are sent on the caller's thread, so a test reads them once the request ends.
+    monkeypatch.setattr(response_tripwire, "queue_report", response_tripwire.report)
     monkeypatch.setattr(response_tripwire, "FAULTS", response_tripwire.Counter())
     return made, alerts
 

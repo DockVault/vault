@@ -60,6 +60,9 @@ def state(monkeypatch):
     monkeypatch.setattr(tripwire, "mode", lambda detector_id: modes[detector_id])
     monkeypatch.setattr(tripwire, "emit", lambda d, s, e: made.append((d, s, dict(e))))
     monkeypatch.setattr(rt, "raise_fault_alert", lambda stage, error: alerts.append((stage, error)))
+    # Reports are sent on the caller's thread, so a test reads them once the request ends; the reporting thread,
+    # which nothing that goes out waits for, is tested in test_response_tripwire_streams.py.
+    monkeypatch.setattr(rt, "queue_report", rt.report)
     monkeypatch.setattr(rt, "FAULTS", Counter())
     monkeypatch.setattr(rt, "UNREAD", Counter())
     monkeypatch.setattr(rt, "STREAMED", Counter())
@@ -717,7 +720,8 @@ def test_no_decoys_value_reaches_the_audit_log_its_export_the_alert_or_the_error
     app = a_service()
     asgi(app, "GET", "/notes/n")
     asgi(app, "GET", f"/notes/{ENV}")      # one value presented, and the note's own leaked again
-    asgi(app, "GET", "/stream")            # read as it passes, and told before its piece goes on
+    asgi(app, "GET", "/stream")            # read as it passes, and queued before its piece goes on
+    assert rt.REPORTER.wait(30)            # the reporting thread has sent all three requests' reports
     rows = [r for r in _rows(wired["db"], AuditLog) if r.action in (tripwire.RESPONSE_HIT, tripwire.DECOY_PRESENTED)]
     assert sorted(r.action for r in rows) == sorted([tripwire.RESPONSE_HIT] * 3 + [tripwire.DECOY_PRESENTED])
     hit = next(r for r in rows if r.action == tripwire.RESPONSE_HIT)
