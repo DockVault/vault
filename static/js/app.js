@@ -4566,6 +4566,8 @@ async function loadDashboardCounts(who) {
             console.log('Dashboard summary not accessible:', error);
         }
     }
+    // An account from outside that may not see temporary credentials asks for none: the answer is a refusal.
+    if (currentUser && currentUser.role === 'external' && !hasPermission('TEMP_CREDS_VIEW')) return true;
     if (!(await tempCredsOfferedKnown())) return true;   // not offered here: its card is hidden, nothing to count
     if (_dashboardSessionGone(who)) return false;
     try {
@@ -4583,7 +4585,9 @@ async function loadDashboardStats() {
     try {
         // Load vaults count (silent: the dashboard polls endpoints a non-admin
         // can't reach — surface nothing, just leave those tiles blank).
-        const vaults = await apiRequest('/vaults', { silent: true });
+        // An account from outside that holds no vault outside its rooms asks for none: the answer is a refusal.
+        const noVaults = currentUser && currentUser.role === 'external' && !hasPermission('VAULT_VIEW');
+        const vaults = noVaults ? [] : await apiRequest('/vaults', { silent: true });
         if (_dashboardSessionGone(who)) return;
         const vaultsCountEl = document.getElementById('dashboard-vaults-count');
         if (vaultsCountEl) {

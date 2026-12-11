@@ -243,10 +243,15 @@
             return;
         }
         if (manages() && R.room.state !== 'closed') rail.appendChild(btn('btn btn-secondary btn-sm', 'New channel', newChannel));
+        // The channel shown, chosen before the list is drawn so the list marks it: the one asked for, else General.
+        const wanted = R.channels.find((c) => c.id === R.channelId) || R.channels.find((c) => c.channel === 'general')
+            || R.channels[0];
         const list = el('ul', 'rooms-channels');
         R.channels.forEach((c) => {
             const li = el('li');
-            const b = btn('rooms-channel-item' + (c.id === R.channelId ? ' active' : ''), null, () => openChannel(c.id));
+            const b = btn('rooms-channel-item' + (wanted && c.id === wanted.id ? ' active' : ''), null,
+                () => openChannel(c.id));
+            if (wanted && c.id === wanted.id) b.setAttribute('aria-current', 'true');
             b.appendChild(el('span', 'rooms-channel-name', (c.channel === 'general' ? '# ' : '') + (c.title || 'Channel')));
             if (c.internal_only) b.appendChild(el('span', 'rooms-chip', 'Internal'));
             if (c.unread && !c.muted) b.appendChild(el('span', 'rooms-badge', String(c.unread)));
@@ -254,8 +259,6 @@
             list.appendChild(li);
         });
         rail.appendChild(list);
-        const wanted = R.channels.find((c) => c.id === R.channelId) || R.channels.find((c) => c.channel === 'general')
-            || R.channels[0];
         if (wanted) await showChannel(main, wanted);
         else main.appendChild(el('p', 'text-secondary', 'No channel yet.'));
     }

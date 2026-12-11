@@ -139,3 +139,25 @@ def test_the_page_offers_no_way_to_lift_internal_only():
     rooms = _read("static", "js", "rooms.js")
     assert "Open to all" not in rooms and "internal_only: !channel.internal_only" not in rooms
     assert "!R.config.external && !channel.internal_only" in rooms
+
+
+def test_the_channel_shown_is_the_one_the_list_marks():
+    """The channel is chosen before the list is drawn: on a room's first opening no channel was asked for yet, and the
+    list marked none while General opened (found by the browser test)."""
+    src = (ROOT / "static" / "js" / "rooms.js").read_text(encoding="utf-8")
+    body = src[src.index("async function showChannels("):src.index("async function openChannel(")]
+    assert body.index("const wanted = ") < body.index("R.channels.forEach(")
+    assert "(wanted && c.id === wanted.id ? ' active' : '')" in body
+    assert "c.id === R.channelId ? ' active'" not in body
+
+
+def test_an_account_from_outside_asks_the_dashboard_for_nothing_it_is_refused():
+    """Signed in, the dashboard asked an account from outside for its vaults and temporary credentials, which it may
+    not see: two refusals in the browser's console. It asks only with the permission."""
+    src = (ROOT / "static" / "js" / "app.js").read_text(encoding="utf-8")
+    stats = src[src.index("async function loadDashboardStats("):]
+    assert stats.index("currentUser.role === 'external' && !hasPermission('VAULT_VIEW')") < stats.index(
+        "apiRequest('/vaults'")
+    counts = src[src.index("async function loadDashboardCounts("):src.index("async function loadDashboardStats(")]
+    assert counts.index("currentUser.role === 'external' && !hasPermission('TEMP_CREDS_VIEW')") < counts.index(
+        "apiRequest('/temp-creds/list'")
