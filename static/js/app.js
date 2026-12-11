@@ -19796,8 +19796,8 @@ function _previewNeverText(type) {
     return s === 'application/wasm' || s === 'application/webbundle' || s.startsWith('multipart/');
 }
 
-// What a preview can show of a file, from its type and name. The preview decides by these after the fetch, and,
-// for a person with no Download button, before it when the file's type is stored (see openFilePreview).
+// What a preview can show of a file, from its type and name. The preview decides by these after the fetch, and
+// before it when the file's type is stored (see openFilePreview).
 function _previewKinds(type, ext) {
     return {
         isImg: type.startsWith('image/') || ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp'].includes(ext),
@@ -20030,11 +20030,11 @@ async function openFilePreview(fileId, fileName, mime) {
             await _renderTextWindow(bodyEl, fileId, fileName, _fsize, headers);
             return;
         }
-        // A file the text window above did not take, of a type nothing would be shown of, and no Download button: say
-        // so without fetching it, so no preview is spent on it. Decided by the rules the page applies to the whole
-        // file after the fetch, from the stored type (which the page goes by then too); with no stored type, the type
-        // the server answers with decides, after the fetch.
-        if (_mt0 && !vaultCapAllowed('file.download')) {
+        // A file the text window above did not take, of a type nothing would be shown of: say so without fetching
+        // it, so no preview is spent on it, with a Download button or without. Decided by the rules the page applies
+        // to the whole file after the fetch, from the stored type (which the page goes by then too); with no stored
+        // type, the type the server answers with decides, after the fetch.
+        if (_mt0) {
             const k = _previewKinds(_mt0, _ext0);
             if (!(k.isText || k.isImg || k.isPdf || k.isVideo || k.isAudio)) {
                 _renderNoInlinePreview(bodyEl);

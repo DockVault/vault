@@ -58,8 +58,9 @@ def test_a_wasm_bundle_or_multipart_file_is_never_drawn_as_text_whatever_its_nam
            if r["failures"] or r["branch"] is not None or "pre" in r["tags"] or r["minted"] or r["srcs"]
            or not r["text"] or r["text"][0] != NONE_SAID]
     assert not bad, bad[:20]
-    # With no Download button it is said without fetching the file, as for any type the preview shows nothing of.
-    assert all(r["fetched"] == 0 for r in rows if not r["download"])
+    # It is said without fetching the file, with a Download button or without, as for any type the preview shows
+    # nothing of.
+    assert all(r["fetched"] == 0 for r in rows)
 
 
 def test_text_stored_as_text_is_still_drawn_as_text_by_its_name():

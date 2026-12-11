@@ -193,25 +193,35 @@ MIMES = ["", "image/png", "IMAGE/PNG", "image/svg+xml", "image/svg", "IMAGE/SVG+
          "audio/x-thing+xml", "application/pdf", "text/plain", "application/octet-stream", "image/avif",
          "video/x-matroska", "audio/mp4", "image/x-foo+xml", "text/html; x=pdf", "application/x-pdf+xml",
          "image/vnd.microsoft.icon", "text/xsl", "audio/ogg ,text/xsl", "image/heic", "image/tiff",
-         "application/sql", "application/x-php", "application/toml"]
+         "application/sql", "application/x-php", "application/toml", "application/zip", "application/wasm",
+         "application/vnd.ms-excel", "application/webbundle"]
 EXTS = ["png", "svg", "html", "xhtml", "xml", "mp4", "mp3", "pdf", "txt", "bin", "avif", "webm", "sql", "php", "go",
         "toml", None]
 PAGE = '<html xmlns="http://www.w3.org/1999/xhtml"><script>document.title="ran"</script></html>'
 
 
+WALK = (
+    f"const MIMES = {json.dumps(MIMES)}, EXTS = {json.dumps(EXTS)}, PAGE = {json.dumps(PAGE)};\n"
+    "const texts = (el) => [el.textContent, ...(el.children || []).flatMap(texts)].filter(Boolean);\n"
+    "const rows = [];\n"
+    "for (const download of [true, false]) for (const zk of [false, true]) for (const big of [false, true])\n"
+    "for (const mime of MIMES) for (const ext of EXTS) {\n"
+    "  const size = big ? 3 * 1024 * 1024 : PAGE.length;\n"
+    "  const bytes = big ? Buffer.alloc(size, 'a') : Buffer.from(PAGE);\n"
+    "  const r = await run(ext ? 'file.' + ext : 'file', mime, size, zk, bytes, download);\n"
+    "  delete r.urls; r.previewOnly = fetched.every((u) => String(u).endsWith('/preview'));\n"
+    "  r.none = bodyEl.children.some((c) => String(c.className || '').split(' ').includes('preview-none'));\n"
+    "  r.text = texts(bodyEl); const k = _previewKinds(mime.toLowerCase(), ext || 'file');\n"
+    "  r.kind = Object.keys(k).filter((key) => k[key]);\n"
+    "  rows.push(r);\n"
+    "}\n"
+    "process.stdout.write(JSON.stringify(rows));")
+# The preview's decision, before the fetch, that nothing of a file with a stored type would be shown.
+EARLY = re.search(r"\n        if \(_mt0\) \{\n.*?\n        \}\n", PREVIEW, flags=re.S)
+
+
 def test_no_combination_mints_an_address_a_browser_could_run_as_a_page():
-    rows = _walk(
-        f"const MIMES = {json.dumps(MIMES)}, EXTS = {json.dumps(EXTS)}, PAGE = {json.dumps(PAGE)};\n"
-        "const rows = [];\n"
-        "for (const download of [true, false]) for (const zk of [false, true]) for (const big of [false, true])\n"
-        "for (const mime of MIMES) for (const ext of EXTS) {\n"
-        "  const size = big ? 3 * 1024 * 1024 : PAGE.length;\n"
-        "  const r = await run(ext ? 'file.' + ext : 'file', mime, size, zk, big ? Buffer.alloc(size, 'a') : Buffer.from(PAGE), download);\n"
-        "  delete r.urls; r.previewOnly = fetched.every((u) => String(u).endsWith('/preview'));\n"
-        "  r.none = bodyEl.children.some((c) => String(c.className || '').split(' ').includes('preview-none'));\n"
-        "  rows.push(r);\n"
-        "}\n"
-        "process.stdout.write(JSON.stringify(rows));")
+    rows = _walk(WALK)
     assert len(rows) == 2 * 2 * 2 * len(MIMES) * len(EXTS)
     bad = []
     for r in rows:
@@ -233,20 +243,37 @@ def test_no_combination_mints_an_address_a_browser_could_run_as_a_page():
     tags = {s.split(" ", 1)[0] for r in rows for s in r["srcs"]}
     assert tags == {"img", "video", "audio", "iframe"}, tags
     assert any(s.startswith("img data:image/svg+xml;") for r in rows for s in r["srcs"])
-    # A file refused before the fetch for want of a Download button is one the preview shows nothing of anyway:
-    # the same file with the button is fetched and shows nothing either. No picture, PDF, video, song or text
-    # window is taken away by deciding early.
-    twin = {(r["name"], r["mime"], r["size"], r["zk"]): r for r in rows if r["download"]}
-    early = [r for r in rows if not r["download"] and r["fetched"] == 0 and r["none"]]
-    assert early, "no file was refused before the fetch: the property below would be vacuous"
-    bad = []
-    for r in early:
-        t = twin[(r["name"], r["mime"], r["size"], r["zk"])]
-        if not (t["none"] and t["fetched"] == 1):
-            bad.append((r["name"], r["mime"], r["size"], r["zk"], t["branch"]))
-    assert not bad, bad[:20]
-    # The walk holds the case that gave the property its teeth: a large file the text window takes by its name.
+    # The walk holds the case that gave the early decision its place after the text window: a large file the text
+    # window takes by its name, whatever type was stored for it.
     assert any(r["branch"] == "text-window" and not r["download"] and r["mime"] == "application/sql" for r in rows)
+
+
+def test_deciding_before_the_fetch_takes_nothing_away_and_fetches_nothing_shown_nothing_of():
+    """The same walk run on the preview without its early decision: every file shows exactly what it showed, and a
+    file with a stored type the preview shows nothing of (by that type and its name) is not fetched, with a Download
+    button or without."""
+    assert EARLY and "_renderNoInlinePreview(bodyEl);" in EARLY.group(0), PREVIEW
+    shipped = _walk(WALK)
+    late = _node(LIFTED.replace(EARLY.group(0), "\n") + STAGE + "(async () => {\n" + WALK
+                 + "\n})().catch((e) => { console.log(String(e && e.stack)); process.exit(1); });")
+    assert len(shipped) == len(late)
+    shown = ("branch", "minted", "srcs", "none", "text", "button", "failures")
+    bad = [(a["name"], a["mime"], a["size"], a["zk"], a["download"]) for a, b in zip(shipped, late)
+           if [a[k] for k in shown] != [b[k] for k in shown]]
+    assert not bad, bad[:20]
+    # Every file whose stored type and name leave the preview nothing to show is shown nothing of without a fetch.
+    owed = [(a, b) for a, b in zip(shipped, late) if b["none"] and a["mime"] and not a["kind"]]
+    assert len({a["mime"] for a, _ in owed}) >= 10 and {a["download"] for a, _ in owed} == {True, False}, owed[:3]
+    fetched = [(a["name"], a["mime"], a["size"], a["zk"], a["download"]) for a, b in owed
+               if a["fetched"] != 0 or b["fetched"] != 1]
+    assert not fetched, fetched[:20]
+    # The rest shown nothing of are decided by the size of what came back (text over 2 MiB in a zero-knowledge
+    # vault, which the text window does not read), so they are fetched.
+    by_size = [a for a, b in zip(shipped, late) if b["none"] and a["mime"] and a["kind"]]
+    assert by_size and all(a["zk"] and a["kind"] == ["isText"] and a["size"] > 2 * 1024 * 1024 and a["fetched"] == 1
+                           for a in by_size), [(a["name"], a["mime"], a["kind"]) for a in by_size][:10]
+    # With no stored type the server's answer decides, after the fetch.
+    assert any(a["none"] and a["fetched"] == 1 for a in shipped if not a["mime"])
 
 
 def test_each_kind_still_shows_and_is_minted_under_its_own_type():
@@ -356,9 +383,10 @@ DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 NO_DOWNLOADS = "This share does not include downloads; ask the person who shared it for a copy."
 
 
-def test_with_no_download_button_a_type_shown_nothing_of_is_not_fetched():
-    """A view-only share's recipient opening a file the preview shows nothing of: said so without fetching it, so
-    no preview is spent, and in words that do not point at a Download button they do not have."""
+def test_a_type_shown_nothing_of_is_not_fetched_and_the_sentence_fits_the_button():
+    """A file the preview shows nothing of, opened by a view-only share's recipient, a sign-in without the download
+    right or one with it: said so without fetching it, so no preview is spent, and in words that point at a
+    Download button only where there is one."""
     out = _walk(
         "const b = Buffer.from('PK'), o = {};\n"
         "const texts = (el) => [el.textContent, ...(el.children || []).flatMap(texts)].filter(Boolean);\n"
@@ -395,8 +423,8 @@ def test_with_no_download_button_a_type_shown_nothing_of_is_not_fetched():
     # Small, the same file is one the whole-file preview shows nothing of, with the button or without it.
     assert out["smallSql"]["fetched"] == 0 and out["smallSql"]["branch"] is None, out["smallSql"]
     assert out["smallSqlTwin"]["text"] == ["No inline preview for this file type.", "Use Download to save it."]
-    # With the Download button nothing changes: fetched (and recorded) as before, pointing at Download.
-    assert out["allowed"]["fetched"] == 1
+    # With the Download button it is not fetched either, and the sentence points at Download.
+    assert out["allowed"]["fetched"] == 0 and out["smallSqlTwin"]["fetched"] == 0, out
     assert out["allowed"]["text"] == ["No inline preview for this file type.", "Use Download to save it."]
 
 
