@@ -170,6 +170,11 @@ def _event(w):
     return row.id
 
 
+def _unseen(w, person) -> int:
+    return (w.db.query(m.ComplianceNoticeOutbox)
+            .filter(m.ComplianceNoticeOutbox.user_id == person.id, m.ComplianceNoticeOutbox.seen_at.is_(None)).count())
+
+
 # Each step: (who takes it, what it is called with). ``who`` names the account in ``world`` or its people.
 STEPS = {
     "case_approve": ("bob", lambda w, by: cr.approve_case(
@@ -202,6 +207,7 @@ STEPS = {
     "reveal": ("mallory", lambda w, by: cr.reveal_event_names(
         w.event, cr.RevealIn(reason_category="security_incident", reason_text="Ticket SEC-2041: the payroll copy."),
         current_user=by, db=w.db)),
+    "owner_seen": ("olga", lambda w, by: cr.my_compliance_notices_seen(None, current_user=by, db=w.db)),
 }
 
 
@@ -211,6 +217,8 @@ def _ready(w, name):
         w.mallorys = _suspended(w)
     if name == "reveal":
         w.event = _event(w)
+    if name == "owner_seen":
+        assert _unseen(w, w.p.olga), "olga has notices of the active case to mark read"
     who = STEPS[name][0]
     return getattr(w, who, None) or getattr(w.p, who)
 
@@ -276,12 +284,13 @@ def test_an_integrity_error_with_the_caller_still_there_is_raised_unchanged(worl
 
 def test_every_step_that_takes_no_turn_and_names_its_caller_is_taken_here():
     """The steps of the compliance routes that write a row naming their caller and do not take the turn of holds and
-    deletions, each under _caller_kept (pinned above by a test of its own). Placing a hold and asking for a case take
-    the turn and read their people again once they have it (legal_holds.accounts_gone)."""
+    deletions (an owner marking their notices read among them), each under _caller_kept (pinned above by a test of
+    its own). Placing a hold and asking for a case take the turn and read their people again once they have it
+    (legal_holds.accounts_gone)."""
     import inspect
     for route in (cr.propose_auditor_grant, cr.approve_auditor_grant, cr.reject_auditor_grant,
                   cr.reconfirm_auditor_grant, cr.revoke_auditor_right, cr._take_decision, cr._take_case_step,
-                  cr.record_case_objection, cr.vault_picker, cr.reveal_event_names):
+                  cr.record_case_objection, cr.vault_picker, cr.reveal_event_names, cr.my_compliance_notices_seen):
         source = inspect.getsource(route)
         commits = source.count("db.commit()")
         assert commits and source.count("with _caller_kept(db, current_user):") == commits, route.__name__

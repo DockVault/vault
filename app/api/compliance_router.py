@@ -166,12 +166,12 @@ def _grant_or_404(db, grant_id, *, lock=False):
 #
 # A step that takes no turn of holds and deletions (an auditor grant's steps; approving, turning down, extending,
 # closing or narrowing a case and recording an objection; saying a hold is still needed, and releasing it; the vault
-# picker; a reveal) is not ordered with an account's deletion: another administrator may delete the caller's account
-# while the step runs. Its rows that name the caller (approved_by, confirmed_by, its audit row) then meet the users
-# key when they are written, as an IntegrityError. Each such step writes and commits under _caller_kept: on that
-# error its work is rolled back, the caller's account is read again in a fresh transaction, and a caller whose account
-# is gone is refused as the steps that take the turn refuse one ("not_able", 403), with nothing written. While the
-# account is there, the error is raised as it was: it is about something else.
+# picker; a reveal; an owner marking their notices read) is not ordered with an account's deletion: an administrator
+# may delete the caller's account while the step runs. Its rows that name the caller (approved_by, confirmed_by, its
+# audit row) then meet the users key when they are written, as an IntegrityError. Each such step writes and commits
+# under _caller_kept: on that error its work is rolled back, the caller's account is read again in a fresh
+# transaction, and a caller whose account is gone is refused as the steps that take the turn refuse one ("not_able",
+# 403), with nothing written. While the account is there, the error is raised as it was: it is about something else.
 
 CALLER_GONE = "not_able"
 
@@ -1162,8 +1162,9 @@ def my_compliance_notices_seen(body: Optional[SeenThrough] = Body(default=None),
     """The caller has read their notices (up to ``through``): the banner goes; the notices and the page stay."""
     from app.core import owner_access
     limit_statements(db)
-    count = owner_access.mark_seen(db, current_user, through=_naive(body.through) if body is not None else None)
-    db.commit()
+    with _caller_kept(db, current_user):
+        count = owner_access.mark_seen(db, current_user, through=_naive(body.through) if body is not None else None)
+        db.commit()
     return {"seen": count}
 
 
