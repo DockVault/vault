@@ -8,15 +8,17 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from _settings_ui import open_settings_page, show_advanced
+from app.core.second_factor_actions import FIXED_STEP_UP_ACTIONS
 
 pytestmark = pytest.mark.ui
 
 COMPLIANCE_STEPS = ("Propose an auditor grant", "Approve or turn down an auditor grant", "Reconfirm your auditor right",
                     "Request a compliance case", "Approve, turn down or extend a compliance case",
                     "Export files from a compliance case", "Place a legal hold", "Confirm or release a legal hold")
-# The compliance steps and the nine other fixed step-ups (app/core/second_factor_actions.py, FIXED_STEP_UP_ACTIONS).
-FIXED_ROWS = len(COMPLIANCE_STEPS) + 9
-# Five of those nine, each with what the list says it asks for.
+# One row for each fixed step-up the server lists (app/core/fixed_step_up.py, describe()): the compliance steps and
+# the others. Counted from the list itself, so a step-up added later needs no change here.
+FIXED_ROWS = len(FIXED_STEP_UP_ACTIONS)
+# Five of the others, each with what the list says it asks for.
 OTHER_STEPS = (("Extend a share or a link by more than a week", "Your second factor, when you have one"),
                ("Let a sign-in last longer", "Always: your password, and your second factor when you have one"),
                ("Change how people sign in", "Always: your password, and your second factor when you have one"),
