@@ -156,12 +156,12 @@ def _live_count(db, detector_id: str, now: datetime) -> int:
     return int(db.query(func.count(T.id)).filter(T.detector == detector_id, T.expires_at > now).scalar() or 0)
 
 
-def _audit(db, action: str, actor, address: Optional[str], entry, extra: Optional[dict] = None) -> None:
+def _audit(db, action: str, user, address: Optional[str], entry, extra: Optional[dict] = None) -> None:
     from app.services.audit_logger import AuditLogger
     details = {"entry_id": str(entry.id), "detector": entry.detector}
     details.update(entry.match if isinstance(entry.match, Mapping) else {})
     details.update(extra or {})
-    db.add(AuditLogger(db).build_row(action=action, status="success", user_id=actor.id, username=actor.username,
+    db.add(AuditLogger(db).build_row(action=action, status="success", user_id=user.id, username=user.username,
                                      resource_type="detector", resource_id=entry.detector, ip_address=address,
                                      details=details))
 
