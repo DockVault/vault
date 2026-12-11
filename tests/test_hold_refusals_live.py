@@ -361,14 +361,21 @@ def test_a_custodians_account_is_kept_while_the_cases_hold_stands(admin):
             assert _blocked(cid, "account") == "1"
             assert psql(f"SELECT details ->> 'target_user_id' FROM audit_logs WHERE action = 'hold_blocked_delete' "
                         f"AND case_id = '{cid}'") == otto["id"]
-            # The owner of the held vault is no custodian: her account is refused for the vault she owns, not
-            # by the hold.
+            # The owner of the held vault is no custodian: her account is refused for the open case about the vault
+            # she owns, not by the hold (nothing more is recorded under the case).
             r = admin.delete_user(olga["id"])
             if personal():
                 # A person is deleted from the host with their data there: what keeps her is the hold on her vault.
                 assert r.status_code == 409 and f"under a legal hold until case {number}" in r.json()["detail"], r.text
             else:
-                assert r.status_code == 409 and "owns 1 vault" in r.json()["detail"], r.text
+                # Named to an administrator who may read the case, with the offer to disable her instead.
+                assert r.status_code == 409, r.text
+                name = olga["_username"]
+                assert r.json()["detail"].startswith(
+                    f"{name} or a vault {name} owns is in compliance case {number}, which is active"), r.text
+                assert r.json()["reason"] == "held_by_case", r.text
+                assert r.json()["held_by_case"] == {"may_disable": True, "cases": [{"id": cid, "number": number}]}
+            assert psql(f"SELECT is_active FROM users WHERE id = '{olga['id']}'") == "t"
             assert _blocked(cid, "account") == "1"
 
             # The auditor closes the case: the hold is released, having kept nothing, and the account goes.

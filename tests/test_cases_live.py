@@ -377,9 +377,9 @@ def test_an_administrator_the_case_names_sees_nothing_of_it_pending_or_active(wo
             assert psql(f"SELECT count(*) FROM notifications WHERE user_id = '{otto['id']}' "
                         "AND title = 'Case approved'") == "0"
         finally:
-            # The case goes before otto does. Deleting a person with their data from the host (delete-person, the
-            # only deletion a deployment that serves people alone has) is refused while an open case names them;
-            # an administrator's deletion here refuses only the custodian of a held case.
+            # The case goes before otto does: a deletion of a person an open case names is refused, an
+            # administrator's here as the host's delete-person (the only deletion a deployment that serves people
+            # alone has).
             _forget([case["id"]], world["olga"][2])
 
 
