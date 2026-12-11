@@ -117,6 +117,16 @@ if (scenario === 'own-write-then-silent-step') {
     at = 1;
     navigate('push', ORIGIN + '/#activity?q=elsewhere', true);
     step(-1, false);
+} else if (scenario === 'kind-read-at-a-hashless-entry') {
+    // A link's navigate event to an earlier entry's address whose navigation never arrives, a silent step to an
+    // entry with no hash (the handler reads the kind and has nothing to keep), then a silent step to that earlier
+    // entry: the kind was spent on the first step.
+    entries = [{ url: EARLIER, state: null }, { url: ORIGIN + '/', state: null }, { url: ORIGIN + '/?x', state: null }];
+    at = 2;
+    navigate('push', EARLIER, true);
+    step(-1, false);
+    out.between = location.href;
+    step(-1, false);
 } else if (scenario === 'link') {
     link('/#activity?q=pasted', 'push');
 } else if (scenario === 'replace-link') {
@@ -179,6 +189,13 @@ def test_the_pages_own_push_does_not_speak_for_a_step_to_an_earlier_entry_at_its
 @pytest.mark.parametrize("signed_in", [True, False])
 def test_a_kind_speaks_only_for_the_address_it_went_to(signed_in):
     assert _run(True, signed_in, "navigation-that-never-arrived") == _dropped(signed_in)
+
+
+@pytest.mark.parametrize("signed_in", [True, False])
+def test_a_kind_is_spent_on_the_first_step_that_reads_it(signed_in):
+    got = _run(True, signed_in, "kind-read-at-a-hashless-entry")
+    assert got.pop("between") == HOME
+    assert got == _dropped(signed_in)
 
 
 @pytest.mark.parametrize("how", ["link", "replace-link"])
