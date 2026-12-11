@@ -54,7 +54,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import event
 from sqlalchemy import text as sql_text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
 from app.api.user_management_api import get_current_user, require_interactive_admin
@@ -162,6 +162,57 @@ def _grant_or_404(db, grant_id, *, lock=False):
     return grant
 
 
+# --------------------------------------------------------------------------- the caller's account deleted meanwhile
+#
+# A step that takes no turn of holds and deletions (an auditor grant's steps; approving, turning down, extending,
+# closing or narrowing a case and recording an objection; saying a hold is still needed, and releasing it; the vault
+# picker; a reveal; an owner marking their notices read) is not ordered with an account's deletion: an administrator
+# may delete the caller's account while the step runs. Its rows that name the caller (approved_by, confirmed_by, its
+# audit row) then meet the users key when they are written, as an IntegrityError. Each such step writes and commits
+# under _caller_kept: on that error its work is rolled back, the caller's account is read again in a fresh
+# transaction, and a caller whose account is gone is refused as the steps that take the turn refuse one ("not_able",
+# 403), with nothing written. While the account is there, the error is raised as it was: it is about something else.
+#
+# On PostgreSQL the two can also meet the other way round. A step that holds a row naming its caller under its lock
+# (a revoke, the grant whose proposer is the caller; a case's step, the case whose approver is the caller) makes the
+# deletion wait at that row, whose column the key sets to null, while the deletion holds the account's row, which the
+# step's next write naming the caller waits for. The database ends one of the two (a deadlock). When it ends the step,
+# _caller_kept takes that as it takes the key's refusal. When it ends the deletion, the deletion is answered as busy
+# (app/api/api_server.py, delete_user) and the step is made. The account is read again as a row naming it is written
+# (FOR KEY SHARE): a deletion still under way is waited for, and the account is then found gone, or there when the
+# deletion was ended. The step holds nothing while it waits (its work is rolled back first), the wait is the
+# connection's lock wait at most (then the busy answer), and the read is rolled back at once.
+
+CALLER_GONE = "not_able"
+DEADLOCK = "40P01"                  # PostgreSQL's deadlock_detected
+
+
+def _account_gone(db, user_id) -> bool:
+    """Whether ``user_id``'s account is gone, read with the lock a row naming it takes: a deletion of it that has not
+    ended yet is waited for. The read is rolled back at once."""
+    there = db.query(User.id).filter(User.id == user_id).with_for_update(read=True, key_share=True).first()
+    db.rollback()
+    return there is None
+
+
+@contextmanager
+def _caller_kept(db, caller):
+    """The block's writes, refused (403, nothing written) when they fail because ``caller``'s account was deleted
+    meanwhile (the key refused a row naming it, or the database ended the block in a deadlock with the deletion); any
+    other error raised unchanged."""
+    caller_id = getattr(caller, "id", None)        # read now: once rolled back, the account may not load again
+    try:
+        yield
+    except (IntegrityError, OperationalError) as failed:
+        if isinstance(failed, OperationalError) and getattr(getattr(failed, "orig", None), "pgcode", None) != DEADLOCK:
+            raise
+        db.rollback()
+        if caller_id is not None and _account_gone(db, caller_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail={
+                "reason": CALLER_GONE, "text": legal_holds.text(CALLER_GONE)}) from None
+        raise
+
+
 # --------------------------------------------------------------------------- reading
 
 @router.get("/compliance/auditors")
@@ -245,8 +296,9 @@ def propose_auditor_grant(body: Proposal, request: Request,
     if problems:
         _refuse(db, current_user, "propose", problems[0], code=409, user=user, reasons=problems)
     try:
-        grant = rights.propose(db, user, proposer=current_user, note=(body.note or "").strip() or None)
-        db.commit()
+        with _caller_kept(db, current_user):
+            grant = rights.propose(db, user, proposer=current_user, note=(body.note or "").strip() or None)
+            db.commit()
     except IntegrityError:
         _refuse(db, current_user, "propose", rights.OPEN_GRANT, code=409, user=user)
     return rights.grant_dict(db, grant, viewer=current_user)
@@ -284,8 +336,9 @@ def approve_auditor_grant(grant_id: uuid.UUID, request: Request,
         cc._lock_account(db, grant.user_id)
     grant = _grant_or_404(db, grant_id, lock=True)
     _check_approval(db, grant, current_user)
-    rights.approve(db, grant, approver=current_user)
-    db.commit()
+    with _caller_kept(db, current_user):
+        rights.approve(db, grant, approver=current_user)
+        db.commit()
     return rights.grant_dict(db, grant, viewer=current_user)
 
 
@@ -308,8 +361,9 @@ def reject_auditor_grant(grant_id: uuid.UUID, body: Reason, request: Request,
     limit_statements(db)
     grant = _grant_or_404(db, grant_id, lock=True)
     check(grant)
-    rights.reject(db, grant, rejecter=current_user, reason=body.reason.strip() or "-")
-    db.commit()
+    with _caller_kept(db, current_user):
+        rights.reject(db, grant, rejecter=current_user, reason=body.reason.strip() or "-")
+        db.commit()
     return rights.grant_dict(db, grant, viewer=current_user)
 
 
@@ -334,8 +388,9 @@ def reconfirm_auditor_grant(grant_id: uuid.UUID, request: Request,
     limit_statements(db)
     grant = _grant_or_404(db, grant_id, lock=True)
     check(grant)
-    rights.reconfirm(db, grant, current_user)
-    db.commit()
+    with _caller_kept(db, current_user):
+        rights.reconfirm(db, grant, current_user)
+        db.commit()
     return {"id": str(grant.id), "status": grant.status, "reconfirmed_at": rights._iso(grant.reconfirmed_at)}
 
 
@@ -349,8 +404,9 @@ def revoke_auditor_right(user_id: uuid.UUID, body: Optional[OptionalReason] = Bo
     if grant is None:
         raise HTTPException(status_code=404, detail="That account holds no auditor right and none is proposed.")
     reason = ((body.reason if body is not None else None) or "").strip() or None
-    rights.revoke(db, grant, actor=current_user, reason=reason)
-    db.commit()
+    with _caller_kept(db, current_user):
+        rights.revoke(db, grant, actor=current_user, reason=reason)
+        db.commit()
     return rights.grant_dict(db, grant, viewer=current_user)
 
 
@@ -612,10 +668,11 @@ def _take_decision(case_id, current_user, db, *, action: str, refusal, step, gua
     from app.core import legal_holds as holds
     case = _check_decision(case_id, current_user, db, action=action, refusal=refusal, lock=True)
     try:
-        if guard:
-            holds.sftp_guard(db)
-        step(case)
-        db.commit()
+        with _caller_kept(db, current_user):
+            if guard:
+                holds.sftp_guard(db)
+            step(case)
+            db.commit()
     except holds.HoldRefused as refused:
         _hold_refused(db, action, case, current_user, refused)
     except holds.TurnBusy:
@@ -914,8 +971,9 @@ def _take_case_step(case_id, current_user, db, *, step, **kw):
     case = _visible_case(db, case_id, current_user, lock=True)
     _case_check(db, case, current_user, **kw)
     try:
-        step(case)
-        db.commit()
+        with _caller_kept(db, current_user):
+            step(case)
+            db.commit()
     except cases.CaseRefused as refused:
         _case_refused(db, kw["action"], case, current_user, refused, record=refused.code not in (412, 428))
     db.refresh(case)
@@ -1016,8 +1074,9 @@ def record_case_objection(case_id: uuid.UUID, body: ObjectionIn,
     if not (cases.may_see(db, case, current_user) or cases.owns_a_vault_in(db, case, current_user)):
         raise HTTPException(status_code=404, detail="No such case.")
     try:
-        cases.record_objection(db, case, by=current_user, text_=body.text)
-        db.commit()
+        with _caller_kept(db, current_user):
+            cases.record_objection(db, case, by=current_user, text_=body.text)
+            db.commit()
     except cases.CaseRefused as refused:
         _case_refused(db, "case_objection_recorded", case, current_user, refused, record=refused.code != 422)
     return {"id": str(case.id), "objections": len(cases.objections(case))}
@@ -1054,11 +1113,12 @@ def vault_picker(owner: str = Query(..., min_length=1, max_length=255),
     person = db.get(User, person_id) if person_id is not None else (
         db.query(User).filter(User.username == owner.strip()).first())
     if person is None:
-        db.add(AuditLogger(db).build_row(action="case_picker_viewed", status="failure", user=current_user,
-                                         resource_type="user", resource_id=None,
-                                         details={"reason": "no_such_account",
-                                                  "via": "id" if person_id is not None else "username"}))
-        db.commit()
+        with _caller_kept(db, current_user):
+            db.add(AuditLogger(db).build_row(action="case_picker_viewed", status="failure", user=current_user,
+                                             resource_type="user", resource_id=None,
+                                             details={"reason": "no_such_account",
+                                                      "via": "id" if person_id is not None else "username"}))
+            db.commit()
         raise HTTPException(status_code=404, detail="No such account.")
     owned = db.query(Vault).filter(Vault.owner_id == person.id).order_by(Vault.created_at, Vault.id).all()
     # The caller's permissions on every one of them, in a few queries for the whole list.
@@ -1069,9 +1129,11 @@ def vault_picker(owner: str = Query(..., min_length=1, max_length=255),
         out.append({"id": str(v.id), "type": v.type or "standard", "has_password": v.password_hash is not None,
                     "file_count": int(v.file_count or 0), "bytes": int(v.total_size_bytes or 0),
                     "created_at": rights._iso(v.created_at), "name": v.name if readable else None})
-    db.add(AuditLogger(db).build_row(action="case_picker_viewed", status="success", user=current_user,
-                                     resource_type="user", resource_id=str(person.id), details={"vaults": len(out)}))
-    db.commit()
+    with _caller_kept(db, current_user):
+        db.add(AuditLogger(db).build_row(action="case_picker_viewed", status="success", user=current_user,
+                                         resource_type="user", resource_id=str(person.id),
+                                         details={"vaults": len(out)}))
+        db.commit()
     return {"owner": {"id": str(person.id), "username": person.username}, "vaults": out}
 
 
@@ -1122,8 +1184,9 @@ def my_compliance_notices_seen(body: Optional[SeenThrough] = Body(default=None),
     """The caller has read their notices (up to ``through``): the banner goes; the notices and the page stay."""
     from app.core import owner_access
     limit_statements(db)
-    count = owner_access.mark_seen(db, current_user, through=_naive(body.through) if body is not None else None)
-    db.commit()
+    with _caller_kept(db, current_user):
+        count = owner_access.mark_seen(db, current_user, through=_naive(body.through) if body is not None else None)
+        db.commit()
     return {"seen": count}
 
 
@@ -1611,9 +1674,10 @@ def reveal_event_names(event_id: uuid.UUID, body: RevealIn, current_user: User =
     from app.services import activity_archive as archive
     limit_statements(db)
     try:
-        out = name_reveal.reveal(db, current_user, event_id, reason_category=body.reason_category,
-                                 reason_text=body.reason_text, at=body.at)
-        db.commit()
+        with _caller_kept(db, current_user):
+            out = name_reveal.reveal(db, current_user, event_id, reason_category=body.reason_category,
+                                     reason_text=body.reason_text, at=body.at)
+            db.commit()
     except name_reveal.RevealRefused as refused:
         db.rollback()
         if refused.record:

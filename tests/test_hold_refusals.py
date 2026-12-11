@@ -584,6 +584,23 @@ def test_a_released_hold_keeps_its_custodian_while_what_it_kept_waits_for_its_pu
     assert f"cannot be deleted until they are purged after {purge:%Y-%m-%d}" in hr.account_text(keeping)
 
 
+def test_the_date_of_a_released_holds_purge_is_said_only_with_the_case(world):
+    """To an administrator who may not read the case (``named`` False) the sentence names neither the case nor the
+    date of its purge; to one who may, both. Mutation: the date said whoever asks: caught."""
+    otto = _user(world.db, "otto")
+    case = _custodian_case(world.db, world.ada, "C-2026-0034", otto)
+    purge = NOW + timedelta(days=6)
+    _hold(world.db, case, world.vault, released=NOW, purge_after=purge)
+    _kept_file(world.db, world.vault)
+    keeping = hr.custodian_keeping(world.db, otto.id)
+    assert hr.account_text(keeping, named=False) == (
+        "This person is the custodian of a case, whose legal hold kept files, folders or names that wait for their "
+        "purge: the account cannot be deleted until they are purged.")
+    assert hr.account_text(keeping) == (
+        "This person is the custodian of case C-2026-0034, whose legal hold kept files, folders or names that wait "
+        f"for their purge: the account cannot be deleted until they are purged after {purge:%Y-%m-%d}.")
+
+
 def test_an_owner_or_someone_named_is_not_kept_as_a_custodian_is(world):
     otto = _user(world.db, "otto")
     case = _case(world.db, world.ada, "C-2026-0015")
