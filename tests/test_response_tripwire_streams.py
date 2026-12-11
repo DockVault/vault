@@ -360,8 +360,7 @@ def test_the_scenarios_hold_the_decoys_the_filter_is_to_find():
 HIT, PRESENTED = rt.RESPONSE_HIT_ID, rt.PRESENTED_ID
 ENV, ROW, FILE_VALUE = token("env-variable"), token("database-row"), token("storage-file")
 # What the filter finds in each scenario, in observe mode: (detector, decoy, where). A scenario not named finds nothing:
-# an exempt route's file bytes and an encoded stream are not read, a close's reason is not read, and the rest hold no
-# decoy.
+# an exempt route's file bytes and an encoded stream are not read, and the rest hold no decoy.
 FOUND = {
     "an-export-holds-a-decoy-on-one-line": {(HIT, "database-row", "response.stream")},
     "an-export-cuts-a-decoy-between-two-pieces": {(HIT, "env-variable", "response.stream")},
@@ -383,6 +382,8 @@ FOUND = {
     "one-decoy-presented-and-another-leaked": {(PRESENTED, "env-variable", "request.frame"),
                                                (HIT, "database-row", "response.frame")},
     "the-application-fails-after-a-frame-holds-a-decoy": {(HIT, "database-row", "response.frame")},
+    # The reason of a close the server sends is read like a frame.
+    "a-decoy-only-in-the-close-reason": {(HIT, "database-row", "response.frame")},
 }
 # How each HTTP scenario is counted: (STREAMED, UNREAD). A socket is counted in neither.
 COUNTED = {
@@ -708,6 +709,36 @@ def test_only_the_first_64_kib_of_the_clients_frames_are_read(state):
     across = filler[:-1] + [_in_text("a" * (4 * KiB - len(ROW) // 2) + ROW)]
     drive(filtered, Socket("across", [ACCEPT] + [("in",)] * len(across) + [_text(ROW), CLOSE], client=across))
     assert state.made == [(HIT, "database-row", "response.frame")]
+
+
+def test_the_reason_of_a_close_is_read_like_a_frame_the_server_sends(state, monkeypatch):
+    """A close's reason (at most 123 bytes) reaches the client, so it is read as one more frame of the socket: a value
+    in it alone, or cut between the last frame and it, is a leak, told before the close goes on; one the client sent
+    is not; a close without a reason reads nothing."""
+    reason = "closed " + ROW
+    assert len(reason.encode()) <= 123
+    drive(filtered, Socket("reason", [ACCEPT, {"type": "websocket.close", "code": 1008, "reason": reason}]))
+    assert state.made == [(HIT, "database-row", "response.frame")]
+    for cut in range(len(ROW) + 1):
+        state.made.clear()
+        scenario = Socket("cut", [ACCEPT, _text("x " + ROW[:cut]),
+                                  {"type": "websocket.close", "code": 1000, "reason": ROW[cut:]}])
+        assert drive(filtered, scenario) == drive(innermost, scenario), cut
+        assert state.made == [(HIT, "database-row", "response.frame")], cut
+    state.made.clear()
+    drive(filtered, Socket("echo", [ACCEPT, ("in",), {"type": "websocket.close", "code": 1008, "reason": reason}],
+                           client=[_in_text(ROW)]))
+    assert state.made == [(PRESENTED, "database-row", "request.frame")]
+    state.made.clear()
+    get = Recording()
+    drive(lambda app: filtered(app, get=lambda: get), Socket("plain", [ACCEPT, _text("hi"), CLOSE]))
+    assert get.pieces == [b"hi"] and state.made == []
+    log, emit, run = _ordered([ACCEPT, {"type": "websocket.close", "code": 1008, "reason": reason}],
+                              scope=SOCKET_SCOPE)
+    monkeypatch.setattr(tripwire, "emit", emit)
+    run_coroutine(run())
+    assert [entry[0] for entry in log] == ["sent", "told", "sent"]
+    assert log[2] == ("sent", "websocket.close", b"")
 
 
 def test_with_presented_off_a_frames_echo_is_still_no_leak_and_nothing_is_told(state):

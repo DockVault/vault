@@ -945,15 +945,15 @@ Detection:
   recorded as `tripwire_decoy_rotated` (security): the administrator, the decoy's id and the new epoch. The epoch
   before is still looked for during 90 days. `system_settings` holds one more row, `decoy_epochs`: the row's epoch
   and, for each earlier epoch still looked for, when it was retired; never a value and nothing about a person.
-- The response filter reads each response of the web server, and the request it answers (its path, query, headers
-  and the first 64 KiB of its body), for the decoys' values before the response goes out, and keeps nothing of
-  either: a value it finds is a detection as above (`tripwire_response_hit`, or `tripwire_decoy_presented` when the
-  request sent it), naming the decoy's id, never the value. A stream, or a body larger than
-  `RESPONSE_TRIPWIRE_MAX_BODY_MB` (4 by default), it reads piece by piece as it goes out, keeping only the last
-  bytes of each piece (one fewer than the longest form of a decoy's value) to find a value cut between two, and
-  nothing once the response or the socket ends; it reads the frames the server sends on a WebSocket the
-  same way, and the first 64 KiB of the frames a client sends for the values it sent. It does not read a stored
-  file's bytes (a download, a preview, a public link's download, a file shown in a compliance case) or a compressed
-  response, and `RESPONSE_TRIPWIRE=off` stops it. A fault of its own lets
-  the response out unchanged, writes a `[tripwire]` line naming the stage and the error's type, and raises a
-  security alert, `response_filter_fault`, with the same and a count; no request's or response's content.
+- The response filter reads each response of the web server, and the request it answers (its path, query, headers and
+  the first 64 KiB of its body), for the decoys' values before the response goes out, and keeps nothing of either: a
+  value it finds is a detection as above (`tripwire_response_hit`, or `tripwire_decoy_presented` when the request
+  sent it), naming the decoy's id, never the value. A stream, or a body larger than `RESPONSE_TRIPWIRE_MAX_BODY_MB`
+  (4 by default), it reads piece by piece as it goes out, keeping only the last bytes of each piece (one fewer than
+  the longest form of a decoy's value) to find a value cut between two, and nothing once the response or the socket
+  ends; it reads the frames the server sends on a WebSocket, and the reason of its close, the same way, and the first
+  64 KiB of the frames a client sends for the values it sent. It does not read a stored file's bytes (a download, a
+  preview, a public link's download, a file shown in a compliance case) or a compressed response, and
+  `RESPONSE_TRIPWIRE=off` stops it. A fault of its own lets the response out unchanged, writes a `[tripwire]` line
+  naming the stage and the error's type, and raises a security alert, `response_filter_fault`, with the same and a
+  count; no request's or response's content.

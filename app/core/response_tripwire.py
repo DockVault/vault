@@ -19,8 +19,9 @@ What it reads:
   tail, the longest of its needles less one byte), so a value cut between two pieces is found, and then goes on as it
   came. A piece of more than ON_LOOP_BYTES is read in a worker thread. Each is counted in STREAMED by why.
 - A WebSocket: each frame the server sends, text or bytes, is read the same way, the frames of one socket as one
-  stream, so a value cut between two frames is found. The handshake (its path, query and headers) and the first
-  REQUEST_BODY_READ bytes of the frames the client sends are read for the abuse guard. A close's reason is not read.
+  stream, so a value cut between two frames is found. The reason of a close the server sends (at most 123 bytes) is
+  read as one more such frame. The handshake (its path, query and headers) and the first REQUEST_BODY_READ bytes of
+  the frames the client sends are read for the abuse guard.
 - Not read, and let out as it comes: a response sent with a content-encoding (see "Where compression sits" below),
   and a message other than the body (trailers, a path to send) with what was held before it. Each is counted in
   UNREAD by why.
@@ -461,7 +462,10 @@ async def _read_on(reader: Stream, pieces: Sequence) -> Dict[str, str]:
 
 
 def _frame(message) -> bytes:
-    """A WebSocket message's data: its text in UTF-8, or its bytes."""
+    """A WebSocket message's data: its text in UTF-8, or its bytes; a close's reason in UTF-8."""
+    if message.get("type") == "websocket.close":
+        reason = message.get("reason")
+        return reason.encode("utf-8", "surrogatepass") if isinstance(reason, str) else b""
     text = message.get("text")
     if text is not None:
         return text.encode("utf-8", "surrogatepass")
@@ -746,13 +750,17 @@ class _Cycle(_Reading):
                 _note_fault("report", exc, [])
 
 
+# What a socket's server sends that is read: a frame, and a close (its reason, which the client is shown).
+_SERVER_FRAMES = frozenset({"websocket.send", "websocket.close"})
+
+
 class _Socket(_Reading):
-    """One WebSocket, as the filter sees it: each frame the server sends is read, after the frames before it, before it
-    goes on; its handshake (when the client connects) and the first REQUEST_BODY_READ bytes of the frames the client
-    sends are read for the abuse guard. A detection is sent when it is made (a socket may stay open for hours), each
-    once a socket, and so is a fault's alert. The frames the server sends may come from two tasks: each is read, and
-    goes on, in turn, so they are read in the order they go out and the event loop never waits for a read in a worker
-    thread."""
+    """One WebSocket, as the filter sees it: each frame the server sends, and the reason of its close, is read, after
+    the frames before it, before it goes on; its handshake (when the client connects) and the first REQUEST_BODY_READ
+    bytes of the frames the client sends are read for the abuse guard. A detection is sent when it is made (a socket may
+    stay open for hours), each once a socket, and so is a fault's alert. The frames the server sends may come from two
+    tasks: each is read, and goes on, in turn, so they are read in the order they go out and the event loop never waits
+    for a read in a worker thread."""
 
     def __init__(self, scope, receive, send, *, response_mode: str, presented_mode: str,
                  get_scanner: Callable[[], Scanner]):
@@ -805,12 +813,14 @@ class _Socket(_Reading):
         return message
 
     async def send(self, message):
-        if message.get("type") != "websocket.send" or self.response_mode != tripwire.OBSERVE:
+        kind = message.get("type")
+        if kind not in _SERVER_FRAMES or self.response_mode != tripwire.OBSERVE:
             await self._send(message)
             return
         async with self.sending:
             new: Dict[str, str] = {}
-            sent = self._stream_of("sent", "read")
+            # A close without a reason holds nothing to read.
+            sent = self._stream_of("sent", "read") if kind == "websocket.send" or message.get("reason") else None
             if sent is not None:
                 try:
                     new = await _read_on(sent, [_frame(message)])
