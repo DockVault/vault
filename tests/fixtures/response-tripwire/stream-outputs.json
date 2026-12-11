@@ -1,0 +1,1737 @@
+{
+ "a-body-over-the-cap-cut-at-a-decoy": {
+  "messages": [
+   [
+    "in",
+    {
+     "body": "",
+     "body_length": 0,
+     "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+     "more_body": false,
+     "type": "http.request"
+    }
+   ],
+   [
+    "out",
+    {
+     "headers": [
+      [
+       "636f6e74656e742d74797065",
+       "6170706c69636174696f6e2f6a736f6e"
+      ],
+      [
+       "636f6e74656e742d6c656e677468",
+       "35323432393132"
+      ]
+     ],
+     "status": 200,
+     "type": "http.response.start"
+    }
+   ],
+   [
+    "out",
+    {
+     "body_length": 1048576,
+     "body_sha256": "4949ee9e607ae00fcb81c9d9b8fc5039094c8fbab7109a58e3627c15a5ecfdba",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body_length": 1048587,
+     "body_sha256": "ec1cdc7480202556b22b2551817533b9cc0f2b0c1ebe643439873367ce5b5a23",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body_length": 3145749,
+     "body_sha256": "31e896346d2ff0b228f063671de98a59cb8498821db87e2f36649fb6ff3cd925",
+     "more_body": false,
+     "type": "http.response.body"
+    }
+   ]
+  ],
+  "raised": null
+ },
+ "a-body-that-outgrows-what-it-declared": {
+  "messages": [
+   [
+    "in",
+    {
+     "body": "",
+     "body_length": 0,
+     "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+     "more_body": false,
+     "type": "http.request"
+    }
+   ],
+   [
+    "out",
+    {
+     "headers": [
+      [
+       "636f6e74656e742d74797065",
+       "6170706c69636174696f6e2f6a736f6e"
+      ],
+      [
+       "636f6e74656e742d6c656e677468",
+       "313030"
+      ]
+     ],
+     "status": 200,
+     "type": "http.response.start"
+    }
+   ],
+   [
+    "out",
+    {
+     "body_length": 1048576,
+     "body_sha256": "2eafc5e2cc78bdce969ff131bde15e93be3724d281e41722c0f9af10c80f1933",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body_length": 1048576,
+     "body_sha256": "2eafc5e2cc78bdce969ff131bde15e93be3724d281e41722c0f9af10c80f1933",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body_length": 1048576,
+     "body_sha256": "2eafc5e2cc78bdce969ff131bde15e93be3724d281e41722c0f9af10c80f1933",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body_length": 1048576,
+     "body_sha256": "2eafc5e2cc78bdce969ff131bde15e93be3724d281e41722c0f9af10c80f1933",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e65363433346561363730393762636163363338363961353264633862616265386e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e",
+     "body_length": 2032,
+     "body_sha256": "bbe2829f03d1501494e37ba514389970b7241a358e8e36dd1ce62d364be49264",
+     "more_body": false,
+     "type": "http.response.body"
+    }
+   ]
+  ],
+  "raised": null
+ },
+ "a-bytes-frame-holds-a-decoy-in-hex": {
+  "messages": [
+   [
+    "in",
+    {
+     "type": "websocket.connect"
+    }
+   ],
+   [
+    "out",
+    {
+     "type": "websocket.accept"
+    }
+   ],
+   [
+    "out",
+    {
+     "bytes": "000136353631333133383332333536333334363636323635363333313330333836363631363636353633333633333336333133353337363433343635333036313338",
+     "bytes_length": 66,
+     "bytes_sha256": "81576828b8daa295e97687740742a599399a54bd2f609db2fa81393f938ea475",
+     "type": "websocket.send"
+    }
+   ],
+   [
+    "out",
+    {
+     "code": 1000,
+     "type": "websocket.close"
+    }
+   ]
+  ],
+  "raised": null
+ },
+ "a-case-export-holds-a-decoy-in-base64-in-three-pieces": {
+  "messages": [
+   [
+    "in",
+    {
+     "body": "",
+     "body_length": 0,
+     "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+     "more_body": false,
+     "type": "http.request"
+    }
+   ],
+   [
+    "out",
+    {
+     "headers": [
+      [
+       "636f6e74656e742d74797065",
+       "6170706c69636174696f6e2f7a6970"
+      ]
+     ],
+     "status": 200,
+     "type": "http.response.start"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "55457344424756684d5467794e574d305a",
+     "body_length": 17,
+     "body_sha256": "1d4dcb5e255602abaf2f21a89f952099b66160d6345cb17696d6d25026795a30",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "6d4a6c597a45774f475a685a6d566a4e6a",
+     "body_length": 17,
+     "body_sha256": "9d3c2af29faaea79a55b527779808687c3899c04db01bb3fbfca2c7cc6d2803b",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "4d324d5455335a44526c4d4745344141413d",
+     "body_length": 18,
+     "body_sha256": "669c6eaa6144fb2775d32a20cdae1fcacc481c3d3dab505e1102d47e074f72f8",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "",
+     "body_length": 0,
+     "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+     "more_body": false,
+     "type": "http.response.body"
+    }
+   ]
+  ],
+  "raised": null
+ },
+ "a-client-frame-presents-a-decoy-and-it-is-echoed": {
+  "messages": [
+   [
+    "in",
+    {
+     "type": "websocket.connect"
+    }
+   ],
+   [
+    "out",
+    {
+     "type": "websocket.accept"
+    }
+   ],
+   [
+    "in",
+    {
+     "text": "7b2274797065223a202270696e67222c202276616c7565223a20226536343334656136373039376263616336333836396135326463386261626538227d",
+     "text_length": 61,
+     "text_sha256": "5169954c5834b2d85a49dbca53ade8f91e6d3ccf46f293daca4aeeb69256c7f8",
+     "type": "websocket.receive"
+    }
+   ],
+   [
+    "out",
+    {
+     "text": "7b2274797065223a20226563686f222c202276616c7565223a20226536343334656136373039376263616336333836396135326463386261626538227d",
+     "text_length": 61,
+     "text_sha256": "398dc4db1a37d4885a492227e536f5bf4a72e6acadbb86202f41c17086e8cdd7",
+     "type": "websocket.send"
+    }
+   ],
+   [
+    "out",
+    {
+     "code": 1000,
+     "type": "websocket.close"
+    }
+   ]
+  ],
+  "raised": null
+ },
+ "a-decoy-cut-between-two-frames": {
+  "messages": [
+   [
+    "in",
+    {
+     "type": "websocket.connect"
+    }
+   ],
+   [
+    "out",
+    {
+     "type": "websocket.accept"
+    }
+   ],
+   [
+    "out",
+    {
+     "text": "7b2274797065223a20226576656e74222c202264617461223a207b226d657373616765223a2022376334366537363361",
+     "text_length": 48,
+     "text_sha256": "583df55d525cf3a0322e82a0ed980f2c0ba2edff2d65d4bbbe58fa3173c9da6c",
+     "type": "websocket.send"
+    }
+   ],
+   [
+    "out",
+    {
+     "text": "3561623238343662313763636462363232336430373364227d7d",
+     "text_length": 26,
+     "text_sha256": "ab236823481dc44b7e65ed29c6fbae27e6fd351a899ae65629ec0001812433ff",
+     "type": "websocket.send"
+    }
+   ],
+   [
+    "out",
+    {
+     "code": 1000,
+     "type": "websocket.close"
+    }
+   ]
+  ],
+  "raised": null
+ },
+ "a-decoy-in-the-handshake-query-and-a-frame": {
+  "messages": [
+   [
+    "in",
+    {
+     "type": "websocket.connect"
+    }
+   ],
+   [
+    "out",
+    {
+     "type": "websocket.accept"
+    }
+   ],
+   [
+    "out",
+    {
+     "text": "7b227365656e223a20226561313832356334666265633130386661666563363336313537643465306138227d",
+     "text_length": 44,
+     "text_sha256": "da4b184e84255ebfa204c61bb56d76a90709e1da617351dc24a75606825616d9",
+     "type": "websocket.send"
+    }
+   ],
+   [
+    "out",
+    {
+     "code": 1000,
+     "type": "websocket.close"
+    }
+   ]
+  ],
+  "raised": null
+ },
+ "a-decoy-in-the-query-and-in-the-stream": {
+  "messages": [
+   [
+    "in",
+    {
+     "body": "",
+     "body_length": 0,
+     "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+     "more_body": false,
+     "type": "http.request"
+    }
+   ],
+   [
+    "out",
+    {
+     "headers": [
+      [
+       "636f6e74656e742d74797065",
+       "746578742f6373763b20636861727365743d7574662d38"
+      ]
+     ],
+     "status": 200,
+     "type": "http.response.start"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "712c",
+     "body_length": 2,
+     "body_sha256": "1ff5fc4b0bcba38ae2f3b59691b599df4bb37f5c6f70b6eb3c5b24c0cb793108",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "6561313832356334666265633130386661666563363336313537643465306138",
+     "body_length": 32,
+     "body_sha256": "2196cc74f275fb4a415564031214087bd098383765b23990d21d0b7c8085eec5",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "0a",
+     "body_length": 1,
+     "body_sha256": "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "",
+     "body_length": 0,
+     "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+     "more_body": false,
+     "type": "http.response.body"
+    }
+   ]
+  ],
+  "raised": null
+ },
+ "a-decoy-only-in-the-close-reason": {
+  "messages": [
+   [
+    "in",
+    {
+     "type": "websocket.connect"
+    }
+   ],
+   [
+    "out",
+    {
+     "type": "websocket.accept"
+    }
+   ],
+   [
+    "out",
+    {
+     "code": 1008,
+     "reason": "636c6f736564206536343334656136373039376263616336333836396135326463386261626538",
+     "reason_length": 39,
+     "reason_sha256": "dc286e3db1734b778d1b29902e4842fd6d7431dc1873d797d2706b1014ec701c",
+     "type": "websocket.close"
+    }
+   ]
+  ],
+  "raised": null
+ },
+ "a-frame-holds-a-decoy": {
+  "messages": [
+   [
+    "in",
+    {
+     "type": "websocket.connect"
+    }
+   ],
+   [
+    "out",
+    {
+     "type": "websocket.accept"
+    }
+   ],
+   [
+    "in",
+    {
+     "text": "7b2274797065223a202261757468222c2022746f6b656e223a2022612e622e63227d",
+     "text_length": 34,
+     "text_sha256": "507ba2b366639c2ab3e40b262a97aacf284c4bb088a59402f0fc446d98b4981d",
+     "type": "websocket.receive"
+    }
+   ],
+   [
+    "out",
+    {
+     "text": "7b2274797065223a20226576656e74222c202264657461696c223a20226536343334656136373039376263616336333836396135326463386261626538227d",
+     "text_length": 63,
+     "text_sha256": "cd96310e2a42a2cbc5f7827e99b077b32e12c9b9e1e3e07de4e95dd501a687aa",
+     "type": "websocket.send"
+    }
+   ],
+   [
+    "out",
+    {
+     "code": 1000,
+     "type": "websocket.close"
+    }
+   ]
+  ],
+  "raised": null
+ },
+ "a-head-of-a-stream": {
+  "messages": [
+   [
+    "in",
+    {
+     "body": "",
+     "body_length": 0,
+     "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+     "more_body": false,
+     "type": "http.request"
+    }
+   ],
+   [
+    "out",
+    {
+     "headers": [
+      [
+       "636f6e74656e742d74797065",
+       "746578742f6373763b20636861727365743d7574662d38"
+      ]
+     ],
+     "status": 200,
+     "type": "http.response.start"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "",
+     "body_length": 0,
+     "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+     "more_body": false,
+     "type": "http.response.body"
+    }
+   ]
+  ],
+  "raised": null
+ },
+ "a-stream-echoes-what-the-request-sent": {
+  "messages": [
+   [
+    "in",
+    {
+     "body": "7b226e6f7465223a20226536343334656136373039376263616336333836396135326463386261626538227d",
+     "body_length": 44,
+     "body_sha256": "32c6afb5de226575cfcf93e4da405fc0379d4dfc71036720d1c1ff0e971c783a",
+     "more_body": false,
+     "type": "http.request"
+    }
+   ],
+   [
+    "out",
+    {
+     "headers": [
+      [
+       "636f6e74656e742d74797065",
+       "6170706c69636174696f6e2f782d6e646a736f6e"
+      ]
+     ],
+     "status": 200,
+     "type": "http.response.start"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "7b226e6f7465223a2022",
+     "body_length": 10,
+     "body_sha256": "1938c74d4d41788d1a2ef2cdd73626e285136d70f5d158e0cd80845be5639137",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "6536343334656136373039376263616336333836396135326463386261626538",
+     "body_length": 32,
+     "body_sha256": "456e6ca6350cb338976bfff1e6df2cc1d997a3dc4120eb5583532dfc533d5311",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "227d0a",
+     "body_length": 3,
+     "body_sha256": "709019e51e9f27b1ea488ede78241cdc3676186d65840f4e54305998d6226d3a",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "",
+     "body_length": 0,
+     "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+     "more_body": false,
+     "type": "http.response.body"
+    }
+   ]
+  ],
+  "raised": null
+ },
+ "a-stream-holds-two-decoys": {
+  "messages": [
+   [
+    "in",
+    {
+     "body": "",
+     "body_length": 0,
+     "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+     "more_body": false,
+     "type": "http.request"
+    }
+   ],
+   [
+    "out",
+    {
+     "headers": [
+      [
+       "636f6e74656e742d74797065",
+       "746578742f6373763b20636861727365743d7574662d38"
+      ]
+     ],
+     "status": 200,
+     "type": "http.response.start"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "612c37433436453736334135414232383436423137434344423632323344303733440a",
+     "body_length": 35,
+     "body_sha256": "84e65344b0f3eb81cf431a7db7ce82ad9a2a85233acc24ed98c00f96efff3dc6",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "622c363536313331333833323335363333343636363236353633333133303338363636313636363536333336333333363331333533373634333436353330363133380a",
+     "body_length": 67,
+     "body_sha256": "ab3112b8929716a5cc586b4efc482f8df1252b0b7dd6bab2d7d3720b14feede1",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "",
+     "body_length": 0,
+     "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+     "more_body": false,
+     "type": "http.response.body"
+    }
+   ]
+  ],
+  "raised": null
+ },
+ "a-stream-of-large-pieces": {
+  "messages": [
+   [
+    "in",
+    {
+     "body": "",
+     "body_length": 0,
+     "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+     "more_body": false,
+     "type": "http.request"
+    }
+   ],
+   [
+    "out",
+    {
+     "headers": [
+      [
+       "636f6e74656e742d74797065",
+       "746578742f6373763b20636861727365743d7574662d38"
+      ]
+     ],
+     "status": 200,
+     "type": "http.response.start"
+    }
+   ],
+   [
+    "out",
+    {
+     "body_length": 307200,
+     "body_sha256": "c1b808e1c591751506205ec5262a55b627c12a9d73a2fb150b3b388e7b7c4bd8",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body_length": 307200,
+     "body_sha256": "9939ed37ccf7325853dbd241a5c7ef7a373b74f4da2afce9d3c3f1fccbda2885",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body_length": 307232,
+     "body_sha256": "215321cffaced770477ff361eabc3284bf267db85b1f86999ba093a7c0aab28b",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "",
+     "body_length": 0,
+     "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+     "more_body": false,
+     "type": "http.response.body"
+    }
+   ]
+  ],
+  "raised": null
+ },
+ "a-stream-stops-after-a-decoy-went-out": {
+  "messages": [
+   [
+    "in",
+    {
+     "body": "",
+     "body_length": 0,
+     "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+     "more_body": false,
+     "type": "http.request"
+    }
+   ],
+   [
+    "out",
+    {
+     "headers": [
+      [
+       "636f6e74656e742d74797065",
+       "746578742f6373763b20636861727365743d7574662d38"
+      ]
+     ],
+     "status": 200,
+     "type": "http.response.start"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "74696d657374616d702c616374696f6e0a",
+     "body_length": 17,
+     "body_sha256": "4e8e92e499ce9e0754f1da6fb0e26c5d513f0ba3bea4d63a0391c8068ca3c314",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "323032362d31322d31315431303a30313a30305a2c6e6f74652c65363433346561363730393762636163363338363961353264633862616265380a",
+     "body_length": 59,
+     "body_sha256": "028d9ab384610d8030b8eb129da0d96ebc1a71fd4b7e3549c2ef2873ba2515a8",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ]
+  ],
+  "raised": "Failed"
+ },
+ "a-stream-with-no-decoy": {
+  "messages": [
+   [
+    "in",
+    {
+     "body": "",
+     "body_length": 0,
+     "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+     "more_body": false,
+     "type": "http.request"
+    }
+   ],
+   [
+    "out",
+    {
+     "headers": [
+      [
+       "636f6e74656e742d74797065",
+       "746578742f6373763b20636861727365743d7574662d38"
+      ]
+     ],
+     "status": 200,
+     "type": "http.response.start"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "74696d657374616d702c616374696f6e2c757365720a",
+     "body_length": 22,
+     "body_sha256": "3edbc1444973713694f0c1a313747c6054eef7bd60925f8be1324a5ac0a3d13c",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "323032362d31322d31315431303a30303a30305a2c7369676e5f696e2c75736572300a",
+     "body_length": 35,
+     "body_sha256": "b69df41ad8a8d9657b20510b95ee70610cb85d0e370b1d26a7248e27073e454c",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "323032362d31322d31315431303a30303a30315a2c7369676e5f696e2c75736572310a",
+     "body_length": 35,
+     "body_sha256": "23f178343b0503eef2e0ecbbb426a737ba9f8b97bd3a9457b13b95cee7082cff",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "323032362d31322d31315431303a30303a30325a2c7369676e5f696e2c75736572320a",
+     "body_length": 35,
+     "body_sha256": "d327f2636e0177778e7e840efd237bb34612926e2827b6c4b029b106ce6a78ad",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "323032362d31322d31315431303a30303a30335a2c7369676e5f696e2c75736572330a",
+     "body_length": 35,
+     "body_sha256": "b643ad3b9c1ae972b8a771ccf4a09f77cb785e848012ff8925076e97085aa07c",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "323032362d31322d31315431303a30303a30345a2c7369676e5f696e2c75736572340a",
+     "body_length": 35,
+     "body_sha256": "86ebf00a5c78fe8a73e7f8522f11749646b1c99f2640b506c54bc3e6551ae7dd",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "323032362d31322d31315431303a30303a30355a2c7369676e5f696e2c75736572350a",
+     "body_length": 35,
+     "body_sha256": "1b99d20793bddb5fc5e83177fe968e1a9313bdc28c7bd3bad3ac4b2b9842023d",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "323032362d31322d31315431303a30303a30365a2c7369676e5f696e2c75736572360a",
+     "body_length": 35,
+     "body_sha256": "a3bcd6d335f4567a43379890777d021a43eec50e70f3d5e76117b56a1548f1cc",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "323032362d31322d31315431303a30303a30375a2c7369676e5f696e2c75736572370a",
+     "body_length": 35,
+     "body_sha256": "e7569437a202cd267fffb2a4582ecc63ae89cc9412cc1fa835d00ccd7707d72a",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "323032362d31322d31315431303a30303a30385a2c7369676e5f696e2c75736572380a",
+     "body_length": 35,
+     "body_sha256": "16ee2c77cfc53cbf30a7db8ba025f89b440b43aa5226e44eafcb40c445ad7aec",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "323032362d31322d31315431303a30303a30395a2c7369676e5f696e2c75736572390a",
+     "body_length": 35,
+     "body_sha256": "645c0c7701e17225c76a59f846420c6f87ffc6b02d0d470b63a4b9eb3fbb0015",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "323032362d31322d31315431303a30303a31305a2c7369676e5f696e2c7573657231300a",
+     "body_length": 36,
+     "body_sha256": "bf0dcd71884aa240b65181cb7ea137079e8b64a819eea5363da4487135015db1",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "323032362d31322d31315431303a30303a31315a2c7369676e5f696e2c7573657231310a",
+     "body_length": 36,
+     "body_sha256": "6f20c5acc330435b9a76fc487b4f32b4274a13da773389c5bbada951d2dc8595",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "323032362d31322d31315431303a30303a31325a2c7369676e5f696e2c7573657231320a",
+     "body_length": 36,
+     "body_sha256": "bbd965ba86fd29eaba91dab9af18b62cf96d1709381e634290bd3c4af1f690db",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "323032362d31322d31315431303a30303a31335a2c7369676e5f696e2c7573657231330a",
+     "body_length": 36,
+     "body_sha256": "dd00bb5f732dacdeec9b55dbd9c2c0f35e32fed86b48d6005e13bd893cef366f",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "323032362d31322d31315431303a30303a31345a2c7369676e5f696e2c7573657231340a",
+     "body_length": 36,
+     "body_sha256": "361849b893cd51de61b25238451c4454b33b946543cdfa9647d9b5d68e98c858",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "323032362d31322d31315431303a30303a31355a2c7369676e5f696e2c7573657231350a",
+     "body_length": 36,
+     "body_sha256": "8d26a64efc360c6e3837be59f4c9cb1becbe0137ba2791f11b36316ed69cf3f1",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "323032362d31322d31315431303a30303a31365a2c7369676e5f696e2c7573657231360a",
+     "body_length": 36,
+     "body_sha256": "53c3f9a0bc30236ffc3c22d8d80b30d98d452178a46ad70062e8010b7009a71b",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "323032362d31322d31315431303a30303a31375a2c7369676e5f696e2c7573657231370a",
+     "body_length": 36,
+     "body_sha256": "c5608c4f845cc0113a8e80d8a67646501143b4a896d1a9002ef19dd11b34e8c7",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "323032362d31322d31315431303a30303a31385a2c7369676e5f696e2c7573657231380a",
+     "body_length": 36,
+     "body_sha256": "609a04df94015711acbf25454a27783d676aa3fc0f101c3c1e0818bd0c56c44a",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "323032362d31322d31315431303a30303a31395a2c7369676e5f696e2c7573657231390a",
+     "body_length": 36,
+     "body_sha256": "e830e678e1acb97c3defae1f6c3faf42f4244358798d07bcca88ad8ef858665a",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "",
+     "body_length": 0,
+     "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+     "more_body": false,
+     "type": "http.response.body"
+    }
+   ]
+  ],
+  "raised": null
+ },
+ "an-encoded-stream": {
+  "messages": [
+   [
+    "in",
+    {
+     "body": "",
+     "body_length": 0,
+     "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+     "more_body": false,
+     "type": "http.request"
+    }
+   ],
+   [
+    "out",
+    {
+     "headers": [
+      [
+       "636f6e74656e742d74797065",
+       "746578742f6373763b20636861727365743d7574662d38"
+      ],
+      [
+       "636f6e74656e742d656e636f64696e67",
+       "677a6970"
+      ]
+     ],
+     "status": 200,
+     "type": "http.response.start"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "656e636f64656420",
+     "body_length": 8,
+     "body_sha256": "70612923fa640501208f503b43f79552122c36eb559b5e36db7218c1d46d3866",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "3763343665373633613561623238343662313763636462363232336430373364",
+     "body_length": 32,
+     "body_sha256": "5029b511c3efc83ddebe21bc1f1b0303907322afbfd29e07f2b42af65def0da1",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "",
+     "body_length": 0,
+     "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+     "more_body": false,
+     "type": "http.response.body"
+    }
+   ]
+  ],
+  "raised": null
+ },
+ "an-exempt-download-streamed": {
+  "messages": [
+   [
+    "in",
+    {
+     "body": "",
+     "body_length": 0,
+     "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+     "more_body": false,
+     "type": "http.request"
+    }
+   ],
+   [
+    "out",
+    {
+     "headers": [
+      [
+       "636f6e74656e742d74797065",
+       "6170706c69636174696f6e2f6f637465742d73747265616d"
+      ]
+     ],
+     "status": 200,
+     "type": "http.response.start"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "66696c6520627974657320",
+     "body_length": 11,
+     "body_sha256": "beb4f1010219152784243b8b4238d9132939c97f0c8bd7d9172c3b7f5297d30d",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "6536343334656136373039376263616336333836396135326463386261626538",
+     "body_length": 32,
+     "body_sha256": "456e6ca6350cb338976bfff1e6df2cc1d997a3dc4120eb5583532dfc533d5311",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "206d6f72652066696c65206279746573",
+     "body_length": 16,
+     "body_sha256": "23d0382f9c263b4a09136e8ac02832d2a8ec41f7d48ff7954a03c28720297574",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "",
+     "body_length": 0,
+     "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+     "more_body": false,
+     "type": "http.response.body"
+    }
+   ]
+  ],
+  "raised": null
+ },
+ "an-exempt-range": {
+  "messages": [
+   [
+    "in",
+    {
+     "body": "",
+     "body_length": 0,
+     "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+     "more_body": false,
+     "type": "http.request"
+    }
+   ],
+   [
+    "out",
+    {
+     "headers": [
+      [
+       "636f6e74656e742d74797065",
+       "746578742f706c61696e"
+      ],
+      [
+       "636f6e74656e742d6c656e677468",
+       "3532"
+      ],
+      [
+       "636f6e74656e742d72616e6765",
+       "627974657320302d35312f313030"
+      ]
+     ],
+     "status": 206,
+     "type": "http.response.start"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "78787878787878787878",
+     "body_length": 10,
+     "body_sha256": "fc11d6f28e59d3cc33c0b14ceb644bf0902ebd63d61218dffe9e7dac7c254542",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "6561313832356334666265633130386661666563363336313537643465306138",
+     "body_length": 32,
+     "body_sha256": "2196cc74f275fb4a415564031214087bd098383765b23990d21d0b7c8085eec5",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "79797979797979797979",
+     "body_length": 10,
+     "body_sha256": "371c535439341f5d05a05e3207e8cb70cfb9741ce8cf8794ecaec70c2eef1b09",
+     "more_body": false,
+     "type": "http.response.body"
+    }
+   ]
+  ],
+  "raised": null
+ },
+ "an-exempt-routes-refusal-streamed": {
+  "messages": [
+   [
+    "in",
+    {
+     "body": "",
+     "body_length": 0,
+     "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+     "more_body": false,
+     "type": "http.request"
+    }
+   ],
+   [
+    "out",
+    {
+     "headers": [
+      [
+       "636f6e74656e742d74797065",
+       "6170706c69636174696f6e2f6a736f6e"
+      ]
+     ],
+     "status": 404,
+     "type": "http.response.start"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "7b2264657461696c223a20224e6f7420666f756e6420",
+     "body_length": 22,
+     "body_sha256": "8d17482a59934d482ae466e420aa800d5d7ec7d6e0c6dfb5e260711306051cde",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "6536343334656136373039376263616336333836396135326463386261626538",
+     "body_length": 32,
+     "body_sha256": "456e6ca6350cb338976bfff1e6df2cc1d997a3dc4120eb5583532dfc533d5311",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "227d",
+     "body_length": 2,
+     "body_sha256": "07fac7b0e8f33a11e8f770d273e62bb0e3c86a4591c97227c2b46354aabe7f85",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "",
+     "body_length": 0,
+     "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+     "more_body": false,
+     "type": "http.response.body"
+    }
+   ]
+  ],
+  "raised": null
+ },
+ "an-export-cuts-a-decoy-between-two-pieces": {
+  "messages": [
+   [
+    "in",
+    {
+     "body": "",
+     "body_length": 0,
+     "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+     "more_body": false,
+     "type": "http.request"
+    }
+   ],
+   [
+    "out",
+    {
+     "headers": [
+      [
+       "636f6e74656e742d74797065",
+       "6170706c69636174696f6e2f782d6e646a736f6e"
+      ]
+     ],
+     "status": 200,
+     "type": "http.response.start"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "7b22616374696f6e223a20227369676e5f696e227d0a",
+     "body_length": 22,
+     "body_sha256": "5894e43d8931aa52d5ea5a73db55138f1f282ad693c45df7710a6ae0581c4c38",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "7b22616374696f6e223a202273657474696e6773222c202276616c7565223a202237633436653736336135616232",
+     "body_length": 46,
+     "body_sha256": "03fac84a3845c77808800c6ccdf5b7281c712796cdf625ff6c6380b0dd5df147",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "38343662313763636462363232336430373364227d0a",
+     "body_length": 22,
+     "body_sha256": "d0de37037b09f855bccdcfc7d30f2e2c6873d50d2b9067aea1147eab42656fc8",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "",
+     "body_length": 0,
+     "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+     "more_body": false,
+     "type": "http.response.body"
+    }
+   ]
+  ],
+  "raised": null
+ },
+ "an-export-holds-a-decoy-on-one-line": {
+  "messages": [
+   [
+    "in",
+    {
+     "body": "",
+     "body_length": 0,
+     "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+     "more_body": false,
+     "type": "http.request"
+    }
+   ],
+   [
+    "out",
+    {
+     "headers": [
+      [
+       "636f6e74656e742d74797065",
+       "746578742f6373763b20636861727365743d7574662d38"
+      ]
+     ],
+     "status": 200,
+     "type": "http.response.start"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "74696d657374616d702c616374696f6e2c757365720a",
+     "body_length": 22,
+     "body_sha256": "3edbc1444973713694f0c1a313747c6054eef7bd60925f8be1324a5ac0a3d13c",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "323032362d31322d31315431303a30303a30305a2c7369676e5f696e2c75736572300a",
+     "body_length": 35,
+     "body_sha256": "b69df41ad8a8d9657b20510b95ee70610cb85d0e370b1d26a7248e27073e454c",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "323032362d31322d31315431303a30303a30315a2c7369676e5f696e2c75736572310a",
+     "body_length": 35,
+     "body_sha256": "23f178343b0503eef2e0ecbbb426a737ba9f8b97bd3a9457b13b95cee7082cff",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "323032362d31322d31315431303a30303a30325a2c7369676e5f696e2c75736572320a",
+     "body_length": 35,
+     "body_sha256": "d327f2636e0177778e7e840efd237bb34612926e2827b6c4b029b106ce6a78ad",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "323032362d31322d31315431303a30303a30335a2c7369676e5f696e2c75736572330a",
+     "body_length": 35,
+     "body_sha256": "b643ad3b9c1ae972b8a771ccf4a09f77cb785e848012ff8925076e97085aa07c",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "323032362d31322d31315431303a30303a30345a2c7369676e5f696e2c75736572340a",
+     "body_length": 35,
+     "body_sha256": "86ebf00a5c78fe8a73e7f8522f11749646b1c99f2640b506c54bc3e6551ae7dd",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "323032362d31322d31315431303a30303a30355a2c7369676e5f696e2c75736572350a",
+     "body_length": 35,
+     "body_sha256": "1b99d20793bddb5fc5e83177fe968e1a9313bdc28c7bd3bad3ac4b2b9842023d",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "323032362d31322d31315431303a30303a30365a2c7369676e5f696e2c75736572360a",
+     "body_length": 35,
+     "body_sha256": "a3bcd6d335f4567a43379890777d021a43eec50e70f3d5e76117b56a1548f1cc",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "323032362d31322d31315431303a30303a30375a2c7369676e5f696e2c75736572370a",
+     "body_length": 35,
+     "body_sha256": "e7569437a202cd267fffb2a4582ecc63ae89cc9412cc1fa835d00ccd7707d72a",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "323032362d31322d31315431303a30303a30385a2c7369676e5f696e2c75736572380a",
+     "body_length": 35,
+     "body_sha256": "16ee2c77cfc53cbf30a7db8ba025f89b440b43aa5226e44eafcb40c445ad7aec",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "323032362d31322d31315431303a30313a30305a2c6e6f74652c65363433346561363730393762636163363338363961353264633862616265380a",
+     "body_length": 59,
+     "body_sha256": "028d9ab384610d8030b8eb129da0d96ebc1a71fd4b7e3549c2ef2873ba2515a8",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "323032362d31322d31315431303a30303a30395a2c7369676e5f696e2c75736572390a",
+     "body_length": 35,
+     "body_sha256": "645c0c7701e17225c76a59f846420c6f87ffc6b02d0d470b63a4b9eb3fbb0015",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "323032362d31322d31315431303a30303a31305a2c7369676e5f696e2c7573657231300a",
+     "body_length": 36,
+     "body_sha256": "bf0dcd71884aa240b65181cb7ea137079e8b64a819eea5363da4487135015db1",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "323032362d31322d31315431303a30303a31315a2c7369676e5f696e2c7573657231310a",
+     "body_length": 36,
+     "body_sha256": "6f20c5acc330435b9a76fc487b4f32b4274a13da773389c5bbada951d2dc8595",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "323032362d31322d31315431303a30303a31325a2c7369676e5f696e2c7573657231320a",
+     "body_length": 36,
+     "body_sha256": "bbd965ba86fd29eaba91dab9af18b62cf96d1709381e634290bd3c4af1f690db",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "323032362d31322d31315431303a30303a31335a2c7369676e5f696e2c7573657231330a",
+     "body_length": 36,
+     "body_sha256": "dd00bb5f732dacdeec9b55dbd9c2c0f35e32fed86b48d6005e13bd893cef366f",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "323032362d31322d31315431303a30303a31345a2c7369676e5f696e2c7573657231340a",
+     "body_length": 36,
+     "body_sha256": "361849b893cd51de61b25238451c4454b33b946543cdfa9647d9b5d68e98c858",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "323032362d31322d31315431303a30303a31355a2c7369676e5f696e2c7573657231350a",
+     "body_length": 36,
+     "body_sha256": "8d26a64efc360c6e3837be59f4c9cb1becbe0137ba2791f11b36316ed69cf3f1",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "323032362d31322d31315431303a30303a31365a2c7369676e5f696e2c7573657231360a",
+     "body_length": 36,
+     "body_sha256": "53c3f9a0bc30236ffc3c22d8d80b30d98d452178a46ad70062e8010b7009a71b",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "323032362d31322d31315431303a30303a31375a2c7369676e5f696e2c7573657231370a",
+     "body_length": 36,
+     "body_sha256": "c5608c4f845cc0113a8e80d8a67646501143b4a896d1a9002ef19dd11b34e8c7",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "323032362d31322d31315431303a30303a31385a2c7369676e5f696e2c7573657231380a",
+     "body_length": 36,
+     "body_sha256": "609a04df94015711acbf25454a27783d676aa3fc0f101c3c1e0818bd0c56c44a",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "323032362d31322d31315431303a30303a31395a2c7369676e5f696e2c7573657231390a",
+     "body_length": 36,
+     "body_sha256": "e830e678e1acb97c3defae1f6c3faf42f4244358798d07bcca88ad8ef858665a",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "",
+     "body_length": 0,
+     "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+     "more_body": false,
+     "type": "http.response.body"
+    }
+   ]
+  ],
+  "raised": null
+ },
+ "frames-with-no-decoy": {
+  "messages": [
+   [
+    "in",
+    {
+     "type": "websocket.connect"
+    }
+   ],
+   [
+    "out",
+    {
+     "type": "websocket.accept"
+    }
+   ],
+   [
+    "in",
+    {
+     "text": "7b2274797065223a202261757468222c2022746f6b656e223a2022612e622e63227d",
+     "text_length": 34,
+     "text_sha256": "507ba2b366639c2ab3e40b262a97aacf284c4bb088a59402f0fc446d98b4981d",
+     "type": "websocket.receive"
+    }
+   ],
+   [
+    "out",
+    {
+     "text": "7b2274797065223a2022636f6e6e6563746564227d",
+     "text_length": 21,
+     "text_sha256": "7bcf2943717a4f1ff270c0ccda0e1247b717585f52ecdfb6d720af31ad4206dc",
+     "type": "websocket.send"
+    }
+   ],
+   [
+    "in",
+    {
+     "text": "7b2274797065223a202270696e67227d",
+     "text_length": 16,
+     "text_sha256": "48dc423fa41ce224a0f447612ebb524339b3279a1d1edf3ee6564578fe9743db",
+     "type": "websocket.receive"
+    }
+   ],
+   [
+    "out",
+    {
+     "text": "7b2274797065223a2022706f6e67227d",
+     "text_length": 16,
+     "text_sha256": "b3d8acbc33fd25ab98368d8972938168b87da9fb98557da88309cf02a74edb3a",
+     "type": "websocket.send"
+    }
+   ],
+   [
+    "out",
+    {
+     "code": 1000,
+     "type": "websocket.close"
+    }
+   ]
+  ],
+  "raised": null
+ },
+ "one-decoy-presented-and-another-leaked": {
+  "messages": [
+   [
+    "in",
+    {
+     "type": "websocket.connect"
+    }
+   ],
+   [
+    "out",
+    {
+     "type": "websocket.accept"
+    }
+   ],
+   [
+    "in",
+    {
+     "text": "7b2274797065223a202270696e67222c202276616c7565223a20223763343665373633613561623238343662313763636462363232336430373364227d",
+     "text_length": 61,
+     "text_sha256": "2635f079c25f025b7b09d65961b6ec3088c5fb7a308e306cbb83673d5a63b5d5",
+     "type": "websocket.receive"
+    }
+   ],
+   [
+    "out",
+    {
+     "text": "7b2274797065223a20226576656e74222c202264657461696c223a20226536343334656136373039376263616336333836396135326463386261626538227d",
+     "text_length": 63,
+     "text_sha256": "cd96310e2a42a2cbc5f7827e99b077b32e12c9b9e1e3e07de4e95dd501a687aa",
+     "type": "websocket.send"
+    }
+   ],
+   [
+    "out",
+    {
+     "code": 1000,
+     "type": "websocket.close"
+    }
+   ]
+  ],
+  "raised": null
+ },
+ "the-application-fails-after-a-frame-holds-a-decoy": {
+  "messages": [
+   [
+    "in",
+    {
+     "type": "websocket.connect"
+    }
+   ],
+   [
+    "out",
+    {
+     "type": "websocket.accept"
+    }
+   ],
+   [
+    "out",
+    {
+     "text": "7b2274797065223a20226576656e74222c202264657461696c223a20226536343334656136373039376263616336333836396135326463386261626538227d",
+     "text_length": 63,
+     "text_sha256": "cd96310e2a42a2cbc5f7827e99b077b32e12c9b9e1e3e07de4e95dd501a687aa",
+     "type": "websocket.send"
+    }
+   ]
+  ],
+  "raised": "Failed"
+ }
+}
