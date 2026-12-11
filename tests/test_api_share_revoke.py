@@ -4,7 +4,7 @@ Revoking a share, or kicking one recipient, is a creator-or-admin action whose e
 claimant loses access at the vault chokepoint on the next request (no session to expire). A kick is
 isolated (other claimants keep access). Non-creators can't revoke; a temp session can't manage shares.
 """
-from conftest import ApiClient, audiences_of_a_tag, to_its_people, unique
+from conftest import ApiClient, audiences_of_a_tag, personal, to_its_people, unique
 
 
 def _enable_sharing(admin, on=True):
@@ -65,7 +65,13 @@ def test_recipient_cannot_revoke(admin, temp_user, temp_user_client):
         share = _make_share(admin, v, _tag(admin), temp_user["id"])
         _claim(temp_user_client, share)
         # the recipient is neither creator nor admin -> cannot revoke
-        assert temp_user_client.post(f"/shares/{share['id']}/revoke").status_code == 403
+        refused = temp_user_client.post(f"/shares/{share['id']}/revoke")
+        if personal():
+            # A share is managed at the web address alone: anyone but its creator is answered as for a share that
+            # is not there, as listing its claims and extending it answer them.
+            assert refused.status_code == 404 and "Share not found." in refused.text, refused.text
+        else:
+            assert refused.status_code == 403, refused.text
         # ...and still has access (the failed revoke changed nothing)
         assert temp_user_client.get(f"/vaults/{v['id']}").status_code == 200
     finally:
