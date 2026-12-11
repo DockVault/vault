@@ -1,0 +1,16 @@
+{
+  "schema": "dockvault-crypto-manifest-v1",
+  "test_only": true,
+  "notice": "PUBLIC TEST VECTOR - NOT A SECRET - NEVER USED BY A DEPLOYMENT",
+  "format": "signed statements v1",
+  "vectors": [
+    {
+      "path": "signed-statements-v1.json",
+      "sha256": "9bbcd5b518652aeaa1e7fab578ec2bbbc3f44eb02030571220e37f7fa72848ab"
+    },
+    {
+      "path": "signed-statements-v1-refusals.json",
+      "sha256": "505004426021e4bc158fc875520a8d80799c8931c75f3dbc3669792ef6780604"
+    }
+  ]
+}

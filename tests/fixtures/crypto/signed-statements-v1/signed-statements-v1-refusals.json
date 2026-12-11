@@ -1,0 +1,3486 @@
+{
+  "schema": "dockvault-crypto-vector-v1",
+  "test_only": true,
+  "notice": "PUBLIC TEST VECTOR - NOT A SECRET - NEVER USED BY A DEPLOYMENT",
+  "format": "signed statements v1",
+  "spec": "docs/design/vault-signed-statements-v1.md",
+  "source_paths": [
+    "tests/signed_statements_reference.py"
+  ],
+  "fixture_id": "signed-statements-v1-refusals",
+  "description": [
+    "What a verifier answers for a statement it does not accept, and the step of section 8 that answers. Each",
+    "reads a case of signed-statements-v1.json: changed after signing by edits to its bytes (made: edited), or",
+    "with its fields or bytes changed and signed again by the case's key, or by the key named, under the prefix",
+    "and hash named (made: signed), so that its signature is good over what was signed. A verify entry changes",
+    "what the verifier is asked: the type it expects, the signer it checks against, the values it holds and the",
+    "highest sequence it has applied. A negative offset counts from the end."
+  ],
+  "cases": [
+    {
+      "name": "shorter than the header",
+      "case": "key epoch, direct",
+      "made": "edited",
+      "wire": [
+        {
+          "op": "truncate",
+          "to": 7
+        }
+      ],
+      "answer": "malformed",
+      "step": "family"
+    },
+    {
+      "name": "not the magic",
+      "case": "key epoch, direct",
+      "made": "edited",
+      "wire": [
+        {
+          "op": "set",
+          "at": 0,
+          "hex": "44565a32"
+        }
+      ],
+      "answer": "malformed",
+      "step": "family"
+    },
+    {
+      "name": "the magic in lower case",
+      "case": "key epoch, direct",
+      "made": "edited",
+      "wire": [
+        {
+          "op": "set",
+          "at": 0,
+          "hex": "64767374"
+        }
+      ],
+      "answer": "malformed",
+      "step": "family"
+    },
+    {
+      "name": "version 2",
+      "case": "key epoch, direct",
+      "made": "edited",
+      "wire": [
+        {
+          "op": "set",
+          "at": 4,
+          "hex": "02"
+        }
+      ],
+      "answer": "unsupported",
+      "step": "version"
+    },
+    {
+      "name": "version 2, the header alone",
+      "case": "key epoch, direct",
+      "made": "edited",
+      "wire": [
+        {
+          "op": "set",
+          "at": 4,
+          "hex": "02"
+        },
+        {
+          "op": "truncate",
+          "to": 8
+        }
+      ],
+      "answer": "unsupported",
+      "step": "version"
+    },
+    {
+      "name": "version 255, the header and one byte",
+      "case": "key epoch, direct",
+      "made": "edited",
+      "wire": [
+        {
+          "op": "set",
+          "at": 4,
+          "hex": "ff"
+        },
+        {
+          "op": "truncate",
+          "to": 9
+        }
+      ],
+      "answer": "unsupported",
+      "step": "version"
+    },
+    {
+      "name": "version 0",
+      "case": "key epoch, direct",
+      "made": "edited",
+      "wire": [
+        {
+          "op": "set",
+          "at": 4,
+          "hex": "00"
+        }
+      ],
+      "answer": "malformed",
+      "step": "version"
+    },
+    {
+      "name": "one byte above the ceiling",
+      "case": "key epoch, direct",
+      "made": "edited",
+      "wire": [
+        {
+          "op": "pad",
+          "to": 65537
+        }
+      ],
+      "answer": "malformed",
+      "step": "size"
+    },
+    {
+      "name": "above the ceiling, version 2",
+      "case": "key epoch, direct",
+      "made": "edited",
+      "wire": [
+        {
+          "op": "set",
+          "at": 4,
+          "hex": "02"
+        },
+        {
+          "op": "pad",
+          "to": 65537
+        }
+      ],
+      "answer": "unsupported",
+      "step": "version"
+    },
+    {
+      "name": "type 0",
+      "case": "key epoch, direct",
+      "made": "edited",
+      "wire": [
+        {
+          "op": "set",
+          "at": 5,
+          "hex": "00"
+        }
+      ],
+      "answer": "malformed",
+      "step": "type"
+    },
+    {
+      "name": "type 5",
+      "case": "key epoch, direct",
+      "made": "edited",
+      "wire": [
+        {
+          "op": "set",
+          "at": 5,
+          "hex": "05"
+        }
+      ],
+      "answer": "malformed",
+      "step": "type"
+    },
+    {
+      "name": "a key epoch statement where a reset is expected",
+      "case": "key epoch, direct",
+      "made": "signed",
+      "statement": [
+        "4456535401010c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002436663163326139652d336234642d346535662d386137622d",
+        "396330643165326633613462000101000400000001000400000000002007a33b",
+        "3bfda12ca340e7e8d76cc6d798601f4c395055993e0b0b0d255acd4063003302",
+        "01015fdf620390d4173cf6d3c8fb4fda1f36b03be95ec507a827024e79d9f808",
+        "85e7d17efc7fad7e5031d0b51ee80a7fd29e0006020302310251d8b2f06b0075",
+        "af7230f4a54cc3e0b552e62e58746481d7685f41d81b96e117170b4586325bb1",
+        "441434cd1db7d3c5bd1a43895e632bd4bbcb9d6d648569954bbb075705dc1851",
+        "d61efbaa5e0aaa1687acdfc715b3ffed79dc79185727a278dcc0"
+      ],
+      "verify": {
+        "expected_type": "reset"
+      },
+      "answer": "wrong-type",
+      "step": "type"
+    },
+    {
+      "name": "a reset where a key epoch statement is expected",
+      "case": "reset",
+      "made": "signed",
+      "statement": [
+        "4456535401020c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002436663163326139652d336234642d346535662d386137622d",
+        "39633064316532663361346200040000000400040000000500308eddf7c09501",
+        "f7ff3fabe09d8b791a5018254aa824645f5d05a497d4168542d5e5b32dd62fd9",
+        "4b52d0b08a092ccb90d0525c52df1b56a62ba22343f0917151730e1522632604",
+        "1a5785aa146dc7044657bca439314cd2cbd5d8ed3d6919e60c087ff7e96c3401",
+        "f9b887bbaf2be42c2a2b4e589aad2b68b37688632681669d8cdb6f23d6febb17",
+        "b215733ca1854167dab2"
+      ],
+      "verify": {
+        "expected_type": "key epoch"
+      },
+      "answer": "wrong-type",
+      "step": "type"
+    },
+    {
+      "name": "a key bundle where a vault suite statement is expected",
+      "case": "key bundle",
+      "made": "signed",
+      "statement": [
+        "4456535401030c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c000400000001006c010100000001f5c22ed80b64bf91db931b94",
+        "2625df91082d79ada83044f8dbeb268ec5a2d92c47b228d5c0864330d52554c9",
+        "64163af30c01000000019d7cb6c15710dc80c3c5fb7009c96f8389d7861006d7",
+        "0fb0ec0a439225bc9b120724ec16831aa09209f87ae33807c35ca45968d068bb",
+        "3f0e21b505c352569a13221ebc7f4e26422a1a666df985af1c7e1aa466d89b9a",
+        "661c2e612ecb7a087fa304fa96f2418b88bdd9de38b746b31ad0abb4f494b966",
+        "c7731f7c99574dbbc5340cc61640ee728fa08583b7b3394bfaf8"
+      ],
+      "verify": {
+        "expected_type": "vault suite"
+      },
+      "answer": "wrong-type",
+      "step": "type"
+    },
+    {
+      "name": "a vault suite statement where a key bundle is expected",
+      "case": "vault suite on",
+      "made": "signed",
+      "statement": [
+        "4456535401040c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002436663163326139652d336234642d346535662d386137622d",
+        "39633064316532663361346200020102000101000400000001dd472d8effc8b6",
+        "1e4c0071caf10c7cb8482d9af29a624ef3fdb71a66ae48c4d92326099b6e3bca",
+        "c819773ebe5bf0ea7e30d20701b074fd7dfac858b34e92be11d1931e5d67115c",
+        "1917bb90a42f7ed756048717279719644d2dfe48ebaa8f1516"
+      ],
+      "verify": {
+        "expected_type": "key bundle"
+      },
+      "answer": "wrong-type",
+      "step": "type"
+    },
+    {
+      "name": "a vault suite statement relabelled a reset",
+      "case": "vault suite on",
+      "made": "edited",
+      "wire": [
+        {
+          "op": "set",
+          "at": 5,
+          "hex": "02"
+        }
+      ],
+      "verify": {
+        "expected_type": "reset"
+      },
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "a key bundle relabelled a key epoch statement",
+      "case": "key bundle",
+      "made": "edited",
+      "wire": [
+        {
+          "op": "set",
+          "at": 5,
+          "hex": "01"
+        }
+      ],
+      "verify": {
+        "expected_type": "key epoch"
+      },
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "a reset relabelled a vault suite statement",
+      "case": "reset",
+      "made": "edited",
+      "wire": [
+        {
+          "op": "set",
+          "at": 5,
+          "hex": "04"
+        }
+      ],
+      "verify": {
+        "expected_type": "vault suite"
+      },
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "a reserved signature suite",
+      "case": "key epoch, direct",
+      "made": "edited",
+      "wire": [
+        {
+          "op": "set",
+          "at": 6,
+          "hex": "0c02"
+        }
+      ],
+      "answer": "unsupported",
+      "step": "suite"
+    },
+    {
+      "name": "the composite signature suite",
+      "case": "key epoch, direct",
+      "made": "edited",
+      "wire": [
+        {
+          "op": "set",
+          "at": 6,
+          "hex": "0c04"
+        }
+      ],
+      "answer": "unsupported",
+      "step": "suite"
+    },
+    {
+      "name": "a signature suite no registry lists",
+      "case": "key epoch, direct",
+      "made": "edited",
+      "wire": [
+        {
+          "op": "set",
+          "at": 6,
+          "hex": "0cf0"
+        }
+      ],
+      "answer": "unsupported",
+      "step": "suite"
+    },
+    {
+      "name": "a passkey signature suite",
+      "case": "key epoch, direct",
+      "made": "edited",
+      "wire": [
+        {
+          "op": "set",
+          "at": 6,
+          "hex": "0c11"
+        }
+      ],
+      "answer": "malformed",
+      "step": "suite"
+    },
+    {
+      "name": "a provider's token signature suite",
+      "case": "key epoch, direct",
+      "made": "edited",
+      "wire": [
+        {
+          "op": "set",
+          "at": 6,
+          "hex": "0c21"
+        }
+      ],
+      "answer": "malformed",
+      "step": "suite"
+    },
+    {
+      "name": "a key type where the suite goes",
+      "case": "key epoch, direct",
+      "made": "edited",
+      "wire": [
+        {
+          "op": "set",
+          "at": 6,
+          "hex": "0101"
+        }
+      ],
+      "answer": "malformed",
+      "step": "suite"
+    },
+    {
+      "name": "a wrap suite where the suite goes",
+      "case": "key epoch, direct",
+      "made": "edited",
+      "wire": [
+        {
+          "op": "set",
+          "at": 6,
+          "hex": "0203"
+        }
+      ],
+      "answer": "malformed",
+      "step": "suite"
+    },
+    {
+      "name": "suite 0x0000",
+      "case": "key epoch, direct",
+      "made": "edited",
+      "wire": [
+        {
+          "op": "set",
+          "at": 6,
+          "hex": "0000"
+        }
+      ],
+      "answer": "malformed",
+      "step": "suite"
+    },
+    {
+      "name": "suite 0xffff",
+      "case": "key epoch, direct",
+      "made": "edited",
+      "wire": [
+        {
+          "op": "set",
+          "at": 6,
+          "hex": "ffff"
+        }
+      ],
+      "answer": "malformed",
+      "step": "suite"
+    },
+    {
+      "name": "the vault id in capitals",
+      "case": "key epoch, direct",
+      "made": "signed",
+      "unsigned": [
+        {
+          "op": "set",
+          "at": 104,
+          "hex": [
+            "36463143324139452d334234442d344535462d384137422d3943304431453246",
+            "33413442"
+          ]
+        }
+      ],
+      "statement": [
+        "4456535401010c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002436463143324139452d334234442d344535462d384137422d",
+        "394330443145324633413442000101000400000001000400000000002007a33b",
+        "3bfda12ca340e7e8d76cc6d798601f4c395055993e0b0b0d255acd4063003302",
+        "01015fdf620390d4173cf6d3c8fb4fda1f36b03be95ec507a827024e79d9f808",
+        "85e7d17efc7fad7e5031d0b51ee80a7fd29e0006020302310251e281c1f6cb6a",
+        "9503fab2be88497f23104006ce493678586b9a1b30f7b2b52e29ecb1c6bedf78",
+        "dd3da7db12ff7e2a93f2738c39ee85eea81d03a2d4fe851bbde14c4671ac3dec",
+        "701f6a18570022dba09c433a8a20524b37440a6b0df4657551ee"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "the vault id one byte short",
+      "case": "key epoch, direct",
+      "made": "signed",
+      "unsigned": [
+        {
+          "op": "set",
+          "at": 102,
+          "hex": "0023"
+        },
+        {
+          "op": "delete",
+          "at": 139,
+          "count": 1
+        }
+      ],
+      "statement": [
+        "4456535401010c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002336663163326139652d336234642d346535662d386137622d",
+        "3963306431653266336134000101000400000001000400000000002007a33b3b",
+        "fda12ca340e7e8d76cc6d798601f4c395055993e0b0b0d255acd406300330201",
+        "015fdf620390d4173cf6d3c8fb4fda1f36b03be95ec507a827024e79d9f80885",
+        "e7d17efc7fad7e5031d0b51ee80a7fd29e00060203023102513baae628fd59ce",
+        "61fd57af8dab7923076645c1d062658925a8ee1ff1595df5530df1755544158f",
+        "c741b064535d448a3517bfc50b636d05d86ad9b7f71824d04aaeb1f5aeeca877",
+        "3c096742e9b85946ac32e8246946e888e0ac625507902f8d06"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "the vault id with braces",
+      "case": "key epoch, direct",
+      "made": "signed",
+      "unsigned": [
+        {
+          "op": "set",
+          "at": 102,
+          "hex": "0026"
+        },
+        {
+          "op": "insert",
+          "at": 140,
+          "hex": "7d"
+        },
+        {
+          "op": "insert",
+          "at": 104,
+          "hex": "7b"
+        }
+      ],
+      "statement": [
+        "4456535401010c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c00267b36663163326139652d336234642d346535662d38613762",
+        "2d3963306431653266336134627d000101000400000001000400000000002007",
+        "a33b3bfda12ca340e7e8d76cc6d798601f4c395055993e0b0b0d255acd406300",
+        "330201015fdf620390d4173cf6d3c8fb4fda1f36b03be95ec507a827024e79d9",
+        "f80885e7d17efc7fad7e5031d0b51ee80a7fd29e00060203023102518ae42610",
+        "2f5e65760b0892dadd637bf35f47d1c95b664914479d6e0889ed8d94e08994ce",
+        "858f79a19a653a8504e1c53f4e76c24258c50ff7d352c5d0a6c1e18b53c3282f",
+        "1bc2b5c79776809a289d5f67db8123301ade0ca9b7c09a3880b1977e"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "the vault id without its hyphens in place",
+      "case": "key epoch, direct",
+      "made": "signed",
+      "unsigned": [
+        {
+          "op": "set",
+          "at": 112,
+          "hex": "30"
+        }
+      ],
+      "statement": [
+        "4456535401010c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c0024366631633261396530336234642d346535662d386137622d",
+        "396330643165326633613462000101000400000001000400000000002007a33b",
+        "3bfda12ca340e7e8d76cc6d798601f4c395055993e0b0b0d255acd4063003302",
+        "01015fdf620390d4173cf6d3c8fb4fda1f36b03be95ec507a827024e79d9f808",
+        "85e7d17efc7fad7e5031d0b51ee80a7fd29e00060203023102511941007a5a72",
+        "afd09d414b231fc9131337ef0b076dc80616af33d73abbaeec9f30c9dd7ad436",
+        "53f7e167210f4e2495b23b2e0ffd2d642bd8517782abe1a5627254d5e44fa832",
+        "86c4331ee73679c3575d7698857d1cae061f06421f7f2112ffb1"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "the epoch in five bytes",
+      "case": "key epoch, direct",
+      "made": "signed",
+      "unsigned": [
+        {
+          "op": "set",
+          "at": 143,
+          "hex": "0005"
+        },
+        {
+          "op": "insert",
+          "at": 145,
+          "hex": "00"
+        }
+      ],
+      "statement": [
+        "4456535401010c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002436663163326139652d336234642d346535662d386137622d",
+        "39633064316532663361346200010100050000000001000400000000002007a3",
+        "3b3bfda12ca340e7e8d76cc6d798601f4c395055993e0b0b0d255acd40630033",
+        "0201015fdf620390d4173cf6d3c8fb4fda1f36b03be95ec507a827024e79d9f8",
+        "0885e7d17efc7fad7e5031d0b51ee80a7fd29e0006020302310251beeaedd976",
+        "181246b123e7ca75d8596f5ab1fa931ad5287bfb180970397e9f34e18d4b57a2",
+        "6bf526cf6995172c3e44533a4461f7b5f3e0c69c740e08c00ca3a716f955a1cb",
+        "80dd6a37e7ce69ca2a2304f86226249dd1550ab37b40f4fddc57f8"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "the mode in two bytes",
+      "case": "key epoch, direct",
+      "made": "signed",
+      "unsigned": [
+        {
+          "op": "set",
+          "at": 140,
+          "hex": "0002"
+        },
+        {
+          "op": "insert",
+          "at": 142,
+          "hex": "00"
+        }
+      ],
+      "statement": [
+        "4456535401010c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002436663163326139652d336234642d346535662d386137622d",
+        "39633064316532663361346200020001000400000001000400000000002007a3",
+        "3b3bfda12ca340e7e8d76cc6d798601f4c395055993e0b0b0d255acd40630033",
+        "0201015fdf620390d4173cf6d3c8fb4fda1f36b03be95ec507a827024e79d9f8",
+        "0885e7d17efc7fad7e5031d0b51ee80a7fd29e0006020302310251257d51ee0a",
+        "3aeb1895cb3503fff488e572cada43b6d63e460b317e9bd2c3512175c5635bb5",
+        "494c91e7bb04486424640a44501082eef46aaefe44ec3dc29843fba8bb30eb33",
+        "8b9328106ac5b270f1d68a007cc52cc2c64a5070e7681f8094fedd"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "a field length that runs past the end",
+      "case": "key epoch, direct",
+      "made": "signed",
+      "unsigned": [
+        {
+          "op": "set",
+          "at": 242,
+          "hex": "ffff"
+        }
+      ],
+      "statement": [
+        "4456535401010c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002436663163326139652d336234642d346535662d386137622d",
+        "396330643165326633613462000101000400000001000400000000002007a33b",
+        "3bfda12ca340e7e8d76cc6d798601f4c395055993e0b0b0d255acd4063003302",
+        "01015fdf620390d4173cf6d3c8fb4fda1f36b03be95ec507a827024e79d9f808",
+        "85e7d17efc7fad7e5031d0b51ee80a7fd29effff02030231025144fcd96b888a",
+        "efe6008a51aa6739aade8244dce7bf362f5f8b96107ca930be0123a6b63c1758",
+        "b6915c357af875b5cd1b47c9ca654c42c40c200edcab5d5d39b9828bbd48020a",
+        "723867a776254c0dc7b200b03591b0ed16bb90cec4f194494645"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "the signer's generation 0",
+      "case": "key epoch, direct",
+      "made": "signed",
+      "signer_fields": {
+        "signer_generation": 0
+      },
+      "statement": [
+        "4456535401010c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000000309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002436663163326139652d336234642d346535662d386137622d",
+        "396330643165326633613462000101000400000001000400000000002007a33b",
+        "3bfda12ca340e7e8d76cc6d798601f4c395055993e0b0b0d255acd4063003302",
+        "01015fdf620390d4173cf6d3c8fb4fda1f36b03be95ec507a827024e79d9f808",
+        "85e7d17efc7fad7e5031d0b51ee80a7fd29e0006020302310251aed6973cb66a",
+        "a5fb2b4d0a175a7ddcbef3ad0ab9a0c23a3592205c87d27e88b27c0584286bb0",
+        "8e180d932a4feb71c5b0064240d47ae09de3247aa615524c194dd7a170fc877f",
+        "1489c0639b4849b4e566a55f6dc8f301604ee6113a7e29499dd0"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "the signer's generation 2^31",
+      "case": "key epoch, direct",
+      "made": "signed",
+      "signer_fields": {
+        "signer_generation": 2147483648
+      },
+      "statement": [
+        "4456535401010c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100048000000000309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002436663163326139652d336234642d346535662d386137622d",
+        "396330643165326633613462000101000400000001000400000000002007a33b",
+        "3bfda12ca340e7e8d76cc6d798601f4c395055993e0b0b0d255acd4063003302",
+        "01015fdf620390d4173cf6d3c8fb4fda1f36b03be95ec507a827024e79d9f808",
+        "85e7d17efc7fad7e5031d0b51ee80a7fd29e0006020302310251a388d3992c85",
+        "4af49eaeb2c3333a26804bb4c1f131e959094280a134fe23980c46b98e043a8c",
+        "ce0cc9d16442b512a3531e77e91386160f7d469550bd8c4d5686b04d06760409",
+        "8914ba9b5b8df7755c2f9b056eebf3405e21358f80d5aec4fbdf"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "the signer id in capitals",
+      "case": "key epoch, direct",
+      "made": "signed",
+      "signer_fields": {
+        "signer_id": "0D9E8F7A-6B5C-4D3E-9F2A-1B0C9D8E7F6A"
+      },
+      "statement": [
+        "4456535401010c01002430443945384637412d364235432d344433452d394632",
+        "412d31423043394438453746364100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002436663163326139652d336234642d346535662d386137622d",
+        "396330643165326633613462000101000400000001000400000000002007a33b",
+        "3bfda12ca340e7e8d76cc6d798601f4c395055993e0b0b0d255acd4063003302",
+        "01015fdf620390d4173cf6d3c8fb4fda1f36b03be95ec507a827024e79d9f808",
+        "85e7d17efc7fad7e5031d0b51ee80a7fd29e000602030231025143b07414d9bf",
+        "c37b74229706c0e821955a12fa55426574d4eb08c4e11838b1b528a4894dc091",
+        "5e51420820807bc019df055598e2f18174af22f4e535b94463a2af05c28f257d",
+        "01752d5275497d5cdf204191801cb1bdd53e41ced2f4cfbe41e3"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "the signer key hash one byte short",
+      "case": "key epoch, direct",
+      "made": "signed",
+      "unsigned": [
+        {
+          "op": "set",
+          "at": 52,
+          "hex": "002f"
+        },
+        {
+          "op": "delete",
+          "at": 54,
+          "count": 1
+        }
+      ],
+      "statement": [
+        "4456535401010c01002430643965386637612d366235632d346433652d396632",
+        "612d316230633964386537663661000400000001002f7cb6c15710dc80c3c5fb",
+        "7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f87a",
+        "e33807c35c002436663163326139652d336234642d346535662d386137622d39",
+        "6330643165326633613462000101000400000001000400000000002007a33b3b",
+        "fda12ca340e7e8d76cc6d798601f4c395055993e0b0b0d255acd406300330201",
+        "015fdf620390d4173cf6d3c8fb4fda1f36b03be95ec507a827024e79d9f80885",
+        "e7d17efc7fad7e5031d0b51ee80a7fd29e0006020302310251a72350dc968933",
+        "06366052b1d2e62709b7f00bab8d8d1f551a86888aa428bb773f933f059cf941",
+        "4f39f874ee646d6c913e38c65e1d804db2dc8202b4b0bccfd0313bfc9498af3b",
+        "804b3ba41bb14a07e3fc775a81204908379b5d1d1cfe2e44c7"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "epoch 0",
+      "case": "key epoch, direct",
+      "made": "signed",
+      "fields": {
+        "epoch": 0
+      },
+      "statement": [
+        "4456535401010c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002436663163326139652d336234642d346535662d386137622d",
+        "396330643165326633613462000101000400000000000400000000002007a33b",
+        "3bfda12ca340e7e8d76cc6d798601f4c395055993e0b0b0d255acd4063003302",
+        "01015fdf620390d4173cf6d3c8fb4fda1f36b03be95ec507a827024e79d9f808",
+        "85e7d17efc7fad7e5031d0b51ee80a7fd29e0006020302310251c1f902040e6b",
+        "bd11dc3f449df4d0aca637b27001f63fab2e29c666bb0d9de733c57ed85a1645",
+        "08cbf6c0afc6131b3c6c307cd95a80f52c4e550f5a4d9b0c3af9b47cb699b9f0",
+        "3459a838a0a4ba49a8a9f6db786801fa72e85443fbb5d22a01ee"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "epoch 2^31",
+      "case": "key epoch, direct",
+      "made": "signed",
+      "fields": {
+        "epoch": 2147483648
+      },
+      "statement": [
+        "4456535401010c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002436663163326139652d336234642d346535662d386137622d",
+        "396330643165326633613462000101000480000000000400000000002007a33b",
+        "3bfda12ca340e7e8d76cc6d798601f4c395055993e0b0b0d255acd4063003302",
+        "01015fdf620390d4173cf6d3c8fb4fda1f36b03be95ec507a827024e79d9f808",
+        "85e7d17efc7fad7e5031d0b51ee80a7fd29e0006020302310251064d334c0559",
+        "7fbade77b7bc0ba6ed36921f9f47d7761248e780b557b356eaf6c17b4bc3a431",
+        "51a6229e3304ae018a021670551ebbeb47220a254ff455c00cc508be65ee5543",
+        "b2522c3fde160bbc364a21c3b550424789c1ed74532c72e26799"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "mode 0",
+      "case": "key epoch, direct",
+      "made": "signed",
+      "fields": {
+        "mode": 0
+      },
+      "statement": [
+        "4456535401010c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002436663163326139652d336234642d346535662d386137622d",
+        "396330643165326633613462000100000400000001000400000000002007a33b",
+        "3bfda12ca340e7e8d76cc6d798601f4c395055993e0b0b0d255acd4063003302",
+        "01015fdf620390d4173cf6d3c8fb4fda1f36b03be95ec507a827024e79d9f808",
+        "85e7d17efc7fad7e5031d0b51ee80a7fd29e0006020302310251956d918727b6",
+        "499a5fe45f465b88c5a1f4b594342687f797129fd0e8d3c43ee6fd6eb8c798e8",
+        "421b936965407655c2a53f411b7987bdd540c2ebb49fe2df6a3b8ca2f939aaf7",
+        "2878170d9b292b074581589c67c4e47a4f698b318ed0e22164da"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "mode 3",
+      "case": "key epoch, direct",
+      "made": "signed",
+      "fields": {
+        "mode": 3
+      },
+      "statement": [
+        "4456535401010c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002436663163326139652d336234642d346535662d386137622d",
+        "396330643165326633613462000103000400000001000400000000002007a33b",
+        "3bfda12ca340e7e8d76cc6d798601f4c395055993e0b0b0d255acd4063003302",
+        "01015fdf620390d4173cf6d3c8fb4fda1f36b03be95ec507a827024e79d9f808",
+        "85e7d17efc7fad7e5031d0b51ee80a7fd29e000602030231025196db525a0c41",
+        "9e16f768249dc8165d52cddace60d74de370a53f05367c3097b0f103528e3ba2",
+        "211f6ec5cb41d9e5b1537152b8ec4d66675baf34af16010c57a40b6ade5c1c4e",
+        "1b528607b0b507642fc576cc56daa55a987de327413469d6620e"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "direct, with a team generation",
+      "case": "key epoch, direct",
+      "made": "signed",
+      "fields": {
+        "team_generation": 1
+      },
+      "statement": [
+        "4456535401010c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002436663163326139652d336234642d346535662d386137622d",
+        "396330643165326633613462000101000400000001000400000001002007a33b",
+        "3bfda12ca340e7e8d76cc6d798601f4c395055993e0b0b0d255acd4063003302",
+        "01015fdf620390d4173cf6d3c8fb4fda1f36b03be95ec507a827024e79d9f808",
+        "85e7d17efc7fad7e5031d0b51ee80a7fd29e00060203023102517dacd6dea690",
+        "bab1f91b6bc6b2a829146f52c2c2233ef91b2e053dc5686a2dada4f69c00267b",
+        "4fda788eb8046f66a531406a11fa99d7906974bd1b2fbc70ecf88b132424333f",
+        "fb39ecc9404d90c0bd0b6f65d48703a6ff1d82191d8de24c6e99"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "direct, with two components",
+      "case": "key epoch, direct",
+      "made": "signed",
+      "fields": {
+        "components": [
+          {
+            "role": 2,
+            "key_suite": "0x0101",
+            "public_key": "direct proof key epoch 1"
+          },
+          {
+            "role": 2,
+            "key_suite": "0x0102",
+            "public_key": "owner hybrid key"
+          }
+        ]
+      },
+      "statement": [
+        "4456535401010c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002436663163326139652d336234642d346535662d386137622d",
+        "396330643165326633613462000101000400000001000400000000002007a33b",
+        "3bfda12ca340e7e8d76cc6d798601f4c395055993e0b0b0d255acd4063006602",
+        "01015fdf620390d4173cf6d3c8fb4fda1f36b03be95ec507a827024e79d9f808",
+        "85e7d17efc7fad7e5031d0b51ee80a7fd29e020102eff15f831ecae67e7fbbc0",
+        "c28487056e557d2659bdabb28b5e462d42dbc8af33e0dd8177295f9229bf1539",
+        "53b49d27990006020302310251b8ddb0e708df7fb493890908072f298f526d6a",
+        "d9305bade5604a88eab0405615338283ff57e6b6b5c32b409acc592b58576f1f",
+        "4dcae11fdc2a550dbb723c0980b7c4bebbc4a621040061897a3c7aa02a36b06a",
+        "05a2c94072da3abb0e4cc37669"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "direct, with a wrap component",
+      "case": "key epoch, direct",
+      "made": "signed",
+      "fields": {
+        "components": [
+          {
+            "role": 1,
+            "key_suite": "0x0101",
+            "public_key": "direct proof key epoch 1"
+          }
+        ]
+      },
+      "statement": [
+        "4456535401010c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002436663163326139652d336234642d346535662d386137622d",
+        "396330643165326633613462000101000400000001000400000000002007a33b",
+        "3bfda12ca340e7e8d76cc6d798601f4c395055993e0b0b0d255acd4063003301",
+        "01015fdf620390d4173cf6d3c8fb4fda1f36b03be95ec507a827024e79d9f808",
+        "85e7d17efc7fad7e5031d0b51ee80a7fd29e0006020302310251364862ba7882",
+        "89ba8f397316cefd177f8cb367e520e80625d82ccb7210ab21d33aa859120c9e",
+        "e6f02e18e445654ee19324093300092835f751b37859f3b3f373fd0f458d241f",
+        "d287df3f67af79d1d4628fbd3f9232116cbeba5ed34ee4cbb056"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "direct, with a hybrid proof component",
+      "case": "key epoch, direct",
+      "made": "signed",
+      "fields": {
+        "components": [
+          {
+            "role": 2,
+            "key_suite": "0x0102",
+            "public_key": "owner hybrid key"
+          }
+        ]
+      },
+      "statement": [
+        "4456535401010c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002436663163326139652d336234642d346535662d386137622d",
+        "396330643165326633613462000101000400000001000400000000002007a33b",
+        "3bfda12ca340e7e8d76cc6d798601f4c395055993e0b0b0d255acd4063003302",
+        "0102eff15f831ecae67e7fbbc0c28487056e557d2659bdabb28b5e462d42dbc8",
+        "af33e0dd8177295f9229bf153953b49d2799000602030231025191693c1e8577",
+        "79029642c242ce5fa2a32f933862006d50d60f290239862cfbbfd825d667803c",
+        "cac40344583c7032ea3555defe93c7e78148d40945f1eac7c4abd4a8b3bd5556",
+        "88877a6b441d42f68a4e327d117bf98a5b099f29b0a1c75d94ce"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "hierarchical, team generation 0",
+      "case": "key epoch, hierarchical",
+      "made": "signed",
+      "fields": {
+        "team_generation": 0
+      },
+      "statement": [
+        "4456535401010c01002434623165376332642d396133662d346536622d386335",
+        "642d3266376131653962336336640004000000010030716c6f8a88ea242982ea",
+        "088429f2ec60bed83ec5657a7a4e08e4abf337400c36926b88424a0e893922d7",
+        "9aa2a842b35e002463326534613666382d316233642d346335652d386637612d",
+        "3962316433653566376139630001020004000000030004000000000020f0643d",
+        "d648973a0e57cc300b411ddd949f20c61a7502d4e771d40b2bd1f987ae003301",
+        "0101ca372d3fb88a7ccbb25b479b940cf54d27a2b78df2516856512ef51394b1",
+        "265f4d3e9b6dc96ec97f89685ed237586f060006021202220231de7573f7582e",
+        "71b1c5c158936c69a86abc05a5b3dedf4d7abcf17e11835c4cd8d98be50ce869",
+        "0ee33781289ce3ecedad4ffbf15de3c1674f86bd65b436f3577fa77fd1e4d40d",
+        "70e672c9d3ff73739da9cfd06e4e1136869d0f44424170a6ea8c"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "hierarchical, team generation 2^31",
+      "case": "key epoch, hierarchical",
+      "made": "signed",
+      "fields": {
+        "team_generation": 2147483648
+      },
+      "statement": [
+        "4456535401010c01002434623165376332642d396133662d346536622d386335",
+        "642d3266376131653962336336640004000000010030716c6f8a88ea242982ea",
+        "088429f2ec60bed83ec5657a7a4e08e4abf337400c36926b88424a0e893922d7",
+        "9aa2a842b35e002463326534613666382d316233642d346335652d386637612d",
+        "3962316433653566376139630001020004000000030004800000000020f0643d",
+        "d648973a0e57cc300b411ddd949f20c61a7502d4e771d40b2bd1f987ae003301",
+        "0101ca372d3fb88a7ccbb25b479b940cf54d27a2b78df2516856512ef51394b1",
+        "265f4d3e9b6dc96ec97f89685ed237586f060006021202220231de8d603c907b",
+        "a99e15d11e35c484b2dd408c5b9d567dc995a61615969e8e69ddea9571233a2c",
+        "285cca68fd5973c545363b4a3797b1f6d1030eef0271165d9aa9fbc2e25df129",
+        "35e2e2897581a4edf3e8cb4217aee4aa09e4bb6771dd7c53945e"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "hierarchical, only a proof component",
+      "case": "key epoch, hierarchical",
+      "made": "signed",
+      "fields": {
+        "components": [
+          {
+            "role": 2,
+            "key_suite": "0x0101",
+            "public_key": "team key generation 3"
+          }
+        ]
+      },
+      "statement": [
+        "4456535401010c01002434623165376332642d396133662d346536622d386335",
+        "642d3266376131653962336336640004000000010030716c6f8a88ea242982ea",
+        "088429f2ec60bed83ec5657a7a4e08e4abf337400c36926b88424a0e893922d7",
+        "9aa2a842b35e002463326534613666382d316233642d346335652d386637612d",
+        "3962316433653566376139630001020004000000030004000000030020f0643d",
+        "d648973a0e57cc300b411ddd949f20c61a7502d4e771d40b2bd1f987ae003302",
+        "0101ca372d3fb88a7ccbb25b479b940cf54d27a2b78df2516856512ef51394b1",
+        "265f4d3e9b6dc96ec97f89685ed237586f060006021202220231d4ef02558a97",
+        "c4293bfe19e56c356b79b19220049c9a6df7543ae990307c6c3cdd318a0c2a8c",
+        "b7a1e6104e5e78c8443b2f6461692f7ee8277d6d0405137662a4fe8443bf5cd0",
+        "604c8282b933476731c833ab05b53a8cbf67624cfdff265066f3"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "hierarchical, no component",
+      "case": "key epoch, hierarchical",
+      "made": "signed",
+      "fields": {
+        "components": []
+      },
+      "statement": [
+        "4456535401010c01002434623165376332642d396133662d346536622d386335",
+        "642d3266376131653962336336640004000000010030716c6f8a88ea242982ea",
+        "088429f2ec60bed83ec5657a7a4e08e4abf337400c36926b88424a0e893922d7",
+        "9aa2a842b35e002463326534613666382d316233642d346335652d386637612d",
+        "3962316433653566376139630001020004000000030004000000030020f0643d",
+        "d648973a0e57cc300b411ddd949f20c61a7502d4e771d40b2bd1f987ae000000",
+        "06021202220231676e96e0d3f2cc204f01d6649a49b80463b6e1d1469c8cbd6e",
+        "c6ffffae20b296a0e4c3d34669b260b518de5e8a71f08b5cc0102220ef9a3824",
+        "1f0cce0fd89320b4363ec6dd0d2a2ba54d597d4a07dd5634f08c5a4eedba57a7",
+        "bf95ce632dd296"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "components out of order",
+      "case": "key epoch, hybrid team key",
+      "made": "signed",
+      "fields": {
+        "components": [
+          {
+            "role": 1,
+            "key_suite": "0x0102",
+            "public_key": "team hybrid key generation 4"
+          },
+          {
+            "role": 1,
+            "key_suite": "0x0101",
+            "public_key": "team key generation 4"
+          },
+          {
+            "role": 2,
+            "key_suite": "0x0102",
+            "public_key": "team proof key generation 4"
+          }
+        ]
+      },
+      "statement": [
+        "4456535401010c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002463326534613666382d316233642d346335652d386637612d",
+        "3962316433653566376139630001020004000000040004000000040020fc1fd0",
+        "c04a5ea6089feee0f258fffe85051ec51d823ba7e322dfa581ff8d7001009901",
+        "01029425286c3c3f90eeb703eb4b7ac86cd4eaba805b697cfe524aee92204789",
+        "50455b34cfb7fdf48c114573e21baee75a2d010101ce67f40741145869cd369d",
+        "342fd385e3cb1a00a05b1a3ca6efbd0fa52d69486d6e75ca4b8121f842397fb2",
+        "adfd18594d02010286c66af6f00052ce17d5e53b4a73f9ea09399e17eca695a2",
+        "ea5571bc21072295df68fb3826afd9d214e604b029af9a02000c021202130222",
+        "02230231023257c2b9c35b8da58caefc272e0a35a7225d4f7812d7ee75abcf29",
+        "c8c00a1026aba86d1a574126fab3d5c3fc45878e8564641208ca86b505df0571",
+        "729275621bddf4b7f8a57e75d76bc1688bfb69848d1c6f32f0df3da274e06910",
+        "cf226b231feb"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "a component twice",
+      "case": "key epoch, hybrid team key",
+      "made": "signed",
+      "fields": {
+        "components": [
+          {
+            "role": 1,
+            "key_suite": "0x0101",
+            "public_key": "team key generation 4"
+          },
+          {
+            "role": 1,
+            "key_suite": "0x0101",
+            "public_key": "team key generation 4"
+          },
+          {
+            "role": 1,
+            "key_suite": "0x0102",
+            "public_key": "team hybrid key generation 4"
+          }
+        ]
+      },
+      "statement": [
+        "4456535401010c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002463326534613666382d316233642d346335652d386637612d",
+        "3962316433653566376139630001020004000000040004000000040020fc1fd0",
+        "c04a5ea6089feee0f258fffe85051ec51d823ba7e322dfa581ff8d7001009901",
+        "0101ce67f40741145869cd369d342fd385e3cb1a00a05b1a3ca6efbd0fa52d69",
+        "486d6e75ca4b8121f842397fb2adfd18594d010101ce67f40741145869cd369d",
+        "342fd385e3cb1a00a05b1a3ca6efbd0fa52d69486d6e75ca4b8121f842397fb2",
+        "adfd18594d0101029425286c3c3f90eeb703eb4b7ac86cd4eaba805b697cfe52",
+        "4aee9220478950455b34cfb7fdf48c114573e21baee75a2d000c021202130222",
+        "022302310232cfd6296b29aaff011b59c47a5e2053b5a585966c5e88abeca227",
+        "b8269798f36c9fdea9161962cf59a19e5701a3dd92cf140a58584326abdb336e",
+        "55278c96afae437ada7dc6234ecfaf3e3e03b82df5009b0261ca831215a37e6f",
+        "d4acd12d3207"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "two components of one role and key type",
+      "case": "key epoch, hybrid team key",
+      "made": "signed",
+      "fields": {
+        "components": [
+          {
+            "role": 1,
+            "key_suite": "0x0101",
+            "public_key": "team key generation 4"
+          },
+          {
+            "role": 1,
+            "key_suite": "0x0101",
+            "public_key": "team key generation 3"
+          }
+        ]
+      },
+      "statement": [
+        "4456535401010c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002463326534613666382d316233642d346335652d386637612d",
+        "3962316433653566376139630001020004000000040004000000040020fc1fd0",
+        "c04a5ea6089feee0f258fffe85051ec51d823ba7e322dfa581ff8d7001006601",
+        "0101ce67f40741145869cd369d342fd385e3cb1a00a05b1a3ca6efbd0fa52d69",
+        "486d6e75ca4b8121f842397fb2adfd18594d010101ca372d3fb88a7ccbb25b47",
+        "9b940cf54d27a2b78df2516856512ef51394b1265f4d3e9b6dc96ec97f89685e",
+        "d237586f06000c02120213022202230231023247236f08351900334af6359b9a",
+        "bd5c12933626d6378fe91acd067cea836720fdc41431d4b049a5499d1f4315b1",
+        "481c934f3758f76fa9a44f21a63678ca15a8256bb6a701caee3869e8e5b093dc",
+        "7dda96a400f7a29a014a1abdbcf91cdba2216d"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "a role that is neither",
+      "case": "key epoch, hierarchical",
+      "made": "signed",
+      "fields": {
+        "components": [
+          {
+            "role": 1,
+            "key_suite": "0x0101",
+            "public_key": "team key generation 3"
+          },
+          {
+            "role": 3,
+            "key_suite": "0x0101",
+            "public_key": "team key generation 4"
+          }
+        ]
+      },
+      "statement": [
+        "4456535401010c01002434623165376332642d396133662d346536622d386335",
+        "642d3266376131653962336336640004000000010030716c6f8a88ea242982ea",
+        "088429f2ec60bed83ec5657a7a4e08e4abf337400c36926b88424a0e893922d7",
+        "9aa2a842b35e002463326534613666382d316233642d346335652d386637612d",
+        "3962316433653566376139630001020004000000030004000000030020f0643d",
+        "d648973a0e57cc300b411ddd949f20c61a7502d4e771d40b2bd1f987ae006601",
+        "0101ca372d3fb88a7ccbb25b479b940cf54d27a2b78df2516856512ef51394b1",
+        "265f4d3e9b6dc96ec97f89685ed237586f06030101ce67f40741145869cd369d",
+        "342fd385e3cb1a00a05b1a3ca6efbd0fa52d69486d6e75ca4b8121f842397fb2",
+        "adfd18594d0006021202220231d75ac1649bef8c45a8a8b68021b4c8c4035d85",
+        "0b2b79869db2201e209ad2e67431b7e3e2db48a08ce7af5c3248227a482b2981",
+        "c68e22330a31f6e636caef4f40a39fb5638db7865a6720fe0ba9e44d2949c452",
+        "18729f091869535b144d9538fa"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "a component of a wrap suite",
+      "case": "key epoch, hierarchical",
+      "made": "signed",
+      "fields": {
+        "components": [
+          {
+            "role": 1,
+            "key_suite": "0x0212",
+            "public_key": "team key generation 3"
+          }
+        ]
+      },
+      "statement": [
+        "4456535401010c01002434623165376332642d396133662d346536622d386335",
+        "642d3266376131653962336336640004000000010030716c6f8a88ea242982ea",
+        "088429f2ec60bed83ec5657a7a4e08e4abf337400c36926b88424a0e893922d7",
+        "9aa2a842b35e002463326534613666382d316233642d346335652d386637612d",
+        "3962316433653566376139630001020004000000030004000000030020f0643d",
+        "d648973a0e57cc300b411ddd949f20c61a7502d4e771d40b2bd1f987ae003301",
+        "0212ca372d3fb88a7ccbb25b479b940cf54d27a2b78df2516856512ef51394b1",
+        "265f4d3e9b6dc96ec97f89685ed237586f060006021202220231fa686c047471",
+        "ba80c86b6e31cd543a45b0e577bbae21dfc0075510aa5fa1ddb058dea3eb1df1",
+        "6a18ebc14b82a00f4bb50b67c27bb1a9b5e5f9dec439e625219f379e045c704b",
+        "a5479395baea69651961fd6726a2fc76ea4c556a8ef0f664458b"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "a component of a signature suite",
+      "case": "key epoch, hierarchical",
+      "made": "signed",
+      "fields": {
+        "components": [
+          {
+            "role": 1,
+            "key_suite": "0x0101",
+            "public_key": "team key generation 3"
+          },
+          {
+            "role": 1,
+            "key_suite": "0x0c01",
+            "public_key": "signing key owner"
+          }
+        ]
+      },
+      "statement": [
+        "4456535401010c01002434623165376332642d396133662d346536622d386335",
+        "642d3266376131653962336336640004000000010030716c6f8a88ea242982ea",
+        "088429f2ec60bed83ec5657a7a4e08e4abf337400c36926b88424a0e893922d7",
+        "9aa2a842b35e002463326534613666382d316233642d346335652d386637612d",
+        "3962316433653566376139630001020004000000030004000000030020f0643d",
+        "d648973a0e57cc300b411ddd949f20c61a7502d4e771d40b2bd1f987ae006601",
+        "0101ca372d3fb88a7ccbb25b479b940cf54d27a2b78df2516856512ef51394b1",
+        "265f4d3e9b6dc96ec97f89685ed237586f06010c019d7cb6c15710dc80c3c5fb",
+        "7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f87a",
+        "e33807c35c0006021202220231ca1e8327d5f51302c774d9e4144f3c069f749e",
+        "43bc5f604a32ba5aa1a78d3c291aa099db0fd0f252da897de62828c7d2227bf8",
+        "e3f93803a574a8acf3226de797874de35b488d1613c0ac97188d21bdc98b8834",
+        "515070ebac9ee11ba41a12a3fb"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "a component of suite 0x0000",
+      "case": "key epoch, hierarchical",
+      "made": "signed",
+      "fields": {
+        "components": [
+          {
+            "role": 1,
+            "key_suite": "0x0000",
+            "public_key": "team key generation 3"
+          },
+          {
+            "role": 1,
+            "key_suite": "0x0101",
+            "public_key": "team key generation 3"
+          }
+        ]
+      },
+      "statement": [
+        "4456535401010c01002434623165376332642d396133662d346536622d386335",
+        "642d3266376131653962336336640004000000010030716c6f8a88ea242982ea",
+        "088429f2ec60bed83ec5657a7a4e08e4abf337400c36926b88424a0e893922d7",
+        "9aa2a842b35e002463326534613666382d316233642d346335652d386637612d",
+        "3962316433653566376139630001020004000000030004000000030020f0643d",
+        "d648973a0e57cc300b411ddd949f20c61a7502d4e771d40b2bd1f987ae006601",
+        "0000ca372d3fb88a7ccbb25b479b940cf54d27a2b78df2516856512ef51394b1",
+        "265f4d3e9b6dc96ec97f89685ed237586f06010101ca372d3fb88a7ccbb25b47",
+        "9b940cf54d27a2b78df2516856512ef51394b1265f4d3e9b6dc96ec97f89685e",
+        "d237586f0600060212022202317e6a6e34578313c01e73fa08894531c6018c5a",
+        "4bb86679891c7eee1b4eb28ff891ee58529132ce0afc7aa206ea61c96620d9b9",
+        "d4500a5e343a2c7f02ccfaa1129d01ea3ad779ed44c2f8b1876aa3739e572b28",
+        "4b4c63ff73c48caafe688cb781"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "nine components",
+      "case": "key epoch, the most it holds",
+      "made": "signed",
+      "fields": {
+        "components": [
+          {
+            "role": 1,
+            "key_suite": "0x0101",
+            "public_key": "team key at the highest generation"
+          },
+          {
+            "role": 1,
+            "key_suite": "0x0102",
+            "public_key": "team hybrid key at the highest generation"
+          },
+          {
+            "role": 1,
+            "key_suite": "0x0103",
+            "public_key": "stand-in 0x0103"
+          },
+          {
+            "role": 1,
+            "key_suite": "0x0104",
+            "public_key": "stand-in 0x0104"
+          },
+          {
+            "role": 1,
+            "key_suite": "0x01f0",
+            "public_key": "stand-in 0x01f0"
+          },
+          {
+            "role": 2,
+            "key_suite": "0x0102",
+            "public_key": "team proof key at the highest generation"
+          },
+          {
+            "role": 2,
+            "key_suite": "0x0105",
+            "public_key": "stand-in 0x0105"
+          },
+          {
+            "role": 2,
+            "key_suite": "0x0106",
+            "public_key": "stand-in 0x0106"
+          },
+          {
+            "role": 2,
+            "key_suite": "0x01f0",
+            "public_key": "stand-in 0x01f0"
+          }
+        ]
+      },
+      "statement": [
+        "4456535401010c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002463326534613666382d316233642d346335652d386637612d",
+        "39623164336535663761396300010200047fffffff00047fffffff0020c2774c",
+        "3c2432754fa8c4906a6638561e23318c9e4a217c9315213a49a1fdb74501cb01",
+        "01017bb85dc13ba17618a80aeb7a6263a42450612d85e3a1d7acdf32f2b0327c",
+        "b8e62eb60d8b905757cf565fd93f3cc9adfd01010206bb6dba38aab7cc240e75",
+        "03847c7bcc2a60343ee27e798d8414129f713017f4f716cc3588c847d440da52",
+        "2848ff29c9010103a9b6c36781c0f9d9892afc14074bfaf04a99641faf9baaaa",
+        "4f7b0d64b1a36d863808a477fa8f91c787544945dd48d64d0101049cea75880d",
+        "224a6b11c8b6298cf797f5126766b830906e1583547bc4c3906418985ba52f2d",
+        "c645be29decd10c6bfb86e0101f068e0908247aa516eebce35d9a50f67483469",
+        "eec12950e9ca39cb251c74c326751ddb3f7855efa0fc93c612496b2931da0201",
+        "02a7dd2547d7410ac6105dc50fe63edfaf50cf002b9c2d1a693c6129388513ef",
+        "090ea16482d3ecf1a5f6536ede48ceddfb020105f4b99b670dd6686362a57d7c",
+        "e8dedc4c5780610860460fbde437398b0a457fb33e9c87c8d6179e4dde2788c2",
+        "feb1e8ee020106879c3e79a27c2a29c2089e21ced09458052a7765cb7996df42",
+        "25b5a725c008a37654cf68e37eab7d41fadef3b61389f50201f068e0908247aa",
+        "516eebce35d9a50f67483469eec12950e9ca39cb251c74c326751ddb3f7855ef",
+        "a0fc93c612496b2931da00200203020402120213022202230231023202410242",
+        "025102f002f102f202f302f46a5c668aa7f63e686ad4d03b2e65c0781f052dd4",
+        "82a92fe75cacb5c5aa397662408049ed3e0e6a8b715961f6484baf0a457b4746",
+        "cf5657ba430674a57f89b254c22d8a04674dd458e30823d902f68bcbe8d698ea",
+        "498d3d3919665a7e69a0c1a6"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "a component cut short",
+      "case": "key epoch, direct",
+      "made": "signed",
+      "unsigned": [
+        {
+          "op": "set",
+          "at": 189,
+          "hex": "0032"
+        },
+        {
+          "op": "delete",
+          "at": 241,
+          "count": 1
+        }
+      ],
+      "statement": [
+        "4456535401010c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002436663163326139652d336234642d346535662d386137622d",
+        "396330643165326633613462000101000400000001000400000000002007a33b",
+        "3bfda12ca340e7e8d76cc6d798601f4c395055993e0b0b0d255acd4063003202",
+        "01015fdf620390d4173cf6d3c8fb4fda1f36b03be95ec507a827024e79d9f808",
+        "85e7d17efc7fad7e5031d0b51ee80a7fd20006020302310251dd7368bca8795d",
+        "696b4839813d3abe3236ad30569082a92ec647c7b92377a6fa4b187ca3071a29",
+        "6f999e7ba0cf69049e564616e6bf7b779a7566b10dcb6d50cd6ad7f7a2c908ad",
+        "2fd71ec8c6f21b9a48958d3d5e331abd9a5219d32ecc6871c3"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "no wrap suite",
+      "case": "key epoch, direct",
+      "made": "signed",
+      "fields": {
+        "wrap_suites": []
+      },
+      "statement": [
+        "4456535401010c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002436663163326139652d336234642d346535662d386137622d",
+        "396330643165326633613462000101000400000001000400000000002007a33b",
+        "3bfda12ca340e7e8d76cc6d798601f4c395055993e0b0b0d255acd4063003302",
+        "01015fdf620390d4173cf6d3c8fb4fda1f36b03be95ec507a827024e79d9f808",
+        "85e7d17efc7fad7e5031d0b51ee80a7fd29e0000f631a2b743a490f226330185",
+        "fb52d66d231b0d8b0f443975e2dc4dae7cc24a31a70bdeefc31a02299f0c770d",
+        "d38119c12d672a16b63889575baa4cefc8bfc033efdcec6ecc6a86e956e5497c",
+        "91ebdfd6942d7d20388bd0b4affc7f2fbac837eb"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "seventeen wrap suites",
+      "case": "key epoch, the most it holds",
+      "made": "signed",
+      "fields": {
+        "wrap_suites": [
+          "0x0203",
+          "0x0204",
+          "0x0212",
+          "0x0213",
+          "0x0222",
+          "0x0223",
+          "0x0231",
+          "0x0232",
+          "0x0241",
+          "0x0242",
+          "0x0251",
+          "0x02f0",
+          "0x02f1",
+          "0x02f2",
+          "0x02f3",
+          "0x02f4",
+          "0x02f5"
+        ]
+      },
+      "statement": [
+        "4456535401010c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002463326534613666382d316233642d346335652d386637612d",
+        "39623164336535663761396300010200047fffffff00047fffffff0020c2774c",
+        "3c2432754fa8c4906a6638561e23318c9e4a217c9315213a49a1fdb745019801",
+        "01017bb85dc13ba17618a80aeb7a6263a42450612d85e3a1d7acdf32f2b0327c",
+        "b8e62eb60d8b905757cf565fd93f3cc9adfd01010206bb6dba38aab7cc240e75",
+        "03847c7bcc2a60343ee27e798d8414129f713017f4f716cc3588c847d440da52",
+        "2848ff29c9010103a9b6c36781c0f9d9892afc14074bfaf04a99641faf9baaaa",
+        "4f7b0d64b1a36d863808a477fa8f91c787544945dd48d64d0101049cea75880d",
+        "224a6b11c8b6298cf797f5126766b830906e1583547bc4c3906418985ba52f2d",
+        "c645be29decd10c6bfb86e0101f068e0908247aa516eebce35d9a50f67483469",
+        "eec12950e9ca39cb251c74c326751ddb3f7855efa0fc93c612496b2931da0201",
+        "02a7dd2547d7410ac6105dc50fe63edfaf50cf002b9c2d1a693c6129388513ef",
+        "090ea16482d3ecf1a5f6536ede48ceddfb020105f4b99b670dd6686362a57d7c",
+        "e8dedc4c5780610860460fbde437398b0a457fb33e9c87c8d6179e4dde2788c2",
+        "feb1e8ee020106879c3e79a27c2a29c2089e21ced09458052a7765cb7996df42",
+        "25b5a725c008a37654cf68e37eab7d41fadef3b61389f5002202030204021202",
+        "13022202230231023202410242025102f002f102f202f302f402f5a603ea3e5f",
+        "e7eae53a23daa6b968cfc0791a2eb4abd2ce70d3eccf4b64e751eb4464d9a016",
+        "976cc3f7c83b12d03e9d2e448af2144958acb83c10b481e2c6fbf07c06dca890",
+        "7e2b3a96fa1d306ef6b7a12deb6808a66de5cfe86d04a8b7450127"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "wrap suites out of order",
+      "case": "key epoch, hierarchical",
+      "made": "signed",
+      "fields": {
+        "wrap_suites": [
+          "0x0222",
+          "0x0212",
+          "0x0231"
+        ]
+      },
+      "statement": [
+        "4456535401010c01002434623165376332642d396133662d346536622d386335",
+        "642d3266376131653962336336640004000000010030716c6f8a88ea242982ea",
+        "088429f2ec60bed83ec5657a7a4e08e4abf337400c36926b88424a0e893922d7",
+        "9aa2a842b35e002463326534613666382d316233642d346335652d386637612d",
+        "3962316433653566376139630001020004000000030004000000030020f0643d",
+        "d648973a0e57cc300b411ddd949f20c61a7502d4e771d40b2bd1f987ae003301",
+        "0101ca372d3fb88a7ccbb25b479b940cf54d27a2b78df2516856512ef51394b1",
+        "265f4d3e9b6dc96ec97f89685ed237586f060006022202120231055455a5ca96",
+        "ebcfa2de3c2b5650466469d140c9261f855c13416f73a2d39574734cdaedfb99",
+        "6ab117cf458c5db7c07d56fd77265bc0795267ef26eb0c8ce83eab28d93f2e47",
+        "60d8c7c4493cdb6ec6291942f8d5dc787e0567182a7b01777324"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "a wrap suite twice",
+      "case": "key epoch, hierarchical",
+      "made": "signed",
+      "fields": {
+        "wrap_suites": [
+          "0x0212",
+          "0x0212",
+          "0x0231"
+        ]
+      },
+      "statement": [
+        "4456535401010c01002434623165376332642d396133662d346536622d386335",
+        "642d3266376131653962336336640004000000010030716c6f8a88ea242982ea",
+        "088429f2ec60bed83ec5657a7a4e08e4abf337400c36926b88424a0e893922d7",
+        "9aa2a842b35e002463326534613666382d316233642d346335652d386637612d",
+        "3962316433653566376139630001020004000000030004000000030020f0643d",
+        "d648973a0e57cc300b411ddd949f20c61a7502d4e771d40b2bd1f987ae003301",
+        "0101ca372d3fb88a7ccbb25b479b940cf54d27a2b78df2516856512ef51394b1",
+        "265f4d3e9b6dc96ec97f89685ed237586f0600060212021202310b95f08ee9c7",
+        "8a7042aed59fc7bab8014934d1329b42aebbec238ebdba925cc45c38fdaa77e0",
+        "b32c454360f1ac520e2641d82a2905e4e121169851357a66986929662ea19807",
+        "c9d1fd6ff6c4341eb502a84958e53b28d243b379347f98c1e9df"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "a key type among the wrap suites",
+      "case": "key epoch, hierarchical",
+      "made": "signed",
+      "fields": {
+        "wrap_suites": [
+          "0x0101",
+          "0x0212",
+          "0x0231"
+        ]
+      },
+      "statement": [
+        "4456535401010c01002434623165376332642d396133662d346536622d386335",
+        "642d3266376131653962336336640004000000010030716c6f8a88ea242982ea",
+        "088429f2ec60bed83ec5657a7a4e08e4abf337400c36926b88424a0e893922d7",
+        "9aa2a842b35e002463326534613666382d316233642d346335652d386637612d",
+        "3962316433653566376139630001020004000000030004000000030020f0643d",
+        "d648973a0e57cc300b411ddd949f20c61a7502d4e771d40b2bd1f987ae003301",
+        "0101ca372d3fb88a7ccbb25b479b940cf54d27a2b78df2516856512ef51394b1",
+        "265f4d3e9b6dc96ec97f89685ed237586f060006010102120231e20f12a8e040",
+        "fa7143965e2186fde1660e0cafeeeff7a8af1336a11bb43afbe4094f44f25bf9",
+        "698974e02a49a0d48d630a50b414dffbd6305710dc90d7d0f95a59f2988b33b3",
+        "cf4a802eefc4a2c89db30b0f46cf51d4e6ae7a5ab646e559c13f"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "the key check among the wrap suites",
+      "case": "key epoch, hierarchical",
+      "made": "signed",
+      "fields": {
+        "wrap_suites": [
+          "0x0212",
+          "0x0231",
+          "0x0711"
+        ]
+      },
+      "statement": [
+        "4456535401010c01002434623165376332642d396133662d346536622d386335",
+        "642d3266376131653962336336640004000000010030716c6f8a88ea242982ea",
+        "088429f2ec60bed83ec5657a7a4e08e4abf337400c36926b88424a0e893922d7",
+        "9aa2a842b35e002463326534613666382d316233642d346335652d386637612d",
+        "3962316433653566376139630001020004000000030004000000030020f0643d",
+        "d648973a0e57cc300b411ddd949f20c61a7502d4e771d40b2bd1f987ae003301",
+        "0101ca372d3fb88a7ccbb25b479b940cf54d27a2b78df2516856512ef51394b1",
+        "265f4d3e9b6dc96ec97f89685ed237586f0600060212023107111dbf0efb41ea",
+        "fc3afd6e0908a786dc586458faf5cfda639996a697d135bed202568cbe13e17f",
+        "daefb9125c3cce9778e071d4f520fe97394521a7d2b15b706df5a2febbe115ed",
+        "011385d58f3c8b066dbeeeedcf2e74beb753d5fd8e03e2ec7ba6"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "wrap suite 0xffff",
+      "case": "key epoch, hierarchical",
+      "made": "signed",
+      "fields": {
+        "wrap_suites": [
+          "0x0212",
+          "0xffff"
+        ]
+      },
+      "statement": [
+        "4456535401010c01002434623165376332642d396133662d346536622d386335",
+        "642d3266376131653962336336640004000000010030716c6f8a88ea242982ea",
+        "088429f2ec60bed83ec5657a7a4e08e4abf337400c36926b88424a0e893922d7",
+        "9aa2a842b35e002463326534613666382d316233642d346335652d386637612d",
+        "3962316433653566376139630001020004000000030004000000030020f0643d",
+        "d648973a0e57cc300b411ddd949f20c61a7502d4e771d40b2bd1f987ae003301",
+        "0101ca372d3fb88a7ccbb25b479b940cf54d27a2b78df2516856512ef51394b1",
+        "265f4d3e9b6dc96ec97f89685ed237586f0600040212ffff1743de3cca7f5e45",
+        "cd6c4a4b8014b2eb98d0f8ecfb0b51a6ab3560e6bb9a9a349a3944a0e3776f65",
+        "8af11fde048a27b37a112104f2ea11355d3ffffdcd09303dd48bf2b389bed5ea",
+        "d33fff01c066dd0bf7ecfe21b279527450ad9738761ddf02"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "a wrap suite list of an odd length",
+      "case": "key epoch, direct",
+      "made": "signed",
+      "unsigned": [
+        {
+          "op": "set",
+          "at": 242,
+          "hex": "0007"
+        },
+        {
+          "op": "insert",
+          "at": 250,
+          "hex": "02"
+        }
+      ],
+      "statement": [
+        "4456535401010c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002436663163326139652d336234642d346535662d386137622d",
+        "396330643165326633613462000101000400000001000400000000002007a33b",
+        "3bfda12ca340e7e8d76cc6d798601f4c395055993e0b0b0d255acd4063003302",
+        "01015fdf620390d4173cf6d3c8fb4fda1f36b03be95ec507a827024e79d9f808",
+        "85e7d17efc7fad7e5031d0b51ee80a7fd29e00070203023102510291d95b859c",
+        "adb9086a30d7c025be1369e4229d0703b375e09fc3296c92efe59fad62124561",
+        "bae7cbd8089e8453fde309017dba199b07ab9cbd778e6645ccc661c809629bc7",
+        "b61b71bc709030d676b542987174dcb548fa07e3ced58c40399291"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "the key check one byte short",
+      "case": "key epoch, direct",
+      "made": "signed",
+      "unsigned": [
+        {
+          "op": "set",
+          "at": 155,
+          "hex": "001f"
+        },
+        {
+          "op": "delete",
+          "at": 157,
+          "count": 1
+        }
+      ],
+      "statement": [
+        "4456535401010c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002436663163326139652d336234642d346535662d386137622d",
+        "396330643165326633613462000101000400000001000400000000001fa33b3b",
+        "fda12ca340e7e8d76cc6d798601f4c395055993e0b0b0d255acd406300330201",
+        "015fdf620390d4173cf6d3c8fb4fda1f36b03be95ec507a827024e79d9f80885",
+        "e7d17efc7fad7e5031d0b51ee80a7fd29e00060203023102518317aafe3ff581",
+        "6fc6c4f1cf05d6d1fa97a2b787907a8ef41fa0c73952ea4e6af8a7bd1a9cc222",
+        "db4d7138d5cd909cc0528e502804a09a3f259f84b54930373ed0ae77a1693aaf",
+        "a4f3edf91ff94eb894737bceca6b5a8327eae747cbb9d9d93f"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "a reset to an epoch that is not the next",
+      "case": "reset",
+      "made": "signed",
+      "fields": {
+        "new_epoch": 6
+      },
+      "statement": [
+        "4456535401020c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002436663163326139652d336234642d346535662d386137622d",
+        "39633064316532663361346200040000000400040000000600308eddf7c09501",
+        "f7ff3fabe09d8b791a5018254aa824645f5d05a497d4168542d5e5b32dd62fd9",
+        "4b52d0b08a092ccb90d00f3174a3401216e7f9b1f187e3fdbf32619f7a5149bc",
+        "43b7623ea75250c39e114f82ab6c657c611bf933d46efa9a4ebd0196853905a6",
+        "de9d0112f267861ac10c210eb2727317a3d2bd0a7ea06795a9a88fa0a2eac4fc",
+        "198254ae72b51f8b9c50"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "a reset to the same epoch",
+      "case": "reset",
+      "made": "signed",
+      "fields": {
+        "new_epoch": 4
+      },
+      "statement": [
+        "4456535401020c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002436663163326139652d336234642d346535662d386137622d",
+        "39633064316532663361346200040000000400040000000400308eddf7c09501",
+        "f7ff3fabe09d8b791a5018254aa824645f5d05a497d4168542d5e5b32dd62fd9",
+        "4b52d0b08a092ccb90d01c7b509433c03a1cfe260f05a364b958da463d57f874",
+        "507ecf6660b5f09e154e7529c7fcb2e08c4cbc392b93359a3818722cf9386602",
+        "98419798a3abd561678b2f267913c279a5cd8e303ecec3f760539284997c729e",
+        "bf7adc9504f78e21d635"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "a reset from epoch 0",
+      "case": "reset",
+      "made": "signed",
+      "fields": {
+        "previous_epoch": 0,
+        "new_epoch": 1
+      },
+      "statement": [
+        "4456535401020c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002436663163326139652d336234642d346535662d386137622d",
+        "39633064316532663361346200040000000000040000000100308eddf7c09501",
+        "f7ff3fabe09d8b791a5018254aa824645f5d05a497d4168542d5e5b32dd62fd9",
+        "4b52d0b08a092ccb90d04164c247625018918c8965b721fa819437c18930ee1a",
+        "39f20965bee1a6658dc404548aa88ac687bcac6923b8ebfb6bf20838765c6b28",
+        "51e6829915e84da882b09af3c01c0f4ed22883cc11900341e5e2f97262a283be",
+        "8df099d37a6c09aea6a7"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "a reset from the highest epoch",
+      "case": "reset",
+      "made": "signed",
+      "fields": {
+        "previous_epoch": 2147483647,
+        "new_epoch": 2147483648
+      },
+      "statement": [
+        "4456535401020c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002436663163326139652d336234642d346535662d386137622d",
+        "39633064316532663361346200047fffffff00048000000000308eddf7c09501",
+        "f7ff3fabe09d8b791a5018254aa824645f5d05a497d4168542d5e5b32dd62fd9",
+        "4b52d0b08a092ccb90d02ec123235066a4e236de46b5a3f5d7d1a36da8b9e88a",
+        "f931b48eb48f52af0bcbb0a520e1155af952dec84b89c3754cfe4f6b761120e4",
+        "8c74213a8b63610b418d42839d9866fa6c5e6b20509640fbbd741892e86423b4",
+        "61e0a254b71092cf5e5a"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "a bundle of one component",
+      "case": "key bundle",
+      "made": "signed",
+      "fields": {
+        "components": [
+          {
+            "key_suite": "0x0c01",
+            "generation": 1,
+            "public_key": "signing key owner"
+          }
+        ]
+      },
+      "statement": [
+        "4456535401030c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c00040000000100360c01000000019d7cb6c15710dc80c3c5fb70",
+        "09c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f87ae3",
+        "3807c35ce1303e5f663b6bc4c0fd930ff89d53af3cd6bda3f2d4b7c0e335adb4",
+        "f5c7a769764e13525d8c35cd2fa353fbca2a8bd709ce22d3397e7ae1b942028c",
+        "0ab29240e33023f8a50f0c76e61d3bdcfd404bfad99a40af2480b98b0d08df5b",
+        "9db1d25b"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "a bundle without the account key",
+      "case": "key bundle with a hybrid key",
+      "made": "signed",
+      "fields": {
+        "components": [
+          {
+            "key_suite": "0x0102",
+            "generation": 1,
+            "public_key": "owner hybrid key"
+          },
+          {
+            "key_suite": "0x0c01",
+            "generation": 1,
+            "public_key": "signing key owner"
+          }
+        ]
+      },
+      "statement": [
+        "4456535401030c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c000400000002006c010200000001eff15f831ecae67e7fbbc0c2",
+        "8487056e557d2659bdabb28b5e462d42dbc8af33e0dd8177295f9229bf153953",
+        "b49d27990c01000000019d7cb6c15710dc80c3c5fb7009c96f8389d7861006d7",
+        "0fb0ec0a439225bc9b120724ec16831aa09209f87ae33807c35c43d5f62d50fd",
+        "546ce659e1c8d08e0e51e1ee10b012727bd7a700ccddfae313fde9e9f45fa0d9",
+        "73e2cd4d18c58fdc16787138ecebaa8968f296f1317e11f32c15e45e338f815a",
+        "1e01971c16704637b8a8098c3f9cb6a300a216ee58779bee8171"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "a bundle without its signing key",
+      "case": "key bundle with a hybrid key",
+      "made": "signed",
+      "fields": {
+        "components": [
+          {
+            "key_suite": "0x0101",
+            "generation": 1,
+            "public_key": "owner identity"
+          },
+          {
+            "key_suite": "0x0102",
+            "generation": 1,
+            "public_key": "owner hybrid key"
+          }
+        ]
+      },
+      "statement": [
+        "4456535401030c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c000400000002006c010100000001f5c22ed80b64bf91db931b94",
+        "2625df91082d79ada83044f8dbeb268ec5a2d92c47b228d5c0864330d52554c9",
+        "64163af3010200000001eff15f831ecae67e7fbbc0c28487056e557d2659bdab",
+        "b28b5e462d42dbc8af33e0dd8177295f9229bf153953b49d27995d563031f108",
+        "7a5078915e768f6d528c02a6bd6dc59674087eb310d9fc2207b7b1952849362c",
+        "40d94df23f3e5ca2156364e859af53c6fcdabdf3860e3a5f79decd84b0a35ea0",
+        "73e693d8e94589bbf75a56bb1a1a23104ba2bb9866e68d27a265"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "a bundle that lists its signing key at another generation",
+      "case": "key bundle",
+      "made": "signed",
+      "fields": {
+        "components": [
+          {
+            "key_suite": "0x0101",
+            "generation": 1,
+            "public_key": "owner identity"
+          },
+          {
+            "key_suite": "0x0c01",
+            "generation": 2,
+            "public_key": "signing key owner"
+          }
+        ]
+      },
+      "statement": [
+        "4456535401030c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c000400000001006c010100000001f5c22ed80b64bf91db931b94",
+        "2625df91082d79ada83044f8dbeb268ec5a2d92c47b228d5c0864330d52554c9",
+        "64163af30c01000000029d7cb6c15710dc80c3c5fb7009c96f8389d7861006d7",
+        "0fb0ec0a439225bc9b120724ec16831aa09209f87ae33807c35c563fecf8c872",
+        "82afbea5a99c40bf013af3a08df30b7d5679371284cc6511e710787fa7cfde52",
+        "37ab3bf17ef17711a2792a077933f2f7a7b0ac9a99f7eb7eef7b01223e5cd085",
+        "cdde7268d02a8682bb1a1ed404e2bc4ca1f1bfdda3554a6c9e86"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "a bundle that lists another signing key",
+      "case": "key bundle",
+      "made": "signed",
+      "fields": {
+        "components": [
+          {
+            "key_suite": "0x0101",
+            "generation": 1,
+            "public_key": "owner identity"
+          },
+          {
+            "key_suite": "0x0c01",
+            "generation": 1,
+            "public_key": "signing key not the signer"
+          }
+        ]
+      },
+      "statement": [
+        "4456535401030c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c000400000001006c010100000001f5c22ed80b64bf91db931b94",
+        "2625df91082d79ada83044f8dbeb268ec5a2d92c47b228d5c0864330d52554c9",
+        "64163af30c010000000193efafa0c1d4ff00f4df67cc157c24eef55097f309ec",
+        "6a534ee8054101250590cf8d62a8d179d8d250f5326862f1021907d2291b1886",
+        "24e5ef3b88c1547e8f434b78a4ca9247958eda4abf45ddd237ab5d22433b7f09",
+        "d32d3a96a8fb9d5913de7b66c64eb2b870eb65db63ebd58c8d5a7e1504d1b5b4",
+        "e0301f557fb79797a166578b6f153a2920c5e7d6ab4f597571a0"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "a bundle component of a wrap suite",
+      "case": "key bundle",
+      "made": "signed",
+      "fields": {
+        "components": [
+          {
+            "key_suite": "0x0101",
+            "generation": 1,
+            "public_key": "owner identity"
+          },
+          {
+            "key_suite": "0x0203",
+            "generation": 1,
+            "public_key": "owner hybrid key"
+          },
+          {
+            "key_suite": "0x0c01",
+            "generation": 1,
+            "public_key": "signing key owner"
+          }
+        ]
+      },
+      "statement": [
+        "4456535401030c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c00040000000100a2010100000001f5c22ed80b64bf91db931b94",
+        "2625df91082d79ada83044f8dbeb268ec5a2d92c47b228d5c0864330d52554c9",
+        "64163af3020300000001eff15f831ecae67e7fbbc0c28487056e557d2659bdab",
+        "b28b5e462d42dbc8af33e0dd8177295f9229bf153953b49d27990c0100000001",
+        "9d7cb6c15710dc80c3c5fb7009c96f8389d7861006d70fb0ec0a439225bc9b12",
+        "0724ec16831aa09209f87ae33807c35cbb1fdb9a0438855016183018e918ac78",
+        "143bd4d1b3ed9d3ffe6fbb6f820e5d4eb1744e59363f2ee97ee1565d71940981",
+        "5127ca15a950fe3a5231130507f85c1e4e37a282a717202c714071dc724f5f8c",
+        "4f96ab114045294dcdb11e4cc9f86621"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "a bundle component at generation 0",
+      "case": "key bundle",
+      "made": "signed",
+      "fields": {
+        "components": [
+          {
+            "key_suite": "0x0101",
+            "generation": 0,
+            "public_key": "owner identity"
+          },
+          {
+            "key_suite": "0x0c01",
+            "generation": 1,
+            "public_key": "signing key owner"
+          }
+        ]
+      },
+      "statement": [
+        "4456535401030c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c000400000001006c010100000000f5c22ed80b64bf91db931b94",
+        "2625df91082d79ada83044f8dbeb268ec5a2d92c47b228d5c0864330d52554c9",
+        "64163af30c01000000019d7cb6c15710dc80c3c5fb7009c96f8389d7861006d7",
+        "0fb0ec0a439225bc9b120724ec16831aa09209f87ae33807c35cf8205b3f4672",
+        "9339973bdf8c49614b82ede20c8c95c84f5737e9d53e8b82ffefe8cf1362d380",
+        "8d26812497c061911c1221c09cffcbb7c13bded4f7af787bb20c580509f223a7",
+        "343d545fda66a6fd78753b83663699405840deee5197c49529f1"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "bundle components out of order",
+      "case": "key bundle with a hybrid key",
+      "made": "signed",
+      "fields": {
+        "components": [
+          {
+            "key_suite": "0x0102",
+            "generation": 1,
+            "public_key": "owner hybrid key"
+          },
+          {
+            "key_suite": "0x0101",
+            "generation": 1,
+            "public_key": "owner identity"
+          },
+          {
+            "key_suite": "0x0c01",
+            "generation": 1,
+            "public_key": "signing key owner"
+          }
+        ]
+      },
+      "statement": [
+        "4456535401030c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c00040000000200a2010200000001eff15f831ecae67e7fbbc0c2",
+        "8487056e557d2659bdabb28b5e462d42dbc8af33e0dd8177295f9229bf153953",
+        "b49d2799010100000001f5c22ed80b64bf91db931b942625df91082d79ada830",
+        "44f8dbeb268ec5a2d92c47b228d5c0864330d52554c964163af30c0100000001",
+        "9d7cb6c15710dc80c3c5fb7009c96f8389d7861006d70fb0ec0a439225bc9b12",
+        "0724ec16831aa09209f87ae33807c35c94dbc4a1c1dec381d780d318dd4d0964",
+        "2048d810c1c4c481db24b7ab089596b001793b26827300fb5dbb9924c9b4d506",
+        "776750ba530a285f5c3023ddd2f384bbe55f2804d8ce8fdb3df6373a05d12617",
+        "266912707d0dc911ee23603b65e06b02"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "a bundle component twice",
+      "case": "key bundle with a hybrid key",
+      "made": "signed",
+      "fields": {
+        "components": [
+          {
+            "key_suite": "0x0101",
+            "generation": 1,
+            "public_key": "owner identity"
+          },
+          {
+            "key_suite": "0x0101",
+            "generation": 1,
+            "public_key": "owner identity"
+          },
+          {
+            "key_suite": "0x0c01",
+            "generation": 1,
+            "public_key": "signing key owner"
+          }
+        ]
+      },
+      "statement": [
+        "4456535401030c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c00040000000200a2010100000001f5c22ed80b64bf91db931b94",
+        "2625df91082d79ada83044f8dbeb268ec5a2d92c47b228d5c0864330d52554c9",
+        "64163af3010100000001f5c22ed80b64bf91db931b942625df91082d79ada830",
+        "44f8dbeb268ec5a2d92c47b228d5c0864330d52554c964163af30c0100000001",
+        "9d7cb6c15710dc80c3c5fb7009c96f8389d7861006d70fb0ec0a439225bc9b12",
+        "0724ec16831aa09209f87ae33807c35c9277bbb5f25f1195db74550e54d014be",
+        "c44377f14c2c931200f9624b62c16adaf26e83d51a166472004aa09606eaa0be",
+        "047e69f764d0f93e07e5da5b8e25887539b78dc1a8633c626a8ed34591a7f7fe",
+        "52c2d598e6c8bd32c3838bd450e3bf30"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "seventeen bundle components",
+      "case": "key bundle, the most it holds",
+      "made": "signed",
+      "fields": {
+        "components": [
+          {
+            "key_suite": "0x0101",
+            "generation": 1,
+            "public_key": "member identity"
+          },
+          {
+            "key_suite": "0x0101",
+            "generation": 2,
+            "public_key": "member identity 2"
+          },
+          {
+            "key_suite": "0x0102",
+            "generation": 1,
+            "public_key": "member hybrid key"
+          },
+          {
+            "key_suite": "0x0102",
+            "generation": 2,
+            "public_key": "member hybrid key 2"
+          },
+          {
+            "key_suite": "0x0103",
+            "generation": 1,
+            "public_key": "stand-in 0x0103"
+          },
+          {
+            "key_suite": "0x0104",
+            "generation": 1,
+            "public_key": "stand-in 0x0104"
+          },
+          {
+            "key_suite": "0x0105",
+            "generation": 1,
+            "public_key": "stand-in 0x0105"
+          },
+          {
+            "key_suite": "0x0106",
+            "generation": 1,
+            "public_key": "stand-in 0x0106"
+          },
+          {
+            "key_suite": "0x01f0",
+            "generation": 1,
+            "public_key": "stand-in 0x01f0"
+          },
+          {
+            "key_suite": "0x0c01",
+            "generation": 2147483647,
+            "public_key": "signing key member"
+          },
+          {
+            "key_suite": "0x0c02",
+            "generation": 1,
+            "public_key": "stand-in 0x0c02"
+          },
+          {
+            "key_suite": "0x0c03",
+            "generation": 1,
+            "public_key": "stand-in 0x0c03"
+          },
+          {
+            "key_suite": "0x0c04",
+            "generation": 1,
+            "public_key": "stand-in 0x0c04"
+          },
+          {
+            "key_suite": "0x0c05",
+            "generation": 1,
+            "public_key": "stand-in 0x0c05"
+          },
+          {
+            "key_suite": "0x0c06",
+            "generation": 1,
+            "public_key": "stand-in 0x0c06"
+          },
+          {
+            "key_suite": "0x0cf0",
+            "generation": 1,
+            "public_key": "stand-in 0x0cf0"
+          },
+          {
+            "key_suite": "0x0cf1",
+            "generation": 1,
+            "public_key": "stand-in 0x0cf0"
+          }
+        ]
+      },
+      "statement": [
+        "4456535401030c01002434623165376332642d396133662d346536622d386335",
+        "642d32663761316539623363366400047fffffff0030716c6f8a88ea242982ea",
+        "088429f2ec60bed83ec5657a7a4e08e4abf337400c36926b88424a0e893922d7",
+        "9aa2a842b35e00047fffffff0396010100000001dba49106ad7a9779b96c1eb8",
+        "f0065c27de6aca2116f0d764901933453c9d754144bd4d56a7e92b892066f3c1",
+        "c80752510101000000025888186252d52542b04cb167350134469f94794fee4a",
+        "51a4b283d05d14e2ff5383aa87150b1d2e432ec8d66acab938ad010200000001",
+        "8680bf7c9760d679a00a9f36f8ec88035c5d61a57a26326f84edcff7a233f440",
+        "f03e66898ccfc9040755084120603b39010200000002f9ae9ba19845f8ea8876",
+        "0e83b3a4e8579c65870a5842751df79cdcb7925a0844b070f9bbee44c985663e",
+        "1707a3b216c5010300000001a9b6c36781c0f9d9892afc14074bfaf04a99641f",
+        "af9baaaa4f7b0d64b1a36d863808a477fa8f91c787544945dd48d64d01040000",
+        "00019cea75880d224a6b11c8b6298cf797f5126766b830906e1583547bc4c390",
+        "6418985ba52f2dc645be29decd10c6bfb86e010500000001f4b99b670dd66863",
+        "62a57d7ce8dedc4c5780610860460fbde437398b0a457fb33e9c87c8d6179e4d",
+        "de2788c2feb1e8ee010600000001879c3e79a27c2a29c2089e21ced09458052a",
+        "7765cb7996df4225b5a725c008a37654cf68e37eab7d41fadef3b61389f501f0",
+        "0000000168e0908247aa516eebce35d9a50f67483469eec12950e9ca39cb251c",
+        "74c326751ddb3f7855efa0fc93c612496b2931da0c017fffffff716c6f8a88ea",
+        "242982ea088429f2ec60bed83ec5657a7a4e08e4abf337400c36926b88424a0e",
+        "893922d79aa2a842b35e0c0200000001d50a27accc9e6baa704a76f5df33a8e6",
+        "034863bd991ae6ef77da0986d94aa105425798614c2147b9511f9908a69b9677",
+        "0c03000000010d180c2a0ba95cc4be709ee5bb253ffdcc48a1bdf3ecfad921ce",
+        "20670d1334b22c2135d1bcdd604ffeeb1461d254d2250c0400000001d7cd35dc",
+        "0ea31453529ce63d213947b22be30cce7ec69639383ac1034a0bba0adf0cbcde",
+        "64b8d03ec454e02d7ce9f3040c050000000119f9080c9edfa5f8537a855b7577",
+        "5906ba20cdc3a5e046361ae4c213dd236c5111d4bfea9cd982e5fbcd9e4d4ab9",
+        "37970c0600000001798660ec7f1d4b227a71c86aed4b49aa61a6463d5e9cc7d2",
+        "f4c71fefb49c9a924cff4dfa394820addd11d945556a9d650cf0000000012d92",
+        "e3961cb875251c3fd085f207f168bba41983320c06bdd27a75c2c6b7640305d2",
+        "5960e8fd15fafea58529da2799e20cf1000000012d92e3961cb875251c3fd085",
+        "f207f168bba41983320c06bdd27a75c2c6b7640305d25960e8fd15fafea58529",
+        "da2799e22f288265681420ff39c614125ebb35bf9f2ed750236129f4d23eca89",
+        "812dc6e1645e70628049b6558a43817fd81f663c3c5d382a366e681ae16f67d8",
+        "060cfb9df5007ccd17e6bf94d0fecc8134a3f7b34dc750760e5553f0b96735e7",
+        "25526e6a"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "bundle sequence 0",
+      "case": "key bundle",
+      "made": "signed",
+      "fields": {
+        "sequence": 0
+      },
+      "statement": [
+        "4456535401030c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c000400000000006c010100000001f5c22ed80b64bf91db931b94",
+        "2625df91082d79ada83044f8dbeb268ec5a2d92c47b228d5c0864330d52554c9",
+        "64163af30c01000000019d7cb6c15710dc80c3c5fb7009c96f8389d7861006d7",
+        "0fb0ec0a439225bc9b120724ec16831aa09209f87ae33807c35ca3548039d01c",
+        "bad2c9666cc3846d72167e435cb1b7597b336d829c2486ab22e73e9109815ac0",
+        "4937fc9f9f970bf9f53f42fb4e0c2d3382438891262905029a09828d832afd2a",
+        "a6bddcfbf18fe674a29aadf06eb44a0b81a0466e593004789ba1"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "bundle sequence 2^31",
+      "case": "key bundle",
+      "made": "signed",
+      "fields": {
+        "sequence": 2147483648
+      },
+      "statement": [
+        "4456535401030c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c000480000000006c010100000001f5c22ed80b64bf91db931b94",
+        "2625df91082d79ada83044f8dbeb268ec5a2d92c47b228d5c0864330d52554c9",
+        "64163af30c01000000019d7cb6c15710dc80c3c5fb7009c96f8389d7861006d7",
+        "0fb0ec0a439225bc9b120724ec16831aa09209f87ae33807c35c495d8b183fd7",
+        "21b6d409726b905d8449d1ee7903f47763f26b2c9b7944e3ce58bd5052278ccb",
+        "8895b4440b3eb98a6a0825789a698c8095799d27bc064556123908b5dbc77294",
+        "aac23555f3b71cdf4c8deb293a9f374944e241fd36e35e90328c"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "a vault suite state of 2",
+      "case": "vault suite on",
+      "made": "signed",
+      "fields": {
+        "state": 2
+      },
+      "statement": [
+        "4456535401040c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002436663163326139652d336234642d346535662d386137622d",
+        "396330643165326633613462000201020001020004000000013d2cfc941981c2",
+        "757fad6cd2b1c06986bd737f897773e041155058c0b0d4c6a73c2235c92a6715",
+        "a982bac7fb0a70d83a463e3067032da119f022e239e8091997e72d839216fe94",
+        "7621795faf3bf4cdfff44cf1ee699d4b1d7e1a097dfda4ea94"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "a vault suite for the classical key",
+      "case": "vault suite on",
+      "made": "signed",
+      "fields": {
+        "key_suite": "0x0101"
+      },
+      "statement": [
+        "4456535401040c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002436663163326139652d336234642d346535662d386137622d",
+        "39633064316532663361346200020101000101000400000001ad1a0dc6f814ac",
+        "2f302215ce1f7d37a9d8cbb50bc706ca7715aa1adaaa4792584cf4b04a63621f",
+        "40fa75abbcf20e2cca34c22c51629893b14f4db01d4393ab05aae130b2692ee2",
+        "58fbc81c6100f7d33da5701909990fe738853ba606b37af15a"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "a vault suite for a signature suite",
+      "case": "vault suite on",
+      "made": "signed",
+      "fields": {
+        "key_suite": "0x0c01"
+      },
+      "statement": [
+        "4456535401040c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002436663163326139652d336234642d346535662d386137622d",
+        "39633064316532663361346200020c01000101000400000001387851e883d01d",
+        "976574a337ba034e15c1001d0a932fa365f6073cc6c37b5287c3d8e905b9eda9",
+        "19f5a19466666d309a62dd332cda46b7902e43dd1866c3e49f3d9e9ed4a99130",
+        "4474b06fa0123b359b164ee2354b65dc4045dcd45bef830936"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "a vault suite for a wrap suite",
+      "case": "vault suite on",
+      "made": "signed",
+      "fields": {
+        "key_suite": "0x0204"
+      },
+      "statement": [
+        "4456535401040c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002436663163326139652d336234642d346535662d386137622d",
+        "3963306431653266336134620002020400010100040000000131cbddfc1f9500",
+        "c426b0a53f69fecd9b52d111921086d2b92cd25b4b03b80a44c66b3fedc9039e",
+        "882770419b000944c66c4691d363790bc9ca81102412b45cb9404afc0250f9b2",
+        "ef91a51951c3fe093dbe093f432f199ff83343b4278051d566"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "a vault suite for key suite 0xffff",
+      "case": "vault suite on",
+      "made": "signed",
+      "fields": {
+        "key_suite": "0xffff"
+      },
+      "statement": [
+        "4456535401040c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002436663163326139652d336234642d346535662d386137622d",
+        "3963306431653266336134620002ffff000101000400000001104bb16502dc23",
+        "aaf78db0f36d1468d4b319417778255e564799710b8a7fb601ddbf28498529da",
+        "7c5b42a032c0b7184b6974780eacf48bc5a3a2861e5afe2822715658b87abbf4",
+        "cdc8fdb08ed8ec304cd5ed4b9b3f4405ff9e2eeb0f12442b1d"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "a vault suite at sequence 0",
+      "case": "vault suite on",
+      "made": "signed",
+      "fields": {
+        "sequence": 0
+      },
+      "statement": [
+        "4456535401040c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002436663163326139652d336234642d346535662d386137622d",
+        "396330643165326633613462000201020001010004000000003f74a584bdf4b8",
+        "bc73e21b8899fd9ebfc6e0081a28a304e39f6bfa90472d2b26d42def3d11f7d9",
+        "5d3bb476f61ef048ef5df05af71da022cdbc71f4f1b44c48401a58d494776d7f",
+        "0d978868164f01669a040872f9b48caf74017d74a6fbf9e781"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "a field after the last",
+      "case": "vault suite on",
+      "made": "signed",
+      "unsigned": [
+        {
+          "op": "append",
+          "hex": "000400000001"
+        }
+      ],
+      "statement": [
+        "4456535401040c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002436663163326139652d336234642d346535662d386137622d",
+        "396330643165326633613462000201020001010004000000010004000000015a",
+        "bdf6bb9b206be941147c8abe16bc69d9ea1afb85741c4432f0c5a46060973071",
+        "2c68527dab441d111a56a285e159cf3c451a5735a3b3f909188c22b0f5d45572",
+        "acb6069d9c5f3179ebbc79a92a0364714b3283c6cf5518605aa80e474e592d"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "a zero-length field after the last",
+      "case": "vault suite on",
+      "made": "signed",
+      "unsigned": [
+        {
+          "op": "append",
+          "hex": "0000"
+        }
+      ],
+      "statement": [
+        "4456535401040c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002436663163326139652d336234642d346535662d386137622d",
+        "396330643165326633613462000201020001010004000000010000b41c80a34e",
+        "9027d22371b4db7d3a4ddfd37ddc48a733572f6add48c0c2b1c85959c827ead3",
+        "fa6d2176032dbd4713ad7c263cbffd243448935c71cc46dd8d4ef51bb18bb8b8",
+        "08bcfe5a917e36c80922ad7d6a5a4011c8032ce02b7ccc7602bb9b"
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "a trailing byte",
+      "case": "key epoch, direct",
+      "made": "edited",
+      "wire": [
+        {
+          "op": "append",
+          "hex": "00"
+        }
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "the signature one byte short",
+      "case": "key epoch, direct",
+      "made": "edited",
+      "wire": [
+        {
+          "op": "truncate",
+          "to": -1
+        }
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "no signature",
+      "case": "key epoch, direct",
+      "made": "edited",
+      "wire": [
+        {
+          "op": "truncate",
+          "to": 250
+        }
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "a DER signature",
+      "case": "key epoch, direct",
+      "made": "edited",
+      "wire": [
+        {
+          "op": "truncate",
+          "to": 250
+        },
+        {
+          "op": "append",
+          "hex": [
+            "3065023100d8b2f06b0075af7230f4a54cc3e0b552e62e58746481d7685f41d8",
+            "1b96e117170b4586325bb1441434cd1db7d3c5bd1a023043895e632bd4bbcb9d",
+            "6d648569954bbb075705dc1851d61efbaa5e0aaa1687acdfc715b3ffed79dc79",
+            "185727a278dcc0"
+          ]
+        }
+      ],
+      "answer": "malformed",
+      "step": "fields"
+    },
+    {
+      "name": "r is 0",
+      "case": "key epoch, direct",
+      "made": "edited",
+      "wire": [
+        {
+          "op": "set",
+          "at": 250,
+          "hex": [
+            "0000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000"
+          ]
+        }
+      ],
+      "answer": "malformed",
+      "step": "signature encoding"
+    },
+    {
+      "name": "s is 0",
+      "case": "key epoch, direct",
+      "made": "edited",
+      "wire": [
+        {
+          "op": "set",
+          "at": 298,
+          "hex": [
+            "0000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000"
+          ]
+        }
+      ],
+      "answer": "malformed",
+      "step": "signature encoding"
+    },
+    {
+      "name": "r is the order",
+      "case": "key epoch, direct",
+      "made": "edited",
+      "wire": [
+        {
+          "op": "set",
+          "at": 250,
+          "hex": [
+            "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf",
+            "581a0db248b0a77aecec196accc52973"
+          ]
+        }
+      ],
+      "answer": "malformed",
+      "step": "signature encoding"
+    },
+    {
+      "name": "s is the order",
+      "case": "key epoch, direct",
+      "made": "edited",
+      "wire": [
+        {
+          "op": "set",
+          "at": 298,
+          "hex": [
+            "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf",
+            "581a0db248b0a77aecec196accc52973"
+          ]
+        }
+      ],
+      "answer": "malformed",
+      "step": "signature encoding"
+    },
+    {
+      "name": "s in the upper half",
+      "case": "key epoch, direct",
+      "made": "edited",
+      "wire": [
+        {
+          "op": "set",
+          "at": 298,
+          "hex": [
+            "bc76a19cd42b443462929b7a966ab444f8a8fa23e7ae29e0cbb8ef774a20a632",
+            "7852f7fe48c32d9e73d3c2432a4c4cb3"
+          ]
+        }
+      ],
+      "answer": "malformed",
+      "step": "signature encoding"
+    },
+    {
+      "name": "s in the upper half, key bundle",
+      "case": "key bundle",
+      "made": "edited",
+      "wire": [
+        {
+          "op": "set",
+          "at": 266,
+          "hex": [
+            "fb05690dbe7477422621c748b94ce52f544b0b6b4699388ca7e6b42aa67b68ab",
+            "4b53f7715a3e17da676861b793792e7b"
+          ]
+        }
+      ],
+      "answer": "malformed",
+      "step": "signature encoding"
+    },
+    {
+      "name": "s one above half the order",
+      "case": "key epoch, direct",
+      "made": "edited",
+      "wire": [
+        {
+          "op": "set",
+          "at": 298,
+          "hex": [
+            "7fffffffffffffffffffffffffffffffffffffffffffffffe3b1a6c0fa1b96ef",
+            "ac0d06d9245853bd76760cb5666294ba"
+          ]
+        }
+      ],
+      "answer": "malformed",
+      "step": "signature encoding"
+    },
+    {
+      "name": "checked against another key",
+      "case": "key epoch, direct",
+      "made": "signed",
+      "statement": [
+        "4456535401010c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002436663163326139652d336234642d346535662d386137622d",
+        "396330643165326633613462000101000400000001000400000000002007a33b",
+        "3bfda12ca340e7e8d76cc6d798601f4c395055993e0b0b0d255acd4063003302",
+        "01015fdf620390d4173cf6d3c8fb4fda1f36b03be95ec507a827024e79d9f808",
+        "85e7d17efc7fad7e5031d0b51ee80a7fd29e0006020302310251d8b2f06b0075",
+        "af7230f4a54cc3e0b552e62e58746481d7685f41d81b96e117170b4586325bb1",
+        "441434cd1db7d3c5bd1a43895e632bd4bbcb9d6d648569954bbb075705dc1851",
+        "d61efbaa5e0aaa1687acdfc715b3ffed79dc79185727a278dcc0"
+      ],
+      "verify": {
+        "signer": "not the signer"
+      },
+      "answer": "wrong-signer",
+      "step": "signer"
+    },
+    {
+      "name": "checked as another account",
+      "case": "key epoch, direct",
+      "made": "signed",
+      "statement": [
+        "4456535401010c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002436663163326139652d336234642d346535662d386137622d",
+        "396330643165326633613462000101000400000001000400000000002007a33b",
+        "3bfda12ca340e7e8d76cc6d798601f4c395055993e0b0b0d255acd4063003302",
+        "01015fdf620390d4173cf6d3c8fb4fda1f36b03be95ec507a827024e79d9f808",
+        "85e7d17efc7fad7e5031d0b51ee80a7fd29e0006020302310251d8b2f06b0075",
+        "af7230f4a54cc3e0b552e62e58746481d7685f41d81b96e117170b4586325bb1",
+        "441434cd1db7d3c5bd1a43895e632bd4bbcb9d6d648569954bbb075705dc1851",
+        "d61efbaa5e0aaa1687acdfc715b3ffed79dc79185727a278dcc0"
+      ],
+      "verify": {
+        "signer_id": "4b1e7c2d-9a3f-4e6b-8c5d-2f7a1e9b3c6d"
+      },
+      "answer": "wrong-signer",
+      "step": "signer"
+    },
+    {
+      "name": "checked at another generation",
+      "case": "key bundle after the signing key is replaced",
+      "made": "signed",
+      "statement": [
+        "4456535401030c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000200307f7efaf8032a327fa9d4",
+        "57dadceea2f1f55f8d5c3efffd38fa413501fe3bb4ba9489d860f7e598bc14f0",
+        "c41ff410f6b400040000000400a2010100000001f5c22ed80b64bf91db931b94",
+        "2625df91082d79ada83044f8dbeb268ec5a2d92c47b228d5c0864330d52554c9",
+        "64163af3010200000001eff15f831ecae67e7fbbc0c28487056e557d2659bdab",
+        "b28b5e462d42dbc8af33e0dd8177295f9229bf153953b49d27990c0100000002",
+        "7f7efaf8032a327fa9d457dadceea2f1f55f8d5c3efffd38fa413501fe3bb4ba",
+        "9489d860f7e598bc14f0c41ff410f6b491b09372a95506db2711053334f03a45",
+        "278ad7ae0fc5b6680995b7e0ed619f0645e0c5dbadf59f436e91b8750fef6380",
+        "5e90defee7d03e5c70f469e8dcb55aed85102bdb92ff6d3733bc7b0975f4ec0a",
+        "7cec93ba5cc5f87c484804c81ff4511c"
+      ],
+      "verify": {
+        "signer_generation": 1
+      },
+      "answer": "wrong-signer",
+      "step": "signer"
+    },
+    {
+      "name": "checked against the owner's first key",
+      "case": "key bundle after the signing key is replaced",
+      "made": "signed",
+      "statement": [
+        "4456535401030c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000200307f7efaf8032a327fa9d4",
+        "57dadceea2f1f55f8d5c3efffd38fa413501fe3bb4ba9489d860f7e598bc14f0",
+        "c41ff410f6b400040000000400a2010100000001f5c22ed80b64bf91db931b94",
+        "2625df91082d79ada83044f8dbeb268ec5a2d92c47b228d5c0864330d52554c9",
+        "64163af3010200000001eff15f831ecae67e7fbbc0c28487056e557d2659bdab",
+        "b28b5e462d42dbc8af33e0dd8177295f9229bf153953b49d27990c0100000002",
+        "7f7efaf8032a327fa9d457dadceea2f1f55f8d5c3efffd38fa413501fe3bb4ba",
+        "9489d860f7e598bc14f0c41ff410f6b491b09372a95506db2711053334f03a45",
+        "278ad7ae0fc5b6680995b7e0ed619f0645e0c5dbadf59f436e91b8750fef6380",
+        "5e90defee7d03e5c70f469e8dcb55aed85102bdb92ff6d3733bc7b0975f4ec0a",
+        "7cec93ba5cc5f87c484804c81ff4511c"
+      ],
+      "verify": {
+        "signer": "owner",
+        "signer_generation": 1
+      },
+      "answer": "wrong-signer",
+      "step": "signer"
+    },
+    {
+      "name": "a signer key that is not on the curve",
+      "case": "key epoch, direct",
+      "made": "signed",
+      "statement": [
+        "4456535401010c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002436663163326139652d336234642d346535662d386137622d",
+        "396330643165326633613462000101000400000001000400000000002007a33b",
+        "3bfda12ca340e7e8d76cc6d798601f4c395055993e0b0b0d255acd4063003302",
+        "01015fdf620390d4173cf6d3c8fb4fda1f36b03be95ec507a827024e79d9f808",
+        "85e7d17efc7fad7e5031d0b51ee80a7fd29e0006020302310251d8b2f06b0075",
+        "af7230f4a54cc3e0b552e62e58746481d7685f41d81b96e117170b4586325bb1",
+        "441434cd1db7d3c5bd1a43895e632bd4bbcb9d6d648569954bbb075705dc1851",
+        "d61efbaa5e0aaa1687acdfc715b3ffed79dc79185727a278dcc0"
+      ],
+      "verify": {
+        "signer_public_key": [
+          "04a9d642d77614b94960c39f5390c630f918cca480e17fa452bce99150a500b2",
+          "fefb0ee8619a4aead1eb9b0a23b02362b585cec2ffdf1dd694fd357d2f7a544c",
+          "4c742ed39e25be8d973a3fc131297db48da628415325d047f2d44883ece8667a",
+          "1f"
+        ]
+      },
+      "answer": "wrong-signer",
+      "step": "signer"
+    },
+    {
+      "name": "a signer key in compressed form",
+      "case": "key epoch, direct",
+      "made": "signed",
+      "statement": [
+        "4456535401010c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002436663163326139652d336234642d346535662d386137622d",
+        "396330643165326633613462000101000400000001000400000000002007a33b",
+        "3bfda12ca340e7e8d76cc6d798601f4c395055993e0b0b0d255acd4063003302",
+        "01015fdf620390d4173cf6d3c8fb4fda1f36b03be95ec507a827024e79d9f808",
+        "85e7d17efc7fad7e5031d0b51ee80a7fd29e0006020302310251d8b2f06b0075",
+        "af7230f4a54cc3e0b552e62e58746481d7685f41d81b96e117170b4586325bb1",
+        "441434cd1db7d3c5bd1a43895e632bd4bbcb9d6d648569954bbb075705dc1851",
+        "d61efbaa5e0aaa1687acdfc715b3ffed79dc79185727a278dcc0"
+      ],
+      "verify": {
+        "signer_public_key": [
+          "02a9d642d77614b94960c39f5390c630f918cca480e17fa452bce99150a500b2",
+          "fefb0ee8619a4aead1eb9b0a23b02362b5"
+        ]
+      },
+      "answer": "wrong-signer",
+      "step": "signer"
+    },
+    {
+      "name": "a signer key of another suite",
+      "case": "key epoch, direct",
+      "made": "signed",
+      "statement": [
+        "4456535401010c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002436663163326139652d336234642d346535662d386137622d",
+        "396330643165326633613462000101000400000001000400000000002007a33b",
+        "3bfda12ca340e7e8d76cc6d798601f4c395055993e0b0b0d255acd4063003302",
+        "01015fdf620390d4173cf6d3c8fb4fda1f36b03be95ec507a827024e79d9f808",
+        "85e7d17efc7fad7e5031d0b51ee80a7fd29e0006020302310251d8b2f06b0075",
+        "af7230f4a54cc3e0b552e62e58746481d7685f41d81b96e117170b4586325bb1",
+        "441434cd1db7d3c5bd1a43895e632bd4bbcb9d6d648569954bbb075705dc1851",
+        "d61efbaa5e0aaa1687acdfc715b3ffed79dc79185727a278dcc0"
+      ],
+      "verify": {
+        "signer_suite": "0x0c02"
+      },
+      "answer": "wrong-signer",
+      "step": "signer"
+    },
+    {
+      "name": "names one key and is signed by another",
+      "case": "key epoch, direct",
+      "made": "signed",
+      "signer_fields": {
+        "signer_id": "4b1e7c2d-9a3f-4e6b-8c5d-2f7a1e9b3c6d",
+        "signer_key_hash": "signing key member"
+      },
+      "signed_by": "owner",
+      "statement": [
+        "4456535401010c01002434623165376332642d396133662d346536622d386335",
+        "642d3266376131653962336336640004000000010030716c6f8a88ea242982ea",
+        "088429f2ec60bed83ec5657a7a4e08e4abf337400c36926b88424a0e893922d7",
+        "9aa2a842b35e002436663163326139652d336234642d346535662d386137622d",
+        "396330643165326633613462000101000400000001000400000000002007a33b",
+        "3bfda12ca340e7e8d76cc6d798601f4c395055993e0b0b0d255acd4063003302",
+        "01015fdf620390d4173cf6d3c8fb4fda1f36b03be95ec507a827024e79d9f808",
+        "85e7d17efc7fad7e5031d0b51ee80a7fd29e00060203023102511f9c361f4a5b",
+        "d7806bb500b82a8910ce49e3da379a70dc7403abd11583f67ca1887d3d9cb495",
+        "b4264e83f85ddcfc3569497a9eeac9c95cc64206a1696c7c1cc3ed0547fd58bf",
+        "07a48118efdb67519a948e0af6000c16cbc8e56a4df86e1369fb"
+      ],
+      "verify": {
+        "signer": "member",
+        "signer_id": "4b1e7c2d-9a3f-4e6b-8c5d-2f7a1e9b3c6d"
+      },
+      "answer": "bad-signature",
+      "step": "signature"
+    },
+    {
+      "name": "a byte of r changed",
+      "case": "key epoch, direct",
+      "made": "edited",
+      "wire": [
+        {
+          "op": "set",
+          "at": 297,
+          "hex": "1b"
+        }
+      ],
+      "answer": "bad-signature",
+      "step": "signature"
+    },
+    {
+      "name": "a byte of s changed",
+      "case": "key epoch, direct",
+      "made": "edited",
+      "wire": [
+        {
+          "op": "set",
+          "at": 345,
+          "hex": "c1"
+        }
+      ],
+      "answer": "bad-signature",
+      "step": "signature"
+    },
+    {
+      "name": "the epoch changed after signing",
+      "case": "key epoch, direct",
+      "made": "edited",
+      "wire": [
+        {
+          "op": "set",
+          "at": 145,
+          "hex": "00000002"
+        }
+      ],
+      "answer": "bad-signature",
+      "step": "signature"
+    },
+    {
+      "name": "the key check changed after signing",
+      "case": "key epoch, direct",
+      "made": "edited",
+      "wire": [
+        {
+          "op": "set",
+          "at": 157,
+          "hex": "06"
+        }
+      ],
+      "answer": "bad-signature",
+      "step": "signature"
+    },
+    {
+      "name": "the state turned off after signing",
+      "case": "vault suite on",
+      "made": "edited",
+      "wire": [
+        {
+          "op": "set",
+          "at": 146,
+          "hex": "00"
+        }
+      ],
+      "answer": "bad-signature",
+      "step": "signature"
+    },
+    {
+      "name": "another statement's signature",
+      "case": "key epoch, direct",
+      "made": "edited",
+      "wire": [
+        {
+          "op": "set",
+          "at": 250,
+          "hex": [
+            "3ee92a904db97f8c0d45799e613af46be3ce46376e5e0dd0027dd994625d7c22",
+            "8deab3e5a1113aa549d54deb5e91b98409ad89b856cfc744066ad8b65e016d64",
+            "fc3a8cc9aa102b463be23e9ea4e3f2acef600c7cdf36908a6b693872a3ed7c64"
+          ]
+        }
+      ],
+      "answer": "bad-signature",
+      "step": "signature"
+    },
+    {
+      "name": "signed with SHA-256",
+      "case": "key epoch, direct",
+      "made": "signed",
+      "hash": "sha256",
+      "statement": [
+        "4456535401010c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002436663163326139652d336234642d346535662d386137622d",
+        "396330643165326633613462000101000400000001000400000000002007a33b",
+        "3bfda12ca340e7e8d76cc6d798601f4c395055993e0b0b0d255acd4063003302",
+        "01015fdf620390d4173cf6d3c8fb4fda1f36b03be95ec507a827024e79d9f808",
+        "85e7d17efc7fad7e5031d0b51ee80a7fd29e0006020302310251f14de4a5a3c0",
+        "7dbcac3e65e7642c0517ecbd8b0650168259caa3e7b660cbab9257211e1d8e0f",
+        "6b41b2e245d18638fe855ab48943deb3ed6a991d13d76320060f41c73f84b19b",
+        "20ccf46177e396c74f4cd7a9a08059c630945101ebf9c0860f77"
+      ],
+      "answer": "bad-signature",
+      "step": "signature"
+    },
+    {
+      "name": "signed with SHA-256, key bundle",
+      "case": "key bundle",
+      "made": "signed",
+      "hash": "sha256",
+      "statement": [
+        "4456535401030c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c000400000001006c010100000001f5c22ed80b64bf91db931b94",
+        "2625df91082d79ada83044f8dbeb268ec5a2d92c47b228d5c0864330d52554c9",
+        "64163af30c01000000019d7cb6c15710dc80c3c5fb7009c96f8389d7861006d7",
+        "0fb0ec0a439225bc9b120724ec16831aa09209f87ae33807c35c5a67333a5141",
+        "ba4730d32deba5dc2a428c2eb2f403ce3673f3e1c460f68b8a2102bf731a556e",
+        "67679a2fb5326fc134ab5529d3eadd281cac89c20426fa478ff8e147de600206",
+        "1911b3b1e8d88a35d57876d8ae5a14cc0b1d1ec221987574679f"
+      ],
+      "answer": "bad-signature",
+      "step": "signature"
+    },
+    {
+      "name": "signed with SHA-256, vault suite",
+      "case": "vault suite on",
+      "made": "signed",
+      "hash": "sha256",
+      "statement": [
+        "4456535401040c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002436663163326139652d336234642d346535662d386137622d",
+        "3963306431653266336134620002010200010100040000000113a0d187323c18",
+        "bdeea86d072356a33e2a89978d3fc1d3d96b8d2594cf3a0a549d888315ac3ea7",
+        "7c2dea1f70a324b61a1f8a711df26b76565c028486ef835b23defd9b7425cef8",
+        "3a68e14c4353e4fec839a440dd26f7789025db73e7e3ce932b"
+      ],
+      "answer": "bad-signature",
+      "step": "signature"
+    },
+    {
+      "name": "signed with no prefix",
+      "case": "key epoch, direct",
+      "made": "signed",
+      "prefix": "none",
+      "statement": [
+        "4456535401010c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002436663163326139652d336234642d346535662d386137622d",
+        "396330643165326633613462000101000400000001000400000000002007a33b",
+        "3bfda12ca340e7e8d76cc6d798601f4c395055993e0b0b0d255acd4063003302",
+        "01015fdf620390d4173cf6d3c8fb4fda1f36b03be95ec507a827024e79d9f808",
+        "85e7d17efc7fad7e5031d0b51ee80a7fd29e0006020302310251331a7137970b",
+        "3130f8ebac3b54801d219ca3c38fb36148b209130753227e7320b5652e1ef8cb",
+        "d2ff4adee06aa821ef8039fbf7f58a200f50c8b8f810e135ed2125d81c10483f",
+        "5950b96f0700729c1839a80fb1ec4f9b3d9caf2bf7177ced4f69"
+      ],
+      "answer": "bad-signature",
+      "step": "signature"
+    },
+    {
+      "name": "signed with no prefix, vault suite",
+      "case": "vault suite on",
+      "made": "signed",
+      "prefix": "none",
+      "statement": [
+        "4456535401040c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002436663163326139652d336234642d346535662d386137622d",
+        "39633064316532663361346200020102000101000400000001953a7e642ee551",
+        "890a4b9868df2c12c93cccb9393d2541d89ad987f2a3eed6c9c99eb3b3eefed8",
+        "38641f6a348deefa7655021e3be302fd5e7ec1bbfc3e341ceb2a5c5ae3ae864a",
+        "f74ce6678ba2a7ebfffef39e6583667be778826ac8a63a30e1"
+      ],
+      "answer": "bad-signature",
+      "step": "signature"
+    },
+    {
+      "name": "signed without the prefix's zero byte",
+      "case": "vault suite on",
+      "made": "signed",
+      "prefix": "no zero byte",
+      "statement": [
+        "4456535401040c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002436663163326139652d336234642d346535662d386137622d",
+        "3963306431653266336134620002010200010100040000000195ca578f6bc46c",
+        "f893c39f8e0f6fc0aaf5d46229ce57b0556caa53a587340a3df9347050632096",
+        "7851e0c70feb3e46187ab06326daa2f699eb17c8bbf641405a4f699353bf96af",
+        "2b8c2b77ca87bca7e2074125fa11790e8257ff146b453321ef"
+      ],
+      "answer": "bad-signature",
+      "step": "signature"
+    },
+    {
+      "name": "signed under the key epoch prefix",
+      "case": "vault suite on",
+      "made": "signed",
+      "prefix": "key epoch",
+      "statement": [
+        "4456535401040c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002436663163326139652d336234642d346535662d386137622d",
+        "396330643165326633613462000201020001010004000000017132d1355a7431",
+        "89f53fdb8474ed41a93d0dfdb46d31cbd84e773dc5fc5c7992fad5594c381a22",
+        "7defeddee089de55872044c171a3e2dc026f2c448b7d626556889a0afa0c6354",
+        "66e1ba01d6d0089cb47088589d38a070abe84ac38dcd238865"
+      ],
+      "answer": "bad-signature",
+      "step": "signature"
+    },
+    {
+      "name": "signed under the reset prefix",
+      "case": "key epoch, direct",
+      "made": "signed",
+      "prefix": "reset",
+      "statement": [
+        "4456535401010c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002436663163326139652d336234642d346535662d386137622d",
+        "396330643165326633613462000101000400000001000400000000002007a33b",
+        "3bfda12ca340e7e8d76cc6d798601f4c395055993e0b0b0d255acd4063003302",
+        "01015fdf620390d4173cf6d3c8fb4fda1f36b03be95ec507a827024e79d9f808",
+        "85e7d17efc7fad7e5031d0b51ee80a7fd29e0006020302310251615a536e9dd1",
+        "54463289cff1447f7a4155ca0d81a62c3eda2b70f87429900532cd6088e119f7",
+        "a1b03e0916badcff97c83e3a2c88ca9af6d8be9e7d80eb6ac0c74b650ce9288e",
+        "033e2fed776a3544120c3d18f05d2952c7d06d0d171384bd9b4a"
+      ],
+      "answer": "bad-signature",
+      "step": "signature"
+    },
+    {
+      "name": "signed under the vault suite prefix",
+      "case": "key bundle",
+      "made": "signed",
+      "prefix": "vault suite",
+      "statement": [
+        "4456535401030c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c000400000001006c010100000001f5c22ed80b64bf91db931b94",
+        "2625df91082d79ada83044f8dbeb268ec5a2d92c47b228d5c0864330d52554c9",
+        "64163af30c01000000019d7cb6c15710dc80c3c5fb7009c96f8389d7861006d7",
+        "0fb0ec0a439225bc9b120724ec16831aa09209f87ae33807c35c773d08a62557",
+        "775181d236d0a1a302719caf1e04c0820df8644fe38993056f9451b58a39acf7",
+        "8832ffbb402b66c8a72f3d57afa5788a743c593aab65d7bbd5f3ded18a82a475",
+        "b1e4ff66bfcb4c13ada7eeefe0b3fa84f368fb939c9d132d51c3"
+      ],
+      "answer": "bad-signature",
+      "step": "signature"
+    },
+    {
+      "name": "signed under the key bundle prefix",
+      "case": "reset",
+      "made": "signed",
+      "prefix": "key bundle",
+      "statement": [
+        "4456535401020c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002436663163326139652d336234642d346535662d386137622d",
+        "39633064316532663361346200040000000400040000000500308eddf7c09501",
+        "f7ff3fabe09d8b791a5018254aa824645f5d05a497d4168542d5e5b32dd62fd9",
+        "4b52d0b08a092ccb90d087217c0245008a12c00698d69c6587ae4b259c13f2b1",
+        "cd3fdccd927888a3b80ff35763291c02e1cf0d16b98b6442cb756bae3411683c",
+        "3c635ea7fb829f60ac94b784c9c5d005ef7d1a852f0491f617e8ff6b0ff899ba",
+        "c854ac363149f88cf502"
+      ],
+      "answer": "bad-signature",
+      "step": "signature"
+    },
+    {
+      "name": "about another vault",
+      "case": "key epoch, direct",
+      "made": "signed",
+      "statement": [
+        "4456535401010c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002436663163326139652d336234642d346535662d386137622d",
+        "396330643165326633613462000101000400000001000400000000002007a33b",
+        "3bfda12ca340e7e8d76cc6d798601f4c395055993e0b0b0d255acd4063003302",
+        "01015fdf620390d4173cf6d3c8fb4fda1f36b03be95ec507a827024e79d9f808",
+        "85e7d17efc7fad7e5031d0b51ee80a7fd29e0006020302310251d8b2f06b0075",
+        "af7230f4a54cc3e0b552e62e58746481d7685f41d81b96e117170b4586325bb1",
+        "441434cd1db7d3c5bd1a43895e632bd4bbcb9d6d648569954bbb075705dc1851",
+        "d61efbaa5e0aaa1687acdfc715b3ffed79dc79185727a278dcc0"
+      ],
+      "verify": {
+        "expect": {
+          "vault_id": "c2e4a6f8-1b3d-4c5e-8f7a-9b1d3e5f7a9c"
+        }
+      },
+      "answer": "wrong-subject",
+      "step": "subject"
+    },
+    {
+      "name": "about another epoch",
+      "case": "key epoch, direct",
+      "made": "signed",
+      "statement": [
+        "4456535401010c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002436663163326139652d336234642d346535662d386137622d",
+        "396330643165326633613462000101000400000001000400000000002007a33b",
+        "3bfda12ca340e7e8d76cc6d798601f4c395055993e0b0b0d255acd4063003302",
+        "01015fdf620390d4173cf6d3c8fb4fda1f36b03be95ec507a827024e79d9f808",
+        "85e7d17efc7fad7e5031d0b51ee80a7fd29e0006020302310251d8b2f06b0075",
+        "af7230f4a54cc3e0b552e62e58746481d7685f41d81b96e117170b4586325bb1",
+        "441434cd1db7d3c5bd1a43895e632bd4bbcb9d6d648569954bbb075705dc1851",
+        "d61efbaa5e0aaa1687acdfc715b3ffed79dc79185727a278dcc0"
+      ],
+      "verify": {
+        "expect": {
+          "vault_id": "6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b",
+          "epoch": 2
+        }
+      },
+      "answer": "wrong-subject",
+      "step": "subject"
+    },
+    {
+      "name": "another key check",
+      "case": "key epoch, direct",
+      "made": "signed",
+      "statement": [
+        "4456535401010c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002436663163326139652d336234642d346535662d386137622d",
+        "396330643165326633613462000101000400000001000400000000002007a33b",
+        "3bfda12ca340e7e8d76cc6d798601f4c395055993e0b0b0d255acd4063003302",
+        "01015fdf620390d4173cf6d3c8fb4fda1f36b03be95ec507a827024e79d9f808",
+        "85e7d17efc7fad7e5031d0b51ee80a7fd29e0006020302310251d8b2f06b0075",
+        "af7230f4a54cc3e0b552e62e58746481d7685f41d81b96e117170b4586325bb1",
+        "441434cd1db7d3c5bd1a43895e632bd4bbcb9d6d648569954bbb075705dc1851",
+        "d61efbaa5e0aaa1687acdfc715b3ffed79dc79185727a278dcc0"
+      ],
+      "verify": {
+        "expect": {
+          "key_check": "01fcac8c6c6d18fbba2dae7a7646186c295b15226e3491525d361712994044a1"
+        }
+      },
+      "answer": "wrong-subject",
+      "step": "subject"
+    },
+    {
+      "name": "other team components",
+      "case": "key epoch, hybrid team key",
+      "made": "signed",
+      "statement": [
+        "4456535401010c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002463326534613666382d316233642d346335652d386637612d",
+        "3962316433653566376139630001020004000000040004000000040020fc1fd0",
+        "c04a5ea6089feee0f258fffe85051ec51d823ba7e322dfa581ff8d7001009901",
+        "0101ce67f40741145869cd369d342fd385e3cb1a00a05b1a3ca6efbd0fa52d69",
+        "486d6e75ca4b8121f842397fb2adfd18594d0101029425286c3c3f90eeb703eb",
+        "4b7ac86cd4eaba805b697cfe524aee9220478950455b34cfb7fdf48c114573e2",
+        "1baee75a2d02010286c66af6f00052ce17d5e53b4a73f9ea09399e17eca695a2",
+        "ea5571bc21072295df68fb3826afd9d214e604b029af9a02000c021202130222",
+        "0223023102322e0dfc250beae5444a901c704991926c389eeea1d16b1c95fb5f",
+        "f9c5e7779167e3f044c559b128c8122bd0480731ba6515cc91b680e114a24351",
+        "1577123e518458f5372a3fd1e4e5bb191daaa8d7c9e718411832554dde41810d",
+        "d18adb9c03aa"
+      ],
+      "verify": {
+        "expect": {
+          "components": [
+            {
+              "role": 1,
+              "key_suite": "0x0101",
+              "public_key": "team key generation 3"
+            }
+          ]
+        }
+      },
+      "answer": "wrong-subject",
+      "step": "subject"
+    },
+    {
+      "name": "a hybrid team key left out",
+      "case": "key epoch, hybrid team key",
+      "made": "signed",
+      "statement": [
+        "4456535401010c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002463326534613666382d316233642d346335652d386637612d",
+        "3962316433653566376139630001020004000000040004000000040020fc1fd0",
+        "c04a5ea6089feee0f258fffe85051ec51d823ba7e322dfa581ff8d7001009901",
+        "0101ce67f40741145869cd369d342fd385e3cb1a00a05b1a3ca6efbd0fa52d69",
+        "486d6e75ca4b8121f842397fb2adfd18594d0101029425286c3c3f90eeb703eb",
+        "4b7ac86cd4eaba805b697cfe524aee9220478950455b34cfb7fdf48c114573e2",
+        "1baee75a2d02010286c66af6f00052ce17d5e53b4a73f9ea09399e17eca695a2",
+        "ea5571bc21072295df68fb3826afd9d214e604b029af9a02000c021202130222",
+        "0223023102322e0dfc250beae5444a901c704991926c389eeea1d16b1c95fb5f",
+        "f9c5e7779167e3f044c559b128c8122bd0480731ba6515cc91b680e114a24351",
+        "1577123e518458f5372a3fd1e4e5bb191daaa8d7c9e718411832554dde41810d",
+        "d18adb9c03aa"
+      ],
+      "verify": {
+        "expect": {
+          "components": [
+            {
+              "role": 1,
+              "key_suite": "0x0101",
+              "public_key": "team key generation 4"
+            },
+            {
+              "role": 2,
+              "key_suite": "0x0102",
+              "public_key": "team proof key generation 4"
+            }
+          ]
+        }
+      },
+      "answer": "wrong-subject",
+      "step": "subject"
+    },
+    {
+      "name": "a reset of another epoch",
+      "case": "reset",
+      "made": "signed",
+      "statement": [
+        "4456535401020c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002436663163326139652d336234642d346535662d386137622d",
+        "39633064316532663361346200040000000400040000000500308eddf7c09501",
+        "f7ff3fabe09d8b791a5018254aa824645f5d05a497d4168542d5e5b32dd62fd9",
+        "4b52d0b08a092ccb90d0525c52df1b56a62ba22343f0917151730e1522632604",
+        "1a5785aa146dc7044657bca439314cd2cbd5d8ed3d6919e60c087ff7e96c3401",
+        "f9b887bbaf2be42c2a2b4e589aad2b68b37688632681669d8cdb6f23d6febb17",
+        "b215733ca1854167dab2"
+      ],
+      "verify": {
+        "expect": {
+          "previous_epoch": 3
+        }
+      },
+      "answer": "wrong-subject",
+      "step": "subject"
+    },
+    {
+      "name": "a reset naming another statement",
+      "case": "reset",
+      "made": "signed",
+      "statement": [
+        "4456535401020c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002436663163326139652d336234642d346535662d386137622d",
+        "39633064316532663361346200040000000400040000000500308eddf7c09501",
+        "f7ff3fabe09d8b791a5018254aa824645f5d05a497d4168542d5e5b32dd62fd9",
+        "4b52d0b08a092ccb90d0525c52df1b56a62ba22343f0917151730e1522632604",
+        "1a5785aa146dc7044657bca439314cd2cbd5d8ed3d6919e60c087ff7e96c3401",
+        "f9b887bbaf2be42c2a2b4e589aad2b68b37688632681669d8cdb6f23d6febb17",
+        "b215733ca1854167dab2"
+      ],
+      "verify": {
+        "expect": {
+          "new_epoch_statement": [
+            "41b51050a9a20c3faf1467d23305cfeaceb3a878470a0fb5e45455d99e40af95",
+            "d0c5353302347e02b75e63b4a71234d9"
+          ]
+        }
+      },
+      "answer": "wrong-subject",
+      "step": "subject"
+    },
+    {
+      "name": "a bundle with another hybrid key",
+      "case": "key bundle with a hybrid key",
+      "made": "signed",
+      "statement": [
+        "4456535401030c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c00040000000200a2010100000001f5c22ed80b64bf91db931b94",
+        "2625df91082d79ada83044f8dbeb268ec5a2d92c47b228d5c0864330d52554c9",
+        "64163af3010200000001eff15f831ecae67e7fbbc0c28487056e557d2659bdab",
+        "b28b5e462d42dbc8af33e0dd8177295f9229bf153953b49d27990c0100000001",
+        "9d7cb6c15710dc80c3c5fb7009c96f8389d7861006d70fb0ec0a439225bc9b12",
+        "0724ec16831aa09209f87ae33807c35cbc64f701653b7bd2cefbee38bcfc8f95",
+        "aef0762dc04bf2a04dc4d8f886132657fa96a8e07fe716efa51b882bbcff6e7f",
+        "33e779bdd5672019aa43b479f537957a732dc8301fdc9adb9f1b0677336b2dfd",
+        "4e2c2d4c05a51fce3ff6968f60bf8e69"
+      ],
+      "verify": {
+        "expect": {
+          "components": [
+            {
+              "key_suite": "0x0101",
+              "generation": 1,
+              "public_key": "owner identity"
+            },
+            {
+              "key_suite": "0x0102",
+              "generation": 1,
+              "public_key": "member hybrid key"
+            },
+            {
+              "key_suite": "0x0c01",
+              "generation": 1,
+              "public_key": "signing key owner"
+            }
+          ]
+        }
+      },
+      "answer": "wrong-subject",
+      "step": "subject"
+    },
+    {
+      "name": "a key bundle at the pinned sequence",
+      "case": "key bundle with a hybrid key",
+      "made": "signed",
+      "statement": [
+        "4456535401030c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c00040000000200a2010100000001f5c22ed80b64bf91db931b94",
+        "2625df91082d79ada83044f8dbeb268ec5a2d92c47b228d5c0864330d52554c9",
+        "64163af3010200000001eff15f831ecae67e7fbbc0c28487056e557d2659bdab",
+        "b28b5e462d42dbc8af33e0dd8177295f9229bf153953b49d27990c0100000001",
+        "9d7cb6c15710dc80c3c5fb7009c96f8389d7861006d70fb0ec0a439225bc9b12",
+        "0724ec16831aa09209f87ae33807c35cbc64f701653b7bd2cefbee38bcfc8f95",
+        "aef0762dc04bf2a04dc4d8f886132657fa96a8e07fe716efa51b882bbcff6e7f",
+        "33e779bdd5672019aa43b479f537957a732dc8301fdc9adb9f1b0677336b2dfd",
+        "4e2c2d4c05a51fce3ff6968f60bf8e69"
+      ],
+      "verify": {
+        "after_sequence": 2
+      },
+      "answer": "stale",
+      "step": "subject"
+    },
+    {
+      "name": "an older key bundle",
+      "case": "key bundle",
+      "made": "signed",
+      "statement": [
+        "4456535401030c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c000400000001006c010100000001f5c22ed80b64bf91db931b94",
+        "2625df91082d79ada83044f8dbeb268ec5a2d92c47b228d5c0864330d52554c9",
+        "64163af30c01000000019d7cb6c15710dc80c3c5fb7009c96f8389d7861006d7",
+        "0fb0ec0a439225bc9b120724ec16831aa09209f87ae33807c35ca45968d068bb",
+        "3f0e21b505c352569a13221ebc7f4e26422a1a666df985af1c7e1aa466d89b9a",
+        "661c2e612ecb7a087fa304fa96f2418b88bdd9de38b746b31ad0abb4f494b966",
+        "c7731f7c99574dbbc5340cc61640ee728fa08583b7b3394bfaf8"
+      ],
+      "verify": {
+        "after_sequence": 2
+      },
+      "answer": "stale",
+      "step": "subject"
+    },
+    {
+      "name": "a vault suite statement already applied",
+      "case": "vault suite off",
+      "made": "signed",
+      "statement": [
+        "4456535401040c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002436663163326139652d336234642d346535662d386137622d",
+        "3963306431653266336134620002010200010000040000000209ccec442d89a2",
+        "df418a8def53a887e9807f981df4f184f195f4f936d874b864b55c8cb83e1a1d",
+        "978b644f2bf0975f7a613941ff56bbe70759a56012e35677701da6f1b8ad6413",
+        "7f1d5d2bed33da1d4c2cb9e5ac1197315b29166c7910f84880"
+      ],
+      "verify": {
+        "after_sequence": 2
+      },
+      "answer": "stale",
+      "step": "subject"
+    },
+    {
+      "name": "a vault suite statement for another key type",
+      "case": "vault suite on",
+      "made": "signed",
+      "statement": [
+        "4456535401040c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002436663163326139652d336234642d346535662d386137622d",
+        "39633064316532663361346200020102000101000400000001dd472d8effc8b6",
+        "1e4c0071caf10c7cb8482d9af29a624ef3fdb71a66ae48c4d92326099b6e3bca",
+        "c819773ebe5bf0ea7e30d20701b074fd7dfac858b34e92be11d1931e5d67115c",
+        "1917bb90a42f7ed756048717279719644d2dfe48ebaa8f1516"
+      ],
+      "verify": {
+        "expect": {
+          "key_suite": "0x0103"
+        }
+      },
+      "answer": "wrong-subject",
+      "step": "subject"
+    },
+    {
+      "name": "a vault suite statement about another vault, stale too",
+      "case": "vault suite on",
+      "made": "signed",
+      "statement": [
+        "4456535401040c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002436663163326139652d336234642d346535662d386137622d",
+        "39633064316532663361346200020102000101000400000001dd472d8effc8b6",
+        "1e4c0071caf10c7cb8482d9af29a624ef3fdb71a66ae48c4d92326099b6e3bca",
+        "c819773ebe5bf0ea7e30d20701b074fd7dfac858b34e92be11d1931e5d67115c",
+        "1917bb90a42f7ed756048717279719644d2dfe48ebaa8f1516"
+      ],
+      "verify": {
+        "expect": {
+          "vault_id": "c2e4a6f8-1b3d-4c5e-8f7a-9b1d3e5f7a9c"
+        },
+        "after_sequence": 5
+      },
+      "answer": "wrong-subject",
+      "step": "subject"
+    }
+  ]
+}

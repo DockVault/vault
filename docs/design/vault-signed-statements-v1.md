@@ -10,6 +10,13 @@ contract: the suite it names exists and is reserved, the prefixes keep the rules
 tables and the sizes of section 6 agree, the reading steps are in the order of section 8, and the example of
 section 7 is recomputed from the rules here and its signature checked.
 
+Frozen vectors are in `tests/fixtures/crypto/signed-statements-v1/`, made once by the test-only reference in
+`tests/signed_statements_reference.py`; `tests/test_signed_statements_v1_vectors.py` holds this document, the
+reference and the vectors to each other. Every key in them is derived from a name and protects nothing. ECDSA
+draws a fresh nonce for each signature, so the vectors were signed with deterministic nonces and each is signed
+again to the same bytes; each frozen signature is verified by pyca, by a second verifier written from FIPS 186-5,
+and by Node's WebCrypto. A refusal vector gives the answer and the step of section 8.
+
 ## 1. What this adds, and what it leaves alone
 
 A member's browser takes from the server every public key it wraps a data key to, and every fact about a
@@ -271,8 +278,8 @@ later signature suite: an ML-DSA-87 signature is 4,627 bytes, and the largest SL
 ## 7. Example
 
 A vault suite statement: the owner turns the hybrid key type on for a vault. The signing key is a public test
-key that protects nothing. The signature was made with a deterministic nonce, so it can be made again; a
-writer's nonce is random, and a verifier cannot tell the two apart.
+key of the frozen vectors, and protects nothing. The signature was made with a deterministic nonce, so it can
+be made again; a writer's nonce is random, and a verifier cannot tell the two apart.
 
 ```text
 type              0x04 vault suite
@@ -431,4 +438,5 @@ that does not know a key suite does not use its rows. A verifier of version 1 gi
   that first requires statements sets both.
 - **A lost signing key**, which cannot hand over to a new one.
 - **Storing and serving statements**, and when a client asks for them.
-- **Live checks.** No browser, phone or desktop app has verified a statement yet.
+- **Live checks.** The frozen vectors verify under pyca, under a second verifier written from FIPS 186-5 and
+  under Node's WebCrypto; no browser, phone or desktop app has verified one yet.
