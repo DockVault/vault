@@ -12,7 +12,7 @@
 
 #chats-section.active { display: block; }
 
-.chat-shell, .chat-float, .chat-menu, .chat-emoji {
+.chat-shell, .chat-float, .chat-menu, .chat-emoji, .rooms-channel {
     --chat-rail: var(--surface-1);
     --chat-canvas: color-mix(in srgb, var(--surface-1) 45%, var(--surface-0));
     --chat-panel: var(--surface-0);
@@ -30,7 +30,7 @@
     --chat-ease: cubic-bezier(.2, .8, .2, 1);
 }
 [data-theme="dark"] .chat-shell, [data-theme="dark"] .chat-float,
-[data-theme="dark"] .chat-menu, [data-theme="dark"] .chat-emoji {
+[data-theme="dark"] .chat-menu, [data-theme="dark"] .chat-emoji, [data-theme="dark"] .rooms-channel {
     --chat-rail: color-mix(in srgb, var(--surface-1) 70%, var(--surface-0));
     --chat-canvas: color-mix(in srgb, var(--surface-1) 30%, var(--surface-0));
     --chat-panel: var(--surface-0);

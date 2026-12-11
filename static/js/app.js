@@ -1424,7 +1424,7 @@ function updateProfileUI(user) {
     setAdminNavVisible(user.role === 'admin');
 
     // The items an answer still on its way decides (see navDeciding): hidden now, not refused yet.
-    navBeginDeciding(user.role === 'admin' ? ['compliance', 'uploadlinks', 'chats'] : ['compliance', 'activity', 'uploadlinks', 'chats']);
+    navBeginDeciding(user.role === 'admin' ? ['compliance', 'uploadlinks', 'chats', 'rooms'] : ['compliance', 'activity', 'uploadlinks', 'chats', 'rooms']);
 
     // If this is a scoped temp credential whose owner is an admin, the block above
     // just revealed admin sidebar items — re-hide them in the SAME synchronous pass
@@ -4334,6 +4334,7 @@ function logout(how, reason) {
     // A call goes too (static/js/calls.js): it hangs up while the session can still say so.
     if (window.Calls && typeof window.Calls.reset === 'function') { try { window.Calls.reset(); } catch (_) {} }
     if (window.Chat && typeof window.Chat.reset === 'function') { try { window.Chat.reset(); } catch (_) {} }
+    if (window.Rooms && typeof window.Rooms.reset === 'function') { try { window.Rooms.reset(); } catch (_) {} }
     if (window.MainVault && typeof window.MainVault.reset === 'function') { try { window.MainVault.reset(); } catch (_) {} }
     // The erase form (Settings): the name typed and its preview, with the near-miss names the records hold.
     if (window.EraseSettings && typeof window.EraseSettings.reset === 'function') {
@@ -20912,11 +20913,17 @@ function getNavState() {
 // Programmatically switch to a top-level section (mirror of the sidebar click). A section whose
 // sidebar item is hidden is not this account's: the dashboard opens instead. One whose item is still
 // being decided opens empty and waits for its answer (navOpenWhileDeciding).
+// The page an account lands on: the dashboard, or for an account from outside the vault its secure rooms
+// (html[data-guest], static/js/rooms.js), which is all such an account reaches.
+function navHome() {
+    return document.documentElement.hasAttribute('data-guest') ? 'rooms' : 'dashboard';
+}
+
 function navigateToSection(section) {
     if (section === 'temp-creds' && tempCredsNotOffered()) { openTempCredsNotOffered(); return; }
     let item = document.querySelector(`.sidebar-item[data-section="${section}"]`);
     if (item && navItemHidden(item) && !navItemRefused(item)) { navOpenWhileDeciding(item, section); return; }
-    if (navItemHidden(item)) item = document.querySelector('.sidebar-item[data-section="dashboard"]');
+    if (navItemHidden(item)) item = document.querySelector(`.sidebar-item[data-section="${navHome()}"]`);
     if (item) item.click();
 }
 
@@ -27601,6 +27608,15 @@ document.addEventListener('DOMContentLoaded', () => {
     // Everything below the two early returns (sidebar, menus, sign-out, uploads, ...) is therefore
     // NOT wired on this load. So these flows must leave with a real page load (_reloadToSignIn),
     // never with an in-place showScreen() into the sign-in or app screens.
+    // A secure room's invitation (/?room_invitation=...): its own page (static/js/rooms.js), the same way.
+    const roomInviteToken = new URLSearchParams(location.search).get('room_invitation');
+    if (roomInviteToken && window.Rooms) {
+        try { history.replaceState(null, '', location.pathname); } catch (_) {}
+        document.documentElement.removeAttribute('data-auth');
+        window.Rooms.initInviteFlow(roomInviteToken);
+        return;
+    }
+
     const inviteToken = new URLSearchParams(location.search).get('invite');
     if (inviteToken) {
         // Strip ?invite=<token> from the URL immediately (keep the token only in JS memory), so the
@@ -27848,9 +27864,9 @@ document.addEventListener('DOMContentLoaded', () => {
             // A hidden item is not a page this account has. A click that reaches it anyway (a restored
             // view, a script) opens the dashboard instead of the page behind it, or, while the item is
             // still being decided, waits for its answer.
-            if (section !== 'dashboard' && navItemHidden(item)) {
+            if (section !== navHome() && navItemHidden(item)) {
                 if (section === 'temp-creds' && tempCredsNotOffered()) { openTempCredsNotOffered(); return; }
-                navigateToSection(navItemRefused(item) ? 'dashboard' : section);
+                navigateToSection(navItemRefused(item) ? navHome() : section);
                 return;
             }
             navStopWaiting();   // going somewhere: a section that was waiting for its answer is left
@@ -27883,6 +27899,8 @@ document.addEventListener('DOMContentLoaded', () => {
                     }
                 } else if (section === 'chats') {
                     if (window.Chat) window.Chat.openPage();
+                } else if (section === 'rooms') {
+                    if (window.Rooms) window.Rooms.openPage();
                 } else if (section === 'shared') {
                     loadShared().catch(err => console.error('Failed to load shared items:', err));
                 } else if (section === 'notes') {

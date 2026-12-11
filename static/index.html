@@ -35,7 +35,8 @@
     <link rel="stylesheet" href="/static/css/account-pages.css?v=20261207a" integrity="sha384-gmBpcf/osdY9OO3CbT2SB4almUfqyX0CpzXjimRKPfcN1qgDyH+cOXxV6KEa5XhT">
     <!-- The changes the browser makes to the person's stored data (static/js/client_task_views.js). -->
     <link rel="stylesheet" href="/static/css/client-tasks.css?v=20261213a" integrity="sha384-waQBJ7W3p7WjR++8uEJlBnlqc23hl4ply0RBR69jJv8hFPzIjjZQoP2uQQ9TbFmx">
-    <link rel="stylesheet" href="/static/css/chat.css?v=20261210e" integrity="sha384-ISwtthaxidIgddeqPlFqd+GBAP0qdPCAtxZchmp6lXj3agJ5rCTTVGxLJbC1ENRT">
+    <link rel="stylesheet" href="/static/css/chat.css?v=20261211a" integrity="sha384-xcE4HqZCIZlfP//cq1ZjV38cGD6en8Q3v8sRo3MF+YdaXyCMMNt48BhuhWQvMwzI">
+    <link rel="stylesheet" href="/static/css/rooms.css?v=20261211a" integrity="sha384-5vF90A/lZ4+BCzPE3ltzkC0e1NbCFJyY0lzuPf8U7JFz8tvqmTaoPdoevUpw/uhb">
     <link rel="stylesheet" href="/static/css/calls.css?v=20261210b" integrity="sha384-l00Yb0yLnKv+HiVoNecw56qyBgEJtumQJgEHjbq36ZoLwSu56odO39PEbnQUB4n8">
     <!-- Phone-width layout shared by both skins; after them so it wins at the same specificity. -->
     <link rel="stylesheet" href="/static/css/mobile.css?v=20261207a" integrity="sha384-J5zVyomDvi9yOSgyj9aQqDWWbLd2/q+WE25pDvMJnQEJKg/jC32FSHNt/lhVM6pU">
@@ -44,7 +45,7 @@
          cached, so an expired/logged-out load never flashes the app shell, and stops
          the browser sending any form itself before app.js has bound the handlers. It
          must stay in <head>, before the first form. See static/js/auth-boot.js. -->
-    <script src="/static/js/auth-boot.js?v=20261213a" integrity="sha384-Cux7WmYagVgPuy/Z3RXgD+jGOcri24rgmvAlPc+yfFUqio8t3vWy6GaxjujsrGyd"></script>
+    <script src="/static/js/auth-boot.js?v=20261213a" integrity="sha384-WDts8s8qMLVtvutet4JrLEYecCoEw/AuxE4Oo/AJhMPnyMi0+kpuZBlB9IvzOCgV"></script>
     <!-- Branding boot: applies effective /branding (name, logo, favicon, theme colours)
          to the shell, pre-paint after the skin boot. See static/js/brand.js. -->
     <script src="/static/js/brand.js?v=20261126a" integrity="sha384-4TYtY2lZ2IV/HNw4Bnr1qn9Oxzgeu2BXhYVcGYE00RsKD9JZp5FQkd++bur6zWow"></script>
@@ -442,6 +443,11 @@
                         <span class="sidebar-text">Chats</span>
                         <span class="sidebar-count" id="nav-chats-count" hidden></span>
                     </a>
+                    <!-- Shown once the server says this account may use secure rooms (static/js/rooms.js). -->
+                    <a href="#" class="sidebar-item" data-section="rooms" id="nav-rooms" style="display:none;">
+                        <span class="sidebar-icon"><svg class="icon"><use href="#i-shield"/></svg></span>
+                        <span class="sidebar-text">Rooms</span>
+                    </a>
                     <a href="#" class="sidebar-item" data-section="notes" id="nav-notes">
                         <span class="sidebar-icon"><svg class="icon"><use href="#i-file-text"/></svg></span>
                         <span class="sidebar-text">Notes</span>
@@ -710,6 +716,11 @@
                         <section class="chat-main" aria-label="Conversation"></section>
                         <aside class="chat-detail" aria-label="Conversation details"></aside>
                     </div>
+                </div>
+
+                <!-- Secure rooms (static/js/rooms.js): the list, and a room's channels, people, files and settings. -->
+                <div id="rooms-section" class="content-section">
+                    <div id="rooms-root" class="rooms-root"></div>
                 </div>
 
                 <!-- Shared with me (recipient tab) -->
@@ -4607,7 +4618,7 @@
     <script src="/static/js/client_tasks.js?v=20261217a" integrity="sha384-WBZ1lGhtNAQb8MpoKJe0KSOrUhxa5+4jx0gxknWq/IrBHzeZxA5rvaRXphNW3L6a"></script>
     <script src="/static/js/client_task_views.js?v=20261213a" integrity="sha384-McLG/RydKnobXn07mcq8xjw7D33ElirJkTZMS4rE0p2O2G7xDUSiOv1hmBpMqCxy"></script>
     <script src="/static/js/client_task_admin.js?v=20261217a" integrity="sha384-lOCvSgBRXhMLXysIGmTrhwkuuMqkjtwsXeWBlzMSmZmdwMkxtyEuPzvyKanKN2o9"></script>
-    <script src="/static/js/app.js?v=20261217a" integrity="sha384-oiWVNRg6zwYfqkoPA5HbB96lbUysV7m52mb6psbp/8vwTPbRt1RTHDE1ub7zanwq"></script>
+    <script src="/static/js/app.js?v=20261217a" integrity="sha384-Obi5xfZe/mR4z2uyoL2+bVF7azLmJEsZBLhHVL2k0Rded6il+V4/0FALnd02UtKm"></script>
     <script src="/static/js/dashboard-actions.js?v=20261213a" integrity="sha384-HtF0pfVKPxGp84lh1uHrRVEXU+cR6YtNMi2GaHdpaJXI/bA1Pz/wqmIL5oTEL/or"></script>
     <script src="/static/js/session-watch.js?v=20261126c" integrity="sha384-BrR3Lxl5DEE/Z5tYog6svLmUlgD8QJHPTLCBf61K6nhb4v1r5K63MxiwPctZ3ooi"></script>
     <script src="/static/js/settings-help.js?v=20261207a" integrity="sha384-gvthdrdHyiU9iwpq7PrNdT3YcxAp67FQ8o5fu2a/yQsegNOq7IhiT6ubza68rP2c"></script>
@@ -4631,7 +4642,8 @@
     <script src="/static/js/main-vault.js?v=20261210c" integrity="sha384-qnGmb14h1WHzpisWE5E6+XTqLlA6U07T5/9Y8udNyHkAape5DNmqmuHUkQx8Y8zV"></script>
     <script src="/static/js/chat-picker.js?v=20261210a" integrity="sha384-B9M/8RQBxgfaP6aTixnbIA7ARBwLcpqDivWzrKDpVCxlTuziSblRpS4qs0Dud3Rm"></script>
     <script src="/static/js/chat-emoji.js?v=20261210a" integrity="sha384-jpUB/1NTs17tWBuKYTyVYt4RJGCixoP74yhE8otjxL+0B8VuiccWK/3V32aCQkfg"></script>
-    <script src="/static/js/chat.js?v=20261210h" integrity="sha384-OFKKaXSqEhZVO9RPb8tEhQduwX+crKKoCGCom62390hWt4UXDqe+vMl+OquIZNkh"></script>
+    <script src="/static/js/chat.js?v=20261211a" integrity="sha384-qidXZx8XJujkWEXSGWDpv5MvijK5gDTMH2AoHVWV6rQDKN90QVuqri2Pp50RXT8I"></script>
+    <script src="/static/js/rooms.js?v=20261211a" integrity="sha384-xsBa65d/KzAqkiT3OJEXUEjXB0/g+g4f1TSuPko+NDaARuob+ibS7R3I5YenCFqP"></script>
     <script src="/static/js/calls.js?v=20261210f" integrity="sha384-ctPjmjFDTgj8C/JirmA4onATI+MVWEqCH75uvWdjfXva3Sb5biDTi0uSC0vh1Pf6"></script>
 </body>
 </html>

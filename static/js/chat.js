@@ -47,6 +47,12 @@
         online: new Set(),       // the people one talks with who are online now (chat_presence)
         presenceTimer: null,
         wanted: null,            // a conversation a copied link asked for, opened with the page
+        // A secure room's channels open on the Rooms page (static/js/rooms.js), kept apart from the Chats page's list.
+        channels: new Map(),     // conversation id -> the channel as its room answers it
+        channelView: null,
+        // An account that reaches the chat only through secure rooms (one from outside the vault): no Chats page,
+        // no conversation list, no presence; its channels alone.
+        roomsOnly: false,
     };
 
     // ------------------------------------------------------------------ small helpers
@@ -171,6 +177,7 @@
     function setConversations(list) {
         S.conversations = list || [];
         S.byId = new Map(S.conversations.map((c) => [c.id, c]));
+        S.channels.forEach((c, id) => S.byId.set(id, c));
         updateBadge();
         emit('list');
     }
@@ -179,6 +186,15 @@
     // (the others send null and 0), so those are kept from the list until it is read again.
     function putConversation(c) {
         if (!c) return;
+        if (S.channels.has(String(c.id))) {
+            const was = S.channels.get(String(c.id));
+            const now = Object.assign({}, was, c, { last_message: c.last_message || was.last_message || null,
+                                                     unread: was.unread || 0 });
+            S.channels.set(String(c.id), now);
+            S.byId.set(String(c.id), now);
+            emit('conversation', c.id);
+            return;
+        }
         const at = S.conversations.findIndex((x) => x.id === c.id);
         if (at >= 0) {
             const was = S.conversations[at];
@@ -237,6 +253,7 @@
     }
 
     function refreshListSoon() {
+        if (S.roomsOnly) return;
         clearTimeout(S.listTimer);
         S.listTimer = setTimeout(loadConversations, LIST_REFRESH_MS);
     }
@@ -297,6 +314,7 @@
     function forget(id) {
         const key = String(id);
         S.threads.delete(key);
+        S.channels.delete(key);
         S.conversations = S.conversations.filter((c) => c.id !== key);
         S.byId.delete(key);
         if (S.activeId === key) S.activeId = null;
@@ -385,6 +403,8 @@
 
     function visibleIn(id) {
         if (document.hidden) return false;
+        const rooms = document.getElementById('rooms-section');
+        if (S.channelView && S.channelView.id === id && rooms && rooms.classList.contains('active')) return true;
         if (S.floatView && S.floatView.id === id && !S.float.minimized) return true;
         const page = document.getElementById('chats-section');
         return !!(page && page.classList.contains('active') && S.activeId === id);
@@ -899,7 +919,9 @@
             const left = most - this.input.value.length;
             this.counter.textContent = left < 200 ? `${left} characters left` : '';
             this.counter.classList.toggle('is-over', over);
-            this.attach.hidden = !setting('attachments', true) || !!this.editing;
+            // A room's channel takes no attachments: its files go to the channel's vault (static/js/rooms.js).
+            const c = this.id ? conv(this.id) : null;
+            this.attach.hidden = !setting('attachments', true) || !!this.editing || !!(c && c.room_id);
             this.composer.classList.toggle('is-ready', !this.sendBtn.disabled);
         }
 
@@ -2407,7 +2429,7 @@
 
     async function heartbeat() {
         clearTimeout(S.presenceTimer);
-        if (!S.ready) return;
+        if (!S.ready || S.roomsOnly) return;
         S.presenceTimer = setTimeout(heartbeat, PRESENCE_EVERY_MS);
         if (!setting('presence', false)) { setOnline([]); return; }
         const who = S.me;
@@ -2709,6 +2731,14 @@
             if (typeof reconcileNavGroupLabels === 'function') { try { reconcileNavGroupLabels(); } catch (_) {} }
             // The item is decided: a page restored to the chat opens now, or the dashboard when it is not this account's.
             if (typeof navDecided === 'function') { try { navDecided('chats'); } catch (_) {} }
+            if (!ok && S.config && S.config.channels) {
+                // The secure rooms' channels only: what a room's page shows of them.
+                S.me = String(S.config.me);
+                S.roomsOnly = true;
+                S.ready = true;
+                S.loading = null;
+                return null;
+            }
             if (!ok) { S.loading = null; return null; }
             S.me = String(S.config.me);
             S.ready = true;
@@ -2769,6 +2799,9 @@
         S.activeId = null;
         S.search = '';
         S.people = [];
+        S.channels = new Map();
+        if (S.channelView) { S.channelView.destroy(); S.channelView = null; }
+        S.roomsOnly = false;
         previewPasswords.clear();
         typingSentAt.clear();
         // Nothing of the person who signed out stays on the page for the next one: their search, their chat's head.
@@ -2811,5 +2844,26 @@
     // Signed in (app.js showScreen): the side menu's item and its count, and a floating window left open in this tab.
     window.addEventListener('dockvault:signed-in', () => { start(); });
 
-    window.Chat = { start, openPage, reset, openFloat, openConversation, want, _state: S };
+    // A secure room's channel in ``root`` (static/js/rooms.js): the room's answer for it, shown with the chat's own
+    // conversation view. One at a time; null when the chat is not available to this account.
+    async function mountChannel(root, channel) {
+        await start();
+        if (!S.ready || !root || !channel) return null;
+        const id = String(channel.id);
+        S.channels.set(id, Object.assign({}, S.channels.get(id) || {}, channel));
+        S.byId.set(id, S.channels.get(id));
+        if (S.channelView && S.channelView.root !== root) { S.channelView.destroy(); S.channelView = null; }
+        if (!S.channelView) S.channelView = new ConversationView(root, {});
+        S.channelView.show(id);
+        return S.channelView;
+    }
+
+    function unmountChannel() {
+        if (!S.channelView) return;
+        S.channelView.show(null);
+        S.channelView.destroy();
+        S.channelView = null;
+    }
+
+    window.Chat = { start, openPage, reset, openFloat, openConversation, want, mountChannel, unmountChannel, _state: S };
 })();

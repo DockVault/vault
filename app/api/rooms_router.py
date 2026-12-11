@@ -90,11 +90,19 @@ def _view(db, user, room_id) -> dict:
 @router.get("/rooms/config")
 def rooms_config(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """What the web app needs to offer rooms: whether this account may use them (``available``, ``reason``) and
-    make one (``may_create``, ``create_reason``)."""
+    make one (``may_create``, ``create_reason``), and whether the vault sends mail (``mail``): a new guest confirms
+    their address with a code sent to it, so without mail only an account with a confirmed address can join."""
     why = rooms.refusal(current_user)
     making = rooms.creation_refusal(db, current_user)
+    mail = False
+    if why is None:
+        from app.core import email_send
+        try:
+            mail = bool(email_send.smtp_configured(db))
+        except Exception:  # noqa: BLE001 -- the page's hint only
+            mail = False
     return {"available": why is None, "reason": why, "may_create": making is None, "create_reason": making,
-            "external": rooms.is_external(current_user), "enabled": bool(rs.value(rs.ENABLED))}
+            "external": rooms.is_external(current_user), "enabled": bool(rs.value(rs.ENABLED)), "mail": mail}
 
 
 @router.get("/rooms")

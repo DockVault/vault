@@ -1,0 +1,167 @@
+"""UI: secure rooms (static/js/rooms.js, the channel view of static/js/chat.js).
+
+  * the Rooms page lists a person's rooms; a room opens on its channels, the General channel shows its messages
+    with the chat's own view, a message written there is sent and one from another member arrives live; a channel
+    offers no attachments (its files are the channel's vault), and the Chats page does not list it;
+  * an account from outside the vault sees nothing in the side menu but Rooms, lands there, and opens the room's
+    files in the Files view;
+  * an invitation's link opens its own page with no session: the address hidden but for a hint, the token taken
+    out of the address bar, a wrong code refused in words;
+  * the room's admin turning the second-factor rule on without having signed in with one is refused in words and
+    the switch goes back;
+  * nothing of this writes an error to the console (but the browser's own line for a refused request).
+"""
+import uuid
+
+import pytest
+from playwright.sync_api import Page, expect
+
+from conftest import ApiClient, BASE_URL, unique
+
+pytestmark = pytest.mark.ui
+
+
+def _login(page: Page, username: str, password: str):
+    page.goto("/")
+    expect(page.locator("#login-screen")).to_be_visible()
+    page.fill("#username", username)
+    page.fill("#password", password)
+    page.click("#login-form button[type=submit]")
+    expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
+
+
+def _ok(r, code=200):
+    assert r.status_code == code, (r.status_code, r.text)
+    return r.json()
+
+
+@pytest.fixture
+def people(admin):
+    made = []
+
+    def make(first="ada", *, role="user", domain="example.com"):
+        name = unique(first)
+        user = admin.create_user(username=name, role=role, email=f"{name}@{domain}")
+        made.append(user["id"])
+        c = ApiClient(BASE_URL)
+        c.login(user["_username"], user["_password"])
+        return c, user
+
+    yield make
+    for uid in made:
+        try:
+            admin.delete_user(uid)
+        except Exception:  # noqa: BLE001 -- best-effort cleanup
+            pass
+
+
+@pytest.fixture
+def errors(page: Page):
+    seen = []
+    page.on("console", lambda m: seen.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: seen.append(str(e)))
+    return seen
+
+
+def _domain():
+    return f"{uuid.uuid4().hex[:10]}.example"
+
+
+def _open_rooms(page: Page):
+    expect(page.locator("#nav-rooms")).to_be_visible(timeout=10000)
+    page.click("#nav-rooms")
+    expect(page.locator("#rooms-section")).to_be_visible()
+
+
+def test_a_room_opens_on_its_channel_and_messages_arrive_live(page: Page, people, errors):
+    ada, ada_u = people("ada")
+    bob, bob_u = people("bob")
+    room = _ok(ada.post("/rooms", json={"name": "Falcon deal"}))
+    rid = room["id"]
+    _ok(ada.post(f"/rooms/{rid}/members", json={"user_id": bob_u["id"], "role": "member"}))
+    general = room["general_id"]
+    _login(page, ada_u["_username"], ada_u["_password"])
+    _open_rooms(page)
+    page.locator(".rooms-card", has_text="Falcon deal").click()
+    expect(page.locator(".rooms-room-name")).to_have_text("Falcon deal")
+    expect(page.locator(".rooms-channel-item.active")).to_contain_text("General")
+    composer = page.locator("#rooms-section .chat-input")
+    expect(composer).to_be_visible()
+    # A channel takes no attachments: its files are the channel's vault.
+    expect(page.locator('#rooms-section .chat-tool[aria-label="Attach files"]')).to_be_hidden()
+    composer.fill("hello room")
+    composer.press("Enter")
+    expect(page.locator("#rooms-section .chat-text", has_text="hello room")).to_be_visible(timeout=10000)
+    _ok(bob.post(f"/chat/conversations/{general}/messages", json={"text": "hello from bob"}))
+    expect(page.locator("#rooms-section .chat-text", has_text="hello from bob")).to_be_visible(timeout=10000)
+    # The Chats page lists conversations, not the rooms' channels.
+    page.click("#nav-chats")
+    expect(page.locator("#chats-section")).to_be_visible()
+    expect(page.locator(f'.chat-item[data-conversation-id="{general}"]')).to_have_count(0)
+    assert errors == []
+
+
+def test_someone_from_outside_sees_only_their_rooms(page: Page, people, errors):
+    ada, _ = people("ada")
+    dom = _domain()
+    _, eve_u = people("eve", role="external", domain=dom)
+    room = _ok(ada.post("/rooms", json={"name": "Supplier room"}))
+    rid = room["id"]
+    _ok(ada.post(f"/rooms/{rid}/allow", json={"kind": "domain", "value": dom}))
+    _ok(ada.post(f"/rooms/{rid}/members", json={"user_id": eve_u["id"], "role": "member"}))
+    vault = _ok(ada.post(f"/rooms/{rid}/channels/{room['general_id']}/vault", json={}))
+    _login(page, eve_u["_username"], eve_u["_password"])
+    expect(page.locator("#rooms-section")).to_be_visible(timeout=10000)
+    visible = page.evaluate("""() => [...document.querySelectorAll('.sidebar-item[data-section]')]
+        .filter((n) => getComputedStyle(n).display !== 'none').map((n) => n.dataset.section)""")
+    assert visible == ["rooms"], visible
+    page.locator(".rooms-card", has_text="Supplier room").click()
+    expect(page.locator(".rooms-tabs .tab-btn", has_text="Invitations")).to_have_count(0)
+    expect(page.locator(".rooms-tabs .tab-btn", has_text="Settings")).to_have_count(0)
+    page.locator(".rooms-tabs .tab-btn", has_text="Files").click()
+    card = page.locator(".rooms-card", has_text=vault["name"])
+    expect(card).to_be_visible()
+    card.locator("button", has_text="Open").click()
+    expect(page.locator("#vault-view-title")).to_have_text(vault["name"], timeout=10000)
+    assert errors == []
+
+
+def test_an_invitation_link_opens_its_own_page(page: Page, people):
+    ada, _ = people("ada")
+    dom = _domain()
+    room = _ok(ada.post("/rooms", json={"name": "Audit room"}))
+    rid = room["id"]
+    _ok(ada.post(f"/rooms/{rid}/allow", json={"kind": "domain", "value": dom}))
+    inv = _ok(ada.post(f"/rooms/{rid}/invitations", json={"email": f"nina@{dom}", "role": "member", "send": False}))
+    link = inv["link"]
+    path = link[link.index("/?room_invitation="):]
+    page.goto(path)
+    expect(page.locator("#invite-screen")).to_be_visible()
+    card = page.locator("#invite-card-body")
+    expect(card).to_contain_text("You are invited to a secure room")
+    expect(card).to_contain_text(f"n***@{dom}")
+    expect(card).not_to_contain_text(f"nina@{dom}")
+    assert "room_invitation" not in page.url
+    page.fill("#room-invite-code-from-the-email", "000000")
+    page.fill("#room-invite-username", unique("nina"))
+    page.fill("#room-invite-password", f"Pw-{uuid.uuid4().hex}")
+    page.click("#invite-card-body button:has-text('Make my account and join')")
+    expect(card.locator(".alert-error")).to_be_visible(timeout=10000)
+    # Nothing was made: the invitation is still open.
+    assert _ok(ada.get(f"/rooms/{rid}/invitations"))["invitations"][0]["state"] == "open"
+
+
+def test_the_second_factor_rule_needs_the_admins_own_second_factor(page: Page, people, errors):
+    ada, ada_u = people("ada")
+    _ok(ada.post("/rooms", json={"name": "Board room"}))
+    _login(page, ada_u["_username"], ada_u["_password"])
+    _open_rooms(page)
+    page.locator(".rooms-card", has_text="Board room").click()
+    page.locator(".rooms-tabs .tab-btn", has_text="Settings").click()
+    switch = page.locator(".rooms-section", has_text="Second factor").locator("input[type=checkbox]")
+    expect(switch).not_to_be_checked()
+    switch.click()                       # refused: the switch goes back, so not .check()
+    expect(page.locator(".toast", has_text="Sign in with a second factor first")).to_be_visible(timeout=10000)
+    expect(switch).not_to_be_checked()
+    # The browser itself reports the refused request; nothing else is written.
+    assert [e for e in errors if "Failed to load resource" not in e] == []

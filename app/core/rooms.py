@@ -1532,9 +1532,6 @@ def _join(db, inv, user) -> None:
 def accept_as_new(db, token, *, code, username: str, password_hash: str):
     """Use an invitation to make an account from outside the vault, its address proven by the code, and put it in
     the room. The username and the password were checked by the caller. Returns ``(account, room id)``."""
-    from app.core import email_confirmation
-    from app.core.email_identity import email_in_use
-    from app.core.models import RoleEnum, User
     inv = _hold_invitation(db, token)
     _spend_code(db, inv, code)
     try:

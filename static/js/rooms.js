@@ -1,0 +1,882 @@
+/* Secure rooms (app/core/rooms.py): the Rooms page, and the page an invitation's link opens.
+ *
+ * The page asks the server for everything and decides nothing about who may do what: a control is offered from the
+ * room's answer (the caller's role there), and the server refuses whatever it does not allow, with words shown as a
+ * notice. Every text the server sends is put in with textContent. A channel's messages are the chat's own view
+ * (static/js/chat.js mountChannel); a room vault opens in the Files view (app.js openVault).
+ */
+(function () {
+    'use strict';
+
+    const R = {
+        config: null,
+        loading: null,
+        room: null,          // the room open, as GET /rooms/{id} answers it
+        tab: 'channels',
+        channels: [],
+        channelId: null,
+        members: [],
+    };
+
+    // ------------------------------------------------------------------ small helpers
+
+    function api(path, options) {
+        return apiRequest(path, Object.assign({ silent: true }, options || {}));
+    }
+
+    function post(path, body, method) {
+        return api(path, { method: method || 'POST', body: JSON.stringify(body || {}) });
+    }
+
+    function el(tag, cls, text) {
+        const node = document.createElement(tag);
+        if (cls) node.className = cls;
+        if (text !== undefined && text !== null) node.textContent = String(text);
+        return node;
+    }
+
+    function btn(cls, text, onClick, label) {
+        const b = el('button', cls, text);
+        b.type = 'button';
+        if (label) b.setAttribute('aria-label', label);
+        if (onClick) b.addEventListener('click', onClick);
+        return b;
+    }
+
+    function fail(e, fallback) {
+        if (typeof showToast === 'function') showToast((e && e.message) || fallback, 'error');
+    }
+
+    function done(text) {
+        if (typeof showToast === 'function') showToast(text, 'success');
+    }
+
+    function page() { return document.getElementById('rooms-root'); }
+
+    function enc(id) { return encodeURIComponent(String(id)); }
+
+    function roleName(role) {
+        return { admin: 'Admin', manager: 'Manager', member: 'Member' }[role] || String(role || '');
+    }
+
+    function size(n) {
+        if (!n) return '0 B';
+        const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+        let v = n;
+        let i = 0;
+        while (v >= 1024 && i < units.length - 1) { v /= 1024; i += 1; }
+        return `${v.toFixed(v < 10 && i ? 1 : 0)} ${units[i]}`;
+    }
+
+    // The signed-in account's id (app.js currentUser).
+    function myId() {
+        return (typeof currentUser !== 'undefined' && currentUser && currentUser.id) ? String(currentUser.id) : null;
+    }
+
+    function manages() { return !!(R.room && (R.room.role === 'admin' || R.room.role === 'manager')); }
+    function adminHere() { return !!(R.room && R.room.role === 'admin' && R.config && !R.config.external); }
+
+    // ------------------------------------------------------------------ starting, and the guest's app
+
+    // An account from outside the vault reaches nothing but its rooms and its own account: the rest of the side
+    // menu is hidden (html[data-guest], static/css/rooms.css), and it lands on the Rooms page.
+    function guestShell(on) {
+        document.documentElement.toggleAttribute('data-guest', !!on);
+    }
+
+    async function start() {
+        if (R.loading) return R.loading;
+        R.loading = (async () => {
+            const nav = document.getElementById('nav-rooms');
+            try { R.config = await api('/rooms/config'); } catch (_) { R.config = null; }
+            const ok = !!(R.config && R.config.available);
+            if (nav) nav.style.display = ok ? 'flex' : 'none';
+            guestShell(!!(R.config && R.config.external));
+            if (typeof reconcileNavGroupLabels === 'function') { try { reconcileNavGroupLabels(); } catch (_) {} }
+            if (typeof navDecided === 'function') { try { navDecided('rooms'); } catch (_) {} }
+            if (ok && R.config.external && typeof navigateToSection === 'function') navigateToSection('rooms');
+            R.loading = null;
+        })();
+        return R.loading;
+    }
+
+    function reset() {
+        if (window.Chat && window.Chat.unmountChannel) window.Chat.unmountChannel();
+        R.config = null;
+        R.room = null;
+        R.channels = [];
+        R.channelId = null;
+        R.members = [];
+        R.tab = 'channels';
+        guestShell(false);
+        const root = page();
+        if (root) root.replaceChildren();
+        const nav = document.getElementById('nav-rooms');
+        if (nav) nav.style.display = 'none';
+    }
+
+    // ------------------------------------------------------------------ the list of rooms
+
+    async function openPage() {
+        if (!R.config) await start();
+        const root = page();
+        if (!root) return;
+        if (!R.config || !R.config.available) {
+            root.replaceChildren(el('p', 'text-secondary', (R.config && R.config.reason) || 'Secure rooms are not available.'));
+            return;
+        }
+        if (R.room) { await openRoom(R.room.id); return; }
+        await showList();
+    }
+
+    async function showList() {
+        if (window.Chat && window.Chat.unmountChannel) window.Chat.unmountChannel();
+        R.room = null;
+        R.channelId = null;
+        const root = page();
+        if (!root) return;
+        const head = el('div', 'rooms-head');
+        head.appendChild(el('h2', 'text-2xl font-bold', 'Secure rooms'));
+        if (R.config && R.config.may_create) head.appendChild(btn('btn btn-primary btn-sm', 'New room', newRoom));
+        const list = el('div', 'rooms-list');
+        root.replaceChildren(head, list);
+        let rooms = [];
+        try { rooms = (await api('/rooms')).rooms || []; } catch (e) { fail(e, 'The rooms could not be read'); return; }
+        if (!rooms.length) {
+            list.appendChild(el('p', 'text-secondary', R.config && R.config.external
+                ? 'You are in no room yet. Whoever invites you adds you to one.'
+                : 'No rooms yet. A room is a closed space where your people work with people from outside.'));
+            return;
+        }
+        rooms.forEach((room) => list.appendChild(roomCard(room)));
+    }
+
+    function roomCard(room) {
+        const card = el('button', 'card rooms-card');
+        card.type = 'button';
+        const top = el('div', 'rooms-card-top');
+        top.appendChild(el('span', 'rooms-card-name', room.name));
+        if (room.unread) top.appendChild(el('span', 'rooms-badge', String(room.unread)));
+        card.appendChild(top);
+        const meta = el('div', 'rooms-card-meta text-secondary text-sm');
+        const bits = [roleName(room.role)];
+        if (room.state === 'closed') bits.push('Closed');
+        if (room.members !== undefined) bits.push(`${room.members} people`);
+        if (room.guests) bits.push(`${room.guests} from outside`);
+        meta.textContent = bits.join(' · ');
+        card.appendChild(meta);
+        if (room.second_factor_needed) {
+            card.appendChild(el('div', 'rooms-note', 'This room asks for a sign-in with a second factor.'));
+        }
+        card.addEventListener('click', () => openRoom(room.id));
+        return card;
+    }
+
+    async function newRoom() {
+        const name = await showPrompt('What is the room for?', 'New secure room', { placeholder: 'Name of the room' });
+        if (!name || !name.trim()) return;
+        try {
+            const room = await post('/rooms', { name: name.trim() });
+            await openRoom(room.id);
+        } catch (e) { fail(e, 'The room could not be made'); }
+    }
+
+    // ------------------------------------------------------------------ a room
+
+    async function openRoom(id) {
+        const root = page();
+        if (!root) return;
+        let room;
+        try { room = await api(`/rooms/${enc(id)}`); } catch (e) {
+            fail(e, 'The room could not be opened');
+            if (R.room) { R.room = null; await showList(); }
+            return;
+        }
+        if (!R.room || R.room.id !== room.id) { R.tab = 'channels'; R.channelId = null; }
+        R.room = room;
+        const head = el('div', 'rooms-room-head');
+        head.appendChild(btn('btn btn-ghost btn-sm', '← Rooms', showList, 'Back to the rooms'));
+        head.appendChild(el('h2', 'rooms-room-name', room.name));
+        if (room.state === 'closed') head.appendChild(el('span', 'rooms-chip', 'Closed'));
+        head.appendChild(el('span', 'rooms-chip', roleName(room.role) + (room.overseer ? ' · overseer' : '')));
+        if (room.require_second_factor) head.appendChild(el('span', 'rooms-chip', 'Second factor'));
+        const tabs = el('div', 'tabs rooms-tabs');
+        tabs.setAttribute('role', 'group');
+        tabs.setAttribute('aria-label', 'Room pages');
+        const names = [['channels', 'Channels'], ['people', 'People'], ['files', 'Files']];
+        if (manages()) names.push(['invitations', 'Invitations']);
+        if (adminHere()) names.push(['settings', 'Settings']);
+        if (!names.some(([key]) => key === R.tab)) R.tab = 'channels';
+        names.forEach(([key, label]) => {
+            const b = btn('tab-btn' + (R.tab === key ? ' active' : ''), label, () => { R.tab = key; openRoom(R.room.id); });
+            if (R.tab === key) b.setAttribute('aria-current', 'page');
+            tabs.appendChild(b);
+        });
+        const body = el('div', 'rooms-body');
+        root.replaceChildren(head, tabs, body);
+        if (R.tab !== 'channels' && window.Chat && window.Chat.unmountChannel) window.Chat.unmountChannel();
+        const show = { channels: showChannels, people: showPeople, files: showFiles, invitations: showInvitations,
+                       settings: showSettings }[R.tab];
+        await show(body);
+    }
+
+    // ------------------------------------------------------------------ channels
+
+    async function showChannels(body) {
+        const rail = el('aside', 'rooms-rail');
+        rail.setAttribute('aria-label', 'Channels');
+        const main = el('section', 'rooms-channel');
+        main.setAttribute('aria-label', 'Channel');
+        body.classList.add('rooms-split');
+        body.replaceChildren(rail, main);
+        try { R.channels = (await api(`/rooms/${enc(R.room.id)}/channels`)).channels || []; } catch (e) {
+            fail(e, 'The channels could not be read');
+            return;
+        }
+        if (manages() && R.room.state !== 'closed') rail.appendChild(btn('btn btn-secondary btn-sm', 'New channel', newChannel));
+        const list = el('ul', 'rooms-channels');
+        R.channels.forEach((c) => {
+            const li = el('li');
+            const b = btn('rooms-channel-item' + (c.id === R.channelId ? ' active' : ''), null, () => openChannel(c.id));
+            b.appendChild(el('span', 'rooms-channel-name', (c.channel === 'general' ? '# ' : '') + (c.title || 'Channel')));
+            if (c.internal_only) b.appendChild(el('span', 'rooms-chip', 'Internal'));
+            if (c.unread && !c.muted) b.appendChild(el('span', 'rooms-badge', String(c.unread)));
+            li.appendChild(b);
+            list.appendChild(li);
+        });
+        rail.appendChild(list);
+        const wanted = R.channels.find((c) => c.id === R.channelId) || R.channels.find((c) => c.channel === 'general')
+            || R.channels[0];
+        if (wanted) await showChannel(main, wanted);
+        else main.appendChild(el('p', 'text-secondary', 'No channel yet.'));
+    }
+
+    async function openChannel(id) {
+        R.channelId = id;
+        await openRoom(R.room.id);
+    }
+
+    async function showChannel(main, channel) {
+        R.channelId = channel.id;
+        const bar = el('div', 'rooms-channel-bar');
+        bar.appendChild(el('strong', null, channel.title || 'Channel'));
+        bar.appendChild(el('span', 'text-secondary text-sm', `${(channel.members || []).length} people`));
+        const acts = el('div', 'rooms-actions');
+        acts.appendChild(btn('btn btn-ghost btn-sm', 'Files', () => channelFiles(channel)));
+        if (channel.channel !== 'general') {
+            if (manages() && R.room.state !== 'closed') {
+                acts.appendChild(btn('btn btn-ghost btn-sm', 'Add people', () => addToChannel(channel)));
+                acts.appendChild(btn('btn btn-ghost btn-sm', 'Rename', () => renameChannel(channel)));
+                if (!R.config.external) {
+                    acts.appendChild(btn('btn btn-ghost btn-sm', channel.internal_only ? 'Open to all' : 'Make internal',
+                        () => changeChannel(channel, { internal_only: !channel.internal_only })));
+                }
+                acts.appendChild(btn('btn btn-ghost btn-sm', 'Delete', () => deleteChannel(channel)));
+            }
+            acts.appendChild(btn('btn btn-ghost btn-sm', 'Leave', () => leaveChannel(channel)));
+        }
+        bar.appendChild(acts);
+        const view = el('div', 'rooms-channel-view');
+        main.replaceChildren(bar, view);
+        if (!window.Chat || !window.Chat.mountChannel) {
+            view.appendChild(el('p', 'text-secondary', 'Messages cannot be shown here.'));
+            return;
+        }
+        const mounted = await window.Chat.mountChannel(view, channel);
+        if (!mounted) view.appendChild(el('p', 'text-secondary', 'Messages cannot be shown to this account.'));
+    }
+
+    async function newChannel() {
+        const name = await showPrompt('A name for the channel', 'New channel', { placeholder: 'Name' });
+        if (!name || !name.trim()) return;
+        try {
+            const out = await post(`/rooms/${enc(R.room.id)}/channels`, { name: name.trim(), people: [] });
+            const made = (out.channels || []).find((c) => c.title === name.trim());
+            if (made) R.channelId = made.id;
+            await openRoom(R.room.id);
+        } catch (e) { fail(e, 'The channel could not be made'); }
+    }
+
+    async function renameChannel(channel) {
+        const name = await showPrompt('A new name for the channel', 'Rename channel', { defaultValue: channel.title || '' });
+        if (!name || !name.trim()) return;
+        await changeChannel(channel, { name: name.trim() });
+    }
+
+    async function changeChannel(channel, change) {
+        try {
+            await post(`/rooms/${enc(R.room.id)}/channels/${enc(channel.id)}`, change, 'PATCH');
+            await openRoom(R.room.id);
+        } catch (e) { fail(e, 'The channel could not be changed'); }
+    }
+
+    async function deleteChannel(channel) {
+        const ok = await showConfirm(`Delete "${channel.title}"? Its messages and its files go with it.`, 'Delete channel',
+            null, 'Delete');
+        if (!ok) return;
+        try {
+            await api(`/rooms/${enc(R.room.id)}/channels/${enc(channel.id)}`, { method: 'DELETE' });
+            R.channelId = null;
+            await openRoom(R.room.id);
+        } catch (e) { fail(e, 'The channel could not be deleted'); }
+    }
+
+    async function leaveChannel(channel) {
+        const me = myId();
+        if (!me) return;
+        try {
+            await api(`/rooms/${enc(R.room.id)}/channels/${enc(channel.id)}/members/${enc(me)}`, { method: 'DELETE' });
+            R.channelId = null;
+            await openRoom(R.room.id);
+        } catch (e) { fail(e, 'You could not leave the channel'); }
+    }
+
+    async function addToChannel(channel) {
+        let people;
+        try { people = (await api(`/rooms/${enc(R.room.id)}/members`)).members || []; } catch (e) {
+            fail(e, 'The people could not be read');
+            return;
+        }
+        const inside = new Set((channel.members || []).map((p) => String(p.id)));
+        const choices = people.filter((p) => !inside.has(String(p.id)) && !(channel.internal_only && p.external));
+        const picked = await pickPeople('Add people to the channel', choices);
+        if (!picked || !picked.length) return;
+        try {
+            await post(`/rooms/${enc(R.room.id)}/channels/${enc(channel.id)}/members`, { people: picked });
+            await openRoom(R.room.id);
+        } catch (e) { fail(e, 'The people could not be added'); }
+    }
+
+    async function channelFiles(channel) {
+        try {
+            const vault = await post(`/rooms/${enc(R.room.id)}/channels/${enc(channel.id)}/vault`, {});
+            openFiles(vault.id);
+        } catch (e) { fail(e, 'The channel\'s files could not be opened'); }
+    }
+
+    // A dialog of check boxes: the ids picked, or null.
+    function pickPeople(title, people) {
+        return new Promise((resolve) => {
+            if (!people.length) {
+                if (typeof showToast === 'function') showToast('Everyone who may join is in already.', 'info');
+                resolve(null);
+                return;
+            }
+            const back = el('div', 'modal active rooms-modal');
+            back.setAttribute('role', 'dialog');
+            back.setAttribute('aria-modal', 'true');
+            const box = el('div', 'modal-content');
+            box.appendChild(el('h3', 'modal-title', title));
+            const list = el('div', 'rooms-pick');
+            const boxes = people.map((p) => {
+                const row = el('label', 'rooms-pick-row');
+                const cb = el('input');
+                cb.type = 'checkbox';
+                cb.value = String(p.id);
+                row.appendChild(cb);
+                row.appendChild(el('span', null, p.name || p.username));
+                if (p.external) row.appendChild(el('span', 'text-secondary text-sm', p.side ? `from ${p.side}` : 'from outside'));
+                list.appendChild(row);
+                return cb;
+            });
+            box.appendChild(list);
+            const close = (value) => { back.remove(); resolve(value); };
+            const acts = el('div', 'rooms-actions');
+            acts.appendChild(btn('btn btn-secondary', 'Cancel', () => close(null)));
+            acts.appendChild(btn('btn btn-primary', 'Add', () => close(boxes.filter((b) => b.checked).map((b) => b.value))));
+            box.appendChild(acts);
+            back.appendChild(box);
+            back.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(null); });
+            document.body.appendChild(back);
+            if (boxes[0]) boxes[0].focus();
+        });
+    }
+
+    // ------------------------------------------------------------------ people
+
+    async function showPeople(body) {
+        let people;
+        try { people = (await api(`/rooms/${enc(R.room.id)}/members`)).members || []; } catch (e) {
+            fail(e, 'The people could not be read');
+            return;
+        }
+        R.members = people;
+        const acts = el('div', 'rooms-actions');
+        if (manages() && R.room.state !== 'closed' && !R.config.external) {
+            acts.appendChild(btn('btn btn-secondary btn-sm', 'Add someone from this vault', addInternal));
+        }
+        if (manages() && R.room.state !== 'closed') {
+            acts.appendChild(btn('btn btn-secondary btn-sm', 'Invite by email', () => { R.tab = 'invitations'; openRoom(R.room.id); }));
+        }
+        acts.appendChild(btn('btn btn-ghost btn-sm', 'Leave the room', leaveRoom));
+        const table = el('table', 'table rooms-people');
+        const head = el('tr');
+        ['Name', 'Role', 'From', 'Email', ''].forEach((h) => head.appendChild(el('th', null, h)));
+        const thead = el('thead');
+        thead.appendChild(head);
+        const tbody = el('tbody');
+        people.forEach((p) => tbody.appendChild(personRow(p)));
+        table.append(thead, tbody);
+        body.replaceChildren(acts, table);
+    }
+
+    function personRow(p) {
+        const tr = el('tr');
+        const name = el('td', null, p.name || p.username);
+        if (!p.active) name.appendChild(el('span', 'rooms-chip', 'Inactive'));
+        tr.appendChild(name);
+        const role = el('td');
+        const me = myId();
+        if (adminHere() && R.room.state !== 'closed' && String(p.id) !== me) {
+            const sel = el('select', 'form-control form-control-sm');
+            sel.setAttribute('aria-label', `Role of ${p.username}`);
+            (p.external ? ['member', 'manager'] : ['member', 'manager', 'admin']).forEach((r) => {
+                const o = el('option', null, roleName(r));
+                o.value = r;
+                if (r === p.role) o.selected = true;
+                sel.appendChild(o);
+            });
+            sel.addEventListener('change', () => changeMember(p, { role: sel.value }));
+            role.appendChild(sel);
+            if (p.role === 'manager') {
+                const label = el('label', 'rooms-inline');
+                const cb = el('input');
+                cb.type = 'checkbox';
+                cb.checked = !!p.overseer;
+                cb.addEventListener('change', () => changeMember(p, { overseer: cb.checked }));
+                label.append(cb, el('span', 'text-sm', 'Overseer'));
+                role.appendChild(label);
+            }
+        } else {
+            role.textContent = roleName(p.role) + (p.overseer ? ' · overseer' : '');
+        }
+        tr.appendChild(role);
+        tr.appendChild(el('td', 'text-secondary', p.external ? (p.side || 'Outside') : 'This vault'));
+        tr.appendChild(el('td', 'text-secondary', p.email || ''));
+        const act = el('td');
+        if (manages() && R.room.state !== 'closed' && String(p.id) !== me) {
+            act.appendChild(btn('btn btn-ghost btn-sm', 'Remove', () => removeMember(p), `Remove ${p.username}`));
+        }
+        tr.appendChild(act);
+        return tr;
+    }
+
+    async function changeMember(p, change) {
+        try {
+            await post(`/rooms/${enc(R.room.id)}/members/${enc(p.id)}`, change, 'PATCH');
+            done('Changed.');
+        } catch (e) { fail(e, 'The change could not be made'); }
+        await openRoom(R.room.id);
+    }
+
+    async function removeMember(p) {
+        const ok = await showConfirm(`Take ${p.name || p.username} out of the room?`, 'Remove from the room', null, 'Remove');
+        if (!ok) return;
+        try {
+            await api(`/rooms/${enc(R.room.id)}/members/${enc(p.id)}`, { method: 'DELETE' });
+            await openRoom(R.room.id);
+        } catch (e) { fail(e, 'They could not be removed'); }
+    }
+
+    async function leaveRoom() {
+        const me = myId();
+        if (!me) return;
+        const ok = await showConfirm('Leave this room? Someone has to add you again to come back.', 'Leave the room', null, 'Leave');
+        if (!ok) return;
+        try {
+            await api(`/rooms/${enc(R.room.id)}/members/${enc(me)}`, { method: 'DELETE' });
+            R.room = null;
+            await showList();
+        } catch (e) { fail(e, 'You could not leave the room'); }
+    }
+
+    async function addInternal() {
+        const q = await showPrompt('The start of their username', 'Add someone from this vault', { placeholder: 'Username' });
+        if (!q || !q.trim()) return;
+        let found;
+        try { found = (await api(`/chat/people?q=${encodeURIComponent(q.trim())}`)).people || []; } catch (e) {
+            fail(e, 'Nobody could be looked up');
+            return;
+        }
+        const inside = new Set(R.members.map((p) => String(p.id)));
+        const choices = found.filter((p) => !inside.has(String(p.id))).map((p) => ({ id: p.id, username: p.username }));
+        const picked = await pickPeople('Add to the room', choices);
+        if (!picked || !picked.length) return;
+        for (const id of picked) {
+            try { await post(`/rooms/${enc(R.room.id)}/members`, { user_id: id, role: 'member' }); } catch (e) {
+                fail(e, 'Someone could not be added');
+            }
+        }
+        await openRoom(R.room.id);
+    }
+
+    // ------------------------------------------------------------------ files
+
+    function openFiles(vaultId) {
+        if (typeof openVault === 'function') {
+            openVault(vaultId).catch((e) => fail(e, 'The files could not be opened'));
+        }
+    }
+
+    async function showFiles(body) {
+        let vaults;
+        try { vaults = (await api(`/rooms/${enc(R.room.id)}/vaults`)).vaults || []; } catch (e) {
+            fail(e, 'The files could not be read');
+            return;
+        }
+        const acts = el('div', 'rooms-actions');
+        if (adminHere() && R.room.state !== 'closed') acts.appendChild(btn('btn btn-secondary btn-sm', 'New room vault', newVault));
+        const list = el('div', 'rooms-list');
+        if (!vaults.length) list.appendChild(el('p', 'text-secondary', 'No files yet. Each channel keeps its own; open them from the channel.'));
+        vaults.forEach((v) => {
+            const card = el('div', 'card rooms-card');
+            const top = el('div', 'rooms-card-top');
+            top.appendChild(el('span', 'rooms-card-name', v.name));
+            if (v.read_only) top.appendChild(el('span', 'rooms-chip', 'Read-only for guests'));
+            card.appendChild(top);
+            card.appendChild(el('div', 'text-secondary text-sm',
+                `${v.files} files · ${size(v.size_bytes)}${v.channel_id ? ' · a channel\'s' : ''}${v.can_download ? '' : ' · listed only, nothing opens'}`));
+            const row = el('div', 'rooms-actions');
+            row.appendChild(btn('btn btn-primary btn-sm', 'Open', () => openFiles(v.id)));
+            if (adminHere() && R.room.state !== 'closed') {
+                row.appendChild(btn('btn btn-ghost btn-sm', v.read_only ? 'Let guests download' : 'Read-only for guests',
+                    () => changeVault(v, { read_only: !v.read_only })));
+                if (!v.channel_id) row.appendChild(btn('btn btn-ghost btn-sm', 'Delete', () => deleteVault(v)));
+            }
+            card.appendChild(row);
+            list.appendChild(card);
+        });
+        body.replaceChildren(acts, list);
+    }
+
+    async function newVault() {
+        const name = await showPrompt('A name for the vault', 'New room vault', { placeholder: 'Name' });
+        if (name === null) return;
+        try {
+            await post(`/rooms/${enc(R.room.id)}/vaults`, { name: name.trim() || null });
+            await openRoom(R.room.id);
+        } catch (e) { fail(e, 'The vault could not be made'); }
+    }
+
+    async function changeVault(v, change) {
+        try {
+            await post(`/rooms/${enc(R.room.id)}/vaults/${enc(v.id)}`, change, 'PATCH');
+            await openRoom(R.room.id);
+        } catch (e) { fail(e, 'The vault could not be changed'); }
+    }
+
+    async function deleteVault(v) {
+        const ok = await showConfirm(`Delete "${v.name}" and every file in it?`, 'Delete room vault', null, 'Delete');
+        if (!ok) return;
+        try {
+            await api(`/rooms/${enc(R.room.id)}/vaults/${enc(v.id)}`, { method: 'DELETE' });
+            await openRoom(R.room.id);
+        } catch (e) { fail(e, 'The vault could not be deleted'); }
+    }
+
+    // ------------------------------------------------------------------ invitations
+
+    async function showInvitations(body) {
+        let invitations;
+        try { invitations = (await api(`/rooms/${enc(R.room.id)}/invitations`)).invitations || []; } catch (e) {
+            fail(e, 'The invitations could not be read');
+            return;
+        }
+        const form = el('form', 'rooms-form');
+        const email = el('input', 'form-control');
+        email.type = 'email';
+        email.required = true;
+        email.placeholder = 'name@company.example';
+        email.setAttribute('aria-label', 'Email address to invite');
+        const role = el('select', 'form-control');
+        role.setAttribute('aria-label', 'Role');
+        (adminHere() ? ['member', 'manager'] : ['member']).forEach((r) => {
+            const o = el('option', null, roleName(r));
+            o.value = r;
+            role.appendChild(o);
+        });
+        const sendLabel = el('label', 'rooms-inline');
+        const send = el('input');
+        send.type = 'checkbox';
+        send.checked = !!R.config.mail;
+        sendLabel.append(send, el('span', 'text-sm', 'Email the link'));
+        sendLabel.hidden = !R.config.mail;
+        const go = el('button', 'btn btn-primary btn-sm', 'Invite');
+        go.type = 'submit';
+        const shown = el('div', 'rooms-link');
+        form.append(email, role, sendLabel, go);
+        form.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            go.disabled = true;
+            try {
+                const out = await post(`/rooms/${enc(R.room.id)}/invitations`,
+                    { email: email.value.trim(), role: role.value, send: send.checked });
+                if (out.sent) done('The invitation is on its way.');
+                else showLink(shown, out.link);
+                email.value = '';
+                renderInvitations(list, (await api(`/rooms/${enc(R.room.id)}/invitations`)).invitations || []);
+            } catch (err) { fail(err, 'The invitation could not be made'); }
+            go.disabled = false;
+        });
+        const hint = el('p', 'text-secondary text-sm',
+            'An invitation works once, for the address it names, for seven days. The address must be on the room\'s list.');
+        const noMail = el('div', 'alert alert-warning',
+            'This vault does not send email. Someone new confirms their address with a code sent to it, so only a person '
+            + 'who already has an account here with that address confirmed can join. Set up email to invite anyone else.');
+        noMail.hidden = !!R.config.mail;
+        const list = el('div', 'rooms-invitations');
+        renderInvitations(list, invitations);
+        body.replaceChildren(noMail, form, hint, shown, list);
+        if (R.room.state === 'closed') form.hidden = true;
+    }
+
+    function showLink(box, link) {
+        box.replaceChildren();
+        if (!link) return;
+        const full = link.startsWith('/') ? location.origin + link : link;
+        box.appendChild(el('p', 'text-sm', 'Copy this link and send it to them. It is shown once.'));
+        const input = el('input', 'form-control');
+        input.readOnly = true;
+        input.value = full;
+        input.setAttribute('aria-label', 'Invitation link');
+        box.appendChild(input);
+        box.appendChild(btn('btn btn-secondary btn-sm', 'Copy', () => {
+            (navigator.clipboard ? navigator.clipboard.writeText(full) : Promise.reject())
+                .then(() => done('Copied.'), () => { input.select(); });
+        }));
+    }
+
+    function renderInvitations(box, invitations) {
+        box.replaceChildren();
+        if (!invitations.length) { box.appendChild(el('p', 'text-secondary', 'No invitations yet.')); return; }
+        const table = el('table', 'table');
+        const head = el('tr');
+        ['Address', 'Role', 'State', 'Open until', ''].forEach((h) => head.appendChild(el('th', null, h)));
+        const thead = el('thead');
+        thead.appendChild(head);
+        const tbody = el('tbody');
+        invitations.forEach((inv) => {
+            const tr = el('tr');
+            tr.appendChild(el('td', null, inv.email));
+            tr.appendChild(el('td', null, roleName(inv.role)));
+            tr.appendChild(el('td', null, { open: 'Open', accepted: 'Used', revoked: 'Withdrawn', expired: 'Expired' }[inv.state] || inv.state));
+            const until = inv.expires_at && typeof parseServerTime === 'function' ? parseServerTime(inv.expires_at) : null;
+            tr.appendChild(el('td', 'text-secondary', until ? until.toLocaleString() : ''));
+            const act = el('td');
+            if (inv.state === 'open') {
+                act.appendChild(btn('btn btn-ghost btn-sm', 'Withdraw', async () => {
+                    try {
+                        await api(`/rooms/${enc(R.room.id)}/invitations/${enc(inv.id)}`, { method: 'DELETE' });
+                        renderInvitations(box, (await api(`/rooms/${enc(R.room.id)}/invitations`)).invitations || []);
+                    } catch (e) { fail(e, 'The invitation could not be withdrawn'); }
+                }, `Withdraw the invitation to ${inv.email}`));
+            }
+            tr.appendChild(act);
+            tbody.appendChild(tr);
+        });
+        table.append(thead, tbody);
+        box.appendChild(table);
+    }
+
+    // ------------------------------------------------------------------ settings (the room's admins)
+
+    async function showSettings(body) {
+        let room;
+        try { room = await api(`/rooms/${enc(R.room.id)}`); } catch (e) { fail(e, 'The room could not be read'); return; }
+        const closed = room.state === 'closed';
+
+        const name = section('Name');
+        const nameInput = el('input', 'form-control');
+        nameInput.value = room.name;
+        nameInput.setAttribute('aria-label', 'Name of the room');
+        name.append(nameInput, btn('btn btn-secondary btn-sm', 'Rename', () => patchRoom({ name: nameInput.value.trim() })));
+
+        const guests = section('Guests');
+        guests.appendChild(el('p', 'text-secondary text-sm',
+            `${room.guests} from outside now. The plan allows ${room.plan_guest_maximum === null || room.plan_guest_maximum === undefined ? 'any number' : room.plan_guest_maximum} in a room.`));
+        const max = el('input', 'form-control');
+        max.type = 'number';
+        max.min = '0';
+        max.value = room.own_guest_maximum === null || room.own_guest_maximum === undefined ? '' : String(room.own_guest_maximum);
+        max.placeholder = 'The plan\'s';
+        max.setAttribute('aria-label', 'Most guests in this room');
+        guests.append(max, btn('btn btn-secondary btn-sm', 'Save', () =>
+            patchRoom({ guest_maximum: max.value === '' ? 'plan' : parseInt(max.value, 10) })));
+
+        const allow = section('Who from outside may come in');
+        allow.appendChild(el('p', 'text-secondary text-sm',
+            'A domain lets in anyone with a confirmed address at it; an address, that one person.'));
+        const list = el('ul', 'rooms-allow');
+        (room.allow || []).forEach((entry) => {
+            const li = el('li', null, `${entry.kind === 'domain' ? 'Domain' : 'Address'}: ${entry.value}`);
+            if (!closed) li.appendChild(btn('btn btn-ghost btn-sm', 'Remove', () => removeAllow(entry), `Remove ${entry.value}`));
+            list.appendChild(li);
+        });
+        if (!(room.allow || []).length) list.appendChild(el('li', 'text-secondary', 'Nobody from outside yet.'));
+        const value = el('input', 'form-control');
+        value.placeholder = 'company.example or name@company.example';
+        value.setAttribute('aria-label', 'Domain or address to let in');
+        allow.append(list, value, btn('btn btn-secondary btn-sm', 'Let in', () => addAllow(value.value.trim())));
+
+        const factor = section('Second factor');
+        factor.appendChild(el('p', 'text-secondary text-sm',
+            'When on, only a sign-in that used a second factor reaches this room, yours too.'));
+        const label = el('label', 'rooms-inline');
+        const cb = el('input');
+        cb.type = 'checkbox';
+        cb.checked = !!room.require_second_factor;
+        cb.addEventListener('change', async () => {
+            try {
+                const out = await post(`/rooms/${enc(room.id)}/second-factor`, { required: cb.checked }, 'PUT');
+                done(out.required && out.without_factor
+                    ? `On. ${out.without_factor} of the room's people hold no second factor yet.`
+                    : (out.required ? 'On.' : 'Off.'));
+            } catch (e) { cb.checked = !cb.checked; fail(e, 'The rule could not be changed'); }
+        });
+        label.append(cb, el('span', null, 'Ask for a sign-in with a second factor'));
+        factor.appendChild(label);
+
+        body.replaceChildren(name, guests, allow, factor);
+        if (closed) body.querySelectorAll('input, button, select').forEach((n) => { n.disabled = true; });
+    }
+
+    function section(title) {
+        const box = el('section', 'card rooms-section');
+        box.appendChild(el('h3', 'rooms-section-title', title));
+        return box;
+    }
+
+    async function patchRoom(change) {
+        try {
+            await post(`/rooms/${enc(R.room.id)}`, change, 'PATCH');
+            done('Saved.');
+            await openRoom(R.room.id);
+        } catch (e) { fail(e, 'The room could not be changed'); }
+    }
+
+    async function addAllow(text) {
+        if (!text) return;
+        const kind = text.includes('@') ? 'address' : 'domain';
+        const send = async (confirmPublic) => post(`/rooms/${enc(R.room.id)}/allow`,
+            { kind, value: text, confirm_public: confirmPublic });
+        try {
+            await send(false);
+        } catch (e) {
+            if (e && e.status === 409 && kind === 'domain') {
+                const ok = await showConfirm(e.message, 'A public mail domain', null, 'Let it in anyway');
+                if (!ok) return;
+                try { await send(true); } catch (e2) { fail(e2, 'It could not be let in'); return; }
+            } else { fail(e, 'It could not be let in'); return; }
+        }
+        await openRoom(R.room.id);
+    }
+
+    async function removeAllow(entry) {
+        try {
+            const out = await api(`/rooms/${enc(R.room.id)}/allow/${enc(entry.id)}`, { method: 'DELETE' });
+            const stranded = (out && out.no_longer_allowed) || [];
+            if (stranded.length) {
+                showToast(`${stranded.length} of the room's guests no longer qualify. They stay until you remove them.`, 'info');
+            }
+            await openRoom(R.room.id);
+        } catch (e) { fail(e, 'The entry could not be removed'); }
+    }
+
+    // ------------------------------------------------------------------ an invitation's own page (/?room_invitation=)
+
+    // Bare fetch, as the account invitation's page: no session is sent but where the person chooses to join with
+    // the account this browser holds. Nothing here signs anyone in. The token stays in this function's memory.
+    async function initInviteFlow(token) {
+        if (typeof showScreen === 'function') showScreen('invite-screen');
+        const body = document.getElementById('invite-card-body');
+        if (!body) return;
+        const say = (text, kind) => body.replaceChildren(el('div', `alert alert-${kind || 'error'}`, text));
+        const call = async (path, payload, bearer) => {
+            const headers = { 'Content-Type': 'application/json' };
+            if (bearer) headers.Authorization = `Bearer ${bearer}`;
+            const res = await fetch(`${typeof API_BASE === 'string' ? API_BASE : ''}${path}`,
+                { method: 'POST', headers, body: JSON.stringify(payload), credentials: 'omit' });
+            let data = null;
+            try { data = await res.json(); } catch (_) { data = null; }
+            if (!res.ok) {
+                const err = new Error((data && typeof data.detail === 'string') ? data.detail : 'Something went wrong.');
+                err.status = res.status;
+                throw err;
+            }
+            return data;
+        };
+        let info;
+        try { info = await call('/room-invitations/look', { token }); } catch (e) {
+            say(e.status === 429 ? e.message : 'This invitation link is not valid, or it has expired.');
+            return;
+        }
+        const until = typeof parseServerTime === 'function' ? parseServerTime(info.expires_at) : null;
+        body.replaceChildren();
+        body.appendChild(el('h2', 'text-xl font-bold mb-sm', 'You are invited to a secure room'));
+        body.appendChild(el('p', 'text-secondary', `As ${info.role === 'manager' ? 'a manager' : 'a member'}, for the address ${info.email_hint}.`
+            + (until ? ` The invitation is open until ${until.toLocaleString()}.` : '')));
+
+        const status = el('div', 'rooms-invite-status');
+        status.setAttribute('role', 'status');
+        const codeBtn = btn('btn btn-secondary', 'Email me a code', async () => {
+            codeBtn.disabled = true;
+            try {
+                await call('/room-invitations/code', { token });
+                status.replaceChildren(el('div', 'alert alert-success', 'A code is on its way to that address.'));
+            } catch (e) { status.replaceChildren(el('div', 'alert alert-error', e.message)); }
+            // The server says how soon another code may be asked for (a refusal shown above).
+            codeBtn.disabled = false;
+        });
+        const code = field('Code from the email', 'text', 'one-time-code');
+        code.input.inputMode = 'numeric';
+        body.append(codeBtn, status, code.row);
+
+        const stored = (() => {
+            try { return localStorage.getItem('authToken') || sessionStorage.getItem('authToken'); } catch (_) { return null; }
+        })();
+        if (stored) {
+            const join = btn('btn btn-primary w-full mb-md', 'Join with the account signed in on this browser', async () => {
+                join.disabled = true;
+                try {
+                    await call('/room-invitations/join', { token, code: code.input.value.trim() || null }, stored);
+                    say('You are in the room.', 'success');
+                    body.appendChild(btn('btn btn-primary w-full', 'Open the vault', () => { location.href = '/'; }));
+                } catch (e) { status.replaceChildren(el('div', 'alert alert-error', e.message)); join.disabled = false; }
+            });
+            body.appendChild(join);
+            body.appendChild(el('p', 'text-secondary text-sm', 'Or make a new account for this address:'));
+        } else {
+            body.appendChild(el('p', 'text-secondary text-sm',
+                'Already have an account on this vault with that address? Sign in, then open this link again. Otherwise make one:'));
+        }
+        const user = field('Username', 'text', 'username');
+        const pass = field('Password', 'password', 'new-password');
+        const make = btn('btn btn-primary w-full', 'Make my account and join', async () => {
+            make.disabled = true;
+            try {
+                const out = await call('/room-invitations/accept', { token, code: code.input.value.trim(),
+                    username: user.input.value.trim(), password: pass.input.value });
+                body.replaceChildren(el('div', 'alert alert-success',
+                    `Your account ${out.username} is made and in the room. Sign in with its username and password.`));
+                body.appendChild(btn('btn btn-primary w-full', 'Sign in', () => { location.href = '/'; }));
+            } catch (e) { status.replaceChildren(el('div', 'alert alert-error', e.message)); make.disabled = false; }
+        });
+        body.append(user.row, pass.row, make);
+    }
+
+    function field(label, type, autocomplete) {
+        const row = el('div', 'form-group');
+        const id = `room-invite-${label.toLowerCase().replace(/[^a-z]+/g, '-')}`;
+        const l = el('label', 'form-label', label);
+        l.htmlFor = id;
+        const input = el('input', 'form-control');
+        input.type = type;
+        input.id = id;
+        input.autocomplete = autocomplete;
+        row.append(l, input);
+        return { row, input };
+    }
+
+    window.addEventListener('dockvault:signed-in', () => { start(); });
+    window.Rooms = { start, openPage, reset, initInviteFlow };
+})();

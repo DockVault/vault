@@ -95,8 +95,11 @@ def chat_config(current_user: User = Depends(get_current_user), db: Session = De
     except Exception:  # noqa: BLE001 -- the page's hint only
         settings["discovery"] = None
     from app.core import chat_presence
+    # ``channels``: whether the account reaches secure rooms' channels (app/core/rooms.py), also when the Chats page
+    # is not its (an account from outside the vault).
     return {"available": why is None, "reason": why, "settings": settings, "me": str(current_user.id),
-            "show_online": chat_presence.shows(current_user)}
+            "show_online": chat_presence.shows(current_user),
+            "channels": rooms_core.refusal(current_user) is None}
 
 
 class MyChat(BaseModel):

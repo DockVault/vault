@@ -57,7 +57,7 @@
         // An invitation-acceptance link takes precedence over any cached session: an anonymous
         // visitor opening /?invite=... must land on the accept screen, never the app shell or a
         // stale login. Set data-invite pre-paint (CSS hides login/boot, shows #invite-screen).
-        if (/[?&]invite=/.test(location.search)) {
+        if (/[?&](invite|room_invitation)=/.test(location.search)) {
             document.documentElement.setAttribute('data-invite', '1');
             return;
         }

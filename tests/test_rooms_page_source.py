@@ -1,0 +1,130 @@
+"""The secure rooms' page in source (static/js/rooms.js, its wiring in app.js, auth-boot.js, index.html, chat.js).
+
+  * the page puts text in with textContent only: no HTML is built from what the server says;
+  * an invitation's token leaves the address bar before anything is fetched, never sits in storage, and the
+    invitation's page sends a session only where the person chooses to join with the account signed in;
+  * an invitation link is the invitation page before any cached session is opened (auth-boot.js, app.js);
+  * the side menu's Rooms item stays hidden until the server answers, and the page is decided like Chats;
+  * an account from outside the vault has only Rooms in its side menu, and lands there;
+  * a channel shows in the Rooms page only, takes no attachments, and the chat of an account that reaches channels
+    only lists no conversations and sends no presence;
+  * the chat's configuration tells the page whether the account reaches channels.
+"""
+import re
+from pathlib import Path
+
+import pytest
+
+pytestmark = pytest.mark.unit
+
+ROOT = Path(__file__).resolve().parents[1]
+
+# What would turn text into markup or code. Spelled in parts: they are only searched for here.
+SINKS = tuple("".join(parts) for parts in (
+    ("inner", "HTML"), ("outer", "HTML"), ("insertAdjacent", "HTML"), ("document.", "write"),
+    ("ev", "al("), ("new ", "Function"),
+))
+
+
+def _read(*parts):
+    return (ROOT.joinpath(*parts)).read_text(encoding="utf-8")
+
+
+def _function(source, name):
+    """The body of ``function name(`` / ``async function name(`` in ``source``, by its braces."""
+    m = re.search(r"(?:async\s+)?function\s+" + re.escape(name) + r"\s*\(", source)
+    assert m, name
+    start = source.index("{", m.end())
+    depth = 0
+    for i in range(start, len(source)):
+        if source[i] == "{":
+            depth += 1
+        elif source[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return source[start:i + 1]
+    raise AssertionError(name)
+
+
+def test_the_page_builds_no_html_from_text():
+    src = _read("static", "js", "rooms.js")
+    for sink in SINKS:
+        assert sink not in src, sink
+
+
+def test_the_invitation_token_leaves_the_address_bar_first_and_is_never_stored():
+    app = _read("static", "js", "app.js")
+    i = app.index("get('room_invitation')")
+    block = app[i:i + 600]
+    assert block.index("history.replaceState") < block.index("initInviteFlow(")
+    # Before the account invitation and the reset link, and before any session is opened.
+    assert i < app.index("get('invite')") < app.index("get('reset')")
+    flow = _function(_read("static", "js", "rooms.js"), "initInviteFlow")
+    for store in ("localStorage.setItem", "sessionStorage.setItem", "document.cookie"):
+        assert store not in flow, store
+    assert "credentials: 'omit'" in flow
+    # The session goes only with the join the person chose.
+    assert flow.count(", stored)") == 1
+    join = flow[flow.index("'/room-invitations/join'"):]
+    assert join.index(", stored)") < join.index("\n")
+    for path in ("'/room-invitations/look'", "'/room-invitations/code'", "'/room-invitations/accept'"):
+        line = flow[flow.index(path):]
+        line = line[:line.index("\n")]
+        assert "stored" not in line, path
+
+
+def test_an_invitation_link_is_its_page_before_any_cached_session():
+    boot = _read("static", "js", "auth-boot.js")
+    assert "(invite|room_invitation)=" in boot
+    assert boot.index("(invite|room_invitation)=") < boot.index("localStorage.getItem('authToken')")
+
+
+def test_the_rooms_item_waits_for_the_server():
+    html = _read("static", "index.html")
+    item = re.search(r'<a [^>]*id="nav-rooms"[^>]*>', html).group(0)
+    assert 'data-section="rooms"' in item and "display:none" in item.replace(" ", "")
+    assert 'id="rooms-section"' in html and 'id="rooms-root"' in html
+    assert html.index("/static/js/chat.js") < html.index("/static/js/rooms.js")
+    app = _read("static", "js", "app.js")
+    deciding = re.search(r"navBeginDeciding\(user\.role === 'admin' \? (\[[^\]]*\]) : (\[[^\]]*\])\)", app)
+    assert deciding and all("'rooms'" in g for g in deciding.groups())
+    assert "navDecided('rooms')" in _function(_read("static", "js", "rooms.js"), "start")
+    opened = app[app.index("} else if (section === 'rooms') {"):]
+    assert "window.Rooms.openPage()" in opened[:120]
+    assert "window.Rooms.reset()" in app
+
+
+def test_someone_from_outside_has_rooms_only():
+    css = _read("static", "css", "rooms.css")
+    assert re.search(r'html\[data-guest\]\s+\.sidebar-item\[data-section\]:not\(\[data-section="rooms"\]\)\s*\{\s*'
+                     r'display:\s*none\s*!important', css)
+    app = _read("static", "js", "app.js")
+    home = _function(app, "navHome")
+    assert "data-guest" in home and "'rooms'" in home and "'dashboard'" in home
+    nav = _function(app, "navigateToSection")
+    assert "navHome()" in nav and "'dashboard'" not in nav
+    rooms = _read("static", "js", "rooms.js")
+    assert "guestShell(!!(R.config && R.config.external))" in _function(rooms, "start")
+    assert "guestShell(false)" in _function(rooms, "reset")
+
+
+def test_a_channel_stays_on_the_rooms_page():
+    chat = _read("static", "js", "chat.js")
+    put = _function(chat, "putConversation")
+    head = put[:put.index("S.conversations.findIndex")]
+    assert "S.channels.has(" in head and "return;" in head
+    assert "!!(c && c.room_id)" in chat                          # no attachments in a channel
+    assert "if (S.roomsOnly) return;" in _function(chat, "refreshListSoon")
+    assert "S.roomsOnly" in _function(chat, "heartbeat")
+    start = _function(chat, "start")
+    only = start[start.index("S.config.channels"):]
+    only = only[:only.index("return null")]
+    assert "S.roomsOnly = true" in only and "buildPage()" not in only and "loadConversations" not in only
+    assert "S.roomsOnly = false" in _function(chat, "reset")
+
+
+def test_the_chat_configuration_says_whether_channels_are_reached():
+    src = _read("app", "api", "chat_router.py")
+    body = src[src.index("def chat_config("):]
+    body = body[:body.index("\n\n\n")]
+    assert '"channels": rooms_core.refusal(current_user) is None' in body
