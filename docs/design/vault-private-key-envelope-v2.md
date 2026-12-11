@@ -161,7 +161,9 @@ The records this document names:
 |---|---|---|---|
 | `0x0101` `dv-key-p384` | the PKCS#8 (DER) P-384 private key | 1 for every account today | uses it |
 | `0x0102` `dv-key-mlkem1024-p384-cg` | the hybrid key's 32-byte seed | per `user_key_components` | keeps it |
-| `0x0c01` `dv-sig-ecdsa-p384-sha384` | the account signing key, as its own design says | per its design | keeps it |
+| `0x0c01` `dv-sig-ecdsa-p384-sha384` | the PKCS#8 (DER) P-384 signing key | the signing key's | keeps it |
+
+The signing key and its generation are those of `docs/design/vault-signed-statements-v1.md`, section 2.
 
 At least one `0x0101` record is required. The P-384 record holds the DER bytes that version 1 holds as PEM
 text: converting a version-1 envelope decodes the PEM armour and stores the bytes inside it unchanged. The
@@ -547,6 +549,7 @@ kept intact by every reader that does not know it.
 - **What a page without the version-2 reader is shown** when the server withholds an envelope from it, and the
   request header by which a client says it reads version 2: the release that serves version-2 envelopes adds
   both.
-- **The signing key record's secret**, which the signed statements design fixes.
+- **Using the signing key record.** Its secret is fixed (section 3.6); this version's reader keeps it, and a
+  reader that uses it waits for the verifier of `docs/design/vault-signed-statements-v1.md`.
 - **Live checks.** The vectors open under the reference, under Node's WebCrypto and through the shipped
   reader under Node; no browser, phone or desktop app has opened one yet.
