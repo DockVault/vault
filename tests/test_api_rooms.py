@@ -23,10 +23,14 @@ pytestmark = pytest.mark.integration
 def people(admin):
     made = []
 
-    def make(first="ada", *, role="user", domain="example.com"):
+    def make(first="ada", *, role="user", domain="example.com", may_make_rooms=True):
         name = unique(first)
         user = admin.create_user(username=name, role=role, email=f"{name}@{domain}")
         made.append(user["id"])
+        if role == "user" and may_make_rooms:
+            # Who makes rooms is an administrator's choice; by default, the people given the permission.
+            r = admin.post(f"/permissions/users/{user['id']}/grant", json={"endpoint_group": "ROOM_CREATE"})
+            assert r.status_code == 200, (r.status_code, r.text)
         c = ApiClient(BASE_URL)
         c.login(user["_username"], user["_password"])
         return c, user
@@ -369,6 +373,20 @@ def _until(check, seconds=15):
         if out or time.monotonic() > end:
             return out
         time.sleep(0.5)
+
+
+def test_only_the_people_an_administrator_chose_make_rooms(admin, people):
+    bob, bob_u = people("bob", may_make_rooms=False)
+    eve, eve_u = people("eve", role="external", domain="acme.example")
+    r = bob.post("/rooms", json={"name": "Not yet"})
+    assert r.status_code == 403 and "permission to make secure rooms" in r.json()["detail"], r.text
+    config = _ok(bob.get("/rooms/config"))
+    assert config["may_create"] is False and "permission to make secure rooms" in config["create_reason"]
+    _ok(admin.post(f"/permissions/users/{bob_u['id']}/grant", json={"endpoint_group": "ROOM_CREATE"}))
+    assert _ok(bob.get("/rooms/config"))["may_create"] is True
+    _ok(bob.post("/rooms", json={"name": "Now"}))
+    r = admin.post(f"/permissions/users/{eve_u['id']}/grant", json={"endpoint_group": "ROOM_CREATE"})
+    assert r.status_code == 409 and "cannot make rooms" in r.json()["detail"], r.text
 
 
 def test_with_the_rules_on_people_from_outside_get_nothing_outside_their_rooms(admin, people):

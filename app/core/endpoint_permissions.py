@@ -102,6 +102,16 @@ def _audit_endpoint_denial(db, user, group_name: str, reason: str) -> None:
         pass
 
 
+def guarded_in_code(group_name: str) -> str:
+    """Record that ``group_name`` is asked in a route's own code (endpoint_permission_denial), not by
+    @require_endpoint_permission: a route whose settings decide whether the group is asked at all. Called at
+    import time beside the route, so the startup contract check counts it. Returns the name."""
+    if group_name not in GRANTABLE_API_CATALOG:
+        raise ValueError(f"Unknown grantable endpoint group: {group_name}")
+    GUARDED_ENDPOINT_GROUPS.add(group_name)
+    return group_name
+
+
 def require_endpoint_permission(group_name: str):
     """Require a grantable endpoint group and all of its dependencies."""
     if group_name not in GRANTABLE_API_CATALOG:

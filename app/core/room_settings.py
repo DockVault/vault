@@ -12,8 +12,9 @@
   code; written off at a new deployment's first start.
 - ``external_sftp``: whether accounts from outside the vault may sign in over SFTP. On in code; written off at a
   new deployment's first start.
-- ``rooms_creators``: who may make a room. ``people`` (the default): the deployment's own active accounts that may
-  create vaults. ``admins``: administrators only. An external account never makes one.
+- ``rooms_creators``: who may make a room. ``granted`` (the default): administrators and the accounts an
+  administrator gives the permission to make rooms (ROOM_CREATE, on the Users page). ``people``: the deployment's own
+  active accounts that may create vaults. ``admins``: administrators only. An external account never makes one.
 
 The deployment's ceilings are PLAN_* settings a managing operator sets (app/core/config.py): PLAN_MAX_ROOMS,
 PLAN_MAX_GUESTS_PER_ROOM and PLAN_MAX_GUESTS_TOTAL (-1: no limit).
@@ -33,9 +34,10 @@ EXTERNALS_ONLY = "externals_only_through_rooms"
 EXTERNAL_TEMP = "external_temp_credentials"
 EXTERNAL_SFTP = "external_sftp"
 
+CREATORS_GRANTED = "granted"
 CREATORS_PEOPLE = "people"
 CREATORS_ADMINS = "admins"
-CREATORS_CHOICES = (CREATORS_PEOPLE, CREATORS_ADMINS)
+CREATORS_CHOICES = (CREATORS_GRANTED, CREATORS_PEOPLE, CREATORS_ADMINS)
 
 KEYS = (ENABLED, CREATORS, RETENTION_MAX, EXTERNALS_ONLY, EXTERNAL_TEMP, EXTERNAL_SFTP)
 
@@ -53,10 +55,11 @@ _spec(ENABLED, "bool", True, "Secure rooms",
       "Whether people may work with people from outside this vault in secure rooms: closed spaces with their own "
       "members, channels and files, which nobody from outside joins unless the room lets them in. Off hides the "
       "Rooms page and refuses every room request; what the rooms hold is kept.")
-_spec(CREATORS, "enum", CREATORS_PEOPLE, "Who may make a room",
-      "People: every account of this vault that may create vaults. Administrators: administrators only. Whoever "
-      "makes a room is its first admin. Accounts from outside never make one.", choices=CREATORS_CHOICES,
-      level=registry.ADVANCED)
+_spec(CREATORS, "enum", CREATORS_GRANTED, "Who may make a room",
+      "Granted: administrators, and the people an administrator gives the permission to make secure rooms (Users, "
+      "the person's permissions). People: every account of this vault that may create vaults. Administrators: "
+      "administrators only. Whoever makes a room is its first admin and may invite people from outside. Accounts "
+      "from outside never make one.", choices=CREATORS_CHOICES)
 _spec(RETENTION_MAX, "int", 0, "Keep a closed room at most",
       "How long a closed room's messages and files are kept before they are erased. A room's admins may choose "
       "less. No limit keeps a room until its admins delete it or choose a time. A legal hold keeps a room whatever "

@@ -554,6 +554,27 @@ API_CATALOG = {
             ),
         ]
     ),
+
+    # Who may make a secure room is an administrator's choice (app/core/room_settings.py, rooms_creators): on the
+    # default choice, administrators and the accounts given this. No role holds it by default. The room route asks
+    # it in code (app/core/rooms.py, creation_refusal), since the setting decides whether it is asked at all.
+    "ROOM_CREATE": FunctionalityGroup(
+        name="ROOM_CREATE",
+        display_name="Make Secure Rooms",
+        description="Make secure rooms to work with people from outside this vault, and invite them",
+        ui_section="Rooms",
+        default_for_roles=[],
+        endpoints=[
+            APIEndpoint(
+                method="POST",
+                path="/rooms",
+                function_name="create_room",
+                description="Make a secure room",
+                role_requirement=RoleRequirement.USER,
+                ui_widgets=["rooms-new-btn"]
+            ),
+        ]
+    ),
 }
 
 

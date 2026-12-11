@@ -17075,6 +17075,11 @@ def _extend_expiry(db, request, current_user, *, item, kind, id_key, owner_id, b
     _EXTEND_LONG_DAYS from now) is under the fixed step-up. Returns the details the caller records."""
     if not _may_extend(db, current_user, owner_id):
         raise HTTPException(status_code=404, detail="Not found.")
+    # Made by an account from outside that the vault now holds to its secure rooms: what it made before stays until
+    # it is removed or runs out, and is not made to last longer, whoever asks (the maker or an administrator).
+    maker = db.get(User, owner_id) if owner_id is not None else None
+    if maker is not None and rooms_core.refused_outside_rooms(maker):
+        raise HTTPException(status_code=403, detail=rooms_core.OUTSIDE_ONLY_IN_ROOMS)
     new = _parse_new_expiry(body.expires_at)
     now = datetime.utcnow()
     current = item.expires_at

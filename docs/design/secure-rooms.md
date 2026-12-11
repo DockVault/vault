@@ -29,6 +29,18 @@ vault only through its rooms: its side menu shows Rooms alone, and it lands ther
 An **overseer** is a manager marked to read every channel except the internal-only ones (for example the senior
 person of a client's side).
 
+Who may make a room is the administrators' choice (`rooms_creators`, Settings, Chat), since a room's maker
+invites people from outside:
+
+- **granted** (the default): administrators, and the people an administrator gives the permission "Make Secure
+  Rooms" (Users, the person's permissions). No role holds it by default, so on a new deployment and after an
+  upgrade only administrators make rooms until an administrator gives it to someone.
+- **people**: every account of the vault that may create vaults.
+- **admins**: administrators only.
+
+An account from outside never makes a room, and is never given the permission. A setting that cannot be read is
+taken as administrators only.
+
 Rules that hold whatever the table says:
 
 - A room always has an admin from the vault's own people. The last one cannot leave or be demoted, and an account
@@ -112,7 +124,8 @@ later work.
 - **Erasing**: the pruner erases a closed room past its keeping time (`rooms_erasure`, which the pruner's hold switch
   stops); an admin may erase a closed room at once. Its channels and messages, vaults and files, invitations, list
   and everyone but its admins are deleted. The room's row stays with its name, dates and admins. The accounts its
-  invitations made stay, holding a guest place, until an administrator deactivates them.
+  invitations made stay, holding a guest place, until an administrator deactivates them: the same person may be a
+  guest in another room, so erasing one room does not end their account.
 - **Legal holds**: a hold on any of the room's vaults, or on anyone in the room, keeps the whole room: it is neither
   erased by the pruner nor deleted by its admin (who is told why).
 
@@ -129,7 +142,8 @@ Three settings (Settings, Chat):
 With `externals_only_through_rooms` on, an account from outside is given nothing outside a room: nobody (an
 administrator neither) can reach it to grant a vault, a key or a note; it joins no group, by hand or through single
 sign-on (the department a sign-in would add is decided by the role that sign-in ends with); a department with
-someone from outside in it is granted no vault; it claims no share; it makes no public or upload link; an
+someone from outside in it is granted no vault; it claims no share; it makes no public or upload link, and a
+link or share it made before is not extended (by it or by an administrator) and its address not replaced; an
 administrator grants it no permission that reaches outside a room (making vaults, temporary credentials, the vault's
 people or record). What it held before stays until someone removes it. The defaults keep what such accounts could do
 before an upgrade, because existing deployments may rely on it; a new deployment starts closed.
@@ -141,7 +155,8 @@ only the Rooms page while `externals_only_through_rooms` is on.
 
 A room's only admin made an account from outside by an administrator is refused while the room is open (name another
 admin first). Single sign-on decides the role itself: the person follows the provider, and the vault's administrators
-are told which rooms were left without an admin, to take them over.
+are told how many rooms were left without an admin (not their names, which are sealed), to take them over
+on the Rooms page.
 
 ## 9. The record
 

@@ -112,14 +112,24 @@ def creation_refusal(db, user) -> Optional[str]:
         return why
     if is_external(user):
         return "Accounts from outside this vault cannot make rooms."
-    if rs.value(rs.CREATORS) == rs.CREATORS_ADMINS:
-        from app.core.admin_power import acts_as_admin
-        if not acts_as_admin(user):
-            return "Only administrators may make rooms on this vault."
-        return None
     from app.core.endpoint_permissions import endpoint_permission_denial
-    if endpoint_permission_denial(db, user, "VAULT_CREATE") is not None:
-        return "This account may not make rooms."
+    try:
+        who = rs.value(rs.CREATORS)
+    except Exception:  # noqa: BLE001 -- unreadable: the narrowest choice
+        who = rs.CREATORS_ADMINS
+    if who == rs.CREATORS_PEOPLE:
+        if endpoint_permission_denial(db, user, "VAULT_CREATE") is not None:
+            return "This account may not make rooms."
+        return None
+    if who == rs.CREATORS_GRANTED:
+        # An administrator passes (endpoint_permission_denial); anyone else holds the permission an administrator
+        # gave. A temporary credential never reaches here (refusal above).
+        if endpoint_permission_denial(db, user, "ROOM_CREATE") is not None:
+            return "An administrator has not given this account the permission to make secure rooms."
+        return None
+    from app.core.admin_power import acts_as_admin
+    if not acts_as_admin(user):
+        return "Only administrators may make rooms on this vault."
     return None
 
 
@@ -1940,6 +1950,8 @@ def grant_refusal(user, group: str) -> Optional[str]:
     """Why ``group`` may not be granted to ``user`` (an administrator's grant), or None."""
     if group in OUTSIDE_ROOM_GROUPS and refused_outside_rooms(user):
         return OUTSIDE_ONLY_IN_ROOMS
+    if group == "ROOM_CREATE" and is_external(user):
+        return "Accounts from outside this vault cannot make rooms."
     if group in ("TEMP_CREDS_MANAGE", "TEMP_CREDS_VIEW"):
         return temp_credentials_refusal(user)
     return None

@@ -39,10 +39,14 @@ def _ok(r, code=200):
 def people(admin):
     made = []
 
-    def make(first="ada", *, role="user", domain="example.com"):
+    def make(first="ada", *, role="user", domain="example.com", may_make_rooms=True):
         name = unique(first)
         user = admin.create_user(username=name, role=role, email=f"{name}@{domain}")
         made.append(user["id"])
+        if role == "user" and may_make_rooms:
+            # Who makes rooms is an administrator's choice; by default, the people given the permission.
+            r = admin.post(f"/permissions/users/{user['id']}/grant", json={"endpoint_group": "ROOM_CREATE"})
+            assert r.status_code == 200, (r.status_code, r.text)
         c = ApiClient(BASE_URL)
         c.login(user["_username"], user["_password"])
         return c, user

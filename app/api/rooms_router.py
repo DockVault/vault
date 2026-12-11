@@ -15,6 +15,7 @@ from app.api.user_management_api import get_current_user
 from app.core import room_settings as rs
 from app.core import rooms
 from app.core.database import get_db
+from app.core.endpoint_permissions import guarded_in_code
 from app.core.models import User
 
 router = APIRouter(tags=["Rooms"])
@@ -122,6 +123,10 @@ def list_rooms(current_user: User = Depends(get_current_user), db: Session = Dep
 
 class NewRoom(BaseModel):
     name: str = Field(..., max_length=2000)
+
+
+# Asked in rooms.creation_refusal when the vault's choice of who makes rooms is "granted".
+ROOM_CREATE = guarded_in_code("ROOM_CREATE")
 
 
 @router.post("/rooms")

@@ -120,17 +120,42 @@ def test_turned_off_a_temporary_credential_and_an_inactive_account_are_refused(p
 
 def test_who_may_make_a_room(place, monkeypatch):
     w = place
+    granted = "An administrator has not given this account the permission to make secure rooms."
     with w.factory() as db:
         assert _status(R.create, db, _me(db, w.eve), "x") == (
             403, "Accounts from outside this vault cannot make rooms.")
-        w.denied.add("VAULT_CREATE")
+        # The default: the people an administrator gave the permission (an administrator passes the same ask).
+        w.denied.add("ROOM_CREATE")
+        assert _status(R.create, db, _me(db, w.bob), "x") == (403, granted)
+        w.denied = {"VAULT_CREATE"}
+        assert R.create(db, _me(db, w.bob), "granted") is not None          # creating vaults is not the ask
+        w.values[rs.CREATORS] = rs.CREATORS_PEOPLE
         assert _status(R.create, db, _me(db, w.bob), "x") == (403, "This account may not make rooms.")
+        w.denied = {"ROOM_CREATE"}
+        assert R.create(db, _me(db, w.bob), "people") is not None
         w.denied.clear()
         w.values[rs.CREATORS] = rs.CREATORS_ADMINS
         from app.core import admin_power
         monkeypatch.setattr(admin_power, "acts_as_admin", lambda user: user.username == "ada")
         assert _status(R.create, db, _me(db, w.bob), "x") == (403, "Only administrators may make rooms on this vault.")
         assert R.create(db, _me(db, w.ada), "x") is not None
+        # A setting that cannot be read: administrators only.
+        w.values.pop(rs.CREATORS)
+        monkeypatch.setattr(rs, "value", lambda key: (_ for _ in ()).throw(RuntimeError("unreadable"))
+                            if key == rs.CREATORS else w.values.get(key, True))
+        assert _status(R.create, db, _me(db, w.bob), "x") == (403, "Only administrators may make rooms on this vault.")
+
+
+def test_the_permission_to_make_rooms_is_guarded_and_given_to_no_role():
+    import importlib
+    from app.core import api_catalog, endpoint_permissions as ep
+    importlib.import_module("app.api.rooms_router")                   # the route's module registers the guard
+    group = api_catalog.GRANTABLE_API_CATALOG["ROOM_CREATE"]
+    assert group.default_for_roles == [] and group.dependencies == []
+    assert "ROOM_CREATE" in ep.GUARDED_ENDPOINT_GROUPS
+    assert reg.spec_for(rs.CREATORS).default == rs.CREATORS_GRANTED
+    with pytest.raises(ValueError):
+        ep.guarded_in_code("NO_SUCH_GROUP")
 
 
 def test_the_maker_is_its_admin_and_the_name_is_sealed(place):
@@ -1928,6 +1953,46 @@ def test_people_from_outside_make_no_public_or_upload_link_while_rooms_are_the_o
         assert "_refuse_without_public_links(db, current_user)" in src[start:src.index("\n@app.", start)]
 
 
+@pytest.mark.parametrize("only_rooms", [True, False])
+def test_what_someone_held_to_rooms_made_is_not_made_to_last_longer(deal, monkeypatch, only_rooms):
+    """A share, a note, file or upload link: every extension passes _extend_expiry, which refuses when the maker is held
+    to the rooms, whether the maker or an administrator asks."""
+    import importlib
+    from types import SimpleNamespace
+    from fastapi import HTTPException
+    api = importlib.import_module("app.api.api_server")
+    w = deal
+    monkeypatch.setattr(R, "externals_only_through_rooms", lambda: only_rooms)
+    monkeypatch.setattr(api, "acts_as_admin", lambda user: user.username.startswith("ada"))
+    later = (datetime.utcnow() + timedelta(days=2)).replace(microsecond=0)
+
+    def extend(caller, maker):
+        item = SimpleNamespace(id=uuid.uuid4(), expires_at=datetime.utcnow() + timedelta(days=1))
+        with w.factory() as db:
+            api._extend_expiry(db, None, _me(db, caller), item=item, kind="public link", id_key="link_id",
+                               owner_id=maker, body=SimpleNamespace(expires_at=later.isoformat()), ceiling=None)
+        return item.expires_at
+
+    for caller in (w.eve, w.ada):                                      # the maker, or an administrator
+        if only_rooms:
+            with pytest.raises(HTTPException) as refused:
+                extend(caller, w.eve)
+            assert refused.value.status_code == 403 and refused.value.detail == R.OUTSIDE_ONLY_IN_ROOMS
+        else:
+            assert extend(caller, w.eve) == later
+    assert extend(w.bob, w.bob) == later                               # one of the vault's own: always
+    with w.factory() as db:                                            # an account a room made: always held
+        db.get(m.User, w.eve).room_guest = True
+        db.commit()
+    with pytest.raises(HTTPException):
+        extend(w.ada, w.eve)
+    src = open(api.__file__, encoding="utf-8").read()
+    for route in ("async def extend_share(", "async def extend_public_link(", "async def extend_note_link(",
+                  "async def extend_receiver("):
+        start = src.index(route)
+        assert "_extend_expiry(db, request, current_user," in src[start:src.index("\n@app.", start)]
+
+
 def test_an_administrator_grants_no_way_out_of_the_rooms_to_people_from_outside(deal, monkeypatch):
     w = deal
     with w.factory() as db:
@@ -1939,6 +2004,9 @@ def test_an_administrator_grants_no_way_out_of_the_rooms_to_people_from_outside(
         assert R.grant_refusal(eve, "FILE_DOWNLOAD") is None         # within the rooms' own vaults
         monkeypatch.setattr(R, "externals_only_through_rooms", lambda: False)
         assert R.grant_refusal(eve, "VAULT_CREATE") is None           # the rule off: as before
+        # Making rooms is never given to someone from outside, whatever the rule says.
+        assert R.grant_refusal(eve, "ROOM_CREATE") == "Accounts from outside this vault cannot make rooms."
+        assert R.grant_refusal(bob, "ROOM_CREATE") is None
         w.values[rs.EXTERNAL_TEMP] = False
         assert R.grant_refusal(eve, "TEMP_CREDS_MANAGE") == R.NO_TEMP_FOR_OUTSIDE
         w.values[rs.EXTERNAL_TEMP] = True

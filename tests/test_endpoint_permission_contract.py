@@ -28,7 +28,7 @@ def _guarded_group_names():
             if (
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Name)
-                and node.func.id == "require_endpoint_permission"
+                and node.func.id in ("require_endpoint_permission", "guarded_in_code")
                 and node.args
                 and isinstance(node.args[0], ast.Constant)
                 and isinstance(node.args[0].value, str)
