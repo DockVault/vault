@@ -274,6 +274,8 @@ _IDENTIFIER_KEYS = (
     # a detection marked expected (app/core/tripwire_expected.py): the entry it matched, or the entry an administrator
     # added or removed, and whether it had expired when removed
     "expected_entry", "entry_id", "expired",
+    # the weekly summary of the detectors (app/core/tripwire_digest.py): the start and the end of its week
+    "since", "until",
 )
 
 DETAIL_KEYS: Dict[str, str] = {key: IDENTIFIER for key in _IDENTIFIER_KEYS}
@@ -321,6 +323,12 @@ DETAIL_KEYS.update({
     "counts": NESTED,
     "counts.*": COUNT,
     "evidence_refused": COUNT,
+    # the weekly summary of the detectors: for each detector by its id, its alerts, its detections marked expected,
+    # its self-tests, and its entries marked expected in force
+    "detections": NESTED, "detections.*": COUNT,
+    "expected_detections": NESTED, "expected_detections.*": COUNT,
+    "self_tests": NESTED, "self_tests.*": COUNT,
+    "expected_entries": NESTED, "expected_entries.*": COUNT,
 })
 
 

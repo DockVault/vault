@@ -461,6 +461,9 @@ ACTIONS: Tuple[AuditAction, ...] = (
     AuditAction("tripwire_expected", "security", "Detection marked expected", "info", automatic=True),
     AuditAction("tripwire_expected_added", "security", "Detection marked expected by an administrator", "warning"),
     AuditAction("tripwire_expected_removed", "security", "Expected detection removed", "notice"),
+    # The weekly summary of the detectors (app/core/tripwire_digest.py), written by the server: the week, and for each
+    # detector its alerts, its detections marked expected, its self-tests and its entries marked expected in force.
+    AuditAction("tripwire_digest", "security", "Weekly detection summary", "info", automatic=True),
 
     # Compliance access: the auditor right, cases, what an auditor opens in one, legal holds, names revealed
     # outside a case, and the owner's notice. Rows carry ids, never names or the case's free text (which is

@@ -374,6 +374,7 @@ link.
 | How people sign in **New in 0.36.0** | Every active administrator | What changed in the passkey or single sign-on settings, the provider and the usernames of the accounts concerned where there are some, when and by whom. It cannot be switched off. |
 | Security detection **New in 0.38.0** | Every active administrator, when a detection raises a new alert (at most one for a detector and a severity every five minutes from each of the vault's processes) | The detector, how severe, what an alert from it usually means, and of what it saw only a decoy's id, the method, the route template, the status, an event's name and a count; never a decoy's value, a client address or an account. Its wording is fixed and it cannot be switched off. |
 | What the detectors do **New in 0.38.0** | Every active administrator | Which detector's mode changed, from what to what (off or observe), when and by whom (an administrator's username). It cannot be switched off. |
+| Weekly detection summary **New in 0.38.0** | Every active administrator, once a week when a detector fired or was tested in it | For each of the vault's detectors: what it does (off or observe), how many alerts it raised, how many of its detections were marked expected, how many self-tests it ran, and how many entries marked expected for it are in force; never an account, an address or a decoy's value. Its wording is fixed and it cannot be switched off. |
 | Where the administration can be reached from **New in 0.37.0** | Every active administrator | What changed in the networks or host names the administration can be reached from (the lists before and after, which can hold an administrator's own address), when and by whom (an administrator's username, or the server's operator), and how the operator undoes it from the host. It cannot be switched off. |
 | Account invitation | The invitee | The invitation link and their username. |
 | Account changed by an administrator **New in 0.33.0** | The person; for an email change, the **old** address | What changed (for an email change, the old address and the new one masked, as n***@example.com; an SSH key's name and fingerprint), when, and the administrator's username. **New in 0.34.0:** also that their password was reset when they were made an administrator, because someone else had set it. **New in 0.36.0:** a passkey's name when an administrator removes one; the address an administrator confirmed. It cannot be switched off. |
@@ -909,3 +910,10 @@ Detection:
   can list them, with the reason and the maker's username. A detection that matches one is recorded as
   `tripwire_expected` (security, by the server), with the fields above and the entry's id, and raises no alert and no
   email.
+- Once a week the pruner records a summary of the detectors as `tripwire_digest` (security, by the server): the
+  week (`since`, `until`) and, for each detector by its id, its alerts (`detections`), its detections marked
+  expected (`expected_detections`), its self-tests (`self_tests`) and its entries marked expected in force
+  (`expected_entries`): counts only.
+- Emails (see [Email](#email)): "Weekly detection summary", to every active administrator, once a week when a
+  detector fired or was tested in it: the same counts, with what each detector does. Its wording is fixed and it
+  cannot be switched off.

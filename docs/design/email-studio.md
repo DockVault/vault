@@ -150,7 +150,8 @@ categories:
   flow the user asked for, so it is always on and cannot be switched off. Its built-in body carries a
   required dynamic token (`{{action.code}}` or `{{action.link}}`).
 - **Locked** (`compliance_access_notice`, `vault_access_notice`, `encryption_key_release_code`,
-  `encryption_key_notice`, `sso_freshness_warning`, `tripwire_alert`; the category `locked` in
+  `encryption_key_notice`, `sso_freshness_warning`, `tripwire_alert`, `tripwire_digest`; the category
+  `locked` in
   `email_actions.py`): always on, and always the built-in subject and body, through the default sending
   profile. No default template is made for one;
   a template bound to one (a row from before, or a direct database write) is ignored, and so is its
@@ -159,7 +160,8 @@ categories:
   softened or emptied by an administrator; the encryption-key emails carry what concerns a person's
   encryption key, the code that releases it above all, and administrators are who that code guards
   against (docs/design/vault-zk-key-proof-v1.md, §13.2). The email that a detection fired
-  (`app/core/tripwire.py`) must not be muted or emptied by the people whose actions a detection may concern.
+  (`app/core/tripwire.py`), and the weekly summary of the detectors (`app/core/tripwire_digest.py`), must not be
+  muted or emptied by the people whose actions a detection may concern.
 - **Optional** (`account_welcome`, `login_alert`, `share_created`, `vault_member_added`,
   `temp_credential_issued`): courtesy notices. Each is **off by default** and an admin turns it on
   per action — but only once a template is bound (§7.2).

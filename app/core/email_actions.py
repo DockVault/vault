@@ -435,6 +435,21 @@ DEFAULT_TEMPLATES: dict[str, dict] = {
             "<p><small>Sent by {{vault.name}}.</small></p>"
         ),
     },
+    "tripwire_digest": {
+        "name": "Weekly detection summary",
+        "subject": "The week's detections on {{vault.name}}",
+        "body_html": (
+            "<h2>The week's detections</h2>"
+            "<p>Hi {{user.username}},</p>"
+            "<p>How often each of the detectors of {{vault.name}} fired in the week, by detector:</p>"
+            "<p>{{action.change}}</p>"
+            "<p>The week: {{action.when}}</p>"
+            "<p>Each detection is on the Activity page, and each alert in the security alerts. This summary is sent "
+            "once a week, when a detector fired or was tested.</p>"
+            "<hr>"
+            "<p><small>Sent by {{vault.name}}.</small></p>"
+        ),
+    },
 }
 
 # (key, name, description, category) for each cataloged action. Subject/body come from DEFAULT_TEMPLATES
@@ -538,6 +553,11 @@ _ACTION_META: tuple[tuple[str, str, str, str], ...] = (
      "detector, how severe it is, what it usually means, and the route, method and status it saw; never a decoy's "
      "value or a client address. At most one for a detector and a severity every few minutes. Its wording is "
      "fixed: it cannot be changed or turned off.", LOCKED),
+    ("tripwire_digest", "Weekly detection summary",
+     "Sent to every administrator once a week when a detector fired or was tested in it -- for each detector, what it "
+     "does (off or observe), its alerts, its detections marked expected, its self-tests and its entries marked "
+     "expected in force; never an account, an address or a decoy's value. Its wording is fixed: it cannot be "
+     "changed or turned off.", LOCKED),
 )
 
 ACTION_CATALOG: tuple[dict, ...] = tuple(

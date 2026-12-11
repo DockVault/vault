@@ -400,7 +400,7 @@ def test_each_email_0_38_0_added_has_its_row_marked_new_in_it():
 
     added = ({a["key"] for a in ACTION_CATALOG} - _EMAILS_IN_0_35_2 - _EMAILS_ADDED_IN_0_36_0
              - _EMAILS_ADDED_IN_0_37_0)
-    assert added >= {"tripwire_alert"}, added
+    assert added >= {"tripwire_alert", "tripwire_digest"}, added
     _emails_added_in("0.38.0", added)
 
 

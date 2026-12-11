@@ -637,6 +637,14 @@ def prune_tripwire_expected(p: Pass) -> JobResult:
     return tripwire_expected.prune(p)
 
 
+def send_tripwire_digest(p: Pass) -> JobResult:
+    """The weekly summary of the detectors (app/core/tripwire_digest.py): recorded as an audit row once a week, and
+    emailed to every active administrator when the week had anything to tell. Deletes nothing."""
+    from app.core import tripwire_digest
+    tripwire_digest.run(p)
+    return JobResult()
+
+
 JOBS: list[Job] = [
     # First: cheap, and a pass whose time runs out on a long job later never leaves it out.
     Job("rollback_markers", "The rows that stop an earlier release while this one holds state it would open again",
@@ -672,6 +680,8 @@ JOBS: list[Job] = [
     Job("audit_logs", "Audit rows", prune_audit_logs, held=True),
     Job("audit_archive", "Audit days moved into compressed daily blocks", archive_audit_rows),
     Job("tripwire_expected", "Detections marked expected whose entry expired 30 days ago", prune_tripwire_expected),
+    Job("tripwire_digest", "The weekly summary of the detectors, to every active administrator",
+        send_tripwire_digest),
 ]
 
 
