@@ -478,9 +478,34 @@ def test_the_container_output_text_says_what_the_compose_files_do():
         assert 'max-size: "${DOCKER_LOG_MAX_SIZE:-10m}"' in body and 'max-file: "${DOCKER_LOG_MAX_FILE:-5}"' in body
         assert "driver: json-file" in body, compose
     assert "DOCKER_LOG_MAX_FILE files (5 by default) of DOCKER_LOG_MAX_SIZE (10m by default)" in text
+    assert ("Only installs whose compose files come from 0.34.0 or later get it: set up from such a release, or "
+            "updated after updating the checkout (git pull, or git fetch --tags and git checkout vX.Y.Z for the "
+            "release you move to).") in text
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     assert "\n## Container logs\n" in readme and "journald" in readme.split("## Container logs", 1)[1]
     assert "(README, Container logs)" in text
+
+
+def test_no_text_names_a_release_to_check_out_and_every_copy_on_the_line_is_the_one_kept_here():
+    """An install that upgrades through 0.34.0 now moves on to a newer release, whose conditions the tool of a
+    0.34.0 checkout does not know, so no text says to check out v0.34.0 (or any fixed release): each says to check
+    out the release moved to, as the README does. The edges into the 0.34 line carry each text as it is kept here,
+    the edge that skips into a later release of the line too (only the edges into 0.34.0 are checked above)."""
+    fixed_release = re.compile(r"git checkout v\d")
+    for cid, text in rc.SUMMARY.items():
+        assert not fixed_release.search(text), cid
+    matrix = _matrix()
+    copies = 0
+    for edge in matrix["edges"]:
+        if not edge["to"].startswith("0.34."):
+            continue
+        for condition in edge.get("conditions", []):
+            if condition["id"] in rc.SUMMARY:
+                assert condition["summary"] == rc.SUMMARY[condition["id"]], (edge["from"], edge["to"],
+                                                                             condition["id"])
+                copies += 1
+    if rc.INTO in matrix["versions"]:
+        assert copies >= len(rc.CONDITIONS)
 
 
 def test_the_free_space_text_says_what_the_floor_and_the_tool_do():
@@ -505,8 +530,8 @@ def test_the_free_space_text_says_what_the_floor_and_the_tool_do():
     # the README say to update the checkout first, and how to check by hand: the volume the tool reads, where the
     # compose files mount it, in the containers they name.
     assert ("python dockvault.py update checks the volume before the upgrade only when the tool itself is 0.34.0 or "
-            "later (update the checkout first: git pull, or git fetch --tags and git checkout v0.34.0; an older tool "
-            "does not check).") in text
+            "later (update the checkout first: git pull, or git fetch --tags and git checkout vX.Y.Z for the release "
+            "you move to; an older tool does not check).") in text
     assert ("To check by hand: docker exec vault df -h /app/storage (the container is vault-api in the split layout "
             "and the local trial) shows the volume's Size and Available, and Available must be more than the floor "
             "its Size gives.") in text
