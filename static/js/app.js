@@ -1159,7 +1159,7 @@ async function _apiRequestNow(endpoint, options = {}) {
             }
             // A form's refusal of one value names it: the caller draws the sentence under that field.
             if (detail && typeof detail === 'object' && typeof detail.field === 'string') err.field = detail.field;
-            // A deletion an open compliance case holds: what the administrator may do instead (offerDisableInstead).
+            // A deletion a compliance case refuses: what the administrator may do instead (offerDisableInstead).
             if (data && data.held_by_case && typeof data.held_by_case === 'object') err.heldByCase = data.held_by_case;
             throw err;
         }
@@ -10022,7 +10022,8 @@ async function deleteUser(userId, username) {
     }
 }
 
-// A deletion refused because an open compliance case holds the person: the refusal in the server's words and, when
+// A deletion refused because a compliance case keeps the account (an open case or a legal hold holds the person, they
+// are a case's auditor, or a released hold keeps them until its purge): the refusal in the server's words and, when
 // the server says this administrator may disable the account (held_by_case.may_disable), a "Disable instead" button
 // that turns the account off as its edit does (PATCH /users/{id}, is_active false), with that request's own checks
 // and confirmation of identity. Without that, the refusal alone. Returns whether the account was disabled.

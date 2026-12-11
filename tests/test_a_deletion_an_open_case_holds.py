@@ -10,8 +10,9 @@ a case does not concern), ``cases``: each one's id and number. To one a case con
 vault they own) the sentence says that an open case holds the person, and the answer says nothing else of the case:
 not its number, id or status, whom else it names, or which vaults it covers.
 
-A case's auditor's account, and one a released hold keeps until its purge, are refused as before with no such keys
-(no open case holds them); their sentences name the case only to an administrator who may read it.
+A case keeps the account of its auditor, and of a custodian a released hold keeps until its purge, beyond an open
+case's hold: those refusals carry the same keys, ``may_disable`` under the same rules and ``cases`` only for a reader,
+and their sentences name the case (and the date of its purge) only to an administrator who may read it.
 tests/test_users_page_disable_instead.py runs the Users page's side; tests/test_deleting_a_case_auditor.py and
 tests/test_hold_refusals.py the sentences as a reader is told them.
 """
@@ -127,11 +128,13 @@ def _answer(exc) -> dict:
     return json.loads(response.body)
 
 
-def _nothing_of(answer: dict, case, *more):
+def _nothing_of(answer: dict, case, *more, but=()):
+    """Nothing of ``case`` in the answer, nor ``more``; ``but``: words the sentence says anyway (the person's name)."""
     text = json.dumps(answer)
     for word in (case.number, str(case.id), case.status, "bea", VAULT_NAME, OTHER_VAULT_NAME, "root", "olga",
                  "litigation") + more:
-        assert word not in text, (word, text)
+        if word not in but:
+            assert word not in text, (word, text)
 
 
 # --------------------------------------------------------------------------- an open case about the person
@@ -194,21 +197,30 @@ def _posted(w, path, monkeypatch):
     return start["status"], json.loads(body)
 
 
+@pytest.mark.parametrize("kind", ["open_case", "auditor", "released_hold"])
 @pytest.mark.parametrize("reader", [True, False], ids=["reader", "concerned"])
-def test_the_server_answers_with_the_keys_as_its_handler_writes_them(world, monkeypatch, reader):
+def test_the_server_answers_with_the_keys_as_its_handler_writes_them(world, monkeypatch, reader, kind):
     """The answer through the server itself, not only its handler called alone: the route's checks (its permission,
-    its step-up) let the refusal through as it was raised. Mutation: the extra keys dropped from the answer: caught."""
+    its step-up) let the refusal through as it was raised; for an open case about the person, a case's auditor and a
+    custodian a released hold keeps alike. Mutation: the extra keys dropped from the answer: caught."""
     cy = _user(world.db, "cy")
     concern = {} if reader else _concerning_root(world, "named")
-    case = _case(world, "C-2026-0053", "active", about=[(cy, "named")] + concern.get("about", []))
-    status, answer = _posted(world, f"/users/{cy.id}/delete", monkeypatch)
+    if kind == "open_case":
+        case = _case(world, "C-2026-0053", "active", about=[(cy, "named")] + concern.get("about", []))
+    elif kind == "auditor":
+        case = _case(world, "C-2026-0053", "closed", about=concern.get("about", []))
+    else:
+        case = _case(world, "C-2026-0053", "closed", about=[(cy, "custodian")] + concern.get("about", []))
+        _released_and_waiting(world, case)
+    target = world.bea if kind == "auditor" else cy
+    status, answer = _posted(world, f"/users/{target.id}/delete", monkeypatch)
     world.db.expire_all()
-    assert world.db.get(m.User, cy.id) is not None, "nothing was deleted"
+    assert world.db.get(m.User, target.id) is not None, "nothing was deleted"
     held = {"may_disable": True, **({"cases": [{"id": str(case.id), "number": "C-2026-0053"}]} if reader else {})}
     assert status == 409 and answer["reason"] == "held_by_case" and answer["held_by_case"] == held, answer
     assert set(answer) == {"detail", "reason", "held_by_case"}, answer
     if not reader:
-        _nothing_of(answer, case)
+        _nothing_of(answer, case, but=("bea",) if kind == "auditor" else ())
 
 
 def test_a_pending_case_without_a_number_is_named_to_a_reader_as_one_waiting(world):
@@ -288,15 +300,36 @@ def test_one_who_may_not_administer_the_account_is_not_offered_to_disable_it(wor
     assert S._may_disable_instead(world.db, world.root, world.root) is False, "never one's own account"
 
 
-# --------------------------------------------------------------------------- refusals that are not an open case's hold
+# --------------------------------------------------------------------------- a case's auditor, a released hold
 
-def test_a_case_auditors_account_is_refused_as_before_with_the_case_named_only_to_a_reader(world):
+@pytest.mark.parametrize("status", ["active", "closed"])
+def test_a_case_auditors_account_is_offered_to_be_disabled_and_a_reader_is_told_the_case(world, status):
+    """Mutation: the keys left out of the auditor's refusal (a plain 409, as before): caught."""
+    case = _case(world, "C-2026-0054", status)
+    refused = _refused(world, world.bea)
+    expected = host_accounts.AN_AUDITOR.format(name="bea", case="compliance case C-2026-0054")
+    assert refused.status_code == 409 and refused.detail == expected
+    assert _answer(refused) == {"detail": expected, "reason": "held_by_case", "held_by_case": {
+        "may_disable": True, "cases": [{"id": str(case.id), "number": "C-2026-0054"}]}}
+
+
+def test_a_case_auditors_account_is_offered_to_be_disabled_with_nothing_of_the_case_to_one_it_concerns(world):
     case = _case(world, "C-2026-0049", "closed", about=[(world.root, "named")])
     refused = _refused(world, world.bea)
-    assert type(refused) is HTTPException and refused.status_code == 409
+    assert refused.status_code == 409
     assert refused.detail == ("bea is the auditor of a compliance case: an auditor's account is kept with the "
                               "records of its cases. Nothing was deleted.")
-    assert case.number not in refused.detail
+    answer = _answer(refused)
+    assert answer == {"detail": refused.detail, "reason": "held_by_case", "held_by_case": {"may_disable": True}}
+    _nothing_of(answer, case, but=("bea",))
+
+
+def test_a_case_auditors_account_already_disabled_is_not_offered_to_be_disabled(world):
+    """The same rules as for a person an open case holds (_may_disable_instead)."""
+    _case(world, "C-2026-0055", "closed")
+    world.bea.is_active = False
+    world.db.commit()
+    assert _answer(_refused(world, world.bea))["held_by_case"]["may_disable"] is False
 
 
 def _released_and_waiting(w, case):
@@ -307,32 +340,35 @@ def _released_and_waiting(w, case):
     w.db.commit()
 
 
-def test_a_custodian_a_released_hold_keeps_until_its_purge_is_refused_as_before(world):
+def test_a_custodian_a_released_hold_keeps_until_its_purge_is_offered_to_be_disabled_and_a_reader_told_the_case(
+        world):
+    """Mutation: the keys left out of a released hold's refusal (a plain 409, as before): caught."""
     cy = _user(world.db, "cy")
     case = _case(world, "C-2026-0050", "closed", about=[(cy, "custodian")])
     _released_and_waiting(world, case)
     refused = _refused(world, cy)
-    assert type(refused) is HTTPException
     assert refused.detail.startswith("This person is the custodian of case C-2026-0050, whose legal hold kept")
     assert refused.detail.endswith("the account cannot be deleted until they are purged after 2026-11-11.")
+    assert _answer(refused) == {"detail": refused.detail, "reason": "held_by_case", "held_by_case": {
+        "may_disable": True, "cases": [{"id": str(case.id), "number": "C-2026-0050"}]}}
 
 
 @pytest.mark.parametrize("how", ["named", "owner"])
 def test_a_custodian_a_released_hold_keeps_is_refused_without_the_case_to_an_administrator_it_concerns(world, how):
-    """The same refusal to an administrator the case concerns: neither the case nor the date of its purge is named.
-    Mutations: the waiting cases named whoever asks (hold_refusals.account_text, ``waiting`` taken whatever
-    ``named`` is), or the date said whoever asks: caught."""
+    """The same refusal to an administrator the case concerns: neither the case nor the date of its purge is named,
+    and the account may be disabled instead. Mutations: the waiting cases named whoever asks
+    (hold_refusals.account_text, ``waiting`` taken whatever ``named`` is), or the date said whoever asks: caught."""
     cy = _user(world.db, "cy")
     concern = _concerning_root(world, how)
     case = _case(world, "C-2026-0052", "closed", about=[(cy, "custodian")] + concern.get("about", []),
                  vaults=concern.get("vaults", []))
     _released_and_waiting(world, case)
     refused = _refused(world, cy)
-    assert type(refused) is HTTPException and refused.status_code == 409
+    assert refused.status_code == 409
     assert refused.detail == ("This person is the custodian of a case, whose legal hold kept files, folders or names "
                               "that wait for their purge: the account cannot be deleted until they are purged.")
     answer = _answer(refused)
-    assert answer == {"detail": refused.detail}
+    assert answer == {"detail": refused.detail, "reason": "held_by_case", "held_by_case": {"may_disable": True}}
     _nothing_of(answer, case, "2026-11-11", "purged after")
 
 

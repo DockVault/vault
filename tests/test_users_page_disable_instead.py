@@ -1,5 +1,7 @@
-"""The Users page, when an administrator's deletion of a person is refused because an open compliance case holds
-them (409, ``reason``: held_by_case; app/api/api_server.py delete_user): the refusal in the server's words and, when
+"""The Users page, when an administrator's deletion of a person is refused because a compliance case keeps the
+account (409, ``reason``: held_by_case; app/api/api_server.py delete_user: an open case or a legal hold holds the
+person, they are a case's auditor, or a released hold keeps them until its purge): the refusal in the server's words
+and, when
 the answer says this administrator may disable the account (``held_by_case.may_disable``), a "Disable instead"
 button. The button turns the account off as the account's edit does (PATCH /users/{id} with is_active false, that
 route's own checks and confirmation of identity, through apiRequest), and the list is read again, the person shown
@@ -178,3 +180,79 @@ out(seen);
     assert got == [["Refused.", 409, "held_by_case", {"may_disable": True}],
                    ["Refused.", 409, "held_by_case", {"may_disable": False}],
                    ["Refused.", 409, None, None]]
+
+
+# --------------------------------------------------------------------------- from the answer to the button
+
+# A case keeps the account of its auditor, and of a custodian a released hold keeps until its purge, beyond an open
+# case's hold: the server answers those as it answers an open case's, and the page offers the same button.
+KEPT = {
+    "auditor": ("bea is the auditor of a compliance case: an auditor's account is kept with the records of its "
+                "cases. Nothing was deleted."),
+    "released_hold": ("This person is the custodian of a case, whose legal hold kept files, folders or names that "
+                      "wait for their purge: the account cannot be deleted until they are purged."),
+    "open_case": ("bea or a vault bea owns is in an open compliance case: the account cannot be deleted while the "
+                  "case is open. Nothing was deleted."),
+}
+
+CHAIN = r"""
+var authToken = 'token-1', _sessionsEnded = 0;
+const API_BASE = '/api';
+const asked = [], confirms = [], toasts = [], served = {};
+let listed = 0;
+global.fetch = async (url, options) => {
+    const method = (options || {}).method || 'GET';
+    asked.push({ path: url, method, body: (options || {}).body ? JSON.parse(options.body) : null });
+    const answer = served[method + ' ' + url] || { status: 200, body: {} };
+    return {
+        status: answer.status, ok: answer.status < 300, statusText: 'Conflict',
+        headers: { get: (name) => (name.toLowerCase() === 'content-type' ? 'application/json' : null) },
+        text: async () => JSON.stringify(answer.body),
+    };
+};
+const showConfirm = async (message, title, input, label) => {
+    confirms.push({ message, title, label: label || null });
+    return true;
+};
+const showSuccess = (m) => toasts.push(['success', m]);
+const showError = (m) => toasts.push(['error', m]);
+const showWarning = (m) => toasts.push(['warning', m]);
+const loadUsers = async () => { listed += 1; };
+console.log = () => {};
+console.error = () => {};
+const out = (value) => process.stdout.write(JSON.stringify(value) + '\n');
+"""
+
+
+def _served(body) -> str:
+    """The scenario: the server answers the deletion with ``body`` (409), and the page deletes bea."""
+    return (f"served['POST /api/users/u-bea/delete'] = {{ status: 409, body: {json.dumps(body)} }};\n"
+            "await deleteUser('u-bea', 'bea');\n" + SEEN)
+
+
+CHAINED = ("apiRequest", "_apiRequestNow", "deleteUser", "offerDisableInstead")
+
+
+@pytest.mark.parametrize("cases", [True, False], ids=["reader", "concerned"])
+@pytest.mark.parametrize("kind", sorted(KEPT))
+def test_the_answer_for_an_account_a_case_keeps_offers_disable_instead_and_it_disables_the_account(kind, cases):
+    """The server's answer, as it sends it for a case's auditor, a custodian a released hold keeps and a person an
+    open case holds, read by the page's own request helper: the same "Disable instead" button."""
+    held = {"may_disable": True, **({"cases": [{"id": "c1", "number": "C-2026-0054"}]} if cases else {})}
+    body = {"detail": KEPT[kind], "reason": "held_by_case", "held_by_case": held}
+    got = _node(_served(body), functions=CHAINED, prelude=CHAIN)
+    assert [(a["method"], a["path"]) for a in got["asked"]] == [("POST", "/api/users/u-bea/delete"),
+                                                               ("PATCH", "/api/users/u-bea")]
+    assert got["asked"][1]["body"] == {"is_active": False}
+    offer = got["confirms"][2]
+    assert offer["label"] == "Disable instead" and offer["title"] == '"bea" cannot be deleted'
+    assert offer["message"].startswith(KEPT[kind] + " You can disable the account instead: bea can no longer sign in")
+    assert got["toasts"] == [["success", "bea is disabled"]] and got["listed"] == 1
+
+
+@pytest.mark.parametrize("kind", sorted(KEPT))
+def test_the_answer_for_an_account_a_case_keeps_without_may_disable_shows_the_refusal_alone(kind):
+    body = {"detail": KEPT[kind], "reason": "held_by_case", "held_by_case": {"may_disable": False}}
+    got = _node(_served(body), functions=CHAINED, prelude=CHAIN)
+    assert [a["method"] for a in got["asked"]] == ["POST"] and len(got["confirms"]) == 2
+    assert got["toasts"] == [["error", "Failed to delete user: " + KEPT[kind]]] and got["listed"] == 0
