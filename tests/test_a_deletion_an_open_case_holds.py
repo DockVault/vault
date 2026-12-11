@@ -164,6 +164,53 @@ def test_an_administrator_the_case_concerns_is_told_an_open_case_holds_the_perso
     _nothing_of(answer, case)
 
 
+def _posted(w, path, monkeypatch):
+    """``path`` posted to the server as root, through all of it (its routing, the route's own checks and the handler
+    that writes the answer); the step-up and the rate limit pass (they are not what this is about). (status, the
+    answer)."""
+    from app.core.database import get_db
+    from app.core.rate_limiter import rate_limiter
+    monkeypatch.setattr(rate_limiter, "check_rate_limit", lambda *a, **kw: (True, 1, 0))
+    monkeypatch.setitem(S.app.dependency_overrides, get_db, lambda: w.db)
+    monkeypatch.setitem(S.app.dependency_overrides, S.require_interactive_admin, lambda: w.root)
+    monkeypatch.setattr(S, "_enforce_step_up", lambda db, user, request, action: None)
+    sent = []
+
+    async def drive():
+        scope = {"type": "http", "http_version": "1.1", "method": "POST", "path": path, "raw_path": path.encode(),
+                 "query_string": b"", "root_path": "", "client": ("192.0.2.10", 40000),
+                 "headers": [(b"host", b"vault.example.com"), (b"content-type", b"application/json")],
+                 "server": ("testserver", 80), "scheme": "http"}
+
+        async def receive():
+            return {"type": "http.request", "body": b"{}", "more_body": False}
+
+        async def send(message):
+            sent.append(message)
+        await S.app(scope, receive, send)
+    run_coroutine(drive(), timeout=60)
+    start = next(msg for msg in sent if msg["type"] == "http.response.start")
+    body = b"".join(msg.get("body", b"") for msg in sent if msg["type"] == "http.response.body")
+    return start["status"], json.loads(body)
+
+
+@pytest.mark.parametrize("reader", [True, False], ids=["reader", "concerned"])
+def test_the_server_answers_with_the_keys_as_its_handler_writes_them(world, monkeypatch, reader):
+    """The answer through the server itself, not only its handler called alone: the route's checks (its permission,
+    its step-up) let the refusal through as it was raised. Mutation: the extra keys dropped from the answer: caught."""
+    cy = _user(world.db, "cy")
+    concern = {} if reader else _concerning_root(world, "named")
+    case = _case(world, "C-2026-0053", "active", about=[(cy, "named")] + concern.get("about", []))
+    status, answer = _posted(world, f"/users/{cy.id}/delete", monkeypatch)
+    world.db.expire_all()
+    assert world.db.get(m.User, cy.id) is not None, "nothing was deleted"
+    held = {"may_disable": True, **({"cases": [{"id": str(case.id), "number": "C-2026-0053"}]} if reader else {})}
+    assert status == 409 and answer["reason"] == "held_by_case" and answer["held_by_case"] == held, answer
+    assert set(answer) == {"detail", "reason", "held_by_case"}, answer
+    if not reader:
+        _nothing_of(answer, case)
+
+
 def test_a_pending_case_without_a_number_is_named_to_a_reader_as_one_waiting(world):
     cy = _user(world.db, "cy")
     case = _case(world, None, "pending", about=[(cy, "named")])
