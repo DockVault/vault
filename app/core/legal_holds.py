@@ -126,8 +126,9 @@ TEXTS = {
     DELETION_RUNNING: ("a step that deletes or changes audit records is running, and this waits for it to end: "
                        "nothing was changed and no code was used; try again in a minute"),
     # The independence rule's reasons, said of a case (whoever started it: its auditor, or the administrator who
-    # placed a hold-only case).
-    "not_able": "only an active administrator who is not locked can do this",
+    # placed a hold-only case). "not_able" is said as well to any caller whose account was deleted while the step ran
+    # (an owner, an auditor or an administrator: app/api/compliance_router.py, _caller_kept), so it names no role.
+    "not_able": "your account can no longer do this: it was deleted, deactivated or locked, or its role changed",
     "no_grant": "the auditor's grant is no longer recorded, so nobody can be shown to be independent of it",
     ind.ASKED: "you started the case",
     ind.OWN_ACCOUNT: "you started the case",

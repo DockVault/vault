@@ -586,7 +586,8 @@ def test_a_confirmer_whose_account_was_deleted_while_the_confirmation_waited_for
     _deleted_while_the_step_waits_for_its_turn(monkeypatch, people.bob)
     refused = _refused(holds.confirm, db, case, by=people.bob, now=NOW)
     assert (refused.reason, refused.code) == ("not_able", 403)
-    assert holds.text(refused.reason) == "only an active administrator who is not locked can do this"
+    assert holds.text(refused.reason) == ("your account can no longer do this: it was deleted, deactivated or "
+                                          "locked, or its role changed")
     db.rollback()
     assert [h.confirmed_at for h in holds.standing(db, case.id)] == [None, None]
     assert _rows(db, "hold_confirmed") == []

@@ -42,7 +42,8 @@ from app.services.audit_logger import AuditLogger  # noqa: E402
 pytestmark = pytest.mark.unit
 
 REQUEST = SimpleNamespace(headers={}, client=None)
-GONE = {"reason": "not_able", "text": "only an active administrator who is not locked can do this"}
+GONE = {"reason": "not_able",
+        "text": "your account can no longer do this: it was deleted, deactivated or locked, or its role changed"}
 
 
 @pytest.fixture
@@ -383,4 +384,14 @@ def test_every_step_that_takes_no_turn_and_names_its_caller_is_taken_here():
 def test_the_refusal_says_what_the_turn_taking_steps_say_for_an_actor_who_is_gone():
     assert cr.CALLER_GONE == "not_able" and holds.text(cr.CALLER_GONE) == GONE["text"]
     assert cases.text(cr.CALLER_GONE) == GONE["text"]
+
+
+def test_the_refusal_names_no_role_so_it_fits_whoever_takes_the_step():
+    """These steps are taken by an owner (an objection, notices marked read), an auditor (a reveal, the vault picker,
+    a reconfirmation) and an administrator: the refusal speaks of the caller's own account, never of a role the
+    caller may not have. Mutation: the sentence that named an administrator put back: caught."""
+    said = holds.text(cr.CALLER_GONE)
+    assert said == GONE["text"] and said.startswith("your account ")
+    for role in ("administrator", "auditor", "owner", "custodian"):
+        assert role not in said, role
 
