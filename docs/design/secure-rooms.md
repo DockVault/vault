@@ -29,8 +29,8 @@ vault only through its rooms: its side menu shows Rooms alone, and it lands ther
 An **overseer** is a manager marked to read every channel except the internal-only ones (for example the senior
 person of a client's side).
 
-Who may make a room is the administrators' choice (`rooms_creators`, Settings, Chat), since a room's maker
-invites people from outside:
+Who may make a room is the administrators' choice (`rooms_creators`, Settings, Chat), since a room is a place
+to bring people from outside into:
 
 - **granted** (the default): administrators, and the people an administrator gives the permission "Make Secure
   Rooms" (Users, the person's permissions). No role holds it by default, so on a new deployment and after an
@@ -39,7 +39,11 @@ invites people from outside:
 - **admins**: administrators only.
 
 An account from outside never makes a room, and is never given the permission. A setting that cannot be read is
-taken as administrators only.
+taken as administrators only. An administrator's account where the vault does not serve its administration (its
+own address, or outside its network rule) acts as a user there and makes rooms where the administration is served;
+a refusal for want of the permission is written in the audit log. The setting decides who makes rooms, not who
+invites: inside a room its admins and managers invite (section 2), and taking the permission away leaves the rooms
+a person already runs as they are.
 
 Rules that hold whatever the table says:
 

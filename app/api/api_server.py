@@ -19768,6 +19768,8 @@ async def pause_receiver(
     if not r:
         raise HTTPException(status_code=404, detail="Upload link not found")
     want = bool(body.paused)
+    if not want and r.paused and rooms_core.refused_outside_rooms(current_user):
+        raise HTTPException(status_code=403, detail=rooms_core.OUTSIDE_ONLY_IN_ROOMS)
     if r.paused != want:
         r.paused = want
         db.commit()

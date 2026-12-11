@@ -139,11 +139,54 @@ def test_who_may_make_a_room(place, monkeypatch):
         monkeypatch.setattr(admin_power, "acts_as_admin", lambda user: user.username == "ada")
         assert _status(R.create, db, _me(db, w.bob), "x") == (403, "Only administrators may make rooms on this vault.")
         assert R.create(db, _me(db, w.ada), "x") is not None
+        # An administrator's account where the administration is not served is told where to make the room.
+        w.values[rs.CREATORS] = rs.CREATORS_GRANTED
+        w.denied = {"ROOM_CREATE"}
+        monkeypatch.setattr(admin_power, "administration_elsewhere",
+                            lambda user: "own_address" if user.username.startswith("bob") else None)
+        assert _status(R.create, db, _me(db, w.bob), "x") == (403, R.ROOMS_WHERE_ADMINISTERED)
+        monkeypatch.setattr(admin_power, "administration_elsewhere", lambda user: None)
+        w.denied.clear()
+        w.values[rs.CREATORS] = rs.CREATORS_ADMINS
         # A setting that cannot be read: administrators only.
         w.values.pop(rs.CREATORS)
         monkeypatch.setattr(rs, "value", lambda key: (_ for _ in ()).throw(RuntimeError("unreadable"))
                             if key == rs.CREATORS else w.values.get(key, True))
         assert _status(R.create, db, _me(db, w.bob), "x") == (403, "Only administrators may make rooms on this vault.")
+
+
+def test_under_granted_the_real_permission_decides_and_a_refusal_is_recorded(place, monkeypatch):
+    """Not the fixture's stand-in: the permission row an administrator grants, revoked again; an administrator."""
+    w = place
+    monkeypatch.setattr(_ep, "endpoint_permission_denial", _REAL_DENIAL)
+    monkeypatch.setattr(_ep, "acts_as_admin", lambda user: user.username.startswith("ada"))
+    recorded = []
+    monkeypatch.setattr(_ep, "_audit_endpoint_denial", lambda db, user, group, reason: recorded.append((user.id, group)))
+    with w.factory() as db:
+        assert _status(R.create, db, _me(db, w.bob), "x") == (403, R.NOT_GIVEN_ROOMS)
+        assert recorded == [(w.bob, "ROOM_CREATE")]
+        assert R.creation_refusal(db, _me(db, w.bob)) == R.NOT_GIVEN_ROOMS and len(recorded) == 1  # asking: no row
+        db.add(m.UserEndpointPermission(user_id=w.bob, endpoint_group="ROOM_CREATE", granted_by=w.ada))
+        db.commit()
+        assert R.create(db, _me(db, w.bob), "given") is not None
+        db.query(m.UserEndpointPermission).filter(m.UserEndpointPermission.user_id == w.bob).delete()
+        db.commit()
+        assert _status(R.create, db, _me(db, w.bob), "x") == (403, R.NOT_GIVEN_ROOMS)        # taken back
+        assert R.create(db, _me(db, w.ada), "an administrator's") is not None                 # holds no row
+        w.values[rs.CREATORS] = rs.CREATORS_PEOPLE
+        db.add(m.UserEndpointPermission(user_id=w.bob, endpoint_group="ROOM_CREATE", granted_by=w.ada))
+        db.commit()
+        assert _status(R.create, db, _me(db, w.bob), "x") == (403, "This account may not make rooms.")
+        assert len(recorded) == 2                                         # only the permission's refusal is recorded
+
+
+def test_a_person_held_to_rooms_does_not_resume_a_paused_upload_link():
+    import importlib
+    src = open(importlib.import_module("app.api.api_server").__file__, encoding="utf-8").read()
+    route = src[src.index("async def pause_receiver("):]
+    route = route[:route.index("\n@app.")]
+    assert route.index("if not want and r.paused and rooms_core.refused_outside_rooms(current_user):") < route.index(
+        "r.paused = want")
 
 
 def test_the_permission_to_make_rooms_is_guarded_and_given_to_no_role():
@@ -722,6 +765,7 @@ def test_an_account_made_external_leaves_the_internal_only_channels_at_the_next_
 # --------------------------------------------------------------------------- the room's vaults
 
 from app.core import endpoint_permissions as _ep  # noqa: E402
+_REAL_DENIAL = _ep.endpoint_permission_denial
 from app.core.authorization import PermissionDeniedError, PermissionService  # noqa: E402
 
 _REAL_DENIAL = _ep.endpoint_permission_denial      # the fixture replaces it; the stand-in is asked of the real one

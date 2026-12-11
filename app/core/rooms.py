@@ -105,6 +105,11 @@ def require(user) -> None:
         raise RoomError(403, why)
 
 
+NOT_GIVEN_ROOMS = "An administrator has not given this account the permission to make secure rooms."
+ROOMS_WHERE_ADMINISTERED = ("This account administers the vault: make secure rooms where the vault serves its "
+                            "administration.")
+
+
 def creation_refusal(db, user) -> Optional[str]:
     """Why ``user`` may not make a room, or None."""
     why = refusal(user)
@@ -125,7 +130,12 @@ def creation_refusal(db, user) -> Optional[str]:
         # An administrator passes (endpoint_permission_denial); anyone else holds the permission an administrator
         # gave. A temporary credential never reaches here (refusal above).
         if endpoint_permission_denial(db, user, "ROOM_CREATE") is not None:
-            return "An administrator has not given this account the permission to make secure rooms."
+            # An administrator's account where the administration is not served acts as a user, which holds the
+            # user role's defaults only: a grant does not help it, so it is told where to make the room instead.
+            from app.core.admin_power import administration_elsewhere
+            if administration_elsewhere(user):
+                return ROOMS_WHERE_ADMINISTERED
+            return NOT_GIVEN_ROOMS
         return None
     from app.core.admin_power import acts_as_admin
     if not acts_as_admin(user):
@@ -427,6 +437,9 @@ def create(db, me, name):
     from app.core.models import Room, RoomMember
     why = creation_refusal(db, me)
     if why:
+        if why == NOT_GIVEN_ROOMS:
+            from app.core.endpoint_permissions import _audit_endpoint_denial
+            _audit_endpoint_denial(db, me, "ROOM_CREATE", "missing_required_group")
         raise RoomError(403, why)
     name = clean_name(name)
     _turn(db, ROOMS_KEY)
