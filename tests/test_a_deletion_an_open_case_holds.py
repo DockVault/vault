@@ -16,7 +16,6 @@ and their sentences name the case (and the date of its purge) only to an adminis
 tests/test_users_page_disable_instead.py runs the Users page's side; tests/test_deleting_a_case_auditor.py and
 tests/test_hold_refusals.py the sentences as a reader is told them.
 """
-import asyncio
 import inspect
 import json
 import uuid
@@ -123,7 +122,7 @@ def _refused(w, target):
 
 def _answer(exc) -> dict:
     """The answer as the server writes it (its handler of refusals)."""
-    response = asyncio.run(S._http_exception_handler(None, exc))
+    response = run_coroutine(S._http_exception_handler(None, exc))
     assert response.status_code == exc.status_code
     return json.loads(response.body)
 
