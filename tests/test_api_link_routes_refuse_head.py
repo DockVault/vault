@@ -1,10 +1,12 @@
-"""Live API: a HEAD to any anonymous link route answers 405 and spends nothing.
+"""Live API: a HEAD to a link's page answers as its GET does, without a body; a HEAD to any other anonymous
+link route answers 405; none of them spends anything.
 
 Link checkers, crawlers and chat apps' previews send HEAD to learn about a URL. With a real note link,
 a real file link and a real download grant, each route the links use is sent a HEAD: the note and file
 link pages, the upload link page, both redeems, and the download with its grant in the header and in
-the query. Each must answer 405, and afterwards nothing may have been spent: the note's view, the file
-link's use, and the grant, which still downloads the file.
+the query. Each page answers 200 with the headers its GET carries and no body; every other route answers
+405. Afterwards nothing may have been spent: the note's view, the file link's use, and the grant, which
+still downloads the file.
 """
 import os
 import time
@@ -43,7 +45,7 @@ def _counts(admin, path, link_id, fields):
     return tuple(found[f] for f in fields)
 
 
-def test_every_link_route_refuses_head_and_nothing_is_spent(admin, base_url, links_on):
+def test_a_head_reaches_only_a_links_page_and_nothing_is_spent(admin, base_url, links_on):
     vault = admin.create_vault(name=unique("head"))
     try:
         content = os.urandom(30_000)
@@ -62,10 +64,21 @@ def test_every_link_route_refuses_head_and_nothing_is_spent(admin, base_url, lin
         grant = requests.post(f"{base_url}/public-links/{file_link['token']}/redeem", json={}, timeout=30).json()["grant"]
         download = f"{base_url}/public-links/{file_link['token']}/download/{file_id}"
 
+        pages = [
+            f"{base_url}/p/{file_link['token']}",
+            f"{base_url}/l/{note_link['token']}",
+            f"{base_url}/u/not-a-real-upload-link-token",
+        ]
+        for url in pages:
+            r = requests.head(url, timeout=30)
+            got = requests.get(url, timeout=30)
+            assert r.status_code == 200 == got.status_code, (url.replace(base_url, ""), r.status_code)
+            assert not r.content and got.content
+            for name in ("content-type", "content-length", "cache-control", "x-robots-tag",
+                         "content-security-policy"):
+                assert r.headers.get(name) == got.headers.get(name), (url.replace(base_url, ""), name)
+
         heads = [
-            (f"{base_url}/p/{file_link['token']}", {}),
-            (f"{base_url}/l/{note_link['token']}", {}),
-            (f"{base_url}/u/not-a-real-upload-link-token", {}),
             (f"{base_url}/public-links/{file_link['token']}/redeem", {}),
             (f"{base_url}/note-links/{note_link['token']}/redeem", {}),
             (download, {"X-Download-Grant": grant}),

@@ -17362,9 +17362,13 @@ async def admin_revoke_all_note_links(
 
 
 @app.get("/l/{token}")
+@app.head("/l/{token}", include_in_schema=False)
 async def note_link_page(token: str):
     """PUBLIC: serve the anonymous redemption page. It reads the token from the URL and POSTs to
-    /note-links/{token}/redeem (prompting for a PIN/password only if the link needs one)."""
+    /note-links/{token}/redeem (prompting for a PIN/password only if the link needs one).
+
+    A HEAD (a link checker, a crawler, a chat app's preview) gets what a GET gets, without the body: the
+    page is the same file for every token and spends nothing. The redeem and the download refuse HEAD."""
     static_dir = str(PROJECT_ROOT / "static")
     page = os.path.join(static_dir, "note-link.html")
     if not os.path.exists(page):
@@ -18430,9 +18434,12 @@ class PublicLinkRedeem(BaseModel):
 
 
 @app.get("/p/{token}")
+@app.head("/p/{token}", include_in_schema=False)
 async def public_link_page(token: str):
     """PUBLIC: serve the anonymous redemption page. It reads the token from the URL and POSTs to
-    /public-links/{token}/redeem (prompting for a PIN/password only if the link needs one)."""
+    /public-links/{token}/redeem (prompting for a PIN/password only if the link needs one).
+
+    A HEAD gets what a GET gets, without the body, and spends nothing, as for a note link's page."""
     static_dir = str(PROJECT_ROOT / "static")
     page = os.path.join(static_dir, "public-link.html")
     if not os.path.exists(page):
@@ -20354,10 +20361,12 @@ async def receiver_complete_upload(
 
 
 @app.get("/u/{token}")
+@app.head("/u/{token}", include_in_schema=False)
 async def receiver_upload_page(token: str):
     """PUBLIC: serve the anonymous upload page. It reads the token from the URL, opens an upload
     session, streams the file in chunks, and finalizes (prompting for a PIN/password only if the link
-    needs one)."""
+    needs one). A HEAD gets what a GET gets, without the body, and spends nothing, as for a note link's
+    page."""
     static_dir = str(PROJECT_ROOT / "static")
     page = os.path.join(static_dir, "upload-link.html")
     if not os.path.exists(page):

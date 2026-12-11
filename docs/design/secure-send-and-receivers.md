@@ -97,7 +97,10 @@ any loosening; the resolved policy is **frozen onto the link row** so a later ta
 (`public_note_links_enabled`, default `False`), the allowlist, a per-user active-link cap
 (`public_note_link_user_cap`, default 50), allocates a base62 token, and audits. The anonymous page is
 `GET /l/{token}` → `static/note-link.html` (`no-store`, `X-Robots-Tag: noindex, nofollow`) with
-`static/js/note-link.js` (`textContent` only, no inline handlers under `script-src 'self'`).
+`static/js/note-link.js` (`textContent` only, no inline handlers under `script-src 'self'`). A `HEAD` to
+the page (a link checker, a crawler, a chat app's preview) answers what the `GET` does, without the body:
+the page is the same file for every token and spends nothing. Every other link route (the redeems, the
+download, the upload routes) refuses `HEAD` with 405, so a preview can never spend a view, a use or a grant.
 `POST /note-links/{token}/redeem` applies **two** fail-closed rate limits (per `(ip, token)` at 10/min
 and per IP at 600/min — the enumeration bound), a per-link wrong-secret lockout (5 → 15 min), the
 **kill switch** (feature off ⇒ every minted link 404s), a uniform 404 for missing/revoked/expired/
@@ -231,7 +234,7 @@ row that guards `POST /note-links` in the MFA design — and mirrors `create_sha
 ### 2.3 Redemption and download
 
 `GET /p/{token}` serves `static/public-link.html` — a sibling of `note-link.html` with the same
-headers and the same `textContent`-only discipline — and `static/js/public-link.js`.
+headers, the same `HEAD` answer and the same `textContent`-only discipline — and `static/js/public-link.js`.
 
 `POST /public-links/{token}/redeem` `{secret?}` is `redeem_note_link` with the body swapped: the two
 rate limits, the secret prompt/lockout, the kill switch (`public_file_links_enabled` off ⇒ 404 for
@@ -419,7 +422,7 @@ tighten-only on every axis, and the resolved values are frozen onto the row.
 ### 3.2 The anonymous upload path
 
 `GET /u/{token}` → `static/upload-link.html` + `static/js/upload-link.js` (same conventions as the
-note-link page). Then:
+note-link page, its `HEAD` answer among them). Then:
 
 1. `POST /receivers/{token}/redeem` `{secret?}` — the note-link redeem shape: the two rate limits, the
    link-secret prompt and lockout, the kill switch (`public_receivers_enabled`), the uniform 404 for

@@ -1,17 +1,22 @@
-"""No route an anonymous link uses answers HEAD, offline.
+"""A link's page answers HEAD as it answers GET, without the body; no other anonymous link route answers HEAD.
 
 A HEAD is what a link checker, a crawler or a chat app's preview sends to learn about a URL without
-fetching it, so it must never reach a link's page, its redeem or its download: a HEAD that ran the
-download would use up the grant the person's own click is about to need. FastAPI answers HEAD on a
-route declared for GET alone with 405 (Starlette's own Route would add HEAD to it), so this holds as
-long as no link route is declared with HEAD, or through a route class that adds it. Pinned here for
-every route under the anonymous link families, found from the app's own route table (included routers
-followed, tests/_route_walk.py), and the live
-half (each route, with a real token and grant, answering 405 and spending nothing) is in
-tests/test_api_link_routes_refuse_head.py.
+fetching it. A link's page (/l/, /p/, /u/) is the same file for every token: it reads no link and spends
+nothing, so a HEAD to it gets the page's answer and headers with no body, as HTTP asks. A HEAD must never
+reach a link's redeem, its download or the upload link's routes: a HEAD that ran the download would use up
+the grant the person's own click is about to need. FastAPI answers HEAD on a route declared for GET alone
+with 405 (Starlette's own Route would add HEAD to it), so this holds as long as no other link route is
+declared with HEAD, or through a route class that adds it. Pinned here for every route under the anonymous
+link families, found from the app's own route table (included routers followed, tests/_route_walk.py), and
+run against the app offline; the live half (each route, with a real token and grant, answering as here and
+spending nothing) is in tests/test_api_link_routes_refuse_head.py.
 """
+import asyncio
+import uuid
+
 import pytest
 
+from _async_run import run_coroutine
 from _bare_api_env import set_bare_api_env
 
 set_bare_api_env()
@@ -24,6 +29,12 @@ pytestmark = pytest.mark.unit
 
 LINK_FAMILIES = ("/l/", "/p/", "/u/", "/public-links/", "/note-links/", "/receivers/")
 
+# The pages a link's address opens: the only link routes a HEAD reaches.
+PAGES = ("/l/{token}", "/p/{token}", "/u/{token}")
+
+# Set per request by the rate limiter: the time a window resets moves between two requests.
+PER_REQUEST = {"x-ratelimit-reset", "x-ratelimit-remaining"}
+
 
 def _link_routes():
     """The routes that take an anonymous link's token, as (full path, route): a family's prefix followed by
@@ -32,8 +43,55 @@ def _link_routes():
             if any(path.startswith(prefix + "{token}") for prefix in LINK_FAMILIES)]
 
 
+def _sample(path):
+    """``path`` with a value in each of its parameters."""
+    while "{" in path:
+        start = path.index("{")
+        end = path.index("}", start)
+        name = path[start + 1:end].split(":")[0]
+        value = "7" if name.endswith("index") else (str(uuid.uuid4()) if name.endswith("id") else "sample-token")
+        path = path[:start] + value + path[end + 1:]
+    return path
+
+
+def _call(method, path):
+    """One request to the app in raw ASGI (the suite has no HTTP test client): (status, headers, body)."""
+    sent = []
+
+    async def drive():
+        scope = {"type": "http", "http_version": "1.1", "method": method, "path": path,
+                 "raw_path": path.encode(), "query_string": b"", "root_path": "",
+                 "headers": [(b"host", b"testserver")],
+                 "client": ("192.0.2.10", 1234), "server": ("testserver", 80), "scheme": "http"}
+        answered = asyncio.Event()
+        handed = False
+
+        async def receive():
+            # The body once, then nothing until the client leaves, as a server does: a file response
+            # waits on receive() for that disconnect while it streams.
+            nonlocal handed
+            if not handed:
+                handed = True
+                return {"type": "http.request", "body": b"", "more_body": False}
+            await answered.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message):
+            sent.append(message)
+            if message["type"] == "http.response.body" and not message.get("more_body", False):
+                answered.set()
+
+        await S.app(scope, receive, send)
+
+    run_coroutine(drive(), timeout=30)
+    start = next(m for m in sent if m["type"] == "http.response.start")
+    headers = sorted((k.decode().lower(), v.decode()) for k, v in start.get("headers", []))
+    return start["status"], headers, b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body")
+
+
 def test_the_link_families_are_the_ones_the_access_log_masks():
-    assert set(LINK_FAMILIES) == {prefix for prefix, _follow in SECRET_PATH_ROUTES} - {"/invites/", "/reset/", "/shares/"}
+    masked = {prefix for prefix, _follow in SECRET_PATH_ROUTES}
+    assert set(LINK_FAMILIES) == masked - {"/invites/", "/reset/", "/shares/"}
 
 
 def test_every_link_route_is_found():
@@ -44,14 +102,56 @@ def test_every_link_route_is_found():
     assert any(p.startswith("/receivers/{token}/") for p in paths), paths
 
 
-def test_no_link_route_answers_head():
-    answering = sorted((path, sorted(route.methods)) for path, route in _link_routes()
-                       if "HEAD" in (getattr(route, "methods", None) or ()))
-    assert answering == [], f"a HEAD would reach these: {answering}"
+def test_only_a_links_page_answers_head():
+    answering = sorted(path for path, route in _link_routes() if "HEAD" in (getattr(route, "methods", None) or ()))
+    assert answering == sorted(PAGES), f"a HEAD would reach these: {answering}"
+
+
+def test_a_page_answers_head_with_its_get_handler_which_reads_no_link():
+    """The HEAD of a page runs the very handler its GET runs, and that handler takes the token and nothing else:
+    no database, no request, no dependency, so it can count no use, redeem nothing and write no row."""
+    for page in PAGES:
+        handlers = {}
+        for path, route in _link_routes():
+            if path == page:
+                for method in route.methods:
+                    handlers[method] = route
+        assert set(handlers) == {"GET", "HEAD"}, (page, set(handlers))
+        assert handlers["HEAD"].endpoint is handlers["GET"].endpoint, page
+        for route in handlers.values():
+            assert route.dependant.dependencies == [], page
+            assert [p.name for p in route.dependant.path_params] == ["token"], page
+            assert not (route.dependant.query_params or route.dependant.body_params
+                        or route.dependant.header_params or route.dependant.cookie_params), page
+            assert route.dependant.request_param_name is None, page
+
+
+def test_head_on_a_page_answers_what_get_does_without_a_body():
+    for page in PAGES:
+        url = _sample(page)
+        got_status, got_headers, got_body = _call("GET", url)
+        head_status, head_headers, head_body = _call("HEAD", url)
+        assert got_status == 200 and got_body.startswith(b"<!DOCTYPE html>"), (url, got_status)
+        assert head_status == got_status, (url, head_status)
+        assert head_body == b"", url
+        assert ([h for h in head_headers if h[0] not in PER_REQUEST]
+                == [h for h in got_headers if h[0] not in PER_REQUEST]), url
+        assert ("content-length", str(len(got_body))) in head_headers, url
+        assert ("x-robots-tag", "noindex, nofollow") in head_headers, url
+        assert any(k == "cache-control" and "no-store" in v for k, v in head_headers), url
+
+
+def test_head_on_every_other_link_route_answers_405():
+    others = sorted({path for path, _route in _link_routes() if path not in PAGES})
+    assert len(others) >= 6, others
+    for path in others:
+        status, _headers, _body = _call("HEAD", _sample(path))
+        assert status == 405, (path, status)
 
 
 def test_the_route_class_adds_no_head_to_a_get_route():
-    # The behaviour the rule above rests on: a route declared for GET alone keeps exactly GET.
+    # The behaviour the rule above rests on: a route declared for GET alone keeps exactly GET, so a page's HEAD
+    # is a route of its own, declared, and every other link route that takes GET refuses HEAD.
     from fastapi import FastAPI
 
     probe = FastAPI()
@@ -65,3 +165,5 @@ def test_the_route_class_adds_no_head_to_a_get_route():
     for path, route in _link_routes():
         if "GET" in route.methods:
             assert route.methods == {"GET"}, (path, route.methods)
+        if "HEAD" in route.methods:
+            assert route.methods == {"HEAD"} and path in PAGES, (path, route.methods)
