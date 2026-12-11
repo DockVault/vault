@@ -9,7 +9,11 @@ whose rules for those two do not change. It is not `vault-zk-envelope-v2.md`: th
 of the key wraps (the `DVZ2` family), a different format that only shares a number with this one.
 
 `tests/test_private_key_envelope_v2_doc.py` holds this document to the registry, to its own tables and to
-the bounds it borrows from the shipped code.
+the bounds it borrows from the shipped code. Frozen vectors are in
+`tests/fixtures/crypto/private-key-envelope-v2/`, made once by the test-only reference in
+`tests/private_key_envelope_v2_reference.py`; `tests/test_private_key_envelope_v2_vectors.py` holds this
+document, the reference and the vectors to each other, and opens the vectors a second time on the browser's
+platform (`tests/js/private_key_envelope_v2.js`, WebCrypto under Node).
 
 ## 1. What this adds, and what it leaves alone
 
@@ -233,7 +237,8 @@ A passphrase slot is 103 bytes with its head. A PRF slot is 100 bytes plus its c
 10 bytes plus its secret: 195 bytes for a P-384 key (its PKCS#8 encoding is 185 bytes, the public point
 included) and 42 for a hybrid seed.
 
-The smallest envelope a writer of this version writes holds the passphrase slot and the P-384 key. Laid out:
+The smallest envelope a writer of this version writes holds the passphrase slot and the P-384 key. Laid out,
+for the vector `minimal`:
 
 ```text
 offset   bytes   field
@@ -530,4 +535,5 @@ kept intact by every reader that does not know it.
   request header by which a client says it reads version 2: the release that serves version-2 envelopes adds
   both.
 - **The signing key record's secret**, which the signed statements design fixes.
-- **Live checks.** No browser, phone or desktop app has opened an envelope of this version yet.
+- **Live checks.** The vectors open under the reference and under Node's WebCrypto; no browser, phone or
+  desktop app has opened one yet.

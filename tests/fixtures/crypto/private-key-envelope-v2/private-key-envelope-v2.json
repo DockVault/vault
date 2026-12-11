@@ -1,0 +1,701 @@
+{
+  "schema": "dockvault-crypto-vector-v1",
+  "test_only": true,
+  "notice": "PUBLIC TEST VECTOR - NOT A SECRET - NEVER USED BY A DEPLOYMENT",
+  "format": "account private-key envelope v2",
+  "spec": "docs/design/vault-private-key-envelope-v2.md",
+  "source_paths": [
+    "tests/private_key_envelope_v2_reference.py"
+  ],
+  "fixture_id": "private-key-envelope-v2",
+  "description": [
+    "Envelopes of version 2 made by the test-only reference: written, rewritten with and without the",
+    "passphrase, and restored from a recovery kit of version 2. Every salt, nonce, envelope key and",
+    "secret is derived from its name, and every key from its name; nothing here is secret."
+  ],
+  "sources": [
+    {
+      "reference": [
+        "NIST SP 800-38D, Galois/Counter Mode: a 96-bit IV and a 128-bit tag"
+      ],
+      "url": "https://doi.org/10.6028/NIST.SP.800-38D",
+      "revision_sha256": null,
+      "taken": "2026-12-11",
+      "checked": [
+        "Every seal of the vectors is AES-256-GCM with a 12-byte nonce and a 16-byte tag, and the library and",
+        "WebCrypto open each."
+      ],
+      "values": {
+        "NONCE_BYTES": 12,
+        "TAG_BYTES": 16
+      }
+    },
+    {
+      "reference": [
+        "RFC 8018, PKCS #5 version 2.1, section 5.2: PBKDF2, here with HMAC-SHA256 and HMAC-SHA512"
+      ],
+      "url": "https://www.rfc-editor.org/rfc/rfc8018",
+      "revision_sha256": null,
+      "taken": "2026-12-11",
+      "checked": [
+        "The standard library's PBKDF2 and WebCrypto's derive the same slot keys."
+      ],
+      "values": {
+        "PBKDF2_HASHES": [
+          "SHA-256",
+          "SHA-512"
+        ]
+      }
+    },
+    {
+      "reference": [
+        "SEC 1 version 2.0, section 2.3.3: the uncompressed point, 97 bytes for P-384"
+      ],
+      "url": "https://www.secg.org/sec1-v2.pdf",
+      "revision_sha256": null,
+      "taken": "2026-12-11",
+      "checked": [
+        "The registered key is compared with each P-384 record's public point as these bytes."
+      ],
+      "values": {
+        "P384_POINT_BYTES": 97
+      }
+    }
+  ],
+  "keys": [
+    {
+      "name": "account",
+      "public_point": [
+        "0482a71abdb11cafe33a544e47e84589721e47dff9c650e55e40327f1a729c7e6734786e4d262833addbc93283076ab4",
+        "2de80ca8cb3d905f40ce71ad37417e150feb1661d71ace89bb9277a110467a2009c0c21c90b235dfd821354fb065df48",
+        "8d"
+      ],
+      "pkcs8": [
+        "3081b6020100301006072a8648ce3d020106052b8104002204819e30819b02010104304c96e5695b59bf1aced150c028",
+        "01e476a47342bd4af24e0fb872858e21742b95173851dd17bbd0474e9959d920bd33e0a1640362000482a71abdb11caf",
+        "e33a544e47e84589721e47dff9c650e55e40327f1a729c7e6734786e4d262833addbc93283076ab42de80ca8cb3d905f",
+        "40ce71ad37417e150feb1661d71ace89bb9277a110467a2009c0c21c90b235dfd821354fb065df488d"
+      ]
+    },
+    {
+      "name": "other",
+      "public_point": [
+        "04fadd62829c603d010701f4c167e9194005022520af27cbafa873831cbb736f4d918274c7a8ddf5d60f99ed2b83a20f",
+        "e837897e8fdf272184233afb6c3c263aa7cfb401ee454f7ebe662716fc894066db292060d565be6fb0f77b29ba3f96b9",
+        "08"
+      ],
+      "pkcs8": [
+        "3081b6020100301006072a8648ce3d020106052b8104002204819e30819b0201010430736f1da11001e12ac901f4eea9",
+        "50a1bf8dc9d42378541df4fd88b3663fa62248643744be72ac001cf54292e64217ca7ca16403620004fadd62829c603d",
+        "010701f4c167e9194005022520af27cbafa873831cbb736f4d918274c7a8ddf5d60f99ed2b83a20fe837897e8fdf2721",
+        "84233afb6c3c263aa7cfb401ee454f7ebe662716fc894066db292060d565be6fb0f77b29ba3f96b908"
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "name": "minimal",
+      "purpose": [
+        "The smallest envelope a writer of this version writes: the passphrase slot and the account's P-384",
+        "key, PBKDF2-SHA256 at the reader's floor. The document's section 6 lays it out."
+      ],
+      "made": "seal",
+      "salt": "f203bf792830310050aa82eb1b982ba32c22a2c8b6e4f02cb0254b8784f2276d",
+      "slot_nonce": "1e83ea2fc960f94cddc2f9d2",
+      "body_nonce": "d6b1e8787bc31d70f450d218",
+      "sealed_records": [
+        {
+          "suite": "0x0101",
+          "generation": 1,
+          "secret": [
+            "3081b6020100301006072a8648ce3d020106052b8104002204819e30819b02010104304c96e5695b59bf1aced150c028",
+            "01e476a47342bd4af24e0fb872858e21742b95173851dd17bbd0474e9959d920bd33e0a1640362000482a71abdb11caf",
+            "e33a544e47e84589721e47dff9c650e55e40327f1a729c7e6734786e4d262833addbc93283076ab42de80ca8cb3d905f",
+            "40ce71ad37417e150feb1661d71ace89bb9277a110467a2009c0c21c90b235dfd821354fb065df488d"
+          ]
+        }
+      ],
+      "sealed_outer": [],
+      "passphrase": "DOCKVAULT-PUBLIC-TEST-ONLY-PASSPHRASE",
+      "account_key": "account",
+      "kdf_suite": "0x0511",
+      "iterations": 600000,
+      "envelope_key": "fa511743e31a6584a9693a9c3290b5bddaf4b14544a6ae2adee982bf5288a449",
+      "records": [
+        {
+          "suite": "0x0101",
+          "generation": 1,
+          "secret": [
+            "3081b6020100301006072a8648ce3d020106052b8104002204819e30819b02010104304c96e5695b59bf1aced150c028",
+            "01e476a47342bd4af24e0fb872858e21742b95173851dd17bbd0474e9959d920bd33e0a1640362000482a71abdb11caf",
+            "e33a544e47e84589721e47dff9c650e55e40327f1a729c7e6734786e4d262833addbc93283076ab42de80ca8cb3d905f",
+            "40ce71ad37417e150feb1661d71ace89bb9277a110467a2009c0c21c90b235dfd821354fb065df488d"
+          ]
+        }
+      ],
+      "kept_outer": [],
+      "account_generation": 1,
+      "binary_length": 332,
+      "text_length": 460,
+      "binary": [
+        "4456504b020100010063051104000927c0f203bf792830310050aa82eb1b982ba32c22a2c8b6e4f02cb0254b8784f227",
+        "6d1e83ea2fc960f94cddc2f9d22027397168486044c51885d2e60a15ff1c693351e144f5cc777a1704aef2df6bc628bc",
+        "d91a01480a2c7e9b41613ba10bd6b1e8787bc31d70f450d218717ca1dd3dc5d883e274726de35fc27574c4e2860451ea",
+        "e7e79c2fad03a10be55d5c12a312f9c6d33d3a707641e2491e5814fc1c669f31a2bedc83fb031691a7b35f1e12636c1e",
+        "0532654cc34a21fca9f3f955d387d2224ff8230b18c68b54bdf51602562c86409201e97aedd12915784dc10c864c2f17",
+        "a2c1eec1d28d5a5a6c1951fd80ad69b4c4e61784f273a639953ae3b48bcd8ed7066a0bac778426202fea1959479cbff7",
+        "c7df7ec5a8b9993fe258a109e9d043fbb1472ccfdf2ba5abeab60387ac84daa4c36ad32edc2fd4f8ccbf4258"
+      ],
+      "text": [
+        "{\"v\":2,\"env\":\"RFZQSwIBAAEAYwURBAAJJ8DyA795KDAxAFCqgusbmCujLCKiyLbk8CywJUuHhPInbR6D6i/JYPlM3cL50i",
+        "AnOXFoSGBExRiF0uYKFf8caTNR4UT1zHd6FwSu8t9rxii82RoBSAosfptBYTuhC9ax6Hh7wx1w9FDSGHF8od09xdiD4nRybe",
+        "NfwnV0xOKGBFHq5+ecL60DoQvlXVwSoxL5xtM9OnB2QeJJHlgU/BxmnzGivtyD+wMWkaezXx4SY2weBTJlTMNKIfyp8/lV04",
+        "fSIk/4IwsYxotUvfUWAlYshkCSAel67dEpFXhNwQyGTC8XosHuwdKNWlpsGVH9gK1ptMTmF4Tyc6Y5lTrjtIvNjtcGagusd4",
+        "QmIC/qGVlHnL/3x99+xai5mT/iWKEJ6dBD+7FHLM/fK6Wr6rYDh6yE2qTDatMu3C/U+My/Qlg=\"}"
+      ]
+    },
+    {
+      "name": "full",
+      "purpose": [
+        "Every kind of record: the passphrase slot, two PRF slots (kept, never opened; their sealed keys are",
+        "filler, as no construction for them is defined yet), an outer record of a type no reader knows, the",
+        "P-384 key, a hybrid seed and a key record of a suite no registry lists."
+      ],
+      "made": "seal",
+      "salt": "f2eb8db42887ee40d0a5c933065ed04cc57129a400e6288139292a100e6a82d6",
+      "slot_nonce": "452f921c5f1f9b15ec8f7659",
+      "body_nonce": "d782349d3316292ca8b016c1",
+      "sealed_records": [
+        {
+          "suite": "0x0101",
+          "generation": 1,
+          "secret": [
+            "3081b6020100301006072a8648ce3d020106052b8104002204819e30819b02010104304c96e5695b59bf1aced150c028",
+            "01e476a47342bd4af24e0fb872858e21742b95173851dd17bbd0474e9959d920bd33e0a1640362000482a71abdb11caf",
+            "e33a544e47e84589721e47dff9c650e55e40327f1a729c7e6734786e4d262833addbc93283076ab42de80ca8cb3d905f",
+            "40ce71ad37417e150feb1661d71ace89bb9277a110467a2009c0c21c90b235dfd821354fb065df488d"
+          ]
+        },
+        {
+          "suite": "0x0102",
+          "generation": 1,
+          "secret": "041460f774048038d9918b0fb086591bc20cae362c8c4634c7f06a6db3527c4b"
+        },
+        {
+          "suite": "0x7f02",
+          "generation": 1,
+          "secret": "8bd3b54799a2d65f5fc67397cfc8903f2bfd6c766b64061c"
+        }
+      ],
+      "sealed_outer": [
+        {
+          "type": "0x0002",
+          "value": [
+            "fe0100100f3a8190c95a54285202acc8adcc5915638a8559db7930e0852bf1fb24f52b8245374b754c17588e9d779871",
+            "4fd5c2f361ae84c585030c2f180818dcd64bfef065dd67266c9840ec5a195524c6463fb6e8ad1f685fee943fff758389",
+            "f3e9d7ec323d0e00ba0b348e56bb7f6c"
+          ]
+        },
+        {
+          "type": "0x0002",
+          "value": [
+            "fe0100406ac52ef565553781327085ea815ecb13a4e4f95ee93fbbf06ce81f480f87e4d744993be8d1248c3f9b1d02aa",
+            "c7ca76b1184ecee75a6ea87a6cd8d199366c5739fddebb94a8ce5a22da8de7a5a05ae2cf8ba934b9bfefd98efd3b7809",
+            "34d4a93bbbefb250ca90a44fe79a0773cd0d396797d69d236163c3b8340c94762d4673ddde9b6545356339d57bbf1883",
+            "a8d8e5515a796fb9e01a1d06f2a746fe"
+          ]
+        },
+        {
+          "type": "0x7f01",
+          "value": "50795ef2db7921205bc43f5996c82a9fdd12d85d"
+        }
+      ],
+      "passphrase": "DOCKVAULT-PUBLIC-TEST-ONLY-PASSPHRASE full",
+      "account_key": "account",
+      "kdf_suite": "0x0511",
+      "iterations": 600000,
+      "envelope_key": "7c215fc689c21062e03730532d8797b2d42d9963a4aa39b60ece7ed81a17c516",
+      "records": [
+        {
+          "suite": "0x0101",
+          "generation": 1,
+          "secret": [
+            "3081b6020100301006072a8648ce3d020106052b8104002204819e30819b02010104304c96e5695b59bf1aced150c028",
+            "01e476a47342bd4af24e0fb872858e21742b95173851dd17bbd0474e9959d920bd33e0a1640362000482a71abdb11caf",
+            "e33a544e47e84589721e47dff9c650e55e40327f1a729c7e6734786e4d262833addbc93283076ab42de80ca8cb3d905f",
+            "40ce71ad37417e150feb1661d71ace89bb9277a110467a2009c0c21c90b235dfd821354fb065df488d"
+          ]
+        },
+        {
+          "suite": "0x0102",
+          "generation": 1,
+          "secret": "041460f774048038d9918b0fb086591bc20cae362c8c4634c7f06a6db3527c4b"
+        },
+        {
+          "suite": "0x7f02",
+          "generation": 1,
+          "secret": "8bd3b54799a2d65f5fc67397cfc8903f2bfd6c766b64061c"
+        }
+      ],
+      "kept_outer": [
+        {
+          "type": "0x0002",
+          "value": [
+            "fe0100100f3a8190c95a54285202acc8adcc5915638a8559db7930e0852bf1fb24f52b8245374b754c17588e9d779871",
+            "4fd5c2f361ae84c585030c2f180818dcd64bfef065dd67266c9840ec5a195524c6463fb6e8ad1f685fee943fff758389",
+            "f3e9d7ec323d0e00ba0b348e56bb7f6c"
+          ]
+        },
+        {
+          "type": "0x0002",
+          "value": [
+            "fe0100406ac52ef565553781327085ea815ecb13a4e4f95ee93fbbf06ce81f480f87e4d744993be8d1248c3f9b1d02aa",
+            "c7ca76b1184ecee75a6ea87a6cd8d199366c5739fddebb94a8ce5a22da8de7a5a05ae2cf8ba934b9bfefd98efd3b7809",
+            "34d4a93bbbefb250ca90a44fe79a0773cd0d396797d69d236163c3b8340c94762d4673ddde9b6545356339d57bbf1883",
+            "a8d8e5515a796fb9e01a1d06f2a746fe"
+          ]
+        },
+        {
+          "type": "0x7f01",
+          "value": "50795ef2db7921205bc43f5996c82a9fdd12d85d"
+        }
+      ],
+      "account_generation": 1,
+      "binary_length": 712,
+      "text_length": 968,
+      "binary": [
+        "4456504b020400010063051104000927c0f2eb8db42887ee40d0a5c933065ed04cc57129a400e6288139292a100e6a82",
+        "d6452f921c5f1f9b15ec8f765904bb738e4ee59d6d9895ed9815f727ff95697325eb759323e72f0e71a0eb8f7af3e9a2",
+        "a9b30d7586bf1445c9c3fcb05b00020070fe0100100f3a8190c95a54285202acc8adcc5915638a8559db7930e0852bf1",
+        "fb24f52b8245374b754c17588e9d7798714fd5c2f361ae84c585030c2f180818dcd64bfef065dd67266c9840ec5a1955",
+        "24c6463fb6e8ad1f685fee943fff758389f3e9d7ec323d0e00ba0b348e56bb7f6c000200a0fe0100406ac52ef5655537",
+        "81327085ea815ecb13a4e4f95ee93fbbf06ce81f480f87e4d744993be8d1248c3f9b1d02aac7ca76b1184ecee75a6ea8",
+        "7a6cd8d199366c5739fddebb94a8ce5a22da8de7a5a05ae2cf8ba934b9bfefd98efd3b780934d4a93bbbefb250ca90a4",
+        "4fe79a0773cd0d396797d69d236163c3b8340c94762d4673ddde9b6545356339d57bbf1883a8d8e5515a796fb9e01a1d",
+        "06f2a746fe7f01001450795ef2db7921205bc43f5996c82a9fdd12d85dd782349d3316292ca8b016c10b0f9e1786d026",
+        "ccab5bb5865be5fdc9cf04f890738113efb71be006ce3f37f1da5ae8f3b836b0ab5f7a0ebe311b3753a68dd0073797f3",
+        "909d97cdc9508d965d38f1fc4b5df45df7f2deb6a5416f08da101491a59d0f19c1bcb05138608a17fc762d2ecdc51200",
+        "449e547f92609840a0447270b58df981594678f59ba839ca57aade041c09b3500837aa129132371c822a36f41b4443ed",
+        "c191e0f4bf891b0f303f99f03b70c036a0d9ed4fd73b6b4fa3df907cee6948c3f2c085b45f8e92b0e76769f7b90e8210",
+        "71d7916da6fbcaed912891e30cd97de6591b4f18aab6894c540bc0e38d2f6280202e074328dc3dfa49ac42099a7b1b51",
+        "864e28f3e1a4c4e4c0c2bc909f5ca18bec4810c8c6df8be7bfa56f4dc452cc672e8d3ca2d1e7cb06"
+      ],
+      "text": [
+        "{\"v\":2,\"env\":\"RFZQSwIEAAEAYwURBAAJJ8Dy6420KIfuQNClyTMGXtBMxXEppADmKIE5KSoQDmqC1kUvkhxfH5sV7I92WQ",
+        "S7c45O5Z1tmJXtmBX3J/+VaXMl63WTI+cvDnGg64968+miqbMNdYa/FEXJw/ywWwACAHD+AQAQDzqBkMlaVChSAqzIrcxZFW",
+        "OKhVnbeTDghSvx+yT1K4JFN0t1TBdYjp13mHFP1cLzYa6ExYUDDC8YCBjc1kv+8GXdZyZsmEDsWhlVJMZGP7borR9oX+6UP/",
+        "91g4nz6dfsMj0OALoLNI5Wu39sAAIAoP4BAEBqxS71ZVU3gTJwheqBXssTpOT5Xuk/u/Bs6B9ID4fk10SZO+jRJIw/mx0Cqs",
+        "fKdrEYTs7nWm6oemzY0Zk2bFc5/d67lKjOWiLajeeloFriz4upNLm/79mO/Tt4CTTUqTu777JQypCkT+eaB3PNDTlnl9adI2",
+        "Fjw7g0DJR2LUZz3d6bZUU1YznVe78Yg6jY5VFaeW+54BodBvKnRv5/AQAUUHle8tt5ISBbxD9Zlsgqn90S2F3XgjSdMxYpLK",
+        "iwFsELD54XhtAmzKtbtYZb5f3JzwT4kHOBE++3G+AGzj838dpa6PO4NrCrX3oOvjEbN1OmjdAHN5fzkJ2XzclQjZZdOPH8S1",
+        "30Xffy3ralQW8I2hAUkaWdDxnBvLBROGCKF/x2LS7NxRIARJ5Uf5JgmECgRHJwtY35gVlGePWbqDnKV6reBBwJs1AIN6oSkT",
+        "I3HIIqNvQbREPtwZHg9L+JGw8wP5nwO3DANqDZ7U/XO2tPo9+QfO5pSMPywIW0X46SsOdnafe5DoIQcdeRbab7yu2RKJHjDN",
+        "l95lkbTxiqtolMVAvA440vYoAgLgdDKNw9+kmsQgmaextRhk4o8+GkxOTAwryQn1yhi+xIEMjG34vnv6VvTcRSzGcujTyi0e",
+        "fLBg==\"}"
+      ]
+    },
+    {
+      "name": "sha512",
+      "purpose": [
+        "The P-384 key under PBKDF2-SHA512 at the reader's floor, with a passphrase that is not ASCII: its",
+        "UTF-8 bytes are used as typed, with no normalisation."
+      ],
+      "made": "seal",
+      "salt": "478b553f93c4a9e34236dbefa4c30679bd0b32adb89316e5a18febe32953fd7a",
+      "slot_nonce": "e90d2792f8ec271f73f77ead",
+      "body_nonce": "0837cd9b3fc014a75fb78768",
+      "sealed_records": [
+        {
+          "suite": "0x0101",
+          "generation": 1,
+          "secret": [
+            "3081b6020100301006072a8648ce3d020106052b8104002204819e30819b02010104304c96e5695b59bf1aced150c028",
+            "01e476a47342bd4af24e0fb872858e21742b95173851dd17bbd0474e9959d920bd33e0a1640362000482a71abdb11caf",
+            "e33a544e47e84589721e47dff9c650e55e40327f1a729c7e6734786e4d262833addbc93283076ab42de80ca8cb3d905f",
+            "40ce71ad37417e150feb1661d71ace89bb9277a110467a2009c0c21c90b235dfd821354fb065df488d"
+          ]
+        }
+      ],
+      "sealed_outer": [],
+      "passphrase": "DOCKVAULT-PUBLIC-TEST-ONLY-PASSPHRASE-\u00e9t\u00e9",
+      "account_key": "account",
+      "kdf_suite": "0x0512",
+      "iterations": 600000,
+      "envelope_key": "d9ba54ac37fcfb71376efa5ad9366a39855866e50676c9d7dc563219522c771d",
+      "records": [
+        {
+          "suite": "0x0101",
+          "generation": 1,
+          "secret": [
+            "3081b6020100301006072a8648ce3d020106052b8104002204819e30819b02010104304c96e5695b59bf1aced150c028",
+            "01e476a47342bd4af24e0fb872858e21742b95173851dd17bbd0474e9959d920bd33e0a1640362000482a71abdb11caf",
+            "e33a544e47e84589721e47dff9c650e55e40327f1a729c7e6734786e4d262833addbc93283076ab42de80ca8cb3d905f",
+            "40ce71ad37417e150feb1661d71ace89bb9277a110467a2009c0c21c90b235dfd821354fb065df488d"
+          ]
+        }
+      ],
+      "kept_outer": [],
+      "account_generation": 1,
+      "binary_length": 332,
+      "text_length": 460,
+      "binary": [
+        "4456504b020100010063051204000927c0478b553f93c4a9e34236dbefa4c30679bd0b32adb89316e5a18febe32953fd",
+        "7ae90d2792f8ec271f73f77ead5c0725be1d51baaaad9d8d2ac3fb212efa0c1700eca17df26481868f0538b87ae9d4fd",
+        "67101b51203acaacc516fd65540837cd9b3fc014a75fb78768a21affd105c3f674fc14029a244bbbc7a6da40bc3c02f4",
+        "868911e2c4def39493f2c91926c329d1becf5264f98ccd86cab4f7f17a95105be4ccc228c47f8434297820b49e0009db",
+        "f68b059a0cd00b745673945d97004cf361ae1e8078ebdd512d734f302acf0a9a2b4aaa766abdde0072a235a8e0a61ebe",
+        "c71e764f4235d70db5c4ff21497fe9bbf7208f8cd3bc5fa21c5eda64126cc5d2689fccdc531f586d18e30e1381836487",
+        "a40735ffa8d86a5ae7269cb92c0ee2dffb6c80a5cba440749e6447998e239bad4126f005c748de1f5c288d56"
+      ],
+      "text": [
+        "{\"v\":2,\"env\":\"RFZQSwIBAAEAYwUSBAAJJ8BHi1U/k8Sp40I22++kwwZ5vQsyrbiTFuWhj+vjKVP9eukNJ5L47Ccfc/d+rV",
+        "wHJb4dUbqqrZ2NKsP7IS76DBcA7KF98mSBho8FOLh66dT9ZxAbUSA6yqzFFv1lVAg3zZs/wBSnX7eHaKIa/9EFw/Z0/BQCmi",
+        "RLu8em2kC8PAL0hokR4sTe85ST8skZJsMp0b7PUmT5jM2GyrT38XqVEFvkzMIoxH+ENCl4ILSeAAnb9osFmgzQC3RWc5Rdlw",
+        "BM82GuHoB4691RLXNPMCrPCporSqp2ar3eAHKiNajgph6+xx52T0I11w21xP8hSX/pu/cgj4zTvF+iHF7aZBJsxdJon8zcUx",
+        "9YbRjjDhOBg2SHpAc1/6jYalrnJpy5LA7i3/tsgKXLpEB0nmRHmY4jm61BJvAFx0jeH1wojVY=\"}"
+      ]
+    },
+    {
+      "name": "rewritten",
+      "purpose": [
+        "The full envelope rewritten by a writer that holds the passphrase, after the passphrase was changed",
+        "and a second hybrid key was gained: the same envelope key, a new passphrase slot at a higher cost,",
+        "every other outer record and every key record kept byte for byte, the new record added in order."
+      ],
+      "made": "rewrite",
+      "base": "full",
+      "salt": "17e52dccbf9e3e74ba97dcafa1373f640ae552c00655b9faf6ed1d4cc3aa1595",
+      "slot_nonce": "ac39962240cd46beb0549c14",
+      "body_nonce": "6bfebf214ed21287decfe443",
+      "added": [
+        {
+          "suite": "0x0102",
+          "generation": 2,
+          "secret": "d73f7eecee722343b369399b063f2f7fcf8f40b2b76a05784f737caad9ae258d"
+        }
+      ],
+      "passphrase": "DOCKVAULT-PUBLIC-TEST-ONLY-PASSPHRASE changed",
+      "account_key": "account",
+      "kdf_suite": "0x0511",
+      "iterations": 650000,
+      "envelope_key": "7c215fc689c21062e03730532d8797b2d42d9963a4aa39b60ece7ed81a17c516",
+      "records": [
+        {
+          "suite": "0x0101",
+          "generation": 1,
+          "secret": [
+            "3081b6020100301006072a8648ce3d020106052b8104002204819e30819b02010104304c96e5695b59bf1aced150c028",
+            "01e476a47342bd4af24e0fb872858e21742b95173851dd17bbd0474e9959d920bd33e0a1640362000482a71abdb11caf",
+            "e33a544e47e84589721e47dff9c650e55e40327f1a729c7e6734786e4d262833addbc93283076ab42de80ca8cb3d905f",
+            "40ce71ad37417e150feb1661d71ace89bb9277a110467a2009c0c21c90b235dfd821354fb065df488d"
+          ]
+        },
+        {
+          "suite": "0x0102",
+          "generation": 1,
+          "secret": "041460f774048038d9918b0fb086591bc20cae362c8c4634c7f06a6db3527c4b"
+        },
+        {
+          "suite": "0x0102",
+          "generation": 2,
+          "secret": "d73f7eecee722343b369399b063f2f7fcf8f40b2b76a05784f737caad9ae258d"
+        },
+        {
+          "suite": "0x7f02",
+          "generation": 1,
+          "secret": "8bd3b54799a2d65f5fc67397cfc8903f2bfd6c766b64061c"
+        }
+      ],
+      "kept_outer": [
+        {
+          "type": "0x0002",
+          "value": [
+            "fe0100100f3a8190c95a54285202acc8adcc5915638a8559db7930e0852bf1fb24f52b8245374b754c17588e9d779871",
+            "4fd5c2f361ae84c585030c2f180818dcd64bfef065dd67266c9840ec5a195524c6463fb6e8ad1f685fee943fff758389",
+            "f3e9d7ec323d0e00ba0b348e56bb7f6c"
+          ]
+        },
+        {
+          "type": "0x0002",
+          "value": [
+            "fe0100406ac52ef565553781327085ea815ecb13a4e4f95ee93fbbf06ce81f480f87e4d744993be8d1248c3f9b1d02aa",
+            "c7ca76b1184ecee75a6ea87a6cd8d199366c5739fddebb94a8ce5a22da8de7a5a05ae2cf8ba934b9bfefd98efd3b7809",
+            "34d4a93bbbefb250ca90a44fe79a0773cd0d396797d69d236163c3b8340c94762d4673ddde9b6545356339d57bbf1883",
+            "a8d8e5515a796fb9e01a1d06f2a746fe"
+          ]
+        },
+        {
+          "type": "0x7f01",
+          "value": "50795ef2db7921205bc43f5996c82a9fdd12d85d"
+        }
+      ],
+      "account_generation": 1,
+      "binary_length": 754,
+      "text_length": 1024,
+      "binary": [
+        "4456504b0204000100630511040009eb1017e52dccbf9e3e74ba97dcafa1373f640ae552c00655b9faf6ed1d4cc3aa15",
+        "95ac39962240cd46beb0549c144fc597f25ca0e1f0446ffffc43ef08e395698c50822da5523e2ae1c1ea3f88e2c53a8b",
+        "be318c15ceca9441df0434bbb100020070fe0100100f3a8190c95a54285202acc8adcc5915638a8559db7930e0852bf1",
+        "fb24f52b8245374b754c17588e9d7798714fd5c2f361ae84c585030c2f180818dcd64bfef065dd67266c9840ec5a1955",
+        "24c6463fb6e8ad1f685fee943fff758389f3e9d7ec323d0e00ba0b348e56bb7f6c000200a0fe0100406ac52ef5655537",
+        "81327085ea815ecb13a4e4f95ee93fbbf06ce81f480f87e4d744993be8d1248c3f9b1d02aac7ca76b1184ecee75a6ea8",
+        "7a6cd8d199366c5739fddebb94a8ce5a22da8de7a5a05ae2cf8ba934b9bfefd98efd3b780934d4a93bbbefb250ca90a4",
+        "4fe79a0773cd0d396797d69d236163c3b8340c94762d4673ddde9b6545356339d57bbf1883a8d8e5515a796fb9e01a1d",
+        "06f2a746fe7f01001450795ef2db7921205bc43f5996c82a9fdd12d85d6bfebf214ed21287decfe44384574ab4544cfc",
+        "f501462466755785f0517435924fe45938972133e6d9875b36d28d4ca8386ff196478c10a5d05ae98ab7a155a6970a7a",
+        "eeb0ae6ab2560cf9deffc18d148725c9781f0c962fa306945a81e03e720763ba1d56253ac231be6dd4690f16b1d34e97",
+        "7d4b83ac2d0eba226230327b6ab8e2d806ad994ff942017a680a21f25df372a6ebc0d68efed323cad1810150c6146a02",
+        "1ffe50b88996d6729a38b8f958be7f336e5dca3d1f57fe078a334a3a9a605c68dbcefc4c84a0c925e7cdbca15d82e868",
+        "e9e86cbc552048defb1ac48b3fe50d3238df28af6fffe9c125a3bd9778b51aad196bca5fdc9873c0e0831f27af962178",
+        "75323c9072bceea56c4b37fae3efdc615e2593b21d0af689ddd37c51af60dddb33fc16c0c3b171bf0d08d60919a8de5d",
+        "e2428edf01478e7a4ddee69a6b62caf03d26d612cf70a522a8b82dff18695522ab9b"
+      ],
+      "text": [
+        "{\"v\":2,\"env\":\"RFZQSwIEAAEAYwURBAAJ6xAX5S3Mv54+dLqX3K+hNz9kCuVSwAZVufr27R1Mw6oVlaw5liJAzUa+sFScFE",
+        "/Fl/JcoOHwRG///EPvCOOVaYxQgi2lUj4q4cHqP4jixTqLvjGMFc7KlEHfBDS7sQACAHD+AQAQDzqBkMlaVChSAqzIrcxZFW",
+        "OKhVnbeTDghSvx+yT1K4JFN0t1TBdYjp13mHFP1cLzYa6ExYUDDC8YCBjc1kv+8GXdZyZsmEDsWhlVJMZGP7borR9oX+6UP/",
+        "91g4nz6dfsMj0OALoLNI5Wu39sAAIAoP4BAEBqxS71ZVU3gTJwheqBXssTpOT5Xuk/u/Bs6B9ID4fk10SZO+jRJIw/mx0Cqs",
+        "fKdrEYTs7nWm6oemzY0Zk2bFc5/d67lKjOWiLajeeloFriz4upNLm/79mO/Tt4CTTUqTu777JQypCkT+eaB3PNDTlnl9adI2",
+        "Fjw7g0DJR2LUZz3d6bZUU1YznVe78Yg6jY5VFaeW+54BodBvKnRv5/AQAUUHle8tt5ISBbxD9Zlsgqn90S2F1r/r8hTtISh9",
+        "7P5EOEV0q0VEz89QFGJGZ1V4XwUXQ1kk/kWTiXITPm2YdbNtKNTKg4b/GWR4wQpdBa6Yq3oVWmlwp67rCuarJWDPne/8GNFI",
+        "clyXgfDJYvowaUWoHgPnIHY7odViU6wjG+bdRpDxax006XfUuDrC0OuiJiMDJ7arji2AatmU/5QgF6aAoh8l3zcqbrwNaO/t",
+        "MjytGBAVDGFGoCH/5QuImW1nKaOLj5WL5/M25dyj0fV/4HijNKOppgXGjbzvxMhKDJJefNvKFdguho6ehsvFUgSN77GsSLP+",
+        "UNMjjfKK9v/+nBJaO9l3i1Gq0Za8pf3JhzwOCDHyevliF4dTI8kHK87qVsSzf64+/cYV4lk7IdCvaJ3dN8Ua9g3dsz/BbAw7",
+        "Fxvw0I1gkZqN5d4kKO3wFHjnpN3uaaa2LK8D0m1hLPcKUiqLgt/xhpVSKrmw==\"}"
+      ]
+    },
+    {
+      "name": "rewritten-keeping-the-slot",
+      "purpose": [
+        "The full envelope rewritten by a writer that does not hold the passphrase, to add a key gained",
+        "since: every outer record, the passphrase slot included, copied byte for byte; only the body is",
+        "sealed again."
+      ],
+      "made": "rewrite-keeping-the-slot",
+      "base": "full",
+      "body_nonce": "7d7f67cce7cb69adbca49c01",
+      "added": [
+        {
+          "suite": "0x0102",
+          "generation": 2,
+          "secret": "c0a9a3d5f8b0a9fa60d36c61583d06ef4d79c84856826dcc5f6ea58e1800d608"
+        }
+      ],
+      "passphrase": "DOCKVAULT-PUBLIC-TEST-ONLY-PASSPHRASE full",
+      "account_key": "account",
+      "kdf_suite": "0x0511",
+      "iterations": 600000,
+      "envelope_key": "7c215fc689c21062e03730532d8797b2d42d9963a4aa39b60ece7ed81a17c516",
+      "records": [
+        {
+          "suite": "0x0101",
+          "generation": 1,
+          "secret": [
+            "3081b6020100301006072a8648ce3d020106052b8104002204819e30819b02010104304c96e5695b59bf1aced150c028",
+            "01e476a47342bd4af24e0fb872858e21742b95173851dd17bbd0474e9959d920bd33e0a1640362000482a71abdb11caf",
+            "e33a544e47e84589721e47dff9c650e55e40327f1a729c7e6734786e4d262833addbc93283076ab42de80ca8cb3d905f",
+            "40ce71ad37417e150feb1661d71ace89bb9277a110467a2009c0c21c90b235dfd821354fb065df488d"
+          ]
+        },
+        {
+          "suite": "0x0102",
+          "generation": 1,
+          "secret": "041460f774048038d9918b0fb086591bc20cae362c8c4634c7f06a6db3527c4b"
+        },
+        {
+          "suite": "0x0102",
+          "generation": 2,
+          "secret": "c0a9a3d5f8b0a9fa60d36c61583d06ef4d79c84856826dcc5f6ea58e1800d608"
+        },
+        {
+          "suite": "0x7f02",
+          "generation": 1,
+          "secret": "8bd3b54799a2d65f5fc67397cfc8903f2bfd6c766b64061c"
+        }
+      ],
+      "kept_outer": [
+        {
+          "type": "0x0002",
+          "value": [
+            "fe0100100f3a8190c95a54285202acc8adcc5915638a8559db7930e0852bf1fb24f52b8245374b754c17588e9d779871",
+            "4fd5c2f361ae84c585030c2f180818dcd64bfef065dd67266c9840ec5a195524c6463fb6e8ad1f685fee943fff758389",
+            "f3e9d7ec323d0e00ba0b348e56bb7f6c"
+          ]
+        },
+        {
+          "type": "0x0002",
+          "value": [
+            "fe0100406ac52ef565553781327085ea815ecb13a4e4f95ee93fbbf06ce81f480f87e4d744993be8d1248c3f9b1d02aa",
+            "c7ca76b1184ecee75a6ea87a6cd8d199366c5739fddebb94a8ce5a22da8de7a5a05ae2cf8ba934b9bfefd98efd3b7809",
+            "34d4a93bbbefb250ca90a44fe79a0773cd0d396797d69d236163c3b8340c94762d4673ddde9b6545356339d57bbf1883",
+            "a8d8e5515a796fb9e01a1d06f2a746fe"
+          ]
+        },
+        {
+          "type": "0x7f01",
+          "value": "50795ef2db7921205bc43f5996c82a9fdd12d85d"
+        }
+      ],
+      "account_generation": 1,
+      "binary_length": 754,
+      "text_length": 1024,
+      "binary": [
+        "4456504b020400010063051104000927c0f2eb8db42887ee40d0a5c933065ed04cc57129a400e6288139292a100e6a82",
+        "d6452f921c5f1f9b15ec8f765904bb738e4ee59d6d9895ed9815f727ff95697325eb759323e72f0e71a0eb8f7af3e9a2",
+        "a9b30d7586bf1445c9c3fcb05b00020070fe0100100f3a8190c95a54285202acc8adcc5915638a8559db7930e0852bf1",
+        "fb24f52b8245374b754c17588e9d7798714fd5c2f361ae84c585030c2f180818dcd64bfef065dd67266c9840ec5a1955",
+        "24c6463fb6e8ad1f685fee943fff758389f3e9d7ec323d0e00ba0b348e56bb7f6c000200a0fe0100406ac52ef5655537",
+        "81327085ea815ecb13a4e4f95ee93fbbf06ce81f480f87e4d744993be8d1248c3f9b1d02aac7ca76b1184ecee75a6ea8",
+        "7a6cd8d199366c5739fddebb94a8ce5a22da8de7a5a05ae2cf8ba934b9bfefd98efd3b780934d4a93bbbefb250ca90a4",
+        "4fe79a0773cd0d396797d69d236163c3b8340c94762d4673ddde9b6545356339d57bbf1883a8d8e5515a796fb9e01a1d",
+        "06f2a746fe7f01001450795ef2db7921205bc43f5996c82a9fdd12d85d7d7f67cce7cb69adbca49c01744b8a2ab44c89",
+        "46760cf96c966c416dfe8989802e0039639449c1ec3241ff088e36deb21cd8c59ec68a1cc5127867c5bc795f5387bcad",
+        "576afb2ff9a8a5958db6cc76cc685f7be13da17e76c072de88b2e5cd988900a9be675d2883d124548cf8c53ec798f039",
+        "068db3e6f7affc085965ebf78bc6bd2afcb6ab03657bb16564d492ddb259968804985681f0e5e95f0a7b4286c2c02828",
+        "eb4f6f28b38e559ac2ff75b50e3da30c60b15c2b889265d8502b9d20657b3715f06aca11684eb93a8058371e8f569d12",
+        "3ea4902dfdcf9cc536e13770d6f14b37204cb71c7ca35a1d9dfa27e9d0a4492e1c7b29b830020a1bdd75cd91b164fe58",
+        "3be219a66620fc9d4acdaaace0be465cecafec406756a7ac80a9b6222bc5fb9c82ea0eae497073e43bb3332df4d50881",
+        "a6ade042c6cb57f54237765742d34974d1f943342cad179f542e4def2bd55399ef71"
+      ],
+      "text": [
+        "{\"v\":2,\"env\":\"RFZQSwIEAAEAYwURBAAJJ8Dy6420KIfuQNClyTMGXtBMxXEppADmKIE5KSoQDmqC1kUvkhxfH5sV7I92WQ",
+        "S7c45O5Z1tmJXtmBX3J/+VaXMl63WTI+cvDnGg64968+miqbMNdYa/FEXJw/ywWwACAHD+AQAQDzqBkMlaVChSAqzIrcxZFW",
+        "OKhVnbeTDghSvx+yT1K4JFN0t1TBdYjp13mHFP1cLzYa6ExYUDDC8YCBjc1kv+8GXdZyZsmEDsWhlVJMZGP7borR9oX+6UP/",
+        "91g4nz6dfsMj0OALoLNI5Wu39sAAIAoP4BAEBqxS71ZVU3gTJwheqBXssTpOT5Xuk/u/Bs6B9ID4fk10SZO+jRJIw/mx0Cqs",
+        "fKdrEYTs7nWm6oemzY0Zk2bFc5/d67lKjOWiLajeeloFriz4upNLm/79mO/Tt4CTTUqTu777JQypCkT+eaB3PNDTlnl9adI2",
+        "Fjw7g0DJR2LUZz3d6bZUU1YznVe78Yg6jY5VFaeW+54BodBvKnRv5/AQAUUHle8tt5ISBbxD9Zlsgqn90S2F19f2fM58tprb",
+        "yknAF0S4oqtEyJRnYM+WyWbEFt/omJgC4AOWOUScHsMkH/CI423rIc2MWexoocxRJ4Z8W8eV9Th7ytV2r7L/mopZWNtsx2zG",
+        "hfe+E9oX52wHLeiLLlzZiJAKm+Z10og9EkVIz4xT7HmPA5Bo2z5vev/AhZZev3i8a9Kvy2qwNle7FlZNSS3bJZlogEmFaB8O",
+        "XpXwp7QobCwCgo609vKLOOVZrC/3W1Dj2jDGCxXCuIkmXYUCudIGV7NxXwasoRaE65OoBYNx6PVp0SPqSQLf3PnMU24Tdw1v",
+        "FLNyBMtxx8o1odnfon6dCkSS4ceym4MAIKG911zZGxZP5YO+IZpmYg/J1Kzaqs4L5GXOyv7EBnVqesgKm2IivF+5yC6g6uSX",
+        "Bz5DuzMy301QiBpq3gQsbLV/VCN3ZXQtNJdNH5QzQsrRefVC5N7yvVU5nvcQ==\"}"
+      ]
+    },
+    {
+      "name": "restored",
+      "purpose": [
+        "A new stored envelope made from the kit: a new envelope key, a new passphrase slot and every key",
+        "record of the kit. The full envelope's PRF slots and its unknown outer record are not carried."
+      ],
+      "made": "restore",
+      "kit": "kit",
+      "recovery_passphrase": "DOCKVAULT-PUBLIC-TEST-ONLY-RECOVERY-PASSPHRASE",
+      "salt": "7c96aed4ee6a6d48075465abeb1c4dcfe188d5e5da404c873814f245c828299a",
+      "slot_nonce": "0630826f1dc9572097d28919",
+      "body_nonce": "e06637c30e82aaa5b52592f2",
+      "passphrase": "DOCKVAULT-PUBLIC-TEST-ONLY-PASSPHRASE restored",
+      "account_key": "account",
+      "kdf_suite": "0x0511",
+      "iterations": 600000,
+      "envelope_key": "8c29c66b5582aca06580e0fe474623fe926267e6a48a37fbe136b0d620b12807",
+      "records": [
+        {
+          "suite": "0x0101",
+          "generation": 1,
+          "secret": [
+            "3081b6020100301006072a8648ce3d020106052b8104002204819e30819b02010104304c96e5695b59bf1aced150c028",
+            "01e476a47342bd4af24e0fb872858e21742b95173851dd17bbd0474e9959d920bd33e0a1640362000482a71abdb11caf",
+            "e33a544e47e84589721e47dff9c650e55e40327f1a729c7e6734786e4d262833addbc93283076ab42de80ca8cb3d905f",
+            "40ce71ad37417e150feb1661d71ace89bb9277a110467a2009c0c21c90b235dfd821354fb065df488d"
+          ]
+        },
+        {
+          "suite": "0x0102",
+          "generation": 1,
+          "secret": "041460f774048038d9918b0fb086591bc20cae362c8c4634c7f06a6db3527c4b"
+        },
+        {
+          "suite": "0x7f02",
+          "generation": 1,
+          "secret": "8bd3b54799a2d65f5fc67397cfc8903f2bfd6c766b64061c"
+        }
+      ],
+      "kept_outer": [],
+      "account_generation": 1,
+      "binary_length": 408,
+      "text_length": 560,
+      "binary": [
+        "4456504b020100010063051104000927c07c96aed4ee6a6d48075465abeb1c4dcfe188d5e5da404c873814f245c82829",
+        "9a0630826f1dc9572097d28919a98cec5ed7156d9a46ea496d23b28bf3394c32285ae30b04db7b89dc44dbfa5f9e3846",
+        "6f5b97a6061bc6586e9906e9f4e06637c30e82aaa5b52592f2cdbe5a9bc01cb422cb59f52a0c48711304e97f1f02ad18",
+        "1f7245036dc10bab3e34436a7101059d1fbefc0cf991ee14240243e19eb872bbbd78995b9ccf9cea4c7a29d0c2cf49d3",
+        "28c426803355a398f02811f6cdb68a056b31bcbcee73e90c608cdbb44ec23dfac3dd29ede016dd3f0320cba4955ff6bd",
+        "505e5418ac3744e3a937ccf065fe68ac4aa8a993c5c7a556765d1ed45ba73869d1c0ab2736fa319fde1694529f68d151",
+        "54c9df0b06f6057c3aad64393de30983025b35adf94e9ce223fa49fc76f124fca4c23a7c166d6ea6362536e67e7f349b",
+        "166ab193133aa5f850b9cd99d636de3e3816703832281a0c0081218c87c83e35d8ac94b1747da6b0c6536bee7fc503ca",
+        "bf34e2cdb499dc3b65294353e617c9d02c0cf722cb676a05"
+      ],
+      "text": [
+        "{\"v\":2,\"env\":\"RFZQSwIBAAEAYwURBAAJJ8B8lq7U7mptSAdUZavrHE3P4YjV5dpATIc4FPJFyCgpmgYwgm8dyVcgl9KJGa",
+        "mM7F7XFW2aRupJbSOyi/M5TDIoWuMLBNt7idxE2/pfnjhGb1uXpgYbxlhumQbp9OBmN8MOgqqltSWS8s2+WpvAHLQiy1n1Kg",
+        "xIcRME6X8fAq0YH3JFA23BC6s+NENqcQEFnR++/Az5ke4UJAJD4Z64cru9eJlbnM+c6kx6KdDCz0nTKMQmgDNVo5jwKBH2zb",
+        "aKBWsxvLzuc+kMYIzbtE7CPfrD3Snt4BbdPwMgy6SVX/a9UF5UGKw3ROOpN8zwZf5orEqoqZPFx6VWdl0e1FunOGnRwKsnNv",
+        "oxn94WlFKfaNFRVMnfCwb2BXw6rWQ5PeMJgwJbNa35TpziI/pJ/HbxJPykwjp8Fm1upjYlNuZ+fzSbFmqxkxM6pfhQuc2Z1j",
+        "bePjgWcDgyKBoMAIEhjIfIPjXYrJSxdH2msMZTa+5/xQPKvzTizbSZ3DtlKUNT5hfJ0CwM9yLLZ2oF\"}"
+      ]
+    }
+  ],
+  "kits": [
+    {
+      "name": "kit",
+      "purpose": [
+        "A recovery kit of version 2 for the full envelope: its own envelope key, its one passphrase slot",
+        "under the recovery passphrase, and every key record of the stored envelope, the ones its writer does",
+        "not implement included. No PRF slot and no other outer record."
+      ],
+      "made": "kit",
+      "base": "full",
+      "recovery_passphrase": "DOCKVAULT-PUBLIC-TEST-ONLY-RECOVERY-PASSPHRASE",
+      "user_id": "00000000-0000-4000-8000-000000000001",
+      "fingerprint": "1d32daf8d6e31ba40173ebcf42632ae50bf8892dce52a9a610cfb59e82cdd359",
+      "public_key": [
+        "-----BEGIN PUBLIC KEY-----",
+        "MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEgqcavbEcr+M6VE5H6EWJch5H3/nGUOVe",
+        "QDJ/GnKcfmc0eG5NJigzrdvJMoMHarQt6Ayoyz2QX0DOca03QX4VD+sWYdcazom7",
+        "knehEEZ6IAnAwhyQsjXf2CE1T7Bl30iN",
+        "-----END PUBLIC KEY-----"
+      ],
+      "kdf_suite": "0x0511",
+      "iterations": 600000,
+      "salt": "67e49002ec67ebcec69080f29481c64d999913366b0dc55fb40a4ab3262f96f7",
+      "slot_nonce": "75dde1e8f2f5e32de7526060",
+      "body_nonce": "caac46bb06b531a7cce26aad",
+      "envelope_key": "b56dd1cc3f2b2ebb8b4c08c4bd3b3cf121e0588e157b34aa9a1b4fb1b447f304",
+      "records": [
+        {
+          "suite": "0x0101",
+          "generation": 1,
+          "secret": [
+            "3081b6020100301006072a8648ce3d020106052b8104002204819e30819b02010104304c96e5695b59bf1aced150c028",
+            "01e476a47342bd4af24e0fb872858e21742b95173851dd17bbd0474e9959d920bd33e0a1640362000482a71abdb11caf",
+            "e33a544e47e84589721e47dff9c650e55e40327f1a729c7e6734786e4d262833addbc93283076ab42de80ca8cb3d905f",
+            "40ce71ad37417e150feb1661d71ace89bb9277a110467a2009c0c21c90b235dfd821354fb065df488d"
+          ]
+        },
+        {
+          "suite": "0x0102",
+          "generation": 1,
+          "secret": "041460f774048038d9918b0fb086591bc20cae362c8c4634c7f06a6db3527c4b"
+        },
+        {
+          "suite": "0x7f02",
+          "generation": 1,
+          "secret": "8bd3b54799a2d65f5fc67397cfc8903f2bfd6c766b64061c"
+        }
+      ],
+      "text": [
+        "{\"type\":\"dockvault-zk-recovery-key\",\"version\":2,\"user_id\":\"00000000-0000-4000-8000-000000000001\"",
+        ",\"fingerprint\":\"1d32daf8d6e31ba40173ebcf42632ae50bf8892dce52a9a610cfb59e82cdd359\",\"public_key\":\"",
+        "-----BEGIN PUBLIC KEY-----\\nMHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEgqcavbEcr+M6VE5H6EWJch5H3/nGUOVe\\nQD",
+        "J/GnKcfmc0eG5NJigzrdvJMoMHarQt6Ayoyz2QX0DOca03QX4VD+sWYdcazom7\\nknehEEZ6IAnAwhyQsjXf2CE1T7Bl30iN",
+        "\\n-----END PUBLIC KEY-----\",\"recovery\":{\"v\":2,\"env\":\"RFZQSwIBAAEAYwURBAAJJ8Bn5JAC7GfrzsaQgPKUgcZ",
+        "NmZkTNmsNxV+0CkqzJi+W93Xd4ejy9eMt51JgYF1VH8ydJVK5PBRmr40NFYQ9Oa3UqlW/6BvmPmnNO0ASCJ8AEVas1fYdh2K",
+        "ooll+JMqsRrsGtTGnzOJqrfA12gyHyY4O3feeFmv4WUIcd9NgbcJtZn9a5/ZGGFh+R03dfQmvqGKaSN9X3GDrXbJg7b+EQGq",
+        "lGK10ropU3PDUpjYZAVyEoysHO0g4Jij4bY+3paNt1NvsoH+FI0NagBb1t9jvT+2jWEAX6Ryrv0UimyITfhLHNDqunXIMgCR",
+        "7YreqR0BYfMEUMXb97Vrm2mPSUpMVXkT9TIAvrGJbvHk+CwfN/Yw5dheClyFX/rZ9MxxS/k64tqOn5Z7LdbievPRwSR67QHG",
+        "vMT8suTeUx3D1hThqkdAq6TdTzFbgLmETbzQ97F281s4n5MecUlowGMKgd/XaHjeS6isCJ5ir7EF/n5FOSTDinXe6cKHZG6g",
+        "pAlMYW3BB/AYK5gWM+l4T\"}}"
+      ]
+    }
+  ]
+}

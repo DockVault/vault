@@ -1,0 +1,2616 @@
+{
+  "schema": "dockvault-crypto-vector-v1",
+  "test_only": true,
+  "notice": "PUBLIC TEST VECTOR - NOT A SECRET - NEVER USED BY A DEPLOYMENT",
+  "format": "account private-key envelope v2",
+  "spec": "docs/design/vault-private-key-envelope-v2.md",
+  "source_paths": [
+    "tests/private_key_envelope_v2_reference.py"
+  ],
+  "fixture_id": "private-key-envelope-v2-refusals",
+  "description": [
+    "What a reader of version 2 answers, step by step, for envelopes and kits that are each one edit away",
+    "from a case of the other file; and a few spellings and boundaries it reads."
+  ],
+  "cases": [
+    {
+      "name": "one byte above the size bound",
+      "purpose": [
+        "The serialized size is checked first."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "text_of_size",
+          "v": 2,
+          "bytes": 16385
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 1
+      },
+      "derives": false
+    },
+    {
+      "name": "a later version one byte above the size bound",
+      "purpose": [
+        "Even a later version must stay within the size bound."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "text_of_size",
+          "v": 3,
+          "bytes": 16385
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 1
+      },
+      "derives": false
+    },
+    {
+      "name": "a later version at the size bound",
+      "purpose": [
+        "The bound is inclusive."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "text_of_size",
+          "v": 3,
+          "bytes": 16384
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_UNSUPPORTED",
+        "step": 3
+      },
+      "derives": false
+    },
+    {
+      "name": "not JSON",
+      "purpose": [
+        "Not JSON."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "text",
+          "value": "{\"v\":2,"
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 2
+      },
+      "derives": false
+    },
+    {
+      "name": "a JSON array",
+      "purpose": [
+        "Not a JSON object."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "text",
+          "value": "[2]"
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 2
+      },
+      "derives": false
+    },
+    {
+      "name": "version 3 alone",
+      "purpose": [
+        "A later version is recognised whatever its other members."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "text",
+          "value": "{\"v\":3}"
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_UNSUPPORTED",
+        "step": 3
+      },
+      "derives": false
+    },
+    {
+      "name": "version 3 with the members of version 2",
+      "purpose": [
+        "A later version is recognised whatever its other members."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "members",
+          "set": {
+            "v": 3
+          }
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_UNSUPPORTED",
+        "step": 3
+      },
+      "derives": false
+    },
+    {
+      "name": "version 99 with the members of version 1",
+      "purpose": [
+        "A later version is recognised whatever its other members."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "text",
+          "value": [
+            "{\"v\":99,\"kdf\":\"PBKDF2-SHA256\",\"iter\":600000,\"cipher\":\"AES-256-GCM\",\"salt\":\"\",\"iv",
+            "\":\"\",\"ct\":\"\"}"
+          ]
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_UNSUPPORTED",
+        "step": 3
+      },
+      "derives": false
+    },
+    {
+      "name": "version 3 written as 3.0",
+      "purpose": [
+        "3.0 is the integer 3 in JSON, as a browser reads it."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "text",
+          "value": "{\"v\":3.0,\"env\":\"\"}"
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_UNSUPPORTED",
+        "step": 3
+      },
+      "derives": false
+    },
+    {
+      "name": "version 1",
+      "purpose": [
+        "Version 1 goes to its own reader, unchanged."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "members",
+          "set": {
+            "v": 1
+          }
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "route": "v1"
+      },
+      "derives": false
+    },
+    {
+      "name": "no version member",
+      "purpose": [
+        "An object without v is the legacy shape and goes to its reader."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "members",
+          "drop": [
+            "v"
+          ]
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "route": "legacy"
+      },
+      "derives": false
+    },
+    {
+      "name": "version as a string",
+      "purpose": [
+        "A v that is not an integer goes to the reader of version 1, which refuses it as that reader does."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "members",
+          "set": {
+            "v": "2"
+          }
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "route": "v1"
+      },
+      "derives": false
+    },
+    {
+      "name": "version as true",
+      "purpose": [
+        "true is not a number."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "members",
+          "set": {
+            "v": true
+          }
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "route": "v1"
+      },
+      "derives": false
+    },
+    {
+      "name": "version 0",
+      "purpose": [
+        "An integer below 1 goes to the reader of version 1."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "members",
+          "set": {
+            "v": 0
+          }
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "route": "v1"
+      },
+      "derives": false
+    },
+    {
+      "name": "an extra member",
+      "purpose": [
+        "Exactly v and env."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "members",
+          "set": {
+            "x": 1
+          }
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 4
+      },
+      "derives": false
+    },
+    {
+      "name": "no env member",
+      "purpose": [
+        "Exactly v and env."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "members",
+          "drop": [
+            "env"
+          ]
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 4
+      },
+      "derives": false
+    },
+    {
+      "name": "env is a number",
+      "purpose": [
+        "env is a string."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "members",
+          "set": {
+            "env": 7
+          }
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 5
+      },
+      "derives": false
+    },
+    {
+      "name": "env without its padding",
+      "purpose": [
+        "Canonical base64 is padded."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "env",
+          "transform": "strip-padding"
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 5
+      },
+      "derives": false
+    },
+    {
+      "name": "env with a line break",
+      "purpose": [
+        "Canonical base64 has no whitespace."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "env",
+          "transform": "append-newline"
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 5
+      },
+      "derives": false
+    },
+    {
+      "name": "env with a padding bit set",
+      "purpose": [
+        "Another spelling of the same bytes is not canonical."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "env",
+          "transform": "extra-pad-bits"
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 5
+      },
+      "derives": false
+    },
+    {
+      "name": "decoded env above 12,000 bytes",
+      "purpose": [
+        "The decoded bound, within the size bound of the text."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "append_zeros",
+          "count": 11669
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 5
+      },
+      "derives": false
+    },
+    {
+      "name": "another magic",
+      "purpose": [
+        "The magic."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "set",
+          "at": 0,
+          "hex": "44565041"
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 6
+      },
+      "derives": false
+    },
+    {
+      "name": "version byte 1",
+      "purpose": [
+        "The version byte must agree with v."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "set",
+          "at": 4,
+          "hex": "01"
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 6
+      },
+      "derives": false
+    },
+    {
+      "name": "version byte 3",
+      "purpose": [
+        "A later layout is a later v, never another byte under v 2."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "set",
+          "at": 4,
+          "hex": "03"
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 6
+      },
+      "derives": false
+    },
+    {
+      "name": "no outer records",
+      "purpose": [
+        "1 to 16."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "set",
+          "at": 5,
+          "hex": "00"
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 6
+      },
+      "derives": false
+    },
+    {
+      "name": "seventeen outer records",
+      "purpose": [
+        "1 to 16."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "set",
+          "at": 5,
+          "hex": "11"
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 6
+      },
+      "derives": false
+    },
+    {
+      "name": "shorter than the header",
+      "purpose": [
+        "Six bytes of header."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "truncate",
+          "to": 5
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 6
+      },
+      "derives": false
+    },
+    {
+      "name": "an outer record of type 0",
+      "purpose": [
+        "0x0000 is never a type."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "set",
+          "at": 6,
+          "hex": "0000"
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 7
+      },
+      "derives": false
+    },
+    {
+      "name": "an outer record of length 0",
+      "purpose": [
+        "1 to 2,048."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "set",
+          "at": 8,
+          "hex": "0000"
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 7
+      },
+      "derives": false
+    },
+    {
+      "name": "an outer record of length 2,049",
+      "purpose": [
+        "1 to 2,048."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "set",
+          "at": 8,
+          "hex": "0801"
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 7
+      },
+      "derives": false
+    },
+    {
+      "name": "an outer record cut short",
+      "purpose": [
+        "Cut short."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "truncate",
+          "to": 50
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 7
+      },
+      "derives": false
+    },
+    {
+      "name": "a PRF slot before the passphrase slot",
+      "purpose": [
+        "Ascending order of type."
+      ],
+      "base": "full",
+      "edit": [
+        {
+          "op": "swap_outer",
+          "a": 0,
+          "b": 1
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 7
+      },
+      "derives": false
+    },
+    {
+      "name": "an unknown outer record first",
+      "purpose": [
+        "Ascending order of type."
+      ],
+      "base": "full",
+      "edit": [
+        {
+          "op": "swap_outer",
+          "a": 0,
+          "b": 3
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 7
+      },
+      "derives": false
+    },
+    {
+      "name": "no passphrase slot",
+      "purpose": [
+        "Exactly one."
+      ],
+      "base": "full",
+      "edit": [
+        {
+          "op": "drop_outer",
+          "index": 0
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 7
+      },
+      "derives": false
+    },
+    {
+      "name": "two passphrase slots",
+      "purpose": [
+        "Exactly one."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "insert_outer",
+          "index": 1,
+          "type": 1,
+          "value": [
+            "051104000927c0f2eb8db42887ee40d0a5c933065ed04cc57129a400e6288139292a100e6a82d645",
+            "2f921c5f1f9b15ec8f765904bb738e4ee59d6d9895ed9815f727ff95697325eb759323e72f0e71a0",
+            "eb8f7af3e9a2a9b30d7586bf1445c9c3fcb05b"
+          ]
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 7
+      },
+      "derives": false
+    },
+    {
+      "name": "nine PRF slots",
+      "purpose": [
+        "At most eight."
+      ],
+      "base": "full",
+      "edit": [
+        {
+          "op": "insert_outer",
+          "index": 1,
+          "type": 2,
+          "value": [
+            "fe0100100f3a8190c95a54285202acc8adcc5915638a8559db7930e0852bf1fb24f52b8245374b75",
+            "4c17588e9d7798714fd5c2f361ae84c585030c2f180818dcd64bfef065dd67266c9840ec5a195524",
+            "c6463fb6e8ad1f685fee943fff758389f3e9d7ec323d0e00ba0b348e56bb7f6c"
+          ]
+        },
+        {
+          "op": "insert_outer",
+          "index": 1,
+          "type": 2,
+          "value": [
+            "fe0100100f3a8190c95a54285202acc8adcc5915638a8559db7930e0852bf1fb24f52b8245374b75",
+            "4c17588e9d7798714fd5c2f361ae84c585030c2f180818dcd64bfef065dd67266c9840ec5a195524",
+            "c6463fb6e8ad1f685fee943fff758389f3e9d7ec323d0e00ba0b348e56bb7f6c"
+          ]
+        },
+        {
+          "op": "insert_outer",
+          "index": 1,
+          "type": 2,
+          "value": [
+            "fe0100100f3a8190c95a54285202acc8adcc5915638a8559db7930e0852bf1fb24f52b8245374b75",
+            "4c17588e9d7798714fd5c2f361ae84c585030c2f180818dcd64bfef065dd67266c9840ec5a195524",
+            "c6463fb6e8ad1f685fee943fff758389f3e9d7ec323d0e00ba0b348e56bb7f6c"
+          ]
+        },
+        {
+          "op": "insert_outer",
+          "index": 1,
+          "type": 2,
+          "value": [
+            "fe0100100f3a8190c95a54285202acc8adcc5915638a8559db7930e0852bf1fb24f52b8245374b75",
+            "4c17588e9d7798714fd5c2f361ae84c585030c2f180818dcd64bfef065dd67266c9840ec5a195524",
+            "c6463fb6e8ad1f685fee943fff758389f3e9d7ec323d0e00ba0b348e56bb7f6c"
+          ]
+        },
+        {
+          "op": "insert_outer",
+          "index": 1,
+          "type": 2,
+          "value": [
+            "fe0100100f3a8190c95a54285202acc8adcc5915638a8559db7930e0852bf1fb24f52b8245374b75",
+            "4c17588e9d7798714fd5c2f361ae84c585030c2f180818dcd64bfef065dd67266c9840ec5a195524",
+            "c6463fb6e8ad1f685fee943fff758389f3e9d7ec323d0e00ba0b348e56bb7f6c"
+          ]
+        },
+        {
+          "op": "insert_outer",
+          "index": 1,
+          "type": 2,
+          "value": [
+            "fe0100100f3a8190c95a54285202acc8adcc5915638a8559db7930e0852bf1fb24f52b8245374b75",
+            "4c17588e9d7798714fd5c2f361ae84c585030c2f180818dcd64bfef065dd67266c9840ec5a195524",
+            "c6463fb6e8ad1f685fee943fff758389f3e9d7ec323d0e00ba0b348e56bb7f6c"
+          ]
+        },
+        {
+          "op": "insert_outer",
+          "index": 1,
+          "type": 2,
+          "value": [
+            "fe0100100f3a8190c95a54285202acc8adcc5915638a8559db7930e0852bf1fb24f52b8245374b75",
+            "4c17588e9d7798714fd5c2f361ae84c585030c2f180818dcd64bfef065dd67266c9840ec5a195524",
+            "c6463fb6e8ad1f685fee943fff758389f3e9d7ec323d0e00ba0b348e56bb7f6c"
+          ]
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 7
+      },
+      "derives": false
+    },
+    {
+      "name": "a cost length that does not fit the slot",
+      "purpose": [
+        "95 bytes plus the cost."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "set",
+          "at": 12,
+          "hex": "05"
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 7
+      },
+      "derives": false
+    },
+    {
+      "name": "a passphrase slot with no cost",
+      "purpose": [
+        "The cost is at least one byte."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "set",
+          "at": 12,
+          "hex": "00"
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 7
+      },
+      "derives": false
+    },
+    {
+      "name": "a PRF slot with an empty credential id",
+      "purpose": [
+        "1 to 1,023."
+      ],
+      "base": "full",
+      "edit": [
+        {
+          "op": "set",
+          "at": 115,
+          "hex": "0000"
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 7
+      },
+      "derives": false
+    },
+    {
+      "name": "a PRF slot whose credential id overruns it",
+      "purpose": [
+        "The slot's length is fixed by its credential id."
+      ],
+      "base": "full",
+      "edit": [
+        {
+          "op": "set",
+          "at": 115,
+          "hex": "0011"
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 7
+      },
+      "derives": false
+    },
+    {
+      "name": "a PRF slot naming suite 0x0000",
+      "purpose": [
+        "Never an id."
+      ],
+      "base": "full",
+      "edit": [
+        {
+          "op": "set",
+          "at": 113,
+          "hex": "0000"
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 7
+      },
+      "derives": false
+    },
+    {
+      "name": "a PRF slot naming suite 0xffff",
+      "purpose": [
+        "Never an id."
+      ],
+      "base": "full",
+      "edit": [
+        {
+          "op": "set",
+          "at": 113,
+          "hex": "ffff"
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 7
+      },
+      "derives": false
+    },
+    {
+      "name": "a body one byte too short",
+      "purpose": [
+        "39 to 8,220 bytes."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "truncate",
+          "to": 147
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 7
+      },
+      "derives": false
+    },
+    {
+      "name": "a body one byte too long",
+      "purpose": [
+        "39 to 8,220 bytes."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "append_zeros",
+          "count": 7998
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 7
+      },
+      "derives": false
+    },
+    {
+      "name": "Argon2id",
+      "purpose": [
+        "Reserved: a key derivation this build does not implement."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "set",
+          "at": 10,
+          "hex": "0513"
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_UNSUPPORTED",
+        "step": 8
+      },
+      "derives": false
+    },
+    {
+      "name": "a key derivation no registry lists",
+      "purpose": [
+        "A newer build may know it."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "set",
+          "at": 10,
+          "hex": "05ff"
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_UNSUPPORTED",
+        "step": 8
+      },
+      "derives": false
+    },
+    {
+      "name": "a key suite as the key derivation",
+      "purpose": [
+        "A suite of another kind."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "set",
+          "at": 10,
+          "hex": "0101"
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 8
+      },
+      "derives": false
+    },
+    {
+      "name": "the envelope suite as the key derivation",
+      "purpose": [
+        "A suite of another kind."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "set",
+          "at": 10,
+          "hex": "0503"
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 8
+      },
+      "derives": false
+    },
+    {
+      "name": "key derivation 0x0000",
+      "purpose": [
+        "Never an id."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "set",
+          "at": 10,
+          "hex": "0000"
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 8
+      },
+      "derives": false
+    },
+    {
+      "name": "key derivation 0xffff",
+      "purpose": [
+        "Never an id."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "set",
+          "at": 10,
+          "hex": "ffff"
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 8
+      },
+      "derives": false
+    },
+    {
+      "name": "SHA-512 in a build that does not implement it",
+      "purpose": [
+        "Reserved in that build's registry."
+      ],
+      "base": "sha512",
+      "edit": [],
+      "build": "sha256-only",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_UNSUPPORTED",
+        "step": 8
+      },
+      "derives": false
+    },
+    {
+      "name": "a cost of three bytes",
+      "purpose": [
+        "PBKDF2's cost is four bytes."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "slot_cost",
+          "hex": "0927c0"
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 9
+      },
+      "derives": false
+    },
+    {
+      "name": "a cost of eight bytes",
+      "purpose": [
+        "PBKDF2's cost is four bytes."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "slot_cost",
+          "hex": "00000000000927c0"
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 9
+      },
+      "derives": false
+    },
+    {
+      "name": "599,999 iterations",
+      "purpose": [
+        "One below the frozen floor, refused before any derivation."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "set",
+          "at": 13,
+          "hex": "000927bf"
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "WORK_FACTOR_REJECTED",
+        "step": 9
+      },
+      "derives": false
+    },
+    {
+      "name": "no iterations",
+      "purpose": [
+        "Below the floor."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "set",
+          "at": 13,
+          "hex": "00000000"
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "WORK_FACTOR_REJECTED",
+        "step": 9
+      },
+      "derives": false
+    },
+    {
+      "name": "10,000,001 iterations",
+      "purpose": [
+        "One above the frozen ceiling."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "set",
+          "at": 13,
+          "hex": "00989681"
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "WORK_FACTOR_REJECTED",
+        "step": 9
+      },
+      "derives": false
+    },
+    {
+      "name": "4,294,967,295 iterations",
+      "purpose": [
+        "Above the ceiling."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "set",
+          "at": 13,
+          "hex": "ffffffff"
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "WORK_FACTOR_REJECTED",
+        "step": 9
+      },
+      "derives": false
+    },
+    {
+      "name": "599,999 iterations of SHA-512",
+      "purpose": [
+        "The floor holds for both PBKDF2 suites."
+      ],
+      "base": "sha512",
+      "edit": [
+        {
+          "op": "set",
+          "at": 13,
+          "hex": "000927bf"
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "WORK_FACTOR_REJECTED",
+        "step": 9
+      },
+      "derives": false
+    },
+    {
+      "name": "a wrong passphrase",
+      "purpose": [
+        "The only passphrase answer."
+      ],
+      "base": "minimal",
+      "edit": [],
+      "passphrase": "DOCKVAULT-PUBLIC-TEST-ONLY-PASSPHRASE!",
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "AUTH_FAILED",
+        "step": 10
+      },
+      "derives": true
+    },
+    {
+      "name": "the passphrase decomposed",
+      "purpose": [
+        "No normalisation: the same text in Unicode's decomposed form is another passphrase."
+      ],
+      "base": "sha512",
+      "edit": [],
+      "passphrase": "DOCKVAULT-PUBLIC-TEST-ONLY-PASSPHRASE-e\u0301te\u0301",
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "AUTH_FAILED",
+        "step": 10
+      },
+      "derives": true
+    },
+    {
+      "name": "the passphrase with a trailing space",
+      "purpose": [
+        "Used as typed."
+      ],
+      "base": "minimal",
+      "edit": [],
+      "passphrase": "DOCKVAULT-PUBLIC-TEST-ONLY-PASSPHRASE ",
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "AUTH_FAILED",
+        "step": 10
+      },
+      "derives": true
+    },
+    {
+      "name": "a changed salt",
+      "purpose": [
+        "The salt derives the slot key."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "flip",
+          "at": 17
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "AUTH_FAILED",
+        "step": 10
+      },
+      "derives": true
+    },
+    {
+      "name": "a changed slot nonce",
+      "purpose": [
+        "The slot's seal."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "flip",
+          "at": 49
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "AUTH_FAILED",
+        "step": 10
+      },
+      "derives": true
+    },
+    {
+      "name": "a changed sealed key",
+      "purpose": [
+        "The slot's seal."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "flip",
+          "at": 61
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "AUTH_FAILED",
+        "step": 10
+      },
+      "derives": true
+    },
+    {
+      "name": "a changed slot tag",
+      "purpose": [
+        "The slot's seal."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "flip",
+          "at": 108
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "AUTH_FAILED",
+        "step": 10
+      },
+      "derives": true
+    },
+    {
+      "name": "600,001 iterations",
+      "purpose": [
+        "Within the bounds, but the cost derives the slot key and is bound by the slot's seal."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "set",
+          "at": 13,
+          "hex": "000927c1"
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "AUTH_FAILED",
+        "step": 10
+      },
+      "derives": true
+    },
+    {
+      "name": "SHA-512 named for a SHA-256 slot",
+      "purpose": [
+        "The suite derives the slot key and is bound by the slot's seal."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "set",
+          "at": 10,
+          "hex": "0512"
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "AUTH_FAILED",
+        "step": 10
+      },
+      "derives": true
+    },
+    {
+      "name": "a changed body nonce",
+      "purpose": [
+        "The passphrase was right: the body is damaged."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "flip",
+          "at": 109
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 11
+      },
+      "derives": true
+    },
+    {
+      "name": "a changed body",
+      "purpose": [
+        "Damage, not a wrong passphrase."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "flip",
+          "at": 121
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 11
+      },
+      "derives": true
+    },
+    {
+      "name": "a changed body tag",
+      "purpose": [
+        "Damage, not a wrong passphrase."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "flip",
+          "at": 331
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 11
+      },
+      "derives": true
+    },
+    {
+      "name": "a changed PRF slot",
+      "purpose": [
+        "The body binds every outer record."
+      ],
+      "base": "full",
+      "edit": [
+        {
+          "op": "flip",
+          "at": 139
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 11
+      },
+      "derives": true
+    },
+    {
+      "name": "a changed unknown outer record",
+      "purpose": [
+        "The body binds every outer record, the unknown ones too."
+      ],
+      "base": "full",
+      "edit": [
+        {
+          "op": "flip",
+          "at": 393
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 11
+      },
+      "derives": true
+    },
+    {
+      "name": "a PRF slot removed",
+      "purpose": [
+        "The body binds every outer record."
+      ],
+      "base": "full",
+      "edit": [
+        {
+          "op": "drop_outer",
+          "index": 1
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 11
+      },
+      "derives": true
+    },
+    {
+      "name": "the unknown outer record removed",
+      "purpose": [
+        "The body binds every outer record."
+      ],
+      "base": "full",
+      "edit": [
+        {
+          "op": "drop_outer",
+          "index": 3
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 11
+      },
+      "derives": true
+    },
+    {
+      "name": "the PRF slots swapped",
+      "purpose": [
+        "The body binds the order records of one type were written in."
+      ],
+      "base": "full",
+      "edit": [
+        {
+          "op": "swap_outer",
+          "a": 1,
+          "b": 2
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 11
+      },
+      "derives": true
+    },
+    {
+      "name": "an outer record added",
+      "purpose": [
+        "The body binds every outer record."
+      ],
+      "base": "full",
+      "edit": [
+        {
+          "op": "insert_outer",
+          "index": 4,
+          "type": 32513,
+          "value": "7757d3edb4789aae"
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 11
+      },
+      "derives": true
+    },
+    {
+      "name": "a record head cut short",
+      "purpose": [
+        "Framing."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "reseal_body",
+          "plaintext": [
+            "010100000001000000b93081b6020100301006072a8648ce3d020106052b8104002204819e30819b",
+            "02010104304c96e5695b59bf1aced150c02801e476a47342bd4af24e0fb872858e21742b95173851",
+            "dd17bbd0474e9959d920bd33e0a1640362000482a71abdb11cafe33a544e47e84589721e47dff9c6",
+            "50e55e40327f1a729c7e6734786e4d262833addbc93283076ab42de80ca8cb3d905f40ce71ad3741",
+            "7e150feb1661d71ace89bb9277a110467a2009c0c21c90b235dfd821354fb065df488d010100"
+          ]
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 12
+      },
+      "derives": true
+    },
+    {
+      "name": "a secret cut short",
+      "purpose": [
+        "Framing."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "reseal_body",
+          "plaintext": [
+            "010100000001000000ba3081b6020100301006072a8648ce3d020106052b8104002204819e30819b",
+            "02010104304c96e5695b59bf1aced150c02801e476a47342bd4af24e0fb872858e21742b95173851",
+            "dd17bbd0474e9959d920bd33e0a1640362000482a71abdb11cafe33a544e47e84589721e47dff9c6",
+            "50e55e40327f1a729c7e6734786e4d262833addbc93283076ab42de80ca8cb3d905f40ce71ad3741",
+            "7e150feb1661d71ace89bb9277a110467a2009c0c21c90b235dfd821354fb065df488d"
+          ]
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 12
+      },
+      "derives": true
+    },
+    {
+      "name": "generation 0",
+      "purpose": [
+        "1 to 2^31 - 1."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "reseal_body",
+          "plaintext": [
+            "010100000000000000b93081b6020100301006072a8648ce3d020106052b8104002204819e30819b",
+            "02010104304c96e5695b59bf1aced150c02801e476a47342bd4af24e0fb872858e21742b95173851",
+            "dd17bbd0474e9959d920bd33e0a1640362000482a71abdb11cafe33a544e47e84589721e47dff9c6",
+            "50e55e40327f1a729c7e6734786e4d262833addbc93283076ab42de80ca8cb3d905f40ce71ad3741",
+            "7e150feb1661d71ace89bb9277a110467a2009c0c21c90b235dfd821354fb065df488d"
+          ]
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 12
+      },
+      "derives": true
+    },
+    {
+      "name": "generation 2^31",
+      "purpose": [
+        "1 to 2^31 - 1."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "reseal_body",
+          "plaintext": [
+            "010180000000000000b93081b6020100301006072a8648ce3d020106052b8104002204819e30819b",
+            "02010104304c96e5695b59bf1aced150c02801e476a47342bd4af24e0fb872858e21742b95173851",
+            "dd17bbd0474e9959d920bd33e0a1640362000482a71abdb11cafe33a544e47e84589721e47dff9c6",
+            "50e55e40327f1a729c7e6734786e4d262833addbc93283076ab42de80ca8cb3d905f40ce71ad3741",
+            "7e150feb1661d71ace89bb9277a110467a2009c0c21c90b235dfd821354fb065df488d"
+          ]
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 12
+      },
+      "derives": true
+    },
+    {
+      "name": "an empty secret",
+      "purpose": [
+        "1 to 4,096 bytes."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "reseal_body",
+          "plaintext": [
+            "010100000001000000b93081b6020100301006072a8648ce3d020106052b8104002204819e30819b",
+            "02010104304c96e5695b59bf1aced150c02801e476a47342bd4af24e0fb872858e21742b95173851",
+            "dd17bbd0474e9959d920bd33e0a1640362000482a71abdb11cafe33a544e47e84589721e47dff9c6",
+            "50e55e40327f1a729c7e6734786e4d262833addbc93283076ab42de80ca8cb3d905f40ce71ad3741",
+            "7e150feb1661d71ace89bb9277a110467a2009c0c21c90b235dfd821354fb065df488d7f02000000",
+            "0100000000"
+          ]
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 12
+      },
+      "derives": true
+    },
+    {
+      "name": "a secret of 4,097 bytes",
+      "purpose": [
+        "1 to 4,096 bytes."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "reseal_body",
+          "plaintext": [
+            "010100000001000000b93081b6020100301006072a8648ce3d020106052b8104002204819e30819b",
+            "02010104304c96e5695b59bf1aced150c02801e476a47342bd4af24e0fb872858e21742b95173851",
+            "dd17bbd0474e9959d920bd33e0a1640362000482a71abdb11cafe33a544e47e84589721e47dff9c6",
+            "50e55e40327f1a729c7e6734786e4d262833addbc93283076ab42de80ca8cb3d905f40ce71ad3741",
+            "7e150feb1661d71ace89bb9277a110467a2009c0c21c90b235dfd821354fb065df488d7f02000000",
+            "01000010010000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "00000000000000000000000000000000000000000000"
+          ]
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 12
+      },
+      "derives": true
+    },
+    {
+      "name": "records out of order",
+      "purpose": [
+        "Strictly ascending."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "reseal_body",
+          "plaintext": [
+            "010200000001000000200ff3e64999664f468e612803a8f56bbdfadc17f0cfa1c1d2d2c53efeb602",
+            "a88f010100000001000000b93081b6020100301006072a8648ce3d020106052b8104002204819e30",
+            "819b02010104304c96e5695b59bf1aced150c02801e476a47342bd4af24e0fb872858e21742b9517",
+            "3851dd17bbd0474e9959d920bd33e0a1640362000482a71abdb11cafe33a544e47e84589721e47df",
+            "f9c650e55e40327f1a729c7e6734786e4d262833addbc93283076ab42de80ca8cb3d905f40ce71ad",
+            "37417e150feb1661d71ace89bb9277a110467a2009c0c21c90b235dfd821354fb065df488d"
+          ]
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 12
+      },
+      "derives": true
+    },
+    {
+      "name": "a record twice",
+      "purpose": [
+        "Each key of each generation once."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "reseal_body",
+          "plaintext": [
+            "010100000001000000b93081b6020100301006072a8648ce3d020106052b8104002204819e30819b",
+            "02010104304c96e5695b59bf1aced150c02801e476a47342bd4af24e0fb872858e21742b95173851",
+            "dd17bbd0474e9959d920bd33e0a1640362000482a71abdb11cafe33a544e47e84589721e47dff9c6",
+            "50e55e40327f1a729c7e6734786e4d262833addbc93283076ab42de80ca8cb3d905f40ce71ad3741",
+            "7e150feb1661d71ace89bb9277a110467a2009c0c21c90b235dfd821354fb065df488d0101000000",
+            "01000000b93081b6020100301006072a8648ce3d020106052b8104002204819e30819b0201010430",
+            "4c96e5695b59bf1aced150c02801e476a47342bd4af24e0fb872858e21742b95173851dd17bbd047",
+            "4e9959d920bd33e0a1640362000482a71abdb11cafe33a544e47e84589721e47dff9c650e55e4032",
+            "7f1a729c7e6734786e4d262833addbc93283076ab42de80ca8cb3d905f40ce71ad37417e150feb16",
+            "61d71ace89bb9277a110467a2009c0c21c90b235dfd821354fb065df488d"
+          ]
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 12
+      },
+      "derives": true
+    },
+    {
+      "name": "a record of suite 0x0000",
+      "purpose": [
+        "Never an id."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "reseal_body",
+          "plaintext": [
+            "0000000000010000000100010100000001000000b93081b6020100301006072a8648ce3d02010605",
+            "2b8104002204819e30819b02010104304c96e5695b59bf1aced150c02801e476a47342bd4af24e0f",
+            "b872858e21742b95173851dd17bbd0474e9959d920bd33e0a1640362000482a71abdb11cafe33a54",
+            "4e47e84589721e47dff9c650e55e40327f1a729c7e6734786e4d262833addbc93283076ab42de80c",
+            "a8cb3d905f40ce71ad37417e150feb1661d71ace89bb9277a110467a2009c0c21c90b235dfd82135",
+            "4fb065df488d"
+          ]
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 12
+      },
+      "derives": true
+    },
+    {
+      "name": "a record of a key derivation suite",
+      "purpose": [
+        "A suite of another kind."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "reseal_body",
+          "plaintext": [
+            "010100000001000000b93081b6020100301006072a8648ce3d020106052b8104002204819e30819b",
+            "02010104304c96e5695b59bf1aced150c02801e476a47342bd4af24e0fb872858e21742b95173851",
+            "dd17bbd0474e9959d920bd33e0a1640362000482a71abdb11cafe33a544e47e84589721e47dff9c6",
+            "50e55e40327f1a729c7e6734786e4d262833addbc93283076ab42de80ca8cb3d905f40ce71ad3741",
+            "7e150feb1661d71ace89bb9277a110467a2009c0c21c90b235dfd821354fb065df488d0511000000",
+            "010000000100"
+          ]
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 12
+      },
+      "derives": true
+    },
+    {
+      "name": "seventeen records",
+      "purpose": [
+        "1 to 16."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "reseal_body",
+          "plaintext": [
+            "010100000001000000b93081b6020100301006072a8648ce3d020106052b8104002204819e30819b",
+            "02010104304c96e5695b59bf1aced150c02801e476a47342bd4af24e0fb872858e21742b95173851",
+            "dd17bbd0474e9959d920bd33e0a1640362000482a71abdb11cafe33a544e47e84589721e47dff9c6",
+            "50e55e40327f1a729c7e6734786e4d262833addbc93283076ab42de80ca8cb3d905f40ce71ad3741",
+            "7e150feb1661d71ace89bb9277a110467a2009c0c21c90b235dfd821354fb065df488d7f02000000",
+            "0100000001007f020000000200000001007f020000000300000001007f020000000400000001007f",
+            "020000000500000001007f020000000600000001007f020000000700000001007f02000000080000",
+            "0001007f020000000900000001007f020000000a00000001007f020000000b00000001007f020000",
+            "000c00000001007f020000000d00000001007f020000000e00000001007f020000000f0000000100",
+            "7f02000000100000000100"
+          ]
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 12
+      },
+      "derives": true
+    },
+    {
+      "name": "no P-384 record",
+      "purpose": [
+        "At least one 0x0101 record."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "reseal_body",
+          "plaintext": [
+            "010200000001000000200ff3e64999664f468e612803a8f56bbdfadc17f0cfa1c1d2d2c53efeb602",
+            "a88f"
+          ]
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 13
+      },
+      "derives": true
+    },
+    {
+      "name": "a P-384 record that is not a key",
+      "purpose": [
+        "Not PKCS#8."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "reseal_body",
+          "plaintext": [
+            "0101000000010000002080fb941ff0f4bce158417b01acd8c1fabc25ae3dbcd39cba6b5cfd750f67",
+            "db79"
+          ]
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "KEY_UNUSABLE",
+        "step": 13
+      },
+      "derives": true
+    },
+    {
+      "name": "a P-256 key as the P-384 record",
+      "purpose": [
+        "Not a P-384 key."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "reseal_body",
+          "plaintext": [
+            "0101000000010000008a308187020100301306072a8648ce3d020106082a8648ce3d030107046d30",
+            "6b020101042017d7442d73769a7182f66c85c7d91e6ff567a0418d5c77608dbeca678ef756f9a144",
+            "03420004af2f81a0a3b58a13d57408a60b8aa2af6e76d4d8f692e4c73b79629c7c692f7d0a48c510",
+            "2dfa1968dc32e2f71d2d7be061e059819671b8b64c1f715070da4432"
+          ]
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "KEY_UNUSABLE",
+        "step": 13
+      },
+      "derives": true
+    },
+    {
+      "name": "another person's key",
+      "purpose": [
+        "No P-384 record is the registered key."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "reseal_body",
+          "plaintext": [
+            "010100000001000000b93081b6020100301006072a8648ce3d020106052b8104002204819e30819b",
+            "0201010430736f1da11001e12ac901f4eea950a1bf8dc9d42378541df4fd88b3663fa62248643744",
+            "be72ac001cf54292e64217ca7ca16403620004fadd62829c603d010701f4c167e9194005022520af",
+            "27cbafa873831cbb736f4d918274c7a8ddf5d60f99ed2b83a20fe837897e8fdf272184233afb6c3c",
+            "263aa7cfb401ee454f7ebe662716fc894066db292060d565be6fb0f77b29ba3f96b908"
+          ]
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "KEY_MISMATCH",
+        "step": 13
+      },
+      "derives": true
+    },
+    {
+      "name": "another registered key",
+      "purpose": [
+        "The same envelope, checked against another account's registered key."
+      ],
+      "base": "minimal",
+      "edit": [],
+      "build": "reference",
+      "registered_key": "other",
+      "expect": {
+        "answer": "KEY_MISMATCH",
+        "step": 13
+      },
+      "derives": true
+    },
+    {
+      "name": "v written as 2.0",
+      "purpose": [
+        "Any JSON spelling of the same object is read."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "text",
+          "value": [
+            "{\"v\":2.0,\"env\":\"RFZQSwIBAAEAYwURBAAJJ8DyA795KDAxAFCqgusbmCujLCKiyLbk8CywJUuHhPIn",
+            "bR6D6i/JYPlM3cL50iAnOXFoSGBExRiF0uYKFf8caTNR4UT1zHd6FwSu8t9rxii82RoBSAosfptBYTuh",
+            "C9ax6Hh7wx1w9FDSGHF8od09xdiD4nRybeNfwnV0xOKGBFHq5+ecL60DoQvlXVwSoxL5xtM9OnB2QeJJ",
+            "HlgU/BxmnzGivtyD+wMWkaezXx4SY2weBTJlTMNKIfyp8/lV04fSIk/4IwsYxotUvfUWAlYshkCSAel6",
+            "7dEpFXhNwQyGTC8XosHuwdKNWlpsGVH9gK1ptMTmF4Tyc6Y5lTrjtIvNjtcGagusd4QmIC/qGVlHnL/3",
+            "x99+xai5mT/iWKEJ6dBD+7FHLM/fK6Wr6rYDh6yE2qTDatMu3C/U+My/Qlg=\"}"
+          ]
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "opens": true,
+        "generation": 1
+      },
+      "derives": true
+    },
+    {
+      "name": "the members in the other order",
+      "purpose": [
+        "Any JSON spelling of the same object is read."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "text",
+          "value": [
+            "{\"env\":\"RFZQSwIBAAEAYwURBAAJJ8DyA795KDAxAFCqgusbmCujLCKiyLbk8CywJUuHhPInbR6D6i/J",
+            "YPlM3cL50iAnOXFoSGBExRiF0uYKFf8caTNR4UT1zHd6FwSu8t9rxii82RoBSAosfptBYTuhC9ax6Hh7",
+            "wx1w9FDSGHF8od09xdiD4nRybeNfwnV0xOKGBFHq5+ecL60DoQvlXVwSoxL5xtM9OnB2QeJJHlgU/Bxm",
+            "nzGivtyD+wMWkaezXx4SY2weBTJlTMNKIfyp8/lV04fSIk/4IwsYxotUvfUWAlYshkCSAel67dEpFXhN",
+            "wQyGTC8XosHuwdKNWlpsGVH9gK1ptMTmF4Tyc6Y5lTrjtIvNjtcGagusd4QmIC/qGVlHnL/3x99+xai5",
+            "mT/iWKEJ6dBD+7FHLM/fK6Wr6rYDh6yE2qTDatMu3C/U+My/Qlg=\",\"v\":2}"
+          ]
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "opens": true,
+        "generation": 1
+      },
+      "derives": true
+    },
+    {
+      "name": "whitespace around the members",
+      "purpose": [
+        "Any JSON spelling of the same object is read."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "text",
+          "value": [
+            "{\n \"v\": 2,\n \"env\": \"RFZQSwIBAAEAYwURBAAJJ8DyA795KDAxAFCqgusbmCujLCKiyLbk8CywJUuH",
+            "hPInbR6D6i/JYPlM3cL50iAnOXFoSGBExRiF0uYKFf8caTNR4UT1zHd6FwSu8t9rxii82RoBSAosfptB",
+            "YTuhC9ax6Hh7wx1w9FDSGHF8od09xdiD4nRybeNfwnV0xOKGBFHq5+ecL60DoQvlXVwSoxL5xtM9OnB2",
+            "QeJJHlgU/BxmnzGivtyD+wMWkaezXx4SY2weBTJlTMNKIfyp8/lV04fSIk/4IwsYxotUvfUWAlYshkCS",
+            "Ael67dEpFXhNwQyGTC8XosHuwdKNWlpsGVH9gK1ptMTmF4Tyc6Y5lTrjtIvNjtcGagusd4QmIC/qGVlH",
+            "nL/3x99+xai5mT/iWKEJ6dBD+7FHLM/fK6Wr6rYDh6yE2qTDatMu3C/U+My/Qlg=\"\n}"
+          ]
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "opens": true,
+        "generation": 1
+      },
+      "derives": true
+    },
+    {
+      "name": "two P-384 records, the second the registered one",
+      "purpose": [
+        "The reader uses the record whose point is the registered key."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "reseal_body",
+          "plaintext": [
+            "010100000001000000b93081b6020100301006072a8648ce3d020106052b8104002204819e30819b",
+            "0201010430736f1da11001e12ac901f4eea950a1bf8dc9d42378541df4fd88b3663fa62248643744",
+            "be72ac001cf54292e64217ca7ca16403620004fadd62829c603d010701f4c167e9194005022520af",
+            "27cbafa873831cbb736f4d918274c7a8ddf5d60f99ed2b83a20fe837897e8fdf272184233afb6c3c",
+            "263aa7cfb401ee454f7ebe662716fc894066db292060d565be6fb0f77b29ba3f96b9080101000000",
+            "02000000b93081b6020100301006072a8648ce3d020106052b8104002204819e30819b0201010430",
+            "4c96e5695b59bf1aced150c02801e476a47342bd4af24e0fb872858e21742b95173851dd17bbd047",
+            "4e9959d920bd33e0a1640362000482a71abdb11cafe33a544e47e84589721e47dff9c650e55e4032",
+            "7f1a729c7e6734786e4d262833addbc93283076ab42de80ca8cb3d905f40ce71ad37417e150feb16",
+            "61d71ace89bb9277a110467a2009c0c21c90b235dfd821354fb065df488d"
+          ]
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "opens": true,
+        "generation": 2
+      },
+      "derives": true
+    },
+    {
+      "name": "exactly 10,000,000 iterations",
+      "purpose": [
+        "The ceiling is inclusive: steps 1 to 9 pass. (Opening it costs ten million iterations, so only the",
+        "parse is pinned.)"
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "set",
+          "at": 13,
+          "hex": "00989680"
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "parses": true
+      },
+      "derives": false
+    },
+    {
+      "name": "exactly 600,000 iterations",
+      "purpose": [
+        "The floor is inclusive."
+      ],
+      "base": "minimal",
+      "edit": [],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "opens": true,
+        "generation": 1
+      },
+      "derives": true
+    }
+  ],
+  "kit_cases": [
+    {
+      "name": "one byte above the file bound",
+      "purpose": [
+        "Refused before it is parsed."
+      ],
+      "base": "kit",
+      "edit": [
+        {
+          "op": "kit_of_size",
+          "bytes": 65537
+        }
+      ],
+      "passphrase": "DOCKVAULT-PUBLIC-TEST-ONLY-RECOVERY-PASSPHRASE",
+      "expect": {
+        "answer": "RECOVERY_KIT_INVALID",
+        "step": 1
+      }
+    },
+    {
+      "name": "not JSON",
+      "purpose": [
+        "Not JSON."
+      ],
+      "base": "kit",
+      "edit": [
+        {
+          "op": "text",
+          "value": "{"
+        }
+      ],
+      "passphrase": "DOCKVAULT-PUBLIC-TEST-ONLY-RECOVERY-PASSPHRASE",
+      "expect": {
+        "answer": "RECOVERY_KIT_INVALID",
+        "step": 2
+      }
+    },
+    {
+      "name": "a JSON array",
+      "purpose": [
+        "Not an object."
+      ],
+      "base": "kit",
+      "edit": [
+        {
+          "op": "text",
+          "value": "[]"
+        }
+      ],
+      "passphrase": "DOCKVAULT-PUBLIC-TEST-ONLY-RECOVERY-PASSPHRASE",
+      "expect": {
+        "answer": "RECOVERY_KIT_INVALID",
+        "step": 2
+      }
+    },
+    {
+      "name": "another type",
+      "purpose": [
+        "The type."
+      ],
+      "base": "kit",
+      "edit": [
+        {
+          "op": "members",
+          "set": {
+            "type": "dockvault-zk-recovery-kit"
+          }
+        }
+      ],
+      "passphrase": "DOCKVAULT-PUBLIC-TEST-ONLY-RECOVERY-PASSPHRASE",
+      "expect": {
+        "answer": "RECOVERY_KIT_INVALID",
+        "step": 3
+      }
+    },
+    {
+      "name": "kit version 3",
+      "purpose": [
+        "A later kit: keep it."
+      ],
+      "base": "kit",
+      "edit": [
+        {
+          "op": "members",
+          "set": {
+            "version": 3
+          }
+        }
+      ],
+      "passphrase": "DOCKVAULT-PUBLIC-TEST-ONLY-RECOVERY-PASSPHRASE",
+      "expect": {
+        "answer": "RECOVERY_KIT_UNSUPPORTED",
+        "step": 4
+      }
+    },
+    {
+      "name": "kit version as a string",
+      "purpose": [
+        "Not 1 or 2."
+      ],
+      "base": "kit",
+      "edit": [
+        {
+          "op": "members",
+          "set": {
+            "version": "2"
+          }
+        }
+      ],
+      "passphrase": "DOCKVAULT-PUBLIC-TEST-ONLY-RECOVERY-PASSPHRASE",
+      "expect": {
+        "answer": "RECOVERY_KIT_UNSUPPORTED",
+        "step": 4
+      }
+    },
+    {
+      "name": "no kit version",
+      "purpose": [
+        "Not 1 or 2."
+      ],
+      "base": "kit",
+      "edit": [
+        {
+          "op": "members",
+          "drop": [
+            "version"
+          ]
+        }
+      ],
+      "passphrase": "DOCKVAULT-PUBLIC-TEST-ONLY-RECOVERY-PASSPHRASE",
+      "expect": {
+        "answer": "RECOVERY_KIT_UNSUPPORTED",
+        "step": 4
+      }
+    },
+    {
+      "name": "a user id of 4,097 bytes",
+      "purpose": [
+        "At most 4,096 bytes."
+      ],
+      "base": "kit",
+      "edit": [
+        {
+          "op": "field_of_size",
+          "field": "user_id",
+          "bytes": 4097
+        }
+      ],
+      "passphrase": "DOCKVAULT-PUBLIC-TEST-ONLY-RECOVERY-PASSPHRASE",
+      "expect": {
+        "answer": "RECOVERY_KIT_INVALID",
+        "step": 5
+      }
+    },
+    {
+      "name": "a fingerprint that is a number",
+      "purpose": [
+        "A string."
+      ],
+      "base": "kit",
+      "edit": [
+        {
+          "op": "members",
+          "set": {
+            "fingerprint": 7
+          }
+        }
+      ],
+      "passphrase": "DOCKVAULT-PUBLIC-TEST-ONLY-RECOVERY-PASSPHRASE",
+      "expect": {
+        "answer": "RECOVERY_KIT_INVALID",
+        "step": 5
+      }
+    },
+    {
+      "name": "no envelope",
+      "purpose": [
+        "The envelope member."
+      ],
+      "base": "kit",
+      "edit": [
+        {
+          "op": "members",
+          "drop": [
+            "recovery"
+          ]
+        }
+      ],
+      "passphrase": "DOCKVAULT-PUBLIC-TEST-ONLY-RECOVERY-PASSPHRASE",
+      "expect": {
+        "answer": "RECOVERY_KIT_INVALID",
+        "step": 6
+      }
+    },
+    {
+      "name": "an envelope that is a string",
+      "purpose": [
+        "The envelope member is an object."
+      ],
+      "base": "kit",
+      "edit": [
+        {
+          "op": "members",
+          "set": {
+            "recovery": "x"
+          }
+        }
+      ],
+      "passphrase": "DOCKVAULT-PUBLIC-TEST-ONLY-RECOVERY-PASSPHRASE",
+      "expect": {
+        "answer": "RECOVERY_KIT_INVALID",
+        "step": 6
+      }
+    },
+    {
+      "name": "a kit carrying a version-3 envelope",
+      "purpose": [
+        "The envelope is read by its own v."
+      ],
+      "base": "kit",
+      "edit": [
+        {
+          "op": "members",
+          "set": {
+            "recovery": {
+              "v": 3
+            }
+          }
+        }
+      ],
+      "passphrase": "DOCKVAULT-PUBLIC-TEST-ONLY-RECOVERY-PASSPHRASE",
+      "expect": {
+        "envelope": {
+          "answer": "ENVELOPE_UNSUPPORTED",
+          "step": 3
+        }
+      }
+    },
+    {
+      "name": "the account passphrase",
+      "purpose": [
+        "The kit opens only with the recovery passphrase."
+      ],
+      "base": "kit",
+      "edit": [],
+      "passphrase": "DOCKVAULT-PUBLIC-TEST-ONLY-PASSPHRASE full",
+      "expect": {
+        "envelope": {
+          "answer": "AUTH_FAILED",
+          "step": 10
+        }
+      }
+    },
+    {
+      "name": "a user id of 4,096 bytes",
+      "purpose": [
+        "The bound is inclusive."
+      ],
+      "base": "kit",
+      "edit": [
+        {
+          "op": "field_of_size",
+          "field": "user_id",
+          "bytes": 4096
+        }
+      ],
+      "passphrase": "DOCKVAULT-PUBLIC-TEST-ONLY-RECOVERY-PASSPHRASE",
+      "expect": {
+        "opens": true
+      }
+    },
+    {
+      "name": "a kit of version 1 carrying a version-2 envelope",
+      "purpose": [
+        "A reader reads the envelope by its own v, whatever the kit's version."
+      ],
+      "base": "kit",
+      "edit": [
+        {
+          "op": "members",
+          "set": {
+            "version": 1
+          }
+        }
+      ],
+      "passphrase": "DOCKVAULT-PUBLIC-TEST-ONLY-RECOVERY-PASSPHRASE",
+      "expect": {
+        "opens": true
+      }
+    },
+    {
+      "name": "an unknown wrapper member",
+      "purpose": [
+        "Unknown wrapper members are ignored."
+      ],
+      "base": "kit",
+      "edit": [
+        {
+          "op": "members",
+          "set": {
+            "note": "kept by no one"
+          }
+        }
+      ],
+      "passphrase": "DOCKVAULT-PUBLIC-TEST-ONLY-RECOVERY-PASSPHRASE",
+      "expect": {
+        "opens": true
+      }
+    }
+  ]
+}
