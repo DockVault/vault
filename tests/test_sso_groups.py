@@ -1022,3 +1022,75 @@ def test_a_sign_in_that_makes_someone_from_outside_puts_them_in_no_department_wh
     _sign_in(h, p, groups=["partners"])
     assert alice.role == RoleEnum.EXTERNAL
     assert len(h.membership_rows(alice)) == (0 if only_rooms else 1)
+
+
+
+@pytest.mark.parametrize("only_rooms", [True, False])
+def test_someone_from_outside_made_one_of_the_vaults_own_joins_the_department_in_the_same_sign_in(
+        monkeypatch, only_rooms):
+    from app.core import rooms
+    from app.core.models import RoleEnum
+    alice, p = _user(role="external"), _provider()
+    h = Grouping(monkeypatch, [alice], [p], identities=[_identity(alice, p)])
+    h.mapping(p, "staff", h.department("Finance"))
+    h.mapping(p, "staff", role="user")
+    monkeypatch.setattr(rooms, "externals_only_through_rooms", lambda: only_rooms)
+    _sign_in(h, p, groups=["staff"])
+    assert alice.role == RoleEnum.USER and len(h.membership_rows(alice)) == 1
+
+
+def test_someone_from_outside_who_stays_so_joins_no_department_while_rooms_are_the_only_way(monkeypatch):
+    from app.core import rooms
+    alice, p = _user(role="external"), _provider()
+    h = Grouping(monkeypatch, [alice], [p], identities=[_identity(alice, p)])
+    h.mapping(p, "partners", h.department("Finance"))                 # no role mapped: the role stays
+    monkeypatch.setattr(rooms, "externals_only_through_rooms", lambda: True)
+    _sign_in(h, p, groups=["partners"])
+    assert h.membership_rows(alice) == []
+
+
+
+@pytest.mark.parametrize("last", [True, False])
+def test_an_administrator_leaving_the_group_joins_departments_by_the_role_kept_or_given(monkeypatch, last):
+    """Out of the administrators' group, with the token mapping the external role: the last administrator able to
+    act keeps the role, and so the sign-in's departments; anyone else is demoted to external, and joins none while
+    rooms are the only way for people from outside."""
+    from app.core import rooms
+    from app.core.models import RoleEnum
+    bob, root = _user("bob", role="admin"), _user("root", role="admin")
+    p = _provider(policy={"sso_admin_mapping": True})
+    h = Grouping(monkeypatch, [bob, root], [p], identities=[_identity(bob, p), _identity(root, p, subject="root-subject")])
+    h.mapping(p, "admins", role="admin")
+    h.mapping(p, "partners", h.department("Finance"))
+    h.mapping(p, "partners", role="external")
+    decided = datetime.utcnow() - timedelta(days=10)
+    _request_for(h, p, bob, state="approved", decided_by=root.id, decided_at=decided)
+    _grant(h, bob, decided + timedelta(seconds=1), granted_by_id=root.id)
+    monkeypatch.setattr(rooms, "externals_only_through_rooms", lambda: True)
+    h.last_admin = last
+    _sign_in(h, p, groups=["partners"])
+    if last:
+        assert bob.role == RoleEnum.ADMIN and len(h.membership_rows(bob)) == 1
+    else:
+        assert bob.role == RoleEnum.EXTERNAL and h.membership_rows(bob) == []
+
+
+def test_a_rooms_only_admin_made_external_by_the_provider_is_told_to_the_administrators_without_the_rooms_names(
+        monkeypatch):
+    """The provider decides the role; the administrators are told how many rooms were left with no admin. Never their
+    names: a room's name is sealed at rest, a notice is kept in plain text."""
+    from app.core.models import RoleEnum
+    alice, root, p = _user(), _user("root", role="admin"), _provider()
+    h = Grouping(monkeypatch, [alice, root], [p], identities=[_identity(alice, p), _identity(root, p, subject="root-subject")])
+    h.mapping(p, "ext", role="external")
+    h.rooms_alone = ["Project Falcon", "Other deal"]
+    told = []
+    monkeypatch.setattr(h.S, "_notify_users", lambda ids, ntype, title=None, body=None, target=None,
+                        dedup_prefix=None, **_: told.append((ntype, title, body)))
+    _sign_in(h, p, groups=["ext"])
+    assert alice.role == RoleEnum.EXTERNAL
+    lost = [t for t in told if t[0] == "sso_room_admin_lost"]
+    assert len(lost) == 1 and "2 secure room(s)" in lost[0][2]
+    assert "Falcon" not in lost[0][2] and "Other deal" not in lost[0][2]
+    changed = [a for a in h.audits if a[0] == "sso_role_changed" and a[1] == "success"]
+    assert changed and changed[-1][2].get("rooms_left_without_admin") == 2

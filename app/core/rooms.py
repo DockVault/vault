@@ -618,13 +618,16 @@ def account_changed(db, user) -> None:
     """``user``'s account changed under the rooms (an administrator, or single sign-on, set its role): in the
     caller's transaction, before its commit. An account now from outside keeps no admin role or overseer mark in any
     room, and its seats follow (out of every internal-only channel at once); one of the vault's own again keeps the
-    room's role it has, and no side. The room's record of who changed what is the account's own audit row."""
-    from app.core.models import RoomMember
+    room's role it has, and no side. The room's record of who changed what is the account's own audit row. A closed
+    or erased room keeps its admins as they were, for the record: nobody from outside reaches a closed room, and its
+    channels give an admin from outside no seat."""
+    from app.core.models import Room, RoomMember
     rows = db.query(RoomMember).filter(RoomMember.user_id == user.id).all()
     outside = is_external(user)
     for member in rows:
         if outside:
-            if member.room_role == ADMIN:
+            room = db.get(Room, member.room_id)
+            if member.room_role == ADMIN and room is not None and room.state == ACTIVE:
                 member.room_role = MEMBER
             member.overseer = False
             member.side = member.side or domain_of(user.email)
@@ -1785,7 +1788,7 @@ def close_due(p):
                 _close(db, room, None)
                 one = retention.JobResult(cleared=1)
                 p.record(db, one, "rooms")
-                done.cleared += 1
+            done.cleared += 1                       # counted once its transaction committed
         except Exception as exc:  # noqa: BLE001 - one room that fails keeps none of the others open
             _log().warning("a secure room was not closed this pass: %s", type(exc).__name__)
     return done
@@ -1813,9 +1816,10 @@ def erase_due(p):
                 if room is None or room.state != CLOSED or (at := erasure_due_at(room)) is None or at > p.now:
                     continue
                 gone = _erase(db, room, None)
-                one = retention.JobResult(deleted=1, oldest=room.closed_at, newest=room.closed_at)
+                closed_at = room.closed_at
+                one = retention.JobResult(deleted=1, oldest=closed_at, newest=closed_at)
                 p.record(db, one, "rooms")
-                done.add(1, room.closed_at, room.closed_at)
+            done.add(1, closed_at, closed_at)       # counted once its transaction committed
         except RoomError:
             continue                    # held: kept, and asked again next pass
         except Exception as exc:  # noqa: BLE001 - one room that fails (a statement past the pass's time) blocks no other

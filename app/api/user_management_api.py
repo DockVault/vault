@@ -1015,7 +1015,9 @@ async def create_temp_credential_for_user(
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
     from app.core import rooms as rooms_core
-    refused = rooms_core.temp_credentials_refusal(user)      # an account from outside: as when it asks for one itself
+    # An account from outside: refused while it is given nothing outside its rooms, else as when it asks itself.
+    refused = (rooms_core.OUTSIDE_ONLY_IN_ROOMS if rooms_core.refused_outside_rooms(user)
+               else rooms_core.temp_credentials_refusal(user))
     if refused:
         raise HTTPException(status_code=403, detail=refused)
 

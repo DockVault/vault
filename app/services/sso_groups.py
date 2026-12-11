@@ -123,12 +123,19 @@ def apply(db, row, user, answer) -> Applied:
     # not depend on the order the mappings were read in.
     admin_present = sorted(m.provider_group for m in mappings if is_admin_role(m.role) and m.provider_group in present)
     admin_group = admin_present[0] if admin_present else None
-    # Whether this sign-in leaves the account one from outside: its departments are decided by that role, not by the
-    # one it had when the token came (the role is set below, after the departments).
-    outside = "external" in roles and "user" not in roles and (
-        not holds_admin_role(user) or (admin_group is None and approved_through(db, user, row) in admin_groups))
+    # Whether the account is one from outside once this sign-in is done: its departments are decided by that role,
+    # not by the one it had when the token came (the role is set below, after the departments). As below: an
+    # administrator is demoted only through the group approved through, and never the last one able to act; anyone
+    # else takes the lesser role the token maps, or keeps their own.
+    if holds_admin_role(user):
+        outside = ("external" in roles and "user" not in roles and admin_group is None
+                   and approved_through(db, user, row) in admin_groups and not _api().removes_last_admin(db, user))
+    else:
+        lesser_now = "user" if "user" in roles else ("external" if "external" in roles else None)
+        from app.core import rooms
+        outside = lesser_now == "external" or (lesser_now is None and rooms.is_external(user))
     if joins:
-        _join(db, row, user, joins, applied, becoming_external=outside)
+        _join(db, row, user, joins, applied, external_after=outside)
     if leaves:
         _leave(db, user, leaves, applied)
     if holds_admin_role(user):
@@ -172,12 +179,12 @@ def _providers_without_passwords(db, user) -> list:
     return sso_only.password_less_providers_of(db, user)
 
 
-def _join(db, row, user, group_ids, applied: Applied, *, becoming_external: bool = False) -> None:
+def _join(db, row, user, group_ids, applied: Applied, *, external_after: bool = False) -> None:
     """Add ``user`` to the departments, telling the owners of the vaults and shared items each department reaches
     (as an administrator's add does), in the caller's transaction."""
     from app.core import access_notices, rooms
     from app.core.models import Group, Vault
-    if rooms.refused_outside_rooms(user) or (becoming_external and rooms.externals_only_through_rooms()):
+    if external_after and (getattr(user, "room_guest", False) or rooms.externals_only_through_rooms()):
         return                  # someone from outside is given vaults only through a secure room: no department
     reach = access_notices.Reach(db, SSO_ACTOR)
     groups = []
@@ -473,11 +480,11 @@ def tell(db, row, user, applied: Applied, *, client_ip) -> None:
     if applied.rooms_left:
         try:
             admins = [str(a.id) for a in api._active_admins(db)]
-            names = ", ".join(f"\u201c{n}\u201d" for n in applied.rooms_left[:5])
+            # A count, never the names: a room's name is sealed at rest, and a notice is kept in plain text.
             api._notify_users(admins, "sso_room_admin_lost", title="A secure room has no admin",
                               body=(f"Single sign-on made {user.username} an account from outside, and they were the only "
-                                    f"admin of {len(applied.rooms_left)} secure room(s): {names}. Take each room over on the "
-                                    "Rooms page (Every room) and name a new admin."),
+                                    f"admin of {len(applied.rooms_left)} secure room(s). Take each over on the Rooms "
+                                    "page (Every room) and name a new admin."),
                               target="#rooms", dedup_prefix=f"sso_room_admin_lost:{user.id}:{datetime.utcnow():%Y-%m-%d}")
         except Exception as exc:  # noqa: BLE001
             log.info("sso room-admin notice skipped: %s", type(exc).__name__)

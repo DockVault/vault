@@ -1588,6 +1588,26 @@ def test_the_closing_pass_goes_past_a_room_it_cannot_close(deal, monkeypatch):
         return real(db, room, actor)
     monkeypatch.setattr(R, "_close", failing)
     assert R.close_due(_pass(w, datetime.utcnow() + timedelta(hours=2))).cleared == 1
+    from contextlib import contextmanager
+    from app.core import retention
+    real_tx = retention.Pass.transaction
+    calls = []
+
+    @contextmanager
+    def failing_at_commit(self):                            # each room's transaction fails as it commits: not counted
+        calls.append(1)
+        with real_tx(self) as db:
+            yield db
+            if len(calls) > 1:
+                raise RuntimeError("could not serialize access")
+    monkeypatch.setattr(R, "_close", real)
+    third = _room(w, name="Third")
+    with w.factory() as db:
+        R.set_life(db, _me(db, w.ada), third, closes_at=datetime.utcnow() + timedelta(hours=1))
+    monkeypatch.setattr(retention.Pass, "transaction", failing_at_commit)
+    assert R.close_due(_pass(w, datetime.utcnow() + timedelta(hours=2))).cleared == 0
+    with w.factory() as db:
+        assert db.get(m.Room, third).state == R.ACTIVE
     with w.factory() as db:
         assert db.get(m.Room, w.rid).state == R.ACTIVE and db.get(m.Room, second).state == R.CLOSED
 
@@ -1720,6 +1740,21 @@ def test_only_an_open_room_keeps_its_only_admin_from_being_made_an_account_from_
         assert R.left_without_admin(db, _me(db, w.ada)) == []
         api._set_role(db, _me(db, w.ada), m.RoleEnum.EXTERNAL, actor=_me(db, w.bob))
         db.commit()
+    with w.factory() as db:                                     # the erased room's record keeps who ran it
+        assert R.membership(db, w.rid, w.ada).room_role == R.ADMIN
+
+
+def test_a_closed_rooms_admin_made_external_stays_its_admin_on_the_record(deal):
+    import importlib
+    api = importlib.import_module("app.api.api_server")
+    w = deal
+    _close(w)
+    with w.factory() as db:
+        api._set_role(db, _me(db, w.ada), m.RoleEnum.EXTERNAL, actor=_me(db, w.bob))
+        db.commit()
+    with w.factory() as db:
+        assert R.membership(db, w.rid, w.ada).room_role == R.ADMIN
+        assert _status(R.find, db, _me(db, w.ada), w.rid) == (404, R.NOT_FOUND)    # from outside: closed to them
 
 
 def test_single_sign_on_follows_the_provider_even_for_a_rooms_only_admin(deal):
@@ -1915,6 +1950,7 @@ def test_an_administrator_grants_no_way_out_of_the_rooms_to_people_from_outside(
         "grant_endpoint_permission(")
     uma_src = open(importlib.import_module("app.api.user_management_api").__file__, encoding="utf-8").read()
     mint = uma_src[uma_src.index("async def create_temp_credential_for_user("):]
+    assert mint.index("rooms_core.refused_outside_rooms(user)") < mint.index("user_reaches_active_zk_vault(")
     assert mint.index("rooms_core.temp_credentials_refusal(user)") < mint.index("user_reaches_active_zk_vault(")
 
 
@@ -1946,7 +1982,7 @@ def test_every_door_that_gives_access_asks_the_rooms_rules():
         "honour sftp_enabled", "")
     sso_src = open(importlib.import_module("app.services.sso_groups").__file__, encoding="utf-8").read()
     join = body(sso_src, "def _join(", "\n\n\ndef ")
-    assert join.index("rooms.refused_outside_rooms(user)") < join.index("pg_insert(user_groups)")
+    assert join.index("if external_after and (") < join.index("pg_insert(user_groups)")
 
 
 
