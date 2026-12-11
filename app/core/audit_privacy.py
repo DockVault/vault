@@ -295,6 +295,9 @@ _IDENTIFIER_KEYS = (
     "conversation_id", "internal_only", "was_internal_only", "renamed", "left",
     # a room vault marked view-only for people from outside, or not
     "read_only",
+    # a room's invitation (its id, whether its link was mailed, whether its use made a new account) and whether the
+    # room asks for a sign-in with a second factor
+    "invitation_id", "mailed", "new_account", "required",
 )
 
 DETAIL_KEYS: Dict[str, str] = {key: IDENTIFIER for key in _IDENTIFIER_KEYS}
@@ -320,6 +323,8 @@ DETAIL_KEYS.update({
     # how many accounts past a provider's days, each with its hold lifted by an administrator, the provider's
     # removal gave their keys back to
     "keys_given_back": COUNT,
+    # how many people of a secure room hold no second factor when it starts asking for one
+    "without_factor": COUNT,
     # what changed on a settings save or an account: the setting's or field's name, then its old and new
     # value; an account's email address is an email address
     "changes": NESTED,

@@ -2150,6 +2150,9 @@ def _user_for_token(token, db) -> User:
     # Which session this request came in on: what the hold on the zero-knowledge key envelope is released
     # for (app/core/envelope_hold.py, which compares it hashed, as every lookup of a session row does).
     user._session_token = session_token or None
+    # When this sign-in had two kinds of factor (the token's mfa_at, carried through renewals): what a secure room
+    # that asks for a second factor reads (app/core/rooms.py).
+    user._mfa_at = payload.get("mfa_at") if isinstance(payload.get("mfa_at"), int) else None
 
     # Surface the temp-session context (scope, vault mode, per-vault caps) so the
     # permission decorator and the data layer can enforce least privilege.
@@ -32173,6 +32176,9 @@ END $$;""",
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS chat_show_online BOOLEAN",
             # A secure room's channels are chats of the room (app/core/rooms.py); a database made by an earlier build
             # of the chat has the table without these. Nullable: NULL is a chat of the Chats page.
+            # Secure rooms (app/core/rooms.py): an account a room's invitation made, and a room's second-factor rule.
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS room_guest BOOLEAN",
+            "ALTER TABLE rooms ADD COLUMN IF NOT EXISTS require_second_factor BOOLEAN",
             "ALTER TABLE chat_conversations ADD COLUMN IF NOT EXISTS room_id UUID REFERENCES rooms(id) ON DELETE CASCADE",
             "ALTER TABLE chat_conversations ADD COLUMN IF NOT EXISTS channel VARCHAR(16)",
             "ALTER TABLE chat_conversations ADD COLUMN IF NOT EXISTS internal_only BOOLEAN",

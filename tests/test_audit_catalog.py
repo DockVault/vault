@@ -32,6 +32,7 @@ PASS_THROUGH = {
     ("app/api/api_server.py", "_audit_share_tag"),
     ("app/api/chat_router.py", "_audit"),
     ("app/api/rooms_router.py", "_audit"),
+    ("app/api/rooms_router.py", "_audit_public"),
     ("app/api/ecc_router.py", "_audit_zk"),
     ("app/api/email_studio_router.py", "_audit"),
     ("app/core/temp_scope.py", "_audit_scope_denial"),

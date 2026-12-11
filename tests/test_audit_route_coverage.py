@@ -23,6 +23,8 @@ MUTATING = {"post", "put", "patch", "delete"}
 
 # (file, "METHOD path") -> why the route writes no audit row.
 NOT_RECORDED = {
+    ("app/api/rooms_router.py", "POST /room-invitations/look"):
+        "reads what an invitation's page shows (a POST only to keep the token out of the address); nothing changes",
     ("app/api/chat_router.py", "PATCH /chat/conversations/{conversation_id}"):
         "a group's name (message content, which never enters the audit log; the conversation shows who renamed it) "
         "or the caller's own mute",

@@ -86,6 +86,19 @@ def refusal(user) -> Optional[str]:
     return None
 
 
+SECOND_FACTOR = ("This room asks for a sign-in with a second factor. Add an authenticator app in your account's "
+                 "security settings, then sign in again.")
+
+
+def second_factor_refusal(room, user) -> Optional[str]:
+    """Why ``user``'s sign-in does not reach ``room``, which asks for a second factor, or None. A sign-in counts when
+    it had two kinds of factor (its token's mfa_at); a request not made with such a token (none, or another door)
+    does not."""
+    if not getattr(room, "require_second_factor", False):
+        return None
+    return None if getattr(user, "_mfa_at", None) else SECOND_FACTOR
+
+
 def require(user) -> None:
     why = refusal(user)
     if why:
@@ -271,6 +284,9 @@ def find(db, me, room_id):
     room = db.get(Room, rid) if mine is not None else None
     if room is None:
         raise RoomError(404, NOT_FOUND)
+    why = second_factor_refusal(room, me)
+    if why:
+        raise RoomError(403, why)
     return room, mine
 
 
@@ -439,6 +455,15 @@ def my_rooms(db, me) -> list:
     return [(r, m) for r, m in rows]
 
 
+def listed(db, room, mine, me) -> dict:
+    """A room in ``me``'s list: what :func:`view` shows, or, when the room asks for a second factor this sign-in did
+    not use, only its name and that it does."""
+    if second_factor_refusal(room, me):
+        return {"id": str(room.id), "name": name_of(room), "state": room.state, "role": mine.room_role,
+                "second_factor_needed": True}
+    return view(db, room, mine)
+
+
 def view(db, room, mine) -> dict:
     """What a member sees of a room. Its admins and managers see the allow list (a manager invites within it)."""
     from app.core.models import RoomMember, User
@@ -456,6 +481,7 @@ def view(db, room, mine) -> dict:
         "guest_maximum": guest_maximum(room),
         "general_id": str(general.id) if (general := _general(db, room.id)) is not None else None,
         "unread": _unread(db, room.id, mine.user_id),
+        "require_second_factor": bool(room.require_second_factor),
     }
     viewer = db.get(User, mine.user_id)
     inside = viewer is not None and not is_external(viewer)
@@ -536,13 +562,9 @@ def add_member(db, me, room_id, user_id, *, role: str = MEMBER):
     if membership(db, room.id, target.id) is not None:
         raise RoomError(409, "That person is already in the room.")
     if outside:
-        maximum = guest_maximum(room)
-        if maximum is not None and len(guest_ids(db, room.id)) >= maximum:
-            raise RoomError(409, "This room holds as many guests as it allows.")
-        total = _ceiling("plan_max_guests_total")
-        already_guest = db.query(RoomMember).filter(RoomMember.user_id == target.id).first() is not None
-        if total is not None and not already_guest and guests_total(db) >= total:
-            raise RoomError(409, "This vault holds as many guests as its plan allows.")
+        why = _seats_left(db, room, already_guest=_guest_elsewhere(db, target.id))
+        if why:
+            raise RoomError(409, why)
     member = RoomMember(room_id=room.id, user_id=target.id, room_role=role, invited_by=me.id,
                         side=domain_of(target.email) if outside else None)
     db.add(member)
@@ -569,6 +591,9 @@ def account_changed(db, user) -> None:
             member.side = member.side or domain_of(user.email)
         else:
             member.side = None
+    if not outside:
+        # One of the vault's own takes a place like any other account from now on.
+        user.room_guest = False
     db.flush()
     for member in rows:
         _sync(db, member.room_id, user.id)
@@ -994,7 +1019,7 @@ def vault_powers(db, user, vault) -> Optional[dict]:
         return None
     member = membership(db, vault.room_id, user.id)
     room = db.get(Room, vault.room_id)
-    if member is None or room is None:
+    if member is None or room is None or second_factor_refusal(room, user):
         return None
     outside = is_external(user)
     if vault.channel_id is not None:
@@ -1143,3 +1168,356 @@ def delete_vault(db, me, room_id, vault_id) -> None:
     if vault.channel_id is not None:
         raise RoomError(409, "A channel's files go with the channel.")
     _delete_vault(db, me, vault)
+
+
+# --------------------------------------------------------------------------- the second factor
+
+def set_second_factor(db, me, room_id, on: bool):
+    """Ask, or stop asking, for a sign-in with a second factor (the room's admins). Turned on, the room refuses every
+    sign-in that did not use one, its admins' too, so an admin turns it on only from such a sign-in. Returns the room
+    and how many of its people hold no second factor yet (they reach it once they add one and sign in again)."""
+    from app.core.active_factors import active_factors
+    from app.core.models import RoomMember
+    room, mine = _hold(db, me, room_id)
+    _need_admin(mine, me)
+    _writable(room)
+    if not isinstance(on, bool):
+        raise RoomError(400, "The second factor is asked for, or not: true or false.")
+    if on and not getattr(me, "_mfa_at", None):
+        raise RoomError(409, "Sign in with a second factor first: the room would turn you away too.")
+    room.require_second_factor = on
+    db.commit()
+    people = [r[0] for r in db.query(RoomMember.user_id).filter(RoomMember.room_id == room.id).all()]
+    without = sum(1 for uid in people if not active_factors(db, uid).any) if on else 0
+    return room, without
+
+
+# --------------------------------------------------------------------------- invitations
+
+INVITATION_DAYS = 7
+MAX_OPEN_INVITATIONS = 200          # open invitations in one room
+INVITATIONS_PER_HOUR = 50           # made in one room
+INVITATIONS_PER_ADDRESS_DAY = 5     # made to one address in one room
+CODE_MINUTES = 15
+CODE_ATTEMPTS = 5                   # wrong codes before a code is spent
+CODES_PER_INVITATION = 5
+CODE_WAIT_SECONDS = 60
+INVITATION_NOT_FOUND = "Invitation not found."
+WRONG_CODE = "That code is not right, or it has expired. Ask for a new one."
+NOT_YOUR_INVITATION = "This invitation is for another address. Sign in with the account that has it."
+
+
+def _pepper(purpose: str) -> str:
+    """The HMAC key for a room invitation's token or code: the invitation pepper (else the JWT secret), apart from
+    every other use of it by ``purpose``."""
+    from app.core.config import settings
+    base = (getattr(settings, "invite_token_pepper", None) or "").strip() or settings.jwt_secret_key
+    return f"{base}:room_invitation:{purpose}"
+
+
+def _hash(value: str, purpose: str) -> str:
+    from app.core import invitations
+    return invitations.hash_invite_token(value, _pepper(purpose))
+
+
+def _matches(value: str, purpose: str, stored: Optional[str]) -> bool:
+    from app.core import invitations
+    return bool(stored) and invitations.invite_tokens_match(value, _pepper(purpose), stored)
+
+
+def _now():
+    from datetime import datetime
+    return datetime.utcnow()
+
+
+def _open(inv, now) -> bool:
+    return inv.revoked_at is None and inv.accepted_at is None and inv.expires_at > now
+
+
+def _open_query(db, now):
+    from app.core.models import RoomInvitation
+    return db.query(RoomInvitation).filter(RoomInvitation.revoked_at.is_(None), RoomInvitation.accepted_at.is_(None),
+                                           RoomInvitation.expires_at > now)
+
+
+def allowed_address(db, room_id, address) -> bool:
+    """Whether the room's allow list names ``address``, or its domain. (Confirming the address is acceptance's.)"""
+    from app.core.models import RoomAllowEntry
+    domain = domain_of(address)
+    if not address or not domain:
+        return False
+    return db.query(RoomAllowEntry.id).filter(
+        RoomAllowEntry.room_id == room_id,
+        ((RoomAllowEntry.kind == "address") & (RoomAllowEntry.value == address))
+        | ((RoomAllowEntry.kind == "domain") & (RoomAllowEntry.value == domain))).first() is not None
+
+
+def _seats_left(db, room, *, but=None, already_guest: bool = False) -> Optional[str]:
+    """Why the room, or the vault, takes no more people from outside, counting its guests and open invitations
+    (``but``: an invitation being used, whose place becomes its account's), or None. ``already_guest``: the person
+    is a guest of another room already, so the vault's total does not grow."""
+    from app.core.models import RoomInvitation
+    now = _now()
+    room_open = _open_query(db, now).filter(RoomInvitation.room_id == room.id)
+    all_open = _open_query(db, now)
+    if but is not None:
+        room_open = room_open.filter(RoomInvitation.id != but.id)
+        all_open = all_open.filter(RoomInvitation.id != but.id)
+    maximum = guest_maximum(room)
+    if maximum is not None and len(guest_ids(db, room.id)) + room_open.count() >= maximum:
+        return "This room holds as many guests as it allows."
+    total = _ceiling("plan_max_guests_total")
+    if total is not None and not already_guest and guests_total(db) + all_open.count() >= total:
+        return "This vault holds as many guests as its plan allows."
+    return None
+
+
+def _guest_elsewhere(db, user_id) -> bool:
+    from app.core.models import RoomMember
+    return db.query(RoomMember).filter(RoomMember.user_id == user_id).first() is not None
+
+
+def invite(db, me, room_id, email, *, role: str = MEMBER):
+    """Invite an address the room's list lets in (its admins and managers; managers invite members, admins also
+    managers). An open invitation to the same address in the room is replaced. While open it holds a guest place.
+    Returns ``(invitation, token)``: the token is the link's and is shown once."""
+    from datetime import timedelta
+    from app.core import invitations
+    from app.core.models import RoomInvitation
+    room, mine = _hold(db, me, room_id, GUESTS_KEY)
+    _need_manager(mine)
+    _writable(room)
+    if role not in (MEMBER, MANAGER):
+        raise RoomError(400, "An invitation is to a member or a manager.")
+    if role != MEMBER and not _is_admin(mine, me):
+        raise RoomError(403, "Only the room's admins may give a role.")
+    address = clean_address(email)
+    if not allowed_address(db, room.id, address):
+        raise RoomError(403, "This room's list does not let that address in.")
+    now = _now()
+    made = db.query(RoomInvitation).filter(RoomInvitation.room_id == room.id)
+    if made.filter(RoomInvitation.created_at > now - timedelta(hours=1)).count() >= INVITATIONS_PER_HOUR:
+        raise RoomError(429, "This room has sent as many invitations as it may this hour.")
+    if (made.filter(RoomInvitation.email == address, RoomInvitation.created_at > now - timedelta(days=1)).count()
+            >= INVITATIONS_PER_ADDRESS_DAY):
+        raise RoomError(429, "That address has been invited as often as it may be today.")
+    for old in _open_query(db, now).filter(RoomInvitation.room_id == room.id, RoomInvitation.email == address).all():
+        old.revoked_at = now
+    db.flush()
+    if _open_query(db, now).filter(RoomInvitation.room_id == room.id).count() >= MAX_OPEN_INVITATIONS:
+        raise RoomError(409, f"A room has at most {MAX_OPEN_INVITATIONS} open invitations.")
+    why = _seats_left(db, room)
+    if why:
+        raise RoomError(409, why)
+    token, prefix = invitations.mint_invite()
+    inv = RoomInvitation(id=uuid.uuid4(), room_id=room.id, email=address, room_role=role, token_prefix=prefix,
+                         token_hash=_hash(token, "token"), created_by=me.id, created_at=now,
+                         expires_at=now + timedelta(days=INVITATION_DAYS))
+    db.add(inv)
+    db.commit()
+    return inv, token
+
+
+def _state(inv, now) -> str:
+    if inv.accepted_at is not None:
+        return "accepted"
+    if inv.revoked_at is not None:
+        return "revoked"
+    return "open" if inv.expires_at > now else "expired"
+
+
+def invitation_dict(inv) -> dict:
+    return {"id": str(inv.id), "email": inv.email, "role": inv.room_role, "state": _state(inv, _now()),
+            "created_by": str(inv.created_by) if inv.created_by else None,
+            "created_at": inv.created_at.isoformat() if inv.created_at else None,
+            "expires_at": inv.expires_at.isoformat() if inv.expires_at else None}
+
+
+def room_invitations(db, me, room_id) -> list:
+    """The room's invitations, newest first (its admins and managers; a manager from outside, their own)."""
+    from app.core.models import RoomInvitation
+    room, mine = find(db, me, room_id)
+    _need_manager(mine)
+    q = db.query(RoomInvitation).filter(RoomInvitation.room_id == room.id)
+    if is_external(me):
+        q = q.filter(RoomInvitation.created_by == me.id)
+    return q.order_by(RoomInvitation.created_at.desc()).limit(MAX_OPEN_INVITATIONS).all()
+
+
+def revoke_invitation(db, me, room_id, invitation_id):
+    """Withdraw an open invitation (its admins any; a manager the ones they made)."""
+    from app.core.models import RoomInvitation
+    room, mine = _hold(db, me, room_id)
+    _need_manager(mine)
+    inv = db.query(RoomInvitation).filter(RoomInvitation.id == _uuid(invitation_id),
+                                          RoomInvitation.room_id == room.id).first()
+    if inv is None or (not _is_admin(mine, me) and inv.created_by != me.id):
+        raise RoomError(404, INVITATION_NOT_FOUND)
+    if not _open(inv, _now()):
+        raise RoomError(409, "That invitation is no longer open.")
+    inv.revoked_at = _now()
+    db.commit()
+    return inv
+
+
+def resolve(db, token, *, lock: bool = False):
+    """The open invitation ``token`` is the link of, in a room that is open, or None: one answer for a token that
+    never existed, one used, withdrawn or expired, and one of a closed room. ``lock``: the row locked and read
+    afresh (PostgreSQL)."""
+    from app.core import invitations
+    from app.core.models import Room, RoomInvitation
+    if not isinstance(token, str) or not token or len(token) > 128 or not rs.value(rs.ENABLED):
+        return None
+    q = db.query(RoomInvitation).filter(RoomInvitation.token_prefix == invitations.token_prefix(token))
+    if lock:
+        q = q.populate_existing()
+        if db.get_bind().dialect.name == "postgresql":
+            q = q.with_for_update()
+    now = _now()
+    for inv in q.all():
+        if _matches(token, "token", inv.token_hash):
+            room = db.get(Room, inv.room_id)
+            if not _open(inv, now) or room is None or room.state != ACTIVE:
+                return None
+            return inv
+    return None
+
+
+def _hold_invitation(db, token):
+    """The invitation, under the guests' and its room's turn, read afresh and locked."""
+    inv = resolve(db, token)
+    if inv is None:
+        raise RoomError(404, INVITATION_NOT_FOUND)
+    _turn(db, GUESTS_KEY, inv.room_id)
+    db.expire_all()
+    inv = resolve(db, token, lock=True)
+    if inv is None:
+        raise RoomError(404, INVITATION_NOT_FOUND)
+    return inv
+
+
+def describe(db, token) -> dict:
+    """What the page of an invitation shows before anything is proven: the address it is for, half hidden, and how
+    long it stays open. Not the room's name, nor who sent it."""
+    inv = resolve(db, token)
+    if inv is None:
+        raise RoomError(404, INVITATION_NOT_FOUND)
+    local, _, domain = inv.email.partition("@")
+    return {"email_hint": f"{local[:1]}***@{domain}", "expires_at": inv.expires_at.isoformat(),
+            "role": inv.room_role}
+
+
+def send_code(db, token):
+    """A new one-time code for the invitation's address. Returns ``(invitation, code)``: the caller mails the code
+    to ``invitation.email``, never anywhere else. At most CODES_PER_INVITATION, one a minute."""
+    from datetime import timedelta
+    from app.core import otp_service
+    inv = _hold_invitation(db, token)
+    now = _now()
+    if (inv.codes_sent or 0) >= CODES_PER_INVITATION:
+        raise RoomError(429, "No more codes can be sent for this invitation. Ask for a new invitation.")
+    if inv.code_sent_at is not None and (now - inv.code_sent_at).total_seconds() < CODE_WAIT_SECONDS:
+        raise RoomError(429, "A code was just sent. Wait a minute before asking for another.")
+    code = otp_service.generate_code()
+    inv.code_hash = _hash(code, "code")
+    inv.code_expires_at = now + timedelta(minutes=CODE_MINUTES)
+    inv.code_sent_at = now
+    inv.code_attempts = 0
+    inv.codes_sent = (inv.codes_sent or 0) + 1
+    db.commit()
+    return inv, code
+
+
+def _spend_code(db, inv, code) -> None:
+    """Check ``code`` against the invitation's. A wrong one counts (and is kept, committed, before the refusal); the
+    right one is spent with the acceptance's commit."""
+    good = (inv.code_hash is not None and inv.code_expires_at is not None and inv.code_expires_at > _now()
+            and (inv.code_attempts or 0) < CODE_ATTEMPTS and isinstance(code, str)
+            and _matches(code.strip(), "code", inv.code_hash))
+    if not good:
+        if inv.code_hash is not None:
+            inv.code_attempts = (inv.code_attempts or 0) + 1
+            if inv.code_attempts >= CODE_ATTEMPTS:
+                inv.code_hash = None
+        db.commit()
+        raise RoomError(400, WRONG_CODE)
+    inv.code_hash = None
+
+
+def _join(db, inv, user) -> None:
+    """Put ``user`` in the invitation's room, as its role, and use the invitation (the caller holds the turns)."""
+    from app.core.models import Room, RoomMember, User
+    room = db.get(Room, inv.room_id)
+    _writable(room)
+    if membership(db, room.id, user.id) is not None:
+        raise RoomError(409, "You are in this room already.")
+    outside = is_external(user)
+    if outside:
+        if not qualifies(db, room.id, user):
+            raise RoomError(403, "This room's list no longer lets this address in.")
+        why = _seats_left(db, room, but=inv, already_guest=_guest_elsewhere(db, user.id))
+        if why:
+            raise RoomError(409, why)
+    inviter = db.get(User, inv.created_by) if inv.created_by else None
+    db.add(RoomMember(room_id=room.id, user_id=user.id, room_role=inv.room_role, invited_by=inv.created_by,
+                      side=domain_of(user.email) if outside else None))
+    db.flush()
+    _sync(db, room.id, user.id)
+    _general_line(db, room.id, inviter or user, "added", [user.id])
+    inv.accepted_at = _now()
+    inv.accepted_user_id = user.id
+
+
+def accept_as_new(db, token, *, code, username: str, password_hash: str):
+    """Use an invitation to make an account from outside the vault, its address proven by the code, and put it in
+    the room. The username and the password were checked by the caller. Returns ``(account, room id)``."""
+    from app.core import email_confirmation
+    from app.core.email_identity import email_in_use
+    from app.core.models import RoleEnum, User
+    inv = _hold_invitation(db, token)
+    _spend_code(db, inv, code)
+    try:
+        return _make_guest(db, inv, username, password_hash)
+    except RoomError:
+        db.rollback()       # nothing of the attempt stays: no account, the code not spent
+        raise
+
+
+def _make_guest(db, inv, username, password_hash):
+    from app.core import email_confirmation
+    from app.core.email_identity import email_in_use
+    from app.core.models import RoleEnum, User
+    if email_in_use(db, inv.email):
+        raise RoomError(409, "An account already has this address. Sign in with it, then open the invitation again.")
+    if db.query(User.id).filter(User.username == username).first() is not None or email_in_use(db, username):
+        raise RoomError(409, "That username is taken.")
+    user = User(id=uuid.uuid4(), username=username, email=inv.email, password_hash=password_hash,
+                role=RoleEnum.EXTERNAL, is_active=True, room_guest=True, created_by=inv.created_by)
+    email_confirmation.confirm(user)
+    db.add(user)
+    db.flush()
+    _join(db, inv, user)
+    db.commit()
+    return user, inv.room_id
+
+
+def accept_signed_in(db, me, token, *, code=None):
+    """Use an invitation for the signed-in account that has its address: confirmed already, or proven now by the
+    code. Returns the room."""
+    from app.core import email_confirmation
+    from app.core.email_identity import normalize_email
+    from app.core.models import Room
+    require(me)
+    inv = _hold_invitation(db, token)
+    if normalize_email(me.email) != inv.email:
+        raise RoomError(403, NOT_YOUR_INVITATION)
+    if not email_confirmation.confirmed(me):
+        _spend_code(db, inv, code)
+        email_confirmation.confirm(me)
+    try:
+        _join(db, inv, me)
+    except RoomError:
+        db.rollback()
+        raise
+    db.commit()
+    return db.get(Room, inv.room_id)

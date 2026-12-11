@@ -194,7 +194,10 @@ class User(Base):
     # banner after sign-in until it is read (app/core/recording_notice.py). Nullable: an older release ignores it.
     privacy_seen_version = Column(Integer, nullable=True)
     role = Column(Enum(RoleEnum), nullable=False, default=RoleEnum.USER)
-    
+    # An account made by accepting a secure room's invitation (app/core/rooms.py): it takes no PLAN_MAX_USERS place
+    # (the rooms' guest ceilings count it instead) while it stays an account from outside. Nullable: NULL is False.
+    room_guest = Column(Boolean, nullable=True, default=False)
+
     is_active = Column(Boolean, default=True)
     is_locked = Column(Boolean, default=False)
     # When a FAILED-LOGIN auto-lock expires (naive UTC). is_locked True + locked_until in the
@@ -2218,6 +2221,8 @@ class Room(Base):
     closes_at = Column(DateTime, nullable=True)
     closed_at = Column(DateTime, nullable=True)
     max_guests = Column(Integer, nullable=True)
+    # Set by its admins: only a sign-in that used a second factor reaches the room. Nullable: NULL is off.
+    require_second_factor = Column(Boolean, nullable=True, default=False)
 
     __table_args__ = (
         CheckConstraint("state IN ('active', 'closed')", name='ck_room_state'),
@@ -2243,6 +2248,37 @@ class RoomMember(Base):
     __table_args__ = (
         CheckConstraint("room_role IN ('admin', 'manager', 'member')", name='ck_room_member_role'),
         Index('idx_room_member_user', 'user_id'),
+    )
+
+
+class RoomInvitation(Base):
+    """An invitation into a secure room, bound to one ``email`` (lower case) the room's allow list lets in. The link's
+    token is shown once; only its peppered hash is kept (``token_prefix`` finds the row). Accepting it takes a
+    one-time code sent to the address (its peppered hash in ``code_hash``), unless the account accepting has that
+    address confirmed already. Single-use, expiring, revocable; while open it holds a guest place in the room. Its
+    state follows from the timestamps. Deleted with the room. A whole new table, created by create_all()."""
+    __tablename__ = 'room_invitations'
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    room_id = Column(UUID(as_uuid=True), ForeignKey('rooms.id', ondelete='CASCADE'), nullable=False, index=True)
+    email = Column(String(320), nullable=False)
+    room_role = Column(String(16), nullable=False, default='member')
+    token_prefix = Column(String(16), nullable=False, index=True)
+    token_hash = Column(String(64), nullable=False, unique=True)
+    created_by = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='SET NULL'), nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    expires_at = Column(DateTime, nullable=False)
+    accepted_at = Column(DateTime, nullable=True)
+    accepted_user_id = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='SET NULL'), nullable=True)
+    revoked_at = Column(DateTime, nullable=True)
+    code_hash = Column(String(64), nullable=True)
+    code_expires_at = Column(DateTime, nullable=True)
+    code_sent_at = Column(DateTime, nullable=True)
+    codes_sent = Column(Integer, nullable=False, default=0)
+    code_attempts = Column(Integer, nullable=False, default=0)
+
+    __table_args__ = (
+        CheckConstraint("room_role IN ('member', 'manager')", name='ck_room_invitation_role'),
     )
 
 

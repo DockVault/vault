@@ -105,7 +105,7 @@ def list_rooms(current_user: User = Depends(get_current_user), db: Session = Dep
         found = rooms.my_rooms(db, current_user)
     except rooms.RoomError as exc:
         _raise(exc)
-    return {"rooms": [rooms.view(db, room, mine) for room, mine in found]}
+    return {"rooms": [rooms.listed(db, room, mine, current_user) for room, mine in found]}
 
 
 class NewRoom(BaseModel):
@@ -486,3 +486,215 @@ def delete_room_vault(room_id: str, vault_id: str, request: Request, current_use
         _raise(exc)
     _audit(db, request, current_user, "room_vault_deleted", resource_id=room_id, details={"vault_id": str(vault_id)})
     return {"deleted": True}
+
+
+# --------------------------------------------------------------------------- the second factor
+
+class SecondFactorRule(BaseModel):
+    required: bool
+
+
+@router.put("/rooms/{room_id}/second-factor")
+def set_second_factor(room_id: str, body: SecondFactorRule, request: Request,
+                      current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Ask, or stop asking, for a sign-in with a second factor (the room's admins)."""
+    _ready(current_user)
+    _charge(current_user, rooms.CHANGE_LIMIT)
+    try:
+        room, without = rooms.set_second_factor(db, current_user, room_id, body.required)
+    except rooms.RoomError as exc:
+        _raise(exc)
+    _audit(db, request, current_user, "room_second_factor_changed", resource_id=room.id,
+           details={"required": bool(body.required), "without_factor": without})
+    return {"required": bool(room.require_second_factor), "without_factor": without}
+
+
+# --------------------------------------------------------------------------- invitations
+
+class NewInvitation(BaseModel):
+    email: str = Field(..., max_length=320)
+    role: str = Field(rooms.MEMBER, max_length=16)
+    send: bool = False
+
+
+def _invitation_link(token: str) -> str:
+    from app.core import public_url
+    return f"{public_url.public_base_url() or ''}/?room_invitation={token}"
+
+
+@router.get("/rooms/{room_id}/invitations")
+def list_invitations(room_id: str, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _ready(current_user)
+    try:
+        return {"invitations": [rooms.invitation_dict(i) for i in rooms.room_invitations(db, current_user, room_id)]}
+    except rooms.RoomError as exc:
+        _raise(exc)
+
+
+@router.post("/rooms/{room_id}/invitations")
+def create_invitation(room_id: str, body: NewInvitation, request: Request,
+                      current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Invite an address the room's list lets in. ``send``: mail the link to it (the vault's mail settings);
+    otherwise the link is answered once, for the inviter to pass on."""
+    _ready(current_user)
+    _charge(current_user, rooms.CHANGE_LIMIT)
+    if body.send:
+        from app.core import email_send
+        if not email_send.smtp_configured(db):
+            raise HTTPException(status_code=409, detail="Email is not set up on this vault. Copy the link instead.")
+    try:
+        inv, token = rooms.invite(db, current_user, room_id, body.email, role=body.role)
+    except rooms.RoomError as exc:
+        _raise(exc)
+    link = _invitation_link(token)
+    sent = False
+    if body.send:
+        from app.api.api_server import _send_email
+        try:
+            _send_email(db, to_addr=inv.email, subject="You are invited to a secure room",
+                        body=(f"{current_user.username} invited you to a secure room on this vault.\n\n"
+                              f"Open this link to accept. It works once, for this address, until "
+                              f"{inv.expires_at:%Y-%m-%d %H:%M} UTC:\n\n{link}\n"))
+            sent = True
+        except HTTPException:
+            sent = False
+    _audit(db, request, current_user, "room_invitation_created", resource_id=inv.room_id,
+           details={"invitation_id": str(inv.id), "role": inv.room_role, "mailed": sent})
+    out = rooms.invitation_dict(inv)
+    out["sent"] = sent
+    if not sent:
+        out["link"] = link
+    return out
+
+
+@router.delete("/rooms/{room_id}/invitations/{invitation_id}")
+def revoke_invitation(room_id: str, invitation_id: str, request: Request,
+                      current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _ready(current_user)
+    _charge(current_user, rooms.CHANGE_LIMIT)
+    try:
+        inv = rooms.revoke_invitation(db, current_user, room_id, invitation_id)
+    except rooms.RoomError as exc:
+        _raise(exc)
+    _audit(db, request, current_user, "room_invitation_revoked", resource_id=inv.room_id,
+           details={"invitation_id": str(inv.id)})
+    return {"ok": True}
+
+
+CODE_TRIES = rooms.CODE_ATTEMPTS * 2     # acceptances per token in five minutes
+
+
+# The invitation's own page: anyone holding the link. The token travels in the body, never the address, so it stays
+# out of access logs. Each answer is limited per address and per token, and closed when the limiter cannot count.
+
+class InvitationToken(BaseModel):
+    token: str = Field(..., min_length=8, max_length=128)
+
+
+class InvitationCode(InvitationToken):
+    code: Optional[str] = Field(None, max_length=16)
+
+
+class InvitationAccount(InvitationToken):
+    code: str = Field(..., max_length=16)
+    username: str = Field(..., min_length=3, max_length=50)
+    password: str = Field(..., min_length=8, max_length=1024)
+
+
+def _public_charge(request, token: str, *, per_token: int = 10) -> None:
+    from app.api.api_server import get_client_ip, source_of
+    from app.core import invitations
+    from app.core.config import settings
+    from app.core.rate_limiter import RateLimiterUnavailable, rate_limiter, retry_after_seconds
+    checks = ((source_of(get_client_ip(request)), "room_invitation_ip", settings.rate_limit_api_auth, 60),
+              (invitations.token_prefix(token), "room_invitation_token", per_token, 300))
+    for ident, prefix, limit, window in checks:
+        try:
+            allowed, _, reset = rate_limiter.check_rate_limit(identifier=ident, limit=limit, window=window,
+                                                              prefix=prefix, fail_open=False)
+        except RateLimiterUnavailable:
+            raise HTTPException(status_code=503, detail="Service temporarily unavailable.")
+        if not allowed:
+            raise HTTPException(status_code=429, detail="Too many requests.",
+                                headers={"Retry-After": str(retry_after_seconds(reset, window))})
+
+
+def _audit_public(db, request, action: str, inv_room_id, details: dict, *, user=None, status: str = "success"):
+    try:
+        from app.api.api_server import get_client_ip
+        from app.services.audit_logger import AuditLogger
+        AuditLogger(db).log_action(action=action, status=status, user=user, ip_address=get_client_ip(request),
+                                   resource_type="room", resource_id=str(inv_room_id) if inv_room_id else None,
+                                   details=details)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+@router.post("/room-invitations/look")
+def look_at_invitation(body: InvitationToken, request: Request, db: Session = Depends(get_db)):
+    """What the invitation's page shows before anything is proven (app/core/rooms.py describe)."""
+    _public_charge(request, body.token)
+    try:
+        return rooms.describe(db, body.token)
+    except rooms.RoomError as exc:
+        _raise(exc)
+
+
+@router.post("/room-invitations/code")
+def send_invitation_code(body: InvitationToken, request: Request, db: Session = Depends(get_db)):
+    """Mail a one-time code to the invitation's own address."""
+    from app.core import email_send
+    _public_charge(request, body.token, per_token=5)
+    if not email_send.smtp_configured(db):
+        raise HTTPException(status_code=409, detail="This vault cannot send codes by email. Ask whoever invited "
+                                                    "you to add you once you have an account.")
+    try:
+        inv, code = rooms.send_code(db, body.token)
+    except rooms.RoomError as exc:
+        _raise(exc)
+    from app.api.api_server import _send_email
+    _send_email(db, to_addr=inv.email, subject="Your code for a secure room",
+                body=(f"Your code is {code}"
+                      f"\n\nIt works for {rooms.CODE_MINUTES} minutes. If you did not ask for it, ignore this "
+                      "message.\n"))
+    _audit_public(db, request, "room_invitation_code_sent", inv.room_id, {"invitation_id": str(inv.id)})
+    return {"sent": True}
+
+
+@router.post("/room-invitations/accept")
+def accept_invitation(body: InvitationAccount, request: Request, db: Session = Depends(get_db)):
+    """Make an account from outside the vault with the invitation (its address proven by the code) and put it in the
+    room. The account is not signed in: the person signs in with the username and password."""
+    from app.api.api_server import _username_kept, _validate_new_username, _validate_password_policy
+    from app.core.security import hash_password
+    _public_charge(request, body.token, per_token=CODE_TRIES)
+    try:
+        username = _validate_new_username(body.username)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if _username_kept(username):
+        raise HTTPException(status_code=409, detail="That username is taken.")
+    _validate_password_policy(db, body.password)
+    try:
+        user, room_id = rooms.accept_as_new(db, body.token, code=body.code, username=username,
+                                            password_hash=hash_password(body.password))
+    except rooms.RoomError as exc:
+        _raise(exc)
+    _audit_public(db, request, "room_invitation_accepted", room_id, {"new_account": True}, user=user)
+    return {"ok": True, "username": user.username}
+
+
+@router.post("/room-invitations/join")
+def join_with_invitation(body: InvitationCode, request: Request, current_user: User = Depends(get_current_user),
+                         db: Session = Depends(get_db)):
+    """Use the invitation for the signed-in account that has its address (a code, unless it is confirmed)."""
+    _ready(current_user)
+    _public_charge(request, body.token, per_token=CODE_TRIES)
+    try:
+        room = rooms.accept_signed_in(db, current_user, body.token, code=body.code)
+    except rooms.RoomError as exc:
+        _raise(exc)
+    _audit(db, request, current_user, "room_invitation_accepted", resource_id=room.id,
+           details={"new_account": False})
+    return {"room_id": str(room.id)}
+

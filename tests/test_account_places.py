@@ -871,7 +871,11 @@ EXPECTED = {
     ("app/api/api_server.py", "create_invite", "AccountInvitation("),
     ("app/api/api_server.py", "resend_invite", "AccountInvitation("),
     ("app/core/host_accounts.py", "make_invitation", "AccountInvitation("),
+    ("app/core/rooms.py", "_make_guest", "User("),
 }
+# An account that takes no place: a secure room's guest, made by the room's invitation, which places_taken leaves out
+# while it stays an account from outside; the rooms' guest ceilings count it instead (test_rooms_core pins both).
+NO_PLACE = {("app/core/rooms.py", "_make_guest")}
 # An invitation made in place of one waiting, in the same transaction (a resend): no new place.
 REPLACES_ONE = {("app/api/api_server.py", "resend_invite")}
 # An account made at a provider's sign-in, by the function named, whose caller takes its place (sso_sign_in
@@ -1025,7 +1029,7 @@ def test_every_account_made_or_set_active_takes_a_place_under_the_turn():
     sites = [s for s in _sites() if (s[0], s[1], s[2]) not in NOT_AN_ACCOUNT]
     assert {(module, name, what) for module, name, what, _n, _f in sites} == EXPECTED
     for module, name, what, node, function in sites:
-        if (module, name) in REPLACES_ONE or (module, name) in TAKEN_BY_THE_CALLER:
+        if (module, name) in REPLACES_ONE or (module, name) in TAKEN_BY_THE_CALLER or (module, name) in NO_PLACE:
             continue
         assert function is not None and _takes_a_place(function, node, invitation=what == "AccountInvitation("), (
             f"{module}:{name} makes or sets active an account (or makes an invitation) and takes no place after it, "
@@ -1169,4 +1173,4 @@ def test_the_contract_finds_what_it_is_about():
                    or (isinstance(n, ast.Assign) and getattr(n.targets[0], "attr", None) == "is_active")]
         return _takes_a_place(function, site)
     assert [name for name in cases if decided(name)] == ["taken", "taken_by_the_helper", "refused_then_answered"]
-    assert len([s for s in _sites() if s[2] == "User("]) == 5
+    assert len([s for s in _sites() if s[2] == "User("]) == 6

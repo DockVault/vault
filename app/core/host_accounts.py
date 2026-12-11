@@ -127,22 +127,27 @@ def _pending(query, now: datetime):
 def places_taken(db, now: Optional[datetime] = None) -> tuple:
     """(active accounts, invitations not yet used): what PLAN_MAX_USERS counts (:func:`check_a_place`). An account
     counts while it is active, unless it is a temporary administrator (made for a run of the administration on
-    demand, app/core/run_admins.py: no person, so an invitation during a run is judged as it would be outside one);
+    demand, app/core/run_admins.py: no person, so an invitation during a run is judged as it would be outside one)
+    or an account a secure room's invitation made, while it stays an account from outside (the rooms' guest ceilings
+    count it, app/core/rooms.py);
     an invitation while it can still be used. All in one statement, so all are read in one snapshot: an acceptance
     (an invitation used, an account made, in one commit) is counted once, never in neither. Each count has an index
     of its own (:data:`PLACES_INDEXES`; the temporary administrators', ix_users_admin_run_id): the active accounts are
-    counted from their index alone, and the few temporary administrators among them taken off."""
+    counted from their index alone, and the temporary administrators and the rooms' guests among them taken off (no
+    account is both: a temporary administrator is an administrator)."""
     from sqlalchemy import func, select
-    from app.core.models import AccountInvitation, User
+    from app.core.models import AccountInvitation, RoleEnum, User
     now = now or datetime.utcnow()
     accounts = select(func.count(User.id)).where(User.is_active == True).scalar_subquery()  # noqa: E712
     for_a_run = select(func.count(User.id)).where(User.admin_run_id.isnot(None),
                                                   User.is_active == True).scalar_subquery()  # noqa: E712
+    room_guests = select(func.count(User.id)).where(User.room_guest.is_(True), User.role == RoleEnum.EXTERNAL,
+                                                    User.is_active == True).scalar_subquery()  # noqa: E712
     pending = select(func.count(AccountInvitation.id)).where(
         AccountInvitation.revoked_at.is_(None), AccountInvitation.accepted_at.is_(None),
         AccountInvitation.expires_at > now).scalar_subquery()
-    counted = db.execute(select(accounts, for_a_run, pending)).one()
-    return int(counted[0] or 0) - int(counted[1] or 0), int(counted[2] or 0)
+    counted = db.execute(select(accounts, for_a_run, room_guests, pending)).one()
+    return int(counted[0] or 0) - int(counted[1] or 0) - int(counted[2] or 0), int(counted[3] or 0)
 
 
 # What a path asks a place for (check_a_place's ``own``): an account made or brought back (it takes a place); the

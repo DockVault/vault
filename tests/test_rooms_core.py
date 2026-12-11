@@ -1022,3 +1022,257 @@ def test_the_chat_lock_gives_the_row_as_it_is_once_locked(deal):
             other.commit()
         locked = chat._lock(db, cid)
         assert locked is held and locked.internal_only is True and locked.last_seq == before + 5
+
+
+# --------------------------------------------------------------------------- invitations
+
+def _invite(w, rid, by, email, role=R.MEMBER):
+    with w.factory() as db:
+        inv, token = R.invite(db, _me(db, by), rid, email, role=role)
+        return inv.id, token
+
+
+def _code(w, token):
+    with w.factory() as db:
+        return R.send_code(db, token)[1]
+
+
+def _inv(w, inv_id):
+    with w.factory() as db:
+        inv = db.get(m.RoomInvitation, inv_id)
+        db.expunge(inv)
+        return inv
+
+
+def _new(w, token, code, username="nina"):
+    """(account id, room id)."""
+    with w.factory() as db:
+        user, room_id = R.accept_as_new(db, token, code=code, username=username, password_hash="h" * 60)
+        return user.id, room_id
+
+
+def test_an_invitation_goes_only_to_an_address_the_list_lets_in_by_its_admins_and_managers(deal):
+    w = deal
+    with w.factory() as db:
+        assert _status(R.invite, db, _me(db, w.ada), w.rid, "x@elsewhere.example")[0] == 403
+        assert _status(R.invite, db, _me(db, w.bob), w.rid, "x@acme.example")[0] == 403          # a member
+        assert _status(R.invite, db, _me(db, w.eve), w.rid, "x@acme.example", role=R.MANAGER)[0] == 403
+        assert _status(R.invite, db, _me(db, w.ada), w.rid, "x@acme.example", role=R.ADMIN)[0] == 400
+    inv_id, token = _invite(w, w.rid, w.eve, "Nina@Acme.Example")                                # a manager from outside
+    assert _inv(w, inv_id).email == "nina@acme.example" and _inv(w, inv_id).created_by == w.eve
+    assert _inv(w, inv_id).token_hash != token and token not in _inv(w, inv_id).token_hash
+    with w.factory() as db:
+        assert R.resolve(db, token).id == inv_id
+        assert R.resolve(db, token[:-1] + ("A" if token[-1] != "A" else "B")) is None
+        assert R.resolve(db, "") is None and R.resolve(db, None) is None
+        seen = R.describe(db, token)
+        assert seen == {"email_hint": "n***@acme.example", "expires_at": seen["expires_at"], "role": R.MEMBER}
+    # Inviting the address again replaces the open invitation.
+    again_id, again = _invite(w, w.rid, w.ada, "nina@acme.example", role=R.MANAGER)
+    assert _inv(w, inv_id).revoked_at is not None
+    with w.factory() as db:
+        assert R.resolve(db, token) is None and R.resolve(db, again).id == again_id
+
+
+def test_open_invitations_hold_guest_places(deal):
+    w = deal
+    with w.factory() as db:
+        R.set_guest_maximum(db, _me(db, w.ada), w.rid, 2)          # eve is one guest already
+    _invite(w, w.rid, w.ada, "nina@acme.example")
+    with w.factory() as db:
+        assert _status(R.invite, db, _me(db, w.ada), w.rid, "omar@acme.example") == (
+            409, "This room holds as many guests as it allows.")
+        assert _status(R.add_member, db, _me(db, w.ada), w.rid, w.erin) == (
+            409, "This room holds as many guests as it allows.")
+
+
+def test_a_new_account_is_made_with_the_code_sent_to_the_address(deal):
+    w = deal
+    inv_id, token = _invite(w, w.rid, w.eve, "nina@acme.example")
+    with w.factory() as db:
+        assert _status(R.accept_as_new, db, token, code="000000", username="nina", password_hash="h" * 60) == (
+            400, R.WRONG_CODE)                                       # no code sent yet
+    code = _code(w, token)
+    with w.factory() as db:
+        assert _status(R.send_code, db, token)[0] == 429           # one a minute
+        assert _status(R.accept_as_new, db, token, code="999999" if code != "999999" else "111111",
+                       username="nina", password_hash="h" * 60) == (400, R.WRONG_CODE)
+    assert _inv(w, inv_id).code_attempts == 1                       # kept, though the request failed
+    uid, room_id = _new(w, token, code)
+    assert room_id == w.rid
+    with w.factory() as db:
+        nina = db.get(m.User, uid)
+        assert nina.role == m.RoleEnum.EXTERNAL and nina.room_guest is True and email_confirmation.confirmed(nina)
+        assert R.membership(db, w.rid, nina.id).side == "acme.example"
+        assert R.membership(db, w.rid, nina.id).room_role == R.MEMBER
+        assert _seat(w, w.general, nina.id) is not None
+        assert R.resolve(db, token) is None                         # single use
+    assert _inv(w, inv_id).accepted_user_id == uid and _inv(w, inv_id).code_hash is None
+
+
+def test_a_code_is_spent_by_too_many_wrong_guesses(deal):
+    w = deal
+    inv_id, token = _invite(w, w.rid, w.ada, "nina@acme.example")
+    code = _code(w, token)
+    wrong = "123456" if code != "123456" else "654321"
+    for _ in range(R.CODE_ATTEMPTS):
+        with w.factory() as db:
+            assert _status(R.accept_as_new, db, token, code=wrong, username="nina", password_hash="h" * 60)[0] == 400
+    with w.factory() as db:
+        assert _status(R.accept_as_new, db, token, code=code, username="nina", password_hash="h" * 60) == (
+            400, R.WRONG_CODE)
+        assert db.query(m.User).filter(m.User.username == "nina").count() == 0
+
+
+def test_codes_per_invitation_are_limited_and_expire(deal):
+    from datetime import timedelta
+    w = deal
+    inv_id, token = _invite(w, w.rid, w.ada, "nina@acme.example")
+    for _ in range(R.CODES_PER_INVITATION):
+        code = _code(w, token)
+        with w.factory() as db:
+            db.get(m.RoomInvitation, inv_id).code_sent_at -= timedelta(seconds=R.CODE_WAIT_SECONDS)
+            db.commit()
+    with w.factory() as db:
+        assert _status(R.send_code, db, token)[0] == 429
+        db.get(m.RoomInvitation, inv_id).code_expires_at = R._now() - timedelta(seconds=1)
+        db.commit()
+    with w.factory() as db:
+        assert _status(R.accept_as_new, db, token, code=code, username="nina", password_hash="h" * 60) == (
+            400, R.WRONG_CODE)
+
+
+def test_a_taken_username_or_address_makes_no_account(deal):
+    w = deal
+    _, token = _invite(w, w.rid, w.ada, "erin@acme.example")       # erin has an account with that address
+    code = _code(w, token)
+    with w.factory() as db:
+        assert _status(R.accept_as_new, db, token, code=code, username="nina", password_hash="h" * 60)[0] == 409
+    _, token = _invite(w, w.rid, w.ada, "nina@acme.example")
+    code = _code(w, token)
+    with w.factory() as db:
+        assert _status(R.accept_as_new, db, token, code=code, username="bob", password_hash="h" * 60) == (
+            409, "That username is taken.")
+        assert _status(R.accept_as_new, db, token, code=code, username="ada@vault.example",
+                       password_hash="h" * 60)[0] == 409
+        assert db.query(m.User).filter(m.User.email == "nina@acme.example").count() == 0
+
+
+def test_an_account_with_the_address_joins_signed_in(deal):
+    w = deal
+    _, token = _invite(w, w.rid, w.ada, "erin@acme.example")
+    with w.factory() as db:
+        assert _status(R.accept_signed_in, db, _me(db, w.olga), token) == (403, R.NOT_YOUR_INVITATION)
+        room = R.accept_signed_in(db, _me(db, w.erin), token)                       # confirmed: no code
+        assert room.id == w.rid and R.membership(db, w.rid, w.erin) is not None
+        assert R.resolve(db, token) is None
+    # An address not confirmed yet is proven by the code.
+    _, token = _invite(w, w.rid, w.ada, "una@acme.example")
+    with w.factory() as db:
+        assert _status(R.accept_signed_in, db, _me(db, w.una), token, code=None) == (400, R.WRONG_CODE)
+    code = _code(w, token)
+    with w.factory() as db:
+        R.accept_signed_in(db, _me(db, w.una), token, code=code)
+        assert R.membership(db, w.rid, w.una) is not None and email_confirmation.confirmed(_me(db, w.una))
+
+
+def test_an_invitation_is_withdrawn_by_its_maker_or_an_admin(deal):
+    w = deal
+    _add(w, w.rid, w.ada, w.olga, R.MANAGER)
+    eve_inv, eve_token = _invite(w, w.rid, w.eve, "nina@acme.example")
+    with w.factory() as db:
+        assert _status(R.revoke_invitation, db, _me(db, w.olga), w.rid, eve_inv) == (404, R.INVITATION_NOT_FOUND)
+        assert [str(i.id) for i in R.room_invitations(db, _me(db, w.olga), w.rid)] == []
+        assert [str(i.id) for i in R.room_invitations(db, _me(db, w.ada), w.rid)] == [str(eve_inv)]
+        assert _status(R.room_invitations, db, _me(db, w.bob), w.rid)[0] == 403
+        R.revoke_invitation(db, _me(db, w.eve), w.rid, eve_inv)
+        assert R.resolve(db, eve_token) is None
+        assert _status(R.revoke_invitation, db, _me(db, w.ada), w.rid, eve_inv)[0] == 409
+
+
+def test_an_invitation_ends_with_its_room_or_its_entry(deal):
+    w = deal
+    _, token = _invite(w, w.rid, w.ada, "nina@acme.example")
+    code = _code(w, token)
+    with w.factory() as db:
+        entry = [e for e in R.allow_entries(db, w.rid) if e.value == "acme.example"][0]
+        R.remove_allow(db, _me(db, w.ada), w.rid, entry.id)
+    with w.factory() as db:
+        assert _status(R.accept_as_new, db, token, code=code, username="nina", password_hash="h" * 60) == (
+            403, "This room's list no longer lets this address in.")
+        assert db.query(m.User).filter(m.User.username == "nina").count() == 0
+    _, token = _invite(w, w.rid, w.ada, "olga@other.example")
+    with w.factory() as db:
+        db.get(m.Room, w.rid).state = R.CLOSED
+        db.commit()
+        assert R.resolve(db, token) is None
+        assert _status(R.accept_signed_in, db, _me(db, w.olga), token) == (404, R.INVITATION_NOT_FOUND)
+
+
+def test_a_rooms_guest_takes_no_account_place_until_made_one_of_the_vaults_own(deal):
+    import importlib
+    from app.core import host_accounts
+    api = importlib.import_module("app.api.api_server")
+    w = deal
+    with w.factory() as db:
+        before = host_accounts.places_taken(db)[0]
+    _, token = _invite(w, w.rid, w.ada, "nina@acme.example")
+    uid, _ = _new(w, token, _code(w, token))
+    with w.factory() as db:
+        assert host_accounts.places_taken(db)[0] == before
+        api._set_role(db, _me(db, uid), m.RoleEnum.USER, actor=_me(db, w.ada))
+        db.commit()
+        assert host_accounts.places_taken(db)[0] == before + 1 and _me(db, uid).room_guest is False
+
+
+# --------------------------------------------------------------------------- the second factor
+
+def _signed(db, uid, mfa=True):
+    user = _me(db, uid)
+    user._mfa_at = 1_700_000_000 if mfa else None
+    return user
+
+
+def test_a_room_that_asks_for_a_second_factor_refuses_every_sign_in_without_one(deal):
+    w = deal
+    cid = _channel(w, w.rid, w.ada, "Plans", people=[w.bob])
+    with w.factory() as db:
+        R.create_vault(db, _me(db, w.ada), w.rid, "Papers")
+    _channel_vault(w, w.rid, w.ada, cid)
+    with w.factory() as db:
+        assert _status(R.set_second_factor, db, _signed(db, w.ada, mfa=False), w.rid, True)[0] == 409
+        assert _status(R.set_second_factor, db, _signed(db, w.bob), w.rid, True)[0] == 403
+        room, without = R.set_second_factor(db, _signed(db, w.ada), w.rid, True)
+        assert room.require_second_factor is True and without == 3        # ada, bob, eve: none holds a factor
+    vaults = 0
+    for mfa in (False, True):
+        with w.factory() as db:
+            bob = _signed(db, w.bob, mfa=mfa)
+            room, mine = db.get(m.Room, w.rid), R.membership(db, w.rid, w.bob)
+            if not mfa:
+                assert _status(R.find, db, bob, w.rid) == (403, R.SECOND_FACTOR)
+                assert _chat_status(chat.page, db, bob, cid) == (403, R.SECOND_FACTOR)
+                assert R.listed(db, room, mine, bob) == {"id": str(w.rid), "name": "Deal room", "state": R.ACTIVE,
+                                                          "role": R.MEMBER, "second_factor_needed": True}
+            else:
+                assert R.find(db, bob, w.rid)[0].id == w.rid
+                assert chat.page(db, bob, cid)["messages"] is not None
+                assert "unread" in R.listed(db, room, mine, bob)
+            for vault in db.query(m.Vault).filter(m.Vault.room_id == w.rid).all():
+                vaults += 1
+                powers = R.vault_powers(db, bob, vault)
+                assert (powers is None) if not mfa else powers["read"] is True
+    assert vaults == 4                                                 # Papers and Plans' vault, both times
+
+
+def test_a_code_past_its_attempts_is_refused_even_if_still_stored(deal):
+    """Two locks on guessing: the count of wrong codes, and the code dropped at the last one. Either alone holds."""
+    w = deal
+    inv_id, token = _invite(w, w.rid, w.ada, "nina@acme.example")
+    code = _code(w, token)
+    with w.factory() as db:
+        db.get(m.RoomInvitation, inv_id).code_attempts = R.CODE_ATTEMPTS
+        db.commit()
+    with w.factory() as db:
+        assert _status(R.accept_as_new, db, token, code=code, username="nina", password_hash="h" * 60) == (
+            400, R.WRONG_CODE)

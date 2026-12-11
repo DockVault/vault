@@ -120,6 +120,10 @@ _PUBLIC_ROUTES: Sequence[Tuple[Tuple[str, ...], str]] = (
     (_POST, "/auth/signup"),
     (_POST, "/auth/forgot-password"),
     (_POST, "/invites/{token}/accept"),
+    # A secure room's invitation: its token in the body, a code, and a new account's username and password.
+    (_POST, "/room-invitations/look"),
+    (_POST, "/room-invitations/code"),
+    (_POST, "/room-invitations/accept"),
     (_POST, "/reset/{token}"),
     # The same, with the token in the body.
     (_POST, "/reset/check"),

@@ -352,6 +352,10 @@ def _gate(db, conv, me_id) -> None:
         raise ChatError(404, NOT_FOUND)
     if conv.internal_only and user.role == RoleEnum.EXTERNAL:
         raise ChatError(404, NOT_FOUND)
+    from app.core.models import Room
+    why = rooms.second_factor_refusal(db.get(Room, conv.room_id), user)
+    if why:
+        raise ChatError(403, why)
 
 
 def _room_open(db, conv) -> None:
