@@ -252,16 +252,40 @@ def test_a_case_auditors_account_is_refused_as_before_with_the_case_named_only_t
     assert case.number not in refused.detail
 
 
+def _released_and_waiting(w, case):
+    """``case``'s hold on olga's vault, released yesterday; what it kept there waits for its purge in nine days."""
+    _hold(w, case, w.vault, released=NOW - timedelta(days=1), purge_after=NOW + timedelta(days=9))
+    w.db.add(m.HeldFile(id=uuid.uuid4(), vault_id=w.vault.id, storage_path=f"{w.vault.id}/x",
+                        size_bytes=1, kept_reason="deleted", kept_at=NOW, purge_after=NOW + timedelta(days=9)))
+    w.db.commit()
+
+
 def test_a_custodian_a_released_hold_keeps_until_its_purge_is_refused_as_before(world):
     cy = _user(world.db, "cy")
     case = _case(world, "C-2026-0050", "closed", about=[(cy, "custodian")])
-    _hold(world, case, world.vault, released=NOW - timedelta(days=1), purge_after=NOW + timedelta(days=9))
-    world.db.add(m.HeldFile(id=uuid.uuid4(), vault_id=world.vault.id, storage_path=f"{world.vault.id}/x",
-                            size_bytes=1, kept_reason="deleted", kept_at=NOW, purge_after=NOW + timedelta(days=9)))
-    world.db.commit()
+    _released_and_waiting(world, case)
     refused = _refused(world, cy)
     assert type(refused) is HTTPException
     assert refused.detail.startswith("This person is the custodian of case C-2026-0050, whose legal hold kept")
+
+
+@pytest.mark.parametrize("how", ["named", "owner"])
+def test_a_custodian_a_released_hold_keeps_is_refused_without_the_case_to_an_administrator_it_concerns(world, how):
+    """The same refusal to an administrator the case concerns: the case is not named. Mutation: the waiting cases
+    named whoever asks (hold_refusals.account_text, ``waiting`` taken whatever ``named`` is): caught."""
+    cy = _user(world.db, "cy")
+    concern = _concerning_root(world, how)
+    case = _case(world, "C-2026-0052", "closed", about=[(cy, "custodian")] + concern.get("about", []),
+                 vaults=concern.get("vaults", []))
+    _released_and_waiting(world, case)
+    refused = _refused(world, cy)
+    assert type(refused) is HTTPException and refused.status_code == 409
+    assert refused.detail == ("This person is the custodian of a case, whose legal hold kept files, folders or names "
+                              "that wait for their purge: the account cannot be deleted until they are purged after "
+                              "2026-11-11.")
+    answer = _answer(refused)
+    assert answer == {"detail": refused.detail}
+    _nothing_of(answer, case)
 
 
 def test_the_host_command_says_what_it_said(world):
