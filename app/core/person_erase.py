@@ -729,6 +729,8 @@ COVERAGE: Dict[str, str] = {
     # Detections an administrator marked expected (app/core/tripwire_expected.py): the administrator's id, a reason
     # in their words, and a match of ids and route templates; deleted with the administrator's account.
     "tripwire_expected": DELETED,
+    # A decoy (app/core/tripwire_decoys.py): one row of made-up backup credentials, no account in it.
+    "backup_credentials": NO_PERSON,
 }
 
 

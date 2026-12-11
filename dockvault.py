@@ -392,6 +392,13 @@ TRIPWIRE_OUTPUTS = (("stderr", "the container's error output"), ("audit_row", "t
                     ("alert", "the security alerts"), ("signal", "the Activity page's live signal"),
                     ("email", "the administrators' email"))
 TRIPWIRE_DETECTOR_ID = re.compile(r"[a-z][a-z0-9_]{1,39}")
+# A decoy (see .env.example, "Detection"): a variable setup writes to .env and no part of the vault reads, whose value
+# is derived from ENCRYPTION_KEY the way the vault derives its decoys' values (decoy_value; app/core/tripwire_canary.py
+# and app/core/tripwire_decoys.py in the vault), by the decoy's id and epoch. The container gets it with the rest of
+# .env, so a response that holds it shows that something printed the vault's environment. Update never copies it.
+DECOY_ENV_KEY = "BACKUP_ENCRYPTION_KEY_OLD"
+DECOY_ENV_ID = "env-variable"
+DECOY_EPOCH = 1
 # A size as Docker reads it (a number, then k/m/g/t/p, optionally "i" and "b"; decimal units).
 _LOG_SIZE = re.compile(r"^(\d+(?:\.\d+)?) ?([kmgtp])?i?b?$", re.IGNORECASE)
 _LOG_SIZE_UNITS = {None: 1, "k": 10 ** 3, "m": 10 ** 6, "g": 10 ** 9, "t": 10 ** 12, "p": 10 ** 15}
@@ -1168,6 +1175,21 @@ def admin_surface_status_line(env):
             + ".", "cyan")
 
 
+def decoy_value(encryption_key, decoy_id=DECOY_ENV_ID, epoch=DECOY_EPOCH):
+    """The value of the decoy ``decoy_id`` in ``epoch`` under ``encryption_key`` (ENCRYPTION_KEY as the vault reads
+    it), as the vault derives it: HKDF-SHA256 of the key's UTF-8 bytes, with no salt and the info
+    dockvault/canary-key/v1, makes a 32-byte key; the first 16 bytes of HMAC-SHA256 under it over
+    dockvault/canary/v1/<id>/<epoch> are the value, as 32 lower-case hex digits. None when there is no key. Pure."""
+    import hmac
+    secret = str(encryption_key or "")
+    if not secret.strip():
+        return None
+    prk = hmac.new(bytes(32), secret.encode("utf-8"), hashlib.sha256).digest()
+    key = hmac.new(prk, b"dockvault/canary-key/v1\x01", hashlib.sha256).digest()
+    message = b"dockvault/canary/v1/" + ("%s/%d" % (decoy_id, epoch)).encode("ascii")
+    return hmac.new(key, message, hashlib.sha256).digest()[:16].hex()
+
+
 def build_env_lines(cfg):
     """Build the .env content (list of lines) from a collected-config dict — deterministic + pure
     (it does NOT generate secrets; the caller passes them in). Values are single-quoted, matching
@@ -1399,6 +1421,10 @@ def build_env_lines(cfg):
         value = str(cfg.get(name.lower()) or "").strip()
         if value:
             bare(name, value)
+    # The decoy (DECOY_ENV_KEY): derived from the ENCRYPTION_KEY above, so the same key always writes the same line.
+    decoy = decoy_value(cfg.get("encryption_key"))
+    if decoy:
+        bare(DECOY_ENV_KEY, "'%s'" % decoy)
     return lines
 
 
@@ -4525,12 +4551,13 @@ def settings_locked_tokens(raw):
     return frozenset(t.strip().lower() for t in text.replace(";", ",").replace(" ", ",").split(",") if t.strip())
 
 
-# The keys setup makes for each deployment (its secrets, and the ids that name its volume set), and DATABASE_URL, which
-# holds the database password: .env.example has only a placeholder for each, so update never copies one into .env.
+# The keys setup makes for each deployment (its secrets, the ids that name its volume set, and the decoy derived from
+# ENCRYPTION_KEY), and DATABASE_URL, which holds the database password: .env.example has only a placeholder or a name
+# for each, so update never copies one into .env.
 GENERATED_ENV_KEYS = frozenset({
     "ENCRYPTION_KEY", "JWT_SECRET_KEY", "VAULT_DB_PASSWORD", "REDIS_PASSWORD", "ADMIN_PASSWORD", "LOG_TOKEN_PEPPER",
     "INVITE_TOKEN_PEPPER", "AUDIT_FINGERPRINT_KEY", "AUDIT_CHAIN_KEY", "DEPLOYMENT_ID", "VAULT_VOLUME_PREFIX",
-    "DATABASE_URL"})
+    "DATABASE_URL", DECOY_ENV_KEY})
 
 # A line of .env.example that sets a key, and one that shows a key commented out: "# KEY=value", with at most one space
 # after the #, so that a sentence quoting a key further into a comment is not taken for one.

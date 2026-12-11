@@ -185,6 +185,10 @@ when. Rows are never changed or deleted: each change adds a version.
 host name, refreshed every 30 seconds; it holds no personal data. A process removes its row when it
 stops, and rows not refreshed for 7 days are removed.
 
+`backup_credentials` (new in 0.38.0) is a decoy: one row of made-up backup credentials, a label and a
+secret derived from `ENCRYPTION_KEY`, which no part of the vault reads except the start that puts it in
+place (see [What 0.38.0 added](#what-0380-added)). It holds no personal data.
+
 ### The audit log
 
 Each row of `audit_logs` holds:
@@ -314,6 +318,10 @@ upload link are kept for the link's retention.
 
 What is in the files is up to the people who store them; DockVault does not read Standard vault
 files except to serve them, and cannot read zero-knowledge ones.
+
+**New in 0.38.0:** the volume also holds one decoy file at its top, `.backup-credentials`: made-up
+credentials no part of the vault opens, with no personal data (see
+[What 0.38.0 added](#what-0380-added)).
 
 ## Logs
 
@@ -923,3 +931,9 @@ Detection:
 - Emails (see [Email](#email)): "Weekly detection summary", to every active administrator, once a week when a
   detector fired or was tested in it: the same counts, with what each detector does. Its wording is fixed and it
   cannot be switched off.
+- Three decoys, made-up secrets put where no part of the vault reads them for a response, each with a value
+  derived from `ENCRYPTION_KEY` (no new secret, and the same values after a restore): a variable in `.env`,
+  `BACKUP_ENCRYPTION_KEY_OLD`, that `dockvault.py setup` writes and nothing uses; one row of the table
+  `backup_credentials`, which the start puts in place; and the file `.backup-credentials` at the top of the
+  storage volume, which the container writes as it starts. None holds personal data. Backups of `.env`, the
+  database and the storage volume carry them as they carry the rest.

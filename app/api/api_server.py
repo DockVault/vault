@@ -32528,6 +32528,9 @@ async def lifespan(app: FastAPI):
             _settle_privileged_provider_only_accounts()   # an administrator flagged provider-only by an earlier release
             _add_name_uniqueness()  # after backfill so freshly-sealed name_bi values are indexed
             _admin_bootstrap_status = _seed_admin_user()
+            # The decoys (app/core/tripwire_decoys.py): the database's row put in place; never stops the start.
+            from app.core import tripwire_decoys
+            tripwire_decoys.plant_at_start()
         # Once the admin is bootstrapped, ADMIN_PASSWORD is spent: drop it (remove a writable mounted
         # ADMIN_PASSWORD_FILE, clear it from this process's env, or warn) so a plaintext admin password
         # is not retained. Fail-safe -- never breaks boot.
