@@ -1978,17 +1978,25 @@ function dvHistoryState(state) {
 window.dvHistoryState = dvHistoryState;
 
 // How the last same-document navigation came about, where the browser says (the Navigation API): 'traverse' for Back
-// and Forward, 'push' for a link followed or pasted into the address bar.
-let _lastNavigation = '';
+// and Forward, 'push' for a link followed or pasted into the address bar. It is kept with the address it went to and
+// speaks only for that address. Only a step through history or a move to another hash is kept: the page's own
+// pushState and replaceState fire the event too (this handler's included) and end what was kept, so a kind left by
+// an earlier navigation never speaks for a later step.
+let _lastNavigation = null;
 try {
     if (window.navigation && typeof window.navigation.addEventListener === 'function') {
-        window.navigation.addEventListener('navigate', (event) => { _lastNavigation = event.navigationType || ''; });
+        window.navigation.addEventListener('navigate', (event) => {
+            const to = event.destination && event.destination.url;
+            const kept = to && (event.hashChange === true || event.navigationType === 'traverse');
+            _lastNavigation = kept ? { how: event.navigationType || '', to: String(to) } : null;
+        });
     }
 } catch (_) { /* no Navigation API: every step to an unmarked entry is treated as one through history */ }
 
 function _dropAHashThisPageDidNotWrite() {
-    const how = _lastNavigation;
-    _lastNavigation = '';
+    const last = _lastNavigation;
+    _lastNavigation = null;
+    const how = last && last.to === location.href ? last.how : '';
     if (!location.hash) return;
     const st = history.state;
     if (st && typeof st === 'object' && st.dvDoc === _DOC_MARK) return;

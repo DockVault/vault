@@ -1,0 +1,204 @@
+"""A hash reached through history, run as shipped.
+
+The section of ``static/js/app.js`` from the hash kept for the sign-in to the ``hashchange`` listener is lifted
+verbatim and run under Node with a stand-in browser: a session history of entries, an address read from the current
+entry, and a Navigation API whose ``navigate`` event fires as Chromium fires it (for a link followed, a step through
+history, and the page's own ``pushState`` and ``replaceState``), before the ``popstate`` and ``hashchange`` events.
+
+A link followed or pasted into the tab is kept: marked as the page's own when someone is signed in, and out of the
+address until the sign-in opens it otherwise. A step through history to an entry the page did not write leaves the
+address at once, and a sign-in that follows never opens it. How the last navigation came about speaks only for the
+address it went to, and the page's own ``pushState`` and ``replaceState`` (the handler's own included) never leave a
+kind behind for a later step, so a step the browser reports without a ``navigate`` event of its own is dropped, as
+where there is no Navigation API at all.
+"""
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+pytestmark = pytest.mark.unit
+
+ROOT = Path(__file__).resolve().parents[1]
+APP = (ROOT / "static" / "js" / "app.js").read_text(encoding="utf-8")
+
+
+def _section() -> str:
+    start = APP.index("// A hash the page was loaded with on the sign-in screen")
+    end_marker = "window.addEventListener('hashchange', _dropAHashThisPageDidNotWrite);\n"
+    return APP[start:APP.index(end_marker, start) + len(end_marker)]
+
+
+HARNESS = r"""
+const [withNavigationApi, signedIn, scenario] = JSON.parse(process.argv[1]);
+const ORIGIN = 'https://vault.test';
+let authToken = signedIn ? 'token' : null;
+let entries = [{ url: ORIGIN + '/', state: null }];
+let at = 0;
+const listeners = {};
+const navigateListeners = [];
+const abs = (url) => new URL(url, entries[at].url).href;
+const location = {
+    get href() { return entries[at].url; },
+    get hash() { return new URL(entries[at].url).hash; },
+    get pathname() { return new URL(entries[at].url).pathname; },
+    get search() { return new URL(entries[at].url).search; },
+};
+function navigate(navigationType, url, hashChange) {
+    for (const fn of navigateListeners) fn({ navigationType, hashChange, destination: { url } });
+}
+const history = {
+    get state() { return entries[at].state; },
+    replaceState(state, _title, url) {
+        const to = abs(url);
+        navigate('replace', to, false);
+        entries[at] = { url: to, state };
+    },
+    pushState(state, _title, url) {
+        const to = abs(url);
+        navigate('push', to, false);
+        entries = entries.slice(0, at + 1);
+        entries.push({ url: to, state });
+        at += 1;
+    },
+};
+const window = {
+    addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
+    navigation: withNavigationApi
+        ? { addEventListener(type, fn) { if (type === 'navigate') navigateListeners.push(fn); } }
+        : undefined,
+};
+function fire(type) { for (const fn of listeners[type] || []) fn({}); }
+// A link followed or pasted into the address bar ('push'), or a location.replace ('replace'), to another hash.
+function link(url, how) {
+    const to = abs(url);
+    const hashMoved = new URL(to).hash !== location.hash;
+    navigate(how, to, hashMoved);
+    if (how === 'push') { entries = entries.slice(0, at + 1); entries.push({ url: to, state: null }); at += 1; }
+    else entries[at] = { url: to, state: null };
+    fire('popstate');
+    if (hashMoved) fire('hashchange');
+}
+// Back or Forward by delta; announced says whether the browser fires a navigate event for the step.
+function step(delta, announced) {
+    const target = at + delta;
+    const hashMoved = new URL(entries[target].url).hash !== location.hash;
+    if (announced) navigate('traverse', entries[target].url, hashMoved);
+    at = target;
+    fire('popstate');
+    if (hashMoved) fire('hashchange');
+}
+const EARLIER = ORIGIN + '/#activity?q=earlier';
+const ours = () => { const s = history.state; return !!(s && typeof s === 'object' && s.dvDoc === _DOC_MARK); };
+"""
+
+SCENARIOS = r"""
+const out = {};
+if (scenario === 'own-write-then-silent-step') {
+    // An entry an earlier page left, then this page's own marked write, then a step back to the earlier entry
+    // that the browser reports without a navigate event of its own.
+    entries = [{ url: EARLIER, state: null }, { url: ORIGIN + '/', state: null }];
+    at = 1;
+    history.replaceState(dvHistoryState({}), '', '/#activity?q=mine');
+    step(-1, false);
+} else if (scenario === 'own-write-same-address') {
+    // This page's own marked pushState at the very address of an entry an earlier page left (the same search), then
+    // a step the browser reports silently back to that earlier entry.
+    entries = [{ url: EARLIER, state: null }, { url: ORIGIN + '/', state: null }];
+    at = 1;
+    history.pushState(dvHistoryState({}), '', EARLIER);
+    out.written = location.href === EARLIER && ours();
+    step(-2, false);
+} else if (scenario === 'navigation-that-never-arrived') {
+    // A link's navigate event to another address whose navigation never arrives, then a silent step back.
+    entries = [{ url: EARLIER, state: null }, { url: ORIGIN + '/', state: null }];
+    at = 1;
+    navigate('push', ORIGIN + '/#activity?q=elsewhere', true);
+    step(-1, false);
+} else if (scenario === 'link') {
+    link('/#activity?q=pasted', 'push');
+} else if (scenario === 'replace-link') {
+    link('/#activity?q=pasted', 'replace');
+} else if (scenario === 'announced-back') {
+    entries = [{ url: EARLIER, state: null }, { url: ORIGIN + '/', state: null }];
+    at = 1;
+    step(-1, true);
+} else if (scenario === 'link-then-sign-in') {
+    link('/#activity?q=pasted', 'push');
+    out.whileSignedOut = location.href;
+    authToken = 'token';
+    _openOnlyTheHashThePageCameWith();
+}
+out.href = location.href;
+out.ours = ours();
+if (!authToken) {
+    // The sign-in that follows opens only a hash this page was loaded with.
+    authToken = 'token';
+    _openOnlyTheHashThePageCameWith();
+    out.afterSignIn = location.href;
+}
+console.log(JSON.stringify(out));
+"""
+
+
+def _run(with_navigation_api: bool, signed_in: bool, scenario: str) -> dict:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    script = HARNESS + _section() + SCENARIOS
+    result = subprocess.run(
+        [node, "-e", script, json.dumps([with_navigation_api, signed_in, scenario])],
+        capture_output=True, text=True, timeout=30, check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout.strip().splitlines()[-1])
+
+
+HOME = "https://vault.test/"
+
+
+def _dropped(signed_in: bool) -> dict:
+    """The hash left the address, nothing marks it, and a sign-in that follows does not open it."""
+    return {"href": HOME, "ours": False} if signed_in else {"href": HOME, "ours": False, "afterSignIn": HOME}
+
+
+@pytest.mark.parametrize("signed_in", [True, False])
+def test_a_kind_left_by_the_pages_own_write_does_not_keep_an_earlier_entrys_hash(signed_in):
+    assert _run(True, signed_in, "own-write-then-silent-step") == _dropped(signed_in)
+
+
+@pytest.mark.parametrize("signed_in", [True, False])
+def test_the_pages_own_push_does_not_speak_for_a_step_to_an_earlier_entry_at_its_address(signed_in):
+    got = _run(True, signed_in, "own-write-same-address")
+    assert got.pop("written") is True
+    assert got == _dropped(signed_in)
+
+
+@pytest.mark.parametrize("signed_in", [True, False])
+def test_a_kind_speaks_only_for_the_address_it_went_to(signed_in):
+    assert _run(True, signed_in, "navigation-that-never-arrived") == _dropped(signed_in)
+
+
+@pytest.mark.parametrize("how", ["link", "replace-link"])
+def test_a_link_followed_while_signed_in_is_kept_and_marked(how):
+    assert _run(True, True, how) == {"href": HOME + "#activity?q=pasted", "ours": True}
+
+
+def test_a_link_followed_on_the_sign_in_screen_waits_for_the_sign_in():
+    assert _run(True, False, "link-then-sign-in") == {
+        "whileSignedOut": HOME,
+        "href": HOME + "#activity?q=pasted",
+        "ours": True,
+    }
+
+
+@pytest.mark.parametrize("signed_in", [True, False])
+def test_a_step_back_to_an_entry_the_page_did_not_write_leaves_the_address(signed_in):
+    assert _run(True, signed_in, "announced-back") == _dropped(signed_in)
+
+
+@pytest.mark.parametrize("signed_in", [True, False])
+def test_without_the_navigation_api_a_link_is_dropped(signed_in):
+    assert _run(False, signed_in, "link") == _dropped(signed_in)
