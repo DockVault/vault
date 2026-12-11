@@ -2145,6 +2145,10 @@ def test_the_vaults_own_delete_route_never_deletes_a_room_vault(monkeypatch):
     route = route[:route.index("\n@app.")]
     assert route.index("if not _is_vault_owner_or_admin(vault, current_user):") < route.index(
         "vault_service.delete_vault(vault_id, current_user)")
+    # A room vault is refused with its own words, before anything else is asked of it (a legal hold's record).
+    refusal = route.index('detail="A secure room\'s vault is deleted from its room."')
+    assert route.index('if getattr(vault, "room_id", None) is not None:') < refusal < route.index(
+        "if not _is_vault_owner_or_admin(vault, current_user):")
     monkeypatch.setattr(api, "acts_as_admin", lambda user: True)
     an_administrator = SimpleNamespace(id=uuid.uuid4())
     assert api._is_vault_owner_or_admin(SimpleNamespace(room_id=uuid.uuid4(), owner_id=None), an_administrator) is False

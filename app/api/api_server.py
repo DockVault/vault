@@ -23659,6 +23659,9 @@ async def delete_vault(
         # pre-get_vault admin bypass (a separate product decision, out of scope). Fails closed.
         # A secure room's vault has no owner and is deleted in its room, which asks the room's rules (its state, a
         # legal hold): never here, an administrator who is in the room neither (_is_vault_owner_or_admin).
+        if getattr(vault, "room_id", None) is not None:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                                detail="A secure room's vault is deleted from its room.")
         if not _is_vault_owner_or_admin(vault, current_user):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,

@@ -308,7 +308,7 @@ def test_a_rooms_files_reach_its_people_and_stay_in_the_room(room_of, people):
     r = ada.post(f"/vaults/{vid}/permissions", json={"user_id": bob_u["id"], "level": "read"})
     assert r.status_code == 403, r.text
     r = ada.post(f"/vaults/{vid}/delete")
-    assert r.status_code == 403 and "owner" in r.json()["detail"], r.text
+    assert r.status_code == 403 and r.json()["detail"] == "A secure room's vault is deleted from its room.", r.text
 
     # Read-only: people from outside see the files listed, but open none (a preview is the file too), take nothing
     # away and add nothing.

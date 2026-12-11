@@ -237,7 +237,7 @@ _IDENTIFIER_KEYS = (
     "served_bytes", "total_bytes", "range_start", "range_end", "limit", "max_uses", "slot", "token_len",
     "ttl_minutes", "interval_minutes", "window_minutes", "window_seconds", "retention_days",
     "previous_retention_days", "attempts", "failed_attempts", "files_deleted", "files_left", "deleted",
-    "deletions", "rows_deleted", "revoked_count", "terminated_count", "rooms_left_without_admin", "sessions_closed", "keys_deactivated",
+    "deletions", "rows_deleted", "revoked_count", "terminated_count", "sessions_closed", "keys_deactivated",
     "deactivated_creds", "revoked_credentials", "deadlines_removed", "children_moved_up", "sso_group_mappings",
     "unclassified_rows",
     "unclassified_rows_deleted", "wraps", "vaults", "epoch", "key_version", "team_key_version",
@@ -325,6 +325,9 @@ DETAIL_KEYS.update({
     "keys_given_back": COUNT,
     # how many people of a secure room hold no second factor when it starts asking for one
     "without_factor": COUNT,
+    # how many secure rooms a change of an account's provider groups left without an administrator (a list of the
+    # rooms is never recorded)
+    "rooms_left_without_admin": COUNT,
     # what changed on a settings save or an account: the setting's or field's name, then its old and new
     # value; an account's email address is an email address
     "changes": NESTED,
