@@ -314,12 +314,14 @@ def test_a_custodian_a_released_hold_keeps_until_its_purge_is_refused_as_before(
     refused = _refused(world, cy)
     assert type(refused) is HTTPException
     assert refused.detail.startswith("This person is the custodian of case C-2026-0050, whose legal hold kept")
+    assert refused.detail.endswith("the account cannot be deleted until they are purged after 2026-11-11.")
 
 
 @pytest.mark.parametrize("how", ["named", "owner"])
 def test_a_custodian_a_released_hold_keeps_is_refused_without_the_case_to_an_administrator_it_concerns(world, how):
-    """The same refusal to an administrator the case concerns: the case is not named. Mutation: the waiting cases
-    named whoever asks (hold_refusals.account_text, ``waiting`` taken whatever ``named`` is): caught."""
+    """The same refusal to an administrator the case concerns: neither the case nor the date of its purge is named.
+    Mutations: the waiting cases named whoever asks (hold_refusals.account_text, ``waiting`` taken whatever
+    ``named`` is), or the date said whoever asks: caught."""
     cy = _user(world.db, "cy")
     concern = _concerning_root(world, how)
     case = _case(world, "C-2026-0052", "closed", about=[(cy, "custodian")] + concern.get("about", []),
@@ -328,11 +330,10 @@ def test_a_custodian_a_released_hold_keeps_is_refused_without_the_case_to_an_adm
     refused = _refused(world, cy)
     assert type(refused) is HTTPException and refused.status_code == 409
     assert refused.detail == ("This person is the custodian of a case, whose legal hold kept files, folders or names "
-                              "that wait for their purge: the account cannot be deleted until they are purged after "
-                              "2026-11-11.")
+                              "that wait for their purge: the account cannot be deleted until they are purged.")
     answer = _answer(refused)
     assert answer == {"detail": refused.detail}
-    _nothing_of(answer, case)
+    _nothing_of(answer, case, "2026-11-11", "purged after")
 
 
 def test_the_host_command_says_what_it_said(world):

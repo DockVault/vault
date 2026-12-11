@@ -234,8 +234,8 @@ about a person (its custodian) keeps their account as well: it cannot be deleted
 what the hold kept waits for its purge. Each refusal is recorded under the case (`hold_blocked_delete`), and says
 why: to the vault's owner and to an administrator who may read the case it names the case, while another manager of
 the vault refused a retire is told only that a legal hold keeps it, and an administrator the case concerns is told
-only that a case keeps the account. When an open case holds the person, the Users page offers to disable the account
-instead. A per-person erase waits while any confirmed hold stands or any
+only that a case keeps the account, not which case nor the date of its purge. When an open case holds the person,
+the Users page offers to disable the account instead. A per-person erase waits while any confirmed hold stands or any
 case is open, and says which case it waits for. A hold nobody has confirmed yet keeps what is deleted from its
 vaults, which counts toward the deployment's storage limit (`MAX_STORAGE_GB`, or the lower limit set on the
 Settings page), but holds no erase back: one person places it alone. One person can have at most five hold-only
