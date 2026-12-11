@@ -82,6 +82,9 @@ const CryptoProviders = (() => {
         'envelope.kdf': { suite: 'dv-envkdf-pbkdf2-sha256' },
         'envelope.legacy': { suite: 'dv-envelope-legacy' },
         envelope: { suite: 'dv-envelope-v1' },
+        // Its AES-256-GCM only. Its passphrase slot names the suite it derives with, and that suite's
+        // own use derives: the kdf component of this suite names no algorithm, and resolves to none.
+        'envelope.v2': { suite: 'dv-envelope-v2' },
         'proof.registration': { suite: 'dv-proof-registration-v1' },
         'proof.key-update': { suite: 'dv-proof-key-update-v1' },
         'proof.key-change': { suite: 'dv-proof-key-change-v1' },

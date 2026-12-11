@@ -1,12 +1,11 @@
 """The private-key envelope of version 2: the reference, the frozen vectors and the document agree.
 
 Specified by ``docs/design/vault-private-key-envelope-v2.md``; ``tests/test_private_key_envelope_v2_doc.py`` holds
-the document to the suite registry, and its readers of the document's tables are used here. No build reads or
-writes the format yet and its suite stays reserved: these fix its bytes before one does. The reference
-(``tests/private_key_envelope_v2_reference.py``) imports no application code; the vectors in
-``tests/fixtures/crypto/private-key-envelope-v2/`` were made by it once and are pinned by hash. A second opener on
-WebCrypto (``tests/js/private_key_envelope_v2.js``) opens them again, and the shipped page's answer for each is
-pinned: it has no reader of version 2 and must say so rather than call the key damaged.
+the document to the suite registry, and its readers of the document's tables are used here. These fix the bytes
+of the format: the reference (``tests/private_key_envelope_v2_reference.py``) imports no application code; the
+vectors in ``tests/fixtures/crypto/private-key-envelope-v2/`` were made by it once and are pinned by hash. A second
+opener on WebCrypto (``tests/js/private_key_envelope_v2.js``) opens them again. The browser's shipped reader is held
+to the same vectors in ``tests/test_private_key_envelope_v2_reader.py``; no build writes the format yet.
 
 Offline: the reference runs on the standard library and pyca's ``cryptography``; two tests run Node.
 """
@@ -575,7 +574,7 @@ def test_every_kit_refusal_answers_as_given(name):
 
 
 # --------------------------------------------------------------------------------------------------------------
-# The browser's platform, and the shipped page
+# The browser's platform
 # --------------------------------------------------------------------------------------------------------------
 
 
@@ -614,26 +613,6 @@ def test_webcrypto_fails_where_the_reference_does(second_opener):
             assert got == {"ok": False, "at": "slot" if step == ref.STEP_SLOT else "body"}, refusal["name"]
         checked += 1
     assert checked >= 20
-
-
-def test_the_shipped_page_says_a_newer_version_wrote_this_never_that_it_is_damaged():
-    """Today's page has no reader of version 2. For every envelope and kit of this format it must answer the
-    unsupported codes, whose sentences say to update; never ENVELOPE_INVALID, whose sentence says the key is
-    damaged. Changes when the release that ships the reader lands."""
-    items = [{"name": c["name"], "text": _text(c["text"]), "kind": "envelope"} for c in _cases()]
-    items.append({"name": "kit", "text": _text(_kit()["text"]), "kind": "kit"})
-    for refusal in _kit_refusals():
-        if refusal["name"] == "a kit of version 1 carrying a version-2 envelope":
-            items.append({"name": "kit 1", "kind": "kit",
-                          "text": ref.apply_kit_edit(_text(_kit()["text"]), refusal["edit"])})
-    for refusal in _refusals():
-        if refusal["expect"].get("answer") == ref.ENVELOPE_UNSUPPORTED and refusal["expect"]["step"] == 3:
-            items.append({"name": refusal["name"], "text": _refusal_text(refusal), "kind": "envelope"})
-    got = _node({"mode": "app", "items": items})
-    for item in items:
-        expected = ref.RECOVERY_KIT_UNSUPPORTED if item["name"] == "kit" else ref.ENVELOPE_UNSUPPORTED
-        assert got[item["name"]]["code"] == expected, item["name"]
-    assert len(items) == len(_cases()) + 2 + 5
 
 
 # --------------------------------------------------------------------------------------------------------------

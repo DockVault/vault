@@ -447,8 +447,8 @@ _V1_FIELDS = {
 }
 LATER_ENVELOPES = {
     # A later envelope with members of its own: what the version-1 member check used to call damaged.
-    "own_members": {"v": 2, "slots": [{"kind": "passphrase", "kdf": "Argon2id"}], "ct": "AAAA"},
-    "version_only": {"v": 2},
+    "own_members": {"v": 3, "slots": [{"kind": "passphrase", "kdf": "Argon2id"}], "ct": "AAAA"},
+    "version_only": {"v": 3},
     "v1_members": {"v": 3, **_V1_FIELDS},
     "extra_member": {"v": 99, **_V1_FIELDS, "prf": "x"},
     "large_version": {"v": 2 ** 40, "x": 1},
@@ -503,3 +503,27 @@ def test_an_envelope_that_is_not_a_later_version_is_judged_as_before() -> None:
         "oversized": "ENVELOPE_INVALID @ envelope.size",
         "v1": "v1",
     }
+
+
+def test_version_2_is_read_by_its_own_members() -> None:
+    """This build reads version 2, so a version-2 envelope is judged by version 2's members, v and env: with
+    others it is malformed, never a later version, and 2.0 is the integer 2. The answers for the members, the
+    encoding and every later step are held to the frozen vectors in tests/test_private_key_envelope_v2_reader.py."""
+    cases = {
+        "own_members": {"v": 2, "slots": [{"kind": "passphrase", "kdf": "Argon2id"}], "ct": "AAAA"},
+        "version_only": {"v": 2},
+        "v1_members": {"v": 2, **_V1_FIELDS},
+    }
+    out = _node("""
+  const C = %s;
+  const res = {};
+  for (const [k, v] of Object.entries(C)) {
+    res[k] = await codeOp(() => lib.parsePrivateEnvelope(JSON.stringify(v)));
+    res[k + ' unlock'] = await codeOp(() => lib.decryptPrivateEnvelope(v, 'any passphrase', 'any key'));
+  }
+  res.two_point_zero = await codeOp(() => lib.parsePrivateEnvelope('{"v": 2.0, "env": "AAAA"}'));
+  out(JSON.stringify(res));
+""" % json.dumps(cases))
+    members = "ENVELOPE_INVALID @ envelope.v2.members"
+    assert out == {**{k: members for k in cases}, **{k + " unlock": members for k in cases},
+                   "two_point_zero": "ENVELOPE_INVALID @ envelope.v2.header"}

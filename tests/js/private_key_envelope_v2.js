@@ -10,8 +10,16 @@
 //     WebCrypto's AES-GCM, and answers {"ok": true, "plaintext": hex} or {"ok": false, "at": where it stopped}.
 //     It checks only what it needs to open: the reading order and its answers are the reference's to pin.
 //
-//   {"mode": "app", "items": [{"name", "text", "kind": "envelope" | "kit"}]}
-//     What the shipped static/js/ecc_crypto.js answers today for each text, which has no reader of version 2.
+//   {"mode": "read", "registered": {name: PEM}, "items": [{"name", "text", "kind": "envelope" | "kit",
+//                                                           "passphrase", "registered", "records"}]}
+//     What the shipped static/js/ecc_crypto.js answers for each text: it parses it (an envelope, or a kit and the
+//     envelope inside), and with a passphrase reads it with decryptPrivateEnvelope, given the registered public
+//     key named. The answer is {"format", "key": the account key's PKCS#8 as hex} or {"code", "operation"}, with
+//     "derivations": the PBKDF2 derivations the read ran. With "records", a version-2 read also reports every key
+//     record and every outer record it keeps, as the reader holds them for a later rewrite.
+//
+//   {"mode": "constants"}
+//     The version-2 constants of the shipped module, and the suites of the uses they stand for.
 
 const path = require('path');
 const { webcrypto } = require('crypto');
@@ -76,24 +84,95 @@ async function open(item) {
     }
 }
 
-function app(items) {
-    global.window = { crypto: webcrypto };
+function shipped() {
+    // Every PBKDF2 derivation the module asks the platform for is counted, after the providers' own checks.
+    const counted = { derivations: 0, on: false };
+    const real = webcrypto.subtle;
+    const subtleSeen = new Proxy(real, {
+        get(target, name) {
+            const value = target[name];
+            if (typeof value !== 'function') return value;
+            return (...args) => {
+                const algorithm = args[0];
+                if (counted.on && (name === 'deriveKey' || name === 'deriveBits') && algorithm &&
+                    algorithm.name === 'PBKDF2') counted.derivations += 1;
+                return value.apply(target, args);
+            };
+        },
+    });
+    global.window = { crypto: { subtle: subtleSeen, getRandomValues: a => webcrypto.getRandomValues(a) } };
     global.btoa = s => Buffer.from(s, 'binary').toString('base64');
     global.atob = s => Buffer.from(s, 'base64').toString('binary');
     console.error = () => {};
     console.warn = () => {};
     const ECCCryptoLibrary = require(path.resolve(__dirname, '../../static/js/ecc_crypto.js'));
-    const lib = new ECCCryptoLibrary();
+    return { lib: new ECCCryptoLibrary(), counted };
+}
+
+const hex = bytes => Buffer.from(bytes).toString('hex');
+const id = n => '0x' + n.toString(16).padStart(4, '0');
+
+async function read(request) {
+    const { lib, counted } = shipped();
+    await lib._crypto().report();
+    counted.on = true;
     const out = {};
-    for (const item of items) {
+    for (const item of request.items) {
+        counted.derivations = 0;
+        const registered = item.registered ? request.registered[item.registered] : null;
+        let answer;
         try {
-            if (item.kind === 'kit') lib.parseRecoveryKitFile(item.text);
-            else lib.parsePrivateEnvelope(item.text);
-            out[item.name] = { code: null };
+            let envelope = item.text;
+            let format;
+            if (item.kind === 'kit') {
+                const kit = lib.parseRecoveryKitFile(item.text);
+                envelope = kit.envelope;
+                format = kit.format;
+            } else {
+                format = lib.parsePrivateEnvelope(item.text).format;
+            }
+            answer = { format };
+            if (item.passphrase !== null && item.passphrase !== undefined) {
+                const pem = await lib.decryptPrivateEnvelope(envelope, item.passphrase, registered);
+                answer.key = hex(Buffer.from(pem.replace(/-----[A-Z ]+-----|\s/g, ''), 'base64'));
+            }
         } catch (e) {
-            out[item.name] = e && e.isCryptoError ? { code: e.code, operation: e.operation } : { code: 'THROWN' };
+            answer = e && e.isCryptoError ? { code: e.code, operation: e.operation } : { code: 'THROWN' };
         }
+        answer.derivations = counted.derivations;
+        if (item.records && answer.key && answer.format === 'v2') {
+            const envelope = item.kind === 'kit' ? lib.parseRecoveryKitFile(item.text).envelope : item.text;
+            const opened = await lib._openPrivateEnvelopeV2(lib.parsePrivateEnvelope(envelope), item.passphrase,
+                                                            await lib._rawPointFromPublicPEM(registered));
+            answer.generation = opened.generation;
+            answer.records = Array.from(opened.records, r => ({ suite: id(r.suite), generation: r.generation,
+                                                                secret: hex(r.secret) }));
+            answer.kept = Array.from(opened.kept, o => ({ type: id(o.type), value: hex(o.value) }));
+        }
+        out[item.name] = answer;
     }
+    return out;
+}
+
+function constants() {
+    const { lib } = shipped();
+    const providers = require(path.resolve(__dirname, '../../static/js/crypto_providers.js'));
+    const names = ['PRIV_ENVELOPE_V2', 'PRIV_ENVELOPE_V2_FLOOR', 'PRIV_ENVELOPE_V2_CEILING',
+                   'PRIV_ENVELOPE_V2_MAX_BINARY', 'PRIV_ENVELOPE_V2_MAX_OUTER', 'PRIV_ENVELOPE_V2_MAX_OUTER_VALUE',
+                   'PRIV_ENVELOPE_V2_MAX_PRF', 'PRIV_ENVELOPE_V2_MAX_CREDENTIAL', 'PRIV_ENVELOPE_V2_PRF_INPUT',
+                   'PRIV_ENVELOPE_V2_WRAPPED', 'PRIV_ENVELOPE_V2_MIN_BODY', 'PRIV_ENVELOPE_V2_MAX_BODY',
+                   'PRIV_ENVELOPE_V2_MAX_RECORDS', 'PRIV_ENVELOPE_V2_MAX_SECRET', 'PRIV_ENVELOPE_V2_MAX_GENERATION',
+                   'PRIV_ENVELOPE_V2_PASSPHRASE_SLOT', 'PRIV_ENVELOPE_V2_PRF_SLOT', 'PRIV_ENVELOPE_V2_ACCOUNT_KEY',
+                   'PRIV_ENVELOPE_MAX_SERIALIZED', 'RECOVERY_KIT_MAX_FILE', 'RECOVERY_KIT_MAX_FIELD'];
+    const out = {};
+    for (const name of names) out[name] = lib[name];
+    out.PRIV_ENVELOPE_V2_MAGIC = Buffer.from(lib.PRIV_ENVELOPE_V2_MAGIC).toString('ascii');
+    out.PRIV_ENVELOPE_V2_KDFS = Array.from(lib.PRIV_ENVELOPE_V2_KDFS, id);
+    out.PRIV_ENVELOPE_V2_ACCOUNT_KEY = id(lib.PRIV_ENVELOPE_V2_ACCOUNT_KEY);
+    out.PRIV_ENVELOPE_V2_RECORD_KINDS = lib.PRIV_ENVELOPE_V2_RECORD_KINDS.slice();
+    out.RECOVERY_KIT_VERSIONS = lib.RECOVERY_KIT_VERSIONS.slice();
+    out.uses = {};
+    for (const use of ['envelope.kdf', 'envelope.v2', 'key']) out.uses[use] = providers.USES[use].suite;
     return out;
 }
 
@@ -105,8 +184,10 @@ async function main() {
     if (request.mode === 'open') {
         out = {};
         for (const item of request.items) out[item.name] = await open(item);
-    } else if (request.mode === 'app') {
-        out = app(request.items);
+    } else if (request.mode === 'read') {
+        out = await read(request);
+    } else if (request.mode === 'constants') {
+        out = constants();
     } else {
         throw new Error('unknown mode');
     }

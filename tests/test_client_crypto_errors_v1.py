@@ -304,7 +304,7 @@ def test_every_catch_that_judges_its_input_lets_unavailable_crypto_through() -> 
         judged.append(at + 1)
         assert body[0] in (f"if (_isUnavailable({name})) throw {name};",
                            f"if ({name} && {name}.isCryptoError === true) throw {name};"), (at + 1, body)
-    assert len(judged) == 12, judged
+    assert len(judged) == 15, judged
     helper = source[source.index("function _isUnavailable("):]
     helper = helper[: helper.index("\n}\n")]
     assert "err.isCryptoError === true" in helper and "CRYPTO_ERROR_CODES.CRYPTO_UNAVAILABLE" in helper

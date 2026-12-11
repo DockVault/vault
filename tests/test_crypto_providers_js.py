@@ -49,6 +49,11 @@ UNLISTED = {
     "check.lineage": {"hash": "SHA-256"},
 }
 
+# A component that names no algorithm: the one each version-2 private-key envelope names in its passphrase slot.
+# No provider claims it, so the use resolves to nothing for that role; the suite named in the envelope is used
+# through its own use.
+NAMED_ELSEWHERE = "named by "
+
 
 @pytest.fixture(scope="module")
 def seen() -> dict:
@@ -187,7 +192,9 @@ def test_each_use_resolves_to_its_suites_components(seen):
                 expected[family] = key.name if key else "CRYPTO_UNAVAILABLE @ provider.keySuite"
                 continue
             algs = [c.alg for c in suite.components if c.role == family]
-            if len(algs) == 1:
+            if len(algs) == 1 and algs[0].startswith(NAMED_ELSEWHERE):
+                expected[family] = f"CRYPTO_UNAVAILABLE @ provider.{family}"
+            elif len(algs) == 1:
                 expected[family] = algs[0]
             elif not algs and family in UNLISTED.get(use, {}):
                 expected[family] = UNLISTED[use][family]

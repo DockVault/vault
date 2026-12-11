@@ -87,6 +87,10 @@ _ROUND_TRIP = ("no frozen wrap of this kind is kept: the kem-dem wrap is held by
                "direct, team and team-private wraps, and this suite only to a round trip "
                "(tests/test_crypto_providers.py)")
 KEM_DEM_BODY = ("body", "kem-dem")
+# A component that names no algorithm: the key derivation of the version-2 private-key envelope, which each
+# envelope names in its passphrase slot. It is no algorithm to run or to keep a vector for; the suite an envelope
+# names is run through its own use, with its own vectors.
+NAMED_ELSEWHERE = "named by "
 
 # Each suite in use that lacks a vector for something a provider would run for it: what it lacks (a
 # component as (role, alg), or a body a wrap provider seals), and why.
@@ -616,6 +620,8 @@ def _browser_binding(entry: dict, family: str):
         algs = [c.alg for c in key.components if c.role == "kem"]
         return key.name, ("kem", algs[0])
     algs = [c.alg for c in suite.components if c.role == family]
+    if len(algs) == 1 and algs[0].startswith(NAMED_ELSEWHERE):
+        return None
     if len(algs) == 1:
         return algs[0], (family, algs[0])
     if not algs and family in entry.get("unlisted", {}):
@@ -753,7 +759,8 @@ def _owed(registry, files: dict, wrap_providers, table: dict, frozen: dict = FRO
     for s in registry.suites:
         if not s.usable:
             continue
-        items = [(c.role, c.alg) for c in s.components] + unlisted.get(s.name, [])
+        items = [(c.role, c.alg) for c in s.components if not c.alg.startswith(NAMED_ELSEWHERE)]
+        items += unlisted.get(s.name, [])
         missing = [item for item in dict.fromkeys(items) if item not in have]
         sealed = any(p.body == s.body and s.name in p.suites() for p in wrap_providers)
         if s.body is not None and sealed and not frozen.get(s.name):
@@ -777,6 +784,17 @@ def test_every_suite_in_use_has_its_vectors_or_is_owed_with_a_reason(files, brow
     for name, (missing, reason) in OWED.items():
         assert REG.by_name(name).usable, name
         assert missing and len(reason) > 40, name
+
+
+def test_a_component_named_elsewhere_skips_no_vector(files):
+    """The grids and the owed list pass over a component that names no algorithm. That must not become a way to
+    leave an algorithm without vectors: only the version-2 envelope's key derivation is one, and every suite of
+    the kind it names that is in use has a vector for each of its components."""
+    named = [(s.name, c.role, c.alg) for s in REG.suites for c in s.components if c.alg.startswith(NAMED_ELSEWHERE)]
+    assert named == [("dv-envelope-v2", "kdf", "named by an envelope-kdf suite")]
+    have = {(value["role"], value["alg"]) for value in files.values()}
+    in_use = [s for s in REG.of_kind("envelope-kdf") if s.usable]
+    assert in_use and all((c.role, c.alg) in have for s in in_use for c in s.components), in_use
 
 
 def _registry_with(*suites):

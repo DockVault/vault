@@ -109,6 +109,14 @@ const _cryptoProviders = (typeof CryptoProviders !== 'undefined')
     ? CryptoProviders
     : (typeof require === 'function' ? require('./crypto_providers.js') : null);
 
+/**
+ * The registry of suites (static/js/crypto_suites.js), loaded the same way: the version-2 envelope
+ * names suites by id, and the registry says what kind of suite an id is.
+ */
+const _cryptoSuites = (typeof CryptoSuites !== 'undefined')
+    ? CryptoSuites
+    : (typeof require === 'function' ? require('./crypto_suites.js') : null);
+
 class ECCCryptoLibrary {
     constructor() {
         // ECC curve parameters (P-384 / SECP384R1)
@@ -154,6 +162,39 @@ class ECCCryptoLibrary {
         // deployment: once a v1 envelope exists, an image whose reader predates v1 cannot read it
         // and there is no self-service recovery.
         this.PRIV_ENVELOPE_WRITE_V1 = false;
+
+        // --- Version 2 of the private-key envelope (not the version-2 wraps below, a different
+        // format): docs/design/vault-private-key-envelope-v2.md, whose bounds these constants mirror.
+        // This build reads it and writes nothing in it. Unlike version 1 it has a floor: every writer
+        // of version 2 writes at least 600,000 iterations, so nothing genuine is below it. Both bounds
+        // are frozen with the version, never raised and never lowered.
+        this.PRIV_ENVELOPE_V2 = 2;
+        this.PRIV_ENVELOPE_V2_MAGIC = Object.freeze([0x44, 0x56, 0x50, 0x4b]);   // 'DVPK'
+        this.PRIV_ENVELOPE_V2_MAX_BINARY = 12000;
+        this.PRIV_ENVELOPE_V2_MAX_OUTER = 16;
+        this.PRIV_ENVELOPE_V2_MAX_OUTER_VALUE = 2048;
+        this.PRIV_ENVELOPE_V2_MAX_PRF = 8;
+        this.PRIV_ENVELOPE_V2_MAX_CREDENTIAL = 1023;
+        this.PRIV_ENVELOPE_V2_PRF_INPUT = 32;
+        this.PRIV_ENVELOPE_V2_WRAPPED = 48;       // a slot's sealed 32-byte envelope key and its tag
+        this.PRIV_ENVELOPE_V2_MIN_BODY = 39;      // nonce, one record of a one-byte secret, tag
+        this.PRIV_ENVELOPE_V2_MAX_BODY = 8220;    // nonce, 8,192 bytes of records, tag
+        this.PRIV_ENVELOPE_V2_MAX_RECORDS = 16;
+        this.PRIV_ENVELOPE_V2_MAX_SECRET = 4096;
+        this.PRIV_ENVELOPE_V2_MAX_GENERATION = 0x7fffffff;
+        this.PRIV_ENVELOPE_V2_FLOOR = 600000;
+        this.PRIV_ENVELOPE_V2_CEILING = 10000000;
+        // Outer record types. Every other type but 0 is kept, and never used.
+        this.PRIV_ENVELOPE_V2_PASSPHRASE_SLOT = 0x0001;
+        this.PRIV_ENVELOPE_V2_PRF_SLOT = 0x0002;
+        // Registry ids. The key derivations this build computes (PBKDF2-HMAC-SHA256, through the
+        // envelope.kdf use), and the account key (the P-384 key of the key use).
+        this.PRIV_ENVELOPE_V2_KDFS = Object.freeze([0x0511]);
+        this.PRIV_ENVELOPE_V2_ACCOUNT_KEY = 0x0101;
+        // The kinds a key record may name. A record of an id the registry does not list is kept.
+        this.PRIV_ENVELOPE_V2_RECORD_KINDS = Object.freeze(['key', 'signature']);
+        // A kit of version 2 is version 1's wrapper; the envelope inside is read by its own version.
+        this.RECOVERY_KIT_VERSIONS = Object.freeze([1, 2]);
 
         // --- version-2 envelope family -----------------------------------------------
         // Header: magic(4) version(1) purpose(1) reserved(2). A v2 DEK wrap is exactly 68
@@ -1471,7 +1512,9 @@ class ECCCryptoLibrary {
      *
      * @param {object|string} raw - the envelope object, or the JSON string holding it
      * @returns {{format: 'v1'|'legacy', iter: number, salt: Uint8Array, iv: Uint8Array,
-     *            ct: Uint8Array, aad: Uint8Array|null}}
+     *            ct: Uint8Array, aad: Uint8Array|null}
+     *           |{format: 'v2', iter: number, binary: Uint8Array, outer: Array, slot: object,
+     *            bodyAt: number}}
      */
     parsePrivateEnvelope(raw) {
         let obj = raw;
@@ -1493,7 +1536,16 @@ class ECCCryptoLibrary {
             this._fail(CRYPTO_ERROR_CODES.ENVELOPE_INVALID, 'envelope.size');
         }
 
-        if (Object.prototype.hasOwnProperty.call(obj, 'v')) return this._parseV1(obj);
+        if (Object.prototype.hasOwnProperty.call(obj, 'v')) {
+            // A later version first, whatever its other members: each version defines its own, and
+            // an envelope this build is merely behind on, called malformed, would send its owner to
+            // a recovery kit they do not need. Only the integer 2 is version 2; any other value of
+            // v is judged by version 1's members, as before.
+            if (this._isInt(obj.v) && obj.v > this.PRIV_ENVELOPE_V2)
+                this._fail(CRYPTO_ERROR_CODES.ENVELOPE_UNSUPPORTED, 'envelope.newer');
+            if (this._isInt(obj.v) && obj.v === this.PRIV_ENVELOPE_V2) return this._parseV2(obj);
+            return this._parseV1(obj);
+        }
         if (Object.prototype.hasOwnProperty.call(obj, 'encrypted') &&
             Object.prototype.hasOwnProperty.call(obj, 'salt')) {
             return this._parseLegacy(obj);
@@ -1565,6 +1617,248 @@ class ECCCryptoLibrary {
         };
     }
 
+    /** A big-endian unsigned integer of `width` bytes. @private */
+    _beUint(bytes, at, width) {
+        let n = 0;
+        for (let i = 0; i < width; i++) n = n * 256 + bytes[at + i];
+        return n;
+    }
+
+    /** Two byte strings are the same. Both are public here, so the comparison need not be constant-time. @private */
+    _sameBytes(a, b) {
+        if (a.length !== b.length) return false;
+        for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+        return true;
+    }
+
+    /**
+     * The kind of the suite a registry id names, or null for an id the registry does not list.
+     * Without the registry nothing can be judged, and the read fails closed.
+     * @private
+     */
+    _suiteKind(id) {
+        if (!_cryptoSuites || !_cryptoSuites.registry)
+            this._fail(CRYPTO_ERROR_CODES.CRYPTO_UNAVAILABLE, 'envelope.v2.registry');
+        const suite = _cryptoSuites.registry.suites.find(s => s.number === id);
+        return suite ? suite.kind : null;
+    }
+
+    /**
+     * Version 2, steps 4 to 9 of section 7 of its design: everything read before a key is derived.
+     * Every outer record is kept as it was read, the PRF slots and the types this build does not know
+     * among them: the body's seal binds them all, and a later rewrite writes them back byte for byte.
+     * A PRF slot's framing is checked; this build never unlocks with one.
+     * @private
+     */
+    _parseV2(obj) {
+        const E = CRYPTO_ERROR_CODES;
+        // Step 4: exactly the members v and env.
+        const members = Object.keys(obj);
+        if (members.length !== 2 || !members.includes('env'))
+            this._fail(E.ENVELOPE_INVALID, 'envelope.v2.members');
+        // Step 5: env is canonical base64, of at most 12,000 bytes.
+        const bin = this._b64Strict(obj.env, 'v2.env');
+        if (bin.length > this.PRIV_ENVELOPE_V2_MAX_BINARY)
+            this._fail(E.ENVELOPE_INVALID, 'envelope.v2.env.size');
+        // Step 6: the header.
+        if (bin.length < 6 || this.PRIV_ENVELOPE_V2_MAGIC.some((b, i) => bin[i] !== b) ||
+            bin[4] !== this.PRIV_ENVELOPE_V2) {
+            this._fail(E.ENVELOPE_INVALID, 'envelope.v2.header');
+        }
+        const count = bin[5];
+        if (count < 1 || count > this.PRIV_ENVELOPE_V2_MAX_OUTER)
+            this._fail(E.ENVELOPE_INVALID, 'envelope.v2.header.count');
+        // Step 7: the outer records, the slots' framing and the body's length.
+        const outer = [];
+        let pos = 6;
+        for (let i = 0; i < count; i++) {
+            if (pos + 4 > bin.length) this._fail(E.ENVELOPE_INVALID, 'envelope.v2.outer.head');
+            const type = this._beUint(bin, pos, 2);
+            const length = this._beUint(bin, pos + 2, 2);
+            if (type === 0) this._fail(E.ENVELOPE_INVALID, 'envelope.v2.outer.type');
+            if (length < 1 || length > this.PRIV_ENVELOPE_V2_MAX_OUTER_VALUE)
+                this._fail(E.ENVELOPE_INVALID, 'envelope.v2.outer.length');
+            if (pos + 4 + length > bin.length) this._fail(E.ENVELOPE_INVALID, 'envelope.v2.outer.cut');
+            outer.push(Object.freeze({ type, value: bin.slice(pos + 4, pos + 4 + length) }));
+            pos += 4 + length;
+        }
+        for (let i = 1; i < outer.length; i++) {
+            if (outer[i].type < outer[i - 1].type) this._fail(E.ENVELOPE_INVALID, 'envelope.v2.outer.order');
+        }
+        const slots = outer.filter(o => o.type === this.PRIV_ENVELOPE_V2_PASSPHRASE_SLOT);
+        if (slots.length !== 1) this._fail(E.ENVELOPE_INVALID, 'envelope.v2.slot.count');
+        const prf = outer.filter(o => o.type === this.PRIV_ENVELOPE_V2_PRF_SLOT);
+        if (prf.length > this.PRIV_ENVELOPE_V2_MAX_PRF) this._fail(E.ENVELOPE_INVALID, 'envelope.v2.prf.count');
+        const slot = this._v2PassphraseSlot(slots[0].value);
+        for (const o of prf) this._v2CheckPrfSlot(o.value);
+        const bodyLength = bin.length - pos;
+        if (bodyLength < this.PRIV_ENVELOPE_V2_MIN_BODY || bodyLength > this.PRIV_ENVELOPE_V2_MAX_BODY)
+            this._fail(E.ENVELOPE_INVALID, 'envelope.v2.body.length');
+        // Step 8: the slot's key derivation, named by its registry id. One this build does not know, or
+        // knows and does not compute, was written by a newer build: never damaged, never a wrong passphrase.
+        if (slot.kdf === 0x0000 || slot.kdf === 0xffff) this._fail(E.ENVELOPE_INVALID, 'envelope.v2.kdf.none');
+        const kind = this._suiteKind(slot.kdf);
+        if (kind === null) this._fail(E.ENVELOPE_UNSUPPORTED, 'envelope.v2.kdf.unknown');
+        if (kind !== 'envelope-kdf') this._fail(E.ENVELOPE_INVALID, 'envelope.v2.kdf.kind');
+        if (!this.PRIV_ENVELOPE_V2_KDFS.includes(slot.kdf))
+            this._fail(E.ENVELOPE_UNSUPPORTED, 'envelope.v2.kdf.unimplemented');
+        // Step 9: its cost, PBKDF2's iteration count in four bytes. Outside the frozen bounds it is
+        // refused here, before anything is derived: below the floor no genuine envelope exists.
+        if (slot.cost.length !== 4) this._fail(E.ENVELOPE_INVALID, 'envelope.v2.cost.layout');
+        const iter = this._beUint(slot.cost, 0, 4);
+        if (iter < this.PRIV_ENVELOPE_V2_FLOOR) this._fail(E.WORK_FACTOR_REJECTED, 'envelope.v2.cost.floor');
+        if (iter > this.PRIV_ENVELOPE_V2_CEILING) this._fail(E.WORK_FACTOR_REJECTED, 'envelope.v2.cost.ceiling');
+        return { format: 'v2', iter, binary: bin, outer, slot, bodyAt: pos };
+    }
+
+    /** The passphrase slot's framing (section 3.3); its cost is read at step 9. @private */
+    _v2PassphraseSlot(value) {
+        if (value.length < 3) this._fail(CRYPTO_ERROR_CODES.ENVELOPE_INVALID, 'envelope.v2.slot.length');
+        const costLength = value[2];
+        const at = 3 + costLength;
+        const salt = this.PBKDF2_SALT_LENGTH;
+        if (costLength < 1 || value.length !== at + salt + this.AES_IV_LENGTH + this.PRIV_ENVELOPE_V2_WRAPPED)
+            this._fail(CRYPTO_ERROR_CODES.ENVELOPE_INVALID, 'envelope.v2.slot.length');
+        return Object.freeze({
+            kdf: this._beUint(value, 0, 2),
+            cost: value.slice(3, at),
+            salt: value.slice(at, at + salt),
+            nonce: value.slice(at + salt, at + salt + this.AES_IV_LENGTH),
+            wrapped: value.slice(at + salt + this.AES_IV_LENGTH),
+            // What the slot's seal binds besides the header and its record head: its value up to the nonce.
+            prefix: value.slice(0, at + salt),
+            length: value.length,
+        });
+    }
+
+    /** A PRF slot's framing (section 3.4). It is kept, and never used to unlock. @private */
+    _v2CheckPrfSlot(value) {
+        if (value.length < 4) this._fail(CRYPTO_ERROR_CODES.ENVELOPE_INVALID, 'envelope.v2.prf.length');
+        const suite = this._beUint(value, 0, 2);
+        const idLength = this._beUint(value, 2, 2);
+        if (suite === 0x0000 || suite === 0xffff)
+            this._fail(CRYPTO_ERROR_CODES.ENVELOPE_INVALID, 'envelope.v2.prf.suite');
+        const length = 4 + idLength + this.PRIV_ENVELOPE_V2_PRF_INPUT + this.AES_IV_LENGTH +
+            this.PRIV_ENVELOPE_V2_WRAPPED;
+        if (idLength < 1 || idLength > this.PRIV_ENVELOPE_V2_MAX_CREDENTIAL || value.length !== length)
+            this._fail(CRYPTO_ERROR_CODES.ENVELOPE_INVALID, 'envelope.v2.prf.length');
+    }
+
+    /**
+     * Step 12: the body's key records, their framing, bounds and order, before any of them is used.
+     * A record of an id the registry does not list is kept as it is; one the registry lists under a
+     * kind that is not a key or a signature is refused.
+     * @private
+     */
+    _v2Records(plain) {
+        const E = CRYPTO_ERROR_CODES;
+        const records = [];
+        let pos = 0;
+        while (pos < plain.length) {
+            if (pos + 10 > plain.length) this._fail(E.ENVELOPE_INVALID, 'envelope.v2.record.head');
+            const suite = this._beUint(plain, pos, 2);
+            const generation = this._beUint(plain, pos + 2, 4);
+            const length = this._beUint(plain, pos + 6, 4);
+            if (suite === 0x0000 || suite === 0xffff) this._fail(E.ENVELOPE_INVALID, 'envelope.v2.record.suite');
+            if (generation < 1 || generation > this.PRIV_ENVELOPE_V2_MAX_GENERATION)
+                this._fail(E.ENVELOPE_INVALID, 'envelope.v2.record.generation');
+            if (length < 1 || length > this.PRIV_ENVELOPE_V2_MAX_SECRET)
+                this._fail(E.ENVELOPE_INVALID, 'envelope.v2.record.length');
+            if (pos + 10 + length > plain.length) this._fail(E.ENVELOPE_INVALID, 'envelope.v2.record.cut');
+            records.push(Object.freeze({ suite, generation, secret: plain.slice(pos + 10, pos + 10 + length) }));
+            pos += 10 + length;
+        }
+        if (records.length < 1 || records.length > this.PRIV_ENVELOPE_V2_MAX_RECORDS)
+            this._fail(E.ENVELOPE_INVALID, 'envelope.v2.record.count');
+        for (let i = 1; i < records.length; i++) {
+            const a = records[i - 1], b = records[i];
+            if (a.suite > b.suite || (a.suite === b.suite && a.generation >= b.generation))
+                this._fail(E.ENVELOPE_INVALID, 'envelope.v2.record.order');
+        }
+        for (const r of records) {
+            const kind = this._suiteKind(r.suite);
+            if (kind !== null && !this.PRIV_ENVELOPE_V2_RECORD_KINDS.includes(kind))
+                this._fail(E.ENVELOPE_INVALID, 'envelope.v2.record.kind');
+        }
+        return records;
+    }
+
+    /**
+     * Version 2, steps 10 to 13: the passphrase opens the slot, the slot's envelope key opens the body,
+     * and the account key is the first P-384 record whose public point is the registered one. Every
+     * P-384 record is read as a key, in order, so one that is not a key is never passed over.
+     *
+     * Returns the account key as PEM, its generation, every key record, and every outer record but the
+     * passphrase slot, each as it was read: what a later rewrite keeps.
+     * @private
+     */
+    async _openPrivateEnvelopeV2(p, password, registeredPoint) {
+        const E = CRYPTO_ERROR_CODES;
+        const slot = p.slot;
+        const slotKey = await this._deriveKeyFromPassword('envelope.v2', password, slot.salt, p.iter);
+        // Made ready before the try, as version 1 does: an unavailable platform is not a wrong passphrase.
+        const aead = await this._crypto().aead('envelope.v2').ready();
+        const type = this.PRIV_ENVELOPE_V2_PASSPHRASE_SLOT;
+        const slotAad = this._concatBytes([
+            new Uint8Array(this.PRIV_ENVELOPE_V2_MAGIC),
+            new Uint8Array([this.PRIV_ENVELOPE_V2, type >> 8, type & 0xff, slot.length >> 8, slot.length & 0xff]),
+            slot.prefix,
+        ]);
+        let sealedKey;
+        try {
+            sealedKey = new Uint8Array(await aead.open(slotKey, slot.nonce, slot.wrapped, slotAad));
+        } catch (e) {
+            if (e && e.isCryptoError === true) throw e;
+            if (e && e.isTransportError === true) throw e;
+            // As in version 1, only an authentication failure blames the passphrase.
+            this._fail(e && e.name === 'OperationError' ? E.AUTH_FAILED : E.CRYPTO_OPERATION_FAILED,
+                       'envelope.v2.slot', e);
+        }
+        const envelopeKey = await aead.importRaw(sealedKey, false, ['decrypt']);
+        sealedKey.fill(0);
+
+        // The body's associated data is every byte before its nonce: the header and every outer record.
+        const body = p.binary.subarray(p.bodyAt);
+        let plain;
+        try {
+            plain = new Uint8Array(await aead.open(envelopeKey, body.subarray(0, this.AES_IV_LENGTH),
+                body.subarray(this.AES_IV_LENGTH), p.binary.subarray(0, p.bodyAt)));
+        } catch (e) {
+            if (e && e.isCryptoError === true) throw e;
+            if (e && e.isTransportError === true) throw e;
+            // The passphrase opened the slot, so a body that does not open was changed after it was
+            // sealed: never the passphrase.
+            this._fail(e && e.name === 'OperationError' ? E.ENVELOPE_INVALID : E.CRYPTO_OPERATION_FAILED,
+                       'envelope.v2.body', e);
+        }
+        const records = this._v2Records(plain);
+        plain.fill(0);
+
+        // Step 13.
+        const accounts = records.filter(r => r.suite === this.PRIV_ENVELOPE_V2_ACCOUNT_KEY);
+        if (!accounts.length) this._fail(E.ENVELOPE_INVALID, 'envelope.v2.account.none');
+        const kem = await this._crypto().kem('key').ready();
+        let account = null;
+        for (const record of accounts) {
+            let point;
+            try {
+                const key = await kem.privateFromPkcs8(record.secret, true, ['deriveBits']);
+                point = new Uint8Array(await kem.publicToRaw(await kem.publicOfPrivate(key)));
+            } catch (e) {
+                if (_isUnavailable(e)) throw e;
+                this._fail(E.KEY_UNUSABLE, 'envelope.v2.account.key', e);
+            }
+            if (account === null && this._sameBytes(point, registeredPoint)) account = record;
+        }
+        if (account === null) this._fail(E.KEY_MISMATCH, 'envelope.v2.account.mismatch');
+        return {
+            pem: this._formatPEM(this._arrayBufferToBase64(account.secret), 'PRIVATE KEY'),
+            generation: account.generation,
+            records,
+            kept: p.outer.filter(o => o.type !== this.PRIV_ENVELOPE_V2_PASSPHRASE_SLOT),
+        };
+    }
+
     /**
      * Write a v1 envelope. A fresh salt and IV are drawn per write and are never carried
      * forward from a previous envelope - the re-wrap paths hold the old values, and reusing an
@@ -1596,14 +1890,25 @@ class ECCCryptoLibrary {
     }
 
     /**
-     * Read either envelope shape. This is the single reader every unlock path should use.
+     * Read any envelope shape. This is the single reader every unlock path should use.
+     *
+     * A version-2 envelope can hold more than one P-384 record, and its account key is the one whose
+     * public point the server registered: it is read only with that key, and without it fails closed
+     * before anything is derived. Versions 1 and legacy hold one key and do not use it.
      *
      * @param {object|string} envelope
      * @param {string} password
+     * @param {string} [registeredPublicKeyPEM] - the account's registered public key, for version 2
      * @returns {Promise<string>} the PKCS#8 PEM private key
      */
-    async decryptPrivateEnvelope(envelope, password) {
+    async decryptPrivateEnvelope(envelope, password, registeredPublicKeyPEM) {
         const p = this.parsePrivateEnvelope(envelope);
+        if (p.format === 'v2') {
+            if (typeof registeredPublicKeyPEM !== 'string' || !registeredPublicKeyPEM.trim())
+                this._fail(CRYPTO_ERROR_CODES.INVALID_INPUT, 'envelope.v2.registered');
+            const registered = await this._rawPointFromPublicPEM(registeredPublicKeyPEM);
+            return (await this._openPrivateEnvelopeV2(p, password, registered)).pem;
+        }
         const use = p.format === 'v1' ? 'envelope' : 'envelope.legacy';
         const key = await this._deriveKeyFromPassword(use, password, p.salt, p.iter);
         // Made ready BEFORE the try, so an unavailable platform or a provider that failed its
@@ -1640,8 +1945,11 @@ class ECCCryptoLibrary {
      * an envelope, not an envelope, and on restore every one of its fields comes from a file the
      * user selected - so the wrapper needs bounds of its own.
      *
+     * A kit of version 2 has version 1's wrapper. The envelope a kit carries is read by its own
+     * version, whatever the kit's, and its format comes back with it.
+     *
      * @param {string} text - the raw file contents
-     * @returns {{kit: object, envelope: object}}
+     * @returns {{kit: object, envelope: object, format: string}}
      */
     parseRecoveryKitFile(text) {
         if (typeof text !== 'string')
@@ -1656,7 +1964,7 @@ class ECCCryptoLibrary {
         }
         if (kit.type !== this.RECOVERY_KIT_TYPE)
             this._fail(CRYPTO_ERROR_CODES.RECOVERY_KIT_INVALID, 'kit.marker');
-        if (kit.version !== 1)
+        if (!this.RECOVERY_KIT_VERSIONS.includes(kit.version))
             this._fail(CRYPTO_ERROR_CODES.RECOVERY_KIT_UNSUPPORTED, 'kit.version');
         for (const f of ['user_id', 'fingerprint', 'public_key']) {
             const v = kit[f];
@@ -1671,8 +1979,8 @@ class ECCCryptoLibrary {
         // Unknown wrapper members are ignored on purpose, so a future field does not break an
         // older reader. That is the opposite of the envelope itself, where an extra member is a
         // structural error.
-        this.parsePrivateEnvelope(kit.recovery);
-        return { kit, envelope: kit.recovery };
+        const { format } = this.parsePrivateEnvelope(kit.recovery);
+        return { kit, envelope: kit.recovery, format };
     }
 
     /**

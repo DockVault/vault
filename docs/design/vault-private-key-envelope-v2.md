@@ -1,8 +1,9 @@
 # Account private-key envelope, version 2
 
-Status: **design only.** No build reads or writes anything this document describes. The envelope suite
-`dv-envelope-v2` (`0x0503`) is `reserved` in `docs/crypto-suites.json` and stays reserved until the release
-that ships the reader moves it, in the same change, as section 13 says. Section 16 lists what is not settled.
+Status: **read, never written.** The browser reads a version-2 envelope (section 14, step 2), with the key
+derivation of `dv-envkdf-pbkdf2-sha256` only; no build writes one. The envelope suite `dv-envelope-v2`
+(`0x0503`) is `allowed` in `docs/crypto-suites.json`, with its parameters and source, as section 13 says.
+Section 16 lists what is not settled.
 
 This is the successor of `vault-private-key-envelope-v1.md`, which defines version 1 and the legacy shape, and
 whose rules for those two do not change. It is not `vault-zk-envelope-v2.md`: that document defines version 2
@@ -14,6 +15,8 @@ the bounds it borrows from the shipped code. Frozen vectors are in
 `tests/private_key_envelope_v2_reference.py`; `tests/test_private_key_envelope_v2_vectors.py` holds this
 document, the reference and the vectors to each other, and opens the vectors a second time on the browser's
 platform (`tests/js/private_key_envelope_v2.js`, WebCrypto under Node).
+`tests/test_private_key_envelope_v2_reader.py` holds the shipped reader in `static/js/ecc_crypto.js` to the
+same vectors, refusal by refusal.
 
 ## 1. What this adds, and what it leaves alone
 
@@ -448,7 +451,8 @@ word of damage, and offers no recovery kit and no new registration: re-registeri
 | the server, any image | stores and returns it | never sees it | stores and returns it |
 
 "A page" includes the desktop app's copy of it. "A page that knows later versions" is one built with the
-later-version rule of the crypto-error contract but without a version-2 reader.
+later-version rule of the crypto-error contract but without a version-2 reader. The first version-2 reader
+reads a version-2 kit, but restores from none, since a restore writes an envelope (section 14, step 2).
 
 Every release from 0.11.0 up to and including 0.37.0 judges an envelope that has a `v` by version 1's members
 before its `v`, and so tells the person their stored key is damaged, for an envelope that is only newer than
@@ -465,7 +469,7 @@ changes for version 2.
 
 | Suite | Name | Kind | Status today | Here |
 |---|---|---|---|---|
-| `0x0503` | `dv-envelope-v2` | `envelope` | reserved | this format |
+| `0x0503` | `dv-envelope-v2` | `envelope` | allowed | this format |
 | `0x0511` | `dv-envkdf-pbkdf2-sha256` | `envelope-kdf` | preferred | a passphrase slot's KDF |
 | `0x0512` | `dv-envkdf-pbkdf2-sha512` | `envelope-kdf` | reserved | a passphrase slot's KDF |
 | `0x0513` | `dv-envkdf-argon2id` | `envelope-kdf` | reserved | named, not defined |
@@ -477,17 +481,26 @@ changes for version 2.
 version-2 envelope uses nothing else: the passphrase slot derives with the suite it names and seals with
 AES-256-GCM, and the body is AES-256-GCM. A PRF slot's construction is a suite of its own, named in the slot.
 
-Nothing here changes a status. The release that ships the reader moves `0x0503` to `allowed` (read, and never
-written until the writer's switch is on), in the same change sets its `params` (the version, 2, and the frozen
-reader floor and ceiling) and its `source`, and moves any envelope-kdf suite it reads beyond `0x0511` to
-`allowed` with it.
+The release that ships the reader moved `0x0503` to `allowed` (read, and never written until the writer's
+switch is on), and in the same change set its `params` (the version, 2, and the frozen reader floor and
+ceiling) and its `source`. It reads no envelope-kdf suite beyond `0x0511`, so no other status moved. Its
+`kdf` component names no algorithm, so no provider claims it: in the browser's table of uses, `envelope.v2`
+binds only the AES-256-GCM of its slot and body, and the slot derives through the use of the suite it names,
+`envelope.kdf`.
 
 ## 14. Rollout, and the one-way step
 
 1. **This document and its vectors.** No build reads or writes the format.
 2. **The reader, one release before any writer.** The browser reads a version-2 envelope by its passphrase
    slot with the PBKDF2 suites it implements, enforces the frozen bounds, and keeps PRF slots and every record
-   it does not know. No writer ships with it.
+   it does not know. No writer ships with it. The first reader implements `0x0511` only; a slot naming
+   `0x0512` reads as a key derivation it does not implement (section 7, step 8). It needs the account's
+   registered key to pick the account key out of the records, and fails closed without it. Since it writes
+   nothing, every page action that writes an envelope refuses a version-2 one before asking for a
+   passphrase, with the answer of a page that knows later versions (section 12): changing the passphrase and
+   saving a recovery kit (`ENVELOPE_UNSUPPORTED`), and restoring from a kit of version 2
+   (`RECOVERY_KIT_UNSUPPORTED`) or from a kit that holds a version-2 envelope (`ENVELOPE_UNSUPPORTED`).
+   Rewritten in an older format, the key would lose every record the page cannot write.
 3. **The writer, behind its own switch, off by default.** Turning it on is one-way for a deployment: the
    server first stamps its data marker, so an image older than the version-2 reader refuses to start on that
    data. It is refused while any session of the last 30 days has not said that it reads version-2 envelopes,
@@ -535,5 +548,5 @@ kept intact by every reader that does not know it.
   request header by which a client says it reads version 2: the release that serves version-2 envelopes adds
   both.
 - **The signing key record's secret**, which the signed statements design fixes.
-- **Live checks.** The vectors open under the reference and under Node's WebCrypto; no browser, phone or
-  desktop app has opened one yet.
+- **Live checks.** The vectors open under the reference, under Node's WebCrypto and through the shipped
+  reader under Node; no browser, phone or desktop app has opened one yet.

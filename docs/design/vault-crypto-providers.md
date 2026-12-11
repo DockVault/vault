@@ -203,7 +203,8 @@ same answer as a vector file of `tests/fixtures/crypto/kat/` (section 5), and it
 name is written outside the registry, its readers and views, and this package; a test fails if one is.
 
 A suite in use needs a vector for each thing a provider would run for it: each component's algorithm,
-each algorithm a browser use runs for it unlisted, and, for a wrap a provider seals, a frozen wrap. The
+each algorithm a browser use runs for it unlisted, and, for a wrap a provider seals, a frozen wrap. A
+component that names no algorithm (section 12) is not one: the suite it names has vectors of its own. The
 conformance test (section 11) then runs every provider on it with no change to the test. A suite that
 lacks one fails that test until it gets one, or until it is in the test's owed list with what it lacks
 and why; a suite on the list that lacks nothing fails until it is taken off.
@@ -258,8 +259,14 @@ doubled component, an unknown use and a page without the registry all fail close
 `CRYPTO_UNAVAILABLE`. Two uses run a SHA-256 their suite's entry does not list (the sealed proof key's
 point digest and the lineage digest); each says so in `USES` with its reason, a test holds the list,
 and an unlisted algorithm is only ever for a role its suite has no component of. Those entries are not
-changed for it: a suite in use never changes meaning. The key-update transcript's SHA-256 is a
-component of its suite, as the key-change transcript's is: that entry was completed before the
+changed for it: a suite in use never changes meaning. One component names no algorithm: the `kdf` of the
+version-2 private-key envelope (`dv-envelope-v2`), which each envelope names in its passphrase slot by an
+`envelope-kdf` suite. No provider claims it, so `kdf('envelope.v2')` fails closed with
+`CRYPTO_UNAVAILABLE @ provider.kdf`; the slot key is derived under `envelope.kdf`, the use of the one
+envelope-kdf suite the browser implements, and `envelope.v2` binds only the AES-256-GCM of the slot and
+the body. A test holds that this is the only such component, and that the suite it names has a vector for
+each of its own. The key-update transcript's SHA-256 is a component of its suite, as the key-change
+transcript's is: that entry was completed before the
 registry first shipped. Every suite the registry gives `static/js/ecc_crypto.js` as its source has a use, and no
 other suite does. The module exports `USES`, so the table, each entry and each list of unlisted
 algorithms is frozen: nothing on the page can send a use to another suite.
@@ -294,7 +301,9 @@ subtle`, and the check runs again when crypto is there.
 accessor to the platform, and calls nothing on the platform itself. Every step names the use it
 serves. Where one function reads two formats, it picks the use from the format it read: a legacy team
 wrap opens under `wrap.team.legacy` and a direct one under `wrap.direct.legacy`, a version-1 name under
-`name.legacy`, an envelope under `envelope` or `envelope.legacy`. The vault key is at once a wrap's
+`name.legacy`, a version-1 or legacy envelope under `envelope` or `envelope.legacy`, and a version-2
+envelope's slot and body under `envelope.v2`, its slot key derived under `envelope.kdf`, and its account
+key read under `kem('key')`. The vault key is at once a wrap's
 payload and the key of names and content; it is made, written out and read in through `aead('name')`.
 The name-index key goes through `aead('wrap.index')`, and a team private key's PKCS#8 through
 `kem('key')`. What the client writes and accepts did not change: `tests/test_client_crypto_outputs.py`

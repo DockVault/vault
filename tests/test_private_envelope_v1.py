@@ -374,7 +374,7 @@ def test_recovery_kit_wrapper_is_bounded_before_anything_expensive() -> None:
     genuine_kit:        ok(k({{}})),
     unknown_field_ok:   ok(k({{ future_field: 'ignored' }})),
     wrong_type:         !ok(k({{ type: 'something-else' }})),
-    unknown_version:    !ok(k({{ version: 2 }})),
+    unknown_version:    !ok(k({{ version: 3 }})),
     missing_envelope:   !ok(k({{ recovery: undefined }})),
     oversized_file:     !ok(k({{}}) + ' '.repeat(70000)),
     overlong_field:     !ok(k({{ public_key: 'x'.repeat(5000) }})),

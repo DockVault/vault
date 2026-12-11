@@ -16594,7 +16594,7 @@ async function _zkUnlockOnce() {
         throw new Error('No encryption key is set up for your account.');
     }
     // Validate shape and bounds BEFORE asking for a passphrase, so a corrupt or hostile blob
-    // fails immediately rather than after the user has typed one. Accepts legacy and v1 alike.
+    // fails immediately rather than after the user has typed one. Accepts legacy, v1 and v2 alike.
     try {
         eccLib().parsePrivateEnvelope(priv.encrypted_private_key);
     } catch (e) {
@@ -16613,7 +16613,10 @@ async function _zkUnlockOnce() {
     if (pass === null) throw new Error('Unlock cancelled.');
     let pem;
     try {
-        pem = await step(() => eccLib().decryptPrivateEnvelope(priv.encrypted_private_key, pass));
+        // A version-2 envelope is read with the registered key, which picks the account key out of
+        // its records; without it the read fails closed.
+        pem = await step(() => eccLib().decryptPrivateEnvelope(priv.encrypted_private_key, pass,
+                                                               pub && pub.public_key));
     } catch (e) {
         // A wrong passphrase and tampered ciphertext are one outcome to AES-GCM. Everything
         // else -- an unsupported envelope, an unusable key, no WebCrypto at all -- is NOT, and
@@ -16722,11 +16725,15 @@ async function zkChangePassphrase() {
     if (!priv || !priv.has_keypair || !priv.encrypted_private_key) {
         throw new Error('No encryption key is set up for your account.');
     }
+    let format;
     try {
-        eccLib().parsePrivateEnvelope(priv.encrypted_private_key);
+        ({ format } = eccLib().parsePrivateEnvelope(priv.encrypted_private_key));
     } catch (e) {
         throw new Error(safeMessageForCode(e && e.code, 'change'));
     }
+    // This page reads a version-2 envelope and writes none: rewritten in an older format, it would
+    // lose every record this page cannot write. Refused before the prompt, as before this page read it.
+    if (format === 'v2') throw new Error(safeMessageForCode('ENVELOPE_UNSUPPORTED', 'change'));
     const current = await step(() => showPrompt('Enter your CURRENT encryption passphrase.', 'Change passphrase', { password: true }));
     if (current === null) throw new Error('Cancelled.');
     let pem;
@@ -16771,11 +16778,15 @@ async function zkExportRecoveryKey() {
     const step = _zkSteps();
     const priv = await step(() => zkFetchPrivateEnvelope());
     if (!priv || !priv.has_keypair || !priv.encrypted_private_key) throw new Error('No encryption key is set up for your account.');
+    let format;
     try {
-        eccLib().parsePrivateEnvelope(priv.encrypted_private_key);
+        ({ format } = eccLib().parsePrivateEnvelope(priv.encrypted_private_key));
     } catch (e) {
         throw new Error(safeMessageForCode(e && e.code, 'export'));
     }
+    // A kit this page writes holds the key in an older format, without the records of a version-2
+    // envelope it cannot write. Refused before the prompt, as before this page read version 2.
+    if (format === 'v2') throw new Error(safeMessageForCode('ENVELOPE_UNSUPPORTED', 'export'));
     const current = await step(() => showPrompt('Enter your CURRENT encryption passphrase to export a recovery key.', 'Export recovery key', { password: true }));
     if (current === null) throw new Error('Cancelled.');
     let pem;
@@ -16835,14 +16846,19 @@ async function zkRestoreFromRecoveryKey(kitText) {
     // This file is the only fully attacker-supplied envelope the app reads, so the wrapper AND
     // the envelope inside it are bounded here — before the passphrase prompt and before any key
     // derivation. See docs/design/vault-private-key-envelope-v1.md §1.1.
-    let kit;
-    try { kit = eccLib().parseRecoveryKitFile(kitText).kit; }
+    let kit, format;
+    try { ({ kit, format } = eccLib().parseRecoveryKitFile(kitText)); }
     catch (e) {
         // Which artifact is wrong matters here more than anywhere else in the app. A kit written
         // by a NEWER build is perfectly good and the remedy is to update this deployment; calling
         // it invalid invites the user to discard the only copy of their key.
         throw new Error(safeMessageForCode(e && e.code, 'restore'));
     }
+    // This page reads a kit of version 2 and a version-2 envelope in any kit, and writes neither: a
+    // restore stores the key in an older format, without every record it cannot write. Such a kit is
+    // refused before its passphrase is asked for, with the answer this page gave before it read them.
+    if (kit.version !== 1) throw new Error(safeMessageForCode('RECOVERY_KIT_UNSUPPORTED', 'restore'));
+    if (format === 'v2') throw new Error(safeMessageForCode('ENVELOPE_UNSUPPORTED', 'restore'));
     const pub = await step(() => apiRequest('/ecc/keys/public', { silent: true }));
     if (!pub || !pub.has_keypair || !pub.public_key) throw new Error('This account has no encryption key to restore.');
     // Fast pre-check on the kit's ASSERTED public key (untrusted metadata — a nicety so an

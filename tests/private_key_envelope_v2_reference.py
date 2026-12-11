@@ -2,10 +2,11 @@
 
 ``docs/design/vault-private-key-envelope-v2.md`` defines the format. This module is that document written as code,
 so the vectors in ``tests/fixtures/crypto/private-key-envelope-v2/`` can be made and checked without the
-application. It imports no DockVault code, and nothing in ``app/`` or ``static/`` imports it: the envelope suite
-(``0x0503``) is reserved in the suite registry, no build reads or writes the format yet, and the reader a release
-ships is held to the same vectors. ``tests/js/private_key_envelope_v2.js`` opens the same vectors a second time,
-on the browser's own platform (WebCrypto under Node).
+application. It imports no DockVault code, and nothing in ``app/`` or ``static/`` imports it: the browser's reader
+in ``static/js/ecc_crypto.js`` is written apart from it and held to the same vectors
+(``tests/test_private_key_envelope_v2_reader.py``), and no build writes the format yet.
+``tests/js/private_key_envelope_v2.js`` opens the same vectors a second time, on the browser's own platform
+(WebCrypto under Node).
 
 What is here, by the document's sections: the bytes (3), the key derivation and its bounds (4), what each seal
 binds (5), the reading order and its answers (7), writing and rewriting (8), the read-back (9) and the recovery

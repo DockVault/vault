@@ -1,13 +1,15 @@
 """The private-key envelope of version 2: the document, the suite registry and the shipped bounds agree.
 
-Specified by ``docs/design/vault-private-key-envelope-v2.md``. No build reads or writes the format yet: these hold
-the document to the registry before one does. Every suite the document names exists with the kind and status it
-says, and the envelope suite stays reserved with its components unchanged; the reader's frozen floor and ceiling
-are the numbers every table states; the bounds the document borrows from the shipped code are the code's; and the
-sizes and the worked example are recomputed here from the rules the document states, so a change to one without
-the other fails. ``tests/test_private_key_envelope_v2_vectors.py`` holds the reference and the vectors to these.
+Specified by ``docs/design/vault-private-key-envelope-v2.md``. The browser reads the format and no build writes it:
+these hold the document to the registry and to the shipped reader's stated rules. Every suite the document names
+exists with the kind and status it says, and the envelope suite is allowed with its components unchanged and the
+parameters and source the document gives it; the reader's frozen floor and ceiling are the numbers every table
+states; the bounds the document borrows from the shipped code are the code's; and the sizes and the worked example
+are recomputed here from the rules the document states, so a change to one without the other fails.
+``tests/test_private_key_envelope_v2_vectors.py`` holds the reference and the vectors to these, and
+``tests/test_private_key_envelope_v2_reader.py`` the shipped reader to the vectors.
 
-Offline: only the standard library, the document, the registry and the source text of two shipped files.
+Offline: only the standard library, the document, the registry and the source text of three shipped files.
 """
 
 from __future__ import annotations
@@ -28,6 +30,7 @@ DOC = ROOT / "docs" / "design" / "vault-private-key-envelope-v2.md"
 ERRORS_DOC = ROOT / "docs" / "design" / "vault-client-crypto-errors-v1.md"
 V1_DOC = ROOT / "docs" / "design" / "vault-private-key-envelope-v1.md"
 CRYPTO_JS = ROOT / "static" / "js" / "ecc_crypto.js"
+APP_JS = ROOT / "static" / "js" / "app.js"
 ECC_ROUTER = ROOT / "app" / "api" / "ecc_router.py"
 
 ENVELOPE_SUITE = "0x0503"
@@ -126,15 +129,23 @@ def test_every_suite_the_document_names_exists_with_the_kind_and_status_it_says(
     assert {s.id for s in REGISTRY.of_kind("envelope-kdf")} == {row[0] for row in _kdf_rows()}
 
 
-def test_the_envelope_suite_stays_reserved_with_its_components_unchanged():
+def test_the_envelope_suite_is_allowed_with_its_components_unchanged_and_its_reader_bounds():
+    """The release that ships the reader moves the suite to allowed and, in the same change, gives it the version
+    and the frozen floor and ceiling as its parameters and the reader as its source; its components do not move,
+    and the only envelope-kdf suite it reads is the one that was already in use."""
     suite = REGISTRY.by_id(ENVELOPE_SUITE)
     assert suite.name == "dv-envelope-v2" and suite.kind == "envelope"
-    assert suite.status == "reserved" and not suite.usable
+    assert suite.status == "allowed" and suite.usable
     assert [(c.role, c.alg) for c in suite.components] == ENVELOPE_COMPONENTS
-    assert not suite.params and suite.source == () and suite.label is None
+    assert dict(suite.params) == {"version": 2, "reader_floor": READER_FLOOR, "reader_ceiling": READER_CEILING}
+    assert suite.source == ("static/js/ecc_crypto.js",) and suite.label is None
+    assert [s.id for s in REGISTRY.of_kind("envelope-kdf") if s.usable] == ["0x0511"]
     text = _flat(_section("## 13. Registry entries"))
     assert "`kdf`, named by an envelope-kdf suite, and `aead`, AES-256-GCM" in text
-    assert "Nothing here changes a status." in text
+    assert "The release that ships the reader moved `0x0503` to `allowed`" in text
+    assert "It reads no envelope-kdf suite beyond `0x0511`, so no other status moved." in text
+    status = _flat(DOC.read_text(encoding="utf-8").split("\n\n")[1])
+    assert status.startswith("Status: **read, never written.**") and "`allowed`" in status
 
 
 def test_the_reader_floor_and_ceiling_are_frozen_in_every_place_the_document_states_them():
@@ -240,11 +251,17 @@ def test_a_later_version_is_unsupported_before_any_member_is_read():
 
 
 def test_the_older_reader_table_is_what_the_shipped_reader_does():
-    """The release that shipped this page judges a v member by version 1's rules; the table says so."""
+    """The releases up to 0.37.0 judged a v member by version 1's rules; the shipped page is a version-2 reader that
+    reads a kit of either version but restores only from a kit of version 1. The answers themselves are held to the
+    vectors in tests/test_private_key_envelope_v2_reader.py; here, that the table and the code state the same."""
     table = _section("## 12. What an older reader does")
     assert "| a page of 0.11.0 to 0.37.0 | `ENVELOPE_INVALID` | `RECOVERY_KIT_UNSUPPORTED` |" in table
+    assert "| a version-2 reader | reads it | reads it | `ENVELOPE_UNSUPPORTED` |" in table
+    assert "The first version-2 reader reads a version-2 kit, but restores from none" in _flat(table)
     js = CRYPTO_JS.read_text(encoding="utf-8")
-    assert "if (kit.version !== 1)" in js
+    assert "this.RECOVERY_KIT_VERSIONS = Object.freeze([1, 2]);" in js
+    assert "if (kit.version !== 1) throw new Error(safeMessageForCode('RECOVERY_KIT_UNSUPPORTED', 'restore'));" in (
+        APP_JS.read_text(encoding="utf-8"))
 
 
 def test_kept_records_and_the_read_back_rule_are_stated():

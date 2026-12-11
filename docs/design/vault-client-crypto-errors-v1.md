@@ -166,8 +166,9 @@ only newer than the page.
 - **A size ceiling that keeps a hostile server from making the browser allocate memory** (the team
   private key's) is version 2's. A payload above it is still recognised as a later version, from
   its first bytes decoded alone; the rest is never decoded.
-- **The private-key envelope.** An envelope whose `v` member is an integer above 1 is
-  `ENVELOPE_UNSUPPORTED`, whatever its other members. The serialized size bound is still checked
+- **The private-key envelope.** An envelope whose `v` member is an integer above the highest version
+  the page reads (1 until the version-2 reader shipped, 2 since) is `ENVELOPE_UNSUPPORTED`, whatever its
+  other members. The serialized size bound is still checked
   first, so a later envelope must stay within it. **Every later envelope keeps an integer `v`.**
 - **The recovery kit** already read its version before its fields, and is unchanged.
 
