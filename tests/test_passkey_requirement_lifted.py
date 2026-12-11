@@ -101,6 +101,7 @@ def test_the_lifting_ends_with_the_role_it_was_for(monkeypatch):
     monkeypatch.setattr(endpoint_permissions, "reset_to_role_defaults",
                         lambda user_id, role, db: {"removed": [], "added": [], "kept": []})
     monkeypatch.setattr(api.AuditLogger, "build_row", lambda self, **kw: kw)
+    monkeypatch.setattr(api.rooms_core, "account_changed", lambda db, user: None)   # no rooms in a stand-in session
     db = types.SimpleNamespace(add=rows.append)
     root = types.SimpleNamespace(id=uuid.uuid4(), username="root")
     alice = types.SimpleNamespace(id=uuid.uuid4(), username="alice", role=RoleEnum.USER,

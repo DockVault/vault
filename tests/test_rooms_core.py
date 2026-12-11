@@ -13,6 +13,7 @@
     counting each person from outside once;
   * a closed room changes nothing.
 """
+import secrets
 import uuid
 from datetime import datetime
 
@@ -304,9 +305,10 @@ def test_a_manager_from_outside_adds_only_listed_people_from_outside_and_removes
     _allow(w, rid, "domain", "other.example")
     _add(w, rid, w.ada, w.eve, R.MANAGER)
     with w.factory() as db:
-        assert _status(R.add_member, db, _me(db, w.eve), rid, w.bob) == (
-            403, "A manager from outside this vault adds only people from outside it.")
-        assert _status(R.add_member, db, _me(db, w.eve), rid, w.una)[0] == 403
+        # One answer for every account they may not add: an internal one, an unconfirmed one, none, a suspended one.
+        nobody = (404, "No one you may add has that account.")
+        for target in (w.bob, w.una, uuid.uuid4(), w.sid):
+            assert _status(R.add_member, db, _me(db, w.eve), rid, target) == nobody
     _add(w, rid, w.eve, w.erin)
     _add(w, rid, w.ada, w.olga)
     _add(w, rid, w.ada, w.bob)
@@ -399,15 +401,21 @@ def test_what_a_member_sees(place):
         assert "own_guest_maximum" in admin and admin["allow"][0]["value"] == "acme.example"
         room, mine = R.find(db, _me(db, w.eve), rid)
         manager = R.view(db, room, mine)
-        assert "allow" in manager and "own_guest_maximum" not in manager
+        assert "allow" not in manager and "own_guest_maximum" not in manager      # a manager from outside
+        _add(w, rid, w.ada, w.bob, R.MANAGER)
+        room, mine = R.find(db, _me(db, w.bob), rid)
+        assert "allow" in R.view(db, room, mine)                                   # one of the vault's own
         room, mine = R.find(db, _me(db, w.erin), rid)
         member = R.view(db, room, mine)
         assert "allow" not in member
         people = R.members(db, _me(db, w.erin), rid)
-        assert {p["username"] for p in people} == {"ada", "eve", "erin"}
+        assert {p["username"] for p in people} == {"ada", "bob", "eve", "erin"}
         assert all("email" not in p for p in people)
         assert {p["side"] for p in people if p["external"]} == {"acme.example"}
-        assert all("email" in p for p in R.members(db, _me(db, w.eve), rid))
+        # A manager from outside sees their own side's addresses, nobody else's.
+        seen = {p["username"]: p for p in R.members(db, _me(db, w.eve), rid)}
+        assert "email" in seen["erin"] and "email" in seen["eve"] and "email" not in seen["ada"]
+        assert all("email" in p for p in R.members(db, _me(db, w.bob), rid))
         assert [r.id for r, _ in R.my_rooms(db, _me(db, w.erin))] == [rid]
 
 
@@ -649,7 +657,7 @@ def test_a_closed_rooms_channels_take_nothing_new(deal):
         chat.delete(db, bob, mid, "me")                         # hiding for oneself is still one's own
         for call in (lambda: R.create_channel(db, _me(db, w.ada), w.rid, "x"),
                      lambda: R.add_to_channel(db, _me(db, w.ada), w.rid, cid, [w.eve]),
-                     lambda: R.remove_from_channel(db, bob, w.rid, cid, w.bob)):
+                     lambda: R.remove_from_channel(db, _me(db, w.ada), w.rid, cid, w.bob)):
             with pytest.raises(R.RoomError) as e:
                 call()
             assert e.value.status == 409
@@ -665,3 +673,352 @@ def test_an_account_made_external_leaves_the_internal_only_channels_at_the_next_
         assert _chat_status(chat.page, db, _me(db, w.bob), cid) == (404, chat.NOT_FOUND)   # the gate, at once
         R.set_role(db, _me(db, w.ada), w.rid, w.bob, role=R.MEMBER)                       # any change of theirs
     assert _seat(w, cid, w.bob) is None
+
+
+# --------------------------------------------------------------------------- the room's vaults
+
+from app.core import endpoint_permissions as _ep  # noqa: E402
+from app.core.authorization import PermissionDeniedError, PermissionService  # noqa: E402
+
+_REAL_DENIAL = _ep.endpoint_permission_denial      # the fixture replaces it; the stand-in is asked of the real one
+
+
+def _vault_of(w, rid, by, name="Deal papers"):
+    with w.factory() as db:
+        return R.create_vault(db, _me(db, by), rid, name).id
+
+
+def _channel_vault(w, rid, by, cid):
+    with w.factory() as db:
+        vault, made = R.channel_vault(db, _me(db, by), rid, cid)
+        return vault.id, made
+
+
+def _own_vault(w, who, name="Mine"):
+    from app.services.vault_service import VaultService
+    with w.factory() as db:
+        return VaultService(db, PermissionService(db)).create_vault(name, _me(db, who)).id
+
+
+def _powers(w, who, vid, **marks):
+    with w.factory() as db:
+        user = _me(db, who)
+        for k, v in marks.items():
+            setattr(user, k, v)
+        return PermissionService(db).get_vault_permissions(user, vid)
+
+
+def test_a_room_vault_reaches_the_rooms_people_and_takes_its_powers_from_the_room(deal):
+    w = deal
+    vid = _vault_of(w, w.rid, w.ada)
+    with w.factory() as db:
+        vault = db.get(m.Vault, vid)
+        assert vault.owner_id is None and vault.room_id == w.rid and vault.type == "standard"
+    assert _powers(w, w.ada, vid) == {"read": True, "write": True, "delete": True, "manage": False, "download": True}
+    assert _powers(w, w.bob, vid) == {"read": True, "write": True, "delete": False, "manage": False, "download": True}
+    assert _powers(w, w.eve, vid)["delete"] is True                      # a manager, from outside
+    assert _powers(w, w.olga, vid) is None                               # not in the room
+    assert _powers(w, w.ada, vid, _is_temp_session=True) is None          # never a temporary credential
+    assert _powers(w, w.ada, vid, _via_sftp=True) is None                 # never over SFTP
+    with w.factory() as db:
+        # A member row or a group grant planted by hand opens nothing: the room decides alone.
+        db.execute(m.vault_members.insert().values(vault_id=vid, user_id=w.olga, read_permission=True,
+                                                   write_permission=True, delete_permission=True,
+                                                   manage_permission=True))
+        db.commit()
+        many = PermissionService(db).get_vault_permissions_many(_me(db, w.olga), [vid])
+        assert many == {vid: None}
+        assert PermissionService(db).get_vault_permissions_many(_me(db, w.bob), [vid])[vid]["write"] is True
+    assert _powers(w, w.olga, vid) is None
+    with w.factory() as db:
+        R.remove_member(db, _me(db, w.ada), w.rid, w.bob)
+    assert _powers(w, w.bob, vid) is None
+    with w.factory() as db:
+        room = db.get(m.Room, w.rid)
+        room.state = R.CLOSED
+        db.commit()
+    assert _powers(w, w.ada, vid) == {"read": True, "write": False, "delete": False, "manage": False,
+                                       "download": True}
+
+
+def test_a_channels_vault_reaches_the_channels_people_only(deal):
+    w = deal
+    _add(w, w.rid, w.ada, w.olga)
+    cid = _channel(w, w.rid, w.eve)
+    vid, made = _channel_vault(w, w.rid, w.eve, cid)
+    assert made and _channel_vault(w, w.rid, w.ada, cid) == (vid, False)     # made once
+    assert _powers(w, w.eve, vid) is not None and _powers(w, w.ada, vid) is not None
+    assert _powers(w, w.bob, vid) is None and _powers(w, w.olga, vid) is None
+    with w.factory() as db:
+        assert _status(R.channel_vault, db, _me(db, w.bob), w.rid, cid) == (404, R.CHANNEL_NOT_FOUND)
+        assert [v["id"] for v in R.vaults(db, _me(db, w.bob), w.rid)] == []
+        assert [v["id"] for v in R.vaults(db, _me(db, w.eve), w.rid)] == [str(vid)]
+    staff = _channel(w, w.rid, w.ada, "Staff", people=[w.bob], internal_only=True)
+    svid, _ = _channel_vault(w, w.rid, w.bob, staff)
+    with w.factory() as db:
+        R.set_role(db, _me(db, w.ada), w.rid, w.eve, role=R.MANAGER, overseer=True)
+        db.add(m.ChatMember(conversation_id=staff, user_id=w.eve, place="member"))    # planted
+        db.commit()
+    assert _powers(w, w.eve, svid) is None                       # an internal-only channel's files: never outside
+    with w.factory() as db:
+        assert _status(R.find_vault, db, _me(db, w.eve), w.rid, svid) == (404, R.VAULT_NOT_FOUND)
+        R.delete_channel(db, _me(db, w.ada), w.rid, cid)
+        assert db.get(m.Vault, vid) is None                      # the channel's files went with it
+
+
+def test_people_from_outside_view_a_read_only_vault_but_take_nothing_away(deal):
+    w = deal
+    vid = _vault_of(w, w.rid, w.ada)
+    _add(w, w.rid, w.ada, w.erin)
+    with w.factory() as db:
+        assert _status(R.change_vault, db, _me(db, w.eve), w.rid, vid, read_only=True)[0] == 403   # from outside
+        assert _status(R.change_vault, db, _me(db, w.bob), w.rid, vid, read_only=True)[0] == 403   # a member
+        R.change_vault(db, _me(db, w.ada), w.rid, vid, read_only=True)
+        assert R.download_refused(db, _me(db, w.erin), vid) is True
+        assert R.download_refused(db, _me(db, w.bob), vid) is False          # the vault's own people
+        assert R.download_refused(db, _me(db, w.olga), vid) is True          # not in the room at all
+    assert _powers(w, w.erin, vid) == {"read": True, "write": False, "delete": False, "manage": False,
+                                        "download": False}
+    assert _powers(w, w.bob, vid)["download"] is True
+
+
+def test_the_room_stands_in_for_the_file_groups_of_people_from_outside_in_its_vaults_only(deal):
+    w = deal
+    vid = _vault_of(w, w.rid, w.ada)
+    with w.factory() as db:
+        theirs = db.get(m.Vault, _own_vault(w, w.bob))   # bob's own vault: the stand-in never reaches it
+        eve = _me(db, w.eve)
+        for group in ("FILE_VIEW", "FILE_DOWNLOAD", "FILE_UPLOAD", "FOLDER_MANAGE", "VAULT_VIEW"):
+            assert _REAL_DENIAL(db, eve, group, {"vault_id": vid}) is None
+            assert _REAL_DENIAL(db, eve, group, {"vault_id": str(vid)}) is None
+            assert _REAL_DENIAL(db, eve, group, {}) == "missing_required_group"
+            assert _REAL_DENIAL(db, eve, group, {"vault_id": theirs.id}) == "missing_required_group"
+        for group in ("VAULT_CREATE", "VAULT_PERMISSIONS", "TEMP_CREDS_MANAGE"):
+            assert _REAL_DENIAL(db, eve, group, {"vault_id": vid}) == "missing_required_group"
+        assert _REAL_DENIAL(db, _me(db, w.olga), "FILE_DOWNLOAD", {"vault_id": vid}) == "missing_required_group"
+        # One of the vault's own people goes by their own groups, in a room's vault too: the room stands in for
+        # nobody but people from outside.
+        if not _ep.holds_groups(db, _me(db, w.bob), "FILE_DOWNLOAD"):
+            assert _REAL_DENIAL(db, _me(db, w.bob), "FILE_DOWNLOAD", {"vault_id": vid}) == "missing_required_group"
+        else:
+            pytest.fail("the fixture's people hold no groups; this check needs one who lacks FILE_DOWNLOAD")
+        eve._is_temp_session = True
+        assert _REAL_DENIAL(db, eve, "FILE_DOWNLOAD", {"vault_id": vid}) is not None
+
+
+def test_who_may_make_change_and_delete_a_rooms_vaults(deal):
+    w = deal
+    with w.factory() as db:
+        assert _status(R.create_vault, db, _me(db, w.eve), w.rid, "x")[0] == 403
+        assert _status(R.create_vault, db, _me(db, w.bob), w.rid, "x")[0] == 403
+    vid = _vault_of(w, w.rid, w.ada)
+    with w.factory() as db:
+        R.change_vault(db, _me(db, w.eve), w.rid, vid, name="Renamed by eve")
+        assert db.get(m.Vault, vid).name == "Renamed by eve"
+        assert _status(R.delete_vault, db, _me(db, w.eve), w.rid, vid)[0] == 403
+        # Never through the vault's own routes, even for an administrator of the vault: the room deletes it.
+        from app.services.vault_service import VaultService
+        with pytest.raises(PermissionDeniedError):
+            VaultService(db, PermissionService(db)).delete_vault(vid, _me(db, w.ada))
+        R.delete_vault(db, _me(db, w.ada), w.rid, vid)
+        assert db.get(m.Vault, vid) is None
+        general_files, _ = R.channel_vault(db, _me(db, w.ada), w.rid, w.general)
+        assert _status(R.delete_vault, db, _me(db, w.ada), w.rid, general_files.id) == (
+            409, "A channel's files go with the channel.")
+        monkey = R.MAX_ROOM_VAULTS
+        try:
+            R.MAX_ROOM_VAULTS = 1
+            R.create_vault(db, _me(db, w.ada), w.rid, "one")
+            assert _status(R.create_vault, db, _me(db, w.ada), w.rid, "two")[0] == 409
+        finally:
+            R.MAX_ROOM_VAULTS = monkey
+
+
+def test_a_vault_is_owned_or_a_rooms_and_never_neither(deal):
+    w = deal
+    from app.services.vault_service import VaultService
+    with w.factory() as db:
+        service = VaultService(db, PermissionService(db))
+        with pytest.raises(ValueError):
+            service.create_vault("x", None)
+        with pytest.raises(ValueError):
+            service.create_vault("x", _me(db, w.ada), room_id=w.rid)
+        with pytest.raises(ValueError):
+            service.create_vault("x", None, room_id=w.rid, vault_type="zero_knowledge")
+        with pytest.raises(ValueError):
+            service.create_vault("x", None, room_id=w.rid, password=secrets.token_urlsafe(16))
+        mine = db.get(m.Vault, _own_vault(w, w.ada))
+        mine.owner_id = None                     # the database keeps every vault without a room owned
+        with pytest.raises(Exception, match="ck_vault_owner_or_room|CHECK constraint"):
+            db.commit()
+        db.rollback()
+
+
+# --------------------------------------------------------------------------- what holds while a change waits, and accounts that change
+
+def _meanwhile(monkeypatch, w, other):
+    """Run ``other(db)`` in a session of its own, committed, while the change under test waits for the room's turn:
+    the interleaving PostgreSQL's lock would give when ``other`` holds the turn first."""
+    real = R._turn
+    fired = []
+
+    def turn(db, *keys):
+        if not fired:
+            fired.append(1)
+            with w.factory() as s:
+                other(s)
+        return real(db, *keys)
+    monkeypatch.setattr(R, "_turn", turn)
+    return fired
+
+
+def test_an_account_made_external_keeps_no_admin_power_and_sees_no_internal_only_channel(deal):
+    w = deal
+    with w.factory() as db:
+        R.set_role(db, _me(db, w.ada), w.rid, w.bob, role=R.ADMIN)
+    cid = _channel(w, w.rid, w.ada, "Board", internal_only=True)
+    _say(w, cid, w.ada, "the walk-away price")
+    with w.factory() as db:
+        # The row as it stood before the room heard of the change: no admin power, and nothing of the channel.
+        bob = _me(db, w.bob)
+        bob.role = m.RoleEnum.EXTERNAL
+        db.commit()
+        bob = _me(db, w.bob)
+        assert all(c["id"] != str(cid) for c in R.channels(db, bob, w.rid))
+        room, mine = R.find(db, bob, w.rid)
+        assert R.view(db, room, mine)["unread"] == 0 and "allow" not in R.view(db, room, mine)
+        assert _status(R.add_allow, db, bob, w.rid, "domain", "gmail.com", confirm_public=True)[0] == 403
+        assert _status(R.set_role, db, bob, w.rid, w.eve, role=R.MANAGER, overseer=True)[0] == 403
+        assert _status(R.delete_channel, db, bob, w.rid, cid)[0] == 404
+        # The account's change reaches the room at once: no admin role, no seat in the channel.
+        R.account_changed(db, bob)
+        db.commit()
+    assert _role(w, w.rid, w.bob) == (R.MEMBER, False)
+    assert _seat(w, cid, w.bob) is None
+
+
+def test_an_administrators_role_change_reaches_the_rooms(deal, monkeypatch):
+    """The one place an account's role changes (an administrator's route and single sign-on's group sync) tells the
+    rooms."""
+    import importlib
+    api = importlib.import_module("app.api.api_server")
+    w = deal
+    cid = _channel(w, w.rid, w.ada, "Board", internal_only=True)
+    with w.factory() as db:
+        R.set_role(db, _me(db, w.ada), w.rid, w.bob, role=R.ADMIN)
+    assert _seat(w, cid, w.bob) is not None
+    with w.factory() as db:
+        api._set_role(db, _me(db, w.bob), m.RoleEnum.EXTERNAL, actor=_me(db, w.ada))
+        db.commit()
+    assert _role(w, w.rid, w.bob) == (R.MEMBER, False) and _seat(w, cid, w.bob) is None
+
+
+def test_a_channel_made_internal_only_while_someone_from_outside_is_added_keeps_them_out(deal, monkeypatch):
+    w = deal
+    cid = _channel(w, w.rid, w.ada, "Pricing")
+    _meanwhile(monkeypatch, w, lambda s: R.change_channel(s, _me(s, w.ada), w.rid, cid, internal_only=True))
+    with w.factory() as db:
+        held = R.find_channel(db, _me(db, w.ada), w.rid, cid)    # the channel as it was, read before the wait (kept:
+        assert held[2].internal_only is False                     # the session holds only what is referenced)
+        assert _status(R.add_to_channel, db, _me(db, w.ada), w.rid, cid, [w.eve])[0] == 403
+    assert _seat(w, cid, w.eve) is None
+
+
+def test_a_manager_removed_while_their_change_waits_changes_nothing(deal, monkeypatch):
+    w = deal
+    _meanwhile(monkeypatch, w, lambda s: R.remove_member(s, _me(s, w.ada), w.rid, w.eve))
+    with w.factory() as db:
+        held = R.find(db, _me(db, w.eve), w.rid)                  # eve's place as it was, read before the wait
+        assert _status(R.add_member, db, _me(db, w.eve), w.rid, w.erin) == (404, R.NOT_FOUND)
+        assert R.membership(db, w.rid, w.erin) is None
+
+
+def test_a_room_closed_while_someone_is_added_takes_nobody(deal, monkeypatch):
+    w = deal
+
+    def close(s):
+        s.get(m.Room, w.rid).state = R.CLOSED
+        s.commit()
+    _meanwhile(monkeypatch, w, close)
+    with w.factory() as db:
+        held = R.find(db, _me(db, w.ada), w.rid)                  # the room as it was, read before the wait
+        assert held[0].state == R.ACTIVE
+        assert _status(R.add_member, db, _me(db, w.ada), w.rid, w.erin) == (409, R.READ_ONLY)
+
+
+def test_a_planted_seat_in_an_internal_only_channel_finds_nothing(deal):
+    w = deal
+    cid = _channel(w, w.rid, w.ada, "Board", people=[w.bob], internal_only=True)
+    with w.factory() as db:
+        db.add(m.ChatMember(conversation_id=cid, user_id=w.eve, place="member"))
+        db.commit()
+        assert _status(R.find_channel, db, _me(db, w.eve), w.rid, cid) == (404, R.CHANNEL_NOT_FOUND)
+        assert all(c["id"] != str(cid) for c in R.channels(db, _me(db, w.eve), w.rid))
+
+
+def test_leaving_a_channel_stays_open_in_a_closed_room(deal):
+    w = deal
+    cid = _channel(w, w.rid, w.ada, people=[w.bob])
+    with w.factory() as db:
+        db.get(m.Room, w.rid).state = R.CLOSED
+        db.commit()
+        assert R.remove_from_channel(db, _me(db, w.bob), w.rid, cid, w.bob) is True
+
+
+def test_a_demoted_admin_from_outside_is_made_manager_while_their_change_waits(deal, monkeypatch):
+    """Eve's role read before the wait was manager; she is made a member meanwhile: she adds nobody."""
+    w = deal
+
+    def demote(s):
+        R.set_role(s, _me(s, w.ada), w.rid, w.eve, role=R.MEMBER)
+    _meanwhile(monkeypatch, w, demote)
+    with w.factory() as db:
+        held = R.find(db, _me(db, w.eve), w.rid)
+        assert held[1].room_role == R.MANAGER
+        assert _status(R.add_member, db, _me(db, w.eve), w.rid, w.erin)[0] == 403
+        assert R.membership(db, w.rid, w.erin) is None
+
+
+def test_an_admin_row_on_an_account_from_outside_seats_it_nowhere(deal):
+    """Whatever left the row (a change the rooms have not heard of), no admin seat goes to someone from outside."""
+    w = deal
+    cid = _channel(w, w.rid, w.ada, "Plans", people=[w.bob])
+    with w.factory() as db:
+        R.set_role(db, _me(db, w.ada), w.rid, w.bob, role=R.ADMIN)
+    with w.factory() as db:
+        db.query(m.ChatMember).filter(m.ChatMember.conversation_id == cid, m.ChatMember.user_id == w.bob).delete()
+        bob = _me(db, w.bob)
+        bob.role = m.RoleEnum.EXTERNAL                        # straight on the row, no hook
+        db.flush()
+        R._sync(db, w.rid, w.bob)
+        db.commit()
+    assert _seat(w, cid, w.bob) is None
+
+
+def test_people_from_outside_learn_no_other_sides_company_or_addresses(deal):
+    w = deal
+    _add(w, w.rid, w.ada, w.olga)
+    _add(w, w.rid, w.ada, w.erin)
+    with w.factory() as db:
+        as_erin = {p["username"]: p for p in R.members(db, _me(db, w.erin), w.rid)}
+        assert as_erin["eve"]["side"] == "acme.example" and as_erin["olga"]["side"] is None
+        assert as_erin["olga"]["external"] is True                 # who is in the room stays known
+        as_eve = {p["username"]: p for p in R.members(db, _me(db, w.eve), w.rid)}
+        assert "email" not in as_eve["olga"] and as_eve["olga"]["side"] is None
+        as_ada = {p["username"]: p for p in R.members(db, _me(db, w.ada), w.rid)}
+        assert as_ada["olga"]["side"] == "other.example" and "email" in as_ada["olga"]
+
+
+def test_the_chat_lock_gives_the_row_as_it_is_once_locked(deal):
+    """A conversation this session read before the wait is read again under the lock, not taken from memory."""
+    w = deal
+    cid = _channel(w, w.rid, w.ada, "Plans")
+    with w.factory() as db:
+        held = db.get(m.ChatConversation, cid)
+        before = held.last_seq
+        with w.factory() as other:
+            other.get(m.ChatConversation, cid).internal_only = True
+            other.get(m.ChatConversation, cid).last_seq = before + 5
+            other.commit()
+        locked = chat._lock(db, cid)
+        assert locked is held and locked.internal_only is True and locked.last_seq == before + 5

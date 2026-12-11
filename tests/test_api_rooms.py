@@ -239,3 +239,101 @@ def test_channel_people_and_deleting_a_channel(room_of, people):
     assert cy.delete(f"/rooms/{rid}/channels/{ch['id']}").status_code == 404     # not in it
     _ok(ada.delete(f"/rooms/{rid}/channels/{ch['id']}"))
     assert ada.get(f"/chat/conversations/{ch['id']}/messages").status_code == 404
+
+
+# --------------------------------------------------------------------------- the room's vaults
+
+STAYS = "Files of a secure room stay in the room."
+
+
+def _vaults(c):
+    data = _ok(c.get("/vaults"))
+    return data if isinstance(data, list) else data.get("vaults", [])
+
+
+def _upload(c, vault_id, name, content):
+    return c.post(f"/vaults/{vault_id}/files", files=[("files", (name, content, "text/plain"))])
+
+
+def test_a_rooms_files_reach_its_people_and_stay_in_the_room(room_of, people):
+    ada, ada_u, room = room_of()
+    rid = room["id"]
+    bob, bob_u = people("bob")
+    olga, _ = people("olga")
+    dom = _domain()
+    eve, eve_u = people("eve", role="external", domain=dom)
+    _ok(ada.post(f"/rooms/{rid}/allow", json={"kind": "domain", "value": dom}))
+    _ok(_add(ada, rid, bob_u["id"]))
+    _ok(_add(ada, rid, eve_u["id"]))
+
+    made = _ok(ada.post(f"/rooms/{rid}/vaults", json={"name": "Deal papers"}))["vaults"]
+    vid = made[0]["id"]
+    assert eve.post(f"/rooms/{rid}/vaults", json={"name": "x"}).status_code == 403
+    assert [v["id"] for v in _ok(eve.get(f"/rooms/{rid}/vaults"))["vaults"]] == [vid]
+
+    # Someone from outside adds and takes files through the vault's own routes; the room decides.
+    r = _upload(eve, vid, "from-acme.txt", b"hello from outside")
+    assert r.status_code == 200, r.text
+    fid = r.json()["files"][0]["id"]
+    assert eve.get(f"/vaults/{vid}/files/{fid}/download").content == b"hello from outside"
+    assert bob.get(f"/vaults/{vid}/files/{fid}/download").content == b"hello from outside"
+    detail = _ok(bob.get(f"/vaults/{vid}"))
+    assert detail["owner_id"] is None and detail["room_id"] == rid
+    _ok(bob.get(f"/vaults/{vid}/storage"))
+    for r in (olga.get(f"/vaults/{vid}/files"), olga.get(f"/vaults/{vid}/files/{fid}/download")):
+        assert r.status_code in (403, 404), r.text
+    assert all(v["id"] != vid for v in _vaults(bob))          # not among anyone's own vaults
+
+    # Nothing takes the room's files out: copies to one's own vault, shares, public links, chat sends.
+    own = _ok(bob.post("/vaults", json={"name": "Bob's own"}))["id"]
+    r = bob.post(f"/vaults/{vid}/files/{fid}/copy", json={"dest_vault_id": own})
+    assert r.status_code == 403 and r.json()["detail"] == STAYS, r.text
+    r = bob.post("/shares", json={"vault_id": vid, "tag_id": str(uuid.uuid4()), "target_type": "file",
+                                  "target_file_id": fid, "claim_audience": "users", "audience_user_ids": [ada_u["id"]]})
+    assert r.status_code == 409 and r.json()["detail"] == STAYS, r.text
+    r = bob.post("/public-links", json={"vault_id": vid, "tag_id": str(uuid.uuid4()), "target_type": "file",
+                                        "target_file_id": fid})
+    assert r.status_code == 409 and r.json()["detail"] == STAYS, r.text
+    dm = _ok(bob.post("/chat/conversations", json={"people": [ada_u["id"]]}))
+    dm_id = (dm.get("conversation") or dm)["id"]
+    r = bob.post(f"/chat/conversations/{dm_id}/messages",
+                 json={"text": "see this", "files": [{"vault_id": vid, "file_id": fid}]})
+    assert r.status_code == 409 and r.json()["detail"] == STAYS, r.text
+    # Nobody grants access to it, or deletes it, from the vault's own routes: the room does.
+    r = ada.post(f"/vaults/{vid}/permissions", json={"user_id": bob_u["id"], "level": "read"})
+    assert r.status_code == 403, r.text
+    assert ada.delete(f"/vaults/{vid}").status_code == 403
+
+    # Read-only: people from outside view, but take nothing away and add nothing.
+    _ok(ada.patch(f"/rooms/{rid}/vaults/{vid}", json={"read_only": True}))
+    assert eve.get(f"/vaults/{vid}/files/{fid}/preview").status_code == 200
+    assert eve.get(f"/vaults/{vid}/files/{fid}/download").status_code == 403
+    assert _upload(eve, vid, "more.txt", b"x").status_code == 403
+    assert bob.get(f"/vaults/{vid}/files/{fid}/download").status_code == 200      # the vault's own people
+
+    # Out of the room, out of its vaults.
+    _ok(ada.delete(f"/rooms/{rid}/members/{eve_u['id']}"))
+    assert eve.get(f"/vaults/{vid}/files").status_code in (403, 404)
+    _ok(ada.delete(f"/rooms/{rid}/vaults/{vid}"))
+    assert bob.get(f"/vaults/{vid}/files").status_code in (403, 404)
+
+
+def test_a_channels_files_reach_its_people_only(room_of, people):
+    ada, _, room = room_of()
+    rid = room["id"]
+    bob, bob_u = people("bob")
+    cy, cy_u = people("cy")
+    for u in (bob_u, cy_u):
+        _ok(_add(ada, rid, u["id"]))
+    ch = [c for c in _ok(ada.post(f"/rooms/{rid}/channels", json={"name": "Deal", "people": [bob_u["id"]]}))[
+        "channels"] if c["title"] == "Deal"][0]
+    v = _ok(bob.post(f"/rooms/{rid}/channels/{ch['id']}/vault"))
+    assert _ok(ada.post(f"/rooms/{rid}/channels/{ch['id']}/vault"))["id"] == v["id"]
+    assert cy.post(f"/rooms/{rid}/channels/{ch['id']}/vault").status_code == 404
+    fid = _upload(bob, v["id"], "deal.txt", b"for the deal only").json()["files"][0]["id"]
+    assert cy.get(f"/vaults/{v['id']}/files/{fid}/download").status_code in (403, 404)
+    general = _ok(cy.post(f"/rooms/{rid}/channels/{room['general_id']}/vault"))
+    r = bob.post(f"/vaults/{v['id']}/files/{fid}/copy", json={"dest_vault_id": general["id"]})
+    assert r.status_code == 200, r.text            # within the room: someone in the channel chose to
+    _ok(ada.delete(f"/rooms/{rid}/channels/{ch['id']}"))
+    assert bob.get(f"/vaults/{v['id']}/files").status_code in (403, 404)

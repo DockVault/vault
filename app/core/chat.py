@@ -371,11 +371,17 @@ def _not_a_channel(conv) -> None:
         raise ChatError(409, "A channel's name and people are changed in its room.")
 
 
+def _from_outside(user) -> bool:
+    from app.core.models import RoleEnum
+    return getattr(user, "role", None) == RoleEnum.EXTERNAL
+
+
 def _lock(db, conversation_id):
     """The conversation's row, locked until the transaction ends (PostgreSQL), so posts in one conversation are
     numbered in the order they commit."""
     from app.core.models import ChatConversation
-    q = db.query(ChatConversation).filter(ChatConversation.id == conversation_id)
+    # populate_existing: the row as it is once locked, not as this session read it before the wait.
+    q = db.query(ChatConversation).filter(ChatConversation.id == conversation_id).populate_existing()
     if db.get_bind().dialect.name == "postgresql":
         q = q.with_for_update()
     return q.first()
@@ -675,6 +681,9 @@ def list_for(db, me, *, room_id=None) -> list:
             .join(ChatMember, ChatMember.conversation_id == ChatConversation.id)
             .filter(ChatMember.user_id == me.id)
             .filter(ChatConversation.room_id.is_(None) if room_id is None else ChatConversation.room_id == room_id)
+            # The gate's internal-only rule, in the list too: a seat someone from outside still has in an
+            # internal-only channel (left by a change the room has not caught up with) lists nothing.
+            .filter(ChatConversation.internal_only.isnot(True) if _from_outside(me) else ChatConversation.id.isnot(None))
             .filter(or_(ChatMember.cleared_at.is_(None), ChatConversation.last_seq > ChatMember.cleared_seq))
             .order_by(func.coalesce(ChatConversation.last_message_at, ChatConversation.created_at).desc())
             .limit(500).all())
@@ -1138,6 +1147,8 @@ def _check_files(db, me, conv, files, passwords) -> list:
         if vault_id not in opened:
             opened[vault_id] = _open_vault(service, vault_id, me, passwords.get(str(vault_id)))
         vault = opened[vault_id]
+        if getattr(vault, "room_id", None) is not None:
+            raise ChatError(409, "Files of a secure room stay in the room.")
         if getattr(vault, "type", "standard") != "standard":
             raise ChatError(400, "Files of zero-knowledge vaults cannot be sent in a chat yet.")
         f = db.query(File).filter(File.id == file_id, File.vault_id == vault_id).first()

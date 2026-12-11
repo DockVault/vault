@@ -401,3 +401,88 @@ def delete_channel(room_id: str, channel_id: str, request: Request, current_user
     from app.core import chat
     chat.nudge([str(p) for p in people], conv_id, "members", actor=current_user.id)
     return {"deleted": True}
+
+
+# --------------------------------------------------------------------------- the room's vaults
+
+@router.get("/rooms/{room_id}/vaults")
+def list_room_vaults(room_id: str, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """The room's vaults the caller reaches: its room-wide vaults and the vaults of their channels. Their files are
+    read and added through the vault routes (/vaults/{id}/files/...), which ask the room."""
+    _ready(current_user)
+    try:
+        return {"vaults": rooms.vaults(db, current_user, room_id)}
+    except rooms.RoomError as exc:
+        _raise(exc)
+
+
+class NewRoomVault(BaseModel):
+    name: Optional[str] = Field(None, max_length=2000)
+
+
+@router.post("/rooms/{room_id}/vaults")
+def create_room_vault(room_id: str, body: NewRoomVault, request: Request,
+                      current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """A vault for everyone in the room (the room's admins)."""
+    _ready(current_user)
+    _charge(current_user, rooms.CHANGE_LIMIT)
+    try:
+        vault = rooms.create_vault(db, current_user, room_id, body.name)
+    except rooms.RoomError as exc:
+        _raise(exc)
+    _audit(db, request, current_user, "room_vault_created", resource_id=room_id,
+           details={"vault_id": str(vault.id)})
+    return {"vaults": rooms.vaults(db, current_user, room_id)}
+
+
+@router.post("/rooms/{room_id}/channels/{channel_id}/vault")
+def channel_vault(room_id: str, channel_id: str, request: Request, current_user: User = Depends(get_current_user),
+                  db: Session = Depends(get_db)):
+    """The channel's vault, made the first time someone in the channel opens its files."""
+    _ready(current_user)
+    _charge(current_user, rooms.CHANGE_LIMIT)
+    try:
+        vault, made = rooms.channel_vault(db, current_user, room_id, channel_id)
+        vault_id = vault.id
+        if made:
+            _audit(db, request, current_user, "room_vault_created", resource_id=room_id,
+                   details={"vault_id": str(vault_id), "conversation_id": str(channel_id)})
+        _room, _mine, vault = rooms.find_vault(db, current_user, room_id, vault_id)
+        return rooms._vault_dict(db, vault, rooms.vault_powers(db, current_user, vault))
+    except rooms.RoomError as exc:
+        _raise(exc)
+
+
+class RoomVaultChange(BaseModel):
+    name: Optional[str] = Field(None, max_length=2000)
+    read_only: Optional[bool] = None
+
+
+@router.patch("/rooms/{room_id}/vaults/{vault_id}")
+def change_room_vault(room_id: str, vault_id: str, body: RoomVaultChange, request: Request,
+                      current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Rename a room vault, or let people from outside view its files only (no download) or not."""
+    _ready(current_user)
+    _charge(current_user, rooms.CHANGE_LIMIT)
+    try:
+        vault = rooms.change_vault(db, current_user, room_id, vault_id, name=body.name, read_only=body.read_only)
+    except rooms.RoomError as exc:
+        _raise(exc)
+    _audit(db, request, current_user, "room_vault_changed", resource_id=room_id,
+           details={"vault_id": str(vault.id), "renamed": body.name is not None,
+                    "read_only": bool(vault.room_read_only)})
+    return {"vaults": rooms.vaults(db, current_user, room_id)}
+
+
+@router.delete("/rooms/{room_id}/vaults/{vault_id}")
+def delete_room_vault(room_id: str, vault_id: str, request: Request, current_user: User = Depends(get_current_user),
+                      db: Session = Depends(get_db)):
+    """Delete a room-wide vault and its files (the room's admins)."""
+    _ready(current_user)
+    _charge(current_user, rooms.CHANGE_LIMIT)
+    try:
+        rooms.delete_vault(db, current_user, room_id, vault_id)
+    except rooms.RoomError as exc:
+        _raise(exc)
+    _audit(db, request, current_user, "room_vault_deleted", resource_id=room_id, details={"vault_id": str(vault_id)})
+    return {"deleted": True}

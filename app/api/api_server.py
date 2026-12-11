@@ -59,6 +59,7 @@ from app.core import receiver_policy
 from app.core import storage_quota
 from app.core import account_limits
 from app.core import settings_store
+from app.core import rooms as rooms_core
 from app.core import contacts
 from app.core import file_expiry
 from app.core.admin_power import acts_as_admin, acts_as_interactive_admin, holds_admin_role, is_admin_role
@@ -1682,7 +1683,8 @@ class VaultResponse(BaseModel):
     # Zero-knowledge: the DEK epoch enc_name/enc_description were sealed under, so the client reads
     # them at the right epoch (None/absent => epoch 1). None for standard vaults.
     name_key_version: Optional[int] = None
-    owner_id: uuid.UUID
+    owner_id: Optional[uuid.UUID] = None     # none for a secure room's vault (room_id)
+    room_id: Optional[uuid.UUID] = None
     owner_username: Optional[str] = None
     has_password: bool
     expire_files_after_days: Optional[int]
@@ -4025,6 +4027,8 @@ def _vault_grant_rows(db: Session, vault, commit: bool = True) -> list:
     silently deleting somebody's contribution is never the right repair.
     """
     rows = db.query(VaultStorageGrant).filter(VaultStorageGrant.vault_id == vault.id).all()
+    if getattr(vault, "room_id", None) is not None:
+        return rows     # a secure room's vault: no owner to give storage, its limit is the room's (app/core/rooms.py)
     total = sum(int(r.granted_bytes or 0) for r in rows)
     limit = int(vault.size_limit or 0)
     if total == limit:
@@ -7980,6 +7984,10 @@ def _set_role(db, user, new_role, *, actor) -> list:
     user.role = new_role
     if old_role == getattr(new_role, "value", new_role):
         return []
+    # The secure rooms the account is in follow its role at once when it leaves or joins the people from outside:
+    # an account made external keeps no room admin role and no seat in an internal-only channel (app/core/rooms.py).
+    if RoleEnum.EXTERNAL.value in (old_role, getattr(new_role, "value", new_role)):
+        rooms_core.account_changed(db, user)
     # A passkey requirement the server's operator lifted for the account was its old role's: it ends with the
     # role (a user made an administrator is not exempt from what administrators must hold).
     from app.core import webauthn_settings
@@ -11470,7 +11478,8 @@ async def grant_device_vault_endpoint(
     # endpoint is not a vault-existence or password oracle. allow_share defaults False: a read-only
     # share is not a basis to grant SFTP sync (fail-closed), matching the interactive mint.
     vault = db.query(Vault).filter(Vault.id == body.vault_id).first()
-    if vault is None or not PermissionService(db).can_access_vault(
+    # A secure room's vault is never synced to a device: its files stay in the room (app/core/rooms.py).
+    if vault is None or getattr(vault, "room_id", None) is not None or not PermissionService(db).can_access_vault(
             current_user, vault.id, VaultPermissionEnum.READ):
         raise HTTPException(status_code=404, detail="Vault not found or not accessible")
     if getattr(vault, 'type', 'standard') == 'zero_knowledge':
@@ -18325,6 +18334,8 @@ async def create_public_link(
         raise HTTPException(status_code=404, detail="Vault not found.")
     if not PermissionService(db).can_access_vault(current_user, vault.id, VaultPermissionEnum.READ):
         raise HTTPException(status_code=403, detail="You do not have access to this vault.")
+    if getattr(vault, "room_id", None) is not None:
+        raise HTTPException(status_code=409, detail=rooms_core.STAYS_IN_ROOM)
     if getattr(vault, "type", "standard") == "zero_knowledge":
         raise HTTPException(status_code=400,
                             detail="Zero-knowledge vaults can't be exposed with a public link.")
@@ -20926,6 +20937,8 @@ async def create_share(
         raise HTTPException(status_code=404, detail="Vault not found.")
     if not PermissionService(db).can_access_vault(current_user, vault.id, VaultPermissionEnum.READ):
         raise HTTPException(status_code=403, detail="You do not have access to this vault.")
+    if getattr(vault, "room_id", None) is not None:
+        raise HTTPException(status_code=409, detail=rooms_core.STAYS_IN_ROOM)
     if getattr(vault, "type", "standard") == "zero_knowledge":
         raise HTTPException(status_code=400,
                             detail="Zero-knowledge vaults can't be shared — add the person as a member instead.")
@@ -23412,6 +23425,7 @@ async def get_vault(
             # The epoch enc_name/enc_description were sealed under (follows enc_name's visibility).
             'name_key_version': vault.name_key_version if vault.type == 'zero_knowledge' else None,
             'owner_id': vault.owner_id,
+            'room_id': getattr(vault, 'room_id', None),
             'owner_username': owner_username,
             'has_password': vault.password_hash is not None,
             'expire_files_after_days': vault.expire_files_after_days,
@@ -24311,6 +24325,8 @@ async def set_vault_storage(
 # vault, rotate key, change password) remain owner-only at their own endpoints.
 
 def _is_vault_owner_or_admin(vault, current_user) -> bool:
+    if getattr(vault, "room_id", None) is not None:
+        return False    # a secure room's vault: the room decides who reaches it (app/core/rooms.py)
     return vault.owner_id == current_user.id or acts_as_admin(current_user)
 
 
@@ -24330,7 +24346,10 @@ def _vault_member_manages(db, vault_id, user_id) -> bool:
 
 def _can_manage_vault(db, vault, current_user) -> bool:
     """True if current_user may administer this vault's membership/access:
-    a global admin, the owner, or a Manager (member with manage_permission)."""
+    a global admin, the owner, or a Manager (member with manage_permission). Nobody, for a secure room's vault:
+    its people come from the room, never from members or groups (app/core/rooms.py)."""
+    if getattr(vault, "room_id", None) is not None:
+        return False
     if _is_vault_owner_or_admin(vault, current_user):
         return True
     return _vault_member_manages(db, vault.id, current_user.id)
@@ -29099,6 +29118,8 @@ async def get_file_info(
                 require_download_scope(db, current_user, vault_id, file_id)
             except PermissionDeniedError:
                 can_download = False
+        if can_download and rooms_core.download_refused(db, current_user, vault_id):
+            can_download = False    # a secure room's vault people from outside may only view
         checksum = file.checksum_sha256 if (not is_zk and can_download) else None
 
         return {
@@ -32157,6 +32178,25 @@ END $$;""",
             "ALTER TABLE chat_conversations ADD COLUMN IF NOT EXISTS internal_only BOOLEAN",
             "CREATE INDEX IF NOT EXISTS ix_chat_conversations_room_id ON chat_conversations (room_id)",
             "ALTER TABLE chat_members ADD COLUMN IF NOT EXISTS by_role BOOLEAN",
+            # A secure room's vaults (app/core/rooms.py): no owner, the room's id, the channel's for a channel's vault.
+            # The owner stays required for every other vault: the check constraint, added once.
+            "ALTER TABLE vaults ADD COLUMN IF NOT EXISTS room_id UUID REFERENCES rooms(id) ON DELETE RESTRICT",
+            "ALTER TABLE vaults ADD COLUMN IF NOT EXISTS channel_id UUID "
+            "REFERENCES chat_conversations(id) ON DELETE RESTRICT",
+            "ALTER TABLE vaults ADD COLUMN IF NOT EXISTS room_read_only BOOLEAN",
+            "CREATE INDEX IF NOT EXISTS ix_vaults_room_id ON vaults (room_id)",
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_vault_channel ON vaults (channel_id)",
+            """DO $$ BEGIN
+                   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ck_vault_owner_or_room') THEN
+                       ALTER TABLE vaults ADD CONSTRAINT ck_vault_owner_or_room
+                           CHECK (owner_id IS NOT NULL OR room_id IS NOT NULL);
+                   END IF;
+                   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ck_vault_channel_in_room') THEN
+                       ALTER TABLE vaults ADD CONSTRAINT ck_vault_channel_in_room
+                           CHECK (channel_id IS NULL OR room_id IS NOT NULL);
+                   END IF;
+                   ALTER TABLE vaults ALTER COLUMN owner_id DROP NOT NULL;
+               END $$;""",
             # Email becomes optional. This ALTER is what makes an UPGRADED install match a fresh
             # one: create_all() only ever creates tables, so without this line the model would say
             # nullable while every existing deployment kept NOT NULL -- and creating an email-less
@@ -32188,7 +32228,8 @@ END $$;""",
                SELECT gen_random_uuid(), v.id, v.owner_id, GREATEST(COALESCE(v.size_limit, 0), 0),
                       (now() AT TIME ZONE 'utc'), (now() AT TIME ZONE 'utc')
                  FROM vaults v
-                WHERE NOT EXISTS (SELECT 1 FROM vault_storage_grants g
+                WHERE v.owner_id IS NOT NULL
+                  AND NOT EXISTS (SELECT 1 FROM vault_storage_grants g
                                    WHERE g.vault_id = v.id)""",
             # Harden vault_member_keys.key_version like dek_version: the version-aware
             # get_vault_keys read matches on key_version == epoch, so a NULL would make a row

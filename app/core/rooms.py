@@ -132,6 +132,21 @@ def _turn(db, *keys) -> None:
         settings_store.forget(db)
 
 
+def _hold(db, me, room_id, *wide):
+    """Take the room's turn (after the deployment-wide keys ``wide``), then read the room and ``me``'s place in it
+    afresh: every check a change makes is made on what holds while it holds the turn, never on what was read
+    before the wait (an object read earlier in the session is read again)."""
+    rid = _uuid(room_id)
+    _turn(db, *wide, rid)
+    db.expire_all()
+    return find(db, me, rid)
+
+
+def _hold_channel(db, me, room_id, channel_id):
+    _hold(db, me, room_id)
+    return find_channel(db, me, room_id, channel_id)
+
+
 def guest_ids(db, room_id) -> list:
     """The accounts from outside the deployment in ``room_id``."""
     from app.core.models import RoleEnum, RoomMember, User
@@ -264,8 +279,14 @@ def _writable(room) -> None:
         raise RoomError(409, READ_ONLY)
 
 
-def _need_admin(mine) -> None:
-    if mine.room_role != ADMIN:
+def _is_admin(mine, me) -> bool:
+    """An admin of the room: one of the vault's own people with the role. An account an administrator made
+    external since keeps no admin power here (account_changed takes the role away at once)."""
+    return mine.room_role == ADMIN and not is_external(me)
+
+
+def _need_admin(mine, me) -> None:
+    if not _is_admin(mine, me):
         raise RoomError(403, "Only the room's admins may do that.")
 
 
@@ -315,8 +336,8 @@ def add_allow(db, me, room_id, kind: str, value, *, confirm_public: bool = False
     """Let a domain or an address into the room (its admins). A public mail domain is refused (409) unless
     ``confirm_public``: it would let anyone in."""
     from app.core.models import RoomAllowEntry
-    room, mine = find(db, me, room_id)
-    _need_admin(mine)
+    room, mine = _hold(db, me, room_id)
+    _need_admin(mine, me)
     _writable(room)
     if kind == "domain":
         value = clean_domain(value)
@@ -326,7 +347,6 @@ def add_allow(db, me, room_id, kind: str, value, *, confirm_public: bool = False
         value = clean_address(value)
     else:
         raise RoomError(400, "An entry is a domain or an address.")
-    _turn(db, room.id)
     existing = db.query(RoomAllowEntry).filter(RoomAllowEntry.room_id == room.id, RoomAllowEntry.kind == kind,
                                                RoomAllowEntry.value == value).first()
     if existing is not None:
@@ -343,8 +363,8 @@ def remove_allow(db, me, room_id, entry_id) -> tuple:
     """Take an entry off the list (its admins). Nobody leaves by it: the answer names the people from outside who
     no longer qualify, for the admin to remove if they choose."""
     from app.core.models import RoomAllowEntry, User
-    room, mine = find(db, me, room_id)
-    _need_admin(mine)
+    room, mine = _hold(db, me, room_id)
+    _need_admin(mine, me)
     _writable(room)
     eid = _uuid(entry_id)
     entry = db.query(RoomAllowEntry).filter(RoomAllowEntry.id == eid, RoomAllowEntry.room_id == room.id).first()
@@ -384,8 +404,8 @@ def create(db, me, name):
 
 
 def rename(db, me, room_id, name):
-    room, mine = find(db, me, room_id)
-    _need_admin(mine)
+    room, mine = _hold(db, me, room_id)
+    _need_admin(mine, me)
     _writable(room)
     name = clean_name(name)
     room.enc_name = _seal(room.id, name)
@@ -396,8 +416,8 @@ def rename(db, me, room_id, name):
 def set_guest_maximum(db, me, room_id, maximum: Optional[int]):
     """The room's own guest maximum (its admins): None for the plan's, otherwise 0 up to PLAN_MAX_GUESTS_PER_ROOM.
     Lower than the guests already in it is allowed: nobody leaves, and nobody more comes in."""
-    room, mine = find(db, me, room_id)
-    _need_admin(mine)
+    room, mine = _hold(db, me, room_id)
+    _need_admin(mine, me)
     _writable(room)
     if maximum is not None:
         if isinstance(maximum, bool) or not isinstance(maximum, int) or maximum < 0:
@@ -421,7 +441,7 @@ def my_rooms(db, me) -> list:
 
 def view(db, room, mine) -> dict:
     """What a member sees of a room. Its admins and managers see the allow list (a manager invites within it)."""
-    from app.core.models import RoomMember
+    from app.core.models import RoomMember, User
     guests = len(guest_ids(db, room.id))
     out = {
         "id": str(room.id),
@@ -437,9 +457,12 @@ def view(db, room, mine) -> dict:
         "general_id": str(general.id) if (general := _general(db, room.id)) is not None else None,
         "unread": _unread(db, room.id, mine.user_id),
     }
-    if mine.room_role in (ADMIN, MANAGER):
+    viewer = db.get(User, mine.user_id)
+    inside = viewer is not None and not is_external(viewer)
+    if inside and mine.room_role in (ADMIN, MANAGER):
+        # The list names other sides' domains and addresses: the vault's own admins and managers only.
         out["allow"] = [{"id": str(e.id), "kind": e.kind, "value": e.value} for e in allow_entries(db, room.id)]
-    if mine.room_role == ADMIN:
+    if inside and mine.room_role == ADMIN:
         out["own_guest_maximum"] = room.max_guests
         out["plan_guest_maximum"] = _ceiling("plan_max_guests_per_room")
     return out
@@ -460,6 +483,7 @@ def members(db, me, room_id) -> list:
     people from outside of other sides too: everyone in a room knows who else is in it."""
     from app.core.models import RoomMember, User
     room, mine = find(db, me, room_id)
+    outside_me = is_external(me)
     rows = (db.query(RoomMember, User).join(User, User.id == RoomMember.user_id)
             .filter(RoomMember.room_id == room.id).order_by(User.username).all())
     out = []
@@ -471,10 +495,13 @@ def members(db, me, room_id) -> list:
             "role": member.room_role,
             "overseer": bool(member.overseer),
             "external": is_external(user),
-            "side": member.side,
+            # Which company someone from outside comes from: told to the vault's own people, and to people from
+            # outside of the same side, never across sides.
+            "side": member.side if (not outside_me or member.side == mine.side) else None,
             "active": bool(user.is_active),
         }
-        if mine.room_role in (ADMIN, MANAGER):
+        # Addresses: the vault's own admins and managers see everyone's; a manager from outside their own side's.
+        if mine.room_role in (ADMIN, MANAGER) and (not outside_me or (is_external(user) and member.side == mine.side)):
             item["email"] = user.email
         out.append(item)
     return out
@@ -487,26 +514,25 @@ def add_member(db, me, room_id, user_id, *, role: str = MEMBER):
     admin); managers add members. A manager from outside adds only people from outside the allow list lets in.
     A person from outside counts against the room's guest maximum and PLAN_MAX_GUESTS_TOTAL."""
     from app.core.models import RoomMember, User
-    room, mine = find(db, me, room_id)
+    room, mine = _hold(db, me, room_id, GUESTS_KEY)
     _need_manager(mine)
     _writable(room)
     if role not in ROLES:
         raise RoomError(400, "A role is admin, manager or member.")
-    if role != MEMBER and mine.room_role != ADMIN:
+    if role != MEMBER and not _is_admin(mine, me):
         raise RoomError(403, "Only the room's admins may give a role.")
     target = db.get(User, _uuid_or_400(user_id))
+    if is_external(me) and (target is None or not target.is_active or not is_external(target)
+                            or not qualifies(db, room.id, target)):
+        # A manager from outside learns nothing of an account they may not add: one answer for all of them.
+        raise RoomError(404, "No one you may add has that account.")
     if target is None or not target.is_active:
         raise RoomError(404, "No such active account.")
     outside = is_external(target)
     if outside and role == ADMIN:
         raise RoomError(403, "A room's admins are people of this vault.")
-    if is_external(me) and not outside:
-        raise RoomError(403, "A manager from outside this vault adds only people from outside it.")
     if outside and not qualifies(db, room.id, target):
         raise RoomError(403, "This room's list does not let that person in. An address counts once it is confirmed.")
-    _turn(db, *((GUESTS_KEY,) if outside else ()), room.id)
-    db.refresh(room)
-    _writable(room)
     if membership(db, room.id, target.id) is not None:
         raise RoomError(409, "That person is already in the room.")
     if outside:
@@ -527,6 +553,27 @@ def add_member(db, me, room_id, user_id, *, role: str = MEMBER):
     return member
 
 
+def account_changed(db, user) -> None:
+    """``user``'s account changed under the rooms (an administrator, or single sign-on, set its role): in the
+    caller's transaction, before its commit. An account now from outside keeps no admin role or overseer mark in any
+    room, and its seats follow (out of every internal-only channel at once); one of the vault's own again keeps the
+    room's role it has, and no side. The room's record of who changed what is the account's own audit row."""
+    from app.core.models import RoomMember
+    rows = db.query(RoomMember).filter(RoomMember.user_id == user.id).all()
+    outside = is_external(user)
+    for member in rows:
+        if outside:
+            if member.room_role == ADMIN:
+                member.room_role = MEMBER
+            member.overseer = False
+            member.side = member.side or domain_of(user.email)
+        else:
+            member.side = None
+    db.flush()
+    for member in rows:
+        _sync(db, member.room_id, user.id)
+
+
 def _uuid_or_400(value):
     try:
         return value if isinstance(value, uuid.UUID) else uuid.UUID(str(value))
@@ -538,11 +585,10 @@ def set_role(db, me, room_id, user_id, *, role: Optional[str] = None, overseer: 
     """Change a member's role or overseer mark (the room's admins). People from outside are never admins; an
     overseer is a manager; the last active admin of the deployment's own keeps the role."""
     from app.core.models import User
-    room, mine = find(db, me, room_id)
-    _need_admin(mine)
+    room, mine = _hold(db, me, room_id)
+    _need_admin(mine, me)
     _writable(room)
     target_id = _uuid_or_400(user_id)
-    _turn(db, room.id)
     member = membership(db, room.id, target_id)
     if member is None:
         raise RoomError(404, "That person is not in the room.")
@@ -574,18 +620,17 @@ def remove_member(db, me, room_id, user_id) -> tuple:
     deployment's own removes members; a manager from outside removes members from outside of their own side. The
     last active admin of the deployment's own cannot leave or be removed."""
     from app.core.models import User
-    room, mine = find(db, me, room_id)
+    room, mine = _hold(db, me, room_id)
     target_id = _uuid_or_400(user_id)
     leaving = str(target_id) == str(me.id)
     if not leaving:
         _need_manager(mine)
         _writable(room)
-    _turn(db, room.id)
     member = membership(db, room.id, target_id)
     if member is None:
         raise RoomError(404, "That person is not in the room.")
     user = db.get(User, target_id)
-    if not leaving and mine.room_role != ADMIN:
+    if not leaving and not _is_admin(mine, me):
         if member.room_role != MEMBER:
             raise RoomError(403, "Only the room's admins may remove an admin or a manager.")
         if is_external(me):
@@ -635,9 +680,9 @@ def _seat(db, conv_id, user_id):
 
 def _by_role(member, user, conv) -> bool:
     """Whether a room role puts ``user`` in channel ``conv``: a room's admins are in every channel, its overseers in
-    every one not internal-only (and nobody from outside the vault is an admin)."""
+    every one not internal-only. An account from outside holds no admin seat, whatever its row says."""
     if member.room_role == ADMIN:
-        return True
+        return not is_external(user)
     return member.room_role == MANAGER and bool(member.overseer) and not conv.internal_only
 
 
@@ -752,14 +797,13 @@ def create_channel(db, me, room_id, name, *, people=(), internal_only: bool = Fa
     An internal-only channel is made by the vault's own people only and never holds anyone from outside."""
     from app.core import chat
     from app.core.models import ChatConversation, ChatMember
-    room, mine = find(db, me, room_id)
+    room, mine = _hold(db, me, room_id)
     _need_manager(mine)
     _writable(room)
     internal_only = bool(internal_only)
     if internal_only and is_external(me):
         raise RoomError(403, "Only people of this vault make internal-only channels.")
     name = _clean_channel_name(name)
-    _turn(db, room.id)
     if db.query(ChatConversation).filter(ChatConversation.room_id == room.id).count() >= MAX_CHANNELS:
         raise RoomError(409, f"A room holds at most {MAX_CHANNELS} channels.")
     chosen = _room_people(db, room.id, people)
@@ -793,11 +837,11 @@ def change_channel(db, me, room_id, channel_id, *, name=None, internal_only=None
     is in it)."""
     from app.core import chat
     from app.core.models import ChatMember, User
-    room, mine, conv = find_channel(db, me, room_id, channel_id)
+    room, mine, conv = _hold_channel(db, me, room_id, channel_id)
     _need_manager(mine)
     _writable(room)
     _need_seat(db, conv, me)
-    if conv.channel == GENERAL and mine.room_role != ADMIN:
+    if conv.channel == GENERAL and not _is_admin(mine, me):
         raise RoomError(403, "Only the room's admins change General.")
     flip = internal_only is not None and bool(internal_only) != bool(conv.internal_only)
     if flip and is_external(me):
@@ -805,7 +849,6 @@ def change_channel(db, me, room_id, channel_id, *, name=None, internal_only=None
     if flip and conv.channel == GENERAL:
         raise RoomError(409, "General holds everyone in the room; it cannot be internal-only.")
     name = _clean_channel_name(name) if name is not None else None
-    _turn(db, room.id)
     conv = chat._lock(db, conv.id)
     if flip and internal_only:
         outside = (db.query(ChatMember.user_id).join(User, User.id == ChatMember.user_id)
@@ -833,13 +876,12 @@ def add_to_channel(db, me, room_id, channel_id, people) -> list:
     vault joins an internal-only channel. Returns the ids added."""
     from app.core import chat
     from app.core.models import ChatMember
-    room, mine, conv = find_channel(db, me, room_id, channel_id)
+    room, mine, conv = _hold_channel(db, me, room_id, channel_id)
     _need_manager(mine)
     _writable(room)
     _need_seat(db, conv, me)
     if conv.channel == GENERAL:
         raise RoomError(409, "Everyone in the room is in General.")
-    _turn(db, room.id)
     conv = chat._lock(db, conv.id)
     chosen = _room_people(db, room.id, people)
     if not chosen:
@@ -870,16 +912,16 @@ def remove_from_channel(db, me, room_id, channel_id, user_id) -> bool:
     in. Returns whether ``me`` left."""
     from app.core import chat
     from app.core.models import User
-    room, mine, conv = find_channel(db, me, room_id, channel_id)
+    room, mine, conv = _hold_channel(db, me, room_id, channel_id)
     target_id = _uuid_or_400(user_id)
     leaving = str(target_id) == str(me.id)
-    _writable(room)
+    if not leaving:
+        _writable(room)     # leaving a channel stays open in a closed room, as leaving the room does
     _need_seat(db, conv, me)
     if conv.channel == GENERAL:
         raise RoomError(409, "Everyone in the room is in General; leave the room instead.")
     if not leaving:
         _need_manager(mine)
-    _turn(db, room.id)
     conv = chat._lock(db, conv.id)
     seat = _seat(db, conv.id, target_id)
     if seat is None:
@@ -901,12 +943,16 @@ def remove_from_channel(db, me, room_id, channel_id, user_id) -> bool:
 
 def delete_channel(db, me, room_id, channel_id) -> None:
     """Delete a private channel and what was written in it (the room's admins). General stays while the room does."""
-    room, mine, conv = find_channel(db, me, room_id, channel_id)
-    _need_admin(mine)
+    room, mine, conv = _hold_channel(db, me, room_id, channel_id)
+    _need_admin(mine, me)
     _writable(room)
     if conv.channel == GENERAL:
         raise RoomError(409, "General stays while the room does.")
-    _turn(db, room.id)
+    from app.core.models import Vault
+    files = db.query(Vault).filter(Vault.channel_id == conv.id).first()
+    if files is not None:
+        _delete_vault(db, me, files)    # the channel's files go with it (a legal hold refuses, as for any vault)
+    conv = db.get(type(conv), conv.id)
     db.delete(conv)
     db.commit()
 
@@ -914,3 +960,186 @@ def delete_channel(db, me, room_id, channel_id) -> None:
 def channel_member_ids(db, conv_id) -> list:
     from app.core import chat
     return chat.member_ids(db, conv_id)
+
+
+# --------------------------------------------------------------------------- the room's vaults
+#
+# A room keeps its files in vaults of its own: vaults with the room's id and no owner (vaults.owner_id is NULL only
+# for them; a check constraint keeps every other vault owned). A room-wide vault reaches everyone in the room; a
+# channel's vault (vaults.channel_id) reaches the channel's people only, so an internal-only channel's files never
+# reach anyone from outside. What each may do comes from the room (vault_powers), asked in the vault access check
+# (app/core/authorization.py): never from vault members, groups or shares, which a room vault does not take.
+
+ROOM_VAULT_NAME = "Room files"
+CHANNEL_VAULT_NAME = "Channel files"
+MAX_ROOM_VAULTS = 20
+VAULT_NOT_FOUND = "Vault not found."
+STAYS_IN_ROOM = "Files of a secure room stay in the room."
+PREVIEW_ONLY = "Files of this room's vault can be viewed here but not downloaded."
+
+
+def is_room_vault(vault) -> bool:
+    return vault is not None and getattr(vault, "room_id", None) is not None
+
+
+def vault_powers(db, user, vault) -> Optional[dict]:
+    """What ``user`` may do in the room vault ``vault``, as the vault access check answers it, or None: nothing.
+
+    Someone in the room reads its room-wide vaults, and a channel's vault when they are in the channel (never an
+    internal-only one from outside). While the room is open they add files, and its admins and managers delete
+    them; a closed room's vaults are read only. Nobody manages a room vault's access: the room decides it. A vault
+    marked read-only lets people from outside view its files but not download or add any (``download`` False)."""
+    from app.core.models import ChatConversation, Room
+    if not is_room_vault(vault) or refusal(user):
+        return None
+    member = membership(db, vault.room_id, user.id)
+    room = db.get(Room, vault.room_id)
+    if member is None or room is None:
+        return None
+    outside = is_external(user)
+    if vault.channel_id is not None:
+        conv = db.get(ChatConversation, vault.channel_id)
+        if conv is None or conv.room_id != room.id or (conv.internal_only and outside):
+            return None
+        if _seat(db, conv.id, user.id) is None:
+            return None
+    preview_only = bool(vault.room_read_only) and outside
+    writable = room.state == ACTIVE and not preview_only
+    return {"read": True, "write": writable, "delete": writable and member.room_role in (ADMIN, MANAGER),
+            "manage": False, "download": not preview_only}
+
+
+def download_refused(db, user, vault_id) -> bool:
+    """True when ``vault_id`` is a room vault ``user`` may view but not download from (read-only, from outside)."""
+    from app.core.models import Vault
+    vault = db.get(Vault, vault_id) if vault_id is not None else None
+    if not is_room_vault(vault):
+        return False
+    powers = vault_powers(db, user, vault)
+    return powers is None or not powers.get("download", False)
+
+
+def stands_in_for_file_groups(db, user, vault_id) -> bool:
+    """Whether the room stands in for the file permission groups ``user`` would need on ``vault_id``: someone from
+    outside holds none of those groups, and in a room vault they reach the room is what decides (vault_powers)."""
+    from app.core.models import Vault
+    if not is_external(user) or vault_id is None:
+        return False
+    try:
+        vault = db.get(Vault, uuid.UUID(str(vault_id)))
+    except (ValueError, TypeError):
+        return False
+    return is_room_vault(vault) and vault_powers(db, user, vault) is not None
+
+
+def _vault_size() -> int:
+    from app.core.config import settings
+    gib = max(1, int(getattr(settings, "plan_room_vault_size_gb", 10) or 10))
+    return gib * 1024 ** 3
+
+
+def _make_vault(db, room, *, channel_id=None, name):
+    from app.core.authorization import PermissionService
+    from app.services.vault_service import VaultService
+    return VaultService(db, PermissionService(db)).create_vault(
+        name, None, room_id=room.id, channel_id=channel_id, size_limit=_vault_size())
+
+
+def _vault_dict(db, vault, powers) -> dict:
+    return {"id": str(vault.id), "name": vault.name, "channel_id": str(vault.channel_id) if vault.channel_id else None,
+            "read_only": bool(vault.room_read_only), "files": int(vault.file_count or 0),
+            "size_bytes": int(vault.total_size_bytes or 0), "size_limit": int(vault.size_limit or 0),
+            "can_add": bool(powers["write"]), "can_download": bool(powers["download"]),
+            "can_delete_files": bool(powers["delete"])}
+
+
+def vaults(db, me, room_id) -> list:
+    """The room's vaults ``me`` reaches: the room-wide ones, then their channels' (oldest first)."""
+    from app.core.models import Vault
+    room, _mine = find(db, me, room_id)
+    out = []
+    rows = (db.query(Vault).filter(Vault.room_id == room.id, Vault.is_active.is_(True))
+            .order_by(Vault.channel_id.isnot(None), Vault.created_at, Vault.id).all())
+    for vault in rows:
+        powers = vault_powers(db, me, vault)
+        if powers is not None:
+            out.append(_vault_dict(db, vault, powers))
+    return out
+
+
+def find_vault(db, me, room_id, vault_id):
+    """``(room, my membership, vault)`` for a vault of the room ``me`` reaches; not found otherwise."""
+    from app.core.models import Vault
+    room, mine = find(db, me, room_id)
+    try:
+        vid = _uuid(vault_id)
+    except RoomError:
+        raise RoomError(404, VAULT_NOT_FOUND)
+    vault = db.query(Vault).filter(Vault.id == vid, Vault.room_id == room.id, Vault.is_active.is_(True)).first()
+    if vault is None or vault_powers(db, me, vault) is None:
+        raise RoomError(404, VAULT_NOT_FOUND)
+    return room, mine, vault
+
+
+def create_vault(db, me, room_id, name=None):
+    """A room-wide vault (the room's admins), up to MAX_ROOM_VAULTS of them."""
+    from app.core.models import Vault
+    room, mine = _hold(db, me, room_id)
+    _need_admin(mine, me)
+    _writable(room)
+    title = clean_name(name) if name else ROOM_VAULT_NAME
+    count = (db.query(Vault).filter(Vault.room_id == room.id, Vault.channel_id.is_(None)).count())
+    if count >= MAX_ROOM_VAULTS:
+        raise RoomError(409, f"A room has at most {MAX_ROOM_VAULTS} vaults of its own.")
+    return _make_vault(db, room, name=title)
+
+
+def channel_vault(db, me, room_id, channel_id):
+    """``(vault, made)``: the channel's vault, made the first time someone in the channel asks for it (an open
+    room only)."""
+    from app.core.models import Vault
+    room, _mine, conv = _hold_channel(db, me, room_id, channel_id)
+    existing = db.query(Vault).filter(Vault.channel_id == conv.id).first()
+    if existing is not None:
+        return existing, False
+    _writable(room)
+    return _make_vault(db, room, channel_id=conv.id, name=CHANNEL_VAULT_NAME), True
+
+
+def change_vault(db, me, room_id, vault_id, *, name=None, read_only=None):
+    """Rename a room vault (its admins and managers) or mark it read-only for people from outside or not (the
+    vault's own admins and managers: someone from outside does not decide what people from outside may take)."""
+    from app.core.models import Vault
+    _hold(db, me, room_id)
+    room, mine, vault = find_vault(db, me, room_id, vault_id)
+    _need_manager(mine)
+    _writable(room)
+    if read_only is not None and is_external(me):
+        raise RoomError(403, "Only this vault's own people decide what people from outside may download.")
+    title = clean_name(name) if name is not None else None
+    vault = db.query(Vault).filter(Vault.id == vault.id).with_for_update().first()
+    if title is not None:
+        from app.services.vault_service import _seal_vault_name
+        _seal_vault_name(vault, title)
+    if read_only is not None:
+        vault.room_read_only = bool(read_only)
+    db.commit()
+    db.refresh(vault)
+    return vault
+
+
+def _delete_vault(db, me, vault) -> None:
+    from app.core.authorization import PermissionService
+    from app.services.vault_service import VaultService
+    VaultService(db, PermissionService(db)).delete_vault(vault.id, me, for_room=True)
+
+
+def delete_vault(db, me, room_id, vault_id) -> None:
+    """Delete a room-wide vault and its files (the room's admins). A channel's vault goes with its channel."""
+    _hold(db, me, room_id)
+    room, mine, vault = find_vault(db, me, room_id, vault_id)
+    _need_admin(mine, me)
+    _writable(room)
+    if vault.channel_id is not None:
+        raise RoomError(409, "A channel's files go with the channel.")
+    _delete_vault(db, me, vault)

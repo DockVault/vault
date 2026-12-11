@@ -270,6 +270,10 @@ class PermissionService:
         if not vault:
             return None
 
+        if getattr(vault, 'room_id', None) is not None:
+            # A secure room's vault: the room decides, and nothing else (no member rows, groups or shares).
+            return self._room_vault_permission(user, vault)
+
         if vault.owner_id == user.id:
             # Owner has all permissions, including management.
             return {
@@ -349,6 +353,8 @@ class PermissionService:
             vault = vaults.get(vid)
             if vault is None:
                 out[vid] = None
+            elif getattr(vault, 'room_id', None) is not None:
+                out[vid] = self._room_vault_permission(user, vault)
             elif vault.owner_id == user.id:
                 out[vid] = {'read': True, 'write': True, 'delete': True, 'manage': True}
             elif vid in memberships:
@@ -364,6 +370,14 @@ class PermissionService:
             else:
                 out[vid] = None
         return out
+
+    def _room_vault_permission(self, user: User, vault: Vault) -> Optional[dict]:
+        """What the room gives ``user`` in its vault (app/core/rooms.py, vault_powers), or None. Never to a temporary
+        credential's session or over SFTP: a room's files are reached in the web app, signed in as oneself."""
+        if getattr(user, '_is_temp_session', False) or getattr(user, '_via_sftp', False):
+            return None
+        from app.core import rooms
+        return rooms.vault_powers(self.db, user, vault)
 
     def _share_vault_permission(self, user: User, vault: Vault) -> Optional[dict]:
         """READ-ONLY vault access granted by an active share claim, or None.

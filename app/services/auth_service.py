@@ -1243,7 +1243,9 @@ class AuthService:
                 if is_delegated and parent_vault_mode == 'selected' and vid not in parent_ids:
                     continue
                 vault = self.db.query(Vault).filter(Vault.id == vault_uuid).first()
-                if vault is None:
+                # A secure room's vault is never in a temporary credential: its files are reached in the web app,
+                # signed in as oneself (app/core/rooms.py). Skipped like a vault that does not exist.
+                if vault is None or getattr(vault, 'room_id', None) is not None:
                     continue
                 # Membership pre-check: the owning account must be able to READ this vault. A vault
                 # the account cannot read is SKIPPED — treated exactly like a nonexistent id above —

@@ -195,6 +195,8 @@ ZK_ORPHAN_GRACE_SECONDS = 300
 
 
 def _is_owner_or_admin(vault: Vault, user: User) -> bool:
+    if getattr(vault, "room_id", None) is not None:
+        return False    # a secure room's vault: the room decides (app/core/rooms.py)
     return str(vault.owner_id) == str(user.id) or acts_as_admin(user)
 
 
@@ -219,7 +221,9 @@ def _is_member(db: Session, vault: Vault, user_id) -> bool:
 def _can_manage_vault(db: Session, vault: Vault, user: User) -> bool:
     """Owner, global admin, or a Manager (member with manage_permission). Mirrors
     api_server._can_manage_vault so the security-critical rekey is gated no weaker
-    than a plain permission change on /vaults."""
+    than a plain permission change on /vaults. Nobody, for a secure room's vault."""
+    if getattr(vault, "room_id", None) is not None:
+        return False
     if _is_owner_or_admin(vault, user):
         return True
     row = _member_row(db, vault.id, user.id)

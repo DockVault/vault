@@ -1229,6 +1229,8 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
                     setattr(user, attr, getattr(src, attr))
         else:
             user._is_temp_session = False
+        # Over SFTP: a secure room's vaults are never reached here (app/core/authorization.py).
+        user._via_sftp = True
         # Org policy (require temp cred for SFTP) re-evaluated per op, not just at auth entry:
         # if the user's group(s) now mandate a temp credential and this is a DIRECT (non-temp)
         # session, cut it on the next op — so adding a user to a require-temp-cred group takes
@@ -2525,6 +2527,8 @@ class SFTPServer(paramiko.ServerInterface):
                         )
 
                         self.user = user
+
+                        self.user._via_sftp = True  # a secure room's vaults: never over SFTP
                         self.user_id = user.id  # capture while the session is open
                         self.session_token = session_token
 
@@ -2565,6 +2569,8 @@ class SFTPServer(paramiko.ServerInterface):
                             return paramiko.AUTH_FAILED
 
                         self.user = user
+
+                        self.user._via_sftp = True  # a secure room's vaults: never over SFTP
                         self.user_id = user.id  # capture while the session is open
                         self.session_token = session_token
 
@@ -2658,6 +2664,7 @@ class SFTPServer(paramiko.ServerInterface):
                     return paramiko.AUTH_FAILED
                 # Validated. Defer session creation + audit to post-auth.
                 self.user = user
+                self.user._via_sftp = True  # a secure room's vaults: never over SFTP
                 self.user_id = user.id
                 self._key_id = matched.id
                 _sftp_key_clear(self.client_address, username)  # healthy client — reset its counter

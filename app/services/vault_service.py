@@ -653,7 +653,7 @@ class VaultService:
     def create_vault(
         self,
         name: Optional[str],
-        owner: User,
+        owner: Optional[User],
         description: Optional[str] = None,
         password: Optional[str] = None,
         expire_files_after_days: Optional[int] = None,
@@ -665,6 +665,8 @@ class VaultService:
         name_key_version: Optional[int] = None,
         recheck=None,
         with_vault=None,
+        room_id: Optional[uuid.UUID] = None,
+        channel_id: Optional[uuid.UUID] = None,
     ) -> Vault:
         """
         Create a new vault.
@@ -695,6 +697,11 @@ class VaultService:
         from app.core.config import settings
         import json
 
+        # A vault has an owner, or is a secure room's (room_id; app/core/rooms.py), and then has none, Standard.
+        if (owner is None) == (room_id is None) or (room_id is not None and (vault_type != 'standard' or password)):
+            raise ValueError("a vault has an owner, or is a room's Standard vault without a password")
+        if channel_id is not None and room_id is None:
+            raise ValueError("a channel's vault is a room's")
         # A new vault counts its file expiry in days (the column's default unit).
         file_expiry.check_not_too_long(expire_files_after_days, 'days')
 
@@ -728,7 +735,9 @@ class VaultService:
             id=vault_id or uuid.uuid4(),
             name=name,
             description=description,
-            owner_id=owner.id,
+            owner_id=owner.id if owner is not None else None,
+            room_id=room_id,
+            channel_id=channel_id,
             password_hash=password_hash,
             type=vault_type,
             expire_files_after_days=expire_files_after_days,
@@ -1178,7 +1187,7 @@ class VaultService:
             return file_expiry.clear_vault_deadlines(self.db, vault.id)
         return 0
     
-    def delete_vault(self, vault_id: uuid.UUID, user: User):
+    def delete_vault(self, vault_id: uuid.UUID, user: User, *, for_room: bool = False):
         """
         Delete a vault and all its contents: its rows (delete_vault_rows), then its directory through the
         gate (_destroy_vault_dir). The delete route does the two apart, so that the directory's removal
@@ -1205,7 +1214,12 @@ class VaultService:
         # admin special-case, so a non-member admin is already blocked upstream; this admin arm
         # covers an admin who is a member. Fails closed.
         from app.core.admin_power import acts_as_admin
-        if vault.owner_id != user.id and not acts_as_admin(user):
+        if getattr(vault, 'room_id', None) is not None:
+            # A secure room's vault is deleted by its room (app/core/rooms.py), which asked who may.
+            if not for_room:
+                from app.core.authorization import PermissionDeniedError
+                raise PermissionDeniedError("A secure room's vault is deleted from its room.")
+        elif vault.owner_id != user.id and not acts_as_admin(user):
             from app.core.authorization import PermissionDeniedError
             raise PermissionDeniedError("Only the vault owner or an admin can delete this vault")
         
@@ -2302,6 +2316,14 @@ class VaultService:
             else:
                 require_download_scope(self.db, user, file.vault_id, file_id)
 
+        # A secure room's vault marked read-only: people from outside view its files but take none away (a preview
+        # only; every download, copy, chat send and SFTP read comes through here with view_only_ok False).
+        if not view_only_ok:
+            from app.core import rooms
+            if rooms.download_refused(self.db, user, file.vault_id):
+                from app.core.authorization import PermissionDeniedError
+                raise PermissionDeniedError(rooms.PREVIEW_ONLY)
+
         # Check file password if set, under the vault password's attempt limit
         if file.password_hash:
             self._check_own_password("file", file, user, file_password)
@@ -3099,6 +3121,14 @@ class VaultService:
         already resolved vaults and checked ZK and the destination folder.
         """
         import hashlib
+        # A secure room's files stay in the room: copied or moved only between vaults of the same room. Bringing a
+        # file into a room is allowed (the person chose to put it there).
+        src_room = self.db.query(Vault.room_id).filter(Vault.id == source_file.vault_id).scalar()
+        dest_room = self.db.query(Vault.room_id).filter(Vault.id == dest_vault_id).scalar()
+        if src_room is not None and src_room != dest_room:
+            from app.core import rooms
+            from app.core.authorization import PermissionDeniedError
+            raise PermissionDeniedError(rooms.STAYS_IN_ROOM)
         # Quota: the destination gains a full copy of the bytes, so enforce the SAME two limits every
         # upload path does — the per-vault size_limit AND the deployment-wide stored-bytes cap. Doing
         # it here covers every re-encrypt caller (file copy, cross-vault move, recursive folder copy),

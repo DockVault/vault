@@ -870,7 +870,15 @@ class Vault(Base):
     name_key_version = Column(Integer, nullable=True)
     description = Column(Text, nullable=True)
 
-    owner_id = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='CASCADE'), nullable=False)
+    # The owner. Empty only for a secure room's vault (room_id), whose people and powers come from the room
+    # (app/core/rooms.py, vault_powers); the check constraint below keeps every other vault owned.
+    owner_id = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='CASCADE'), nullable=True)
+    # A secure room's vault: the room, and the channel when the vault is a channel's (its people only). RESTRICT, so
+    # a room or a channel is never deleted from under its vault: the room deletes the vault first.
+    room_id = Column(UUID(as_uuid=True), ForeignKey('rooms.id', ondelete='RESTRICT'), nullable=True, index=True)
+    channel_id = Column(UUID(as_uuid=True), ForeignKey('chat_conversations.id', ondelete='RESTRICT'), nullable=True)
+    # A room vault's people from outside view its files but do not download or add any (NULL: they may).
+    room_read_only = Column(Boolean, nullable=True)
     
     # Password protection (hashed)
     password_hash = Column(String(255), nullable=True)
@@ -963,6 +971,9 @@ class Vault(Base):
     __table_args__ = (
         Index('idx_vault_owner', 'owner_id'),
         Index('idx_vault_name', 'name'),
+        CheckConstraint('owner_id IS NOT NULL OR room_id IS NOT NULL', name='ck_vault_owner_or_room'),
+        CheckConstraint('channel_id IS NULL OR room_id IS NOT NULL', name='ck_vault_channel_in_room'),
+        UniqueConstraint('channel_id', name='uq_vault_channel'),
     )
 
 

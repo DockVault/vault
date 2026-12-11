@@ -175,8 +175,18 @@ def endpoint_permission_denial(db, current_user, group_name: str, kwargs=None) -
         return None
 
     if not holds_groups(db, current_user, group_name):
+        # Someone from outside holds no group; in a secure room's vault they reach, the room decides instead.
+        if group_name in ROOM_FILE_GROUPS and kwargs.get("vault_id") is not None:
+            from app.core import rooms
+            if rooms.stands_in_for_file_groups(db, current_user, kwargs.get("vault_id")):
+                return None
         return "missing_required_group"
     return None
+
+
+# The file groups a secure room stands in for, for someone from outside in one of its vaults (rooms.vault_powers then
+# says what they may do there): viewing the vault and its files, downloading, adding, deleting, and folders.
+ROOM_FILE_GROUPS = frozenset({"VAULT_VIEW", "FILE_VIEW", "FILE_DOWNLOAD", "FILE_UPLOAD", "FILE_DELETE", "FOLDER_MANAGE"})
 
 
 def _ordered_with_dependencies(group_names: List[str]) -> List[str]:

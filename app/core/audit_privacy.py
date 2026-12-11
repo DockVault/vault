@@ -293,6 +293,8 @@ _IDENTIFIER_KEYS = (
     # a room's channel: its conversation's id, whether it is internal-only (and was), whether it was renamed, and
     # whether the person taken out of it left by themselves
     "conversation_id", "internal_only", "was_internal_only", "renamed", "left",
+    # a room vault marked view-only for people from outside, or not
+    "read_only",
 )
 
 DETAIL_KEYS: Dict[str, str] = {key: IDENTIFIER for key in _IDENTIFIER_KEYS}
