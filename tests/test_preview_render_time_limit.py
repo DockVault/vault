@@ -452,10 +452,10 @@ def test_renders_run_at_once_one_for_each_cpu_the_server_may_use(tmp_path, monke
 
 # --------------------------------------------------------------------------- the vault's route
 
-def _vault_preview(monkeypatch, content: bytes, name: str):
-    """The vault's preview route, driven offline: every check passes, the file is ``content``. Returns its answer (an
-    HTTPException when it refuses), the actions it audited, the admission gate's statistics after, and how many times
-    the event loop ticked meanwhile."""
+def _vault_preview(monkeypatch, content: bytes, name: str, mime_type: str = "text/markdown"):
+    """The vault's preview route, driven offline: every check passes, the file is ``content``, stored as
+    ``mime_type``. Returns its answer (an HTTPException when it refuses), the actions it audited, the admission gate's
+    statistics after, and how many times the event loop ticked meanwhile."""
     from _async_run import run_coroutine
     from _bare_api_env import set_bare_api_env
     set_bare_api_env()
@@ -476,7 +476,7 @@ def _vault_preview(monkeypatch, content: bytes, name: str):
             return self
 
         def first(self):
-            return SimpleNamespace(id=uuid.uuid4(), size_bytes=len(content), original_name=name)
+            return SimpleNamespace(id=uuid.uuid4(), size_bytes=len(content), original_name=name, mime_type=mime_type)
 
         def commit(self):
             pass
@@ -492,7 +492,7 @@ def _vault_preview(monkeypatch, content: bytes, name: str):
             return SimpleNamespace(type="standard")
 
         def download_file(self, *a, **k):
-            return content, name, "text/markdown"
+            return content, name, mime_type
 
     monkeypatch.setattr(S, "transfer_admission", gate)
     monkeypatch.setattr(S, "PermissionService", lambda db: object())

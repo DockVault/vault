@@ -28756,6 +28756,14 @@ async def get_file_info(
 _MAX_PREVIEW_RENDER_BYTES = 2 * 1024 * 1024
 
 
+def _never_rendered_as_text(media_type: Optional[str]) -> bool:
+    """Whether a file's stored type says its bytes are never text, whatever its name: a WebAssembly module, a web
+    bundle, any multipart type. The web page's file preview keeps the same list (_previewNeverText in
+    static/js/app.js) and shows no preview of such a file, so it is not rendered here either."""
+    essence = (media_type or "").split(";")[0].strip().lower()
+    return essence in ("application/wasm", "application/webbundle") or essence.startswith("multipart/")
+
+
 @app.get("/vaults/{vault_id}/files/{file_id}/preview-render")
 @require_endpoint_permission("FILE_DOWNLOAD")
 @require_vault_cap("file.download")
@@ -28792,7 +28800,11 @@ async def preview_render_file(
     (app/core/preview_render.py)."""
     import asyncio
 
-    from app.core.preview_render import PreviewNotAvailable, render_preview_document_within_limit
+    from app.core.preview_render import (
+        PREVIEW_NOT_AVAILABLE,
+        PreviewNotAvailable,
+        render_preview_document_within_limit,
+    )
 
     permission_service = PermissionService(db)
     vault_service = VaultService(db, permission_service)
@@ -28821,6 +28833,8 @@ async def preview_render_file(
             if (record.size_bytes or 0) > _MAX_PREVIEW_RENDER_BYTES:
                 raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
                                     detail="File is too large to render inline; download it to view it.")
+            if _never_rendered_as_text(record.mime_type):
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=PREVIEW_NOT_AVAILABLE)
             return record
 
         _the_file()
