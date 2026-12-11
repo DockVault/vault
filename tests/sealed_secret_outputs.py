@@ -15,7 +15,8 @@ before at-rest sealing) or ``decrypt_secret_strict`` (which refuses such a value
 
 The file ``tests/fixtures/crypto/sealed-secret-outputs/sealed-secret-outputs.json`` holds what the functions
 answered when it was captured; ``tests/test_sealed_secret_outputs.py`` runs ``capture()`` again and requires the
-same answers. A reader that is given the purpose of the place it reads must give each of these values the same
+same answers, except for the values in ``LIBRARY_DECIDES``, which must be answered as the installed cryptography
+reads them. A reader that is given the purpose of the place it reads must give each of these values the same
 answer for every purpose.
 
 Values that are of the AES-256-GCM format are captured apart (``this_format``): today they are answered as legacy
@@ -31,6 +32,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import copy
 import hashlib
 import inspect
 import json
@@ -39,7 +41,7 @@ import types
 from pathlib import Path
 from unittest import mock
 
-from cryptography.fernet import Fernet
+from cryptography.fernet import Fernet, InvalidToken
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE_DIR = ROOT / "tests" / "fixtures" / "crypto" / "sealed-secret-outputs"
@@ -127,6 +129,31 @@ def fernet_values() -> dict:
         "fernet-standard-alphabet": good.replace("-", "+").replace("_", "/"),
         "fernet-non-ascii-appended": good + "é",
     }
+
+
+# Two values whose reading the library decides, and decides differently from one release to the next: a token in
+# the standard base64 alphabet opens under cryptography 50 and is refused under 51, and a token whose padding is gone
+# is refused under 50 and opens under 51. Both readers hand them to Fernet unchanged, so each is expected to answer as
+# the installed library reads it (expected_reader); every other value is held to the answer the file records.
+LIBRARY_DECIDES = ("fernet-padding-removed", "fernet-standard-alphabet")
+REFUSED = {"raises": "ValueError", "message": "not a value sealed by this deployment"}
+
+
+def library_answers(value: str) -> dict:
+    """Both readers' answers for ``value`` when they hand it unchanged to the installed library's Fernet under KEY."""
+    try:
+        text = Fernet(KEY.encode("ascii")).decrypt(value.encode("ascii")).decode("utf-8")
+    except (InvalidToken, ValueError, UnicodeDecodeError):
+        return {"lenient": {"returns_input": True}, "strict": dict(REFUSED)}
+    return {"lenient": {"returns": pieces(text)}, "strict": {"returns": pieces(text)}}
+
+
+def expected_reader(frozen_reader: dict, answers=library_answers) -> dict:
+    """The reader answers the file records, with each value in LIBRARY_DECIDES answered as ``answers`` gives it."""
+    out = copy.deepcopy(frozen_reader)
+    for name in LIBRARY_DECIDES:
+        out[name].update(answers(joined(out[name]["value"])))
+    return out
 
 
 def plaintext_values() -> dict:

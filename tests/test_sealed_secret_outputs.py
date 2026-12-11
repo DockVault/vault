@@ -4,7 +4,8 @@
 ``app/core/security.py`` over fixed public inputs. The fixture beside it holds what they answered at the commit it
 names, before a second format was read. Any later version must give the same answers: the same Fernet tokens from
 the writer, byte for byte, and from both readers the same text or the same refusal, with the same class and
-message, for every Fernet token and every value that is not of the AES-256-GCM format.
+message, for every Fernet token and every value that is not of the AES-256-GCM format. The two values whose
+reading cryptography itself changed between releases are answered as the installed library reads them.
 """
 
 from __future__ import annotations
@@ -46,6 +47,13 @@ def _differences(expected, actual, where="outputs") -> list:
     return [] if expected == actual else [f"{where}: was {expected!r}, is {actual!r}"]
 
 
+def _reader_differences(frozen_reader, now_reader, answers=outputs.library_answers) -> list:
+    """What the readers answer now that differs from the file, a value the library decides taken as ``answers``
+    reads it."""
+    expected = outputs.expected_reader(frozen_reader, answers)
+    return _differences(expected, now_reader, "reader")
+
+
 def test_the_manifest_pins_the_captured_file():
     manifest = json.loads((outputs.FIXTURE_DIR / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["test_only"] is True and manifest["notice"] == outputs.NOTICE
@@ -71,7 +79,10 @@ def test_the_file_is_ascii_with_short_lines():
 
 @pytest.mark.parametrize("section", ["writer", "reader"])
 def test_the_functions_answer_as_they_did_when_captured(frozen, now, section):
-    found = _differences(frozen["outputs"][section], now[section], section)
+    if section == "reader":
+        found = _reader_differences(frozen["outputs"]["reader"], now["reader"])
+    else:
+        found = _differences(frozen["outputs"][section], now[section], section)
     assert not found, "the sealed-secret functions no longer write or answer what they did:\n" + "\n".join(found[:40])
 
 
@@ -107,6 +118,68 @@ def test_holding_the_writer_changes_its_time_and_iv_and_nothing_else():
     assert held.encrypt(b"x") == fernet._encrypt_from_parts(b"x", outputs.TIME, outputs.IV)
     assert held.encrypt(b"x") == held.encrypt(b"x")
     assert held.decrypt(fernet.encrypt(b"x")) == b"x"
+
+
+def test_the_values_the_library_decides_are_fernet_values_the_file_reads_one_way_or_the_other(frozen):
+    """Each is one of the file's Fernet values, made from the token that opens, and the file records for it one of
+    the two answers a library gives: that token's text from both readers, or the refusal."""
+    reader = frozen["outputs"]["reader"]
+    opened = reader["fernet"]["lenient"]
+    assert opened == reader["fernet"]["strict"] == {"returns": ["DOCKVAULT-TEST-ONLY-SMTP"]}
+    assert len(set(outputs.LIBRARY_DECIDES)) == len(outputs.LIBRARY_DECIDES) == 2
+    for name in outputs.LIBRARY_DECIDES:
+        assert name in outputs.fernet_values() and name in reader, name
+        assert (reader[name]["lenient"], reader[name]["strict"]) in (
+            ({"returns_input": True}, outputs.REFUSED), (opened, opened)), name
+
+
+def test_only_the_values_the_library_decides_take_the_librarys_answer(frozen):
+    """expected_reader changes the answers of exactly the values in LIBRARY_DECIDES, to what the library says, and
+    leaves the file's own answers as they are."""
+    reader = frozen["outputs"]["reader"]
+    before = json.dumps(reader, sort_keys=True)
+    said = {"lenient": {"said": "lenient"}, "strict": {"said": "strict"}}
+    expected = outputs.expected_reader(reader, answers=lambda value: said)
+    assert {name for name in reader if expected[name] != reader[name]} == set(outputs.LIBRARY_DECIDES)
+    for name in outputs.LIBRARY_DECIDES:
+        assert expected[name] == {"value": reader[name]["value"], **said}
+    assert json.dumps(reader, sort_keys=True) == before
+
+
+def test_a_library_that_reads_the_two_values_the_other_way_is_not_taken_for_a_change_in_the_readers(frozen):
+    """Under a library that reads each value in LIBRARY_DECIDES the other way from the one that captured the file,
+    readers that follow it answer as expected, and readers that kept the file's answers for those two do not."""
+    reader = frozen["outputs"]["reader"]
+    opened = reader["fernet"]["lenient"]
+    by_value = {outputs.joined(reader[name]["value"]): name for name in outputs.LIBRARY_DECIDES}
+
+    def the_other_way(value):
+        if reader[by_value[value]]["lenient"] == {"returns_input": True}:
+            return {"lenient": opened, "strict": opened}
+        return {"lenient": {"returns_input": True}, "strict": dict(outputs.REFUSED)}
+
+    following = {name: dict(answer) for name, answer in reader.items()}
+    for value, name in by_value.items():
+        following[name].update(the_other_way(value))
+    assert _reader_differences(reader, following, the_other_way) == []
+    kept = _reader_differences(reader, reader, the_other_way)
+    assert {line.split(":")[0].split(".")[1] for line in kept} == set(outputs.LIBRARY_DECIDES)
+
+
+def test_every_other_value_is_read_by_the_installed_library_as_the_file_records(frozen):
+    """Each value the readers hand to Fernet that the library does not decide gets from the installed library the
+    answer the file records, so a library that reads one of them differently is named here as the library's
+    change, and not only as the readers'."""
+    reader = frozen["outputs"]["reader"]
+    checked = 0
+    for name, recorded in reader.items():
+        value = outputs.joined(recorded["value"])
+        if not value or name in outputs.LIBRARY_DECIDES:
+            continue
+        answers = outputs.library_answers(value)
+        assert answers == {"lenient": recorded["lenient"], "strict": recorded["strict"]}, name
+        checked += 1
+    assert checked == len(reader) - 2 - len(outputs.LIBRARY_DECIDES)
 
 
 def test_the_captured_answers_cover_every_way_a_value_is_read(frozen):
