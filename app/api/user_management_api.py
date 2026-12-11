@@ -733,6 +733,10 @@ async def update_user(
     if turning_on:
         set_account_active(db, user, True, actor=current_user, request=request)
     else:
+        if getattr(user, "_takes_a_place", False):
+            # A room's guest made one of the vault's own takes a user place (_set_role): checked last.
+            from app.api.api_server import _enforce_user_cap
+            _enforce_user_cap(db, written=True)
         db.commit()
     db.refresh(user)
     
@@ -1380,6 +1384,11 @@ async def change_user_role(
     from app.api.api_server import _set_role
     permissions_removed = _set_role(db, target_user, request.new_role, actor=current_user)
     target_user.updated_at = datetime.now(timezone.utc)
+    if getattr(target_user, "_takes_a_place", False):
+        # A room's guest made one of the vault's own takes a user place (_set_role): checked last, before the commit
+        # the audit row below makes.
+        from app.api.api_server import _enforce_user_cap
+        _enforce_user_cap(db, written=True)
     
     # Recorded as the admin who made the change, with the account changed as the resource, like the
     # other account events. log_action's commit is the one commit for both, so a role change is never

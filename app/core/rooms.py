@@ -145,14 +145,14 @@ def _turn(db, *keys) -> None:
         settings_store.forget(db)
 
 
-def _hold(db, me, room_id, *wide):
+def _hold(db, me, room_id, *wide, second_factor: bool = True):
     """Take the room's turn (after the deployment-wide keys ``wide``), then read the room and ``me``'s place in it
     afresh: every check a change makes is made on what holds while it holds the turn, never on what was read
     before the wait (an object read earlier in the session is read again)."""
     rid = _uuid(room_id)
     _turn(db, *wide, rid)
     db.expire_all()
-    return find(db, me, rid)
+    return find(db, me, rid, second_factor=second_factor)
 
 
 def _hold_channel(db, me, room_id, channel_id):
@@ -169,11 +169,17 @@ def guest_ids(db, room_id) -> list:
 
 
 def guests_total(db) -> int:
-    """People from outside in any room, each counted once."""
-    from sqlalchemy import func
+    """People from outside in any room, each counted once, and the active accounts a room's invitation made that are
+    in no room now: such an account takes no user place (app/core/host_accounts.py places_taken), so it keeps its
+    guest place until it is deactivated or deleted."""
+    from sqlalchemy import and_, func, select, union
     from app.core.models import RoleEnum, RoomMember, User
-    return (db.query(func.count(func.distinct(RoomMember.user_id))).join(User, User.id == RoomMember.user_id)
-            .filter(User.role == RoleEnum.EXTERNAL).scalar() or 0)
+    in_rooms = (select(RoomMember.user_id.label("uid")).join(User, User.id == RoomMember.user_id)
+                .where(User.role == RoleEnum.EXTERNAL))
+    made = select(User.id.label("uid")).where(and_(User.room_guest.is_(True), User.role == RoleEnum.EXTERNAL,
+                                                   User.is_active.is_(True)))
+    both = union(in_rooms, made).subquery()
+    return db.execute(select(func.count()).select_from(both)).scalar() or 0
 
 
 def guest_maximum(room) -> Optional[int]:
@@ -275,8 +281,10 @@ def membership(db, room_id, user_id):
     return db.get(RoomMember, (room_id, user_id))
 
 
-def find(db, me, room_id):
-    """``(room, my membership)`` for a room ``me`` is in. Not found otherwise, whether or not the room exists."""
+def find(db, me, room_id, *, second_factor: bool = True):
+    """``(room, my membership)`` for a room ``me`` is in. Not found otherwise, whether or not the room exists. A room
+    that asks for a sign-in with a second factor refuses one without it (``second_factor`` False: only to leave it,
+    which shows nothing of the room)."""
     from app.core.models import Room
     require(me)
     rid = _uuid(room_id)
@@ -284,7 +292,7 @@ def find(db, me, room_id):
     room = db.get(Room, rid) if mine is not None else None
     if room is None:
         raise RoomError(404, NOT_FOUND)
-    why = second_factor_refusal(room, me)
+    why = second_factor_refusal(room, me) if second_factor else None
     if why:
         raise RoomError(403, why)
     return room, mine
@@ -575,6 +583,21 @@ def add_member(db, me, room_id, user_id, *, role: str = MEMBER):
     return member
 
 
+def left_without_admin(db, user) -> list:
+    """The names of the rooms ``user`` is the only active admin of among the vault's own: made an account from
+    outside (which is never a room's admin), it would leave them with nobody to run them."""
+    from app.core.models import Room, RoomMember
+    rows = (db.query(RoomMember.room_id)
+            .filter(RoomMember.user_id == user.id, RoomMember.room_role == ADMIN).all())
+    out = []
+    for (room_id,) in rows:
+        if [a for a in _active_internal_admins(db, room_id) if a != user.id]:
+            continue
+        room = db.get(Room, room_id)
+        out.append(name_of(room) if room is not None else str(room_id))
+    return out
+
+
 def account_changed(db, user) -> None:
     """``user``'s account changed under the rooms (an administrator, or single sign-on, set its role): in the
     caller's transaction, before its commit. An account now from outside keeps no admin role or overseer mark in any
@@ -645,9 +668,10 @@ def remove_member(db, me, room_id, user_id) -> tuple:
     deployment's own removes members; a manager from outside removes members from outside of their own side. The
     last active admin of the deployment's own cannot leave or be removed."""
     from app.core.models import User
-    room, mine = _hold(db, me, room_id)
     target_id = _uuid_or_400(user_id)
     leaving = str(target_id) == str(me.id)
+    # Leaving needs no second factor: a member the room's rule shuts out may still go.
+    room, mine = _hold(db, me, room_id, second_factor=not leaving)
     if not leaving:
         _need_manager(mine)
         _writable(room)
@@ -974,12 +998,14 @@ def delete_channel(db, me, room_id, channel_id) -> None:
     if conv.channel == GENERAL:
         raise RoomError(409, "General stays while the room does.")
     from app.core.models import Vault
-    files = db.query(Vault).filter(Vault.channel_id == conv.id).first()
-    if files is not None:
-        _delete_vault(db, me, files)    # the channel's files go with it (a legal hold refuses, as for any vault)
+    files = db.query(Vault).filter(Vault.channel_id == conv.id).all()
+    # The channel's files go with it, in the same transaction, under the room's turn held to the commit: a vault
+    # asked for meanwhile waits, and finds no channel. A legal hold refuses, as for any vault.
+    gone = _delete_vault_rows(db, me, files)
     conv = db.get(type(conv), conv.id)
     db.delete(conv)
     db.commit()
+    _remove_vault_dirs(db, gone)
 
 
 def channel_member_ids(db, conv_id) -> list:
@@ -1000,7 +1026,7 @@ CHANNEL_VAULT_NAME = "Channel files"
 MAX_ROOM_VAULTS = 20
 VAULT_NOT_FOUND = "Vault not found."
 STAYS_IN_ROOM = "Files of a secure room stay in the room."
-PREVIEW_ONLY = "Files of this room's vault can be viewed here but not downloaded."
+PREVIEW_ONLY = "Files of this room's vault are listed for you but cannot be opened or downloaded."
 
 
 def is_room_vault(vault) -> bool:
@@ -1013,7 +1039,8 @@ def vault_powers(db, user, vault) -> Optional[dict]:
     Someone in the room reads its room-wide vaults, and a channel's vault when they are in the channel (never an
     internal-only one from outside). While the room is open they add files, and its admins and managers delete
     them; a closed room's vaults are read only. Nobody manages a room vault's access: the room decides it. A vault
-    marked read-only lets people from outside view its files but not download or add any (``download`` False)."""
+    marked read-only lets people from outside see its files listed, but not open, download or add any (``download``
+    False)."""
     from app.core.models import ChatConversation, Room
     if not is_room_vault(vault) or refusal(user):
         return None
@@ -1037,7 +1064,7 @@ def vault_powers(db, user, vault) -> Optional[dict]:
 def download_refused(db, user, vault_id) -> bool:
     """True when ``vault_id`` is a room vault ``user`` may view but not download from (read-only, from outside)."""
     from app.core.models import Vault
-    vault = db.get(Vault, vault_id) if vault_id is not None else None
+    vault = db.query(Vault).filter(Vault.id == vault_id).first() if vault_id is not None else None
     if not is_room_vault(vault):
         return False
     powers = vault_powers(db, user, vault)
@@ -1153,10 +1180,32 @@ def change_vault(db, me, room_id, vault_id, *, name=None, read_only=None):
     return vault
 
 
-def _delete_vault(db, me, vault) -> None:
+def _delete_vault_rows(db, me, vaults) -> list:
+    """Delete the rows of the room vaults ``vaults`` and what they hold, in the caller's transaction (it commits, then
+    removes their directories with _remove_vault_dirs). A legal hold that keeps anything of one refuses: 409, recorded
+    under its case, nothing deleted. Returns the ids deleted."""
+    from app.core import hold_refusals
     from app.core.authorization import PermissionService
     from app.services.vault_service import VaultService
-    VaultService(db, PermissionService(db)).delete_vault(vault.id, me, for_room=True)
+    ids = [v.id for v in vaults]
+    for vault_id in ids:
+        keeping = hold_refusals.vault_keeping(db, vault_id)
+        if keeping is not None:
+            hold_refusals.record(db, me, hold_refusals.VAULT, keeping, vault_id=vault_id)
+            raise RoomError(409, hold_refusals.vault_text(keeping))
+    VaultService(db, PermissionService(db)).delete_vaults_rows_at_once(ids, me)
+    return ids
+
+
+def _remove_vault_dirs(db, ids) -> None:
+    from app.core.authorization import PermissionService
+    from app.services.vault_service import VaultService
+    service = VaultService(db, PermissionService(db))
+    for vault_id in ids:
+        try:
+            service.remove_vault_dir(vault_id)
+        except Exception:  # noqa: BLE001 -- the rows are gone; a directory left is the service's own sweep's
+            pass
 
 
 def delete_vault(db, me, room_id, vault_id) -> None:
@@ -1167,7 +1216,9 @@ def delete_vault(db, me, room_id, vault_id) -> None:
     _writable(room)
     if vault.channel_id is not None:
         raise RoomError(409, "A channel's files go with the channel.")
-    _delete_vault(db, me, vault)
+    gone = _delete_vault_rows(db, me, [vault])
+    db.commit()
+    _remove_vault_dirs(db, gone)
 
 
 # --------------------------------------------------------------------------- the second factor
@@ -1273,8 +1324,13 @@ def _seats_left(db, room, *, but=None, already_guest: bool = False) -> Optional[
 
 
 def _guest_elsewhere(db, user_id) -> bool:
-    from app.core.models import RoomMember
-    return db.query(RoomMember).filter(RoomMember.user_id == user_id).first() is not None
+    """Whether the account is counted among the vault's guests already (guests_total): in a room, or an active
+    account a room's invitation made."""
+    from app.core.models import RoleEnum, RoomMember, User
+    if db.query(RoomMember).filter(RoomMember.user_id == user_id).first() is not None:
+        return True
+    user = db.get(User, user_id)
+    return bool(user is not None and user.room_guest and user.is_active and user.role == RoleEnum.EXTERNAL)
 
 
 def invite(db, me, room_id, email, *, role: str = MEMBER):
@@ -1298,10 +1354,15 @@ def invite(db, me, room_id, email, *, role: str = MEMBER):
     made = db.query(RoomInvitation).filter(RoomInvitation.room_id == room.id)
     if made.filter(RoomInvitation.created_at > now - timedelta(hours=1)).count() >= INVITATIONS_PER_HOUR:
         raise RoomError(429, "This room has sent as many invitations as it may this hour.")
-    if (made.filter(RoomInvitation.email == address, RoomInvitation.created_at > now - timedelta(days=1)).count()
-            >= INVITATIONS_PER_ADDRESS_DAY):
-        raise RoomError(429, "That address has been invited as often as it may be today.")
+    # Counted per inviter: one manager's invitations do not use up another's, or the admins'.
+    if (made.filter(RoomInvitation.email == address, RoomInvitation.created_by == me.id,
+                    RoomInvitation.created_at > now - timedelta(days=1)).count() >= INVITATIONS_PER_ADDRESS_DAY):
+        raise RoomError(429, "You have invited that address as often as you may today.")
+    # An open invitation to the address is replaced, when the caller may withdraw it (revoke_invitation's rule).
+    admin = _is_admin(mine, me)
     for old in _open_query(db, now).filter(RoomInvitation.room_id == room.id, RoomInvitation.email == address).all():
+        if not admin and old.created_by != me.id:
+            raise RoomError(409, "An invitation to that address is open already.")
         old.revoked_at = now
     db.flush()
     if _open_query(db, now).filter(RoomInvitation.room_id == room.id).count() >= MAX_OPEN_INVITATIONS:

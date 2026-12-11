@@ -1276,3 +1276,184 @@ def test_a_code_past_its_attempts_is_refused_even_if_still_stored(deal):
     with w.factory() as db:
         assert _status(R.accept_as_new, db, token, code=code, username="nina", password_hash="h" * 60) == (
             400, R.WRONG_CODE)
+
+
+# --------------------------------------------------------------------------- guest places, invitations, read-only vaults, leaving
+
+def test_a_rooms_guest_in_no_room_keeps_a_guest_place_until_deactivated(deal, monkeypatch):
+    """An account a room's invitation made takes no user place; out of every room it still holds a guest place, so
+    inviting, accepting and removing again and again makes no account that no ceiling counts."""
+    from app.core import host_accounts
+    w = deal
+    _, token = _invite(w, w.rid, w.ada, "nina@acme.example")
+    uid, _ = _new(w, token, _code(w, token))
+    with w.factory() as db:
+        places = host_accounts.places_taken(db)[0]
+        with_nina = R.guests_total(db)
+        R.remove_member(db, _me(db, w.ada), w.rid, uid)
+    with w.factory() as db:
+        assert R.guests_total(db) == with_nina and host_accounts.places_taken(db)[0] == places
+        assert R._guest_elsewhere(db, uid) is True              # counted already: joining again takes no new place
+        monkeypatch.setattr(settings, "plan_max_guests_total", with_nina)
+        room = db.get(m.Room, w.rid)
+        assert R._seats_left(db, room) == "This vault holds as many guests as its plan allows."
+        assert R._seats_left(db, room, already_guest=R._guest_elsewhere(db, uid)) is None
+        _me(db, uid).is_active = False
+        db.commit()
+    with w.factory() as db:
+        assert R.guests_total(db) == with_nina - 1 and R._guest_elsewhere(db, uid) is False
+
+
+def test_a_rooms_guest_made_one_of_the_vaults_own_is_charged_a_place(deal):
+    import importlib
+    api = importlib.import_module("app.api.api_server")
+    w = deal
+    _, token = _invite(w, w.rid, w.ada, "nina@acme.example")
+    uid, _ = _new(w, token, _code(w, token))
+    with w.factory() as db:
+        nina = _me(db, uid)
+        api._set_role(db, nina, m.RoleEnum.USER, actor=_me(db, w.ada))
+        assert getattr(nina, "_takes_a_place", False) is True
+        db.rollback()
+        eve = _me(db, w.eve)                                    # from outside, but not made by a room: no charge here
+        api._set_role(db, eve, m.RoleEnum.USER, actor=_me(db, w.ada))
+        assert getattr(eve, "_takes_a_place", False) is False
+        db.rollback()
+    src = open(api.__file__, encoding="utf-8").read()
+    assert 'if back_on or getattr(user, "_takes_a_place", False):' in src
+    from app.api import user_management_api as uma
+    uma_src = open(uma.__file__, encoding="utf-8").read()
+    assert uma_src.count('getattr(user, "_takes_a_place", False)') == 1
+    assert uma_src.count('getattr(target_user, "_takes_a_place", False)') == 1
+
+
+def test_the_only_admin_of_a_room_is_not_made_an_account_from_outside(deal):
+    import importlib
+    from fastapi import HTTPException
+    api = importlib.import_module("app.api.api_server")
+    w = deal
+    with w.factory() as db:
+        assert R.left_without_admin(db, _me(db, w.ada)) == ["Deal room"]
+        assert R.left_without_admin(db, _me(db, w.bob)) == []
+        with pytest.raises(HTTPException) as refused:
+            api._set_role(db, _me(db, w.ada), m.RoleEnum.EXTERNAL, actor=_me(db, w.bob))
+        assert refused.value.status_code == 409 and "Deal room" in refused.value.detail
+        db.rollback()
+        R.set_role(db, _me(db, w.ada), w.rid, w.bob, role=R.ADMIN)
+    with w.factory() as db:
+        assert R.left_without_admin(db, _me(db, w.ada)) == []
+        api._set_role(db, _me(db, w.ada), m.RoleEnum.EXTERNAL, actor=_me(db, w.bob))
+        db.commit()
+    assert _role(w, w.rid, w.ada) == (R.MEMBER, False)
+
+
+def test_an_invitation_replaces_only_one_its_maker_may_withdraw(deal):
+    w = deal
+    ada_inv, ada_token = _invite(w, w.rid, w.ada, "nina@acme.example", role=R.MANAGER)
+    with w.factory() as db:
+        assert _status(R.invite, db, _me(db, w.eve), w.rid, "nina@acme.example") == (
+            409, "An invitation to that address is open already.")
+        assert R.resolve(db, ada_token) is not None and _inv(w, ada_inv).revoked_at is None
+    eve_inv, _ = _invite(w, w.rid, w.eve, "erika@acme.example")
+    _invite(w, w.rid, w.eve, "erika@acme.example")                # her own: replaced
+    assert _inv(w, eve_inv).revoked_at is not None
+    _invite(w, w.rid, w.ada, "erika@acme.example")                # an admin's: replaces anyone's
+    # One inviter's tries at an address do not use up another's.
+    with w.factory() as db:
+        for _ in range(R.INVITATIONS_PER_ADDRESS_DAY):
+            R.invite(db, _me(db, w.ada), w.rid, "otto@acme.example")
+        assert _status(R.invite, db, _me(db, w.ada), w.rid, "otto@acme.example")[0] == 429
+        R.set_role(db, _me(db, w.ada), w.rid, w.bob, role=R.ADMIN)
+        assert R.invite(db, _me(db, w.bob), w.rid, "otto@acme.example")[0].created_by == w.bob
+
+
+def test_a_read_only_room_vault_shows_people_from_outside_no_file(deal):
+    """A preview is the file sent to the browser: refused like a download, for the same people."""
+    from app.services.vault_service import VaultService
+    w = deal
+    vid = _vault_of(w, w.rid, w.ada)
+    _add(w, w.rid, w.ada, w.erin)
+    fid = uuid.uuid4()
+    with w.factory() as db:
+        db.add(m.File(id=fid, vault_id=vid, size_bytes=3, storage_path=f"{vid}/{fid}", name="deal.txt",
+                      original_name="deal.txt"))
+        db.commit()
+        R.change_vault(db, _me(db, w.ada), w.rid, vid, read_only=True)
+    with w.factory() as db:
+        service = VaultService(db, PermissionService(db))
+        for view_only_ok in (False, True):
+            with pytest.raises(PermissionDeniedError) as refused:
+                service._resolve_download(fid, _me(db, w.erin), None, False, view_only_ok=view_only_ok)
+            assert str(refused.value) == R.PREVIEW_ONLY
+        for view_only_ok in (False, True):                        # the vault's own people: both
+            assert service._resolve_download(fid, _me(db, w.bob), None, False, view_only_ok=view_only_ok)[0].id == fid
+
+
+def test_a_room_vault_takes_no_password_even_from_an_administrator(deal):
+    import importlib
+    api = importlib.import_module("app.api.api_server")
+    w = deal
+    vid = _vault_of(w, w.rid, w.ada)
+    with w.factory() as db:
+        vault = db.get(m.Vault, vid)
+        admin = _me(db, w.bob)
+        admin.role = m.RoleEnum.ADMIN
+        assert api._is_vault_owner_or_admin(vault, admin) is False
+    src = open(api.__file__, encoding="utf-8").read()
+    route = src[src.index('@app.put("/vaults/{vault_id}/password")'):]
+    route = route[:route.index("vault.password_hash = hash_password(new_password)")]
+    assert "if not _is_vault_owner_or_admin(vault, current_user):" in route
+    assert "vault.owner_id != current_user.id" not in route
+
+
+def test_a_channel_and_its_files_go_in_one_commit_and_a_hold_keeps_both(deal, monkeypatch):
+    from sqlalchemy import event
+    from app.core import hold_refusals
+    w = deal
+    cid = _channel(w, w.rid, w.ada, "Plans", people=[w.bob])
+    vid, _ = _channel_vault(w, w.rid, w.ada, cid)
+    kept = []
+    monkeypatch.setattr(hold_refusals, "vault_keeping", lambda db, vault_id, now=None: "kept")
+    monkeypatch.setattr(hold_refusals, "vault_text", lambda keeping: "A legal hold keeps it.")
+    monkeypatch.setattr(hold_refusals, "record", lambda db, actor, kind, keeping, **kw: kept.append(kw["vault_id"]))
+    with w.factory() as db:
+        assert _status(R.delete_channel, db, _me(db, w.ada), w.rid, cid) == (409, "A legal hold keeps it.")
+    assert kept == [vid]
+    with w.factory() as db:
+        assert db.get(m.Vault, vid) is not None and db.get(m.ChatConversation, cid) is not None
+    monkeypatch.setattr(hold_refusals, "vault_keeping", lambda db, vault_id, now=None: None)
+    commits = []
+    with w.factory() as db:
+        event.listen(db, "after_commit", lambda s: commits.append(1))
+        R.delete_channel(db, _me(db, w.ada), w.rid, cid)
+    assert commits == [1]                                        # no commit (no lock let go) between the two
+    with w.factory() as db:
+        assert db.get(m.Vault, vid) is None and db.get(m.ChatConversation, cid) is None
+
+
+def test_a_member_shut_out_by_the_second_factor_may_still_leave(deal):
+    w = deal
+    with w.factory() as db:
+        R.set_second_factor(db, _signed(db, w.ada), w.rid, True)
+    with w.factory() as db:
+        assert _status(R.remove_member, db, _signed(db, w.eve, mfa=False), w.rid, w.bob) == (403, R.SECOND_FACTOR)
+        R.remove_member(db, _signed(db, w.bob, mfa=False), w.rid, w.bob)
+    assert _role(w, w.rid, w.bob) is None
+
+
+def test_an_invitation_withdrawn_while_its_acceptance_waits_is_not_used(deal, monkeypatch):
+    w = deal
+    inv_id, token = _invite(w, w.rid, w.ada, "nina@acme.example")
+    code = _code(w, token)
+
+    def withdraw(s):
+        s.get(m.RoomInvitation, inv_id).revoked_at = datetime.utcnow()
+        s.commit()
+    with w.factory() as db:
+        held = R.resolve(db, token)                                # read before the wait, and kept
+        assert held is not None
+        _meanwhile(monkeypatch, w, withdraw)
+        assert _status(R.accept_as_new, db, token, code=code, username="nina", password_hash="h" * 60) == (
+            404, R.INVITATION_NOT_FOUND)
+    with w.factory() as db:
+        assert db.query(m.User).filter(m.User.username == "nina").first() is None

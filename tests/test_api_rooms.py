@@ -304,9 +304,11 @@ def test_a_rooms_files_reach_its_people_and_stay_in_the_room(room_of, people):
     assert r.status_code == 403, r.text
     assert ada.delete(f"/vaults/{vid}").status_code == 403
 
-    # Read-only: people from outside view, but take nothing away and add nothing.
+    # Read-only: people from outside see the files listed, but open none (a preview is the file too), take nothing
+    # away and add nothing.
     _ok(ada.patch(f"/rooms/{rid}/vaults/{vid}", json={"read_only": True}))
-    assert eve.get(f"/vaults/{vid}/files/{fid}/preview").status_code == 200
+    assert any(f["id"] == fid for f in _ok(eve.get(f"/vaults/{vid}/files"))["items"])
+    assert eve.get(f"/vaults/{vid}/files/{fid}/preview").status_code == 403
     assert eve.get(f"/vaults/{vid}/files/{fid}/download").status_code == 403
     assert _upload(eve, vid, "more.txt", b"x").status_code == 403
     assert bob.get(f"/vaults/{vid}/files/{fid}/download").status_code == 200      # the vault's own people
@@ -337,3 +339,16 @@ def test_a_channels_files_reach_its_people_only(room_of, people):
     assert r.status_code == 200, r.text            # within the room: someone in the channel chose to
     _ok(ada.delete(f"/rooms/{rid}/channels/{ch['id']}"))
     assert bob.get(f"/vaults/{v['id']}/files").status_code in (403, 404)
+
+
+def test_a_room_vault_takes_no_password_and_a_rooms_only_admin_stays_one_of_the_vaults_own(admin, people):
+    """No password on a room vault, from the vault's own administrator either: the room decides who reaches it. And
+    the room's only admin is not made an account from outside (which is never a room's admin)."""
+    ada, ada_u = people("ada")
+    rid = _ok(ada.post("/rooms", json={"name": "Lock room"}))["id"]
+    vid = _ok(ada.post(f"/rooms/{rid}/vaults", json={"name": "Papers"}))["vaults"][0]["id"]
+    r = ada.put(f"/vaults/{vid}/password", json={"new_password": f"Pw-{uuid.uuid4().hex}"})
+    assert r.status_code == 403, r.text
+    r = admin.patch(f"/api/user-management/users/{ada_u['id']}/role", json={"new_role": "external"})
+    assert r.status_code == 409 and "Lock room" in r.json()["detail"], r.text
+    assert _ok(ada.get(f"/rooms/{rid}"))["role"] == "admin"

@@ -7984,8 +7984,20 @@ def _set_role(db, user, new_role, *, actor) -> list:
     old_role = getattr(user.role, "value", user.role)
     if old_role != getattr(new_role, "value", new_role):
         run_admins.refuse_role_change(actor)          # a temporary administrator changes nobody's role
+    new_value = getattr(new_role, "value", new_role)
+    if old_role != new_value and new_value == RoleEnum.EXTERNAL.value:
+        # An account from outside is never a secure room's admin: a room it alone runs would be left with nobody.
+        alone = rooms_core.left_without_admin(db, user)
+        if alone:
+            raise HTTPException(status_code=409, detail=(
+                f"{user.username} is the only admin of {len(alone)} secure room(s), among them "
+                f"\"{alone[0]}\". Make someone else an admin there first."))
+    if old_role == RoleEnum.EXTERNAL.value and new_value != old_role and user.room_guest and user.is_active:
+        # An account a room's invitation made took no user place (host_accounts.places_taken); one of the vault's
+        # own now, it takes one. The caller checks the place last, before its commit (_takes_a_place).
+        user._takes_a_place = True
     user.role = new_role
-    if old_role == getattr(new_role, "value", new_role):
+    if old_role == new_value:
         return []
     # The secure rooms the account is in follow its role at once when it leaves or joins the people from outside:
     # an account made external keeps no room admin role and no seat in an internal-only channel (app/core/rooms.py).
@@ -15379,9 +15391,10 @@ async def update_user(
             raise HTTPException(status_code=400, detail=str(exc))
 
     user.updated_at = datetime.now(timezone.utc)
-    if back_on:
-        # The place an account brought back takes, last, under the places' turn held to the commit: after the
-        # account's sessions turn and its owner's vault turn above (the order of the locks, app/services/sign_in.py).
+    if back_on or getattr(user, "_takes_a_place", False):
+        # The place an account brought back takes (or a room's guest made one of the vault's own, _set_role), last,
+        # under the places' turn held to the commit: after the account's sessions turn and its owner's vault turn
+        # above (the order of the locks, app/services/sign_in.py).
         _enforce_user_cap(db, written=True)
     db.commit()
     db.refresh(user)
@@ -23945,8 +23958,9 @@ async def change_vault_password(
         # Get vault and verify current password if it has one
         vault = vault_service.get_vault(vault_id, current_user, current_password, require_password=True)
         
-        # SECURITY: Only vault owner or admin can change password
-        if vault.owner_id != current_user.id and not acts_as_admin(current_user):
+        # SECURITY: Only vault owner or admin can change password. A secure room's vault takes none: the room
+        # decides who reaches it, and a password would shut its people out (app/core/rooms.py).
+        if not _is_vault_owner_or_admin(vault, current_user):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Only vault owner can change password"
