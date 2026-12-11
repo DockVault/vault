@@ -357,6 +357,9 @@ class _Query:
     def first(self):
         return self._answer
 
+    def scalar(self):           # a column asked for (a vault's room): none here
+        return self._answer
+
 
 class _DB:
     def __init__(self, vault):
@@ -412,7 +415,7 @@ def test_a_copy_is_on_the_disk_before_its_row(disk, tmp_path, monkeypatch):
     svc, vault, committed = _service(tmp_path, disk)
     monkeypatch.setattr(vs, "would_exceed_deployment_storage", lambda db, n: (False, 0, 0))
     svc.open_download_stream = lambda *a, **k: _reader([b"one ", b"two"])
-    source = SimpleNamespace(id=uuid.uuid4(), size_bytes=7, original_name="a.txt", name="a.txt",
+    source = SimpleNamespace(id=uuid.uuid4(), vault_id=vault.id, size_bytes=7, original_name="a.txt", name="a.txt",
                              mime_type="text/plain", password_hash=None)
     svc._stream_copy_file_record(source, SimpleNamespace(id="u"), vault.id, None)
     (info,) = committed
@@ -427,7 +430,7 @@ def test_a_copy_whose_sync_fails_writes_no_row_and_leaves_no_file(disk, tmp_path
     svc, vault, committed = _service(tmp_path, disk)
     monkeypatch.setattr(vs, "would_exceed_deployment_storage", lambda db, n: (False, 0, 0))
     svc.open_download_stream = lambda *a, **k: _reader([b"one ", b"two"])
-    source = SimpleNamespace(id=uuid.uuid4(), size_bytes=7, original_name="a.txt", name="a.txt",
+    source = SimpleNamespace(id=uuid.uuid4(), vault_id=vault.id, size_bytes=7, original_name="a.txt", name="a.txt",
                              mime_type="text/plain", password_hash=None)
     disk.fail_kind = "file"
     with pytest.raises(OSError):

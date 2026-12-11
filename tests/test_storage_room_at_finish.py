@@ -83,7 +83,7 @@ class _DB(MemoryDB):
 
 
 def _vault(stored, limit):
-    return SimpleNamespace(id=uuid.uuid4(), type="standard", total_size_bytes=stored, size_limit=limit,
+    return SimpleNamespace(id=uuid.uuid4(), type="standard", room_id=None, total_size_bytes=stored, size_limit=limit,
                            file_count=0, expire_files_after_days=None, expire_files_unit="days")
 
 
@@ -413,7 +413,7 @@ def _copy_service(monkeypatch, refusal_kind):
     def refuse(*a, **k):
         raise vs.StorageLimitExceeded("found under the lock", kind=refusal_kind, used=1, cap=2)
     svc.finalize_streaming_upload = refuse
-    source = SimpleNamespace(id=uuid.uuid4(), size_bytes=10, original_name="a.txt", name="a.txt",
+    source = SimpleNamespace(id=uuid.uuid4(), vault_id=dest.id, size_bytes=10, original_name="a.txt", name="a.txt",
                              mime_type="text/plain", password_hash=None)
     return svc, source, dest
 
