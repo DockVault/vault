@@ -232,7 +232,7 @@ IN_USE = {
                {"version": 1, "aad_label": "dockvault-private-key-envelope-v1", "cipher": "AES-256-GCM"}),
     "0x0503": (None, (("kdf", "named by an envelope-kdf suite"), ("aead", "AES-256-GCM")),
                {"version": 2, "reader_floor": 600000, "reader_ceiling": 10000000}),
-    "0x0511":(None, (("kdf", "PBKDF2-HMAC-SHA256"),), {"iterations": 600000}),
+    "0x0511": (None, (("kdf", "PBKDF2-HMAC-SHA256"),), {"iterations": 600000}),
     "0x0601": (None, (("password-hash", "Argon2id"),),
                {"time_cost": 3, "memory_cost": 65536, "parallelism": 4, "hash_len": 32, "salt_len": 16}),
     "0x0701": ("dv-key-p384", (("kem", "ECDH P-384"), ("kdf", "HKDF-SHA256"), ("mac", "HMAC-SHA256"),
