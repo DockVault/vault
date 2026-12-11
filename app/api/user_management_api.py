@@ -1014,6 +1014,10 @@ async def create_temp_credential_for_user(
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
+    from app.core import rooms as rooms_core
+    refused = rooms_core.temp_credentials_refusal(user)      # an account from outside: as when it asks for one itself
+    if refused:
+        raise HTTPException(status_code=403, detail=refused)
 
     # ZK-in-scope policy: this endpoint mints an UNRESTRICTED (whole-account) credential, which would
     # reach the target's zero-knowledge vaults. Under a deny policy that bypasses the ZK-in-scope

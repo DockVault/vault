@@ -597,17 +597,20 @@ def add_member(db, me, room_id, user_id, *, role: str = MEMBER):
 
 
 def left_without_admin(db, user) -> list:
-    """The names of the rooms ``user`` is the only active admin of among the vault's own: made an account from
-    outside (which is never a room's admin), it would leave them with nobody to run them."""
+    """The names of the open rooms ``user`` is the only active admin of among the vault's own: made an account from
+    outside (which is never a room's admin), it would leave them with nobody to run them. A closed room changes
+    nothing more (a vault administrator takes it over to read or delete it); an erased one holds nothing."""
     from app.core.models import Room, RoomMember
     rows = (db.query(RoomMember.room_id)
             .filter(RoomMember.user_id == user.id, RoomMember.room_role == ADMIN).all())
     out = []
     for (room_id,) in rows:
+        room = db.get(Room, room_id)
+        if room is None or room.state != ACTIVE:
+            continue
         if [a for a in _active_internal_admins(db, room_id) if a != user.id]:
             continue
-        room = db.get(Room, room_id)
-        out.append(name_of(room) if room is not None else str(room_id))
+        out.append(name_of(room))
     return out
 
 
@@ -895,8 +898,8 @@ def _need_seat(db, conv, me) -> None:
 
 def change_channel(db, me, room_id, channel_id, *, name=None, internal_only=None):
     """Rename a channel (its admins and managers who are in it; General by the room's admins only), or mark it
-    internal-only or not (the vault's own admins and managers; never General, and never while someone from outside
-    is in it)."""
+    internal-only (the vault's own admins and managers; never General, and never while someone from outside is in
+    it). Internal-only is never lifted: what was said and kept in it was for the vault's own people only."""
     from app.core import chat
     from app.core.models import ChatMember, User
     room, mine, conv = _hold_channel(db, me, room_id, channel_id)
@@ -910,6 +913,8 @@ def change_channel(db, me, room_id, channel_id, *, name=None, internal_only=None
         raise RoomError(403, "Only people of this vault change whether a channel is internal-only.")
     if flip and conv.channel == GENERAL:
         raise RoomError(409, "General holds everyone in the room; it cannot be internal-only.")
+    if flip and not internal_only:
+        raise RoomError(409, INTERNAL_STAYS)
     name = _clean_channel_name(name) if name is not None else None
     conv = chat._lock(db, conv.id)
     if flip and internal_only:
@@ -926,6 +931,10 @@ def change_channel(db, me, room_id, channel_id, *, name=None, internal_only=None
         _sync_channel(db, room.id, conv)
     db.commit()
     return conv
+
+
+INTERNAL_STAYS = ("An internal-only channel stays internal-only: what was said and kept in it was for this vault's "
+                  "people only. Make a new channel for people from outside.")
 
 
 def _external_role():
@@ -1518,8 +1527,10 @@ def _spend_code(db, inv, code) -> None:
     inv.code_hash = None
 
 
-def _join(db, inv, user) -> None:
-    """Put ``user`` in the invitation's room, as its role, and use the invitation (the caller holds the turns)."""
+def _join(db, inv, user, *, new_account: bool = False) -> None:
+    """Put ``user`` in the invitation's room, as its role, and use the invitation (the caller holds the turns).
+    ``new_account``: the account was made for this invitation just now; the caller asked the vault's guest total
+    before making it (once flushed, it counts among the guests itself)."""
     from app.core.models import Room, RoomMember, User
     room = db.get(Room, inv.room_id)
     _writable(room)
@@ -1529,7 +1540,7 @@ def _join(db, inv, user) -> None:
     if outside:
         if not qualifies(db, room.id, user):
             raise RoomError(403, "This room's list no longer lets this address in.")
-        why = _seats_left(db, room, but=inv, already_guest=_guest_elsewhere(db, user.id))
+        why = _seats_left(db, room, but=inv, already_guest=new_account or _guest_elsewhere(db, user.id))
         if why:
             raise RoomError(409, why)
     inviter = db.get(User, inv.created_by) if inv.created_by else None
@@ -1557,17 +1568,23 @@ def accept_as_new(db, token, *, code, username: str, password_hash: str):
 def _make_guest(db, inv, username, password_hash):
     from app.core import email_confirmation
     from app.core.email_identity import email_in_use
-    from app.core.models import RoleEnum, User
+    from app.core.models import RoleEnum, Room, User
     if email_in_use(db, inv.email):
         raise RoomError(409, "An account already has this address. Sign in with it, then open the invitation again.")
     if db.query(User.id).filter(User.username == username).first() is not None or email_in_use(db, username):
         raise RoomError(409, "That username is taken.")
+    room = db.get(Room, inv.room_id)
+    _writable(room)
+    why = _seats_left(db, room, but=inv)        # a new account is nobody's guest yet: it takes a new place
+    if why:
+        raise RoomError(409, why)
     user = User(id=uuid.uuid4(), username=username, email=inv.email, password_hash=password_hash,
-                role=RoleEnum.EXTERNAL, is_active=True, room_guest=True, created_by=inv.created_by)
+                role=RoleEnum.EXTERNAL, is_active=True, room_guest=True, sftp_enabled=False,
+                created_by=inv.created_by)
     email_confirmation.confirm(user)
     db.add(user)
     db.flush()
-    _join(db, inv, user)
+    _join(db, inv, user, new_account=True)
     db.commit()
     return user, inv.room_id
 
@@ -1758,16 +1775,19 @@ def close_due(p):
     for rid in due:
         if not p.time_left():
             break
-        with p.transaction() as db:
-            _turn(db, rid)
-            db.expire_all()
-            room = db.get(Room, rid)
-            if room is None or room.state != ACTIVE or room.closes_at is None or room.closes_at > p.now:
-                continue
-            _close(db, room, None)
-            one = retention.JobResult(cleared=1)
-            p.record(db, one, "rooms")
-            done.cleared += 1
+        try:
+            with p.transaction() as db:
+                _turn(db, rid)
+                db.expire_all()
+                room = db.get(Room, rid)
+                if room is None or room.state != ACTIVE or room.closes_at is None or room.closes_at > p.now:
+                    continue
+                _close(db, room, None)
+                one = retention.JobResult(cleared=1)
+                p.record(db, one, "rooms")
+                done.cleared += 1
+        except Exception as exc:  # noqa: BLE001 - one room that fails keeps none of the others open
+            _log().warning("a secure room was not closed this pass: %s", type(exc).__name__)
     return done
 
 
@@ -1778,7 +1798,8 @@ def erase_due(p):
     from app.core.models import Room
     done = retention.JobResult()
     with p.transaction() as db:
-        due = [r.id for r in db.query(Room).filter(Room.state == CLOSED).all()
+        # Oldest first: a room that fails is tried again next pass, after those closed before it, never in their way.
+        due = [r.id for r in db.query(Room).filter(Room.state == CLOSED).order_by(Room.closed_at, Room.id).all()
                if (at := erasure_due_at(r)) is not None and at <= p.now]
     for rid in due:
         if not p.time_left() or p.held_now():
@@ -1797,8 +1818,16 @@ def erase_due(p):
                 done.add(1, room.closed_at, room.closed_at)
         except RoomError:
             continue                    # held: kept, and asked again next pass
+        except Exception as exc:  # noqa: BLE001 - one room that fails (a statement past the pass's time) blocks no other
+            _log().warning("a secure room was not erased this pass: %s", type(exc).__name__)
+            continue
         _remove_vault_dirs_by_id(p, gone)
     return done
+
+
+def _log():
+    import logging
+    return logging.getLogger(__name__)
 
 
 def _remove_vault_dirs_by_id(p, ids) -> None:
@@ -1881,14 +1910,44 @@ def externals_only_through_rooms() -> bool:
 
 
 def refused_outside_rooms(user) -> bool:
-    """Whether ``user``, from outside the vault, may be given nothing outside a room (externals_only_through_rooms)."""
-    return is_external(user) and externals_only_through_rooms()
+    """Whether ``user``, from outside the vault, may be given nothing outside a room: every such account while
+    externals_only_through_rooms is on; an account a room's invitation made, always (it is new: the setting's
+    upgrade default keeps only what accounts that came before rooms could do)."""
+    return is_external(user) and (bool(getattr(user, "room_guest", False)) or externals_only_through_rooms())
+
+
+def kept_in_rooms():
+    """refused_outside_rooms as a condition on User, for a query: true of the accounts given nothing outside a
+    room."""
+    from sqlalchemy import and_
+    from app.core.models import RoleEnum, User
+    if externals_only_through_rooms():
+        return User.role == RoleEnum.EXTERNAL
+    return and_(User.role == RoleEnum.EXTERNAL, User.room_guest.is_(True))
+
+
+# The permission groups that reach outside a room (a vault of one's own, temporary credentials, the vault's people or
+# record): never granted to an account from outside while the vault gives such accounts access only through rooms.
+OUTSIDE_ROOM_GROUPS = frozenset({"VAULT_CREATE", "TEMP_CREDS_MANAGE", "TEMP_CREDS_VIEW", "USER_MANAGE", "USER_VIEW",
+                                 "AUDIT_VIEW"})
+
+
+def grant_refusal(user, group: str) -> Optional[str]:
+    """Why ``group`` may not be granted to ``user`` (an administrator's grant), or None."""
+    if group in OUTSIDE_ROOM_GROUPS and refused_outside_rooms(user):
+        return OUTSIDE_ONLY_IN_ROOMS
+    if group in ("TEMP_CREDS_MANAGE", "TEMP_CREDS_VIEW"):
+        return temp_credentials_refusal(user)
+    return None
 
 
 def temp_credentials_refusal(user) -> Optional[str]:
-    """Why ``user`` may not make a temporary credential, as one from outside the vault, or None."""
+    """Why ``user`` may not make a temporary credential, as one from outside the vault, or None. An account a room's
+    invitation made never does."""
     if not is_external(user):
         return None
+    if getattr(user, "room_guest", False):
+        return NO_TEMP_FOR_OUTSIDE
     try:
         allowed = bool(rs.value(rs.EXTERNAL_TEMP))
     except Exception:  # noqa: BLE001 -- unreadable: refused
@@ -1897,11 +1956,14 @@ def temp_credentials_refusal(user) -> Optional[str]:
 
 
 def sftp_open_to(user) -> bool:
-    """Whether ``user`` may use SFTP: the account's own switch, and for one from outside the vault, external_sftp."""
+    """Whether ``user`` may use SFTP: the account's own switch, and for one from outside the vault, external_sftp.
+    An account a room's invitation made never does (its rooms' vaults are not reached over SFTP)."""
     if not getattr(user, "sftp_enabled", False):
         return False
     if not is_external(user):
         return True
+    if getattr(user, "room_guest", False):
+        return False
     try:
         return bool(rs.value(rs.EXTERNAL_SFTP))
     except Exception:  # noqa: BLE001 -- unreadable: refused

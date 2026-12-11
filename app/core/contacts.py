@@ -512,12 +512,12 @@ def reach_conditions(actor, pol: Policy, *, standing=False, scope: Optional[str]
         if scope == "same_department":
             conditions.append(same_department(actor.id))
         conditions.append(reach_rule(actor.id, pol, through_contacts=not _is_temporary(actor)))
+    from sqlalchemy import not_
     from app.core import rooms
-    if rooms.externals_only_through_rooms():
-        # Nobody from outside is given anything here, by an administrator either: they reach the vault through its
-        # secure rooms only. Someone the place relates the actor to already (``exempt``) keeps what they hold.
-        from app.core.models import RoleEnum, User
-        conditions.append(User.role != RoleEnum.EXTERNAL)
+    # Nobody kept in the rooms (every account from outside while the rule is on; one a room's invitation made, always)
+    # is given anything here, by an administrator either. Someone the place relates the actor to already
+    # (``exempt``) keeps what they hold.
+    conditions.append(not_(rooms.kept_in_rooms()))
     if exempt is not None:
         return [or_(exempt, and_(true(), *conditions))]
     return conditions

@@ -40,6 +40,7 @@ def test_redact_log_path(path, expected):
     (f"/?reset={TOKEN}", "/?reset"),
     (f"/?invite={TOKEN}", "/?invite"),
     (f"/accept?invite={TOKEN}&x=1", "/accept?invite&x"),
+    (f"/?room_invitation={TOKEN}", "/?room_invitation"),
     (f"/reset/{TOKEN}?next=%2Fdash", "/reset/<redacted>?next"),
     ("/dashboard?tab=vaults", "/dashboard?tab"),          # no secret: still the names only
     ("/dashboard", "/dashboard"),                         # no query -> unchanged

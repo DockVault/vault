@@ -104,7 +104,9 @@ def rooms_config(current_user: User = Depends(get_current_user), db: Session = D
     from app.core.admin_power import acts_as_admin
     return {"available": why is None, "reason": why, "may_create": making is None, "create_reason": making,
             "external": rooms.is_external(current_user), "enabled": bool(rs.value(rs.ENABLED)), "mail": mail,
-            "administers": why is None and not rooms.is_external(current_user) and acts_as_admin(current_user)}
+            "administers": why is None and not rooms.is_external(current_user) and acts_as_admin(current_user),
+            # Only the Rooms page in the menu: someone from outside while the vault gives them nothing else.
+            "guest_shell": rooms.refused_outside_rooms(current_user)}
 
 
 @router.get("/rooms")

@@ -80,6 +80,7 @@ class Applied:
     ended_requests: list = field(default_factory=list)     # held ones whose group is mapped to the role no more
     demoted: bool = False
     kept_last_admin: bool = False                          # a demotion the last-administrator rule stopped
+    rooms_left: List[str] = field(default_factory=list)   # open secure rooms the account was the only admin of
     lost: object = None                                    # what _account_lost_standing did, told after the commit
     no_groups: bool = False
 
@@ -116,16 +117,20 @@ def apply(db, row, user, answer) -> Applied:
             joins.append(department_id)
         elif not wanted and member:
             leaves.append(department_id)
-    if joins:
-        _join(db, row, user, joins, applied)
-    if leaves:
-        _leave(db, user, leaves, applied)
     roles = {m.role for m in mappings if m.role and m.provider_group in present}
     admin_groups = {m.provider_group for m in mappings if is_admin_role(m.role)}
     # The groups of the token that are mapped to the role, in one order always: which of them a request names does
     # not depend on the order the mappings were read in.
     admin_present = sorted(m.provider_group for m in mappings if is_admin_role(m.role) and m.provider_group in present)
     admin_group = admin_present[0] if admin_present else None
+    # Whether this sign-in leaves the account one from outside: its departments are decided by that role, not by the
+    # one it had when the token came (the role is set below, after the departments).
+    outside = "external" in roles and "user" not in roles and (
+        not holds_admin_role(user) or (admin_group is None and approved_through(db, user, row) in admin_groups))
+    if joins:
+        _join(db, row, user, joins, applied, becoming_external=outside)
+    if leaves:
+        _leave(db, user, leaves, applied)
     if holds_admin_role(user):
         # Demoted only through the group the person was approved through, while it is still mapped to the role.
         # Asked of any administrator mapping at all, removing one of two mappings demoted the people approved
@@ -144,9 +149,19 @@ def apply(db, row, user, answer) -> Applied:
     lesser = "user" if "user" in roles else ("external" if "external" in roles else None)
     if lesser is not None and getattr(user.role, "value", user.role) != lesser:
         old = getattr(user.role, "value", user.role)
-        applied.permissions_removed = _api()._set_role(db, user, RoleEnum(lesser), actor=None)
+        if lesser == "external":
+            applied.rooms_left = _rooms_left(db, user)
+        applied.permissions_removed = _api()._set_role(db, user, RoleEnum(lesser), actor=None, keep_room_admins=False)
         applied.role_change = (old, lesser)
     return applied
+
+
+def _rooms_left(db, user) -> list:
+    """The open secure rooms ``user`` alone runs, which the provider's role from outside leaves with no admin: the
+    provider decides the role (the person keeps no more than it grants), and the vault's administrators are told, so
+    one of them takes each room over."""
+    from app.core import rooms
+    return rooms.left_without_admin(db, user)
 
 
 def _providers_without_passwords(db, user) -> list:
@@ -157,12 +172,12 @@ def _providers_without_passwords(db, user) -> list:
     return sso_only.password_less_providers_of(db, user)
 
 
-def _join(db, row, user, group_ids, applied: Applied) -> None:
+def _join(db, row, user, group_ids, applied: Applied, *, becoming_external: bool = False) -> None:
     """Add ``user`` to the departments, telling the owners of the vaults and shared items each department reaches
     (as an administrator's add does), in the caller's transaction."""
     from app.core import access_notices, rooms
     from app.core.models import Group, Vault
-    if rooms.refused_outside_rooms(user):
+    if rooms.refused_outside_rooms(user) or (becoming_external and rooms.externals_only_through_rooms()):
         return                  # someone from outside is given vaults only through a secure room: no department
     reach = access_notices.Reach(db, SSO_ACTOR)
     groups = []
@@ -234,7 +249,9 @@ def _demote(db, row, user, roles, applied: Applied) -> None:
     applied.lost = api._account_lost_standing(db, user, actor=None, because="demoted")
     admin_grants.forget(db, user.id)
     new_role = RoleEnum.EXTERNAL if ("external" in roles and "user" not in roles) else RoleEnum.USER
-    applied.permissions_removed = api._set_role(db, user, new_role, actor=None)
+    if new_role == RoleEnum.EXTERNAL:
+        applied.rooms_left = _rooms_left(db, user)
+    applied.permissions_removed = api._set_role(db, user, new_role, actor=None, keep_room_admins=False)
     applied.role_change = ("admin", new_role.value)
     applied.demoted = True
     for request in _approvals_of(db, user, row):
@@ -429,7 +446,8 @@ def tell(db, row, user, applied: Applied, *, client_ip) -> None:
     if applied.role_change is not None:
         _audit(db, "sso_role_changed", user=user, ip=client_ip,
                details={"provider_id": pid, "from_role": applied.role_change[0], "to_role": applied.role_change[1],
-                        "demoted": applied.demoted})
+                        "demoted": applied.demoted, **({"rooms_left_without_admin": len(applied.rooms_left)}
+                                                         if applied.rooms_left else {})})
         try:
             api._notify_account_status_changes(db, user, by_name=BY_NAME, role=applied.role_change,
                                                permissions_removed=applied.permissions_removed)
@@ -452,6 +470,17 @@ def tell(db, row, user, applied: Applied, *, client_ip) -> None:
                               target="#users", dedup_prefix=f"sso_role_kept:{user.id}:{datetime.utcnow():%Y-%m-%d}")
         except Exception as exc:  # noqa: BLE001
             log.info("sso last-administrator notice skipped: %s", type(exc).__name__)
+    if applied.rooms_left:
+        try:
+            admins = [str(a.id) for a in api._active_admins(db)]
+            names = ", ".join(f"\u201c{n}\u201d" for n in applied.rooms_left[:5])
+            api._notify_users(admins, "sso_room_admin_lost", title="A secure room has no admin",
+                              body=(f"Single sign-on made {user.username} an account from outside, and they were the only "
+                                    f"admin of {len(applied.rooms_left)} secure room(s): {names}. Take each room over on the "
+                                    "Rooms page (Every room) and name a new admin."),
+                              target="#rooms", dedup_prefix=f"sso_room_admin_lost:{user.id}:{datetime.utcnow():%Y-%m-%d}")
+        except Exception as exc:  # noqa: BLE001
+            log.info("sso room-admin notice skipped: %s", type(exc).__name__)
     for ended in applied.ended_requests:
         _audit(db, "sso_admin_expired", ip=None, resource_type="sso_admin_request", resource_id=str(ended.id),
                details={"provider_id": pid, "user_id": str(user.id), "reason": MAPPING_GONE})

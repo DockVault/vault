@@ -76,7 +76,7 @@ _TEXT_SECRET_SUBS = [(_anywhere(p, f), r"\1<redacted>\2") for p, f in SECRET_PAT
 # still send to POST /vaults/{id}/delete (the web app uses the X-Vault-Password header). The name is
 # matched loosely on purpose: masking a harmless value costs nothing.
 SECRET_QUERY_RE = re.compile(
-    r"(?i)([?&](?:invite|reset|[^=&#\s]*(?:password|passcode|secret|token)[^=&#\s]*)=)[^&#\s\"']+")
+    r"(?i)([?&](?:invite|reset|room_invitation|[^=&#\s]*(?:password|passcode|secret|token)[^=&#\s]*)=)[^&#\s\"']+")
 INVITE_QUERY_RE = SECRET_QUERY_RE  # the earlier name, kept for callers and tests
 
 

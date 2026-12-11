@@ -104,8 +104,13 @@ def test_someone_from_outside_has_rooms_only():
     nav = _function(app, "navigateToSection")
     assert "navHome()" in nav and "'dashboard'" not in nav
     rooms = _read("static", "js", "rooms.js")
-    assert "guestShell(!!(R.config && R.config.external))" in _function(rooms, "start")
-    assert "guestShell(false)" in _function(rooms, "reset")
+    start = _function(rooms, "start")
+    # The guest shell follows the server's guest_shell (the rule for people from outside), never the role alone:
+    # an upgrade keeps an account from outside its whole menu while the rule is off.
+    assert "guestShell(!!(R.config && R.config.guest_shell))" in start and "R.config.external" not in start
+    assert start.index("generation !== R.generation") < start.index("R.config = config")
+    reset = _function(rooms, "reset")
+    assert "guestShell(false)" in reset and "R.generation += 1" in reset and "R.loading = null" in reset
 
 
 def test_a_channel_stays_on_the_rooms_page():
@@ -128,3 +133,9 @@ def test_the_chat_configuration_says_whether_channels_are_reached():
     body = src[src.index("def chat_config("):]
     body = body[:body.index("\n\n\n")]
     assert '"channels": rooms_core.refusal(current_user) is None' in body
+
+
+def test_the_page_offers_no_way_to_lift_internal_only():
+    rooms = _read("static", "js", "rooms.js")
+    assert "Open to all" not in rooms and "internal_only: !channel.internal_only" not in rooms
+    assert "!R.config.external && !channel.internal_only" in rooms

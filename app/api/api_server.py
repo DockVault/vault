@@ -7967,7 +7967,7 @@ def _notify_account_status_changes(db, user, *, by_name, locked=None, active=Non
                                change=change, by=by)
 
 
-def _set_role(db, user, new_role, *, actor) -> list:
+def _set_role(db, user, new_role, *, actor, keep_room_admins: bool = True) -> list:
     """Make ``new_role`` ``user``'s role, in the caller's transaction, and reset the permissions stored
     for the account to the new role's defaults (endpoint_permissions.reset_to_role_defaults), with an
     audit row saying what was removed and added. Returns the removed permissions' group names, for the
@@ -7985,7 +7985,7 @@ def _set_role(db, user, new_role, *, actor) -> list:
     if old_role != getattr(new_role, "value", new_role):
         run_admins.refuse_role_change(actor)          # a temporary administrator changes nobody's role
     new_value = getattr(new_role, "value", new_role)
-    if old_role != new_value and new_value == RoleEnum.EXTERNAL.value:
+    if keep_room_admins and old_role != new_value and new_value == RoleEnum.EXTERNAL.value:
         # An account from outside is never a secure room's admin: a room it alone runs would be left with nobody.
         alone = rooms_core.left_without_admin(db, user)
         if alone:
@@ -18201,7 +18201,10 @@ def _publishes_links(db, user, blob: Optional[dict] = None) -> bool:
 def _refuse_without_public_links(db, user, what: Optional[str] = None) -> None:
     """Refuse (403) making a public link, or a new address for one (``what`` names it), for a person whose account
     does not include public links, in words for that person; asked after the deployment's switch, as making one
-    asks it."""
+    asks it. An account from outside, while the vault gives such accounts access only through its secure rooms, makes
+    none: a public or upload link is a way in and out of the vault that no room governs."""
+    if rooms_core.refused_outside_rooms(user):
+        raise HTTPException(status_code=403, detail=rooms_core.OUTSIDE_ONLY_IN_ROOMS)
     if not _publishes_links(db, user):
         if account_limits.temporary(user):
             raise HTTPException(status_code=403, detail=account_limits.PUBLIC_LINKS_NOT_HERE)
@@ -22037,8 +22040,7 @@ async def add_group_members(
     # (app/core/access_notices.py).
     from app.core import access_notices
     joining = [uid for uid in dict.fromkeys(payload.user_ids) if uid not in existing]
-    if joining and rooms_core.externals_only_through_rooms() and db.query(User.id).filter(
-            User.id.in_(joining), User.role == RoleEnum.EXTERNAL).first() is not None:
+    if joining and db.query(User.id).filter(User.id.in_(joining), rooms_core.kept_in_rooms()).first() is not None:
         # A group reaches vaults and shares: someone from outside is given those only through a secure room.
         raise HTTPException(status_code=409, detail=rooms_core.OUTSIDE_ONLY_IN_ROOMS)
     reach = access_notices.Reach(db, current_user)
@@ -25028,9 +25030,8 @@ async def grant_vault_group_access(
     perm = 'write' if payload.permission == 'write' else 'read'
     # A department with someone from outside the vault in it would give them this vault: while they are given things
     # only through secure rooms, refused until they leave it.
-    if rooms_core.externals_only_through_rooms() and db.query(User.id).join(
-            user_groups, user_groups.c.user_id == User.id).filter(
-            user_groups.c.group_id == payload.group_id, User.role == RoleEnum.EXTERNAL).first() is not None:
+    if db.query(User.id).join(user_groups, user_groups.c.user_id == User.id).filter(
+            user_groups.c.group_id == payload.group_id, rooms_core.kept_in_rooms()).first() is not None:
         raise HTTPException(status_code=409, detail=rooms_core.OUTSIDE_ONLY_IN_ROOMS + " Someone from outside is "
                             "in this department: take them out of it first.")
     # Nobody widens their own access (see _gains_own_access): a department the caller belongs to
@@ -31072,6 +31073,9 @@ async def grant_user_permission(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Invalid endpoint group: {request.endpoint_group}",
         )
+    refused = rooms_core.grant_refusal(target_user, request.endpoint_group)
+    if refused:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=refused)
 
     try:
         granted_groups = grant_endpoint_permission(

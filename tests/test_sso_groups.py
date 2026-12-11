@@ -47,8 +47,12 @@ class Grouping(Resolving):
                 return 0
         monkeypatch.setattr(access_notices, "Reach", Reach)
         monkeypatch.setattr(sso_groups, "_reach_of", lambda db, gid: self.reach_of.get(str(gid), ([], [])))
+        self.rooms_alone = []
+        monkeypatch.setattr(sso_groups, "_rooms_left", lambda db, user: list(self.rooms_alone))
 
-        def set_role(db, user, new_role, *, actor):
+        def set_role(db, user, new_role, *, actor, keep_room_admins=True):
+            # The provider decides a role from outside: a room's only admin follows it (its rooms are reported).
+            assert keep_room_admins is False or new_role.value != "external"
             self.role_sets.append((user.username, new_role.value, getattr(actor, "username", None)))
             user.role = new_role
             return ["old-permission"]
@@ -1000,3 +1004,21 @@ def test_who_keeps_the_role_when_a_group_is_mapped_to_it_no_more(monkeypatch):
         raise RuntimeError("down")
     monkeypatch.setattr(sso_groups, "approved_through", down)
     assert kept(h.db, p, "vault-admins") == 0
+
+
+
+@pytest.mark.parametrize("only_rooms", [True, False])
+def test_a_sign_in_that_makes_someone_from_outside_puts_them_in_no_department_while_rooms_are_the_only_way(
+        monkeypatch, only_rooms):
+    """The departments are decided by the role the sign-in ends with: someone made external by the same token is not
+    first put in a department while still one of the vault's own. With the rule off, as before."""
+    from app.core import rooms
+    from app.core.models import RoleEnum
+    alice, p = _user(), _provider()
+    h = Grouping(monkeypatch, [alice], [p], identities=[_identity(alice, p)])
+    h.mapping(p, "partners", h.department("Finance"))
+    h.mapping(p, "partners", role="external")
+    monkeypatch.setattr(rooms, "externals_only_through_rooms", lambda: only_rooms)
+    _sign_in(h, p, groups=["partners"])
+    assert alice.role == RoleEnum.EXTERNAL
+    assert len(h.membership_rows(alice)) == (0 if only_rooms else 1)

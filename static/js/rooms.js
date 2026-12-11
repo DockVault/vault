@@ -12,6 +12,7 @@
         config: null,
         loading: null,
         room: null,          // the room open, as GET /rooms/{id} answers it
+        generation: 0,       // a new one at each sign-out: an answer asked for before it is dropped
         tab: 'channels',
         channels: [],
         channelId: null,
@@ -86,22 +87,29 @@
 
     async function start() {
         if (R.loading) return R.loading;
+        const generation = R.generation;
         R.loading = (async () => {
             const nav = document.getElementById('nav-rooms');
-            try { R.config = await api('/rooms/config'); } catch (_) { R.config = null; }
+            let config = null;
+            try { config = await api('/rooms/config'); } catch (_) { config = null; }
+            if (generation !== R.generation) return;     // signed out meanwhile: the answer was another account's
+            R.config = config;
             const ok = !!(R.config && R.config.available);
             if (nav) nav.style.display = ok ? 'flex' : 'none';
-            guestShell(!!(R.config && R.config.external));
+            // Only the rooms in the menu for someone from outside while the vault gives them nothing else
+            // (externals_only_through_rooms): the server says so; the role alone does not.
+            guestShell(!!(R.config && R.config.guest_shell));
             if (typeof reconcileNavGroupLabels === 'function') { try { reconcileNavGroupLabels(); } catch (_) {} }
             if (typeof navDecided === 'function') { try { navDecided('rooms'); } catch (_) {} }
-            if (ok && R.config.external && typeof navigateToSection === 'function') navigateToSection('rooms');
-            R.loading = null;
-        })();
+            if (ok && R.config.guest_shell && typeof navigateToSection === 'function') navigateToSection('rooms');
+        })().finally(() => { if (generation === R.generation) R.loading = null; });
         return R.loading;
     }
 
     function reset() {
         if (window.Chat && window.Chat.unmountChannel) window.Chat.unmountChannel();
+        R.generation += 1;
+        R.loading = null;
         R.config = null;
         R.room = null;
         R.channels = [];
@@ -268,9 +276,9 @@
             if (manages() && R.room.state !== 'closed') {
                 acts.appendChild(btn('btn btn-ghost btn-sm', 'Add people', () => addToChannel(channel)));
                 acts.appendChild(btn('btn btn-ghost btn-sm', 'Rename', () => renameChannel(channel)));
-                if (!R.config.external) {
-                    acts.appendChild(btn('btn btn-ghost btn-sm', channel.internal_only ? 'Open to all' : 'Make internal',
-                        () => changeChannel(channel, { internal_only: !channel.internal_only })));
+                if (!R.config.external && !channel.internal_only) {      // internal-only is never lifted
+                    acts.appendChild(btn('btn btn-ghost btn-sm', 'Make internal',
+                        () => changeChannel(channel, { internal_only: true })));
                 }
                 acts.appendChild(btn('btn btn-ghost btn-sm', 'Delete', () => deleteChannel(channel)));
             }
@@ -813,7 +821,8 @@
 
     async function deleteRoom() {
         const typed = await showConfirm('Erase this room now: its channels and what was written in them, its files, '
-            + 'its invitations and its guests. Its name, dates and admins stay for the record.', 'Delete the room',
+            + 'its invitations and who was in it. Its name, dates and admins stay for the record. The guests\' '
+            + 'accounts stay until an administrator removes them.', 'Delete the room',
             R.room.name, 'Erase it');
         if (!typed) return;
         try {

@@ -70,7 +70,9 @@ member shut out by the rule may still leave the room.
 ## 5. Channels
 
 Every room has a **General** channel everyone in it is in. Other channels are private: their people, plus the room's
-admins and overseers. A channel may be **internal-only**: nobody from outside is ever in it, whatever added them.
+admins and overseers. A channel may be **internal-only**: nobody from outside is ever in it, whatever added them. A channel becomes
+internal-only while nobody from outside is in it, and never stops being so: what was said and kept in it was for
+the vault's own people only.
 A channel is the chat's own conversation view, with everything the chat has, except:
 
 - no attachments: a channel's files are its vault (section 6);
@@ -109,7 +111,8 @@ later work.
   that chose nothing is kept the deployment's longest, or until deleted while that has no limit.
 - **Erasing**: the pruner erases a closed room past its keeping time (`rooms_erasure`, which the pruner's hold switch
   stops); an admin may erase a closed room at once. Its channels and messages, vaults and files, invitations, list
-  and everyone but its admins are deleted. The room's row stays with its name, dates and admins.
+  and everyone but its admins are deleted. The room's row stays with its name, dates and admins. The accounts its
+  invitations made stay, holding a guest place, until an administrator deactivates them.
 - **Legal holds**: a hold on any of the room's vaults, or on anyone in the room, keeps the whole room: it is neither
   erased by the pruner nor deleted by its admin (who is told why).
 
@@ -125,9 +128,20 @@ Three settings (Settings, Chat):
 
 With `externals_only_through_rooms` on, an account from outside is given nothing outside a room: nobody (an
 administrator neither) can reach it to grant a vault, a key or a note; it joins no group, by hand or through single
-sign-on; a department with someone from outside in it is granted no vault; it claims no share. What it held before
-stays until someone removes it. The defaults keep what such accounts could do before an upgrade, because existing
-deployments may rely on it; a new deployment starts closed.
+sign-on (the department a sign-in would add is decided by the role that sign-in ends with); a department with
+someone from outside in it is granted no vault; it claims no share; it makes no public or upload link; an
+administrator grants it no permission that reaches outside a room (making vaults, temporary credentials, the vault's
+people or record). What it held before stays until someone removes it. The defaults keep what such accounts could do
+before an upgrade, because existing deployments may rely on it; a new deployment starts closed.
+
+An account a room's invitation made is held to all three rules whatever the settings say: it is new, so it has no
+earlier behaviour to keep. It is never given anything outside its rooms, makes no temporary credential (nor is one
+made for it), and has SFTP off. It sees only the Rooms page; an account from outside that came before rooms sees
+only the Rooms page while `externals_only_through_rooms` is on.
+
+A room's only admin made an account from outside by an administrator is refused while the room is open (name another
+admin first). Single sign-on decides the role itself: the person follows the provider, and the vault's administrators
+are told which rooms were left without an admin, to take them over.
 
 ## 9. The record
 

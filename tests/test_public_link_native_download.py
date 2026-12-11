@@ -231,6 +231,7 @@ def test_the_speculative_check_comes_before_the_rate_limit_and_the_database():
     ("/public-links/aToken/redeem", ""), ("/public-links/aToken/download/fid", "grant=g"),
     ("/note-links/aToken/redeem", ""), ("/receivers/aToken/upload-session", ""),
     ("/invites/aToken", ""), ("/reset/aToken", ""), ("/", "invite=aToken"), ("/", "reset=aToken"),
+    ("/", "room_invitation=aToken"),
 ])
 def test_an_address_that_holds_a_secret_sends_the_origin_alone(path, query):
     assert S._referrer_policy(path, query) == "strict-origin"

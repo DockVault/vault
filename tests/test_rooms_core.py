@@ -564,6 +564,23 @@ def test_an_internal_only_channel_never_reaches_anyone_from_outside(deal):
         assert _status(R.change_channel, db, _me(db, w.ada), w.rid, w.general, internal_only=True)[0] == 409
 
 
+def test_an_internal_only_channel_never_opens_its_history_to_people_from_outside(deal):
+    """Lifting internal-only would give an overseer from outside a seat from the channel's start: refused."""
+    w = deal
+    with w.factory() as db:
+        R.set_role(db, _me(db, w.ada), w.rid, w.eve, role=R.MANAGER, overseer=True)
+    cid = _channel(w, w.rid, w.ada, "Internal", people=[w.bob], internal_only=True)
+    _say(w, cid, w.ada, "between us")
+    with w.factory() as db:
+        assert _status(R.change_channel, db, _me(db, w.ada), w.rid, cid, internal_only=False) == (
+            409, R.INTERNAL_STAYS)
+        R.change_channel(db, _me(db, w.ada), w.rid, cid, name="Still internal", internal_only=True)   # no change
+    assert _seat(w, cid, w.eve) is None
+    with w.factory() as db:
+        assert db.get(m.ChatConversation, cid).internal_only is True
+        assert _chat_status(chat.page, db, _me(db, w.eve), cid) == (404, chat.NOT_FOUND)
+
+
 def test_people_from_outside_talk_in_their_rooms_channels_and_nowhere_else(deal):
     w = deal
     seq = _say(w, w.general, w.eve, "hello from acme")
@@ -1321,6 +1338,12 @@ def test_a_rooms_guest_made_one_of_the_vaults_own_is_charged_a_place(deal):
         api._set_role(db, eve, m.RoleEnum.USER, actor=_me(db, w.ada))
         assert getattr(eve, "_takes_a_place", False) is False
         db.rollback()
+    with w.factory() as db:
+        nina = _me(db, uid)                                     # deactivated: charged when switched on again
+        nina.is_active = False
+        api._set_role(db, nina, m.RoleEnum.USER, actor=_me(db, w.ada))
+        assert getattr(nina, "_takes_a_place", False) is False
+        db.rollback()
     src = open(api.__file__, encoding="utf-8").read()
     assert 'if back_on or getattr(user, "_takes_a_place", False):' in src
     from app.api import user_management_api as uma
@@ -1526,6 +1549,17 @@ def test_a_rooms_closing_date_and_retention_are_its_admins_within_the_vaults_lim
         assert R.set_life(db, _me(db, w.ada), w.rid, retention_days=30).retention_days == 30   # closed: still
 
 
+def test_a_closing_date_with_a_time_zone_is_kept_in_utc(deal):
+    from datetime import timezone
+    w = deal
+    athens = timezone(timedelta(hours=2))
+    local = (datetime.utcnow() + timedelta(days=3)).replace(microsecond=0, tzinfo=timezone.utc).astimezone(athens)
+    with w.factory() as db:
+        room = R.set_life(db, _me(db, w.ada), w.rid, closes_at=local)
+        assert room.closes_at.tzinfo is None
+        assert room.closes_at == local.astimezone(timezone.utc).replace(tzinfo=None)
+
+
 def test_the_pruner_closes_a_room_whose_date_has_come(deal):
     w = deal
     later = _room(w, name="Later")
@@ -1538,6 +1572,24 @@ def test_the_pruner_closes_a_room_whose_date_has_come(deal):
     with w.factory() as db:
         assert db.get(m.Room, w.rid).state == R.CLOSED and db.get(m.Room, later).state == R.ACTIVE
         assert db.query(m.AuditLog).filter(m.AuditLog.action == "retention_pruned").count() == 1
+
+
+def test_the_closing_pass_goes_past_a_room_it_cannot_close(deal, monkeypatch):
+    w = deal
+    second = _room(w, name="Second")
+    for rid in (w.rid, second):
+        with w.factory() as db:
+            R.set_life(db, _me(db, w.ada), rid, closes_at=datetime.utcnow() + timedelta(hours=1))
+    real = R._close
+
+    def failing(db, room, actor):
+        if room.id == w.rid:
+            raise RuntimeError("canceling statement due to statement timeout")
+        return real(db, room, actor)
+    monkeypatch.setattr(R, "_close", failing)
+    assert R.close_due(_pass(w, datetime.utcnow() + timedelta(hours=2))).cleared == 1
+    with w.factory() as db:
+        assert db.get(m.Room, w.rid).state == R.ACTIVE and db.get(m.Room, second).state == R.CLOSED
 
 
 def test_a_closed_room_past_its_retention_is_erased_down_to_its_record(deal):
@@ -1591,6 +1643,55 @@ def test_a_legal_hold_keeps_a_whole_room(deal, monkeypatch):
     assert R.erase_due(_pass(w, later)).deleted == 1
 
 
+def test_the_erasure_pass_goes_past_a_room_it_cannot_erase_and_removes_the_vaults_folders(deal, monkeypatch):
+    """A held room, or one that fails, is left for a later pass: those after it are erased all the same, with their
+    vaults' folders on disk. The hold switch stops the pass."""
+    from app.core import hold_refusals, retention
+    from app.services.vault_service import VaultService
+    w = deal
+    second = _room(w, name="Second")
+    third = _room(w, name="Third")
+    held = _vault_of(w, w.rid, w.ada)
+    others = [_vault_of(w, second, w.ada), _vault_of(w, third, w.ada)]
+    for rid in (w.rid, second, third):
+        with w.factory() as db:
+            R.set_life(db, _me(db, w.ada), rid, retention_days=1)
+        _close(w, rid)
+    later = datetime.utcnow() + timedelta(days=2)
+    removed = []
+    monkeypatch.setattr(VaultService, "remove_vault_dir", lambda self, vault_id: removed.append(vault_id))
+    monkeypatch.setattr(retention.Pass, "held_now", lambda self: True)
+    assert R.erase_due(_pass(w, later)).deleted == 0                # the hold switch: nothing erased
+    monkeypatch.setattr(retention.Pass, "held_now", lambda self: False)
+    monkeypatch.setattr(hold_refusals, "vault_keeping",
+                        lambda db, vault_id, now=None: "kept" if vault_id == held else None)
+    real = R._erase
+
+    def failing(db, room, actor):
+        if room.id == second:
+            raise RuntimeError("canceling statement due to statement timeout")
+        return real(db, room, actor)
+    monkeypatch.setattr(R, "_erase", failing)
+    assert R.erase_due(_pass(w, later)).deleted == 1               # the held one and the failing one are passed
+    with w.factory() as db:
+        assert [db.get(m.Room, r).state for r in (w.rid, second, third)] == [R.CLOSED, R.CLOSED, R.ERASED]
+    assert removed == [others[1]]
+    monkeypatch.setattr(R, "_erase", real)
+    assert R.erase_due(_pass(w, later)).deleted == 1 and removed == [others[1], others[0]]
+
+
+def test_a_deleted_room_takes_its_vaults_folders_with_it(deal, monkeypatch):
+    from app.services.vault_service import VaultService
+    w = deal
+    vid = _vault_of(w, w.rid, w.ada)
+    _close(w)
+    removed = []
+    monkeypatch.setattr(VaultService, "remove_vault_dir", lambda self, vault_id: removed.append(vault_id))
+    with w.factory() as db:
+        R.delete_room(db, _me(db, w.ada), w.rid)
+    assert removed == [vid]
+
+
 def test_a_room_is_deleted_only_closed_and_only_by_its_admins(deal):
     w = deal
     vid = _vault_of(w, w.rid, w.ada)
@@ -1603,6 +1704,37 @@ def test_a_room_is_deleted_only_closed_and_only_by_its_admins(deal):
         R.delete_room(db, _me(db, w.ada), w.rid)
     with w.factory() as db:
         assert db.get(m.Room, w.rid).state == R.ERASED and db.get(m.Vault, vid) is None
+
+
+def test_only_an_open_room_keeps_its_only_admin_from_being_made_an_account_from_outside(deal):
+    """A closed room changes nothing more (a vault administrator takes it over), an erased one holds nothing: neither
+    may block a role change for good, nor a single sign-on sign-in that sets it."""
+    import importlib
+    api = importlib.import_module("app.api.api_server")
+    w = deal
+    _close(w)
+    with w.factory() as db:
+        assert R.left_without_admin(db, _me(db, w.ada)) == []
+        R.delete_room(db, _me(db, w.ada), w.rid)
+    with w.factory() as db:
+        assert R.left_without_admin(db, _me(db, w.ada)) == []
+        api._set_role(db, _me(db, w.ada), m.RoleEnum.EXTERNAL, actor=_me(db, w.bob))
+        db.commit()
+
+
+def test_single_sign_on_follows_the_provider_even_for_a_rooms_only_admin(deal):
+    """The provider decides a role from outside: _set_role is told not to keep room admins, and the rooms left with
+    no admin are named for the vault's administrators (app/services/sso_groups.py)."""
+    import importlib
+    api = importlib.import_module("app.api.api_server")
+    w = deal
+    with w.factory() as db:
+        api._set_role(db, _me(db, w.ada), m.RoleEnum.EXTERNAL, actor=None, keep_room_admins=False)
+        db.commit()
+    import inspect
+    from app.services import sso_groups
+    src = inspect.getsource(sso_groups)
+    assert src.count("keep_room_admins=False") == 2 and src.count("applied.rooms_left = _rooms_left(db, user)") == 2
 
 
 def test_a_vault_administrator_takes_over_a_room_on_the_record(deal, monkeypatch):
@@ -1673,6 +1805,51 @@ def test_temporary_credentials_and_sftp_for_people_from_outside_follow_their_set
         assert not R.sftp_open_to(bob) and R.sftp_open_to(eve)
 
 
+def test_an_account_a_rooms_invitation_made_stays_in_the_rooms_whatever_the_settings(deal):
+    """The upgrade defaults keep what accounts from before rooms could do; an account made by an invitation is new,
+    so it is given nothing outside its rooms, makes no temporary credential and uses no SFTP, with every setting
+    open."""
+    from app.core import contacts
+    w = deal
+    w.values[rs.EXTERNALS_ONLY] = False
+    w.values[rs.EXTERNAL_TEMP] = True
+    w.values[rs.EXTERNAL_SFTP] = True
+    _, token = _invite(w, w.rid, w.ada, "nina@acme.example")
+    uid, _ = _new(w, token, _code(w, token))
+    with w.factory() as db:
+        nina, eve = _me(db, uid), _me(db, w.eve)
+        assert nina.sftp_enabled is False
+        nina.sftp_enabled = eve.sftp_enabled = True                 # switched on by hand: still closed
+        assert R.refused_outside_rooms(nina) and not R.refused_outside_rooms(eve)
+        assert R.temp_credentials_refusal(nina) == R.NO_TEMP_FOR_OUTSIDE and R.temp_credentials_refusal(eve) is None
+        assert not R.sftp_open_to(nina) and R.sftp_open_to(eve)
+        assert R.grant_refusal(nina, "VAULT_CREATE") == R.OUTSIDE_ONLY_IN_ROOMS and R.grant_refusal(eve, "VAULT_CREATE") is None
+        pol = contacts.policy(db)
+        ada = _me(db, w.ada)
+        assert contacts.reachable_account(db, ada, uid, pol, standing=contacts.ONCE_SET) is None
+        assert contacts.reachable_account(db, ada, w.eve, pol, standing=contacts.ONCE_SET) is not None
+        assert db.query(m.User.id).filter(R.kept_in_rooms()).all() == [(uid,)]
+
+
+def test_only_people_kept_in_the_rooms_get_the_rooms_only_menu(deal, monkeypatch):
+    """/rooms/config's guest_shell: an account from outside from before rooms keeps its whole menu while the rule is
+    off (an upgrade), one an invitation made never does."""
+    from app.api import rooms_router
+    from app.core import email_send
+    monkeypatch.setattr(email_send, "smtp_configured", lambda db: False)
+    w = deal
+    w.values[rs.EXTERNALS_ONLY] = False
+    _, token = _invite(w, w.rid, w.ada, "nina@acme.example")
+    uid, _ = _new(w, token, _code(w, token))
+    with w.factory() as db:
+        shell = {who: rooms_router.rooms_config(current_user=_me(db, who), db=db)["guest_shell"]
+                 for who in (w.ada, w.eve, uid)}
+        assert shell == {w.ada: False, w.eve: False, uid: True}
+        w.values[rs.EXTERNALS_ONLY] = True
+        assert rooms_router.rooms_config(current_user=_me(db, w.eve), db=db)["guest_shell"] is True
+        assert rooms_router.rooms_config(current_user=_me(db, w.ada), db=db)["guest_shell"] is False
+
+
 def test_a_new_deployment_starts_with_people_from_outside_only_in_rooms(place, monkeypatch):
     w = place
     assert reg.spec_for(rs.EXTERNALS_ONLY).default is False                   # the code's defaults: an upgrade
@@ -1693,6 +1870,54 @@ def test_a_new_deployment_starts_with_people_from_outside_only_in_rooms(place, m
         monkeypatch.setattr(reg, "store", real)
 
 
+@pytest.mark.parametrize("only_rooms", [True, False])
+def test_people_from_outside_make_no_public_or_upload_link_while_rooms_are_the_only_way(deal, monkeypatch, only_rooms):
+    """Note, file and upload links (and a new address for one) all pass _refuse_without_public_links."""
+    import importlib
+    from fastapi import HTTPException
+    api = importlib.import_module("app.api.api_server")
+    w = deal
+    monkeypatch.setattr(api, "_publishes_links", lambda db, user, blob=None: True)
+    monkeypatch.setattr(R, "externals_only_through_rooms", lambda: only_rooms)
+    with w.factory() as db:
+        api._refuse_without_public_links(db, _me(db, w.bob))             # one of the vault's own: never
+        if only_rooms:
+            with pytest.raises(HTTPException) as refused:
+                api._refuse_without_public_links(db, _me(db, w.eve))
+            assert refused.value.status_code == 403 and refused.value.detail == R.OUTSIDE_ONLY_IN_ROOMS
+        else:
+            api._refuse_without_public_links(db, _me(db, w.eve))
+    src = open(api.__file__, encoding="utf-8").read()
+    for route in ("async def create_note_link(", "async def create_receiver(", "async def create_public_link("):
+        start = src.index(route)
+        assert "_refuse_without_public_links(db, current_user)" in src[start:src.index("\n@app.", start)]
+
+
+def test_an_administrator_grants_no_way_out_of_the_rooms_to_people_from_outside(deal, monkeypatch):
+    w = deal
+    with w.factory() as db:
+        eve, bob = _me(db, w.eve), _me(db, w.bob)
+        monkeypatch.setattr(R, "externals_only_through_rooms", lambda: True)
+        for group in sorted(R.OUTSIDE_ROOM_GROUPS):
+            assert R.grant_refusal(eve, group) == R.OUTSIDE_ONLY_IN_ROOMS
+            assert R.grant_refusal(bob, group) is None
+        assert R.grant_refusal(eve, "FILE_DOWNLOAD") is None         # within the rooms' own vaults
+        monkeypatch.setattr(R, "externals_only_through_rooms", lambda: False)
+        assert R.grant_refusal(eve, "VAULT_CREATE") is None           # the rule off: as before
+        w.values[rs.EXTERNAL_TEMP] = False
+        assert R.grant_refusal(eve, "TEMP_CREDS_MANAGE") == R.NO_TEMP_FOR_OUTSIDE
+        w.values[rs.EXTERNAL_TEMP] = True
+        assert R.grant_refusal(eve, "TEMP_CREDS_MANAGE") is None
+    import importlib
+    api_src = open(importlib.import_module("app.api.api_server").__file__, encoding="utf-8").read()
+    grant = api_src[api_src.index("async def grant_user_permission("):]
+    assert grant.index("rooms_core.grant_refusal(target_user, request.endpoint_group)") < grant.index(
+        "grant_endpoint_permission(")
+    uma_src = open(importlib.import_module("app.api.user_management_api").__file__, encoding="utf-8").read()
+    mint = uma_src[uma_src.index("async def create_temp_credential_for_user("):]
+    assert mint.index("rooms_core.temp_credentials_refusal(user)") < mint.index("user_reaches_active_zk_vault(")
+
+
 def test_every_door_that_gives_access_asks_the_rooms_rules():
     """Each place that gives an account access outside a room, or the SFTP and temporary-credential doors, asks the
     rule; the behaviour of each check is pinned above, and the live suite drives the routes."""
@@ -1703,10 +1928,10 @@ def test_every_door_that_gives_access_asks_the_rooms_rules():
         start = src.index(head)
         return src[start:src.index(end_marker, start + len(head))]
     groups = body(api_src, "async def add_group_members(")
-    assert "rooms_core.externals_only_through_rooms()" in groups and "OUTSIDE_ONLY_IN_ROOMS" in groups
+    assert "rooms_core.kept_in_rooms()" in groups and "OUTSIDE_ONLY_IN_ROOMS" in groups
     assert groups.index("OUTSIDE_ONLY_IN_ROOMS") < groups.index("user_groups.insert()")
     access = body(api_src, "async def grant_vault_group_access(")
-    assert "rooms_core.externals_only_through_rooms()" in access
+    assert "rooms_core.kept_in_rooms()" in access
     assert access.index("OUTSIDE_ONLY_IN_ROOMS") < access.index("update(vault_group_access)") < access.index(
         "insert(vault_group_access)")
     claim = body(api_src, "def _claim_resolved_share(", "\n\n\n")
@@ -1722,3 +1947,27 @@ def test_every_door_that_gives_access_asks_the_rooms_rules():
     sso_src = open(importlib.import_module("app.services.sso_groups").__file__, encoding="utf-8").read()
     join = body(sso_src, "def _join(", "\n\n\ndef ")
     assert join.index("rooms.refused_outside_rooms(user)") < join.index("pg_insert(user_groups)")
+
+
+
+def test_a_new_guest_account_takes_a_place_under_the_vaults_guest_total(deal, monkeypatch):
+    """An account a room's invitation makes is counted as a guest the moment it exists: the vault's total is asked
+    before it is made, so accepting cannot pass the ceiling (lowered since the invitations were sent)."""
+    w = deal
+    _, t1 = _invite(w, w.rid, w.ada, "nina@acme.example")
+    _, t2 = _invite(w, w.rid, w.ada, "omar@acme.example")
+    with w.factory() as db:
+        before = R.guests_total(db)
+        users = db.query(m.User).count()
+    monkeypatch.setattr(settings, "plan_max_guests_total", before + 1)     # room for one; two invitations open
+    code = _code(w, t1)
+    with w.factory() as db:
+        assert _status(R.accept_as_new, db, t1, code=code, username="nina", password_hash="h" * 60) == (
+            409, "This vault holds as many guests as its plan allows.")
+    with w.factory() as db:
+        assert R.guests_total(db) == before and db.query(m.User).count() == users    # no account left behind
+        db.query(m.RoomInvitation).filter(m.RoomInvitation.email == "omar@acme.example").one().revoked_at = R._now()
+        db.commit()
+    uid, _ = _new(w, t1, code)              # the other invitation withdrawn: it fits (a refusal spends no code)
+    with w.factory() as db:
+        assert R.guests_total(db) == before + 1 and R._guest_elsewhere(db, uid) is True
