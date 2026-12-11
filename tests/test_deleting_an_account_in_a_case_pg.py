@@ -26,8 +26,12 @@ person who was gone, or met the auditor's key, or the step's own (the confirmer,
 And a step that takes no turn (saying a hold is still needed, releasing it, closing its case): the administrator
 who takes it is deleted just before it writes. Its rows naming them meet the users key, and the step is refused as
 one by an administrator who is not able (403), with nothing written, where the key's refusal came out as an error.
+When the step holds a row that names them (a revoke, the grant they proposed; extending a case, the case they
+approved), the deletion and the step wait for each other and the database ends one: the step is then refused in
+the same way, or the deletion is answered as busy (503), to try again, with nothing deleted.
 
-The deletions run as processes of their own, as web workers would; the steps run here.
+The deletions run as processes of their own, as web workers would (one, a statement held open in a thread of its
+own); the steps run here.
 tests/test_deleting_a_case_auditor.py, tests/test_cases.py and tests/test_legal_holds.py cover the rest offline.
 """
 import json
@@ -126,7 +130,8 @@ def _people(url):
 
 # The administrator's deletion of an account, through the real route. Given a file, it is held just after its checks
 # (as it starts to mark the rotations the account's keys owe: under the turn, before any row is locked) until that
-# file exists, and writes the file named with ".held" added when it is held.
+# file exists, and writes the file named with ".held" added when it is held. Given options, its connection is opened
+# with them (a setting of its own, "-c deadlock_timeout=3s").
 _DELETE = textwrap.dedent('''
     import asyncio, json, os, sys, time, uuid
     sys.path[:0] = [{root!r}, {tests!r}]
@@ -141,7 +146,7 @@ _DELETE = textwrap.dedent('''
     from app.api import api_server as api
     from app.api import ecc_router
     from app.core.models import User
-    target, root, go = uuid.UUID(sys.argv[1]), uuid.UUID(sys.argv[2]), sys.argv[3]
+    target, root, go, options = uuid.UUID(sys.argv[1]), uuid.UUID(sys.argv[2]), sys.argv[3], sys.argv[4]
     api.get_client_ip = lambda request: "192.0.2.9"
     if go != "-":
         real = ecc_router.record_rotations_owed_by
@@ -155,7 +160,7 @@ _DELETE = textwrap.dedent('''
     f = api.delete_user
     while hasattr(f, "__wrapped__"):
         f = f.__wrapped__
-    engine = create_engine({url!r})
+    engine = create_engine({url!r}, connect_args={{"options": options}} if options != "-" else {{}})
     db = sessionmaker(bind=engine)()
     try:
         asyncio.run(f(user_id=target, current_user=db.get(User, root), db=db, request=None))
@@ -167,11 +172,11 @@ _DELETE = textwrap.dedent('''
 ''')
 
 
-def _delete(url, tmp_path, target, root, go="-"):
+def _delete(url, tmp_path, target, root, go="-", options="-"):
     storage = tmp_path / "storage"
     storage.mkdir(exist_ok=True)
     code = _DELETE.format(root=str(ROOT), tests=str(ROOT / "tests"), url=url, storage=str(storage))
-    return subprocess.Popen([sys.executable, "-c", code, str(target), str(root), go], cwd=str(ROOT),
+    return subprocess.Popen([sys.executable, "-c", code, str(target), str(root), go, options], cwd=str(ROOT),
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
                             env={**os.environ, "PYTHONUTF8": "1", "PYTHONDONTWRITEBYTECODE": "1"})
 
@@ -663,3 +668,245 @@ def test_a_step_that_takes_no_turn_whose_caller_is_deleted_as_it_writes_is_refus
             "release": (None, True, [("hold_released", ids["bea"])], "closed"),
             "reject": ("rejected", [("auditor_grant_rejected", ids["bea"])])}
     assert _as_it_is(pg_url, how, target) == made[how]
+
+
+# --------------------------------------------------------------------------- a step that holds a row naming its caller
+
+def _a_row_naming_bea(url, ids, how):
+    """The row the step locks, which names bea: for "revoke", uma's auditor right in force, which bea proposed; for
+    "extend", an active case ann audits on olga's vault, which bea approved. Its id, and the case's version."""
+    proposer, holder = ("bea", "uma") if how == "revoke" else ("root", "ann")
+    db = sessionmaker(bind=create_engine(url))()
+    try:
+        grant = m.AuditorGrant(id=uuid.uuid4(), user_id=ids[holder], username_at_grant=holder, status="active",
+                               proposed_by=ids[proposer], proposed_by_username=proposer,
+                               proposed_at=NOW - timedelta(days=9), approved_by=ids["cy"], approved_by_username="cy",
+                               approved_at=NOW - timedelta(days=8), expires_at=NOW + timedelta(days=300),
+                               credential_changers=[])
+        db.add(grant)
+        db.flush()
+        if how == "revoke":
+            db.commit()
+            return grant.id, None
+        case = m.ComplianceCase(id=uuid.uuid4(), number="C-2026-2%03d" % secrets.randbelow(1000), status="active",
+                                purpose="litigation_hold", legal_basis="legal_obligation", justification_enc="sealed",
+                                owner_note_enc="sealed", auditor_id=ids["ann"], auditor_username="ann",
+                                grant_id=grant.id, requested_at=NOW - timedelta(days=2), hold_requested=False,
+                                access_days=5, approved_by=ids["bea"], approved_by_username="bea",
+                                approved_at=NOW - timedelta(days=1),
+                                access_starts_at=NOW - timedelta(days=1), access_ends_at=NOW + timedelta(days=4),
+                                total_access_days=5, version=1, created_at=NOW, updated_at=NOW)
+        db.add(case)
+        db.flush()
+        db.add(m.ComplianceCaseVault(case_id=case.id, vault_id=ids["vault"], vault_type_at_approval="standard",
+                                     owner_id_at_approval=ids["olga"], notice_written_at=NOW))
+        db.commit()
+        return case.id, case.version
+    finally:
+        db.get_bind().dispose()
+        db.close()
+
+
+def _holding_step(monkeypatch, how, ids, row, version):
+    """The step bea takes, which locks ``row`` first: revoking uma's right, or extending the case by a day. The
+    case's checks are not what these tests are about."""
+    from app.api import compliance_router as cr
+    from app.core import cases
+    monkeypatch.setattr(cr, "STEP_UP_CASE_APPROVE", lambda db_, user, request: None)
+    monkeypatch.setattr(cr, "_case_check", lambda *a, **k: None)
+    monkeypatch.setattr(cases, "auditor_standing", lambda *a, **k: (True, None))
+    if how == "revoke":
+        return lambda db, by: cr.revoke_auditor_right(ids["uma"], None, current_user=by, db=db)
+    return lambda db, by: cr.extend_case(row, cr.Extension(days=1), _REQUEST, if_match=f'"{version}"',
+                                         current_user=by, db=db)
+
+
+def _the_row(url, how, row):
+    """What the step changes: the grant's status and who revoked it, or the case's version and access end; and the
+    actions of the audit rows about it."""
+    engine = create_engine(url)
+    try:
+        with engine.begin() as c:
+            if how == "revoke":
+                state = tuple(c.execute(text("SELECT status, revoked_by FROM auditor_grants WHERE id = :g"),
+                                        {"g": row}).one())
+                rows = c.execute(text("SELECT action FROM audit_logs WHERE resource_id = :u ORDER BY action"),
+                                 {"u": str(c.execute(text("SELECT user_id FROM auditor_grants WHERE id = :g"),
+                                                     {"g": row}).scalar())}).scalars().all()
+            else:
+                state = tuple(c.execute(text("SELECT version, access_ends_at FROM compliance_cases WHERE id = :c"),
+                                        {"c": row}).one())
+                rows = c.execute(text("SELECT action FROM audit_logs WHERE case_id = :c ORDER BY action"),
+                                 {"c": row}).scalars().all()
+        return state, list(rows)
+    finally:
+        engine.dispose()
+
+
+def _there(url, person) -> bool:
+    engine = create_engine(url)
+    try:
+        with engine.begin() as c:
+            return bool(c.execute(text("SELECT count(*) FROM users WHERE id = :i"), {"i": person}).scalar())
+    finally:
+        engine.dispose()
+
+
+def _waiting_for_a_lock(watch, but=()) -> set:
+    """The backends that wait for a lock now, but ``but`` (pids) and ``watch`` itself (a connection in autocommit,
+    so each look is taken anew)."""
+    pids = watch.execute(text("SELECT pid FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
+                              "AND pid <> pg_backend_pid()")).scalars().all()
+    return set(pids) - set(but)
+
+
+def _until(what, timeout) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if what():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+def _deletion_waits_as_the_step_writes(engine, url, start):
+    """Just before the step's first statement that writes (its row naming bea locked, nothing written), ``start()``
+    begins the deletion of bea's account (and returns whether it has ended); the step goes on once the deletion waits
+    for a lock: the step's row, whose column naming bea it sets to null. The step's write naming bea then waits for
+    the deletion, which holds bea's row: a deadlock. Returns a record: ``waited``, whether the deletion waited."""
+    state = {}
+    watch = create_engine(url, isolation_level="AUTOCOMMIT")
+
+    def first_write(_conn, cursor, statement, _parameters, _context, _executemany):
+        if "started" in state or not statement.lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE")):
+            return
+        state["started"] = True
+        step = cursor.connection.get_backend_pid()
+        ended = start()
+        with watch.connect() as c:
+            state["waited"] = _until(lambda: _waiting_for_a_lock(c, but=[step]) or ended(), 120) and not ended()
+    event.listen(engine, "before_cursor_execute", first_write)
+
+    def stop():
+        event.remove(engine, "before_cursor_execute", first_write)
+        watch.dispose()
+    state["stop"] = stop
+    return state
+
+
+def _a_deletion_ended_when_the_step_reads_again(url, person, state, *, ends):
+    """root's deletion of ``person``'s account as one statement in a transaction of its own (a thread), whose
+    deadlock check waits 10 s (the step's, 20 ms, runs first). Once the row is deleted, it waits until another
+    backend waits for a lock (the step, reading the account again) or 10 s, then ``ends``: "commit" or "rollback".
+    What happened goes into ``state``."""
+
+    def run():
+        engine = create_engine(url, connect_args={"options": "-c deadlock_timeout=10s"})
+        watch = create_engine(url, isolation_level="AUTOCOMMIT")
+        try:
+            with engine.connect() as c, watch.connect() as w:
+                pid = c.execute(text("SELECT pg_backend_pid()")).scalar()
+                c.execute(text("DELETE FROM users WHERE id = :u"), {"u": person})
+                state["deleted"] = True
+                state["read_waited"] = _until(lambda: _waiting_for_a_lock(w, but=[pid]), 10)
+                (c.commit if ends == "commit" else c.rollback)()
+                state["ended"] = ends
+        except Exception as failed:  # noqa: BLE001 -- the record says what failed (the deadlock, say)
+            state["failed"] = type(failed).__name__
+        finally:
+            engine.dispose()
+            watch.dispose()
+    state["thread"] = threading.Thread(target=run, daemon=True)
+    state["thread"].start()
+
+
+@pytest.mark.docker
+@pytest.mark.parametrize("ends", ["commit", "rollback"], ids=["deleted", "kept"])
+@pytest.mark.parametrize("how", ["revoke", "extend"])
+def test_a_step_the_database_ends_in_a_deadlock_with_its_callers_deletion_is_refused(pg_url, monkeypatch, quiet,
+                                                                                      how, ends):
+    """bea revokes uma's right, which she proposed (or extends a case she approved): the step locks that row, which
+    names her. Her account's deletion starts as the step first writes: it waits at that row (its key sets the column
+    to null), and the step's write naming bea waits for the deletion, which holds her row. The database ends one of
+    the two; here the step (its deadlock check runs first). The deletion commits once the step reads bea's account
+    again, and the step is refused as one by an administrator who is not able (403), with nothing written. Before,
+    the database's error came out (a 500). Mutations: the deadlock not taken in _caller_kept (the error came out),
+    and the account read again without the lock (read before the deletion committed, it was there, and the error
+    came out): each caught. The control: the deletion rolled back instead; bea's account is there, and the error is
+    raised as it was."""
+    from fastapi import HTTPException
+    from sqlalchemy.exc import OperationalError
+    ids = _step_people(pg_url)
+    row, version = _a_row_naming_bea(pg_url, ids, how)
+    step = _holding_step(monkeypatch, how, ids, row, version)
+    before = _the_row(pg_url, how, row)
+    engine = create_engine(pg_url, connect_args={"options": "-c deadlock_timeout=20ms"})
+    db = sessionmaker(bind=engine)()
+    deleting = {}
+
+    def start():
+        _a_deletion_ended_when_the_step_reads_again(pg_url, ids["bea"], deleting, ends=ends)
+        return lambda: "deleted" in deleting or "failed" in deleting
+    state = _deletion_waits_as_the_step_writes(engine, pg_url, start)
+    try:
+        try:
+            step(db, db.get(m.User, ids["bea"]))
+            outcome = "made"
+        except HTTPException as refused:
+            outcome = (refused.status_code, refused.detail)
+        except OperationalError as failed:
+            outcome = ("OperationalError", getattr(failed.orig, "pgcode", None))
+    finally:
+        state["stop"]()
+        db.close()
+        engine.dispose()
+    deleting["thread"].join(60)
+    assert state.get("waited"), "the deletion never waited for the step's row"
+    assert deleting.get("ended") == ends and "failed" not in deleting, deleting
+    assert _the_row(pg_url, how, row) == before, "the step wrote something"
+    if ends == "rollback":
+        assert outcome == ("OperationalError", "40P01"), outcome
+        assert _there(pg_url, ids["bea"])
+        return
+    assert deleting.get("read_waited"), "the step did not wait for the deletion as it read the account again"
+    assert outcome == (403, {"reason": "not_able", "text": legal_holds.text("not_able")}), outcome
+    assert not _there(pg_url, ids["bea"])
+
+
+@pytest.mark.docker
+@pytest.mark.parametrize("how", ["revoke", "extend"])
+def test_a_deletion_the_database_ends_in_a_deadlock_with_the_persons_step_is_answered_busy(pg_url, tmp_path,
+                                                                                            monkeypatch, quiet, how):
+    """The same two, the deletion through the real route, whose deadlock check runs first (3 s; the step's, 30 s):
+    the database ends the deletion. It is answered as busy, to try again (503), with nothing deleted, and the step is
+    made. Before, the deletion's answer was the database's error (a 500). Mutation: the deadlock not taken in
+    delete_user: caught."""
+    from app.api import api_server as api
+    ids = _step_people(pg_url)
+    row, version = _a_row_naming_bea(pg_url, ids, how)
+    step = _holding_step(monkeypatch, how, ids, row, version)
+    before = _the_row(pg_url, how, row)
+    engine = create_engine(pg_url, connect_args={"options": "-c deadlock_timeout=30s"})
+    db = sessionmaker(bind=engine)()
+    deleting = {}
+
+    def start():
+        deleting["proc"] = _delete(pg_url, tmp_path, ids["bea"], ids["root"], options="-c deadlock_timeout=3s")
+        return lambda: deleting["proc"].poll() is not None
+    state = _deletion_waits_as_the_step_writes(engine, pg_url, start)
+    try:
+        step(db, db.get(m.User, ids["bea"]))
+    finally:
+        state["stop"]()
+        db.close()
+        engine.dispose()
+    answer = _answer(deleting["proc"])
+    assert state.get("waited"), "the deletion never waited for the step's row: " + str(answer)
+    assert answer == {"status": 503, "detail": api.BUSY_TRY_AGAIN}, answer
+    assert _there(pg_url, ids["bea"])
+    after = _the_row(pg_url, how, row)
+    if how == "revoke":
+        assert after == (("revoked", ids["bea"]), before[1] + ["auditor_revoked"]), after
+    else:
+        assert after[0][0] > before[0][0] and after[0][1] > before[0][1], after
+        assert "case_extended" in after[1] and "case_extended" not in before[1], after

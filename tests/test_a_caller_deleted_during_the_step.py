@@ -19,7 +19,7 @@ from types import SimpleNamespace
 import pytest
 import sqlalchemy as sa
 from fastapi import HTTPException
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import sessionmaker
 
 from _bare_api_env import set_bare_api_env
@@ -81,12 +81,12 @@ def _as_the_step_writes(db, what):
     """``what(other_session)`` run, and committed, by a session of its own just before ``db`` first writes: the
     step's checks have passed, nothing of it is written yet (SQLite lets one connection write at a time, so the
     other session goes before the step's first statement that writes). Returns a record of what happened:
-    ``after`` holds every row as that session left them."""
+    ``after`` holds every row as that session left them; ``now()`` runs ``what`` at once, unless it has run."""
     record = {}
     engine = db.get_bind()
 
-    def first_write(_conn, _cursor, statement, _parameters, _context, _executemany):
-        if "after" in record or record.get("busy") or statement.lstrip().upper().startswith(("SELECT", "PRAGMA")):
+    def now():
+        if "after" in record or record.get("busy"):
             return
         record["busy"] = True
         other = sessionmaker(bind=engine)()
@@ -97,8 +97,34 @@ def _as_the_step_writes(db, what):
         finally:
             other.close()
             record["busy"] = False
+
+    def first_write(_conn, _cursor, statement, _parameters, _context, _executemany):
+        if not statement.lstrip().upper().startswith(("SELECT", "PRAGMA")):
+            now()
     sa.event.listen(engine, "before_cursor_execute", first_write)
+    record["now"] = now
     record["stop"] = lambda: sa.event.remove(engine, "before_cursor_execute", first_write)
+    return record
+
+
+def _ended_by_the_database(db, what, error):
+    """``what`` run as _as_the_step_writes runs it, and then the step's first flush (the writes of its own, its checks
+    passed) ended by the database with ``error``, the driver's error with its pgcode: as PostgreSQL ends the side of a
+    deadlock whose check finds it. Nothing of the step is written. Returns _as_the_step_writes's record."""
+    record = _as_the_step_writes(db, what)
+    stop = record["stop"]
+
+    def flushing(_session, _context, _instances):
+        if "ended" not in record:
+            record["ended"] = True
+            record["now"]()
+            raise OperationalError("UPDATE", {}, error())
+    sa.event.listen(db, "before_flush", flushing)
+
+    def both():
+        stop()
+        sa.event.remove(db, "before_flush", flushing)
+    record["stop"] = both
     return record
 
 
@@ -122,6 +148,20 @@ def _delete_account(person):
 
 def _another_key_refuses():
     raise IntegrityError("INSERT INTO compliance_case_people", {}, Exception("another key refused the row"))
+
+
+class _Deadlock(Exception):
+    """The driver's error when PostgreSQL ends a transaction in a deadlock (deadlock_detected)."""
+    pgcode = "40P01"
+
+
+class _Canceled(Exception):
+    """The driver's error for a statement that ran out of time (query_canceled): not a deadlock."""
+    pgcode = "57014"
+
+
+def _nothing(_other):
+    return None
 
 
 # --------------------------------------------------------------------------- the steps
@@ -280,6 +320,50 @@ def test_an_integrity_error_with_the_caller_still_there_is_raised_unchanged(worl
     record["stop"]()
     world.db.rollback()
     assert world.db.get(m.User, by_id) is not None
+
+
+@pytest.mark.parametrize("name", sorted(STEPS))
+def test_a_step_ended_in_a_deadlock_with_its_callers_deletion_is_refused_and_writes_nothing(world, name):
+    """On PostgreSQL a step that holds a row naming its caller and the caller's deletion can wait for each other, and
+    the database ends one of them (tests/test_deleting_an_account_in_a_case_pg.py runs it). Here the deletion has
+    committed and the step is the one ended. Mutation: the deadlock not taken in _caller_kept (the database's error
+    came out, a 500): caught."""
+    by = _ready(world, name)
+    by_id = by.id
+    record = _ended_by_the_database(world.db, _delete_account(by), _Deadlock)
+    _, refused = _take(world, name, by)
+    record["stop"]()
+    assert "after" in record, "the step wrote nothing, so its caller was never deleted"
+    assert refused is not None and (refused.status_code, refused.detail) == (403, GONE), refused
+    world.db.rollback()
+    assert world.db.get(m.User, by_id) is None
+    assert _everything(world.db) == record["after"], "the step wrote something, or recorded its refusal"
+
+
+@pytest.mark.parametrize("name", sorted(STEPS))
+def test_a_deadlock_with_the_caller_still_there_is_raised_unchanged(world, name):
+    """Mutation: _caller_kept swallowing a deadlock while the caller's account is there: caught."""
+    by = _ready(world, name)
+    by_id = by.id
+    record = _ended_by_the_database(world.db, _nothing, _Deadlock)
+    with pytest.raises(OperationalError) as failed:
+        STEPS[name][1](world, by)
+    record["stop"]()
+    assert isinstance(failed.value.orig, _Deadlock)
+    world.db.rollback()
+    assert world.db.get(m.User, by_id) is not None
+
+
+def test_another_error_of_the_database_is_raised_unchanged_whoever_is_gone(world):
+    """A statement ended for another reason (it ran out of time) is not taken for the caller's deletion, even with
+    the caller's account gone. Mutation: _caller_kept taking every OperationalError: caught."""
+    by = _ready(world, "case_extend")
+    record = _ended_by_the_database(world.db, _delete_account(by), _Canceled)
+    with pytest.raises(OperationalError) as failed:
+        STEPS["case_extend"][1](world, by)
+    record["stop"]()
+    assert isinstance(failed.value.orig, _Canceled)
+    world.db.rollback()
 
 
 def test_every_step_that_takes_no_turn_and_names_its_caller_is_taken_here():

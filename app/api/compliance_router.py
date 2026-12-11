@@ -54,7 +54,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import event
 from sqlalchemy import text as sql_text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
 from app.api.user_management_api import get_current_user, require_interactive_admin
@@ -172,20 +172,42 @@ def _grant_or_404(db, grant_id, *, lock=False):
 # under _caller_kept: on that error its work is rolled back, the caller's account is read again in a fresh
 # transaction, and a caller whose account is gone is refused as the steps that take the turn refuse one ("not_able",
 # 403), with nothing written. While the account is there, the error is raised as it was: it is about something else.
+#
+# On PostgreSQL the two can also meet the other way round. A step that holds a row naming its caller under its lock
+# (a revoke, the grant whose proposer is the caller; a case's step, the case whose approver is the caller) makes the
+# deletion wait at that row, whose column the key sets to null, while the deletion holds the account's row, which the
+# step's next write naming the caller waits for. The database ends one of the two (a deadlock). When it ends the step,
+# _caller_kept takes that as it takes the key's refusal. When it ends the deletion, the deletion is answered as busy
+# (app/api/api_server.py, delete_user) and the step is made. The account is read again as a row naming it is written
+# (FOR KEY SHARE): a deletion still under way is waited for, and the account is then found gone, or there when the
+# deletion was ended. The step holds nothing while it waits (its work is rolled back first), the wait is the
+# connection's lock wait at most (then the busy answer), and the read is rolled back at once.
 
 CALLER_GONE = "not_able"
+DEADLOCK = "40P01"                  # PostgreSQL's deadlock_detected
+
+
+def _account_gone(db, user_id) -> bool:
+    """Whether ``user_id``'s account is gone, read with the lock a row naming it takes: a deletion of it that has not
+    ended yet is waited for. The read is rolled back at once."""
+    there = db.query(User.id).filter(User.id == user_id).with_for_update(read=True, key_share=True).first()
+    db.rollback()
+    return there is None
 
 
 @contextmanager
 def _caller_kept(db, caller):
     """The block's writes, refused (403, nothing written) when they fail because ``caller``'s account was deleted
-    meanwhile; any other integrity error raised unchanged."""
+    meanwhile (the key refused a row naming it, or the database ended the block in a deadlock with the deletion); any
+    other error raised unchanged."""
     caller_id = getattr(caller, "id", None)        # read now: once rolled back, the account may not load again
     try:
         yield
-    except IntegrityError:
+    except (IntegrityError, OperationalError) as failed:
+        if isinstance(failed, OperationalError) and getattr(getattr(failed, "orig", None), "pgcode", None) != DEADLOCK:
+            raise
         db.rollback()
-        if caller_id is not None and legal_holds.accounts_gone(db, [caller_id]):
+        if caller_id is not None and _account_gone(db, caller_id):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail={
                 "reason": CALLER_GONE, "text": legal_holds.text(CALLER_GONE)}) from None
         raise

@@ -277,6 +277,7 @@ async def _http_exception_handler(request: StarletteRequest, exc: StarletteHTTPE
 
 
 LOCK_WAIT_RAN_OUT = "55P03"          # PostgreSQL's lock_not_available
+DEADLOCK_DETECTED = "40P01"          # PostgreSQL's deadlock_detected
 BUSY_TRY_AGAIN = "The vault is busy with this right now. Try again in a moment."
 
 
@@ -15666,10 +15667,20 @@ async def delete_user(
 
     username = user.username
     # Their open requests are withdrawn first: deleting the account would leave them with no asker.
-    lost = _account_lost_standing(db, user, actor=current_user, because="deleted")
-    db.delete(user)
-    db.commit()
-    
+    # A compliance step the account takes meanwhile may hold a row that names it (its column the delete sets to null)
+    # and wait for the account's row this holds: the database ends one of the two (a deadlock). When it ends this one,
+    # nothing was deleted, and the answer is the busy one, to try again (the step, made by then, is not in the way);
+    # when it ends the step, the step is refused (app/api/compliance_router.py, _caller_kept).
+    try:
+        lost = _account_lost_standing(db, user, actor=current_user, because="deleted")
+        db.delete(user)
+        db.commit()
+    except _OperationalError as failed:
+        if getattr(getattr(failed, "orig", None), "pgcode", None) != DEADLOCK_DETECTED:
+            raise
+        db.rollback()
+        raise _busy_try_again() from None
+
     # Audit log
     audit_logger = AuditLogger(db)
     audit_logger.log_user_deleted(
