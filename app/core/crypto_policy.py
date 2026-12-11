@@ -336,9 +336,9 @@ _spec(PQ_VAULT_OPT_IN, "enum", "owners-and-admins", "Who may opt a vault in", ch
       help=_LATER)
 _spec(PROFILE, "enum", "default", "Crypto profile", choices=PROFILE_CHOICES,
       help="cnsa2 will add, with the post-quantum writer, choices from the NSA's CNSA 2.0 algorithms that cost "
-           "compatibility or effort: a stronger name index (every vault's names indexed again), an ECDSA P-384 SSH "
-           "host key (clients are asked to trust it once), the 1024-level post-quantum TLS group first, and SHA-512 "
-           "where a key is derived from a password. It names a profile, never an approval or a validation: the "
+           "compatibility or effort. Those are a stronger name index (every vault's names indexed again), an ECDSA "
+           "P-384 SSH host key (clients are asked to trust it once), the 1024-level post-quantum TLS group first, and "
+           "SHA-512 where a key is derived from a password. It names a profile, never an approval or a validation: the "
            "crypto inventory says where each algorithm in use stands. " + _LATER)
 
 

@@ -560,7 +560,10 @@ def test_the_command_line_offers_the_two_policies_and_says_what_each_does():
         assert args.sftp_kex_policy == value
     source = (ROOT / "dockvault.py").read_text(encoding="utf-8")
     assert 'choices=SFTP_KEX_POLICIES,' in source
-    assert "pq-preferred" not in source and "PREFERRED" not in source
+    # No pq-preferred key-exchange choice anywhere in the tool: neither the value nor a key-exchange name for it.
+    # (Other settings may say "preferred": the wrap suite new keys are written with is one.)
+    assert not re.search(r"pq[-_ ]?preferred", source, re.IGNORECASE)
+    assert not re.search(r"KEX\w*PREFERRED|PREFERRED\w*KEX", source, re.IGNORECASE)
 
 
 def test_an_interactive_setup_asks_whether_to_refuse_clients_without_the_post_quantum_exchange(monkeypatch):
