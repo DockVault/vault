@@ -2307,6 +2307,7 @@ def test_update_cancels_without_a_tag(tmp_path, monkeypatch):
     tool = dv.DockVault(dv.Palette(False), root=str(tmp_path))
     monkeypatch.setattr(dv, "docker_available", lambda *a, **k: (True, ""))
     monkeypatch.setattr(dv, "fetch_release_tags", lambda *a, **k: [])
+    monkeypatch.setattr(tool, "_running_version", lambda *a, **k: ("0.6.0", "the running container"))
     started = []
     monkeypatch.setattr(tool, "_start_secure_stack", lambda: started.append(1) or True)
     tool.update(argparse.Namespace(non_interactive=True, tag=None, source=False, yes=False))
@@ -2456,13 +2457,16 @@ def test_rerun_image_target_empty_choice_keeps_current_mode():
         assert dv.rerun_image_target(env, None, "0.15.0") == ("keep", None)
 
 
-def test_resolve_rerun_image_source_build_flag_repoints_env(tmp_path):
+def test_resolve_rerun_image_source_build_flag_repoints_env(tmp_path, monkeypatch):
     # End to end: a release-pinned .env + `setup --image-source build` (non-interactive) repoints
     # DOCKVAULT_IMAGE to the local build so _start_secure_stack will build the checkout.
     (tmp_path / "VERSION").write_text("0.15.0\n", encoding="utf-8")
     env_path = tmp_path / ".env"
     env_path.write_text("DOCKVAULT_IMAGE=ghcr.io/dockvault/vault:v0.14.0\n", encoding="utf-8")
     tool = dv.DockVault(dv.Palette(False), root=str(tmp_path))
+    # The deployment runs the release its .env pins. Asked for real, the version would be that of whatever vault
+    # runs on the test host, and a newer one there refuses this re-run as a step back.
+    monkeypatch.setattr(tool, "_running_version", lambda *a, **k: ("0.14.0", "the running container"))
     args = argparse.Namespace(image_source="build")
     tool._resolve_rerun_image_source(str(env_path), args, interactive=False)
     env = dv.parse_env(env_path.read_text(encoding="utf-8"))
@@ -2491,6 +2495,8 @@ def test_resolve_rerun_image_source_release_unpublished_keeps_env(tmp_path, monk
     env_path = tmp_path / ".env"
     env_path.write_text("DOCKVAULT_IMAGE=%s\n" % dv.LOCAL_IMAGE, encoding="utf-8")
     tool = dv.DockVault(dv.Palette(False), root=str(tmp_path))
+    # The local build of this checkout is what runs (see the build-flag test).
+    monkeypatch.setattr(tool, "_running_version", lambda *a, **k: ("0.99.0", "the running container"))
     args = argparse.Namespace(image_source="release")
     tool._resolve_rerun_image_source(str(env_path), args, interactive=False)
     env = dv.parse_env(env_path.read_text(encoding="utf-8"))
@@ -2555,6 +2561,8 @@ def test_resolve_rerun_image_source_interactive_build_choice_repoints(tmp_path, 
     env_path.write_text("DOCKVAULT_IMAGE=ghcr.io/dockvault/vault:v0.14.0\n", encoding="utf-8")
     monkeypatch.setattr(dv, "ask", lambda *a, **k: "2")
     tool = dv.DockVault(dv.Palette(False), root=str(tmp_path))
+    # The release the .env pins is what runs, not whatever vault runs on the test host (see the build-flag test).
+    monkeypatch.setattr(tool, "_running_version", lambda *a, **k: ("0.14.0", "the running container"))
     args = argparse.Namespace(image_source=None)
     tool._resolve_rerun_image_source(str(env_path), args, interactive=True)
     env = dv.parse_env(env_path.read_text(encoding="utf-8"))
