@@ -1929,6 +1929,17 @@
             ? t : 'application/octet-stream';
     }
 
+    const VIEWER_TEXT_EXT = /^(txt|md|json|csv|log|xml|ya?ml|ini|cfg|conf|py|js|ts|css|html?|sh|sql)$/;
+
+    // Whether a file is drawn as text. The server answers every type a browser would run as plain text, so the
+    // answer's type says nothing of whether the bytes are text: a WebAssembly module, a web bundle and every
+    // multipart type are not, and the file's stored type decides those before the answer's type or its name can.
+    function viewerShowsText(stored, type, ext, size) {
+        const s = String(stored || '').split(';')[0].trim().toLowerCase();
+        if (s === 'application/wasm' || s === 'application/webbundle' || s.startsWith('multipart/')) return false;
+        return type.startsWith('text/') || size < 2 * 1024 * 1024 && VIEWER_TEXT_EXT.test(ext);
+    }
+
     function watermark(box) {
         const who = (signedInUser() && signedInUser().username) || '';
         const mark = el('div', 'cmp-watermark');
@@ -2000,7 +2011,7 @@
             media.controls = true;
             media.src = WS.url;
             stage.appendChild(media);
-        } else if (type.startsWith('text/') || blob.size < 2 * 1024 * 1024 && /^(txt|md|json|csv|log|xml|ya?ml|ini|cfg|conf|py|js|ts|css|html?|sh|sql)$/.test(ext)) {
+        } else if (viewerShowsText(f.mime_type, type, ext, blob.size)) {
             const text = await blob.slice(0, 2 * 1024 * 1024).text();
             const pre = el('pre', 'cmp-viewer-text', text);
             stage.appendChild(pre);
