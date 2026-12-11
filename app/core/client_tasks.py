@@ -211,7 +211,7 @@ def parse_browser_routes(text: str) -> Dict[Tuple[str, int], FrozenSet[str]]:
         ident = (match.group(1), int(match.group(2)))
         if ident in found:
             raise ClientTaskContractError(f"the handler for {ident[0]} version {ident[1]} is listed twice")
-        found[ident] = frozenset(r.strip("'") for r in match.group(3).split(", "))
+        found[ident] = frozenset(route.strip("'") for route in match.group(3).split(", "))
     return found
 
 
