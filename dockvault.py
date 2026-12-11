@@ -61,6 +61,7 @@ MENU = [
               "reached from"),
     ("cases", "Cases - compliance access: approve an auditor right or a case when no administrator can"),
     ("audit", "Audit log - retention, verify the integrity chain, unarchive, compact"),
+    ("tripwire", "Detection - test each detector: fire it once with a test-only decoy, report each output"),
 ]
 
 
@@ -385,6 +386,12 @@ PROFILE_ENV_KEYS = ("DEPLOYMENT_PROFILE",)
 # block, which the vault does not offer yet. Setup asks for none of them; each one the current .env sets is kept, as
 # written, across a fresh volume set, and an install that never set them is written without them.
 DETECTION_ENV_KEYS = ("TRIPWIRE_MODE_RESPONSE_HIT", "TRIPWIRE_MODE_DECOY_PRESENTED")
+# `tripwire test`: the outputs a detection goes out by, in the order the vault writes them, as the detection tool in the
+# container names them (python -m app.core.host_tripwire), each with what it is; and the form of a detector's id.
+TRIPWIRE_OUTPUTS = (("stderr", "the container's error output"), ("audit_row", "the audit log (Activity page)"),
+                    ("alert", "the security alerts"), ("signal", "the Activity page's live signal"),
+                    ("email", "the administrators' email"))
+TRIPWIRE_DETECTOR_ID = re.compile(r"[a-z][a-z0-9_]{1,39}")
 # A size as Docker reads it (a number, then k/m/g/t/p, optionally "i" and "b"; decimal units).
 _LOG_SIZE = re.compile(r"^(\d+(?:\.\d+)?) ?([kmgtp])?i?b?$", re.IGNORECASE)
 _LOG_SIZE_UNITS = {None: 1, "k": 10 ** 3, "m": 10 ** 6, "g": 10 ** 9, "t": 10 ** 12, "p": 10 ** 15}
@@ -11933,6 +11940,96 @@ class DockVault:
                 print(pal.paint("  an administrator can confirm it: %s" % ", ".join(
                     server_text(a) for a in c["independent_confirmers"]), "yellow"))
 
+    # --- detection from the host ----------------------------------------------------------------------------------
+    def tripwire(self, args=None):
+        """Detection from the host: `tripwire test` sends each detector's self-test (or the one --detector names)
+        out every way a detection goes, and prints what became of each output. It runs the detection tool in the
+        web container (python -m app.core.host_tripwire). A self-test is recorded as one, never as a detection: an
+        audit row, an alert of its own and an email to every active administrator. The exit status is 1 when an
+        output of a self-test failed, or the tool refused or did not answer."""
+        pal = self.pal
+        interactive = not (args and getattr(args, "non_interactive", False))
+        action = getattr(args, "tripwire_action", None) if args else None
+        detector = getattr(args, "detector", None) if args else None
+        if action is None:
+            if not interactive:
+                self._fail("say what to do: tripwire test")
+            print(pal.paint("\n  Detection", "cyan"))
+            print("  %s) Test each detector: fire it once with a test-only decoy, report each output"
+                  % pal.paint("1", "bold"))
+            try:
+                choice = parse_menu_choice(input(pal.paint("\nChoose: ", "cyan")), 1)
+            except EOFError:
+                choice = 0
+            if not choice:
+                print(pal.paint("  Nothing was sent.\n", "yellow"))
+                return
+            action = "test"
+        if detector is not None and not TRIPWIRE_DETECTOR_ID.fullmatch(detector):
+            self._fail("a detector's id is a lower-case name of 2 to 40 letters, digits and underscores. Nothing was "
+                       "sent.")
+        answer = self._run_tripwire_tool(action, *(("--detector", detector) if detector else ()))
+        if not answer.get("ok"):
+            self._fail(server_text(answer.get("error")) or "nothing was sent")
+        results = [r for r in answer.get("detectors") or [] if isinstance(r, dict)]
+        if not results:
+            self._fail("the deployment named no detector to test")
+        for result in results:
+            self._show_self_test(result)
+        if answer.get("reached") is not True:
+            self._fail("an output of a self-test failed (marked FAILED above); the container's log has a [tripwire] "
+                       "line that names it")
+        print(pal.paint("\n  Every output was reached. Each self-test is on the Activity page and in the security "
+                        "alerts, recorded as a test.\n", "green"))
+
+    def _show_self_test(self, result):
+        """What became of each output of one self-test, as the detection tool answered it."""
+        pal = self.pal
+        print(pal.paint("\n  %s (%s)" % (server_text(result.get("label")), server_text(result.get("detector"))),
+                        "cyan"))
+        outputs = result.get("outputs") if isinstance(result.get("outputs"), dict) else {}
+        for key, what in TRIPWIRE_OUTPUTS:
+            state = outputs.get(key)
+            if state == "done":
+                note = ""
+                if key == "alert" and result.get("alert_new") is False:
+                    note = " (counted on its alert already open)"
+                elif key == "email":
+                    note = " (%s sent)" % server_text(result.get("emails"), "0")
+                print("    %-34s %s%s" % (what, pal.paint("done", "green"), note))
+            elif state == "skipped" and key == "email":
+                print("    %-34s %s" % (what, pal.paint(
+                    "not sent: no active administrator with an address took it (is mail set up?)", "yellow")))
+            elif state == "skipped":
+                print("    %-34s %s" % (what, pal.paint("skipped", "yellow")))
+            elif state == "failed":
+                print("    %-34s %s" % (what, pal.paint("FAILED", "red")))
+            else:
+                print("    %-34s %s" % (what, pal.paint("not reported", "yellow")))
+        if result.get("row_id") or result.get("alert_id"):
+            print("    audit row %s; alert %s" % (server_text(result.get("row_id"), "none"),
+                                                  server_text(result.get("alert_id"), "none")))
+        if result.get("error"):
+            print(pal.paint("    %s" % server_text(result.get("error")), "red"))
+
+    def _run_tripwire_tool(self, *tool_args):
+        """Run `python -m app.core.host_tripwire ...` inside the running web container and return its JSON answer
+        (the one-container layout names the service `vault`, the split one `vault-api`)."""
+        ok, why = docker_available()
+        if not ok:
+            self._fail("Docker is not available: %s" % why)
+        for service in ("vault", "vault-api"):
+            try:
+                r = self._run_dc("exec", "-T", service, "python", "-m", "app.core.host_tripwire", *tool_args,
+                                 timeout=300)
+            except (OSError, subprocess.SubprocessError) as exc:
+                self._fail("could not run the detection tool: %s" % type(exc).__name__)
+            answer = parse_operator_answer(getattr(r, "stdout", ""))
+            if answer is not None:
+                return answer
+        self._fail("the detection tool did not answer. Is the deployment running, on 0.38.0 or later? "
+                   "(python dockvault.py status)")
+
     # --- the administration from the host -------------------------------------------------------------------------
     # How a start is waited for: replaced in tests, which have no time to spend.
     _admin_clock = None
@@ -12630,6 +12727,12 @@ def build_parser():
                                  help="also seal .env into .env.enc after removing the containers")
     parsers["down"].add_argument("--yes", dest="yes", action="store_true",
                                  help="skip the confirmation prompt (required to remove containers non-interactively)")
+
+    tw = parsers["tripwire"]
+    tw.add_argument("tripwire_action", nargs="?", choices=("test",),
+                    help="test: fire each detector once with a test-only decoy and report what became of each output")
+    tw.add_argument("--detector", dest="detector", help="test: the one detector to test, by its id (each by default)")
+    tw.add_argument("--non-interactive", dest="non_interactive", action="store_true", help="use flags, never prompt")
     return p
 
 
