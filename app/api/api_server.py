@@ -32589,6 +32589,10 @@ async def lifespan(app: FastAPI):
     # SFTP server's beside it in this container (app/core/tripwire_heartbeat.py).
     from app.core import tripwire_heartbeat
     heartbeat_beater = tripwire_heartbeat.start_web()
+    # The decoys' epochs, read now and every minute on a thread of its own, so the response filter looks for a decoy
+    # another process rotated (app/core/tripwire_decoys.py).
+    from app.core import tripwire_decoys
+    tripwire_decoys.start_refresh()
 
     # File expiry. First, before the sweep can run: take the deadline off the files in vaults whose
     # expiry is off, which versions before enforcement left there, and say how many files are past
@@ -32704,6 +32708,7 @@ async def lifespan(app: FastAPI):
     except asyncio.CancelledError:
         pass
     heartbeat_beater.stop()
+    tripwire_decoys.stop_refresh()
     await _stop_live_sockets()
     settings_registry.stop()
     audit_privacy.stop()

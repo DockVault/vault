@@ -228,34 +228,45 @@ class Scanner:
 
 
 def build_scanner(secret: Optional[str] = None) -> Scanner:
-    """A scanner for every decoy armed (app/core/tripwire_decoys.py), under the key of ``secret`` (by default
-    ENCRYPTION_KEY). Raises tripwire_canary.DecoyKeyUnavailable when there is no key."""
-    from app.core import tripwire_canary, tripwire_decoys
-    return Scanner({decoy_id: tripwire_canary.matcher([decoy_id], epoch, secret=secret)
-                    for decoy_id, epoch in tripwire_decoys.armed()})
+    """A scanner for every decoy armed (app/core/tripwire_decoys.py), at every epoch it is armed at in this process's
+    copy of the epochs, under the key of ``secret`` (by default ENCRYPTION_KEY). Raises
+    tripwire_canary.DecoyKeyUnavailable when there is no key."""
+    from app.core import tripwire_decoys
+    epochs = tripwire_decoys.held_epochs()
+    return Scanner({decoy_id: tripwire_decoys.decoy_matcher(decoy_id, epochs=epochs, secret=secret)
+                    for decoy_id, _epoch in tripwire_decoys.armed(epochs)})
 
 
-# The scanner this process built, kept; a failure to build one is kept RETRY_SECONDS, then tried again.
+# The scanner this process built, kept with the copy of the epochs it was built at (tripwire_decoys.held_epochs):
+# once the copy is replaced (a rotation, or the web server's reading of the epochs), the next response builds it
+# again. A failure to build one is kept RETRY_SECONDS, then tried again.
 RETRY_SECONDS = 60.0
 _built_lock = threading.Lock()
-_built: Dict[str, object] = {"scanner": None, "failed": None, "until": 0.0}
+_built: Dict[str, object] = {"scanner": None, "failed": None, "until": 0.0, "epochs": None}
 
 
 class ScannerUnavailable(RuntimeError):
     """The decoys could not be derived just now (named by the type of the error that stopped it)."""
 
 
+def _held_epochs():
+    from app.core import tripwire_decoys
+    return tripwire_decoys.held_epochs()
+
+
 def scanner() -> Scanner:
-    """This process's scanner, built at its first use. Raises ScannerUnavailable while a failure is kept."""
+    """This process's scanner, built at its first use, and again once the copy of the epochs it was built at was
+    replaced. Raises ScannerUnavailable while a failure is kept."""
+    epochs = _held_epochs()
     found = _built["scanner"]
-    if found is not None:
+    if found is not None and _built["epochs"] is epochs:
         return found
     with _built_lock:
-        if _built["scanner"] is None:
+        if _built["scanner"] is None or _built["epochs"] is not epochs:
             if _built["failed"] is not None and time.monotonic() < _built["until"]:
                 raise ScannerUnavailable(_built["failed"])
             try:
-                _built["scanner"] = build_scanner()
+                _built.update(scanner=build_scanner(), epochs=epochs, failed=None)
             except Exception as exc:  # noqa: BLE001 - kept, and the filter's fault
                 _built.update(failed=type(exc).__name__, until=time.monotonic() + RETRY_SECONDS)
                 raise ScannerUnavailable(type(exc).__name__) from None
@@ -265,7 +276,7 @@ def scanner() -> Scanner:
 def forget() -> None:
     """Drop the scanner kept, and any failure kept: the next response builds it again."""
     with _built_lock:
-        _built.update(scanner=None, failed=None, until=0.0)
+        _built.update(scanner=None, failed=None, until=0.0, epochs=None)
 
 
 # --------------------------------------------------------------------------- the switch, the cap and the modes

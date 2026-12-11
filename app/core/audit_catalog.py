@@ -464,6 +464,9 @@ ACTIONS: Tuple[AuditAction, ...] = (
     # The weekly summary of the detectors (app/core/tripwire_digest.py), written by the server: the week, and for each
     # detector its alerts, its detections marked expected, its self-tests and its entries marked expected in force.
     AuditAction("tripwire_digest", "security", "Weekly detection summary", "info", automatic=True),
+    # An administrator's rotation of a decoy (app/api/tripwire_router.py): the decoy's id and its new epoch; the
+    # epoch before stays armed for the grace period. Never a value.
+    AuditAction("tripwire_decoy_rotated", "security", "Decoy rotated", "notice"),
 
     # Compliance access: the auditor right, cases, what an auditor opens in one, legal holds, names revealed
     # outside a case, and the owner's notice. Rows carry ids, never names or the case's free text (which is

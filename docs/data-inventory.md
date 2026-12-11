@@ -187,7 +187,8 @@ stops, and rows not refreshed for 7 days are removed.
 
 `backup_credentials` (new in 0.38.0) is a decoy: one row of made-up backup credentials, a label and a
 secret derived from `ENCRYPTION_KEY`, which no part of the vault reads except the start that puts it in
-place (see [What 0.38.0 added](#what-0380-added)). It holds no personal data.
+place, an administrator's rotation of it and the decoys' page, which says only whether it is in place (see
+[What 0.38.0 added](#what-0380-added)). It holds no personal data.
 
 ### The audit log
 
@@ -937,6 +938,13 @@ Detection:
   `backup_credentials`, which the start puts in place; and the file `.backup-credentials` at the top of the
   storage volume, which the container writes as it starts. None holds personal data. Backups of `.env`, the
   database and the storage volume carry them as they carry the rest.
+- The decoys' page (Settings, Activity and records, for administrators): whether the response filter runs, what
+  its detectors do, and for each decoy its id, whether it is in place, its epoch, the epochs it is looked for at,
+  and when the last detection that named it was recorded; never a value. An administrator can rotate the row: its
+  next epoch, with a new value, which asks the second factor that guards a change of a detector's mode and is
+  recorded as `tripwire_decoy_rotated` (security): the administrator, the decoy's id and the new epoch. The epoch
+  before is still looked for during 90 days. `system_settings` holds one more row, `decoy_epochs`: the row's epoch
+  and, for each earlier epoch still looked for, when it was retired; never a value and nothing about a person.
 - The response filter reads each response of the web server, and the request it answers (its path, query, headers
   and the first 64 KiB of its body), for the decoys' values before the response goes out, and keeps nothing of
   either: a value it finds is a detection as above (`tripwire_response_hit`, or `tripwire_decoy_presented` when the

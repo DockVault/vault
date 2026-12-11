@@ -4206,9 +4206,11 @@ class TripwireExpected(Base):
 
 class BackupCredentialDecoy(Base):
     """A decoy (app/core/tripwire_decoys.py): one row of made-up backup credentials, whose ``secret`` is a value
-    derived from ENCRYPTION_KEY (app/core/tripwire_canary.py) that no response of the vault ever holds. Only the
-    start's plant_table reads or writes the table: it puts the row in place, and puts it back when it was changed. A
-    response that holds the secret shows that something read the table and printed it.
+    derived from ENCRYPTION_KEY (app/core/tripwire_canary.py) that no response of the vault ever holds. Only
+    app/core/tripwire_decoys.py reads or writes the table: the start's plant_table puts the row in place, and puts it
+    back when it was changed; an administrator's rotation puts it in place at a new epoch (``key_version``); the
+    administrators' page compares it and says only whether it is in place. A response that holds the secret shows
+    that something read the table and printed it.
 
     A NEW table, created by create_all(), so it needs no lightweight-migration entry. It holds no personal data; an
     earlier release does not know it and leaves it alone."""

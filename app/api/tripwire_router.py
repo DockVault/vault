@@ -1,16 +1,24 @@
-"""Detections marked expected (app/core/tripwire_expected.py): the list, and adding and removing an entry.
+"""Detections marked expected (app/core/tripwire_expected.py): the list, and adding and removing an entry; and the
+decoys (app/core/tripwire_decoys.py): what each is, and rotating one.
 
     GET    /detection/expected               every entry, those that have not expired first
     POST   /detection/expected               mark a detection expected: a detector and a match, or a detection's alert
                                              and the fields of it to match; a reason; and how many days (90 unless
                                              fewer are given)
     DELETE /detection/expected/{entry_id}    remove an entry
+    GET    /detection/decoys                 whether the response filter runs, what its detectors do, and each decoy:
+                                             its id, what it is, whether it is in place, its epoch, the epochs it is
+                                             armed at and the last detection that named it; never a value
+    POST   /detection/decoys/{decoy_id}/rotate
+                                             start a decoy's next epoch (the database's row: the others are put in
+                                             place by the host); the epoch before stays armed for the grace period
 
 The list is for an administrator or a live auditor, in their own interactive session (an auditor's read is recorded).
 Adding and removing an entry is for an interactive administrator who proves a second factor for
 ``admin.detection.write``, the step-up that guards a change of a detector's mode; each writes its audit row in the
-same transaction as the change. Every route is a plain ``def`` (the thread pool) and every statement it sends is
-bounded by a statement timeout.
+same transaction as the change. The decoys are for an interactive administrator: the page is a Settings page, and a
+rotation asks the same step-up and writes its audit row (ROTATED_ACTION) in the same transaction as the new epoch.
+Every route is a plain ``def`` (the thread pool) and every statement it sends is bounded by a statement timeout.
 """
 from __future__ import annotations
 
@@ -26,6 +34,7 @@ from app.api.managed_settings_router import limit_statements
 from app.api.user_management_api import require_interactive_admin
 from app.core import fixed_step_up
 from app.core import tripwire
+from app.core import tripwire_decoys as decoys
 from app.core import tripwire_expected as expected
 from app.core.database import get_db
 from app.core.models import User
@@ -108,3 +117,54 @@ def remove_expected(entry_id: uuid.UUID, request: Request, current_user: User = 
         raise HTTPException(status_code=404, detail="No entry has that id.")
     db.commit()
     return {"status": "removed", "id": str(entry_id)}
+
+
+# --------------------------------------------------------------------------- the decoys
+
+# The audit action of a rotation (app/core/audit_catalog.py, "security"): the decoy's id and its new epoch.
+ROTATED_ACTION = "tripwire_decoy_rotated"
+
+
+@router.get("/detection/decoys")
+def list_decoys(current_user: User = Depends(require_interactive_admin), db: Session = Depends(get_db)):
+    limit_statements(db)
+    try:
+        return decoys.listing(db)
+    finally:
+        db.rollback()
+
+
+@router.post("/detection/decoys/{decoy_id}/rotate")
+def rotate_decoy(decoy_id: str, request: Request, current_user: User = Depends(require_interactive_admin),
+                 db: Session = Depends(get_db)):
+    from sqlalchemy.exc import IntegrityError
+
+    from app.core import response_tripwire
+    from app.services.audit_logger import AuditLogger
+    limit_statements(db)
+    try:
+        decoys.check_rotatable(decoy_id)
+    except decoys.NotRotatable as exc:
+        raise HTTPException(status_code=404 if decoy_id not in {d.id for d in decoys.DECOYS} else 400,
+                            detail=str(exc))
+    _step_up(db, current_user, request)       # may commit (a receipt is used once)
+    limit_statements(db)
+    try:
+        rotated = decoys.rotate(db, decoy_id)
+        db.add(AuditLogger(db).build_row(action=ROTATED_ACTION, status="success", user_id=current_user.id,
+                                         username=current_user.username, resource_type="decoy",
+                                         resource_id=decoy_id, ip_address=_address(request),
+                                         details={"decoy_id": decoy_id, "epoch": rotated.epoch}))
+        db.commit()
+    except decoys.RotationRefused as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail=str(exc))
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Another rotation was saved at the same moment; nothing changed "
+                                                    "by this one.")
+    # Looked for at once in this process; another reads the epochs within decoys.REFRESH_SECONDS.
+    decoys.hold(rotated.epochs)
+    response_tripwire.forget()
+    return {"status": "rotated", "id": decoy_id, "epoch": rotated.epoch,
+            "armed_epochs": list(decoys.armed_epochs(decoy_id, rotated.epochs))}
