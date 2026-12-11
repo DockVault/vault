@@ -352,3 +352,39 @@ def test_a_room_vault_takes_no_password_and_a_rooms_only_admin_stays_one_of_the_
     r = admin.patch(f"/api/user-management/users/{ada_u['id']}/role", json={"new_role": "external"})
     assert r.status_code == 409 and "Lock room" in r.json()["detail"], r.text
     assert _ok(ada.get(f"/rooms/{rid}"))["role"] == "admin"
+
+
+def _stored_setting(admin, key):
+    body = _ok(admin.get("/settings/managed"))
+    rows = body if isinstance(body, list) else body.get("settings", [])
+    return next(row.get("stored") for row in rows if row.get("key") == key)
+
+
+def _until(check, seconds=15):
+    """Each web process reads a changed setting within its refresh interval: ask again until it holds."""
+    import time
+    end = time.monotonic() + seconds
+    while True:
+        out = check()
+        if out or time.monotonic() > end:
+            return out
+        time.sleep(0.5)
+
+
+def test_with_the_rules_on_people_from_outside_get_nothing_outside_their_rooms(admin, people):
+    keys = ("externals_only_through_rooms", "external_temp_credentials")
+    before = {k: _stored_setting(admin, k) for k in keys}
+    eve, eve_u = people("eve", role="external", domain="acme.example")
+    group = _ok(admin.post("/groups", json={"name": unique("Partners")}), 200)
+    try:
+        _ok(admin.put("/settings/managed/externals_only_through_rooms", json={"value": True}))
+        _ok(admin.put("/settings/managed/external_temp_credentials", json={"value": False}))
+        r = _until(lambda: (lambda r: r if r.status_code == 409 else None)(
+            admin.post(f"/groups/{group['id']}/members", json={"user_ids": [eve_u["id"]]})))
+        assert r is not None and "secure rooms" in r.json()["detail"], "an account from outside joined a group"
+        r = _until(lambda: (lambda r: r if r.status_code == 403 else None)(eve.post("/auth/temp-credentials", json={})))
+        assert r is not None and "temporary credentials" in r.json()["detail"]
+    finally:
+        for k, v in before.items():
+            admin.put(f"/settings/managed/{k}", json={"value": v})
+        admin.delete(f"/groups/{group['id']}")

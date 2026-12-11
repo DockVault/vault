@@ -1633,3 +1633,92 @@ def test_a_vault_administrator_takes_over_a_room_on_the_record(deal, monkeypatch
         R.delete_room(db, _me(db, w.ada), w.rid)
         assert _status(R.take_over, db, _me(db, sam), w.rid) == (404, R.NOT_FOUND)
         assert R.overview(db, _me(db, sam))[0]["state"] == R.ERASED
+
+
+# --------------------------------------------------------------------------- people from outside, outside rooms
+
+def test_with_the_rule_on_nobody_from_outside_is_reached_outside_a_room(place, monkeypatch):
+    from app.core import admin_power, contacts
+    w = place
+    sam = _person(w, "sam", role=m.RoleEnum.ADMIN, email="sam@vault.example")
+    monkeypatch.setattr(admin_power, "administration_served_here", lambda: True)
+    mine = _own_vault(w, w.ada)
+    with w.factory() as db:
+        pol = contacts.policy(db)
+        for actor in (w.ada, sam):
+            assert contacts.reachable_account(db, _me(db, actor), w.eve, pol, standing=contacts.ONCE_SET) is not None
+        w.values[rs.EXTERNALS_ONLY] = True
+        for actor in (w.ada, sam):                                  # an administrator neither
+            assert contacts.reachable_account(db, _me(db, actor), w.eve, pol, standing=contacts.ONCE_SET) is None
+            assert contacts.reachable_account(db, _me(db, actor), w.bob, pol, standing=contacts.ONCE_SET) is not None
+        db.execute(m.vault_members.insert().values(vault_id=mine, user_id=w.eve))
+        db.flush()
+        assert contacts.reachable_account(db, _me(db, w.ada), w.eve, pol, standing=contacts.ONCE_SET,
+                                          exempt=contacts.member_of(mine)) is not None    # what they hold stays
+        assert R.refused_outside_rooms(_me(db, w.eve)) and not R.refused_outside_rooms(_me(db, w.bob))
+
+
+def test_temporary_credentials_and_sftp_for_people_from_outside_follow_their_settings(place):
+    w = place
+    with w.factory() as db:
+        eve, bob = _me(db, w.eve), _me(db, w.bob)
+        eve.sftp_enabled = bob.sftp_enabled = True
+        assert R.temp_credentials_refusal(eve) is None and R.sftp_open_to(eve)          # an upgrade: as before
+        w.values[rs.EXTERNAL_TEMP] = False
+        w.values[rs.EXTERNAL_SFTP] = False
+        assert R.temp_credentials_refusal(eve) == R.NO_TEMP_FOR_OUTSIDE and not R.sftp_open_to(eve)
+        assert R.temp_credentials_refusal(bob) is None and R.sftp_open_to(bob)
+        bob.sftp_enabled = False
+        w.values[rs.EXTERNAL_SFTP] = True
+        assert not R.sftp_open_to(bob) and R.sftp_open_to(eve)
+
+
+def test_a_new_deployment_starts_with_people_from_outside_only_in_rooms(place, monkeypatch):
+    w = place
+    assert reg.spec_for(rs.EXTERNALS_ONLY).default is False                   # the code's defaults: an upgrade
+    assert reg.spec_for(rs.EXTERNAL_TEMP).default is True and reg.spec_for(rs.EXTERNAL_SFTP).default is True
+    with w.factory() as db:
+        reg.store(db, rs.EXTERNAL_SFTP, True, by_name="ada")                   # chosen already: kept
+        db.commit()
+        assert sorted(rs.seed_fresh(db)) == sorted([rs.EXTERNALS_ONLY, rs.EXTERNAL_TEMP])
+        db.commit()
+        rows = {r.key: r.value for r in db.query(m.ManagedSetting).all()}
+        assert rows[rs.EXTERNALS_ONLY] is True and rows[rs.EXTERNAL_TEMP] is False and rows[rs.EXTERNAL_SFTP] is True
+        assert rs.seed_fresh(db) == []                                          # once
+    with w.factory() as db:
+        real = reg.store
+        monkeypatch.setattr(reg, "store", lambda *a, **k: (_ for _ in ()).throw(reg.SettingRefused("locked")))
+        db.query(m.ManagedSetting).delete()
+        assert rs.seed_fresh(db) == []                                          # a locked key is left alone
+        monkeypatch.setattr(reg, "store", real)
+
+
+def test_every_door_that_gives_access_asks_the_rooms_rules():
+    """Each place that gives an account access outside a room, or the SFTP and temporary-credential doors, asks the
+    rule; the behaviour of each check is pinned above, and the live suite drives the routes."""
+    import importlib
+    api_src = open(importlib.import_module("app.api.api_server").__file__, encoding="utf-8").read()
+
+    def body(src, head, end_marker="\n@app."):
+        start = src.index(head)
+        return src[start:src.index(end_marker, start + len(head))]
+    groups = body(api_src, "async def add_group_members(")
+    assert "rooms_core.externals_only_through_rooms()" in groups and "OUTSIDE_ONLY_IN_ROOMS" in groups
+    assert groups.index("OUTSIDE_ONLY_IN_ROOMS") < groups.index("user_groups.insert()")
+    access = body(api_src, "async def grant_vault_group_access(")
+    assert "rooms_core.externals_only_through_rooms()" in access
+    assert access.index("OUTSIDE_ONLY_IN_ROOMS") < access.index("update(vault_group_access)") < access.index(
+        "insert(vault_group_access)")
+    claim = body(api_src, "def _claim_resolved_share(", "\n\n\n")
+    assert claim.index("rooms_core.refused_outside_rooms(current_user)") < claim.index("ShareClaim(")
+    temp = body(api_src, "async def create_temp_credentials(")
+    assert temp.index("rooms_core.temp_credentials_refusal(current_user)") < temp.index("AuthService(db)")
+    assert "_seed_rooms_settings(_admin_bootstrap_status)" in api_src
+    seed = body(api_src, "def _seed_rooms_settings(", "\n\n\n")
+    assert "should_seed_settings(bootstrap_status)" in seed and "room_settings.seed_fresh(db)" in seed
+    sftp_src = open(importlib.import_module("app.sftp.sftp_server").__file__, encoding="utf-8").read()
+    assert sftp_src.count("rooms.sftp_open_to(") == 4 and "sftp_enabled:" not in sftp_src.replace(
+        "honour sftp_enabled", "")
+    sso_src = open(importlib.import_module("app.services.sso_groups").__file__, encoding="utf-8").read()
+    join = body(sso_src, "def _join(", "\n\n\ndef ")
+    assert join.index("rooms.refused_outside_rooms(user)") < join.index("pg_insert(user_groups)")

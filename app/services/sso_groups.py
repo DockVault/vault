@@ -160,8 +160,10 @@ def _providers_without_passwords(db, user) -> list:
 def _join(db, row, user, group_ids, applied: Applied) -> None:
     """Add ``user`` to the departments, telling the owners of the vaults and shared items each department reaches
     (as an administrator's add does), in the caller's transaction."""
-    from app.core import access_notices
+    from app.core import access_notices, rooms
     from app.core.models import Group, Vault
+    if rooms.refused_outside_rooms(user):
+        return                  # someone from outside is given vaults only through a secure room: no department
     reach = access_notices.Reach(db, SSO_ACTOR)
     groups = []
     for gid in group_ids:

@@ -1865,3 +1865,44 @@ def take_over(db, me, room_id):
     _general_line(db, rid, me, "room_taken_over", ())
     db.commit()
     return room
+
+
+# --------------------------------------------------------------------------- people from outside, outside rooms
+
+OUTSIDE_ONLY_IN_ROOMS = "Accounts from outside this vault are given access only through its secure rooms."
+NO_TEMP_FOR_OUTSIDE = "Accounts from outside this vault cannot make temporary credentials."
+
+
+def externals_only_through_rooms() -> bool:
+    try:
+        return bool(rs.value(rs.EXTERNALS_ONLY))
+    except Exception:  # noqa: BLE001 -- a setting that cannot be read keeps people from outside in their rooms
+        return True
+
+
+def refused_outside_rooms(user) -> bool:
+    """Whether ``user``, from outside the vault, may be given nothing outside a room (externals_only_through_rooms)."""
+    return is_external(user) and externals_only_through_rooms()
+
+
+def temp_credentials_refusal(user) -> Optional[str]:
+    """Why ``user`` may not make a temporary credential, as one from outside the vault, or None."""
+    if not is_external(user):
+        return None
+    try:
+        allowed = bool(rs.value(rs.EXTERNAL_TEMP))
+    except Exception:  # noqa: BLE001 -- unreadable: refused
+        allowed = False
+    return None if allowed else NO_TEMP_FOR_OUTSIDE
+
+
+def sftp_open_to(user) -> bool:
+    """Whether ``user`` may use SFTP: the account's own switch, and for one from outside the vault, external_sftp."""
+    if not getattr(user, "sftp_enabled", False):
+        return False
+    if not is_external(user):
+        return True
+    try:
+        return bool(rs.value(rs.EXTERNAL_SFTP))
+    except Exception:  # noqa: BLE001 -- unreadable: refused
+        return False

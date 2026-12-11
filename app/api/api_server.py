@@ -10424,6 +10424,9 @@ async def create_temp_credentials(
     from app.core import run_admins
     if run_admins.is_one(current_user):
         raise HTTPException(status_code=403, detail=run_admins.NO_TEMPORARY_CREDENTIAL)
+    why = rooms_core.temp_credentials_refusal(current_user)
+    if why:
+        raise HTTPException(status_code=403, detail=why)
     auth_service = AuthService(db)
     audit_logger = AuditLogger(db)
     client_ip = get_client_ip(request)
@@ -21321,8 +21324,9 @@ def _claim_resolved_share(db: Session, share: Share, current_user: User, request
     and sharing-enabled gates. Returns the recipient claim dict."""
     # Audience FIRST — before any status/expiry/vault check — so a caller who holds a share id/token but
     # is NOT in the audience is denied uniformly and cannot fingerprint the share's lifecycle state
-    # (active vs revoked vs expired vs vault-gone) from the distinct error codes below.
-    if not sharing_policy.user_matches_claim_audience(
+    # (active vs revoked vs expired vs vault-gone) from the distinct error codes below. Someone from outside the
+    # vault, while they are given things only through secure rooms, is in no share's audience.
+    if rooms_core.refused_outside_rooms(current_user) or not sharing_policy.user_matches_claim_audience(
             share.claim_audience, share.audience_user_ids, share.audience_department_ids,
             current_user.id, _user_group_ids(db, current_user.id)):
         raise HTTPException(status_code=403, detail="You are not in the audience for this share.")
@@ -22032,8 +22036,12 @@ async def add_group_members(
     # The owners are told, in this transaction, of the vaults and shared items joining gives the new members
     # (app/core/access_notices.py).
     from app.core import access_notices
-    reach = access_notices.Reach(db, current_user)
     joining = [uid for uid in dict.fromkeys(payload.user_ids) if uid not in existing]
+    if joining and rooms_core.externals_only_through_rooms() and db.query(User.id).filter(
+            User.id.in_(joining), User.role == RoleEnum.EXTERNAL).first() is not None:
+        # A group reaches vaults and shares: someone from outside is given those only through a secure room.
+        raise HTTPException(status_code=409, detail=rooms_core.OUTSIDE_ONLY_IN_ROOMS)
+    reach = access_notices.Reach(db, current_user)
     if joining:
         from app.core.models import vault_group_access
         for vid, _perm in db.query(vault_group_access.c.vault_id, vault_group_access.c.permission).filter(
@@ -25018,6 +25026,13 @@ async def grant_vault_group_access(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="This vault backs an upload link; only read access can be granted on it.")
     perm = 'write' if payload.permission == 'write' else 'read'
+    # A department with someone from outside the vault in it would give them this vault: while they are given things
+    # only through secure rooms, refused until they leave it.
+    if rooms_core.externals_only_through_rooms() and db.query(User.id).join(
+            user_groups, user_groups.c.user_id == User.id).filter(
+            user_groups.c.group_id == payload.group_id, User.role == RoleEnum.EXTERNAL).first() is not None:
+        raise HTTPException(status_code=409, detail=rooms_core.OUTSIDE_ONLY_IN_ROOMS + " Someone from outside is "
+                            "in this department: take them out of it first.")
     # Nobody widens their own access (see _gains_own_access): a department the caller belongs to
     # may be given only what the caller already holds on this vault.
     caller_in_group = db.execute(
@@ -31511,6 +31526,26 @@ def _seed_default_settings(bootstrap_status):
         print(f"⚠ Fresh-install settings seeding skipped: {e}")
 
 
+def _seed_rooms_settings(bootstrap_status):
+    """A new deployment's first start writes what people from outside may do (app/core/room_settings.py
+    FRESH_INSTALL): only through secure rooms, no temporary credentials, no SFTP. Never on an upgrade, which keeps
+    what they could do. Best-effort; never stops the start."""
+    from app.core import settings_bootstrap
+    if not settings_bootstrap.should_seed_settings(bootstrap_status):
+        return
+    try:
+        from app.core import room_settings, settings_registry
+        from app.core.database import get_db_context
+        with get_db_context() as db:
+            written = room_settings.seed_fresh(db)
+            db.commit()
+        if written:
+            settings_registry.refresh()
+            print(f"[OK] Seeded {len(written)} fresh-install room settings: {', '.join(sorted(written))}")
+    except Exception as e:  # noqa: BLE001
+        print(f"⚠ Fresh-install room settings seeding skipped: {type(e).__name__}")
+
+
 def _seed_default_note_link_tags(bootstrap_status=None):
     """Seed the starter public-note-link tags (Open / Restricted / Confidential) on a fresh deployment
     only — no tags AND public links not already enabled — mirroring the share-tag seed. Inert until an
@@ -33283,6 +33318,7 @@ async def lifespan(app: FastAPI):
             # switched on when their starter tags are written. Gated on the bootstrap status, so an
             # existing deployment is not touched — see _seed_default_settings.
             _seed_default_settings(_admin_bootstrap_status)
+            _seed_rooms_settings(_admin_bootstrap_status)
             _seed_default_share_tags(_admin_bootstrap_status)  # after the admin exists, so seed tags can record it as creator
             _seed_default_note_link_tags(_admin_bootstrap_status)  # public-note-link starter tags (inert until enabled)
             _seed_default_receiver_tags(_admin_bootstrap_status)  # receiver (upload-link) starter tags (inert until enabled)

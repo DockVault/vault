@@ -1220,7 +1220,8 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
         # so turning SFTP off cuts a live session next op. An automatic lock armed by wrong
         # passwords refuses new sign-ins only: it never cuts a session already open.
         from app.services.auth_service import admin_locked
-        if user is None or not user.is_active or admin_locked(user) or not user.sftp_enabled:
+        from app.core import rooms
+        if user is None or not user.is_active or admin_locked(user) or not rooms.sftp_open_to(user):
             return None
         src = getattr(self.server, "user", None)
         if src is not None and getattr(src, "_is_temp_session", False):
@@ -2549,7 +2550,8 @@ class SFTPServer(paramiko.ServerInterface):
                         # authenticate_user already created a session, so revoke it.
                         # A policy that cannot be checked refuses the sign-in too.
                         deny = None
-                        if not user.sftp_enabled:
+                        from app.core import rooms
+                        if not rooms.sftp_open_to(user):
                             deny = "SFTP disabled for this account"
                         elif not user.sftp_password_auth:
                             deny = "SFTP password auth disabled (use an SSH key)"
@@ -2631,7 +2633,8 @@ class SFTPServer(paramiko.ServerInterface):
                 from app.services.auth_service import account_locked
                 from app.core import sign_in_lockout
                 user = db.query(User).filter(User.username == username).first()
-                if (user is None or not user.is_active or account_locked(user) or not user.sftp_enabled
+                from app.core import rooms
+                if (user is None or not user.is_active or account_locked(user) or not rooms.sftp_open_to(user)
                         or run_admins.is_one(user)):
                     return paramiko.AUTH_FAILED
                 # A key sign-in follows the same automatic locks as a password: refused from an
@@ -2691,7 +2694,8 @@ class SFTPServer(paramiko.ServerInterface):
                 from app.core import sign_in_lockout
                 with get_db_context() as db:
                     u = db.query(User).filter(User.id == self.user_id).first()
-                    if u is None or not u.is_active or account_locked(u) or not u.sftp_enabled:
+                    from app.core import rooms
+                    if u is None or not u.is_active or account_locked(u) or not rooms.sftp_open_to(u):
                         return paramiko.OPEN_FAILED_ADMINISTRATIVELY_PROHIBITED
                     if sign_in_lockout.lock_in_force(db, u.id, self.client_address) is not None:
                         return paramiko.OPEN_FAILED_ADMINISTRATIVELY_PROHIBITED

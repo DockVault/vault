@@ -5,6 +5,13 @@
   what the rooms hold is kept.
 - ``rooms_retention_max_days``: the longest a closed room is kept before the pruner erases it (0: no limit). A
   room's admins choose less; a room that chose nothing is kept this long.
+- ``externals_only_through_rooms``: accounts from outside the vault are given nothing outside a secure room: no
+  vault access, no group, no share claimed, no note. What they were given before stays until it is removed. Off in
+  code, so an upgrade changes nothing; written on at a new deployment's first start.
+- ``external_temp_credentials``: whether accounts from outside the vault may make temporary credentials. On in
+  code; written off at a new deployment's first start.
+- ``external_sftp``: whether accounts from outside the vault may sign in over SFTP. On in code; written off at a
+  new deployment's first start.
 - ``rooms_creators``: who may make a room. ``people`` (the default): the deployment's own active accounts that may
   create vaults. ``admins``: administrators only. An external account never makes one.
 
@@ -22,12 +29,19 @@ SINCE = "0.38.0"
 ENABLED = "rooms_enabled"
 CREATORS = "rooms_creators"
 RETENTION_MAX = "rooms_retention_max_days"
+EXTERNALS_ONLY = "externals_only_through_rooms"
+EXTERNAL_TEMP = "external_temp_credentials"
+EXTERNAL_SFTP = "external_sftp"
 
 CREATORS_PEOPLE = "people"
 CREATORS_ADMINS = "admins"
 CREATORS_CHOICES = (CREATORS_PEOPLE, CREATORS_ADMINS)
 
-KEYS = (ENABLED, CREATORS, RETENTION_MAX)
+KEYS = (ENABLED, CREATORS, RETENTION_MAX, EXTERNALS_ONLY, EXTERNAL_TEMP, EXTERNAL_SFTP)
+
+# What a new deployment starts with: people from outside reach it only through rooms. Written at its first start
+# (seed_fresh), never made the code's defaults, so an upgrade keeps what accounts from outside could do.
+FRESH_INSTALL = {EXTERNALS_ONLY: True, EXTERNAL_TEMP: False, EXTERNAL_SFTP: False}
 
 
 def _spec(key, kind, default, label, help_, *, level=registry.ESSENTIAL, **extra):
@@ -47,6 +61,31 @@ _spec(RETENTION_MAX, "int", 0, "Keep a closed room at most",
       "How long a closed room's messages and files are kept before they are erased. A room's admins may choose "
       "less. No limit keeps a room until its admins delete it or choose a time. A legal hold keeps a room whatever "
       "this says.", minimum=1, maximum=36500, unlimited=0, reduction=registry.LOWER, unit="days")
+
+_spec(EXTERNALS_ONLY, "bool", False, "People from outside only in rooms",
+      "Accounts from outside this vault are given nothing outside a secure room: no access to a vault, no group, "
+      "no share and no note. What they were given before stays until someone removes it.")
+_spec(EXTERNAL_TEMP, "bool", True, "Temporary credentials for people from outside",
+      "Whether accounts from outside this vault may make temporary credentials for themselves.")
+_spec(EXTERNAL_SFTP, "bool", True, "SFTP for people from outside",
+      "Whether accounts from outside this vault may sign in over SFTP. Off also ends their SFTP sessions at the "
+      "next request.")
+
+
+def seed_fresh(db, *, by_name: str = "first start") -> list:
+    """Write FRESH_INSTALL's values that nobody stored yet, in ``db``'s transaction (the caller commits): a new
+    deployment's first start. A key the deployment locked is left alone. Returns the keys written."""
+    from app.core.models import ManagedSetting
+    written = []
+    for key, value in FRESH_INSTALL.items():
+        if db.get(ManagedSetting, key) is not None:
+            continue
+        try:
+            registry.store(db, key, value, by_name=by_name)
+        except registry.SettingRefused:
+            continue
+        written.append(key)
+    return written
 
 
 def value(key):
