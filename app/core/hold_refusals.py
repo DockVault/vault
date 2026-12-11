@@ -22,6 +22,10 @@ undone, and what was kept must still open. So:
   kept as above. The check takes the turn of holds and deletions shared (legal_holds.take_turn), so a hold an
   approval committed before it is seen and one placed meanwhile waits for the deleting transaction; the delete
   asks before it locks any vault row, the order a placing takes them in.
+- **Deleting the account of a vault's owner.** An account that owns a vault cannot be deleted, nor can a vault a
+  hold keeps: an administrator's deletion asks, in the same turn and before it locks any vault row, whether a hold
+  keeps a vault the person owns, so the answer names the hold, one placed on the vault directly included (its case,
+  hold-only, is not open and names nobody as its custodian).
 
 A per-person erase waits while any confirmed hold stands or any case is open (compliance_retention.holds_back), the
 custodian's included; an erase is refused anyway while an account has the name.
@@ -126,6 +130,16 @@ def vault_keeping(db, vault_id, now: Optional[datetime] = None) -> Optional[Keep
     return keeping
 
 
+def owned_vault_keeping(db, vault_ids, now: Optional[datetime] = None) -> Optional[Tuple[uuid.UUID, Keeping]]:
+    """The first of ``vault_ids`` (a person's vaults, in their order) that something keeps, with what keeps it
+    (vault_keeping), or None when nothing keeps any of them."""
+    for vault_id in vault_ids:
+        keeping = vault_keeping(db, vault_id, now)
+        if keeping is not None:
+            return vault_id, keeping
+    return None
+
+
 def custodian_keeping(db, user_id, now: Optional[datetime] = None) -> Optional[Keeping]:
     """What keeps the account ``user_id``, or None: a case about the person (its custodian) with a hold that stands,
     or a released hold whose purge time has not come on a vault whose kept rows still wait for their purge (with
@@ -220,6 +234,18 @@ def account_text(keeping: Keeping, *, named: bool = True) -> str:
                 "account cannot be deleted until the hold ends.")
     return (f"This person is the custodian of {_cases_text(waiting)}, whose legal hold kept files, folders "
             f"or names that wait for their purge: the account cannot be deleted {_until(keeping, dated=named)}.")
+
+
+def owned_vault_text(keeping: Keeping, name: str, *, named: bool = True) -> str:
+    """Why the account of ``name`` cannot be deleted when ``keeping`` keeps a vault they own: neither can the vault.
+    The cases and the date of a released hold's purge as account_text says them (``named``)."""
+    standing = keeping.standing if named else []
+    waiting = keeping.waiting if named else []
+    if keeping.standing:
+        return (f"A vault {name} owns is under a legal hold until {_cases_text(standing)} ends: neither the vault "
+                "nor the account can be deleted while it is.")
+    return (f"A vault {name} owns keeps files, folders or names a legal hold of {_cases_text(waiting)} kept, "
+            f"{_until(keeping, dated=named)}: neither the vault nor the account can be deleted until then.")
 
 
 # --------------------------------------------------------------------------- recording it

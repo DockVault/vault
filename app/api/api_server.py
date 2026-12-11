@@ -15540,12 +15540,12 @@ async def deny_credential_request(
 
 # A deletion refused because a compliance case keeps the account: a legal hold of the person's stands, or an open case
 # is about them or a vault they own, or they are a case's auditor, or a released hold of theirs keeps what it kept
-# until its purge. Its sentence names the cases (their numbers, a case's status) only to an administrator who may read
-# every one of them (app/core/cases.py, may_see): one a case concerns is told that a case keeps the account, and
-# nothing of the case. The answer says so for the web app (``reason``: held_by_case) with ``held_by_case``:
-# ``may_disable``, whether the administrator may disable the account instead (PATCH /users/{id}, is_active false,
-# which checks it all again; the account then signs in no more and stays for the case), and ``cases``, [{id,
-# number}], only for one who may read them all.
+# until its purge, or a hold keeps a vault they own (a hold-only case's too). Its sentence names the cases (their
+# numbers, a case's status) only to an administrator who may read every one of them (app/core/cases.py, may_see): one
+# a case concerns is told that a case keeps the account, and nothing of the case. The answer says so for the web app
+# (``reason``: held_by_case) with ``held_by_case``: ``may_disable``, whether the administrator may disable the account
+# instead (PATCH /users/{id}, is_active false, which checks it all again; the account then signs in no more and stays
+# for the case), and ``cases``, [{id, number}], only for one who may read them all.
 HELD_BY_CASE = "held_by_case"
 
 
@@ -15629,6 +15629,19 @@ async def delete_user(
         sentence, case = in_the_way
         raise _kept_by_a_case(db, current_user, user, [case.id],
                               lambda named: host_accounts.case_sentence(user, sentence, case, named=named))
+
+    # A legal hold keeps a vault the person owns, beyond an open case's: one placed on the vault directly (its case,
+    # hold-only, is not open and names nobody as its custodian), or one released whose kept rows wait for their
+    # purge. The vault cannot be deleted while it does, and an account that owns a vault cannot be: the same answer
+    # as for a custodian, recorded under the case, rather than only "owns a vault". The same plain reads, under the
+    # same turn, before any vault row is locked below, as the host's delete-person asks them.
+    held = hold_refusals.owned_vault_keeping(db, owned_ids)
+    if held is not None:
+        held_vault, kept = held
+        name = user.username
+        hold_refusals.record(db, current_user, hold_refusals.ACCOUNT, kept, vault_id=held_vault, target=user)
+        raise _kept_by_a_case(db, current_user, user, [case_id for case_id, _n in kept.cases()],
+                              lambda named: hold_refusals.owned_vault_text(kept, name, named=named))
 
     # Their zero-knowledge key rows go with the account, so the vaults whose current key they were given
     # record, before the delete and in its transaction, that they owe a rotation. This locks those vault

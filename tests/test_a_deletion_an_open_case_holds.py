@@ -11,8 +11,10 @@ vault they own) the sentence says that an open case holds the person, and the an
 not its number, id or status, whom else it names, or which vaults it covers.
 
 A case keeps the account of its auditor, and of a custodian a released hold keeps until its purge, beyond an open
-case's hold: those refusals carry the same keys, ``may_disable`` under the same rules and ``cases`` only for a reader,
-and their sentences name the case (and the date of its purge) only to an administrator who may read it.
+case's hold, and so does a hold that keeps a vault the person owns: one an administrator placed on the vault alone
+(POST /compliance/holds; its case, hold-only, is not open and names no custodian), or one released whose kept rows
+wait for their purge. Those refusals carry the same keys, ``may_disable`` under the same rules and ``cases`` only for
+a reader, and their sentences name the case (and the date of its purge) only to an administrator who may read it.
 tests/test_users_page_disable_instead.py runs the Users page's side; tests/test_deleting_a_case_auditor.py and
 tests/test_hold_refusals.py the sentences as a reader is told them.
 """
@@ -196,22 +198,27 @@ def _posted(w, path, monkeypatch):
     return start["status"], json.loads(body)
 
 
-@pytest.mark.parametrize("kind", ["open_case", "auditor", "released_hold"])
+@pytest.mark.parametrize("kind", ["open_case", "auditor", "released_hold", "held_vault"])
 @pytest.mark.parametrize("reader", [True, False], ids=["reader", "concerned"])
 def test_the_server_answers_with_the_keys_as_its_handler_writes_them(world, monkeypatch, reader, kind):
     """The answer through the server itself, not only its handler called alone: the route's checks (its permission,
-    its step-up) let the refusal through as it was raised; for an open case about the person, a case's auditor and a
-    custodian a released hold keeps alike. Mutation: the extra keys dropped from the answer: caught."""
+    its step-up) let the refusal through as it was raised; for an open case about the person, a case's auditor, a
+    custodian a released hold keeps and the owner of a vault a hold-only case holds alike. Mutation: the extra keys
+    dropped from the answer: caught."""
     cy = _user(world.db, "cy")
     concern = {} if reader else _concerning_root(world, "named")
     if kind == "open_case":
         case = _case(world, "C-2026-0053", "active", about=[(cy, "named")] + concern.get("about", []))
     elif kind == "auditor":
         case = _case(world, "C-2026-0053", "closed", about=concern.get("about", []))
+    elif kind == "held_vault":
+        case = _case(world, "C-2026-0053", "hold_only", about=[(world.olga, "owner")] + concern.get("about", []),
+                     vaults=[world.vault])
+        _hold(world, case, world.vault)
     else:
         case = _case(world, "C-2026-0053", "closed", about=[(cy, "custodian")] + concern.get("about", []))
         _released_and_waiting(world, case)
-    target = world.bea if kind == "auditor" else cy
+    target = {"auditor": world.bea, "held_vault": world.olga}.get(kind, cy)
     status, answer = _posted(world, f"/users/{target.id}/delete", monkeypatch)
     world.db.expire_all()
     assert world.db.get(m.User, target.id) is not None, "nothing was deleted"
@@ -219,7 +226,7 @@ def test_the_server_answers_with_the_keys_as_its_handler_writes_them(world, monk
     assert status == 409 and answer["reason"] == "held_by_case" and answer["held_by_case"] == held, answer
     assert set(answer) == {"detail", "reason", "held_by_case"}, answer
     if not reader:
-        _nothing_of(answer, case, but=("bea",) if kind == "auditor" else ())
+        _nothing_of(answer, case, but={"auditor": ("bea",), "held_vault": ("olga",)}.get(kind, ()))
 
 
 def test_a_pending_case_without_a_number_is_named_to_a_reader_as_one_waiting(world):
@@ -377,3 +384,122 @@ def test_the_host_command_says_what_it_said(world):
     _case(world, "C-2026-0051", "active", about=[(cy, "named"), (world.root, "named")])
     assert host_accounts.case_refusal(world.db, cy, []) == host_accounts.IN_A_CASE.format(
         name="cy", case="compliance case C-2026-0051", status="active")
+
+
+# --------------------------------------------------------------------------- a hold on a vault the person owns
+
+TEXT = dict(purpose="litigation_hold", legal_basis="legal_obligation",
+            justification="Preserve the records named in the claim served on 2026-10-30.",
+            owner_note="Files deleted from your vaults are kept for a legal matter.")
+
+
+@pytest.fixture
+def placing(monkeypatch):
+    """A hold-only case as POST /compliance/holds places it (legal_holds.place_hold_only): ``placing(w, placer,
+    vaults)``, committed, nothing told after the commit and every SFTP server of this version."""
+    from app.core import legal_holds, sftp_versions
+    monkeypatch.setattr(legal_holds, "deliver", lambda notices: None)
+    monkeypatch.setattr(sftp_versions, "sftp_same_version",
+                        lambda db_, **_k: sftp_versions.VersionCheck(True, sftp_versions.SAME, ("0.34.0",)))
+
+    def place(w, placer, vaults):
+        case = legal_holds.place_hold_only(w.db, placer, [v.id for v in vaults], now=NOW, **TEXT)
+        w.db.commit()
+        return case
+    return place
+
+
+def _blocked(w):
+    return w.db.query(m.AuditLog).filter(m.AuditLog.action == hr.ACTION).all()
+
+
+def test_a_hold_placed_on_the_persons_vault_refuses_their_deletion_as_an_open_case_does(world, placing):
+    """bea places a hold on olga's vault alone: its case is not open and names no custodian, so neither of the
+    checks before asks for it, and the deletion used to answer only that she owns a vault. It answers as an open
+    case's refusal does now, names the case to root (whom it does not concern), and is recorded under it, with the
+    vault that is held (olga's first vault, in their order, is not). Mutations: the check taken out (the plain "owns
+    a vault" 409), or only the first of her vaults asked: caught."""
+    from app.core import case_rules
+    world.db.add(m.Vault(id=uuid.UUID(int=1), name="Unheld", owner_id=world.olga.id))
+    world.db.commit()
+    case = placing(world, world.bea, [world.vault])
+    assert case.status == "hold_only" and case.status not in case_rules.OPEN
+    assert hr.custodian_keeping(world.db, world.olga.id) is None
+    assert host_accounts.case_in_the_way(world.db, world.olga.id, [uuid.UUID(int=1), world.vault.id]) is None
+    refused = _refused(world, world.olga)
+    expected = (f"A vault olga owns is under a legal hold until case {case.number} ends: neither the vault nor the "
+                "account can be deleted while it is.")
+    assert refused.status_code == 409 and refused.detail == expected
+    assert _answer(refused) == {"detail": expected, "reason": "held_by_case", "held_by_case": {
+        "may_disable": True, "cases": [{"id": str(case.id), "number": case.number}]}}
+    (row,) = _blocked(world)
+    assert row.case_id == case.id and row.user_id == world.root.id and row.status == "failure"
+    assert (row.resource_type, row.resource_id) == ("user", str(world.olga.id))
+    assert row.details["kind"] == "account" and row.details["vault_id"] == str(world.vault.id)
+    assert row.details["target_user_id"] == str(world.olga.id) and row.details["case_number"] == case.number
+    assert world.db.get(m.Vault, world.vault.id) is not None
+
+
+def test_a_hold_placed_on_the_persons_vault_is_not_named_to_an_administrator_it_concerns(world, placing):
+    """The same hold covering root's vault too: root is told that a case keeps the vault and the account, and nothing
+    of the case. Mutation: the case named whoever asks (``named`` taken as True): caught."""
+    case = placing(world, world.bea, [world.vault, world.roots])
+    refused = _refused(world, world.olga)
+    expected = ("A vault olga owns is under a legal hold until a case ends: neither the vault nor the account can be "
+                "deleted while it is.")
+    assert refused.status_code == 409 and refused.detail == expected
+    answer = _answer(refused)
+    assert answer == {"detail": expected, "reason": "held_by_case", "held_by_case": {"may_disable": True}}
+    _nothing_of(answer, case, but=("olga",))
+
+
+def test_the_owner_of_a_held_vault_already_disabled_is_not_offered_to_be_disabled(world, placing):
+    """may_disable under the same rules (_may_disable_instead)."""
+    placing(world, world.bea, [world.vault])
+    world.olga.is_active = False
+    world.db.commit()
+    assert _answer(_refused(world, world.olga))["held_by_case"]["may_disable"] is False
+
+
+@pytest.mark.parametrize("reader", [True, False], ids=["reader", "concerned"])
+def test_a_released_hold_that_keeps_the_persons_vault_until_its_purge_refuses_their_deletion(world, reader):
+    """A closed case whose released hold kept files of olga's vault, waiting for their purge: the vault cannot be
+    deleted until then, nor the account. The date of the purge only to a reader, as the case."""
+    concern = {} if reader else _concerning_root(world, "named")
+    case = _case(world, "C-2026-0061", "closed", about=[(world.olga, "owner")] + concern.get("about", []),
+                 vaults=[world.vault])
+    _released_and_waiting(world, case)
+    refused = _refused(world, world.olga)
+    if reader:
+        expected = ("A vault olga owns keeps files, folders or names a legal hold of case C-2026-0061 kept, until "
+                    "they are purged after 2026-11-11: neither the vault nor the account can be deleted until then.")
+        held = {"may_disable": True, "cases": [{"id": str(case.id), "number": "C-2026-0061"}]}
+    else:
+        expected = ("A vault olga owns keeps files, folders or names a legal hold of a case kept, until they are "
+                    "purged: neither the vault nor the account can be deleted until then.")
+        held = {"may_disable": True}
+    assert refused.status_code == 409 and refused.detail == expected
+    answer = _answer(refused)
+    assert answer == {"detail": expected, "reason": "held_by_case", "held_by_case": held}
+    if not reader:
+        _nothing_of(answer, case, "2026-11-11", "purged after", but=("olga",))
+
+
+def test_an_open_case_that_holds_the_persons_vault_is_said_as_an_open_case(world):
+    """An open case about the vault answers first, in its own sentence, as before; nothing is recorded under it."""
+    case = _case(world, "C-2026-0062", "active", about=[(world.olga, "owner")], vaults=[world.vault])
+    _hold(world, case, world.vault)
+    refused = _refused(world, world.olga)
+    assert refused.detail == host_accounts.IN_A_CASE.format(name="olga", case="compliance case C-2026-0062",
+                                                            status="active")
+    assert _blocked(world) == []
+
+
+def test_a_vault_a_released_hold_keeps_no_more_leaves_only_that_the_person_owns_it(world):
+    """The control: a hold released, its purge time come and nothing kept, keeps the vault no more; the deletion
+    answers that she owns a vault, as before, with no case and nothing to offer."""
+    case = _case(world, "C-2026-0063", "closed", about=[(world.olga, "owner")], vaults=[world.vault])
+    _hold(world, case, world.vault, released=NOW - timedelta(days=2), purge_after=NOW - timedelta(days=1))
+    refused = _refused(world, world.olga)
+    assert _answer(refused) == {"detail": "User owns 1 vault(s); reassign or delete them before deleting the user."}
+    assert _blocked(world) == []

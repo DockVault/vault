@@ -12,7 +12,10 @@ check and the delete:
     500, or went through and left the open case naming an account that was gone;
   * a case opened while the deletion is under way, its check made: the opening waits for the turn until the deletion
     has committed, and then finds no account to name as its auditor. Without the turn the case committed in between,
-    and the delete met the auditor's key (500).
+    and the delete met the auditor's key (500);
+  * a hold placed on a vault the person owns, alone (a hold-only case: not open, naming no custodian), still being
+    written when the deletion starts: the deletion waits for the turn, then reads the hold and is refused (409),
+    naming the case, rather than only for the vault the person owns.
 
 And the other way round: a case asked for (app/core/cases.py request_case), a hold placed, confirmed or its release
 undone (app/core/legal_holds.py place_hold_only, confirm, undo_release), after its checks found the people it names
@@ -479,6 +482,46 @@ def test_a_step_that_waits_for_the_deletion_of_someone_it_does_not_name_is_made(
     _waited_for_and_deleted(state)
     assert outcome == "made", outcome
     assert _cases_naming(pg_url, ids["cy"]) == 1 and _cases_naming(pg_url, ids["olga"]) == 1
+
+
+@pytest.mark.docker
+def test_a_hold_placed_on_the_persons_only_vault_as_the_deletion_starts_refuses_it_once_the_turn_is_granted(
+        pg_url, tmp_path, quiet):
+    """ann places a hold on olga's only vault alone (legal_holds.place_hold_only: a hold-only case, not open, naming
+    no custodian), and root's deletion of olga starts while the placing holds the turn of holds and deletions. The
+    deletion waits for the turn, then reads the hold and is refused, naming the case, as an open case's refusal is,
+    recorded under it; the account, the vault and the case stay. Mutations: the hold asked before the turn is taken
+    (it read nothing, and the deletion answered only that olga owns a vault), or not asked at all: caught."""
+    ids = _step_people(pg_url)
+    engine = create_engine(pg_url)
+    db = sessionmaker(bind=engine)()
+    try:
+        name = db.get(m.User, ids["olga"]).username
+        case = legal_holds.place_hold_only(db, db.get(m.User, ids["ann"]), [ids["vault"]], **TEXT)
+        case_id, number = case.id, case.number
+        deleting = _delete(pg_url, tmp_path, ids["olga"], ids["root"])
+        waited = _turn_waited_for(pg_url, deleting)
+        db.commit()
+    finally:
+        db.close()
+        engine.dispose()
+    answer = _answer(deleting)
+    assert waited, "the deletion did not wait for the turn of holds and deletions"
+    assert answer == {"status": 409, "detail": f"A vault {name} owns is under a legal hold until case {number} ends: "
+                                               "neither the vault nor the account can be deleted while it is."}, answer
+    engine = create_engine(pg_url)
+    try:
+        with engine.begin() as c:
+            there = c.execute(text("SELECT (SELECT count(*) FROM users WHERE id = :o), (SELECT count(*) FROM vaults "
+                                   "WHERE id = :v), (SELECT status FROM compliance_cases WHERE id = :c)"),
+                              {"o": ids["olga"], "v": ids["vault"], "c": case_id}).one()
+            recorded = c.execute(text("SELECT details ->> 'kind', details ->> 'vault_id', details ->> "
+                                      "'target_user_id' FROM audit_logs WHERE action = 'hold_blocked_delete' AND "
+                                      "case_id = :c"), {"c": case_id}).all()
+    finally:
+        engine.dispose()
+    assert tuple(there) == (1, 1, "hold_only"), there
+    assert [tuple(r) for r in recorded] == [("account", str(ids["vault"]), str(ids["olga"]))], recorded
 
 
 def _a_vault(url, owner):
