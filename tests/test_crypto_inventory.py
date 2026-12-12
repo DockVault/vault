@@ -229,7 +229,7 @@ DUMMY = {"id": "0x0205", "name": "dv-wrap-direct-dummy-v9", "kind": "wrap-direct
          "label_field": "vault_member_keys.wrapping_algorithm", "key_suite": "dv-key-p384",
          "components": [{"role": "kem", "alg": "ECDH P-384"}, {"role": "kdf", "alg": "HKDF-SHA256"},
                         {"role": "aead", "alg": "AES-256-GCM"}], "params": {"hkdf_info": "dummy-direct-v9"},
-         "source": ["app/core/crypto_suites.py"]}
+         "body": "kem-dem", "source": ["app/core/crypto_suites.py"]}
 
 
 def test_a_suite_added_to_the_registry_is_counted_under_its_own_name_with_no_change_to_the_code(database):
@@ -467,6 +467,8 @@ FAMILIES = {
     "key-wrap": ("AES-256 key wrap", None),
 }
 CNSA2_ALGS = {good for good, _bad in FAMILIES.values()} | {"SHA-512", "HMAC-SHA512", "MLKEM1024-P384"}
+# The one component that names no algorithm of its own: a version-2 envelope's KDF is another suite's.
+NAMED_KDF = "named by an envelope-kdf suite"
 DUMMY_CNSA = dict(DUMMY, id="0x0206", name="dv-wrap-direct-dummy-v10", label="DUMMY-MLKEM1024-P384-GCM-DIRECT-V10",
                   components=[{"role": "kem", "alg": "MLKEM1024-P384"}, {"role": "kdf", "alg": "HKDF-SHA384"},
                               {"role": "aead", "alg": "AES-256-GCM"}], params={"hkdf_info": "dummy-direct-v10"})
@@ -514,12 +516,17 @@ def test_cnsa2_is_not_met_by_the_classical_suites_in_use_and_names_each_with_its
         rows = inv.read(db)
     answer = inv.answer(rows, {"self_test": "passed"}, profile="cnsa2")
     verdict = answer["profile"]
+    # A version-2 envelope's KDF is another suite's, named in each envelope: no rule covers that component, so
+    # its suite is counted and not judged. Every other suite in use is judged.
+    unjudged = {key: n for key, n in _counted(answer).items()
+                if any(c.alg == NAMED_KDF for c in REG.by_name(key[1]).components)}
     expected = {key: n for key, n in _counted(answer).items()
-                if not {c.alg for c in REG.by_name(key[1]).components} <= CNSA2_ALGS}
+                if key not in unjudged and not {c.alg for c in REG.by_name(key[1]).components} <= CNSA2_ALGS}
     assert verdict["verdict"] == inv.SHORT and verdict["unknown"] == answer["unknown"] > 0
     assert {(r["kind"], r["suite"]): r["count"] for r in verdict["short_of"]} == expected
     assert any(c.alg == "ECDH P-384" for kind, name in expected for c in REG.by_name(name).components)
-    assert _judged(verdict) == _counted(answer) and verdict["not_judged"] == []
+    assert _judged(verdict) == _counted(answer)
+    assert {(r["kind"], r["suite"]): r["count"] for r in verdict["not_judged"]} == unjudged
     for kind, name in expected:
         assert any(line.startswith("%s, %s (%d): " % (kind, name, expected[(kind, name)]))
                    for line in verdict["statement"]), name
@@ -612,8 +619,10 @@ def test_the_profile_in_force_is_read_from_the_settings_registry(monkeypatch):
 PRODUCT_SUFFIXES = (".py", ".js", ".html", ".css", ".json", ".txt", ".md", ".svg")
 CLAIMS = ("cnsa 2.0 compliant", "cnsa compliant", "cnsa-compliant", "cnsa certified", "meets cnsa", "military-grade",
           "military grade", "approved for classified", "already uses every")
-# Where CNSA may be named: the inventory, the profile setting (its label and help only), and the design document.
-NAMED_IN = {"app/core/crypto_inventory.py", "app/core/crypto_policy.py", "docs/design/vault-crypto-suite-registry.md"}
+# Where CNSA may be named: the inventory, the profile setting (its label and help only), the design document, and
+# the security policy, where it says what the vault does not claim.
+NAMED_IN = {"app/core/crypto_inventory.py", "app/core/crypto_policy.py", "docs/design/vault-crypto-suite-registry.md",
+            ".github/SECURITY.md"}
 
 
 def _product_files():
@@ -674,8 +683,7 @@ CNSA_PINNED = {
 def test_where_each_algorithm_stands_is_pinned_row_by_row_and_every_registry_algorithm_has_a_row():
     assert inv.CNSA == CNSA_PINNED
     algs = {c.alg for s in REG.suites for c in s.components}
-    # The one component that names no algorithm of its own: the envelope's KDF is another suite's.
-    assert algs - set(inv.CNSA) == {"named by an envelope-kdf suite"}
+    assert algs - set(inv.CNSA) == {NAMED_KDF}
 
 
 def test_a_use_whose_store_holds_other_kinds_cannot_tell_while_that_store_holds_unknown_values():
