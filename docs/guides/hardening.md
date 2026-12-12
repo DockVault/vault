@@ -244,3 +244,111 @@ This is how an owner learns that an administrator made an account and gave it th
 
 Investigating people's files is likely to need one. The [DPIA template](dpia-compliance-access.md) is filled in with
 what the product does; you add your purposes, your legal basis, your people and your decision.
+
+## Detection: the response filter
+
+The response filter reads each response of the web server, and each WebSocket frame it sends, for the decoys'
+values before it goes out (`app/core/response_tripwire.py` says exactly what it reads and what it does not). It is on
+by default (`RESPONSE_TRIPWIRE`), and `RESPONSE_TRIPWIRE_MAX_BODY_MB` (4 by default) is the largest answer it holds
+whole before it lets it out; a larger one, or one with no declared length, is read piece by piece as it goes out.
+
+### What it costs
+
+Measured on 0.38.0's image (Alpine 3.24.3, one web process) on a test server with 8 virtual CPUs:
+
+Time to the last byte, in ms, median / p95:
+
+| Answer | Bytes | Times | Off | On, run 1 | On, run 2 |
+|---|---|---|---|---|---|
+| The page `/` | 379,745 | 400 | 3.91 / 7.28 | 4.66 / 5.18 | 4.87 / 5.69 |
+| A vault's file list, JSON, held | 4,187,521 | 60 | 1348 / 1515 | 1722 / 1951 | 1482 / 1650 |
+| `static/js/app.js`, held | 1,513,638 | 150 | 7.82 / 8.85 | 11.28 / 12.76 | 12.79 / 15.08 |
+| `openapi.json`, held | 496,106 | 150 | 7.38 / 9.32 | 9.93 / 14.45 | 11.19 / 12.54 |
+| The Activity export, NDJSON, a stream | about 51.8 MB | 8 | 12259 / 12687 | 12669 / 12865 | 14235 / 14415 |
+| A download, exempt, not read | 32 MiB | 20 | 129.3 / 218.5 | 119.5 / 126.3 | 141.8 / 200.9 |
+| A WebSocket ping and pong | | 2,000 | 0.168 / 0.223 | 0.179 / 0.209 | 0.220 / 0.318 |
+
+The web process's CPU for each answer, in ms, and the filter's own read of the same body:
+
+| Answer | Off | On, run 1 | On, run 2 | The filter's read alone |
+|---|---|---|---|---|
+| The page `/` | 4.51 | 4.80 | 5.04 | 1.03 ms |
+| A vault's file list, JSON, held | 1338 | 1597 | 1451 | 12.4 ms |
+| `static/js/app.js`, held | 7.87 | 11.64 | 13.14 | 4.3 ms |
+| `openapi.json`, held | 7.44 | 10.18 | 10.97 | 1.4 ms |
+| The Activity export, NDJSON, a stream | 11736 | 12151 | 13615 | 152 ms in 1 MiB pieces, 164 ms in 64 KiB |
+| A download, exempt, not read | 112 | 104 | 116 | not read |
+| A WebSocket ping and pong | 0.091 | 0.119 | 0.139 | 0.011 ms a frame |
+
+The filter's own read costs about 3 ms for each MB of text; end to end it adds about 1 ms to the page, 3 to 5 ms to a
+file of 0.5 to 1.5 MB, and a few hundredths of a millisecond to a WebSocket frame. A download it does not read costs
+nothing measurable. The two long answers vary from one run to the next by more than the filter costs; for them the
+last column is the clean number.
+
+How it was measured:
+
+- A stack built from the release's source as the test workflow's integration job builds one, its own containers on
+  their own port, the filter confirmed on with both detectors observing (`GET /detection/decoys`), three decoys.
+- Data: one Standard vault; a 32 MiB upload; rows of a small file copied in the database until the vault's file list
+  (`GET /vaults/{id}/files`, as an administrator) is just under the 4 MiB cap; about 49,600 audit rows, so that
+  `GET /activity/export?format=ndjson` is a stream of about 52 MB with no declared length.
+- Runs: on, off (`RESPONSE_TRIPWIRE=off`), on again, the web container recreated before each and given 20 seconds to
+  settle. Requests one at a time on a kept-alive connection after warm-up requests, each timed to its last byte.
+- CPU: the web container's cgroup `usage_usec` over each batch, less its idle rate (about 13 ms a second).
+- WebSocket: 2,000 ping and pong round trips on `/ws/monitor` after it authenticated; the client's frames are read
+  too, since they fall within the first 64 KiB.
+- The filter's read alone: the same bodies read inside the container on the same image (the scanner's `find`, and a
+  stream's `read` in pieces), the median of many runs.
+
+### The 4 MiB JSON answer
+
+In the runs above, the file list came out 134 and 374 ms slower with the filter on, against the filter's own read of
+12 ms. **That difference is noise, not the filter.** The filter does hold an answer up to the cap whole before its
+first byte goes out, but the application has the whole of this answer before it sends anything: it renders the JSON
+once and sends it as one message, so with the filter off too the first byte waits for the whole body. Holding it
+adds only the read.
+
+Measured again on a stack built the same way (the answer 4,181,586 bytes, with a declared length; each setting run 60
+times after warm-up requests, the web container recreated for each, two rounds), the time to the first byte and to
+the last, in ms, median / p95:
+
+| Setting | Round 1, first byte | Round 1, last byte | Round 2, first byte | Round 2, last byte |
+|---|---|---|---|---|
+| On, `RESPONSE_TRIPWIRE_MAX_BODY_MB=4` (held) | 1562 / 1881 | 1563 / 1883 | 2723 / 3356 | 2725 / 3357 |
+| Off | 1689 / 2019 | 1690 / 2020 | 1464 / 2857 | 1466 / 2858 |
+| On, `RESPONSE_TRIPWIRE_MAX_BODY_MB=1` (read as it passes) | 1802 / 2184 | 1812 / 2187 | 1460 / 1681 | 1463 / 1685 |
+
+The same setting differs by more than a second from one round to the next, and the filter off was slower than on in
+the first round: the test server ran other work at the time (a load average of 4 to 7 on 8 CPUs). In every run the
+last byte came 1 to 9 ms after the first.
+
+So the filter's own part was measured apart from that noise: inside the same container, the captured answer sent
+through the filter as the application sends it (a start, then one body), the three settings taken in turn 60 times
+so that the load falls on all three alike:
+
+| Setting | First byte, median / p95 ms | Last byte, median / p95 ms |
+|---|---|---|
+| On, 4 MiB (held) | 12.68 / 13.40 | 12.68 / 13.40 |
+| Off | 0.01 / 0.01 | 0.01 / 0.02 |
+| On, 1 MiB (read as it passes) | 0.02 / 0.03 | 12.69 / 13.45 |
+
+**A lower setting does not remove the cost; it moves it.** At 1 MiB the start goes out at once, but the answer's one
+4 MiB piece still waits for its read before it goes on (a value found in it is written down before it leaves), so the
+whole answer arrives at the same moment as when held. A lower setting brings the first byte forward only for an
+answer the application sends in several pieces, and each piece then waits for its own read. Lowering it is not worth
+it for this answer.
+
+### When recording is slow
+
+What the filter finds is recorded (the audit row, the alert, its email) by a thread of its own, so nothing that goes
+out waits on the database, Redis or mail. Before a detection is handed to that thread, the filter writes one line on
+the container's error output, `[tripwire]` and a record with `"stage": "found"`: the detector, the route's template,
+the decoy's id, the epoch and the encoding of the value found, and where it was found; never the value. For a
+stream or a WebSocket this line is written before the piece or frame that held the value goes on.
+
+At most 1,024 reports wait for that thread. When that many are waiting (the database or Redis is down, or very
+slow), a new report is dropped at once and nothing waits: the reports already waiting are kept and recorded in turn,
+and each drop writes a line with `"stage": "report"`, `"failed": "Full"` and the counts of reports and detections
+dropped so far. **A dropped report is still in the local log:** its hits were written on the error output before it
+was handed over, so keep the container's output (or ship it) as you keep the audit log. A report still waiting when
+the process stops is lost to the audit log the same way, and is in the local log the same way.

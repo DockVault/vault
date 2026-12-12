@@ -1,5 +1,6 @@
 """The hardening guide says how to set passkeys and single sign-on up safely, under the names the Settings page
-shows and with the defaults the code has. Offline: it reads the guide and the settings' own descriptions."""
+shows and with the defaults the code has, and what the response filter costs and writes. Offline: it reads the guide
+and the settings' own descriptions."""
 import re
 from pathlib import Path
 
@@ -122,3 +123,19 @@ def test_the_guide_and_the_readme_keep_from_a_providers_hold_only_an_auditor_rig
         grants["now"] = types.SimpleNamespace(status=status) if status else None
         assert sso_freshness.may_be_held(object(), person) is held, status
     assert sso_freshness.may_be_held(object(), types.SimpleNamespace(id=uuid.uuid4(), role=RoleEnum.ADMIN)) is False
+
+
+def test_the_detection_section_gives_the_response_filters_own_numbers_and_lines():
+    """The section on the response filter names its settings with their defaults, the size of its report queue and
+    the lines it writes, as the code has them."""
+    from app.core import response_tripwire as rt
+    from app.core.config import Settings
+    section = _flat(_section(_guide(), "## Detection: the response filter"))
+    assert (ROOT / "app" / "core" / "response_tripwire.py").is_file() and "`app/core/response_tripwire.py`" in section
+    fields = Settings.__fields__ if hasattr(Settings, "__fields__") else Settings.model_fields
+    assert "response_tripwire" in fields and "response_tripwire_max_body_mb" in fields
+    assert rt.MAX_BODY_MB_DEFAULT == 4 and "`RESPONSE_TRIPWIRE_MAX_BODY_MB` (4 by default)" in section
+    assert rt.REPORTS_WAITING == 1024 and "At most 1,024 reports wait" in section
+    assert '`"stage": "found"`' in section and '`"stage": "report"`, `"failed": "Full"`' in section
+    assert "A dropped report is still in the local log" in section
+    assert "A lower setting does not remove the cost; it moves it." in section
