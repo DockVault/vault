@@ -30,7 +30,11 @@ signing key and a 16-byte AES-128 key. It has three gaps this format closes:
    another opens there too, and some of those columns are sent away: the client secret goes to a provider's
    token address and the ID token to a provider's logout address, both set by an administrator. A mail relay
    password copied into the client secret column would be sent to the provider. Here every value is bound to
-   the purpose of the place it is stored (section 5), so a moved value does not open.
+   the purpose of the place it is stored (section 5), so a moved value of this format does not open. That
+   binding has no effect while a reader still takes a Fernet token, or legacy plaintext, for the purpose of the
+   place it reads: a Fernet token moved into that place opens there as before, from a copy of the column, an
+   old backup or a place never sealed again. It takes effect for a purpose only once that purpose's older
+   readings are retired (section 11.1).
 2. **No key version.** A Fernet token does not say which key sealed it, so changing `ENCRYPTION_KEY` means
    opening every value with the old key and sealing it again in one step. Here every value names its key
    version (section 3), so a later key change is a change to the writer and to where keys are kept, and the
@@ -193,8 +197,11 @@ For example `dvss1:k1:mail-relay-password`. The purpose is the one of the place 
 
 What this binds:
 
-- **The purpose.** A value moved into a place of another purpose does not open (the client secret and ID token
-  examples of section 1).
+- **The purpose.** A value of this format moved into a place of another purpose does not open (the client
+  secret and ID token examples of section 1). This binds only values of this format. Until a purpose's older
+  readings are retired (section 11.1), a reader of that purpose still opens a Fernet token, which carries no
+  purpose, so a Fernet token moved from a place of another purpose opens there. Purpose binding has no effect
+  against that move while Fernet is accepted.
 - **The header.** The format version and the key version are authenticated. Changing the key version digits
   also changes the key, and changing either changes the associated data.
 
@@ -252,8 +259,11 @@ key version it knows (in a release with one key: key version 1, `ENCRYPTION_KEY`
       bytes as the nonce, the rest as ciphertext and tag, and the associated data of section 5 for the
       reader's purpose. Otherwise **invalid**.
    8. `text`: the plaintext is UTF-8. Otherwise **invalid**. The answer is that text.
-3. **A Fernet token**, as today.
-4. **Anything else** as today: `decrypt_secret` answers the value itself as legacy plaintext, and
+3. **Retired older readings.** When the older readings of the reader's purpose are retired (section 11.1), a
+   value that is not of this family is **invalid**, with the step `retired`, and the steps below are not
+   reached. A build that carries no retirement marker skips this step.
+4. **A Fernet token**, as today.
+5. **Anything else** as today: `decrypt_secret` answers the value itself as legacy plaintext, and
    `decrypt_secret_strict` refuses.
 
 The two refusals of step 2 are distinct answers, and neither is ever the stored text:
@@ -309,7 +319,8 @@ The key-version field is what makes a later change of `ENCRYPTION_KEY` a change 
 - a deployment keeps the deployment key of each version still named by a stored value;
 - the writer seals under the newest version; the reader opens any version it holds;
 - each value is sealed again under the newest version when it is next saved, or by a job that walks the
-  places of section 2;
+  places of section 2 (the same job, once it has sealed every value of a purpose in this format, retires that
+  purpose's older readings: section 11.1);
 - a version is dropped once no stored value names it.
 
 How a release keeps more than one key, and how an operator adds one, is that release's design. Whichever way,
@@ -329,8 +340,35 @@ plaintext, so rolling back past a key change says what is wrong.
   used. Legacy plaintext is a mail relay password saved by a release before at-rest sealing, or copied as it
   is when the earlier mail settings are imported into the first mail profile; saving the password again seals
   it.
-- **Fernet stays readable.** Suite `0x0811` keeps its reader for as long as any stored value may be a Fernet
-  token.
+- **Fernet stays readable.** Suite `0x0811` keeps its reader for a purpose until that purpose's older readings
+  are retired (section 11.1). Until then purpose binding does not stop a Fernet token moved between places
+  (sections 1 and 5): the reader cannot tell a token sealed for its place from one copied there.
+
+### 11.1 Retiring the older readings of a purpose
+
+The older readings of a purpose are steps 4 and 5 of section 8: a Fernet token, and legacy plaintext. Purpose
+binding protects a place only once its reader refuses both. Retiring them is a per-purpose marker of the
+deployment:
+
+- **Where it is kept.** A row of the settings table, `sealed_secret_retired`, that holds the purposes whose
+  older readings are retired, as a sorted list of purpose names with no repeat. It is in the same database as
+  the values, so a restored backup brings back the marker that was true for its values.
+- **Who stamps it.** Only the job that walks the places of section 2 (section 10), and only after it has sealed
+  again in this format every stored value of that purpose, in every place the purpose names (for the mail
+  relay password: the earlier mail settings too, or it clears them). A purpose with a store that it cannot
+  walk, such as a short-lived sign-in state store, is stamped only once every value written there before the
+  writer was on has expired.
+- **What it changes.** Both readers, for a retired purpose, refuse every non-empty value that is not of this
+  family as **invalid** with the step `retired` (section 8, step 3), and never open it as a Fernet token or use
+  it as legacy plaintext. A value of this format opens as before; an empty value answers as before.
+- **It only grows.** A purpose is never taken off the list. Moving a value back to Fernet is not supported.
+- **Older images.** An image older than the marker ignores it and would still take a Fernet token. The data
+  marker of section 11 (its first point) keeps such an image from starting on data with values of this format,
+  and the retirement marker is never stamped before that data marker.
+
+**Status.** No build carries the marker yet: it ships with the job that seals the stored values again, after
+the writer is on. Until then every purpose's older readings are open, and the limit of sections 1 and 5 holds
+for every purpose. The refusal vectors already hold what a reader that carries the marker answers (section 14).
 
 ## 12. Registry entry
 
@@ -395,6 +433,11 @@ sealed                           dvss1:k1:AAECAwQFBgcICQoL56ICC-6JAxXw0F11DdusAd
   each with its answer (`unsupported`, `invalid`, or `other` for a value that is not of this family) and, for a
   refusal, the step of section 8 that refuses it. Among them: every step's refusal, each part of the body
   changed, another purpose, a body relabelled to another key version, a seal of nothing, a Fernet token under
-  the same deployment key, and legacy plaintext.
+  the same deployment key, and legacy plaintext. A vector with a `retired` list is read by a reader whose
+  retirement marker (section 11.1) holds those purposes: a Fernet token or legacy plaintext for a retired
+  purpose answers `invalid` at the step `retired`, and the same token where only another purpose is retired
+  answers `other`.
 
-A reader in the server must answer every vector as given.
+A reader in the server must answer every vector as given. The one exception until the marker ships: a build
+that carries no retirement marker answers a vector with a `retired` list as `other`, as if no purpose were
+retired.
