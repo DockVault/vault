@@ -106,3 +106,22 @@ def test_the_route_refuses_exactly_where_features_says_not_offered(deployment, t
     refused = status == 403 and P.NO_TEMPORARY_CREDENTIALS.encode() in out
     assert refused is (not offered), (profile, offered, status, out)
     assert (status == 200) is offered, (profile, status, out)
+
+
+def test_the_route_asks_the_decision_itself_before_the_service_runs(deployment, town, monkeypatch):
+    """A standard deployment whose decision says no: the route refuses by the decision, not by SFTP, and the service
+    (which would refuse too) is never reached."""
+    w = town
+    _save(w, max_temp_creds_per_user=0)
+    _past_the_permission_and_the_step_up(monkeypatch)
+    monkeypatch.delenv("RUN_SFTP", raising=False)
+    deployment.profile(P.STANDARD)
+    monkeypatch.setattr(P, "temporary_credentials_offered", lambda settings=None: False)
+    reached = []
+    monkeypatch.setattr(api.AuthService, "create_temporary_credential",
+                        lambda self, *a, **k: reached.append(a) or pytest.fail("the service ran"))
+    with _signed_in(w, w.ada):
+        status, _h, out, _t = _asgi("POST", "/auth/temp-credentials", b"{}")
+    assert status == 403 and json.loads(out)["detail"] == P.NO_TEMPORARY_CREDENTIALS, (status, out)
+    assert reached == []
+    assert _rows(w, "temporary_credentials") == []
