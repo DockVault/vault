@@ -531,6 +531,29 @@ def test_the_list_is_for_an_administrator_or_a_live_auditor(db, monkeypatch):
     assert refused.status_code == 403
 
 
+@pytest.mark.parametrize("level,shown", [(audit_privacy.NONE, "(not recorded)"),
+                                         (audit_privacy.SHORTENED, "203.0.113.0/24"),
+                                         (audit_privacy.FULL, ADDRESS)])
+def test_the_list_shows_a_client_address_at_the_recording_level_and_matching_keeps_the_address(
+        wired, monkeypatch, level, shown):
+    # A live auditor reads the list: an address an administrator put into an entry is shown as the audit log and the
+    # notice of the entry show it, while the entry still matches detections by the address itself.
+    monkeypatch.setattr(audit_privacy, "current", lambda: audit_privacy.Policy(
+        2, {**audit_privacy.DEFAULT_POLICY.levels, audit_privacy.IP: level}))
+    monkeypatch.setattr(audit_privacy, "effective", lambda stored, settings=None: dict(stored))
+    entry = _entry(wired["db"], {"decoy_id": "env-decoy", "client_ip": ADDRESS})
+    s = wired["db"]()
+    try:
+        (listed,) = expected.listing(s)
+        assert listed["match"] == {"decoy_id": "env-decoy", "client_ip": shown}
+        assert s.get(TripwireExpected, uuid.UUID(entry)).match["client_ip"] == ADDRESS     # stored as it was
+    finally:
+        s.close()
+    assert tripwire.emit(DETECTOR.id, tripwire.WARNING, EVIDENCE).expected == entry
+    other = dict(EVIDENCE, client_ip="203.0.113.8")                                 # same /24, another address
+    assert tripwire.emit(DETECTOR.id, tripwire.WARNING, other).expected is None
+
+
 def _route(method, path):
     (route,) = [r for p, r in served_routes(api.app.routes) if p == path and method in (getattr(r, "methods", None)
                                                                                           or ())]

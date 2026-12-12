@@ -254,8 +254,18 @@ def remove(db, entry_id, *, actor, address: Optional[str] = None, now: Optional[
     return True
 
 
+def _match_shown(match) -> dict:
+    """An entry's match as the list shows it: a client address at the recording level for addresses, as the notice
+    of the entry and the audit log show it; every other field as stored. The stored match, which detections are
+    compared with, stays as it is."""
+    if not isinstance(match, Mapping):
+        return {}
+    return {key: (_shown(key, value) if key == "client_ip" else value) for key, value in match.items()}
+
+
 def listing(db, now: Optional[datetime] = None) -> List[dict]:
-    """Every entry, those that have not expired first, each with who made it and why."""
+    """Every entry, those that have not expired first, each with who made it and why (its match as _match_shown
+    gives it)."""
     from app.core.models import TripwireExpected as T, User
     now = now or utcnow()
     rows = (db.query(T, User.username).outerjoin(User, User.id == T.created_by)
@@ -266,7 +276,7 @@ def listing(db, now: Optional[datetime] = None) -> List[dict]:
         detector = detectors.get(entry.detector)
         out.append({"id": str(entry.id), "detector": entry.detector,
                     "label": detector.label if detector is not None else None,
-                    "match": dict(entry.match) if isinstance(entry.match, Mapping) else {},
+                    "match": _match_shown(entry.match),
                     "reason": entry.reason, "created_by": username, "created_at": _iso(entry.created_at),
                     "expires_at": _iso(entry.expires_at), "expired": entry.expires_at <= now})
     out.sort(key=lambda e: e["expired"])
