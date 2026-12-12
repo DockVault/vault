@@ -93,6 +93,10 @@ FIXED_STEP_UP_ACTIONS: dict = {
     # matrix cannot switch off. The password every time plus any second factor the account has enrolled, as for
     # how people sign in.
     "admin.admin_access.write": ("Change where the administration can be reached from", "password_always"),
+    # The crypto policy (app/core/crypto_policy.py), whose settings an administrator raises through
+    # app/api/managed_settings_router.py: a security setting, so a step-up of its own that the matrix cannot switch
+    # off. The password every time plus any second factor the account has enrolled, as for how people sign in.
+    "admin.crypto_policy.write": ("Change the crypto policy", "password_always"),
 }
 
 # The steps of compliance access (app/api/compliance_router.py), each under the compliance policy: the password

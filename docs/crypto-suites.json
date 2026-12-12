@@ -668,5 +668,39 @@
       "params": {"jose_alg": "ES256"},
       "source": ["app/services/oidc_client.py"]
     }
+  ],
+  "wrap_order": [
+    {
+      "name": "p384-v1", "post_quantum": false,
+      "summary": "First-generation P-384 wraps, read and never written. A default-labelled direct wrap ranks here.",
+      "suites": [
+        "dv-wrap-direct-default-label",
+        "dv-wrap-direct-p384-aeskw-v1",
+        "dv-wrap-team-p384-aeskw-v1",
+        "dv-wrap-teampriv-p384-gcm-v1"
+      ]
+    },
+    {
+      "name": "p384-v2", "post_quantum": false,
+      "summary": "Version-2 wraps to a P-384 key: a DVZ2 header, ECDH, HKDF and AES-256-GCM. What this build writes.",
+      "suites": [
+        "dv-wrap-direct-p384-gcm-v2",
+        "dv-wrap-team-p384-gcm-v2",
+        "dv-wrap-teampriv-p384-gcm-v2",
+        "dv-wrap-index-p384-gcm-v2",
+        "dv-wrap-linktoken-p384-gcm-v2"
+      ]
+    },
+    {
+      "name": "mlkem1024-p384-v3", "post_quantum": true,
+      "summary": "Reserved for the hybrid wraps to an ML-KEM-1024 and P-384 key. Nothing reads or writes them.",
+      "suites": [
+        "dv-wrap-direct-mlkem1024-p384-v3",
+        "dv-wrap-team-mlkem1024-p384-v3",
+        "dv-wrap-teampriv-mlkem1024-p384-v3",
+        "dv-wrap-index-mlkem1024-p384-v3",
+        "dv-wrap-linktoken-mlkem1024-p384-v3"
+      ]
+    }
   ]
 }

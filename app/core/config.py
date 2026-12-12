@@ -652,6 +652,26 @@ class Settings(BaseSettings):
     )
     admin_email: str = Field(default="admin@example.com")
     
+    # The crypto policy (app/core/crypto_policy.py has each rule; a value it refuses stops the start, naming the
+    # .env line). Only .env sets them. In this release they are checked and reported, and nothing reads them to
+    # choose what to write: they take effect with the post-quantum writer. CRYPTO_ALLOWED_SUITES and
+    # CRYPTO_REQUIRED_KEY_SUITES: "default" (the registry's own choice) or a comma list of suite names of
+    # docs/crypto-suites.json. CRYPTO_PREFERRED_WRAP_SUITE and CRYPTO_MIN_WRAP_SUITE: a level of the registry's
+    # ordered list of wrap levels (wrap_order), the floor never above the preferred one. CRYPTO_REWRAP: off.
+    # CRYPTO_ENVELOPE_KDF_COST: the work factor of a new version-2 key envelope, never below the registry's floor.
+    # CRYPTO_PQ_EXPERIMENTAL: off or allow. CRYPTO_PQ_VAULT_OPT_IN: owners-and-admins or admins-only.
+    # CRYPTO_PROFILE: default or cnsa2.
+    crypto_allowed_suites: str = Field(default="default")
+    crypto_preferred_wrap_suite: str = Field(default="p384-v2")
+    crypto_min_wrap_suite: str = Field(default="p384-v2")
+    crypto_require_pq_for_new_vaults: bool = Field(default=False)
+    crypto_rewrap: str = Field(default="off")
+    crypto_required_key_suites: str = Field(default="default")
+    crypto_envelope_kdf_cost: int = Field(default=600000)
+    crypto_pq_experimental: str = Field(default="off")
+    crypto_pq_vault_opt_in: str = Field(default="owners-and-admins")
+    crypto_profile: str = Field(default="default")
+
     @validator('log_level')
     def validate_log_level(cls, v):
         """Validate log level."""

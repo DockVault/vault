@@ -16,9 +16,9 @@
 
 A change that deletes data sooner waits before it applies, and any administrator may cancel it meanwhile
 (app/core/setting_changes.py); every administrator is told of every change. Changing a value asks for the fixed
-step-up the setting names (SettingSpec.step_up: ``admin.retention.write`` for each setting of the Records page),
-the password every time plus any second factor the account has enrolled, which no setting of the step-up matrix
-weakens.
+step-up the setting names (SettingSpec.step_up: ``admin.retention.write`` for each setting of the Records page but
+the crypto policy's, which name ``admin.crypto_policy.write``), the password every time plus any second factor the
+account has enrolled, which no setting of the step-up matrix weakens.
 
 Every route is a plain ``def``, so it runs on the thread pool, and every statement it sends is bounded by a
 statement timeout. Only an interactive administrator reaches them (a temporary credential is refused). A
@@ -66,8 +66,9 @@ STEP_UP_ACTION = registry.MANAGED_STEP_UP
 # The fixed step-ups the settings these routes write may name. A change asks for the one its own setting names
 # (_step_up). A guard for each is made here, as this module is imported, so that the boot contract sees each guarded
 # by a route; a setting that names any other key is never written here. A test holds this list to exactly the keys
-# those settings name.
-STEP_UPS = (registry.MANAGED_STEP_UP,)
+# those settings name: the Records page's, and the crypto policy's (app/core/crypto_policy.py, STEP_UP), whose
+# settings sit on the same page under a step-up of their own.
+STEP_UPS = (registry.MANAGED_STEP_UP, "admin.crypto_policy.write")
 _GUARDS = {key: fixed_step_up.guard(key) for key in STEP_UPS}
 
 

@@ -253,3 +253,59 @@ def test_a_generation_constant_whose_suite_lost_its_label_stops_the_key_wrap_vie
     done = _python(_build(tmp_path, data))
     assert done.returncode != 0
     assert "dv-wrap-direct-p384-aeskw-v1 has no label" in done.stderr, done.stderr[-2000:]
+
+
+DUMMY_LEVEL = {"name": "dummy-v9", "post_quantum": False, "summary": "A wrap level no build has, added only by a test.",
+               "suites": [DUMMY_WRAP["name"]]}
+
+
+def test_a_new_wrap_level_reaches_both_readers_in_its_place(tmp_path):
+    """A wrap level, and a suite ranked in it, are a change to the registry file alone: both readers rank it where
+    the file puts it, between the levels it is placed between."""
+    data = _shipped()
+    _place(data, DUMMY_WRAP)
+    data["wrap_order"].insert(2, copy.deepcopy(DUMMY_LEVEL))
+    tree = _build(tmp_path, data)
+    view = _python_view(tree)
+    names = [level["name"] for level in view["canonical"]["wrap_order"]]
+    assert names[2] == "dummy-v9" and len(names) == len(_shipped()["wrap_order"]) + 1
+    assert view["canonical"]["wrap_order"][2] == DUMMY_LEVEL
+    assert _browser_view(tree) == view["canonical"]
+
+
+# The inventory and the store list, copied beside the readers: the count of each suite is read from the registry.
+INVENTORY_CODE = ("app/core/crypto_stores.py", "app/core/crypto_inventory.py")
+INVENTORY_PROBE = r"""
+import json, sys
+sys.path.insert(0, sys.argv[1])
+from app.core import crypto_inventory as inv, crypto_stores as st
+kind, label, other = sys.argv[2], sys.argv[3], sys.argv[4]
+[store] = [s for s in st.stores_of_kind(kind) if s.label_column]
+seen = [(store, inv.suite_of_label(store, label), 3), (store, inv.suite_of_label(store, other), 2)]
+answer = inv.answer(seen, {"self_test": "passed"})
+print(json.dumps({"named": [name for _s, name, _n in seen], "kinds": answer["kinds"],
+                  "store": [s for s in answer["stores"] if (s["table"], s["column"]) == (store.table, store.column)]}))
+"""
+
+
+@pytest.mark.parametrize("kind", sorted(WRAP_KINDS))
+def test_a_new_wrap_is_counted_by_the_inventory_under_its_own_name(tmp_path, kind):
+    """The inventory counts a new suite's stored wraps under its name, and still counts a label no suite names as
+    unknown, with the inventory and the store list byte for byte the repository's."""
+    _answer, _at, suite = WRAP_KINDS[kind]
+    data = _shipped()
+    _place(data, suite)
+    tree = _build(tmp_path, data)
+    for rel in INVENTORY_CODE:
+        shutil.copy(ROOT / rel, tree / rel)
+        assert _sha(tree / rel) == _sha(ROOT / rel), rel
+    done = subprocess.run([sys.executable, "-I", "-c", INVENTORY_PROBE, str(tree), kind, suite["label"],
+                           "NOT-A-LABEL-OF-ANY-SUITE"], capture_output=True, text=True, timeout=120, encoding="utf-8")
+    assert done.returncode == 0, done.stderr[-3000:]
+    view = json.loads(done.stdout)
+    assert view["named"] == [suite["name"], "unknown"]
+    [entry] = [k for k in view["kinds"] if k["kind"] == kind]
+    assert {"suite": suite["name"], "status": suite["status"], "count": 3} in entry["suites"]
+    [store] = view["store"]
+    assert {"suite": suite["name"], "kind": kind, "count": 3} in store["suites"]
+    assert (store["unknown"], store["total"]) == (2, 5)

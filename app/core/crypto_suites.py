@@ -61,13 +61,14 @@ _INFO_LABEL = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 # The file is small, and a file many times larger than any honest registry is not one.
 MAX_FILE_BYTES = 1024 * 1024
 
-_TOP_FIELDS = {"schema_version", "about", "kinds", "suites"}
+_TOP_FIELDS = {"schema_version", "about", "kinds", "suites", "wrap_order"}
 _KIND_FIELDS = {"name", "single_writer", "summary"}
 _SUITE_REQUIRED = ("id", "name", "kind", "status", "summary", "components")
 _SUITE_OPTIONAL = ("label", "label_field", "key_suite", "body", "params", "source")
 _SUITE_FIELDS = set(_SUITE_REQUIRED) | set(_SUITE_OPTIONAL)
 _COMPONENT_REQUIRED = ("role", "alg")
 _COMPONENT_FIELDS = {"role", "alg", "spec"}
+_LEVEL_FIELDS = ("name", "post_quantum", "summary", "suites")
 
 _ID = re.compile(r"0x[0-9a-f]{4}")
 _NAME = re.compile(r"dv-[a-z0-9]+(?:-[a-z0-9]+)*")
@@ -124,13 +125,29 @@ class Kind:
     summary: str
 
 
+@dataclass(frozen=True)
+class WrapLevel:
+    """One place in the ordered list of wrap levels: the wraps to a key that rank together, lowest first.
+
+    The list ranks unlike constructions by their place in it, not by a strength number, which would rank
+    two unlike hybrids wrongly. A wrap suite is in one level at most; a policy floor names a level."""
+    name: str
+    post_quantum: bool
+    summary: str
+    suites: Tuple[str, ...]
+
+
 class Registry:
     """A checked registry. Built only by ``parse_registry``; every lookup is exact."""
 
-    def __init__(self, schema_version: int, kinds: Tuple[Kind, ...], suites: Tuple[Suite, ...]):
+    def __init__(self, schema_version: int, kinds: Tuple[Kind, ...], suites: Tuple[Suite, ...],
+                 wrap_order: Tuple[WrapLevel, ...] = ()):
         self.schema_version = schema_version
         self.kinds = kinds
         self.suites = suites
+        self.wrap_order = wrap_order
+        self._levels = {level.name: level for level in wrap_order}
+        self._level_of = {name: level for level in wrap_order for name in level.suites}
         self._kinds = {k.name: k for k in kinds}
         self._by_id = {s.id: s for s in suites}
         self._by_name = {s.name: s for s in suites}
@@ -164,6 +181,17 @@ class Registry:
         """Every label of ``kind`` a reader must recognise. A reserved suite has none."""
         return frozenset(s.label for s in self.of_kind(kind) if s.label is not None)
 
+    def wrap_level(self, name: str) -> WrapLevel:
+        return self._levels[name]
+
+    def wrap_position(self, name: str) -> int:
+        """The place of the level ``name`` in the ordered list, from 0, the lowest."""
+        return self.wrap_order.index(self._levels[name])
+
+    def wrap_level_of(self, suite_name: str) -> Optional[WrapLevel]:
+        """The level a wrap suite ranks in, or None for a suite the list does not rank."""
+        return self._level_of.get(suite_name)
+
     def canonical(self) -> dict:
         """Everything this view holds, as plain data, in one fixed shape.
 
@@ -175,6 +203,8 @@ class Registry:
             "kinds": [{"name": k.name, "single_writer": k.single_writer, "summary": k.summary}
                       for k in self.kinds],
             "suites": [_canonical_suite(s) for s in self.suites],
+            "wrap_order": [{"name": w.name, "post_quantum": w.post_quantum, "summary": w.summary,
+                            "suites": list(w.suites)} for w in self.wrap_order],
             "derived": {
                 k.name: {
                     "preferred": [s.name for s in self.preferred(k.name)],
@@ -430,6 +460,41 @@ def _check_info_labels(suites) -> None:
     for info_label, name in held:
         if info_label in taken:
             raise RegistryError(f"suite {_q(name)}: the info_label {_q(info_label)} is a registry name or label")
+def _parse_wrap_order(data, suites) -> Tuple[WrapLevel, ...]:
+    """The ordered list of wrap levels, lowest first. Each names wraps to a key, and each wrap is in one level
+    at most."""
+    if not isinstance(data, list):
+        raise RegistryError("wrap_order must be a list")
+    by_name = {s.name: s for s in suites}
+    levels, seen_levels, placed = [], set(), {}
+    for index, obj in enumerate(data):
+        where = f"wrap_order[{index}]"
+        _fields(obj, where, _LEVEL_FIELDS, _LEVEL_FIELDS)
+        name = _text(obj["name"], f"{where}.name")
+        if not _KIND.fullmatch(name):
+            raise RegistryError(f"{where}.name {_q(name)} is not a lowercase, hyphenated word")
+        where = f"wrap level {_q(name)}"
+        if name in seen_levels:
+            raise RegistryError(f"{where} is listed twice")
+        seen_levels.add(name)
+        if not isinstance(obj["post_quantum"], bool):
+            raise RegistryError(f"{where}: post_quantum must be true or false")
+        summary = _text(obj["summary"], f"{where}.summary")
+        names = obj["suites"]
+        if not isinstance(names, list) or not names:
+            raise RegistryError(f"{where}.suites must be a non-empty list")
+        for suite_name in names:
+            suite = by_name.get(suite_name) if isinstance(suite_name, str) else None
+            if suite is None:
+                raise RegistryError(f"{where}: {_q(suite_name)} is not a suite")
+            if not suite.kind.startswith("wrap-") or suite.key_suite is None:
+                raise RegistryError(f"{where}: {_q(suite_name)} does not wrap to a key")
+            if suite_name in placed:
+                raise RegistryError(f"{where}: {_q(suite_name)} is ranked in {_q(placed[suite_name])} too")
+            placed[suite_name] = name
+        levels.append(WrapLevel(name=name, post_quantum=obj["post_quantum"], summary=summary,
+                                suites=tuple(names)))
+    return tuple(levels)
 
 
 def _check_names(names) -> None:
@@ -501,7 +566,9 @@ def parse_registry(data) -> Registry:
                 raise RegistryError(f"the kind {_q(k.name)} has one writer, and {', '.join(writers)} are "
                                     "all preferred")
 
-    return Registry(schema_version=version, kinds=kinds, suites=tuple(suites))
+    wrap_order = _parse_wrap_order(data["wrap_order"], suites)
+
+    return Registry(schema_version=version, kinds=kinds, suites=tuple(suites), wrap_order=wrap_order)
 
 
 # The registry this build ships with. Importing this module reads it, so a broken file stops the

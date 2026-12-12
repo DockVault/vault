@@ -8,6 +8,8 @@
 //   load <registry-text-file> evaluate the script with that text in place of its embedded copy, as a
 //                             browser would load it, and print {ok, error, registryError, view}
 //   frozen                    print whether every part of the shipped view refuses changes
+//   order                     print the shipped wrap levels in order, each with its place and the level each of
+//                             its suites ranks in
 //
 // `load` is how a test gives the script a different registry without changing the script: the copy
 // sits between two marker lines, and only what is between them is replaced.
@@ -85,7 +87,15 @@ if (mode === 'view') {
         source: r.suites.every(x => Object.isFrozen(x.source)),
         pushRefused: !attempt(() => r.suites.push(s)),
         statusRefused: !attempt(() => { s.status = 'disabled'; }) && s.status !== 'disabled',
+        wrapOrder: Object.isFrozen(r.wrapOrder) && r.wrapOrder.every(w => Object.isFrozen(w)
+            && Object.isFrozen(w.suites)),
     }));
+} else if (mode === 'order') {
+    const r = require(SCRIPT).registry;
+    process.stdout.write(JSON.stringify(r.wrapOrder.map(w => ({
+        name: w.name, position: r.wrapPosition(w.name),
+        ranked: w.suites.map(name => r.wrapLevelOf(name).name),
+    }))));
 } else {
     process.stderr.write(`unknown mode ${mode}\n`);
     process.exit(2);

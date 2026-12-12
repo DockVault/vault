@@ -67,6 +67,7 @@ UTF-8, at most 1 MiB, one JSON object:
 | `about` | One paragraph for a person reading the file. |
 | `kinds` | The kinds of suite, each declared once. |
 | `suites` | The suites, in the order of their ids. |
+| `wrap_order` | The wrap levels, lowest first (section 3.3). |
 
 A reader refuses: an unknown field at any level, a missing field, a key given twice in one object
 (JSON parsers otherwise keep the last one without a word), `NaN` and `Infinity`, and a file over the
@@ -99,6 +100,23 @@ two different suites at once) sets `single_writer` to `false`.
 | `body` | for a wrap in use that names a `key_suite` | How the wrap is sealed to the recipient's key: `hpke` is one HPKE base-mode seal (RFC 9180), `kem-dem` a key encapsulation followed by the vault's own key derivation and cipher. It picks the code that seals and opens the suite's wraps. Every wrap of the version-1 and version-2 families is `kem-dem`. A body of `hpke` also holds the params of `docs/design/vault-zk-hybrid-wrap-v3.md` section 12, and both readers refuse a registry that leaves one out. |
 | `params` | no | Labels and numbers the construction uses (section 7). |
 | `source` | not when reserved | Repository paths of the files that implement it (section 7). |
+
+### 3.3 Wrap levels
+
+`wrap_order` ranks the suites that wrap a key to a recipient's key, as levels from the lowest to the
+highest. A setting that names a floor or a preferred wrap names a level, and a level ranks above every
+level before it in the list; the order is the list's, never the names'.
+
+| Field | Meaning |
+|---|---|
+| `name` | Lowercase words joined by hyphens, each name once. |
+| `post_quantum` | `true` when every wrap of the level holds against a quantum computer. |
+| `summary` | What the level is, in a sentence. |
+| `suites` | A non-empty list of suite names, each a wrap (a suite of a `wrap-` kind) that names a `key_suite`, each ranked in one level only. |
+
+Every wrap that names a `key_suite`, in use or reserved, is ranked in one level. The shipped levels
+are `p384-v1` (version-1 wraps, read and never written), `p384-v2` (the wraps this build writes) and
+`mlkem1024-p384-v3` (the reserved hybrid wraps). A new level is added where it ranks.
 
 ## 4. Ids and names
 
@@ -190,7 +208,8 @@ Python's reader stops on with an error of its own (nesting too deep, a number of
 converts) is also a `RegistryError`. Its path is
 fixed relative to the module (`docs/crypto-suites.json` beside `app/`, in a checkout and in the
 image); no setting changes it. It imports only the standard library. It offers exact lookups (`by_id`,
-`by_name`, `by_label`), `of_kind`, `preferred`, `labels` and a `canonical()` form of the whole view.
+`by_name`, `by_label`), `of_kind`, `preferred`, `labels`, the wrap levels (`wrap_order`,
+`wrap_level`, `wrap_position`, `wrap_level_of`) and a `canonical()` form of the whole view.
 
 **`static/js/crypto_suites.js`** is the browser's reader. The browser cannot be trusted to read a file
 the server hands it at run time, so the script carries a copy of the file between two marker lines,
@@ -223,6 +242,45 @@ every stored wrap, such as a count by suite, reads that list instead of knowing 
 that look like stores and are not, such as sealed secrets and sealed text, are listed beside it with
 the kind of what they hold.
 
+**Policy.** `app/core/crypto_policy.py` holds the deployment's crypto policy: ten settings (`CRYPTO_ALLOWED_SUITES`, `CRYPTO_PREFERRED_WRAP_SUITE`, `CRYPTO_MIN_WRAP_SUITE`,
+`CRYPTO_REQUIRE_PQ_FOR_NEW_VAULTS`, `CRYPTO_REWRAP`, `CRYPTO_REQUIRED_KEY_SUITES`,
+`CRYPTO_ENVELOPE_KDF_COST`, `CRYPTO_PQ_EXPERIMENTAL`, `CRYPTO_PQ_VAULT_OPT_IN`, `CRYPTO_PROFILE`),
+registered with the settings registry at level advanced. An administrator may raise two of them in the panel
+(`CRYPTO_REQUIRE_PQ_FOR_NEW_VAULTS` and `CRYPTO_ENVELOPE_KDF_COST`): the `.env` value is their floor, a lock
+keeps the panel from them, and a change asks for the fixed step-up `admin.crypto_policy.write` (the password
+every time, plus the second factor when one is enrolled). `.env` alone sets the others, whose values the
+registry's floor cannot rank. Each rule reads the registry: a suite list
+names suites of the registry that may be written (or `default`, every `preferred` and `allowed` suite),
+a wrap setting names a level of `wrap_order`, and the work factor is at least the `iterations` of the
+preferred `envelope-kdf` suite. A value that breaks a rule stops the start, naming the `.env` line. The
+defaults are what the vault writes today, and the values that would change a writer (a re-wrap job,
+post-quantum wraps for new vaults, a second key type, the post-quantum switch) are refused until the
+code that does it ships. In this release nothing reads the policy to choose what to write: it is
+checked and reported only (`crypto_policy.current()`, `crypto_policy.report()`).
+
+**Inventory.** `app/core/crypto_inventory.py` counts the stored keys of every store of
+`app/core/crypto_stores.py` by the suite that wrote them: a label store by a GROUP BY on its label, a header
+store by a GROUP BY on its value's first characters (its version and purpose bytes), and a JSON value (a seal's
+metadata, the team-key object, a private-key envelope) in bounded batches, every statement under a statement
+timeout. Each suite of a store's kinds is listed, with 0 when nothing holds it, so a new suite is counted with no
+change to the code; a value no suite of the store's kinds names is counted as `unknown`. It adds the providers
+in use with their libraries and versions, and any dropped for a failed self-test. It reads only, and says counts
+and names, never a value, a label read from a row or an identifier. The host tool asks for it:
+`python -m app.core.host_operator crypto-inventory` (JSON, with `schema_version`), shown by
+`dockvault.py crypto inventory` (text) and `--json`.
+
+**Profile.** From the counts, the inventory says per kind, and over all of it, whether the crypto profile in force
+(`CRYPTO_PROFILE`, read through the settings registry) accepts the suites in use. `default` accepts a suite whose
+status still lets it be read or written; `cnsa2` accepts a suite every component of which is a CNSA 2.0 algorithm
+(`crypto_inventory.CNSA` says where each component algorithm stands: CNSA 2.0, CNSA 1.0 only, or outside). A
+suite the profile does not accept is named with its count; a suite with a component no rule covers, or any value
+counted as unknown, makes the verdict "cannot tell", never "meets". It states where each algorithm in use stands,
+use by use, judges only the stored keys counted (not transport, the second factor or the browser's code), and
+says the software has not been validated or approved for national-security systems. Nothing else in the product
+names CNSA but the profile setting's own label and help, and nothing claims the product as a whole meets it; a test
+holds both. The profile is added as `profile` (the answer's other members unchanged) and as lines after the
+existing text.
+
 ## 9. Changing the registry
 
 **Adding a suite** of an existing kind touches: the registry file, the copy inside
@@ -230,6 +288,9 @@ the kind of what they hold.
 and `IN_USE`, a reserved one in `PINNED` and `RESERVED_ALGS`), and the code that implements the
 suite, if it is not reserved. Neither reader changes, and no view changes: a test adds a suite to a copy of
 the registry and shows both readers and the key-wrap view take it with no code edit.
+
+**Adding a wrap level** is an entry in `wrap_order`, placed where it ranks, and its line in the drift
+test's `WRAP_ORDER`. A shipped level keeps its place and its suites.
 
 **Adding a kind** is a line in `kinds`. A view that serves the kind is code. A kind that protects a
 key, and any new column that stores one, also needs its entry in `app/core/crypto_stores.py`.
@@ -252,8 +313,11 @@ summary and its components' specs may still be made more exact.
 |---|---|
 | `tests/test_crypto_suites.py` | The Python reader loads the shipped file, refuses a file that breaks any one rule, with a message that names the rule, refuses JSON with a repeated key, a non-number, bad bytes or an oversized file, and stops the import of a copy of the module given a broken file. |
 | `tests/test_crypto_suites_js.py` | The browser reader refuses the same broken files with the same messages, stops loading when its copy is broken, and hands out a view nothing can change. |
-| `tests/test_crypto_suites_drift.py` | The browser's copy is the file byte for byte; the two readers' views are equal and are the file; `key_wrap_algorithms` knows exactly the registry's wrap labels; every string param is in a source the suite names; every shipped entry is pinned and unchanged; every suite in use has its key type, components and params pinned and unchanged, and stays in use; every wrap in use to a key, and nothing else, names a body, pinned and unchanged; every reserved entry's algorithms are pinned and unchanged. |
+| `tests/test_crypto_suites_drift.py` | The browser's copy is the file byte for byte; the two readers' views are equal and are the file; `key_wrap_algorithms` knows exactly the registry's wrap labels; every string param is in a source the suite names; every shipped entry is pinned and unchanged; every suite in use has its key type, components and params pinned and unchanged, and stays in use; every wrap in use to a key, and nothing else, names a body, pinned and unchanged; every reserved entry's algorithms are pinned and unchanged; both readers rank the wrap levels in the file's order, the shipped levels keep their order and suites, every wrap to a key is ranked once, and the level written holds exactly the preferred wraps. |
 | `tests/test_key_wrap_algorithms_registry_view.py` | Every constant and set of `key_wrap_algorithms`, and `classify()` over every label and a set of unknown values, pinned to the values the module had before it became a view. |
 | `tests/test_crypto_suites_sign_in.py` | The passkey algorithms of the settings, the service, the routes and the configuration default, the algorithms a provider may sign its tokens with, and the PKCE method the vault sends and checks are each exactly the registry's, whichever side moves; each suite's RSA key floor is the code's; a key of each listed passkey algorithm is registered and signs in. |
-| `tests/test_crypto_suites_new_entry.py` | A suite added to a copy of the registry, and a new kind, reach both readers and the key-wrap view with no code edit: a wrap of each of the three kinds the view serves is accepted as that kind and no other, and moving a kind's writer to it moves that kind's written label alone; a second writer for a kind is refused. |
+| `tests/test_crypto_suites_new_entry.py` | A suite added to a copy of the registry, and a new kind, reach both readers and the key-wrap view with no code edit: a wrap of each of the three kinds the view serves is accepted as that kind and no other, and moving a kind's writer to it moves that kind's written label alone; a second writer for a kind is refused; a new wrap level reaches both readers in its place; the inventory counts a new wrap under its name and an unknown label as unknown. |
+| `tests/test_crypto_policy.py` | Each setting of the crypto policy is registered, set only in `.env`, and by default what the vault writes today; each value a rule refuses stops the start naming its line; a suite, a key type and a wrap level added to a copy of the registry are taken with no change to the policy; nothing imports the policy; the settings are in `config.py`, `.env.example` and `dockvault.py`, which writes, keeps and reports them. |
+| `tests/test_crypto_policy_panel.py` | A change in the panel asks for `admin.crypto_policy.write` through the route's real guard: refused without a receipt, with one for another action or another session, and from a temporary credential; taken once with the right one, with its audit row; never below the `.env` floor; refused while locked or set only by `.env`; the boot contract refuses an unguarded key. |
+| `tests/test_crypto_inventory.py` | Every store seeded in SQLite is counted by suite and kind, the unknown counted and never dropped, in batches that cross their bound; a suite added to the registry is counted under its name; the answer's shape is pinned and holds no stored value, label or identifier; a dropped provider is shown; the statement timeout on PostgreSQL, the time bound, the host action before the web app, and the host tool's text cleaned for the terminal; an image without the action is told to update. The profile: `default` met, `cnsa2` not met by the classical suites in use and each named with its count, each family judged by where its algorithm stands, a new suite judged with no code change, an unknown value making it "cannot tell", the counts and the text before it unchanged, and CNSA named nowhere else in the product. |
 | `tests/test_crypto_stores.py` | Every model column a rule marks by its name as one that may hold wrapped material is a store in `crypto_stores`, a store's label column, or named as not a store; every kind named is a registry kind, and every kind that protects a key has a store; every label the code writes into a store is a registry label of one of its kinds; each header store's purpose byte is its kind's, and the server checks that byte where it checks one. |

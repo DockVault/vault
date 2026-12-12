@@ -113,7 +113,7 @@ def test_nothing_in_the_view_can_be_changed_after_it_is_built():
     frozen = _node("frozen")
     assert frozen == {key: True for key in frozen}, frozen
     assert set(frozen) == {"module", "view", "suites", "kinds", "suite", "components", "params", "source",
-                           "pushRefused", "statusRefused"}
+                           "pushRefused", "statusRefused", "wrapOrder"}
 
 
 def test_the_browser_reader_takes_an_hpke_suite_the_python_reader_takes(tmp_path):

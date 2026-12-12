@@ -153,6 +153,20 @@ def _bad_body_without_key_suite(d): _suite(d, "dv-wrap-proofkey-gcm-v2")["body"]
 def _bad_reserved_body(d): _suite(d, "dv-wrap-direct-mlkem1024-p384-v3")["body"] = "hpke"
 def _bad_two_writers(d): _suite(d, "dv-wrap-direct-p384-aeskw-v1")["status"] = "preferred"
 def _bad_order(d): d["suites"][0], d["suites"][1] = d["suites"][1], d["suites"][0]
+def _bad_wrap_order_missing(d): del d["wrap_order"]
+def _bad_wrap_order_not_list(d): d["wrap_order"] = {"name": "p384-v2"}
+def _bad_level_unknown_field(d): d["wrap_order"][0]["strength"] = 3
+def _bad_level_missing_suites(d): del d["wrap_order"][0]["suites"]
+def _bad_level_name(d): d["wrap_order"][0]["name"] = "Level one"
+def _bad_level_twice(d): d["wrap_order"][1]["name"] = d["wrap_order"][0]["name"]
+def _bad_level_post_quantum(d): d["wrap_order"][0]["post_quantum"] = "no"
+def _bad_level_summary(d): d["wrap_order"][0]["summary"] = ""
+def _bad_level_suites_empty(d): d["wrap_order"][0]["suites"] = []
+def _bad_level_suite_unknown(d): d["wrap_order"][0]["suites"].append("dv-wrap-direct-nothing")
+def _bad_level_suite_not_text(d): d["wrap_order"][0]["suites"].append(5)
+def _bad_level_suite_no_key(d): d["wrap_order"][0]["suites"].append("dv-wrap-proofkey-gcm-v2")
+def _bad_level_suite_proof(d): d["wrap_order"][0]["suites"].append("dv-proof-key-change-v1")
+def _bad_level_suite_twice(d): d["wrap_order"][0]["suites"].append(d["wrap_order"][1]["suites"][0])
 
 
 def _hpke_ready(d, name="dv-wrap-direct-mlkem1024-p384-v3", **params) -> dict:
@@ -285,6 +299,21 @@ BROKEN = {
     "info_label_prefix": (_bad_info_label_prefix, 'the info_label "dv-w3-direct" is a prefix of "dv-w3-directx"'),
     "info_label_name": (_bad_info_label_name, 'the info_label "dv-key-p384" is a registry name or label'),
     "info_label_label": (_bad_info_label_label, 'the info_label "password" is a registry name or label'),
+    "wrap_order_missing": (_bad_wrap_order_missing, "the registry lacks: wrap_order"),
+    "wrap_order_not_list": (_bad_wrap_order_not_list, "wrap_order must be a list"),
+    "level_unknown_field": (_bad_level_unknown_field, "wrap_order[0] has unknown fields: strength"),
+    "level_missing_suites": (_bad_level_missing_suites, "wrap_order[0] lacks: suites"),
+    "level_name": (_bad_level_name, 'wrap_order[0].name "Level one" is not a lowercase, hyphenated word'),
+    "level_twice": (_bad_level_twice, 'wrap level "p384-v1" is listed twice'),
+    "level_post_quantum": (_bad_level_post_quantum, 'wrap level "p384-v1": post_quantum must be true or false'),
+    "level_summary": (_bad_level_summary, 'wrap level "p384-v1".summary must be a non-empty string'),
+    "level_suites_empty": (_bad_level_suites_empty, 'wrap level "p384-v1".suites must be a non-empty list'),
+    "level_suite_unknown": (_bad_level_suite_unknown, '"dv-wrap-direct-nothing" is not a suite'),
+    "level_suite_not_text": (_bad_level_suite_not_text, 'wrap level "p384-v1": 5 is not a suite'),
+    "level_suite_no_key": (_bad_level_suite_no_key, '"dv-wrap-proofkey-gcm-v2" does not wrap to a key'),
+    "level_suite_proof": (_bad_level_suite_proof, '"dv-proof-key-change-v1" does not wrap to a key'),
+    "level_suite_twice": (_bad_level_suite_twice,
+                          'wrap level "p384-v2": "dv-wrap-direct-p384-gcm-v2" is ranked in "p384-v1" too'),
 }
 
 
