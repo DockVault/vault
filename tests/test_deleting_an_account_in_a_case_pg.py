@@ -832,12 +832,14 @@ def _a_row_naming_bea(url, ids, how):
 
 def _holding_step(monkeypatch, how, ids, row, version):
     """The step bea takes, which locks ``row`` first: revoking uma's right, or extending the case by a day. The
-    case's checks are not what these tests are about."""
+    case's checks are not what these tests are about. The case's clock reads NOW, the date its rows are written
+    at: its access, which ends four days after NOW, is open whatever day the test runs."""
     from app.api import compliance_router as cr
     from app.core import cases
     monkeypatch.setattr(cr, "STEP_UP_CASE_APPROVE", lambda db_, user, request: None)
     monkeypatch.setattr(cr, "_case_check", lambda *a, **k: None)
     monkeypatch.setattr(cases, "auditor_standing", lambda *a, **k: (True, None))
+    monkeypatch.setattr(cases, "utcnow", lambda: NOW)
     if how == "revoke":
         return lambda db, by: cr.revoke_auditor_right(ids["uma"], None, current_user=by, db=db)
     return lambda db, by: cr.extend_case(row, cr.Extension(days=1), _REQUEST, if_match=f'"{version}"',
