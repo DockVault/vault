@@ -9,8 +9,8 @@ format yet, and `encrypt_secret` still writes Fernet (section 9). The suite is `
 `docs/crypto-suites.json` (section 12).
 
 Frozen vectors are in `tests/fixtures/crypto/sealed-secret-v1/`, made by the test-only reference in
-`tests/sealed_secret_reference.py` and written by `tests/sealed_secret_vectors.py`
-(`python tests/sealed_secret_vectors.py --write`); `tests/test_sealed_secret_v1.py` holds this document, the
+`tests/sealed_secret_reference.py` and written by `tests/fixtures/crypto/tools/gen_sealed_secret.py`
+(`python tests/fixtures/crypto/tools/gen_sealed_secret.py`); `tests/test_sealed_secret_v1.py` holds this document, the
 reference and the vectors to each other. Where a test and this document disagree, the document is the contract:
 fix the code, or change the document first and say why.
 

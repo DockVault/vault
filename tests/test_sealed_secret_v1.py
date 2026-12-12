@@ -139,16 +139,8 @@ def test_the_manifest_pins_the_exact_fixture_set():
         assert vectors.sha256_file(FIXTURE_DIR / entry["path"]) == entry["sha256"]
 
 
-def test_the_files_are_what_the_generator_writes():
-    """The vectors and their manifest come from tests/sealed_secret_vectors.py, through the reference, byte for
-    byte: none is written by hand."""
-    import sealed_secret_vectors as generator
-
-    texts = generator.documents()
-    assert sorted(texts) == sorted([VECTORS, REFUSALS])
-    for name, text in texts.items():
-        assert (FIXTURE_DIR / name).read_bytes() == text.encode("ascii"), name
-    assert (FIXTURE_DIR / "manifest.json").read_bytes() == generator.manifest(texts).encode("ascii")
+# The vectors and their manifest come from tests/fixtures/crypto/tools/gen_sealed_secret.py, through the reference:
+# none is written by hand. tests/test_crypto_vector_generators.py runs it and compares every byte.
 
 
 @pytest.mark.parametrize("name", (VECTORS, REFUSALS))

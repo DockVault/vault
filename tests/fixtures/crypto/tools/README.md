@@ -25,6 +25,10 @@ with the committed one, byte for byte.
 
       python tests/fixtures/crypto/tools/gen_statements.py
 
+- `gen_sealed_secret.py` makes `sealed-secret-v1/` whole from fixed inputs, every case and the manifest.
+
+      python tests/fixtures/crypto/tools/gen_sealed_secret.py
+
 `fixture_io.py` holds what they share: reading and writing a file in the vectors' layout and pinning
 the manifest. The cases a generator does not make, it copies from the committed file. These are test
 tools: the image's build context leaves `tests/` out.

@@ -27,6 +27,7 @@ GENERATORS = {
     "gen_hybrid.py": "hybrid-wrap-v3",
     "gen_envelope.py": "private-key-envelope-v2",
     "gen_statements.py": "signed-statements-v1",
+    "gen_sealed_secret.py": "sealed-secret-v1",
 }
 
 

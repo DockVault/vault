@@ -1,27 +1,28 @@
-"""Write the frozen vectors of the sealed secret under AES-256-GCM, version 1.
+"""Make the sealed-secret-v1 vectors with the test-only reference ``tests/sealed_secret_reference.py``.
 
-``docs/design/vault-sealed-secret-v1.md`` defines the format; ``tests/sealed_secret_reference.py`` is that document
-written as code. This script makes the two vector files of ``tests/fixtures/crypto/sealed-secret-v1/`` and their
-manifest from fixed public inputs, through the reference only, so a vector is never written by hand.
+From the repository root:
 
-Regenerate only for a change that is meant to change the vectors, and change the document first:
-``python tests/sealed_secret_vectors.py --write``. ``tests/test_sealed_secret_v1.py`` checks that the files are
-what this script writes.
+    python tests/fixtures/crypto/tools/gen_sealed_secret.py [--out DIR]
+
+``docs/design/vault-sealed-secret-v1.md`` defines the format; the reference is that document written as code. This
+makes the two vector files of ``tests/fixtures/crypto/sealed-secret-v1/`` and their manifest from fixed public
+inputs alone, through the reference, so a vector is never written by hand: it reads no committed file. Every key,
+row, nonce, Fernet time and Fernet IV is fixed, so every byte is: run again it gives the same bytes.
+
+Regenerate only for a change that is meant to change the vectors, and change the document first.
 """
 
 from __future__ import annotations
 
 import base64
 import hashlib
-import json
-import sys
-from pathlib import Path
 
 from cryptography.fernet import Fernet
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-ROOT = Path(__file__).resolve().parents[1]
-FIXTURE_DIR = ROOT / "tests" / "fixtures" / "crypto" / "sealed-secret-v1"
+import fixture_io as io
+
+FIXTURE = "sealed-secret-v1"
 VECTORS = "sealed-secret-v1.json"
 REFUSALS = "sealed-secret-v1-refusals.json"
 
@@ -39,7 +40,7 @@ FERNET_IV = bytes(range(16))
 
 
 def _ref():
-    sys.path.insert(0, str(ROOT / "tests"))
+    # fixture_io has put tests/ on the path, where the reference lives.
     import sealed_secret_reference
     return sealed_secret_reference
 
@@ -250,32 +251,31 @@ def _head(fixture_id: str) -> dict:
 
 
 def documents() -> dict:
-    """The two vector files, by file name, as the text each holds."""
+    """The two vector files, by file name."""
     ref = _ref()
     opening = opening_cases(ref)
-    files = {
+    return {
         VECTORS: {**_head(VECTORS[:-len(".json")]), "cases": opening},
         REFUSALS: {**_head(REFUSALS[:-len(".json")]), "held_key_versions": {"1": KEY},
                    "cases": refusal_cases(ref, opening)},
     }
-    return {name: json.dumps(doc, indent=2, ensure_ascii=True) + "\n" for name, doc in files.items()}
 
 
-def manifest(texts: dict) -> str:
-    doc = {"schema": "dockvault-crypto-manifest-v1", "test_only": True, "notice": NOTICE, "format": FORMAT,
-           "vectors": [{"path": name, "sha256": hashlib.sha256(texts[name].encode("ascii")).hexdigest()}
-                       for name in (VECTORS, REFUSALS)]}
-    return json.dumps(doc, indent=2) + "\n"
+def manifest(target) -> dict:
+    """The manifest, made whole here (no field copied), with the SHA-256 of each file written into ``target``."""
+    return {"schema": "dockvault-crypto-manifest-v1", "test_only": True, "notice": NOTICE, "format": FORMAT,
+            "vectors": [{"path": name, "sha256": hashlib.sha256((target / name).read_bytes()).hexdigest()}
+                        for name in (VECTORS, REFUSALS)]}
 
 
-def _write() -> None:
-    texts = documents()
-    for name, text in texts.items():
-        (FIXTURE_DIR / name).write_bytes(text.encode("ascii"))
-    (FIXTURE_DIR / "manifest.json").write_bytes(manifest(texts).encode("ascii"))
+def generate(target):
+    docs = documents()
+    for name, doc in docs.items():
+        io.dump(target / name, doc)
+    io.dump(target / "manifest.json", manifest(target))
+    return len(docs[VECTORS]["cases"]), len(docs[REFUSALS]["cases"])
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] != ["--write"]:
-        sys.exit("usage: python tests/sealed_secret_vectors.py --write")
-    _write()
+    cases, refusals = generate(io.out_dir(FIXTURE))
+    print(cases, "cases,", refusals, "refusals")
