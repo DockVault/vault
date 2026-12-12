@@ -389,6 +389,30 @@ def test_a_write_under_a_suite_this_build_only_reads_is_refused_and_a_read_is_no
     assert kem.decapsulate(secret, kem_output) == shared
 
 
+def test_a_kem_is_not_written_under_a_read_only_key_suite_its_written_suite_resolves_to():
+    """The other half of the write rule: the wrap suite asked for may be written, and the key suite it resolves to
+    is not. No shipped entry is such a pair, so the key suite is made read-only in a registry of the test's own."""
+    import dataclasses
+
+    class ReadOnlyKey:
+        def by_name(self, name):
+            suite = REG.by_name(name)
+            return dataclasses.replace(suite, status="legacy-read-only") if name == P384.name else suite
+
+    assert DIRECT_V2.status not in ("legacy-read-only", "disabled") and DIRECT_V2.key_suite == P384.name
+    providers = _pyca_set()
+    providers.registry = ReadOnlyKey()
+    public, secret = providers.kem_for(P384).keygen()
+    kem = providers.kem_for(DIRECT_V2)
+    assert kem.bound.status == "legacy-read-only"
+    with pytest.raises(interfaces.UnsupportedSuite, match="legacy-read-only"):
+        kem.encapsulate(public)
+    with pytest.raises(interfaces.UnsupportedSuite, match="legacy-read-only"):
+        kem.keygen()
+    kem_output, shared = providers.kem_for(P384).encapsulate(public)
+    assert kem.decapsulate(secret, kem_output) == shared
+
+
 def test_a_disabled_suite_is_read_and_not_written():
     import dataclasses
     disabled = dataclasses.replace(DIRECT_V2, status="disabled")
