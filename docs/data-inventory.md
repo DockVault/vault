@@ -991,7 +991,7 @@ Detection:
   the longest form of a decoy's value) to find a value cut between two, and nothing once the response or the socket
   ends; it reads the frames the server sends on a WebSocket, and the reason of its close, the same way, and the first
   64 KiB of the frames a client sends for the values it sent. It does not read a stored file's bytes (a download, a
-  preview, a public link's download, a file shown in a compliance case) or a compressed response, and
-  `RESPONSE_TRIPWIRE=off` stops it. A fault of its own lets the response out unchanged, writes a `[tripwire]` line
-  naming the stage and the error's type, and raises a security alert, `response_filter_fault`, with the same and a
-  count; no request's or response's content.
+  preview, a rendered preview, a public link's download, a file shown or rendered in a compliance case) or a
+  compressed response, and `RESPONSE_TRIPWIRE=off` stops it. A fault of its own lets the response out unchanged,
+  writes a `[tripwire]` line naming the stage and the error's type, and raises a security alert,
+  `response_filter_fault`, with the same and a count; no request's or response's content.

@@ -146,12 +146,20 @@ _FILE_BYTES = ("the bytes of a stored file, streamed from storage as they are re
                "decrypted with its own key as it is read, so a path that reached another file would fail to decrypt "
                "rather than print it; a zero-knowledge vault's file is ciphertext, random bytes; a byte range resumes "
                "the same file. Reading them would cost the transfer's throughput and find nothing")
+_RENDERED = ("the bytes of a stored file, as text rendered and sanitised for the sandboxed preview: the file's own "
+             "content, which the same caller may download and whose download is not read, held whole only to "
+             "render it (at most 2 MiB). A decoy's value a person keeps in a file of their own (a copy of .env, "
+             "a dump) was said when the file was uploaded; read here, every render of that file would tell every "
+             "administrator, as critical and by email, that a decoy leaked")
 EXEMPT: Tuple[Exemption, ...] = (
     Exemption(_READ, "/vaults/{vault_id}/files/{file_id}/download", "A download: " + _FILE_BYTES + "."),
     Exemption(_READ, "/vaults/{vault_id}/files/{file_id}/preview", "A preview: " + _FILE_BYTES + "."),
     Exemption(_READ, "/public-links/{token}/download/{file_id}", "A public link's download: " + _FILE_BYTES + "."),
     Exemption(_READ, "/compliance/cases/{case_id}/files/{file_id}/content",
               "A file shown in a compliance case: " + _FILE_BYTES + "."),
+    Exemption(_READ, "/vaults/{vault_id}/files/{file_id}/preview-render", "A rendered preview: " + _RENDERED + "."),
+    Exemption(_READ, "/compliance/cases/{case_id}/files/{file_id}/preview-render",
+              "A rendered preview of a file in a compliance case: " + _RENDERED + "."),
 )
 # The least an exemption's reason says.
 REASON_MIN = 60

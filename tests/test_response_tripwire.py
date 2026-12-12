@@ -145,6 +145,15 @@ def a_service(get=scanner):
     def info(vault_id: str, file_id: str):
         return {"name": "a.txt", "comment": ROW}
 
+    @app.get("/vaults/{vault_id}/files/{file_id}/preview-render")
+    def render(vault_id: str, file_id: str):
+        # A stored copy of a dump, rendered as the preview renders source: its rows survive the highlighting whole.
+        return {"html": '<pre><span class="s">' + ROW + "</span></pre>", "kind": "code"}
+
+    @app.get("/compliance/cases/{case_id}/files/{file_id}/preview-render")
+    def case_render(case_id: str, file_id: str):
+        return {"html": "<pre>" + ROW + "</pre>", "kind": "code"}
+
     app.include_router(router)
     app.add_middleware(rt.ResponseTripwireMiddleware, scanner=get)
     return app
@@ -208,13 +217,20 @@ SERVED_BY = {
     "/vaults/{vault_id}/files/{file_id}/preview": ("preview_file", "await _serve_file("),
     "/public-links/{token}/download/{file_id}": ("download_public_link", "await _serve_public_link_download("),
     "/compliance/cases/{case_id}/files/{file_id}/content": ("case_file_content", "return StreamingResponse(whole()"),
+    "/vaults/{vault_id}/files/{file_id}/preview-render": ("preview_render_file",
+                                                          "render_preview_document_within_limit"),
+    "/compliance/cases/{case_id}/files/{file_id}/preview-render": ("case_file_preview",
+                                                                   "render_preview_document_within_limit("),
 }
 # Each exemption's neighbour: a route of the same thing that answers in words, which is read.
 NEIGHBOUR = {
     "/vaults/{vault_id}/files/{file_id}/download": ("GET", "/vaults/{vault_id}/files/{file_id}/info"),
-    "/vaults/{vault_id}/files/{file_id}/preview": ("GET", "/vaults/{vault_id}/files/{file_id}/preview-render"),
+    "/vaults/{vault_id}/files/{file_id}/preview": ("GET", "/vaults/{vault_id}/files/{file_id}/info"),
     "/public-links/{token}/download/{file_id}": ("POST", "/public-links/{token}/redeem"),
     "/compliance/cases/{case_id}/files/{file_id}/content": ("GET", "/compliance/cases/{case_id}/files/{file_id}"),
+    "/vaults/{vault_id}/files/{file_id}/preview-render": ("GET", "/vaults/{vault_id}/files/{file_id}/info"),
+    "/compliance/cases/{case_id}/files/{file_id}/preview-render": ("GET",
+                                                                   "/compliance/cases/{case_id}/files/{file_id}"),
 }
 VALUES = {"vault_id": VAULT, "file_id": FILE_ID, "case_id": CASE, "token": "a-link-token"}
 
@@ -266,6 +282,17 @@ def test_an_exempt_routes_file_bytes_are_not_read_and_its_neighbour_is(state):
     assert state.made == [] and rt.UNREAD == Counter({"exempt": 1})
     asgi(app, "GET", f"/vaults/{VAULT}/files/{FILE_ID}/info")
     assert found(state) == {(HIT, "database-row", "response.body")}
+
+
+def test_rendering_a_stored_file_that_holds_a_decoy_raises_no_alert(state):
+    # A person keeps a copy of a dump in a vault and clicks Render: the rendered text holds the decoy's value, and is
+    # the file's own content, as its download is. Read, it told every administrator that a decoy leaked.
+    app = a_service()
+    for path in (f"/vaults/{VAULT}/files/{FILE_ID}/preview-render",
+                 f"/compliance/cases/{CASE}/files/{FILE_ID}/preview-render"):
+        status, _h, data, _s = asgi(app, "GET", path)
+        assert status == 200 and ROW in json.loads(data)["html"]
+    assert state.made == [] and rt.UNREAD == Counter({"exempt": 2})
 
 
 def test_an_exempt_routes_refusal_is_read(state):
