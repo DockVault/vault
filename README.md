@@ -1165,6 +1165,12 @@ To check:
 - In Chrome or Edge, the Security panel of the developer tools names the key exchange of the page's
   connection.
 
+**What stays classical.** The key exchange protects traffic, not stored data. The keys of zero-knowledge
+vaults are still wrapped with ECDH on P-384, so a copy of the database or of a backup taken today could be
+opened by whoever keeps it and can later break P-384, as a large enough quantum computer is expected to
+do. Keep such copies few and encrypted. [`.github/SECURITY.md`](.github/SECURITY.md), "Post-quantum
+protection", says what this release protects and what it does not.
+
 ## Production checklist
 
 If you front the vault yourself (your own reverse proxy, k8s, `docker run`) rather than using

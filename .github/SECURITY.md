@@ -189,6 +189,122 @@ What this does not cover:
   name-index key is recorded, as `zk_index_key_wrapped`, only from 0.33.0; before that it left no
   entry.
 
+## Post-quantum protection: what 0.38.0 covers and what it does not
+
+A computer that can break today's public-key cryptography (a large enough quantum computer) does not
+exist yet. If one is built, whoever kept a recording of today's traffic, or a copy of today's database,
+could decrypt what only that cryptography protected. This section says which parts of the vault resist
+that in 0.38.0, which do not yet, how to check, and what we do not claim.
+
+The formats named here are suites of the registry in `docs/crypto-suites.json`, each given with its
+status there: `preferred` is what this release writes, `allowed` is read (and written only where
+something selects it), and `reserved` holds a name that no code reads or writes.
+
+### Traffic: a post-quantum key exchange by default
+
+- **HTTPS.** When the vault serves HTTPS itself (`API_USE_HTTPS=true`, which `dockvault.py setup` and
+  `deploy/docker-compose.secure.yml` use), a current browser and the vault agree their session keys
+  with `X25519MLKEM768`: ML-KEM-768 combined with X25519, so a recording cannot be decrypted by
+  breaking X25519 alone. The vault sets no key exchange group, curve or cipher of its own; the image's
+  OpenSSL (3.5 or later) prefers the hybrid by default. The administration's own address, where it has
+  one, starts with the same TLS settings. A client that does not offer the hybrid, and any TLS 1.2
+  client, still connects, with a classical key exchange. The certificate stays classical: it proves the
+  server's identity while the connection is made, and a recording cannot be used to forge it later.
+  **Behind a reverse proxy** that ends HTTPS, the proxy chooses the key exchange, not the vault.
+  To check: `python dockvault.py status` asks the running web container which group a default client
+  negotiates, or says that the vault serves plain HTTP behind a proxy. The README's "Post-quantum key
+  exchange" gives an `openssl s_client` command for the vault or for the proxy in front of it.
+- **SFTP.** The SFTP server offers `mlkem768x25519-sha256` (ML-KEM-768 with X25519) first. In SSH the
+  client's order decides: OpenSSH 9.9 and later list the hybrid before any classical exchange the
+  server supports, and agree it; a client that does not offer it agrees a classical exchange. With
+  `SFTP_KEX_POLICY=default` (the default) such a client still connects; with
+  `SFTP_KEX_POLICY=pq-required` it is refused, and a server that cannot offer the hybrid does not start
+  SFTP (in the one-container shape the whole vault stops with it). Host and user keys stay classical (a
+  new install's host key is Ed25519): they prove who is speaking, and are not what a recording decrypts.
+  To check: the log of the container that runs SFTP has a `kex.agreed.hybrid` or
+  `kex.agreed.classical` line for each connection, and `sftp -v` prints the `kex: algorithm` it agreed.
+  The [hardening guide](../docs/guides/hardening.md) says what to look for before you set
+  `pq-required`.
+
+Both key exchanges are at the ML-KEM-768 level.
+
+### Stored data: zero-knowledge keys are still wrapped classically
+
+A zero-knowledge vault's files and names are encrypted in the browser with AES-256-GCM under the vault's
+data key, and the server keeps that key only wrapped to the public keys of the people and teams who may
+open the vault. Every such wrap this release writes is classical: ECDH on the P-384 curve, HKDF-SHA256
+and AES-256-GCM, to a P-384 key pair.
+
+| What the server keeps | Suite | Status |
+|---|---|---|
+| The key pairs of people and teams | `dv-key-p384` | preferred |
+| A vault's data key, wrapped to one member | `dv-wrap-direct-p384-gcm-v2` | preferred |
+| A vault's data key, wrapped to a team's public key | `dv-wrap-team-p384-gcm-v2` | preferred |
+| A team's private key, wrapped to one member | `dv-wrap-teampriv-p384-gcm-v2` | preferred |
+| A vault's name-index key, wrapped to one member | `dv-wrap-index-p384-gcm-v2` | preferred |
+| A link's address token, wrapped to its owner | `dv-wrap-linktoken-p384-gcm-v2` | preferred |
+
+Hybrid wraps, ML-KEM-1024 combined with P-384, are specified with frozen test vectors in
+[docs/design/vault-zk-hybrid-wrap-v3.md](../docs/design/vault-zk-hybrid-wrap-v3.md); no build reads or
+writes them yet. Their suites, such as `dv-wrap-direct-mlkem1024-p384-v3` (`reserved`), and their key
+type, `dv-key-mlkem1024-p384-cg` (`reserved`), only hold the names.
+
+What this means, and its limits:
+
+- **A copy taken today stays classical.** A copy of the database or of a backup holds every wrap and
+  every public key. Whoever keeps one, and can later derive a P-384 private key from its public key, as
+  a large enough quantum computer is expected to do, can open the wraps and read the vault's files as
+  they were in the copy; the data key also opens files added later under the same key, for whoever
+  obtains those as well. The post-quantum key exchange above does not change this: it protects
+  traffic, not what is stored. A later release that writes hybrid wraps protects keys wrapped from then
+  on, and re-wrapping existing keys will not reach a copy already taken: that copy keeps the classical
+  wraps and the files they open. Only a new data key, the files encrypted again under it and every old
+  copy destroyed would help, and a copy someone else holds cannot be destroyed. So treat database
+  dumps, backups and snapshots as you treat the data: as few copies as you need, encrypted at rest
+  (host full-disk encryption, encrypted backups), and destroyed when no longer needed.
+- **The passphrase bounds every wrap.** A person's private key is on the server only inside an
+  envelope encrypted under their zero-knowledge passphrase, with PBKDF2-HMAC-SHA256 at 600,000
+  iterations for a new envelope (`dv-envelope-legacy` (`preferred`)). Whoever has a copy can try to
+  guess a weak passphrase offline with ordinary computers, today, and a guessed passphrase opens every
+  wrap made to that person, whatever algorithm wraps it. This is not a quantum problem, and a
+  post-quantum wrap will not change it: use a long passphrase (see "What this does not cover" above).
+- **Standard vaults use no public-key cryptography at rest.** The server encrypts their files with
+  AES-256-GCM and seals their keys with symmetric cryptography: what protects them is `ENCRYPTION_KEY`
+  (and a vault's password, where it has one), not a key exchange. The server can read them by design.
+
+### Formats read before they are written
+
+A new stored format is read by a release before any release writes it, so a release that starts writing
+it can still be rolled back to one that reads it. 0.38.0 reads two such formats and writes neither:
+
+- **The server's sealed secrets.** The server keeps a few secrets it must read back: a mail relay's
+  password, authenticator seeds, a sign-in provider's client secret and the ID token it keeps to end a
+  session there, the one-time private keys of the key challenges, and the value that checks
+  `ENCRYPTION_KEY` at start. They are sealed with Fernet, which is AES-128-CBC with HMAC-SHA256, under
+  `ENCRYPTION_KEY` (`dv-sealed-secret-fernet` (`preferred`)), and 0.38.0 still writes every one of
+  them that way. It also reads secrets sealed with AES-256-GCM under a key derived from
+  `ENCRYPTION_KEY` for each key version and bound to the place the value is kept
+  (`dv-sealed-secret-aes256gcm-v1` (`allowed`),
+  [docs/design/vault-sealed-secret-v1.md](../docs/design/vault-sealed-secret-v1.md)). A value of that
+  format that does not open is refused, never used as the secret: a mail relay whose stored password
+  does not open refuses to send, and says why. A later release writes the format once every release it
+  can be rolled back to reads it.
+- **The private-key envelope, version 2.** The web app reads a version-2 envelope (`dv-envelope-v2`
+  (`allowed`), [docs/design/vault-private-key-envelope-v2.md](../docs/design/vault-private-key-envelope-v2.md))
+  and writes none.
+
+### What we do not claim
+
+- We do not call the vault quantum-proof or quantum-safe. Its stored zero-knowledge wraps are classical,
+  as above, and a post-quantum key exchange protects the keys of a connection, nothing stored.
+- The vault as a whole does not follow the NSA's Commercial National Security Algorithm Suite 2.0
+  (CNSA 2.0), and it has not been validated or approved for national-security systems. Some of its uses
+  are at algorithms that suite lists, such as AES-256-GCM for file contents; many are not: the
+  zero-knowledge wraps use ECDH P-384, the HTTPS and SFTP key exchanges are at the ML-KEM-768 level, a
+  new SFTP host key is Ed25519, session tokens are signed with HMAC-SHA256 by default
+  (`JWT_ALGORITHM`), authenticator codes use HMAC-SHA1, the server's sealed secrets are Fernet, and the
+  browser's cryptography does not run in a validated module.
+
 ## Update check (opt-in phone-home)
 
 The optional update check (`UPDATE_CHECK_ENABLED=true`, **default off**) makes an outbound request
