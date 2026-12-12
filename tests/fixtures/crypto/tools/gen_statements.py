@@ -275,6 +275,10 @@ def generate(target):
                  "fields": {"components": cases[handover]["fields"]["components"] + [
                      {"key_suite": "0x0c01", "generation": 8, "public_key": "signing key administrator"}]},
                  "answer": "malformed", "step": "fields"})
+            add({"name": "a bundle handing over to two signing keys", "case": handover, "made": "signed",
+                 "fields": {"components": cases[handover]["fields"]["components"] + [
+                     {"key_suite": "0x0c04", "generation": 2, "public_key": "stand-in 0x0c04"}]},
+                 "answer": "malformed", "step": "fields"})
             add({"name": "a bundle handing over two generations on", "case": handover, "made": "signed",
                  "fields": {"components": [
                      e if e["public_key"] != "signing key owner second" else dict(e, generation=3)

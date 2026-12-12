@@ -370,6 +370,25 @@ def test_a_new_signing_key_is_handed_over_by_the_old_one():
     assert after["fields"]["sequence"] == handover["fields"]["sequence"] + 1
 
 
+def test_a_handover_to_two_signing_keys_breaks_only_the_count():
+    """Section 5.3: a bundle names at most one signing key besides its own. The refusal names two, both at the
+    signer's generation + 1, so the generation rule passes each of them: without either one, the bundle verifies."""
+    refusal = next(r for r in _refusals() if r["name"] == "a bundle handing over to two signing keys")
+    case = _case(refusal["case"])
+    components = _fields(ref.KEY_BUNDLE, refusal["fields"])["components"]
+    own = {"key_suite": 0x0C01, "generation": 1, "key_hash": _signing_keys()["owner"].key_hash}
+    others = [c for c in components if c != own and ref.KINDS.get(c["key_suite"]) == "signature"]
+    assert len(others) == 2 and {c["key_suite"] for c in others} == {0x0C01, 0x0C04}
+    assert all(c["generation"] == case["signer"]["generation"] + 1 for c in others)
+    assert _answer(_refused_statement(refusal), ref.KEY_BUNDLE, _signer(case)) == ("malformed", "fields")
+    for dropped in others:
+        fields = _fields(ref.KEY_BUNDLE, case["fields"])
+        fields["components"] = [c for c in components if c != dropped]
+        wire = ref.sign_statement(ref.KEY_BUNDLE, _signing_keys()["owner"], user_id=case["signer"]["user_id"],
+                                  generation=case["signer"]["generation"], fields=fields)
+        assert ref.verify(wire, expected_type=ref.KEY_BUNDLE, signer=_signer(case), second=True).fields == fields
+
+
 # --------------------------------------------------------------------------------------------------------------
 # Refused as another type; refused when not canonical
 # --------------------------------------------------------------------------------------------------------------

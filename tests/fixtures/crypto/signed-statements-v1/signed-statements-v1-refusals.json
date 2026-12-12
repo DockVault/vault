@@ -1974,6 +1974,59 @@
       "step": "fields"
     },
     {
+      "name": "a bundle handing over to two signing keys",
+      "case": "key bundle handing over to a new signing key",
+      "made": "signed",
+      "fields": {
+        "components": [
+          {
+            "key_suite": "0x0101",
+            "generation": 1,
+            "public_key": "owner identity"
+          },
+          {
+            "key_suite": "0x0102",
+            "generation": 1,
+            "public_key": "owner hybrid key"
+          },
+          {
+            "key_suite": "0x0c01",
+            "generation": 1,
+            "public_key": "signing key owner"
+          },
+          {
+            "key_suite": "0x0c01",
+            "generation": 2,
+            "public_key": "signing key owner second"
+          },
+          {
+            "key_suite": "0x0c04",
+            "generation": 2,
+            "public_key": "stand-in 0x0c04"
+          }
+        ]
+      },
+      "answer": "malformed",
+      "step": "fields",
+      "statement": [
+        "4456535401030c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c000400000003010e010100000001f5c22ed80b64bf91db931b94",
+        "2625df91082d79ada83044f8dbeb268ec5a2d92c47b228d5c0864330d52554c9",
+        "64163af3010200000001eff15f831ecae67e7fbbc0c28487056e557d2659bdab",
+        "b28b5e462d42dbc8af33e0dd8177295f9229bf153953b49d27990c0100000001",
+        "9d7cb6c15710dc80c3c5fb7009c96f8389d7861006d70fb0ec0a439225bc9b12",
+        "0724ec16831aa09209f87ae33807c35c0c01000000027f7efaf8032a327fa9d4",
+        "57dadceea2f1f55f8d5c3efffd38fa413501fe3bb4ba9489d860f7e598bc14f0",
+        "c41ff410f6b40c0400000002d7cd35dc0ea31453529ce63d213947b22be30cce",
+        "7ec69639383ac1034a0bba0adf0cbcde64b8d03ec454e02d7ce9f3041d719985",
+        "75e98a7c620c8c4d8b51e59b744d1cdc3529b704d5fca6d1f9caa107272d0a7c",
+        "52a311652557dbdf5101bd051a2652a4eda0c8daec233debbfad5a54705d6ff2",
+        "44fc5ec52adc1a259e0a2c19e16d2b5d4b469a03173f1f30a97dda30"
+      ]
+    },
+    {
       "name": "a bundle naming two later signing keys",
       "case": "key bundle handing over to a new signing key",
       "made": "signed",
