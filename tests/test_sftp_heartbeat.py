@@ -501,10 +501,15 @@ mod.safe_event = lambda *a, **k: None
 mod._sweep_sftp_tmp = lambda: None
 mod.listen_for_terminations = lambda: None
 mod.signal.signal = lambda signum, handler: handlers.setdefault(signum, handler)
-mod.settings.sftp_host = "127.0.0.1"
-mod.settings.sftp_port = port
-mod.settings.sftp_host_key_path = host_key
-mod.settings.sftp_write_progress_timeout_seconds = 0          # the watchdog is OFF
+# The deployment's settings, given as a deployment gives them, in the environment, and on the settings object too. This
+# process has not started its runtime: the first thread of the server's that opens the database (the sign-in
+# stand-ins, counted in the background) starts it, and that installs the settings again from the environment. Set on
+# the object alone, the watchdog's 0 went back to its default if that happened before the server read it, and the
+# watchdog was started.
+for name, value in (("sftp_host", "127.0.0.1"), ("sftp_port", port), ("sftp_host_key_path", host_key),
+                    ("sftp_write_progress_timeout_seconds", 0)):       # the watchdog is OFF
+    os.environ[name.upper()] = str(value)
+    setattr(mod.settings, name, value)
 
 def mtime():
     try:
