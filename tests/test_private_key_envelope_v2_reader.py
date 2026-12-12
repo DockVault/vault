@@ -365,6 +365,54 @@ def test_without_the_registered_key_the_read_fails_closed_before_anything_is_der
     assert unusable["derivations"] == 0 and unusable["code"] not in (ref.AUTH_FAILED, ref.ENVELOPE_INVALID), unusable
 
 
+_PLATFORM_FAILURE = """
+const { webcrypto } = require('crypto');
+global.window = { crypto: webcrypto };
+global.btoa = s => Buffer.from(s, 'binary').toString('base64');
+global.atob = s => Buffer.from(s, 'base64').toString('binary');
+console.error = () => {};
+console.warn = () => {};
+const Library = require(%s);
+const answer = async fn => {
+    try { await fn(); return null; } catch (e) { return e && e.isCryptoError ? [e.code, e.operation] : ['THROWN']; }
+};
+let input = '';
+process.stdin.on('data', d => { input += d; });
+process.stdin.on('end', async () => {
+    const { text, passphrase, registered } = JSON.parse(input);
+    const lib = new Library();
+    // One read first, so the library has checked its platform and found it working.
+    const opened = (await lib.decryptPrivateEnvelope(text, passphrase, registered)).startsWith('-----BEGIN');
+    const wrong = await answer(() => lib.decryptPrivateEnvelope(text, passphrase + '!', registered));
+    // Then the platform's AES-GCM fails in a way that is not an authentication failure.
+    lib._subtle = () => new Proxy(webcrypto.subtle, {
+        get: (t, k) => k === 'decrypt'
+            ? async () => { const e = new Error('unavailable'); e.name = 'NotSupportedError'; throw e; }
+            : (typeof t[k] === 'function' ? t[k].bind(t) : t[k]),
+    });
+    const platform = await answer(() => lib.decryptPrivateEnvelope(text, passphrase, registered));
+    process.stdout.write(JSON.stringify({ opened, wrong, platform }));
+});
+"""
+
+
+def test_a_platform_failure_at_the_slot_is_never_a_wrong_passphrase():
+    """Only the slot's seal failing to authenticate blames the passphrase. A platform whose AES-GCM fails in
+    another way, after the library's own checks passed, is a failed operation, as it is for version 1."""
+    node = shutil.which("node")
+    assert node, "Node is required"
+    minimal = v2._case("minimal")
+    request = {"text": v2._text(minimal["text"]), "passphrase": minimal["passphrase"],
+               "registered": _registered()["account"]}
+    done = subprocess.run([node, "-e", _PLATFORM_FAILURE % json.dumps(str(CRYPTO_JS))], input=json.dumps(request),
+                          capture_output=True, text=True, timeout=300, cwd=ROOT)
+    assert done.returncode == 0, done.stderr
+    got = json.loads(done.stdout)
+    assert got["opened"] is True
+    assert got["wrong"] == [ref.AUTH_FAILED, "envelope.v2.slot"]
+    assert got["platform"] == ["CRYPTO_OPERATION_FAILED", "envelope.v2.slot"]
+
+
 @pytest.mark.parametrize("name,fixture", [("version 1", _v1), ("the legacy shape", _legacy)])
 def test_version_1_and_the_legacy_shape_read_as_before_whatever_registered_key_is_given(reader, name, fixture):
     """The page now hands the registered key to every read; the earlier formats take no notice of it (their key
