@@ -323,6 +323,47 @@ def test_a_suite_is_bound_to_the_providers_its_components_name():
             refused()
 
 
+def test_a_write_under_a_suite_this_build_only_reads_is_refused_and_a_read_is_not():
+    """A legacy-read-only suite is read and never written: a seal, an encapsulation or a key pair under it is
+    refused before any provider runs; opening and decapsulating under it go on."""
+    from app.core.crypto_providers.provider_set import READ_ONLY_STATUSES
+    assert READ_ONLY_STATUSES == {"legacy-read-only", "disabled"}
+    legacy_aead = REG.by_name("dv-content-server-gcm-0x10")
+    legacy_wrap = REG.by_name("dv-wrap-teampriv-p384-gcm-v1")
+    assert legacy_aead.status == legacy_wrap.status == "legacy-read-only"
+    key, nonce = bytes(range(32)), bytes(12)
+    sealed = cp.PROVIDERS.aead_for(DIRECT_V2).seal(key, nonce, b"plain", b"aad")
+    aead = cp.PROVIDERS.aead_for(legacy_aead)
+    with pytest.raises(interfaces.UnsupportedSuite, match="legacy-read-only"):
+        aead.seal(key, nonce, b"plain", b"aad")
+    assert aead.open(key, nonce, sealed, b"aad") == b"plain"
+    kem = cp.PROVIDERS.kem_for(legacy_wrap)
+    assert kem.bound is P384                     # the key suite itself is written; the wrap suite is not
+    public, secret = cp.PROVIDERS.kem_for(P384).keygen()
+    with pytest.raises(interfaces.UnsupportedSuite):
+        kem.encapsulate(public)
+    with pytest.raises(interfaces.UnsupportedSuite):
+        kem.keygen()
+    kem_output, shared = cp.PROVIDERS.kem_for(P384).encapsulate(public)
+    assert kem.decapsulate(secret, kem_output) == shared
+
+
+def test_a_disabled_suite_is_read_and_not_written():
+    import dataclasses
+    disabled = dataclasses.replace(DIRECT_V2, status="disabled")
+    key, nonce = bytes(range(32)), bytes(12)
+    sealed = cp.PROVIDERS.aead_for(DIRECT_V2).seal(key, nonce, b"plain", b"")
+    with pytest.raises(interfaces.UnsupportedSuite, match="disabled"):
+        cp.PROVIDERS.aead_for(disabled).seal(key, nonce, b"plain", b"")
+    assert cp.PROVIDERS.aead_for(disabled).open(key, nonce, sealed, b"") == b"plain"
+    with pytest.raises(interfaces.UnsupportedSuite):
+        cp.PROVIDERS.wrap_for(disabled).seal(bytes(97), b"info", b"aad", b"x")
+    # Every status a suite in use may have that writes is written.
+    for status in ("preferred", "allowed", "deprecated", "experimental"):
+        written = dataclasses.replace(DIRECT_V2, status=status)
+        assert cp.PROVIDERS.aead_for(written).seal(key, nonce, b"plain", b"") == sealed
+
+
 # =================================================================================================
 # The kem-dem wrap
 # =================================================================================================
