@@ -2606,6 +2606,38 @@
       "derives": true
     },
     {
+      "name": "the registered key twice",
+      "purpose": [
+        "The first record whose point is the registered key is the account key, and its generation the one",
+        "a rewrite keeps."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "reseal_body",
+          "plaintext": [
+            "010100000001000000b93081b6020100301006072a8648ce3d020106052b8104002204819e30819b",
+            "02010104304c96e5695b59bf1aced150c02801e476a47342bd4af24e0fb872858e21742b95173851",
+            "dd17bbd0474e9959d920bd33e0a1640362000482a71abdb11cafe33a544e47e84589721e47dff9c6",
+            "50e55e40327f1a729c7e6734786e4d262833addbc93283076ab42de80ca8cb3d905f40ce71ad3741",
+            "7e150feb1661d71ace89bb9277a110467a2009c0c21c90b235dfd821354fb065df488d0101000000",
+            "02000000b93081b6020100301006072a8648ce3d020106052b8104002204819e30819b0201010430",
+            "4c96e5695b59bf1aced150c02801e476a47342bd4af24e0fb872858e21742b95173851dd17bbd047",
+            "4e9959d920bd33e0a1640362000482a71abdb11cafe33a544e47e84589721e47dff9c650e55e4032",
+            "7f1a729c7e6734786e4d262833addbc93283076ab42de80ca8cb3d905f40ce71ad37417e150feb16",
+            "61d71ace89bb9277a110467a2009c0c21c90b235dfd821354fb065df488d"
+          ]
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "opens": true,
+        "generation": 1
+      },
+      "derives": true
+    },
+    {
       "name": "exactly 10,000,000 iterations",
       "purpose": [
         "The ceiling is inclusive: steps 1 to 9 pass. (Opening it costs ten million iterations, so only the",
