@@ -72,7 +72,7 @@ def verify_or_seed_key_canary(db) -> str:
 
     if is_sealed_secret(ct):
         try:
-            opened = decrypt_secret_strict(ct, SecretPurpose.KEY_CANARY).encode("utf-8")
+            opened = decrypt_secret_strict(ct, SecretPurpose.KEY_CANARY, row=_CANARY_KEY).encode("utf-8")
         except SealedSecretUnsupported:
             raise EncryptionKeyCanaryUnsupported(
                 "This deployment's key canary was sealed by a newer release of DockVault, or under a key "

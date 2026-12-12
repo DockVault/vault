@@ -58,6 +58,7 @@ PIECE = 76
 KEY = base64.urlsafe_b64encode(bytes(range(32))).decode("ascii")
 OTHER_KEY = base64.urlsafe_b64encode(bytes(range(32, 64))).decode("ascii")
 TIME = 1767225600            # 2026-01-01T00:00:00Z
+ROW = "00000000-0000-4000-8000-000000000001"   # the row a reader that binds one is given, the same for every value
 IV = bytes(range(0x40, 0x50))
 
 # What the writer is asked to seal.
@@ -217,9 +218,17 @@ def _answer(security, function, value) -> dict:
     """What ``function`` answers for ``value``; for a reader that takes the purpose of the place it reads, the one
     answer it gives for every purpose, or each purpose's answer when they differ."""
     fn = getattr(security, function)
-    if "purpose" not in inspect.signature(fn).parameters:
+    parameters = inspect.signature(fn).parameters
+    if "purpose" not in parameters:
         return _outcome(lambda: fn(value), value)
-    answers = {p.value: _outcome(lambda p=p: fn(value, p), value) for p in _purposes(security)}
+
+    def read(p):
+        # A reader that also takes the row of the place is given one for every purpose that binds it.
+        if "row" in parameters and security.purpose_binds_row(p):
+            return fn(value, p, row=ROW)
+        return fn(value, p)
+
+    answers = {p.value: _outcome(lambda p=p: read(p), value) for p in _purposes(security)}
     distinct = {json.dumps(a, sort_keys=True) for a in answers.values()}
     return json.loads(distinct.pop()) if len(distinct) == 1 else {"by_purpose": answers}
 

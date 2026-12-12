@@ -203,7 +203,7 @@ def test_a_profile_save_that_moves_the_stored_password_without_it_is_refused(db,
     kept = _reloaded(db, p)
     assert (kept.name, kept.smtp_server, kept.smtp_port, kept.smtp_username, kept.smtp_allow_insecure_tls) == (
         "Relay", RELAY["smtp_server"], RELAY["smtp_port"], RELAY["smtp_username"], False)
-    assert decrypt_secret(kept.smtp_password, MAIL) == STORED
+    assert decrypt_secret(kept.smtp_password, MAIL, row=str(kept.id)) == STORED
     [row] = _refusals(db)
     field = next(iter(over))
     assert row.status == "failure" and row.details["surface"] == "profile_update"
@@ -216,7 +216,7 @@ def test_a_profile_save_with_the_password_moves_it_and_records_the_change(db, ad
     p = _profile(db)
     out = _update(db, admin, p, smtp_server="elsewhere.example", smtp_password=FRESH)
     assert out["smtp_server"] == "elsewhere.example" and out["has_password"] is True
-    assert decrypt_secret(_reloaded(db, p).smtp_password, MAIL) == FRESH
+    assert decrypt_secret(_reloaded(db, p).smtp_password, MAIL, row=str(p.id)) == FRESH
     [row] = _rows(db, "email_profile_updated")
     assert row.details["changes"] == {
         "smtp_server": {"old": RELAY["smtp_server"], "new": "elsewhere.example"},
@@ -231,7 +231,7 @@ def test_a_profile_save_that_moves_nothing_keeps_the_stored_password(db, admin, 
     out = _update(db, admin, p, name="Renamed", from_email="other@example.test",
                   smtp_server="MAIL.example.test", smtp_allow_insecure_tls=False, **kept)
     assert out["name"] == "Renamed" and out["has_password"] is True
-    assert decrypt_secret(_reloaded(db, p).smtp_password, MAIL) == STORED
+    assert decrypt_secret(_reloaded(db, p).smtp_password, MAIL, row=str(p.id)) == STORED
     [row] = _rows(db, "email_profile_updated")
     assert "changes" not in row.details or not row.details["changes"]
     assert _refusals(db) == []
@@ -244,7 +244,7 @@ def test_a_profile_that_skips_the_certificate_check_keeps_its_stored_password_wh
     out = _update(db, admin, p, name="Renamed", smtp_allow_insecure_tls=True)
     assert out["name"] == "Renamed" and out["has_password"] is True
     kept = _reloaded(db, p)
-    assert kept.smtp_allow_insecure_tls is True and decrypt_secret(kept.smtp_password, MAIL) == STORED
+    assert kept.smtp_allow_insecure_tls is True and decrypt_secret(kept.smtp_password, MAIL, row=str(kept.id)) == STORED
     _test(db, admin, profile_id=p.id, smtp_allow_insecure_tls=True)
     [used] = sent
     assert used["smtp_password"] == STORED and used["smtp_allow_insecure_tls"] is True
@@ -290,7 +290,7 @@ def test_a_test_send_with_the_password_goes_where_it_is_pointed(db, admin, sent)
     assert used["smtp_allow_insecure_tls"] is True
     [row] = _rows(db, "email_profile_test_sent")
     assert set(row.details["changes"]) == {"smtp_server", "smtp_allow_insecure_tls"}
-    assert decrypt_secret(_reloaded(db, p).smtp_password, MAIL) == STORED      # a test saves nothing
+    assert decrypt_secret(_reloaded(db, p).smtp_password, MAIL, row=str(p.id)) == STORED      # a test saves nothing
 
 
 @KEPT
@@ -520,7 +520,7 @@ def test_a_password_saved_while_a_profile_save_is_confirmed_is_not_paired_with_i
     assert refused.value.status_code == 400 and refused.value.detail == REFUSAL
     kept = _reloaded(db, p)
     assert (kept.smtp_server, kept.smtp_allow_insecure_tls) == (RELAY["smtp_server"], False)
-    assert decrypt_secret(kept.smtp_password, MAIL) == FRESH
+    assert decrypt_secret(kept.smtp_password, MAIL, row=str(kept.id)) == FRESH
     [row] = _refusals(db)
     assert row.details["surface"] == "profile_update"
     assert set(row.details["changes"]) == {"smtp_server", "smtp_allow_insecure_tls"}

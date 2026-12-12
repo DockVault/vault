@@ -59,7 +59,20 @@ def _sealed(case: dict) -> str:
     if "sealed" in case:
         return case["sealed"]
     return ref.seal(case["deployment_key"], case["key_version"], case["purpose"], _plaintext(case),
-                    bytes.fromhex(case["nonce_hex"]))
+                    bytes.fromhex(case["nonce_hex"]), case.get("row"))
+
+
+ROW = VECTORS[0]["row"]
+GLOBAL = "global"
+
+
+def _row(purpose, row=ROW):
+    """The row a reader of ``purpose`` is given: ``row`` for a purpose that binds one, None for the ID token."""
+    return row if security.purpose_binds_row(purpose) else None
+
+
+def _read(reader, value, purpose, row=ROW):
+    return reader(value, purpose, row=_row(purpose, row))
 
 
 def _text(case: dict) -> str:
@@ -74,9 +87,9 @@ def _hold(monkeypatch, key: str = KEY) -> None:
     monkeypatch.setattr(security, "_runtime_settings", lambda: SimpleNamespace(encryption_key=key))
 
 
-def _refused(reader, value, purpose) -> SealedSecretRefused:
+def _refused(reader, value, purpose, row=ROW) -> SealedSecretRefused:
     with pytest.raises(SealedSecretRefused) as refused:
-        reader(value, purpose)
+        _read(reader, value, purpose, row)
     return refused.value
 
 
@@ -108,6 +121,47 @@ def test_a_reader_takes_only_a_purpose_of_the_table(monkeypatch, reader, purpose
             reader(value, purpose)
     with pytest.raises(TypeError):
         reader("legacy")
+
+
+@pytest.mark.parametrize("reader", READERS, ids=lambda f: f.__name__)
+@pytest.mark.parametrize("row", [None, "", "x" * 65, "Global", "row:1", "row 1", "r\u00f6w", b"global", 1])
+def test_a_purpose_that_binds_a_row_is_read_only_with_one_written_as_the_document_says(monkeypatch, reader, row):
+    """Checked before anything is read, for every purpose that binds a row: a missing row, or one the format does
+    not allow, is the caller's mistake and never a refusal of the value."""
+    _hold(monkeypatch)
+    for purpose in (p for p in SecretPurpose if security.purpose_binds_row(p)):
+        for value in ("", "legacy", Fernet(KEY.encode()).encrypt(b"x").decode(), VECTORS[0]["sealed"]):
+            with pytest.raises(TypeError):
+                reader(value, purpose, row=row)
+
+
+@pytest.mark.parametrize("reader", READERS, ids=lambda f: f.__name__)
+def test_the_id_token_is_read_with_no_row(monkeypatch, reader):
+    _hold(monkeypatch)
+    (case,) = [c for c in VECTORS if c["name"] == "provider ID token"]
+    for value in ("", "legacy", case["sealed"]):
+        with pytest.raises(TypeError):
+            reader(value, SecretPurpose.SSO_ID_TOKEN, row=ROW)
+    assert reader(case["sealed"], SecretPurpose.SSO_ID_TOKEN) == case["plaintext"]
+    assert [p for p in SecretPurpose if not security.purpose_binds_row(p)] == [SecretPurpose.SSO_ID_TOKEN]
+    assert [p.value for p in SecretPurpose if not security.purpose_binds_row(p)] == list(ref.UNBOUND_PURPOSES)
+    assert security._SEALED_SECRET_ROW.pattern == ref.ROW_GRAMMAR.pattern
+
+
+@pytest.mark.parametrize("reader", READERS, ids=lambda f: f.__name__)
+def test_a_value_opens_in_its_own_row_and_no_other(monkeypatch, reader):
+    """For every purpose that binds a row: a value moved to another row of its purpose does not open."""
+    _hold(monkeypatch)
+    rows = {c["row"] for c in VECTORS if "row" in c}
+    checked = 0
+    for case in (c for c in VECTORS if c["key_version"] == 1 and "row" in c and "sealed" in c):
+        purpose = SecretPurpose(case["purpose"])
+        assert reader(case["sealed"], purpose, row=case["row"]) == case["plaintext"]
+        for other in rows - {case["row"]}:
+            refused = _refused(reader, case["sealed"], purpose, other)
+            assert type(refused) is SealedSecretInvalid and refused.step == "authentication", (case["name"], other)
+        checked += 1
+    assert checked >= len(SecretPurpose) - 1
 
 
 def test_the_readers_constants_are_the_references_and_the_registrys():
@@ -149,9 +203,9 @@ def test_every_vector_opens_when_its_key_is_held_and_is_unsupported_when_not(mon
     _hold(monkeypatch, case["deployment_key"])
     purpose = SecretPurpose(case["purpose"])
     if case["key_version"] == 1:
-        assert reader(_sealed(case), purpose) == _plaintext(case)
+        assert reader(_sealed(case), purpose, row=case.get("row")) == _plaintext(case)
         return
-    refused = _refused(reader, _sealed(case), purpose)
+    refused = _refused(reader, _sealed(case), purpose, case.get("row"))
     assert type(refused) is SealedSecretUnsupported and refused.step == "key-version"
 
 
@@ -165,8 +219,8 @@ def test_a_build_that_holds_another_key_version_opens_its_vectors_under_that_ver
     assert first["key_version"] == 1
     held = {1: first["deployment_key"], case["key_version"]: case["deployment_key"]}
     monkeypatch.setattr(security, "_sealed_secret_keys", lambda: held)
-    assert reader(_sealed(case), SecretPurpose(case["purpose"])) == _plaintext(case)
-    assert reader(_sealed(first), SecretPurpose(first["purpose"])) == _plaintext(first)
+    assert reader(_sealed(case), SecretPurpose(case["purpose"]), row=case.get("row")) == _plaintext(case)
+    assert reader(_sealed(first), SecretPurpose(first["purpose"]), row=first.get("row")) == _plaintext(first)
 
 
 @pytest.mark.parametrize("reader", READERS, ids=lambda f: f.__name__)
@@ -175,9 +229,9 @@ def test_a_value_opens_for_its_own_purpose_and_no_other(monkeypatch, reader, cas
     _hold(monkeypatch)
     for purpose in SecretPurpose:
         if purpose.value == case["purpose"]:
-            assert reader(_sealed(case), purpose) == _plaintext(case)
+            assert reader(_sealed(case), purpose, row=case.get("row")) == _plaintext(case)
             continue
-        refused = _refused(reader, _sealed(case), purpose)
+        refused = _refused(reader, _sealed(case), purpose, case.get("row") or ROW)
         assert type(refused) is SealedSecretInvalid and refused.step == "authentication", purpose
 
 
@@ -193,7 +247,7 @@ def test_a_changed_bit_anywhere_does_not_open(monkeypatch, reader):
         for bit in (0x01, 0x80):
             changed = bytearray(raw)
             changed[i] ^= bit
-            refused = _refused(reader, header + ref.b64url(bytes(changed)), purpose)
+            refused = _refused(reader, header + ref.b64url(bytes(changed)), purpose, case["row"])
             assert type(refused) is SealedSecretInvalid and refused.step == "authentication", i
 
 
@@ -201,7 +255,7 @@ def test_a_changed_bit_anywhere_does_not_open(monkeypatch, reader):
 def test_a_value_does_not_open_under_another_deployment_key_of_the_same_version(monkeypatch, reader):
     _hold(monkeypatch, OTHER_KEY)
     for case in (c for c in VECTORS if c["key_version"] == 1):
-        refused = _refused(reader, _sealed(case), SecretPurpose(case["purpose"]))
+        refused = _refused(reader, _sealed(case), SecretPurpose(case["purpose"]), case.get("row"))
         assert type(refused) is SealedSecretInvalid and refused.step == "authentication", case["name"]
 
 
@@ -212,7 +266,7 @@ def test_the_header_is_bound_a_key_version_relabelled_does_not_open(monkeypatch,
     _hold(monkeypatch)
     (case,) = [c for c in VECTORS if c["name"] == "key version 2, same key text"]
     moved = ref.header(1) + case["sealed"][len(ref.header(2)):]
-    refused = _refused(reader, moved, SecretPurpose(case["purpose"]))
+    refused = _refused(reader, moved, SecretPurpose(case["purpose"]), case["row"])
     assert type(refused) is SealedSecretInvalid and refused.step == "authentication"
 
 
@@ -235,17 +289,18 @@ def test_every_refusal_vector_answers_as_the_document_says(monkeypatch, reader, 
             expected = Fernet(held.encode()).decrypt(text.encode("ascii")).decode("utf-8")
         except Exception:  # noqa: BLE001 -- not a token under this key: legacy plaintext, as before
             expected = None
+        row = case.get("row")
         if expected is not None:
-            assert reader(text, purpose) == expected
+            assert reader(text, purpose, row=row) == expected
         elif reader is decrypt_secret:
-            assert reader(text, purpose) == text
+            assert reader(text, purpose, row=row) == text
         else:
             with pytest.raises(ValueError, match="^not a value sealed by this deployment$") as refused:
-                reader(text, purpose)
+                reader(text, purpose, row=row)
             assert not isinstance(refused.value, SealedSecretRefused)
         return
     assert security.is_sealed_secret(text)
-    refused = _refused(reader, text, purpose)
+    refused = _refused(reader, text, purpose, case.get("row"))
     expected = SealedSecretUnsupported if case["outcome"] == "unsupported" else SealedSecretInvalid
     assert type(refused) is expected and refused.step == case["step"]
     assert "dvss" not in str(refused) and ":" not in str(refused), "a refusal says nothing of the value"
@@ -272,7 +327,7 @@ def test_the_reader_opens_through_the_providers_for_this_suite(monkeypatch):
 
     monkeypatch.setattr(crypto_providers.PROVIDERS, "aead_for", aead_for)
     case = VECTORS[0]
-    assert decrypt_secret(case["sealed"], SecretPurpose(case["purpose"])) == case["plaintext"]
+    assert decrypt_secret(case["sealed"], SecretPurpose(case["purpose"]), row=case["row"]) == case["plaintext"]
     assert asked == [uses.SEALED_SECRET]
 
 
@@ -319,9 +374,9 @@ def test_with_the_aead_provider_dropped_nothing_of_the_format_opens(monkeypatch)
     case, token = VECTORS[0], Fernet(KEY.encode()).encrypt(b"fernet").decode()
     for reader in READERS:
         with pytest.raises(interfaces.UnsupportedSuite):
-            reader(case["sealed"], SecretPurpose(case["purpose"]))
-        assert reader(token, SecretPurpose.MAIL_RELAY_PASSWORD) == "fernet"
-    assert decrypt_secret("legacy-pw", SecretPurpose.MAIL_RELAY_PASSWORD) == "legacy-pw"
+            reader(case["sealed"], SecretPurpose(case["purpose"]), row=case["row"])
+        assert reader(token, SecretPurpose.MAIL_RELAY_PASSWORD, row=ROW) == "fernet"
+    assert decrypt_secret("legacy-pw", SecretPurpose.MAIL_RELAY_PASSWORD, row=ROW) == "legacy-pw"
 
 
 # --------------------------------------------------------------------------------------------------------------
@@ -371,8 +426,16 @@ def test_every_caller_reads_for_the_purpose_its_section_names():
     assert len(reads) >= 12
     seen = set()
     for rel, where, name, call in reads:
-        assert len(call.args) == 2 and not call.keywords, (rel, where)
         purpose = _purpose_of(call.args[1])
+        if name == "_unseal_pop_challenge_key":
+            # The helper is handed the purpose and the row of the challenge it opens.
+            assert len(call.args) == 3 and not call.keywords, (rel, where)
+        elif purpose is None or security.purpose_binds_row(SecretPurpose(purpose)):
+            # Every read of a purpose that binds a row names the row of its place.
+            assert len(call.args) == 2 and [k.arg for k in call.keywords] == ["row"], (rel, where)
+            assert not (isinstance(call.keywords[0].value, ast.Constant) and call.keywords[0].value.value is None)
+        else:
+            assert len(call.args) == 2 and not call.keywords, (rel, where)
         if purpose is None:
             # Only the helper that opens the two possession-challenge keys is handed its purpose.
             assert (rel, where, name) == ("app/api/ecc_router.py", "_unseal_pop_challenge_key",
@@ -401,11 +464,14 @@ def _invalid() -> str:
 def test_a_mail_relay_password_that_does_not_open_is_no_password(monkeypatch):
     _hold(monkeypatch)
     sealed = VECTORS[0]["sealed"]
-    assert email_send.opened_relay_password(sealed) == {"smtp_password": VECTORS[0]["plaintext"]}
-    assert email_send.opened_relay_password("legacy-pw") == {"smtp_password": "legacy-pw"}
-    assert email_send.opened_relay_password(None) == {"smtp_password": ""}
-    unsupported = email_send.opened_relay_password(_unsupported())
-    invalid = email_send.opened_relay_password(_invalid())
+    assert email_send.opened_relay_password(sealed, ROW) == {"smtp_password": VECTORS[0]["plaintext"]}
+    assert email_send.opened_relay_password("legacy-pw", ROW) == {"smtp_password": "legacy-pw"}
+    assert email_send.opened_relay_password(None, ROW) == {"smtp_password": ""}
+    unsupported = email_send.opened_relay_password(_unsupported(), ROW)
+    invalid = email_send.opened_relay_password(_invalid(), ROW)
+    # A profile's password does not open as another profile's, nor as the earlier mail settings'.
+    moved = email_send.opened_relay_password(sealed, GLOBAL)
+    assert moved["smtp_password"] == "" and moved[email_send.PASSWORD_REFUSED] == invalid[email_send.PASSWORD_REFUSED]
     assert unsupported["smtp_password"] == "" == invalid["smtp_password"]
     assert "Update DockVault" in unsupported[email_send.PASSWORD_REFUSED]
     assert "Update DockVault" not in invalid[email_send.PASSWORD_REFUSED]
@@ -414,6 +480,7 @@ def test_a_mail_relay_password_that_does_not_open_is_no_password(monkeypatch):
         assert "dvss" not in refused[email_send.PASSWORD_REFUSED]
 
     class _P:
+        id = ROW
         smtp_server = "relay.example.test"; smtp_port = 587; smtp_username = "svc"
         smtp_password = _invalid(); from_email = "no-reply@example.test"; from_name = ""
         smtp_allow_insecure_tls = False
@@ -432,7 +499,8 @@ def test_a_send_with_a_password_that_did_not_open_is_refused_before_connecting(m
     monkeypatch.setattr(smtplib, "SMTP", no_connection)
     monkeypatch.setattr(smtplib, "SMTP_SSL", no_connection)
     cfg = {"smtp_server": "relay.example.test", "smtp_port": 587, "smtp_username": "svc",
-           "from_email": "no-reply@example.test", "from_name": "", **email_send.opened_relay_password(_unsupported())}
+           "from_email": "no-reply@example.test", "from_name": "",
+           **email_send.opened_relay_password(_unsupported(), ROW)}
     msg = email_send.build_message(cfg, to_addr="a@example.test", subject="s", text_body="b")
     with pytest.raises(email_send.EmailSendError) as refused:
         getattr(email_send, send)(cfg, msg if send == "smtp_send" else [msg])
@@ -451,12 +519,12 @@ def test_a_mail_relay_password_whose_encryption_is_not_available_is_no_password(
 
     monkeypatch.setattr(smtplib, "SMTP", no_connection)
     monkeypatch.setattr(smtplib, "SMTP_SSL", no_connection)
-    unavailable = email_send.opened_relay_password(VECTORS[0]["sealed"])
+    unavailable = email_send.opened_relay_password(VECTORS[0]["sealed"], ROW)
     assert unavailable["smtp_password"] == "" and "not available" in unavailable[email_send.PASSWORD_REFUSED]
     assert "dvss" not in unavailable[email_send.PASSWORD_REFUSED]
     token = Fernet(KEY.encode()).encrypt(b"fernet").decode()
-    assert email_send.opened_relay_password(token) == {"smtp_password": "fernet"}
-    assert email_send.opened_relay_password("legacy-pw") == {"smtp_password": "legacy-pw"}
+    assert email_send.opened_relay_password(token, ROW) == {"smtp_password": "fernet"}
+    assert email_send.opened_relay_password("legacy-pw", ROW) == {"smtp_password": "legacy-pw"}
     cfg = {"smtp_server": "relay.example.test", "smtp_port": 587, "smtp_username": "svc",
            "from_email": "no-reply@example.test", "from_name": "", **unavailable}
     msg = email_send.build_message(cfg, to_addr="a@example.test", subject="s", text_body="b")
@@ -492,6 +560,9 @@ def test_earlier_mail_settings_whose_password_does_not_open_are_not_imported(mon
     assert email_send.seed_default_profile(_Db()) is True and added[0].smtp_password == "legacy-pw"
 
 
+CANARY_ROW = "encryption_key_canary"
+
+
 class _CanaryDb:
     def __init__(self, ct):
         self.row = SimpleNamespace(value={"ct": ct, "v": 1})
@@ -508,17 +579,17 @@ class _CanaryDb:
 
 def test_the_key_canary_opens_in_this_format(monkeypatch):
     _hold(monkeypatch)
-    canary = ref.seal(KEY, 1, "key-canary", key_canary._CANARY_PLAINTEXT.decode("ascii"), bytes(12))
+    canary = ref.seal(KEY, 1, "key-canary", key_canary._CANARY_PLAINTEXT.decode("ascii"), bytes(12), CANARY_ROW)
     assert key_canary.verify_or_seed_key_canary(_CanaryDb(canary)) == "ok"
-    other = ref.seal(KEY, 1, "key-canary", "something else", bytes(12))
+    other = ref.seal(KEY, 1, "key-canary", "something else", bytes(12), CANARY_ROW)
     with pytest.raises(key_canary.EncryptionKeyMismatch):
         key_canary.verify_or_seed_key_canary(_CanaryDb(other))
 
 
 def test_the_key_canary_says_update_when_unsupported_and_wrong_key_when_invalid(monkeypatch):
     _hold(monkeypatch)
-    canary = ref.seal(KEY, 1, "key-canary", key_canary._CANARY_PLAINTEXT.decode("ascii"), bytes(12))
-    later = ref.seal(KEY, 2, "key-canary", key_canary._CANARY_PLAINTEXT.decode("ascii"), bytes(12))
+    canary = ref.seal(KEY, 1, "key-canary", key_canary._CANARY_PLAINTEXT.decode("ascii"), bytes(12), CANARY_ROW)
+    later = ref.seal(KEY, 2, "key-canary", key_canary._CANARY_PLAINTEXT.decode("ascii"), bytes(12), CANARY_ROW)
     with pytest.raises(key_canary.EncryptionKeyCanaryUnsupported) as unsupported:
         key_canary.verify_or_seed_key_canary(_CanaryDb(later))
     assert "update DockVault" in str(unsupported.value) and "does not decrypt" not in str(unsupported.value)
@@ -526,7 +597,10 @@ def test_the_key_canary_says_update_when_unsupported_and_wrong_key_when_invalid(
     with pytest.raises(key_canary.EncryptionKeyCanaryUnsupported):
         key_canary.verify_or_seed_key_canary(_CanaryDb("dvss2:k1:AAAA"))
     changed = canary[:-2] + ("A" if canary[-2] != "A" else "B") + canary[-1]
-    for invalid in (ref.seal(KEY, 1, "mail-relay-password", "x", bytes(12)), changed, "dvss1:k1:!"):
+    # Another purpose, another row, a changed byte, and a malformed value.
+    elsewhere = ref.seal(KEY, 1, "key-canary", key_canary._CANARY_PLAINTEXT.decode("ascii"), bytes(12), "global")
+    for invalid in (ref.seal(KEY, 1, "mail-relay-password", "x", bytes(12), CANARY_ROW), elsewhere, changed,
+                    "dvss1:k1:!"):
         with pytest.raises(key_canary.EncryptionKeyMismatch) as mismatch:
             key_canary.verify_or_seed_key_canary(_CanaryDb(invalid))
         assert "does not decrypt" in str(mismatch.value)
@@ -589,7 +663,7 @@ def test_a_planted_plaintext_seed_does_not_pass_the_second_factor(monkeypatch):
     _hold(monkeypatch)
     seed = "JBSWY3DPEHPK3PXP"
     user = SimpleNamespace(id="user")
-    enrolment = SimpleNamespace(method="totp", secret_enc=seed)
+    enrolment = SimpleNamespace(id=ROW, method="totp", secret_enc=seed)
     monkeypatch.setattr(second_factor, "_active_enrollment", lambda db, u: enrolment)
     assert second_factor._verify_totp(_ClaimsTheStep(), user, _code_now(seed)) is False
     enrolment.secret_enc = security.encrypt_secret(seed)
@@ -614,6 +688,6 @@ def test_the_mail_relay_password_still_takes_what_it_took(monkeypatch):
     """Legacy plaintext, a Fernet token and an empty value answer as before the strict readers came."""
     _hold(monkeypatch)
     for legacy in ("legacy-pw", "correct horse battery staple", "user:pass", "gAAAAAnot-a-token"):
-        assert email_send.opened_relay_password(legacy) == {"smtp_password": legacy}
-    assert email_send.opened_relay_password(security.encrypt_secret("sealed")) == {"smtp_password": "sealed"}
-    assert email_send.opened_relay_password("") == {"smtp_password": ""}
+        assert email_send.opened_relay_password(legacy, ROW) == {"smtp_password": legacy}
+    assert email_send.opened_relay_password(security.encrypt_secret("sealed"), ROW) == {"smtp_password": "sealed"}
+    assert email_send.opened_relay_password("", ROW) == {"smtp_password": ""}

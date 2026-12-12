@@ -78,8 +78,9 @@ _PASSWORD_UNAVAILABLE = ("The stored SMTP password cannot be opened: the encrypt
                          "available on this server. Enter the password again.")
 
 
-def opened_relay_password(stored) -> dict:
-    """The send configuration's password fields for a stored mail relay password: ``{"smtp_password": <opened>}``,
+def opened_relay_password(stored, row: str) -> dict:
+    """The send configuration's password fields for a mail relay password stored in ``row`` (a profile's id, or
+    the earlier mail settings' row, settings_store.GLOBAL): ``{"smtp_password": <opened>}``,
     or an empty password with the reason it was not opened under PASSWORD_REFUSED. decrypt_secret returns a
     legacy plaintext value unchanged. A value whose encryption this server cannot run (its provider failed its
     self-test) is not opened either: never used as the password, and never an unhandled error."""
@@ -87,7 +88,7 @@ def opened_relay_password(stored) -> dict:
     from app.core.security import (SealedSecretRefused, SealedSecretUnsupported, SecretPurpose,
                                    decrypt_secret)
     try:
-        return {"smtp_password": decrypt_secret(stored or "", SecretPurpose.MAIL_RELAY_PASSWORD)}
+        return {"smtp_password": decrypt_secret(stored or "", SecretPurpose.MAIL_RELAY_PASSWORD, row=row)}
     except SealedSecretUnsupported:
         return {"smtp_password": "", PASSWORD_REFUSED: _PASSWORD_UNSUPPORTED}
     except SealedSecretRefused:
@@ -109,7 +110,7 @@ def _profile_to_cfg(p) -> dict:
         "smtp_server": p.smtp_server or "",
         "smtp_port": p.smtp_port or 587,
         "smtp_username": p.smtp_username or "",
-        **opened_relay_password(p.smtp_password),
+        **opened_relay_password(p.smtp_password, str(p.id)),
         "from_email": p.from_email or "",
         "from_name": p.from_name or "",
         "smtp_allow_insecure_tls": bool(getattr(p, "smtp_allow_insecure_tls", False)),
@@ -123,7 +124,7 @@ def _legacy_cfg(db: Session) -> dict:
         "smtp_server": cfg.get("smtp_server") or "",
         "smtp_port": cfg.get("smtp_port") or 587,
         "smtp_username": cfg.get("smtp_username") or "",
-        **opened_relay_password(cfg.get("smtp_password")),
+        **opened_relay_password(cfg.get("smtp_password"), settings_store.GLOBAL),
         "from_email": cfg.get("from_email") or "",
         "from_name": cfg.get("from_name") or "",
     }

@@ -48,8 +48,31 @@ def _nonce(byte: int) -> bytes:
     return bytes([byte]) * 12
 
 
+def _uuid(n: int) -> str:
+    """A fixed row identifier in the canonical text of a UUID (version 4, variant 1), for the vectors only."""
+    return f"00000000-0000-4000-8000-{n:012x}"
+
+
+# The row of each vector; the ID token binds none.
+ROWS = {
+    "example": _uuid(1),
+    "second-factor seed": _uuid(2),
+    "key canary": "encryption_key_canary",
+    "provider client secret": _uuid(4),
+    "registration challenge key": _uuid(6),
+    "key-update challenge key": _uuid(7),
+    "key-proof challenge key": _uuid(8),
+    "text beyond ASCII": _uuid(9),
+    "the shortest secret": _uuid(10),
+    "key version 2": _uuid(11),
+    "key version 2, same key text": _uuid(12),
+    "the highest key version": _uuid(13),
+    "the earlier mail settings": "global",
+}
+OTHER_ROW = _uuid(255)
+
 # The values that open: (name, deployment key, key version, purpose, nonce, plaintext). The plaintext of the last
-# is written as a repeat.
+# is written as a repeat. The row of each is in ROWS.
 OPENING = (
     ("example", KEY, 1, "mail-relay-password", bytes(range(12)), "DOCKVAULT-TEST-ONLY-SMTP"),
     ("second-factor seed", KEY, 1, "second-factor-seed", _nonce(0x10), "JBSWY3DPEHPK3PXP"),
@@ -67,21 +90,25 @@ OPENING = (
     ("key version 2", OTHER_KEY, 2, "mail-relay-password", _nonce(0xa0), "DOCKVAULT-TEST-ONLY-SMTP"),
     ("key version 2, same key text", KEY, 2, "mail-relay-password", _nonce(0xb0), "DOCKVAULT-TEST-ONLY-SMTP"),
     ("the highest key version", KEY, 65535, "mail-relay-password", _nonce(0xc0), "DOCKVAULT-TEST-ONLY-SMTP"),
+    ("the earlier mail settings", KEY, 1, "mail-relay-password", _nonce(0xd0), "DOCKVAULT-TEST-ONLY-SMTP"),
 )
 LONGEST = ("the longest secret", KEY, 1, "sso-id-token", _nonce(0xee), ("x", 65536))
 
 
 def _opening_case(ref, name, key, version, purpose, nonce, plaintext) -> dict:
-    case = {"name": name, "deployment_key": key, "key_version": version, "purpose": purpose,
-            "nonce_hex": nonce.hex()}
+    row = ROWS.get(name)
+    case = {"name": name, "deployment_key": key, "key_version": version, "purpose": purpose}
+    if row is not None:
+        case["row"] = row
+    case["nonce_hex"] = nonce.hex()
     if isinstance(plaintext, tuple):
         case["plaintext_repeat"] = {"text": plaintext[0], "count": plaintext[1]}
         text = plaintext[0] * plaintext[1]
     else:
         case["plaintext"] = text = plaintext
     case["derived_key_hex"] = ref.derive_key(key, version).hex()
-    case["aad"] = ref.associated_data(version, purpose).decode("ascii")
-    sealed = ref.seal(key, version, purpose, text, nonce)
+    case["aad"] = ref.associated_data(version, purpose, row).decode("ascii")
+    sealed = ref.seal(key, version, purpose, text, nonce, row)
     if isinstance(plaintext, tuple):
         case["sealed_length"] = len(sealed)
         case["sealed_sha256"] = hashlib.sha256(sealed.encode("ascii")).hexdigest()
@@ -94,9 +121,10 @@ def opening_cases(ref) -> list:
     return [_opening_case(ref, *row) for row in (*OPENING, LONGEST)]
 
 
-def _raw_seal(ref, key, version, purpose, nonce, data: bytes) -> str:
-    """A seal of bytes the reference's writer refuses to seal (nothing, or bytes that are not UTF-8)."""
-    sealed = AESGCM(ref.derive_key(key, version)).encrypt(nonce, data, ref.associated_data(version, purpose))
+def _raw_seal(ref, key, version, nonce, data: bytes, aad: bytes) -> str:
+    """A seal the reference's writer refuses to make: of nothing, of bytes that are not UTF-8, or with other
+    associated data."""
+    sealed = AESGCM(ref.derive_key(key, version)).encrypt(nonce, data, aad)
     return ref.header(version) + ref.b64url(nonce + sealed)
 
 
@@ -115,12 +143,17 @@ def refusal_cases(ref, opening: list) -> list:
     by_name = {c["name"]: c for c in opening}
     example = by_name["example"]["sealed"]
     purpose = by_name["example"]["purpose"]
+    row = by_name["example"]["row"]
+    aad = ref.associated_data(1, purpose, row)
     header = ref.header(1)
     body = example[len(header):]
     raw = _body_bytes(ref, example)
 
-    def case(name, text, outcome, step=None, case_purpose=purpose, **extra):
-        out = {"name": name, "purpose": case_purpose, "text": text, "outcome": outcome}
+    def case(name, text, outcome, step=None, case_purpose=purpose, case_row=row, **extra):
+        out = {"name": name, "purpose": case_purpose}
+        if ref.binds_row(case_purpose):
+            out["row"] = case_row
+        out.update({"text": text, "outcome": outcome})
         if step is not None:
             out["step"] = step
         out.update(extra)
@@ -136,25 +169,34 @@ def refusal_cases(ref, opening: list) -> list:
         case("format version 1 written as 01", "dvss01:" + example[len("dvss1:"):], "unsupported",
              "format-version"),
         case("a key version this reader does not hold", by_name["key version 2"]["sealed"], "unsupported",
-             "key-version"),
+             "key-version", case_row=by_name["key version 2"]["row"]),
         case("the highest key version, not held", by_name["the highest key version"]["sealed"], "unsupported",
-             "key-version"),
+             "key-version", case_row=by_name["the highest key version"]["row"]),
         case("a changed nonce byte", header + ref.b64url(_changed(raw, 0)), "invalid", "authentication"),
         case("a changed ciphertext byte", header + ref.b64url(_changed(raw, ref.NONCE_BYTES)), "invalid",
              "authentication"),
         case("a changed tag byte", header + ref.b64url(_changed(raw, len(raw) - 1)), "invalid", "authentication"),
         case("sealed for another purpose", example, "invalid", "authentication", case_purpose="sso-client-secret"),
         case("sealed for the ID token, read as the client secret", by_name["provider ID token"]["sealed"],
-             "invalid", "authentication", case_purpose="sso-client-secret"),
-        case("a key version 2 body relabelled as key version 1", relabelled(by_name["key version 2"]["sealed"]),
+             "invalid", "authentication", case_purpose="sso-client-secret",
+             case_row=by_name["provider client secret"]["row"]),
+        case("sealed for another row of the same purpose", example, "invalid", "authentication",
+             case_row=OTHER_ROW),
+        case("sealed for the earlier mail settings, read as a profile's",
+             by_name["the earlier mail settings"]["sealed"], "invalid", "authentication"),
+        case("sealed without its row", _raw_seal(ref, KEY, 1, bytes(range(12)), b"DOCKVAULT-TEST-ONLY-SMTP",
+                                                 (header + purpose).encode("ascii")),
              "invalid", "authentication"),
+        case("a key version 2 body relabelled as key version 1", relabelled(by_name["key version 2"]["sealed"]),
+             "invalid", "authentication", case_row=by_name["key version 2"]["row"]),
         case("the same key text under key version 2, relabelled as 1",
-             relabelled(by_name["key version 2, same key text"]["sealed"]), "invalid", "authentication"),
-        case("a seal of nothing", _raw_seal(ref, KEY, 1, purpose, bytes(12), b""), "invalid", "body-length"),
+             relabelled(by_name["key version 2, same key text"]["sealed"]), "invalid", "authentication",
+             case_row=by_name["key version 2, same key text"]["row"]),
+        case("a seal of nothing", _raw_seal(ref, KEY, 1, bytes(12), b"", aad), "invalid", "body-length"),
         case("the body cut by one byte", header + ref.b64url(raw[:-1]), "invalid", "authentication"),
         case("the body cut to nonce and tag length less one",
              header + ref.b64url(raw[:ref.NONCE_BYTES + ref.TAG_BYTES - 1]), "invalid", "body-length"),
-        case("opens to bytes that are not UTF-8", _raw_seal(ref, KEY, 1, purpose, _nonce(0x5a), b"\xff\xfe"),
+        case("opens to bytes that are not UTF-8", _raw_seal(ref, KEY, 1, _nonce(0x5a), b"\xff\xfe", aad),
              "invalid", "text"),
         case("the body cut by one character", example[:-1], "invalid", "body-encoding"),
         case("padding written", example + "==", "invalid", "body-encoding"),
@@ -178,11 +220,13 @@ def refusal_cases(ref, opening: list) -> list:
              fernet_plaintext="DV-TEST-FERNET"),
         case("legacy plaintext", "DOCKVAULT-TEST-ONLY-LEGACY", "other"),
         case("a Fernet token for a purpose whose older readings are retired", fernet.decode("ascii"), "invalid",
-             ref.RETIRED_STEP, case_purpose="sso-client-secret", retired=["sso-client-secret"]),
+             ref.RETIRED_STEP, case_purpose="sso-client-secret", case_row=by_name["provider client secret"]["row"],
+             retired=["sso-client-secret"]),
         case("legacy plaintext for a purpose whose older readings are retired", "DOCKVAULT-TEST-ONLY-LEGACY",
              "invalid", ref.RETIRED_STEP, retired=["mail-relay-password"]),
         case("a Fernet token where only another purpose is retired", fernet.decode("ascii"), "other",
-             case_purpose="sso-client-secret", retired=["mail-relay-password", "second-factor-seed"]),
+             case_purpose="sso-client-secret", case_row=by_name["provider client secret"]["row"],
+             retired=["mail-relay-password", "second-factor-seed"]),
         case("the family name alone", "dvss", "other"),
         case("no colon after the format version", "dvss1", "other"),
         case("no format version", "dvss:k1:" + body, "other"),
@@ -191,10 +235,10 @@ def refusal_cases(ref, opening: list) -> list:
         case("a digit of another script", "dvss١:k1:" + body, "other"),
     ]
     longest_header = len(ref.header(1))
-    cases.append({"name": "one character longer than the format allows", "purpose": purpose,
+    cases.append({"name": "one character longer than the format allows", "purpose": purpose, "row": row,
                   "text_repeat": {"prefix": header, "text": "A", "count": ref.max_sealed_chars() - longest_header + 1},
                   "outcome": "invalid", "step": "too-long"})
-    cases.append({"name": "the longest body the format allows, not a seal", "purpose": purpose,
+    cases.append({"name": "the longest body the format allows, not a seal", "purpose": purpose, "row": row,
                   "text_repeat": {"prefix": header, "text": "A", "count": ref.body_chars(ref.MAX_PLAINTEXT_BYTES)},
                   "outcome": "invalid", "step": "authentication"})
     return cases

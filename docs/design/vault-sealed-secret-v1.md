@@ -451,13 +451,14 @@ deployment key is not a secret and must never be used by a deployment.
 deployment key                   AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=
 key version                      1
 purpose                          mail-relay-password
+row                              00000000-0000-4000-8000-000000000001
 nonce (hex)                      000102030405060708090a0b
 plaintext                        DOCKVAULT-TEST-ONLY-SMTP
 HKDF salt                        dockvault-sealed-secret-v1
 HKDF info                        dockvault-sealed-secret-key:1
 key (hex)                        0648ad0f7c14d7db2ce49cfcfcf22dc64a24d93ce8757c810d8843b62d1a1e03
-associated data                  dvss1:k1:mail-relay-password
-sealed                           dvss1:k1:AAECAwQFBgcICQoL56ICC-6JAxXw0F11DdusAdKgKYUMANS_N9PtuXlGfcagh8byrOsyjg
+associated data                  dvss1:k1:mail-relay-password:00000000-0000-4000-8000-000000000001
+sealed                           dvss1:k1:AAECAwQFBgcICQoL56ICC-6JAxXw0F11DdusAdKgKYUMANS_iRhQtIgMwL9ROwHVwzewsg
 ```
 
 ## 14. Vectors

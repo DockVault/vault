@@ -183,7 +183,7 @@ def provider_config(row) -> oc.ProviderConfig:
     secret = ""
     if row.client_secret_enc:
         try:
-            secret = decrypt_secret_strict(row.client_secret_enc, SecretPurpose.SSO_CLIENT_SECRET)
+            secret = decrypt_secret_strict(row.client_secret_enc, SecretPurpose.SSO_CLIENT_SECRET, row=str(row.id))
         except Exception as exc:  # noqa: BLE001 -- a secret the key cannot open is a provider error, not a 500
             raise Refusal(oc.PROVIDER_ERROR, f"client secret unreadable: {type(exc).__name__}") from exc
     return oc.ProviderConfig(

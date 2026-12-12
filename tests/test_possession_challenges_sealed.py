@@ -133,7 +133,8 @@ def test_a_registration_challenge_is_stored_sealed_and_answers(world):
     out = run_coroutine(REGISTER_CHALLENGE(current_user=user, db=s))
     row = s.query(ECCRegistrationChallenge).one()
     assert "BEGIN" not in row.server_private_key
-    assert decrypt_secret_strict(row.server_private_key, SecretPurpose.REGISTRATION_CHALLENGE_KEY).startswith(
+    assert decrypt_secret_strict(row.server_private_key, SecretPurpose.REGISTRATION_CHALLENGE_KEY,
+                                 row=str(row.id)).startswith(
         "-----BEGIN PRIVATE KEY-----")
     mac = _registration_mac(key, out["server_ephemeral_public_key"], out["nonce"], _pem(key))
     E._verify_registration_pop(s, user, _register_request(key, out["challenge_id"], mac))
@@ -174,7 +175,8 @@ def test_an_envelope_replacement_challenge_is_stored_sealed_and_answers(world):
     row = s.query(ECCKeyUpdateChallenge).one()
     assert "BEGIN" not in row.server_private_key
     challenge = dict(out, server_private_pem=decrypt_secret_strict(row.server_private_key,
-                                                                   SecretPurpose.KEY_UPDATE_CHALLENGE_KEY))
+                                                                   SecretPurpose.KEY_UPDATE_CHALLENGE_KEY,
+                                                                   row=str(row.id)))
     result = run_coroutine(UPDATE(request=_update_request(world, user, key, challenge), current_user=user, db=s))
     assert result["ok"] is True
     assert s.query(UserKeyPair).filter(UserKeyPair.user_id == user.id).one().encrypted_private_key == "new-envelope"
@@ -214,7 +216,8 @@ def test_every_write_of_either_table_seals_its_key():
         assert "server_private_key=encrypt_secret(priv_pem)" in call, call
     # Each opens its key for the purpose of its own table, so one table's key does not open as the other's.
     for purpose in ("REGISTRATION_CHALLENGE_KEY", "KEY_UPDATE_CHALLENGE_KEY"):
-        assert ROUTER.count(f"server_priv = _unseal_pop_challenge_key(sealed, SecretPurpose.{purpose})") == 1
+        assert ROUTER.count(f"server_priv = _unseal_pop_challenge_key(sealed, SecretPurpose.{purpose}, "
+                            "challenge_row)") == 1
     assert ROUTER.count("_unseal_pop_challenge_key(") == 3
 
 

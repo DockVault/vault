@@ -148,7 +148,7 @@ def _verify_totp(db, user, code: str) -> bool:
         return False
     try:
         # Strict: a seed this server did not seal (planted as plaintext) is refused, never used as the seed.
-        seed = decrypt_secret_strict(enr.secret_enc, SecretPurpose.SECOND_FACTOR_SEED)
+        seed = decrypt_secret_strict(enr.secret_enc, SecretPurpose.SECOND_FACTOR_SEED, row=str(enr.id))
     except Exception:      # noqa: BLE001 - a corrupt/undecryptable seed is a failed verify, never a 500
         return False
     step = matching_totp_step(seed, code)

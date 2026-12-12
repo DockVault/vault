@@ -8,8 +8,8 @@ will carry is held to the same vectors.
 The key derivation runs on the standard library's ``hmac`` (RFC 5869 written out), so it is a second implementation
 beside the HKDF the server uses; AES-256-GCM comes from pyca's ``cryptography``.
 
-Every name here follows the document's sections: the text layout (3), the key (4), the associated data (5), the
-nonce (6), the sizes (7) and the reading order (8).
+Every name here follows the document's sections: the purposes and their rows (2), the text layout (3), the key
+(4), the associated data (5), the nonce (6), the sizes (7) and the reading order (8).
 """
 
 from __future__ import annotations
@@ -57,6 +57,9 @@ PURPOSES = (
     "key-update-challenge-key",
     "key-proof-challenge-key",
 )
+# 2 and 5. The purposes that bind no row: the ID token moves verbatim between rows. Every other purpose binds the
+# row identifier of its place.
+UNBOUND_PURPOSES = ("sso-id-token",)
 
 # 8. What a stored value is to the reader, before it is opened; then the steps that read a value of this family,
 # in order, and the two refusals.
@@ -80,6 +83,7 @@ RETIRED_STEP = "retired"
 _FAMILY = re.compile(r"dvss([0-9]+):")
 _KEY_VERSION = re.compile(r"k([1-9][0-9]{0,4}):")
 PURPOSE_GRAMMAR = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+ROW_GRAMMAR = re.compile(r"[a-z0-9_-]{1,64}")
 _BODY = re.compile(r"[A-Za-z0-9_-]+")
 
 
@@ -143,6 +147,23 @@ def _purpose(purpose: str) -> str:
     return purpose
 
 
+def binds_row(purpose: str) -> bool:
+    """Whether the associated data of ``purpose`` carries the row identifier of the place (section 5)."""
+    return _purpose(purpose) not in UNBOUND_PURPOSES
+
+
+def _row(purpose: str, row) -> Optional[str]:
+    """The row a value of ``purpose`` is bound to: a row identifier written as section 5 says for a purpose that
+    binds one, and None for one that does not. Anything else is the caller's mistake, refused before any reading."""
+    if not binds_row(purpose):
+        if row is not None:
+            raise TypeError(f"{purpose!r} binds no row")
+        return None
+    if not isinstance(row, str) or not ROW_GRAMMAR.fullmatch(row):
+        raise TypeError(f"{purpose!r} is bound to a row: 1 to 64 lowercase letters, digits, hyphens or underscores")
+    return row
+
+
 def header(key_version: int) -> str:
     """The text before the body: the label, the key-version field and its colon."""
     return f"{LABEL}{KEY_VERSION_MARK}{_key_version(key_version)}:"
@@ -160,9 +181,12 @@ def derive_key(deployment_key: str, key_version: int) -> bytes:
                        length=KEY_BYTES)
 
 
-def associated_data(key_version: int, purpose: str) -> bytes:
-    """The header exactly as written, then the purpose, as ASCII."""
-    return (header(key_version) + _purpose(purpose)).encode("ascii")
+def associated_data(key_version: int, purpose: str, row: Optional[str] = None) -> bytes:
+    """The header exactly as written, then the purpose, then a colon and the row for a purpose that binds one, as
+    ASCII."""
+    row = _row(purpose, row)
+    tail = "" if row is None else ":" + row
+    return (header(key_version) + purpose + tail).encode("ascii")
 
 
 def body_bytes(plaintext_bytes: int) -> int:
@@ -180,9 +204,11 @@ def max_sealed_chars() -> int:
     return len(header(MAX_KEY_VERSION)) + body_chars(MAX_PLAINTEXT_BYTES)
 
 
-def seal(deployment_key: str, key_version: int, purpose: str, plaintext: str, nonce: bytes) -> str:
-    """Seal ``plaintext`` (text, sealed as its UTF-8 bytes) under the given nonce. Test-only: a writer draws the
-    nonce at random for every seal."""
+def seal(deployment_key: str, key_version: int, purpose: str, plaintext: str, nonce: bytes,
+         row: Optional[str] = None) -> str:
+    """Seal ``plaintext`` (text, sealed as its UTF-8 bytes) for ``purpose`` and, where it binds one, ``row``,
+    under the given nonce. Test-only: a writer draws the nonce at random for every seal."""
+    _row(purpose, row)
     if not isinstance(plaintext, str):
         raise TypeError("a sealed secret is text")
     data = plaintext.encode("utf-8")
@@ -191,7 +217,7 @@ def seal(deployment_key: str, key_version: int, purpose: str, plaintext: str, no
     if not isinstance(nonce, bytes) or len(nonce) != NONCE_BYTES:
         raise ValueError(f"the nonce is {NONCE_BYTES} bytes")
     sealed = AESGCM(derive_key(deployment_key, key_version)).encrypt(
-        nonce, data, associated_data(key_version, purpose))
+        nonce, data, associated_data(key_version, purpose, row))
     return header(key_version) + b64url(nonce + sealed)
 
 
@@ -215,12 +241,13 @@ def older_reading(purpose: str, value, retired=()) -> None:
         raise Invalid(RETIRED_STEP, "the older readings of this purpose are retired")
 
 
-def open_sealed(keys: dict, purpose: str, value: str) -> str:
-    """Open a value of this family for ``purpose``, with ``keys`` the deployment key of each key version held.
+def open_sealed(keys: dict, purpose: str, value: str, row: Optional[str] = None) -> str:
+    """Open a value of this family for ``purpose`` and, where it binds one, the ``row`` of the place it is read
+    from, with ``keys`` the deployment key of each key version held.
 
     Raises Unsupported or Invalid, each with the step of the document's section 8 that refused. A value that is
     not of this family raises ValueError: the caller asks ``classify`` first."""
-    _purpose(purpose)
+    _row(purpose, row)
     family: Optional[re.Match] = _FAMILY.match(value) if isinstance(value, str) else None
     if family is None:
         raise ValueError("not a value of this format")
@@ -240,7 +267,7 @@ def open_sealed(keys: dict, purpose: str, value: str) -> str:
         raise Invalid("body-length", "the body is shorter or longer than the format allows")
     try:
         data = AESGCM(derive_key(keys[key_version], key_version)).decrypt(
-            raw[:NONCE_BYTES], raw[NONCE_BYTES:], associated_data(key_version, purpose))
+            raw[:NONCE_BYTES], raw[NONCE_BYTES:], associated_data(key_version, purpose, row))
     except InvalidTag:
         raise Invalid("authentication", "does not open under this key version for this purpose") from None
     try:

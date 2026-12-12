@@ -230,7 +230,7 @@ def test_a_value_of_the_new_format_that_does_not_open_is_refused_not_used(policy
     assert "A value of that format that does not open is refused, never used as the secret" in _flat(policy)
     for reader in (security.decrypt_secret, security.decrypt_secret_strict):
         with pytest.raises(security.SealedSecretRefused):
-            reader("dvss1:k1:" + "A" * 40, security.SecretPurpose.MAIL_RELAY_PASSWORD)
+            reader("dvss1:k1:" + "A" * 40, security.SecretPurpose.MAIL_RELAY_PASSWORD, row="global")
 
 
 # --- traffic ------------------------------------------------------------------------------------------------
