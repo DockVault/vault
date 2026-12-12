@@ -74,8 +74,9 @@ PASSWORD_REFUSED = "smtp_password_refused"
 _PASSWORD_UNSUPPORTED = ("The stored SMTP password was saved by a newer release of DockVault, or under a key this "
                          "server does not hold. Update DockVault, or enter the password again.")
 _PASSWORD_INVALID = "The stored SMTP password cannot be opened. Enter the password again."
+# A failed self-test is for the operator to see: the server log names, at start, the provider that failed.
 _PASSWORD_UNAVAILABLE = ("The stored SMTP password cannot be opened: the encryption it was saved with is not "
-                         "available on this server. Enter the password again.")
+                         "available on this server (see the server log). Enter the password again.")
 
 
 def opened_relay_password(stored, row: str) -> dict:

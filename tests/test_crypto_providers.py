@@ -253,6 +253,26 @@ def test_report_at_startup_says_what_passed_and_what_was_dropped(monkeypatch):
                         "what only it implements is refused")
 
 
+def test_the_start_names_a_dropped_aead_provider_and_nothing_of_a_key(monkeypatch):
+    """A stored mail password the server cannot open sends the operator to the server log: there, at start, is the
+    name of the AES-GCM provider whose self-test failed, and nothing of its keys, nonces or answers."""
+    aead = PycaAead()
+
+    def fail():
+        raise interfaces.SelfTestFailed(f"wrong answer under {kat.AES_256_GCM_AAD_KEY.hex()}")
+    aead.self_test = fail
+    monkeypatch.setattr(cp, "PROVIDERS", _pyca_set(aead=[aead]))
+    lines = []
+    cp.report_at_startup(log=lines.append)
+    dropped = [line for line in lines if "failed its self-test" in line]
+    assert dropped == ["⚠ The crypto provider pyca-aesgcm failed its self-test (SelfTestFailed) and is not used; "
+                       "what only it implements is refused"]
+    said = "\n".join(lines)
+    for secret in (kat.AES_256_GCM_AAD_KEY, kat.AES_256_GCM_KEY, kat.AES_256_GCM_AAD_SEALED):
+        assert secret.hex() not in said
+    assert "wrong answer" not in said
+
+
 def test_report_at_startup_never_raises(monkeypatch):
     monkeypatch.setattr(cp, "PROVIDERS", None)
     cp.report_at_startup(log=lambda line: None)

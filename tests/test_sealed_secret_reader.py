@@ -520,7 +520,9 @@ def test_a_mail_relay_password_whose_encryption_is_not_available_is_no_password(
     monkeypatch.setattr(smtplib, "SMTP", no_connection)
     monkeypatch.setattr(smtplib, "SMTP_SSL", no_connection)
     unavailable = email_send.opened_relay_password(VECTORS[0]["sealed"], ROW)
-    assert unavailable["smtp_password"] == "" and "not available" in unavailable[email_send.PASSWORD_REFUSED]
+    assert unavailable == {"smtp_password": "", email_send.PASSWORD_REFUSED: (
+        "The stored SMTP password cannot be opened: the encryption it was saved with is not available on this "
+        "server (see the server log). Enter the password again.")}
     assert "dvss" not in unavailable[email_send.PASSWORD_REFUSED]
     token = Fernet(KEY.encode()).encrypt(b"fernet").decode()
     assert email_send.opened_relay_password(token, ROW) == {"smtp_password": "fernet"}
