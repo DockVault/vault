@@ -25,7 +25,7 @@ def _js_function(name: str) -> str:
     return APP[start:APP.index("\n}\n", start) + 3]
 
 
-def _draw(role, *, ends_meanwhile=False, summary_refused=False):
+def _draw(role, *, ends_meanwhile=False, summary_refused=False, offered=True):
     node = shutil.which("node")
     assert node, "Node is required: the page's own code must not be skipped"
     code = r"""
@@ -35,6 +35,7 @@ global.document = { getElementById: (id) => (id in shown
 let authToken = 'token-of-the-person';
 const currentUser = { role: ROLE };
 function _dashboardSessionGone(who) { return !who || authToken !== who; }
+function tempCredsOfferedKnown() { return Promise.resolve(OFFERED); }
 const asked = [];
 async function apiRequest(path) {
     asked.push(path);
@@ -45,7 +46,7 @@ async function apiRequest(path) {
     throw Object.assign(new Error('not stubbed: ' + path), { status: 404 });
 }
 """.replace("ROLE", json.dumps(role)).replace("ENDS_MEANWHILE", json.dumps(ends_meanwhile)) \
-        .replace("SUMMARY_REFUSED", json.dumps(summary_refused)) \
+        .replace("SUMMARY_REFUSED", json.dumps(summary_refused)).replace("OFFERED", json.dumps(offered)) \
         + _js_function("loadDashboardCounts") + r"""
 loadDashboardCounts(authToken).then((went_on) => {
     console.log(JSON.stringify({ went_on, asked, shown }));
@@ -89,3 +90,11 @@ def test_an_administrator_the_summary_refuses_counts_their_own_credentials_and_n
     drawn = _draw("admin", summary_refused=True)
     assert drawn["asked"] == ["/dashboard/summary", "/temp-creds/list"]
     assert drawn["shown"] == {"dashboard-users-count": "-", "dashboard-temp-creds-count": "2"}
+
+
+def test_where_temporary_credentials_are_not_offered_none_are_counted_or_asked_for():
+    """A personal deployment offers none (GET /features): the card is hidden, and its list is not asked for."""
+    drawn = _draw("user", offered=False)
+    assert drawn["asked"] == []
+    assert drawn["shown"] == {"dashboard-users-count": "-", "dashboard-temp-creds-count": "-"}
+    assert drawn["went_on"] is True

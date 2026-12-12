@@ -1843,7 +1843,6 @@ PERSONAL_SKIPS = {
     "tests/test_ui_skin_switch.py::test_console_nav_sections_still_work": SECTIONS_AT_TWO_ADDRESSES,
     "tests/test_ui_temp_cred_modal.py::test_missing_vault_password_keeps_modal_open_with_inline_error":
         NO_TEMPORARY_CREDENTIALS,
-    "tests/test_ui_temp_cred_zk_policy.py::test_allow_requires_acknowledgment_before_mint": NO_TEMPORARY_CREDENTIALS,
     "tests/test_ui_temp_creds_sections.py": NO_TEMPORARY_CREDENTIALS,
     "tests/test_ui_temp_passcode_mint.py::test_generated_passcode_shown_once": NO_TEMPORARY_CREDENTIALS,
     "tests/test_ui_temp_passcode_mint.py::test_mixed_selection_omits_zk_from_passcode_payload":
@@ -1923,6 +1922,8 @@ PERSONAL_SKIPS = {
     "tests/test_api_second_factor_admin_routes.py::test_admin_user_manage_gates_user_routes": ACCOUNTS_FROM_HOST,
     "tests/test_api_second_factor_admin_routes.py::test_temp_credential_create_is_gated_when_opted_in":
         NO_TEMPORARY_CREDENTIALS,
+    # The page offers no way in to temporary credentials where they are not offered (services.temp_credentials).
+    "tests/test_ui_temp_cred_zk_policy.py": NO_TEMPORARY_CREDENTIALS,
 }
 
 
