@@ -74,12 +74,16 @@ PASSWORD_REFUSED = "smtp_password_refused"
 _PASSWORD_UNSUPPORTED = ("The stored SMTP password was saved by a newer release of DockVault, or under a key this "
                          "server does not hold. Update DockVault, or enter the password again.")
 _PASSWORD_INVALID = "The stored SMTP password cannot be opened. Enter the password again."
+_PASSWORD_UNAVAILABLE = ("The stored SMTP password cannot be opened: the encryption it was saved with is not "
+                         "available on this server. Enter the password again.")
 
 
 def opened_relay_password(stored) -> dict:
     """The send configuration's password fields for a stored mail relay password: ``{"smtp_password": <opened>}``,
     or an empty password with the reason it was not opened under PASSWORD_REFUSED. decrypt_secret returns a
-    legacy plaintext value unchanged."""
+    legacy plaintext value unchanged. A value whose encryption this server cannot run (its provider failed its
+    self-test) is not opened either: never used as the password, and never an unhandled error."""
+    from app.core.crypto_providers import ProviderError
     from app.core.security import (SealedSecretRefused, SealedSecretUnsupported, SecretPurpose,
                                    decrypt_secret)
     try:
@@ -88,6 +92,8 @@ def opened_relay_password(stored) -> dict:
         return {"smtp_password": "", PASSWORD_REFUSED: _PASSWORD_UNSUPPORTED}
     except SealedSecretRefused:
         return {"smtp_password": "", PASSWORD_REFUSED: _PASSWORD_INVALID}
+    except ProviderError:
+        return {"smtp_password": "", PASSWORD_REFUSED: _PASSWORD_UNAVAILABLE}
 
 
 def _refuse_unopened_password(cfg: dict) -> None:

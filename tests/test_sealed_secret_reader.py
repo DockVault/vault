@@ -289,15 +289,13 @@ def test_a_provider_that_cannot_open_is_never_a_fallthrough_to_plaintext(monkeyp
         assert type(refused) is SealedSecretInvalid and refused.step == "authentication"
 
 
-def test_with_the_aead_provider_dropped_nothing_of_the_format_opens(monkeypatch):
-    """A provider that failed its self-test is dropped; the format then refuses with the providers' own error,
-    never with the stored text, while Fernet tokens and legacy plaintext answer as before."""
+def _drop_the_aead_provider(monkeypatch) -> None:
+    """Run as a server whose AES-GCM provider failed its self-test and was dropped."""
     from app.core.crypto_providers import interfaces
     from app.core.crypto_providers.kem_dem import KemDemWrap
     from app.core.crypto_providers.provider_set import ProviderSet
     from app.core.crypto_providers.pyca import PycaAead, PycaKdf, PycaKem, PycaMac
 
-    _hold(monkeypatch)
     kem, kdf, aead = PycaKem(), PycaKdf(), PycaAead()
 
     def fail():
@@ -307,6 +305,15 @@ def test_with_the_aead_provider_dropped_nothing_of_the_format_opens(monkeypatch)
     dropped = ProviderSet(REGISTRY, kem=[kem], kdf=[kdf], mac=[PycaMac()], aead=[aead],
                           wrap=[KemDemWrap(kem, kdf, aead)])
     monkeypatch.setattr(crypto_providers, "PROVIDERS", dropped)
+
+
+def test_with_the_aead_provider_dropped_nothing_of_the_format_opens(monkeypatch):
+    """A provider that failed its self-test is dropped; the format then refuses with the providers' own error,
+    never with the stored text, while Fernet tokens and legacy plaintext answer as before."""
+    from app.core.crypto_providers import interfaces
+
+    _hold(monkeypatch)
+    _drop_the_aead_provider(monkeypatch)
     case, token = VECTORS[0], Fernet(KEY.encode()).encrypt(b"fernet").decode()
     for reader in READERS:
         with pytest.raises(interfaces.UnsupportedSuite):
@@ -428,6 +435,32 @@ def test_a_send_with_a_password_that_did_not_open_is_refused_before_connecting(m
     with pytest.raises(email_send.EmailSendError) as refused:
         getattr(email_send, send)(cfg, msg if send == "smtp_send" else [msg])
     assert refused.value.category == "config" and "Update DockVault" in refused.value.message
+
+
+def test_a_mail_relay_password_whose_encryption_is_not_available_is_no_password(monkeypatch):
+    """With the AES-GCM provider dropped, a stored password of the format is not opened: the send configuration
+    carries no password and says why, and a send through it is refused as a configuration error before anything
+    connects. A Fernet token and a legacy plaintext password still open."""
+    _hold(monkeypatch)
+    _drop_the_aead_provider(monkeypatch)
+
+    def no_connection(*args, **kwargs):
+        raise AssertionError("connected with a password that did not open")
+
+    monkeypatch.setattr(smtplib, "SMTP", no_connection)
+    monkeypatch.setattr(smtplib, "SMTP_SSL", no_connection)
+    unavailable = email_send.opened_relay_password(VECTORS[0]["sealed"])
+    assert unavailable["smtp_password"] == "" and "not available" in unavailable[email_send.PASSWORD_REFUSED]
+    assert "dvss" not in unavailable[email_send.PASSWORD_REFUSED]
+    token = Fernet(KEY.encode()).encrypt(b"fernet").decode()
+    assert email_send.opened_relay_password(token) == {"smtp_password": "fernet"}
+    assert email_send.opened_relay_password("legacy-pw") == {"smtp_password": "legacy-pw"}
+    cfg = {"smtp_server": "relay.example.test", "smtp_port": 587, "smtp_username": "svc",
+           "from_email": "no-reply@example.test", "from_name": "", **unavailable}
+    msg = email_send.build_message(cfg, to_addr="a@example.test", subject="s", text_body="b")
+    with pytest.raises(email_send.EmailSendError) as refused:
+        email_send.smtp_send(cfg, msg)
+    assert refused.value.category == "config" and refused.value.message == unavailable[email_send.PASSWORD_REFUSED]
 
 
 def test_earlier_mail_settings_whose_password_does_not_open_are_not_imported(monkeypatch):

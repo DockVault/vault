@@ -277,6 +277,8 @@ them, `decrypt_secret` included. What each caller does with one:
   refused as a configuration error before anything connects, with "update DockVault, or enter the password
   again" for unsupported and "enter the password again" for invalid. A test send with a newly typed password
   uses that one. Earlier mail settings whose password does not open are not imported into a first profile.
+  A value of the format that this server cannot open because its AES-256-GCM provider failed its self-test is
+  treated the same way, with a reason that says the encryption is not available.
 - **Second-factor seed.** Confirming the enrolment answers that it is corrupt; a code checked against it does
   not match.
 - **Key canary.** Unsupported stops the start with `EncryptionKeyCanaryUnsupported`, which says to update
