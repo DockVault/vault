@@ -136,8 +136,11 @@ dropped:
 ## 6. A second provider checks the first
 
 With a shadow, the set's `cross_check` says how often the shadow checks the primary: `always` (the
-default), `sample` (one operation in `sample_every`) or `off`. A check runs the operation on both and
-needs the same answer, or a refusal from both:
+default), `sample` (each operation with a chance of one in `sample_every`, drawn from the operating system's
+random source, so a caller who counts operations cannot place one between two checks) or `off`. A check runs
+the operation on both and needs the same answer, or the same refusal from both: two refusals of different
+kinds (one provider says the ciphertext does not open, the other that the key is not a key) are a
+disagreement, not an agreement:
 
 - decapsulating, opening a wrap or a ciphertext, deriving a key, computing a MAC, reading or writing a
   key: both run, and the answers must be equal;
