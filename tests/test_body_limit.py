@@ -305,7 +305,7 @@ def test_a_token_that_is_no_live_session_is_answered_401_before_its_body_is_read
     detail = json.loads(text)["detail"]
     assert "sign in" in detail and "password" not in detail.lower(), detail   # app.js: 401 -> sign out
     assert app.response_headers[b"www-authenticate"] == b"Bearer"
-    assert app.response_headers[b"clear-site-data"] == b'"cache", "cookies", "storage"'
+    assert app.response_headers[b"clear-site-data"] == b'"cache", "storage"'   # never cookies: the whole domain
 
 
 def test_a_session_that_could_not_be_checked_is_answered_503_before_its_body_is_read():

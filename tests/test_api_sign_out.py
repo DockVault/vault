@@ -539,7 +539,7 @@ def test_api_logout_keeps_its_answer_for_its_callers(person):
     before = _sign_outs_recorded(person["id"])
     r = one.post("/api/logout")
     assert r.status_code == 200 and r.json() == {"message": "Logged out successfully", "session_invalidated": True}
-    assert r.headers.get("Clear-Site-Data") == '"cache", "cookies", "storage"'
+    assert r.headers.get("Clear-Site-Data") == '"cache", "storage"'   # never cookies: the whole domain
     assert one.get("/users/me").status_code == 401
     assert _row(one.token) == "f|t"
     assert _sign_outs_recorded(person["id"]) == before + 1

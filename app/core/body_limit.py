@@ -58,6 +58,7 @@ from typing import Awaitable, Callable, Optional, Sequence, Tuple
 from starlette.exceptions import HTTPException
 
 from app.core import live_session
+from app.core.site_data import CLEAR_SITE_DATA
 
 KiB = 1024
 MiB = 1024 * KiB
@@ -303,7 +304,7 @@ async def largest_file_bytes(ask=None) -> int:
 # person out on a 401 (a detail that mentions no password).
 SESSION_ENDED_BODY = json.dumps({"detail": "Your session has ended. Please sign in again."}).encode()
 SESSION_ENDED_HEADERS = [(b"www-authenticate", b"Bearer"),
-                         (b"clear-site-data", b'"cache", "cookies", "storage"')]
+                         (b"clear-site-data", CLEAR_SITE_DATA.encode())]
 SESSION_UNCHECKED_BODY = json.dumps(
     {"detail": "Your sign-in could not be checked just now. Try again in a moment."}).encode()
 SESSION_UNCHECKED_HEADERS = [(b"retry-after", b"5")]

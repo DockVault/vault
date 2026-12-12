@@ -105,6 +105,7 @@ from app.core.security import (
     hash_device_secret,
 )
 from app.core.config import advertised_sftp_endpoint, initialize_runtime, settings
+from app.core.site_data import CLEAR_SITE_DATA
 from app.core.endpoint_permissions import (
     require_endpoint_permission,
     validate_endpoint_permission_contract,
@@ -1899,7 +1900,7 @@ def _user_for_token(token, db) -> User:
             detail="Invalid authentication credentials",
             headers={
                 "WWW-Authenticate": "Bearer",
-                "Clear-Site-Data": '"cache", "cookies", "storage"'
+                "Clear-Site-Data": CLEAR_SITE_DATA
             },
         )
     
@@ -1908,7 +1909,7 @@ def _user_for_token(token, db) -> User:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid token payload",
-            headers={"Clear-Site-Data": '"cache", "cookies", "storage"'}
+            headers={"Clear-Site-Data": CLEAR_SITE_DATA}
         )
     
     # Check if this is a temporary credential session
@@ -1925,7 +1926,7 @@ def _user_for_token(token, db) -> User:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid authentication credentials",
-            headers={"Clear-Site-Data": '"cache", "cookies", "storage"'}
+            headers={"Clear-Site-Data": CLEAR_SITE_DATA}
         )
 
     # Revocation: a logged-out token is denylisted until it expires. This revokes the token
@@ -2004,7 +2005,7 @@ def _user_for_token(token, db) -> User:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Session has expired due to inactivity.",
-                headers={"Clear-Site-Data": '"cache", "cookies", "storage"'}
+                headers={"Clear-Site-Data": CLEAR_SITE_DATA}
             )
 
         # Load the credential row backing this session; its scope is attached below.
@@ -2021,7 +2022,7 @@ def _user_for_token(token, db) -> User:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Session has been terminated. Please login again.",
-                headers={"Clear-Site-Data": '"cache", "cookies", "storage"'}
+                headers={"Clear-Site-Data": CLEAR_SITE_DATA}
             )
 
         # A DEACTIVATED credential must stop authorizing IMMEDIATELY, even while its session row is
@@ -2035,7 +2036,7 @@ def _user_for_token(token, db) -> User:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Temporary credential has been deactivated. Please login again.",
-                headers={"Clear-Site-Data": '"cache", "cookies", "storage"'}
+                headers={"Clear-Site-Data": CLEAR_SITE_DATA}
             )
 
         # A credential whose connection has FINISHED (its slot released on close) is done
@@ -2045,7 +2046,7 @@ def _user_for_token(token, db) -> User:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Temporary credential session has ended. Please login again.",
-                headers={"Clear-Site-Data": '"cache", "cookies", "storage"'}
+                headers={"Clear-Site-Data": CLEAR_SITE_DATA}
             )
 
         # Bound the session by the credential's OWN stated lifetime, not just the
@@ -2063,7 +2064,7 @@ def _user_for_token(token, db) -> User:
                     raise HTTPException(
                         status_code=status.HTTP_401_UNAUTHORIZED,
                         detail="Temporary credential has expired. Please login again.",
-                        headers={"Clear-Site-Data": '"cache", "cookies", "storage"'}
+                        headers={"Clear-Site-Data": CLEAR_SITE_DATA}
                     )
 
     user = db.query(User).filter(User.id == uuid.UUID(user_id)).first()
@@ -2071,14 +2072,14 @@ def _user_for_token(token, db) -> User:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="User not found",
-            headers={"Clear-Site-Data": '"cache", "cookies", "storage"'}
+            headers={"Clear-Site-Data": CLEAR_SITE_DATA}
         )
     
     if not user.is_active:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="User account is inactive",
-            headers={"Clear-Site-Data": '"cache", "cookies", "storage"'}
+            headers={"Clear-Site-Data": CLEAR_SITE_DATA}
         )
 
     # An administrator's lock is rejected on every request (not just at login), so locking a user
@@ -2090,7 +2091,7 @@ def _user_for_token(token, db) -> User:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="User account is locked",
-            headers={"Clear-Site-Data": '"cache", "cookies", "storage"'}
+            headers={"Clear-Site-Data": CLEAR_SITE_DATA}
         )
 
     # Which session this request came in on: what the hold on the zero-knowledge key envelope is released
@@ -30087,7 +30088,7 @@ async def logout(
             print(f"⚠️ No session_token in JWT payload for user {current_user.id}")
     
     # Clear all site data using Clear-Site-Data header
-    response.headers["Clear-Site-Data"] = '"cache", "cookies", "storage"'
+    response.headers["Clear-Site-Data"] = CLEAR_SITE_DATA
     
     # Delete auth cookies
     response.delete_cookie("dockvault_token")
