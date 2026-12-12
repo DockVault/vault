@@ -459,6 +459,87 @@ def test_a_message_other_than_the_body_lets_out_what_is_held_then_goes_out_itsel
     assert rt.UNREAD == Counter({"other": 1})
 
 
+def test_a_negative_length_is_not_held_but_read_as_it_passes(state):
+    """A declared length below zero is no length the filter can hold to: the response is read as it passes, its start
+    going out at once."""
+    messages = [{"type": "http.response.start", "status": 200, "headers": [(b"content-length", b"-1")]},
+                {"type": "http.response.body", "body": ROW.encode(), "more_body": False}]
+    sent, outside = [], []
+    _run(_stand_in(messages, after_start=lambda: outside.append(len(sent))), sent=sent)
+    assert outside == [1], "the start was held"
+    assert len(sent) == 2 and all(a is b for a, b in zip(sent, messages))
+    assert found(state) == {(HIT, "database-row", "response.stream")}
+    assert rt.STREAMED == Counter({"over_cap": 1}) and not rt.UNREAD
+
+
+def test_the_application_returning_mid_body_lets_out_what_was_held(state):
+    """An application that returns before the body it declared is whole: what was held goes out as it came (the client
+    gets what it would without the filter), unread, and is counted."""
+    messages = _response(b'{"name": "abcdef"}', pieces=3)[:2]
+    sent = _run(_stand_in(messages))
+    assert len(sent) == 2 and all(a is b for a, b in zip(sent, messages))
+    assert rt.UNREAD == Counter({"unfinished": 1}) and state.made == []
+
+
+def test_trailers_after_a_stream_are_counted_once_however_many_messages_they_take(state):
+    """Once trailers start, the rest of the response goes out unread: a second trailers message is not counted as
+    another message other than the body."""
+    messages = [{"type": "http.response.start", "status": 200, "headers": [], "trailers": True},
+                {"type": "http.response.body", "body": ROW.encode(), "more_body": False},
+                {"type": "http.response.trailers", "headers": [(b"x-a", b"1")], "more_trailers": True},
+                {"type": "http.response.trailers", "headers": [(b"x-b", b"2")], "more_trailers": False}]
+    sent = _run(_stand_in(messages))
+    assert len(sent) == 4 and all(a is b for a, b in zip(sent, messages))
+    assert rt.STREAMED == Counter({"stream": 1}) and rt.UNREAD == Counter({"other": 1})
+    assert found(state) == {(HIT, "database-row", "response.stream")}
+
+
+class _Threads:
+    """A scanner that records the thread each read of a body ran on, by the size of what it read."""
+
+    def __init__(self):
+        self.reads = []
+
+    def stream(self):
+        return scanner().stream()
+
+    def find(self, pieces):
+        import threading
+        self.reads.append((sum(len(p) for p in pieces), threading.get_ident()))
+        return scanner().find(pieces)
+
+
+@pytest.mark.parametrize("size, off_loop", [(rt.ON_LOOP_BYTES + 1, True), (4 * MiB, True), (rt.ON_LOOP_BYTES, False)],
+                         ids=["just-over", "4-mib", "at-the-bound"])
+def test_a_held_body_over_the_bound_is_read_in_a_worker_thread_not_on_the_event_loop(state, size, off_loop):
+    import threading
+    loop = []
+    body = b"z" * (size - len(ROW)) + ROW.encode()
+    messages = _response(body, pieces=3)
+
+    async def app(scope, receive, send):
+        loop.append(threading.get_ident())
+        for message in messages:
+            await send(message)
+
+    get = _Threads()
+    _run(app, get=lambda: get)
+    held = [thread for read, thread in get.reads if read == size]
+    assert len(held) == 1 and (held[0] != loop[0]) is off_loop
+    assert found(state) == {(HIT, "database-row", "response.body")}
+
+
+def test_a_value_only_the_raw_path_holds_is_presented():
+    """The abuse guard reads the path as it came (raw_path) as well as decoded: a value whose start a percent sign
+    turns into another character when decoded is found in the raw path only."""
+    needle = ROW.encode().hex().encode()
+    raw = b"/notes/%" + needle
+    decoded = "/notes/" + chr(int(needle[:2], 16)) + needle[2:].decode()
+    scope = {"type": "http", "method": "GET", "path": decoded, "raw_path": raw, "headers": []}
+    assert scanner().find([decoded.encode("utf-8", "surrogateescape")]) == {}
+    assert rt.presented_in(scanner(), scope, b"") == {"database-row": "request.path"}
+
+
 def test_a_lifespan_passes_straight_through(state):
     seen = []
 

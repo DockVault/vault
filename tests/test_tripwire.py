@@ -209,6 +209,21 @@ def test_in_a_test_run_a_body_a_token_or_an_environment_value_is_refused_loudly(
     assert not wired["stderr"].lines and not _rows(wired["db"], AuditLog)
 
 
+
+@pytest.mark.parametrize("arg, refused", [
+    ("pin 1234567890123456", True),         # 16 digits: a hex run, though no letter mixes in and it is short
+    ("id deadbeef00112233", True),          # 16 hex digits, under the 20 a word run needs
+    ("n 0123456789abcdefABCDEF", True),
+    ("pid 123456789012345", False),         # 15 digits
+], ids=["16-digits", "16-hex", "longer-hex", "15-digits"])
+def test_a_run_of_16_or_more_hex_digits_is_refused_as_a_token(arg, refused):
+    if refused:
+        with pytest.raises(tripwire._Refusal) as refusal:
+            tripwire.FIELDS["process_args"]([arg])
+        assert refusal.value.reason == "looks like a token"
+    else:
+        assert tripwire.FIELDS["process_args"]([arg]) == [arg]
+
 def test_outside_a_test_run_refused_fields_are_dropped_counted_and_the_detection_still_goes_out(wired, monkeypatch):
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
     monkeypatch.setenv("TRIPWIRE_TEST_SECRET", ENV_SECRET)
