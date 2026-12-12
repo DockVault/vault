@@ -151,8 +151,13 @@
             actions.push({ id: 'qa-invite', icon: 'users', label: 'Invite a user', run: () => goAndPress('users', 'invite-user-btn') });
         }
         if (scoped ? !!tempPerms.create : may('TEMP_CREDS_MANAGE')) {
-            actions.push({ id: 'qa-temp-cred', icon: 'key', label: 'New temporary credential',
-                           run: () => goAndPress('temp-creds', 'generate-temp-creds-btn') });
+            // Only where the deployment offers them (app.js tempCredsOfferedKnown: GET /features).
+            const offered = typeof tempCredsOfferedKnown !== 'function' || await tempCredsOfferedKnown();
+            if (gone(who)) return;
+            if (offered) {
+                actions.push({ id: 'qa-temp-cred', icon: 'key', label: 'New temporary credential',
+                               run: () => goAndPress('temp-creds', 'generate-temp-creds-btn') });
+            }
         }
         if (gone(who)) return;
         host.replaceChildren();

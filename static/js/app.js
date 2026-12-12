@@ -522,6 +522,86 @@ function allowBulkSelect() {
         || (state.canWriteCurrentVault !== false && (vaultCapAllowed('folder.create') || vaultCapAllowed('folder.delete')));
 }
 
+// Whether this deployment offers temporary credentials: GET /features (asked without a sign-in) says so in
+// services.temp_credentials, the server's own decision, the one its routes refuse to make one by. A personal
+// deployment offers none (not for SFTP, not for the web), so every way in is hidden there: the sidebar item, the
+// dashboard card, the quick action and Generate; the page, reached anyway (a link, a saved view), says so in one
+// sentence instead of offering the Generate dialog. Until the answer comes they are offered as before: a standard
+// deployment, which offers them with or without SFTP, loses nothing to a slow answer, and the server refuses where
+// they are not offered. An answer that does not come is asked again by the next caller.
+const TEMP_CREDS_NOT_OFFERED = 'Temporary credentials are not offered on this deployment.';
+let tempCredsOffered = null;    // true or false once GET /features has answered
+let _tempCredsOfferedAsk = null;
+
+// Resolves to whether temporary credentials may be offered here (true while it is not known).
+function tempCredsOfferedKnown() {
+    if (tempCredsOffered !== null) return Promise.resolve(tempCredsOffered);
+    if (!_tempCredsOfferedAsk) {
+        _tempCredsOfferedAsk = Promise.resolve()
+            .then(() => fetch(`${API_BASE}/features`, { headers: { Accept: 'application/json' } }))
+            .then((resp) => (resp.ok ? resp.json() : null))
+            .catch(() => null)
+            .then((features) => {
+                _tempCredsOfferedAsk = null;
+                const services = features && features.services;
+                if (services && typeof services.temp_credentials === 'boolean') {
+                    tempCredsOffered = services.temp_credentials;
+                    applyTempCredsOffered();
+                }
+                return tempCredsOffered !== false;
+            });
+    }
+    return _tempCredsOfferedAsk;
+}
+
+function tempCredsNotOffered() {
+    return tempCredsOffered === false;
+}
+
+// Hide every way in to temporary credentials once the server has said they are not offered here.
+function applyTempCredsOffered() {
+    if (!tempCredsNotOffered()) return;
+    const nav = document.querySelector('.sidebar-item[data-section="temp-creds"]');
+    if (nav) nav.style.display = 'none';
+    const card = document.querySelector('.stat-card[data-go="temp-creds"]');
+    if (card) card.style.display = 'none';
+    const generate = document.getElementById('generate-temp-creds-btn');
+    if (generate) generate.style.display = 'none';
+    reconcileNavGroupLabels();
+    const section = document.getElementById('temp-creds-section');
+    if (section && section.classList.contains('active')) showTempCredsNotOffered();
+}
+
+// The temporary-credentials page where they are not offered: one sentence, no list, no Generate, no tools.
+function showTempCredsNotOffered() {
+    const section = document.getElementById('temp-creds-section');
+    if (!section) return;
+    const generate = document.getElementById('generate-temp-creds-btn');
+    if (generate) generate.style.display = 'none';
+    const tools = section.querySelector('.toolbar');
+    if (tools) tools.style.display = 'none';
+    const list = document.getElementById('active-temp-creds');
+    if (!list) return;
+    const said = document.createElement('p');
+    said.id = 'temp-creds-not-offered';
+    said.className = 'text-secondary';
+    said.textContent = TEMP_CREDS_NOT_OFFERED;
+    list.replaceChildren(said);
+}
+
+// Open the temporary-credentials page as it is where they are not offered (a link or a script that names it).
+function openTempCredsNotOffered() {
+    navStopWaiting();
+    cleanupPreviousView('temp-creds');
+    document.querySelectorAll('.sidebar-item').forEach(i => i.classList.remove('active'));
+    document.querySelectorAll('.content-section').forEach(s => s.classList.remove('active'));
+    const section = document.getElementById('temp-creds-section');
+    if (section) section.classList.add('active');
+    showTempCredsNotOffered();
+}
+
+tempCredsOfferedKnown();   // asked as the page loads, so the answer is usually in before the sign-in
+
 // Update navigation items based on permissions
 function updateNavigationPermissions() {
     const isAdmin = currentUser && currentUser.role === 'admin';
@@ -549,7 +629,7 @@ function updateNavigationPermissions() {
     // Temp Credentials navigation
     const tempCredsNav = document.querySelector('[data-section="temp-creds"]');
     if (tempCredsNav) {
-        if (isAdmin || hasPermission('TEMP_CREDS_VIEW')) {
+        if (!tempCredsNotOffered() && (isAdmin || hasPermission('TEMP_CREDS_VIEW'))) {
             tempCredsNav.style.display = 'flex';
         } else {
             tempCredsNav.style.display = 'none';
@@ -597,9 +677,9 @@ function updateActionButtonPermissions() {
     setBtn(document.getElementById('create-vault-btn'),
            scoped ? scopeCaps.includes('vault.create') : hasPermission('VAULT_CREATE'));
 
-    // Generate Temp Creds — the temp.create sub-permission.
+    // Generate Temp Creds — the temp.create sub-permission, where the deployment offers them at all.
     setBtn(document.getElementById('generate-temp-creds-btn'),
-           scoped ? !!tempPerms.create : hasPermission('TEMP_CREDS_MANAGE'));
+           !tempCredsNotOffered() && (scoped ? !!tempPerms.create : hasPermission('TEMP_CREDS_MANAGE')));
 }
 
 // HTML escaping utility for security
@@ -4388,6 +4468,8 @@ async function loadDashboardCounts(who) {
             console.log('Dashboard summary not accessible:', error);
         }
     }
+    if (!(await tempCredsOfferedKnown())) return true;   // not offered here: its card is hidden, nothing to count
+    if (_dashboardSessionGone(who)) return false;
     try {
         const tempCreds = await apiRequest('/temp-creds/list', { silent: true });
         if (_dashboardSessionGone(who)) return false;
@@ -6404,6 +6486,9 @@ document.getElementById('create-vault-form').addEventListener('submit', async (e
 // Open the modal that lets the user choose the credential's validity/expiry
 let _tcModalLoadSeq = 0;
 async function showGenerateTempCreds() {
+    // Not offered here: the page's sentence, never the dialog.
+    if (tempCredsNotOffered()) { openTempCredsNotOffered(); return; }
+    _tcSftpRuns();   // asked now, for the dialog that shows the credential
     const modal = document.getElementById('generate-temp-creds-modal');
     if (!modal) {
         // Fallback: modal markup missing, generate with server defaults
@@ -7020,6 +7105,21 @@ async function generateTempCreds(options = {}) {
     }
 }
 
+// Whether this deployment runs SFTP, from GET /health (asked without a sign-in): false only when it says 'disabled'
+// (RUN_SFTP unset); true when SFTP runs here or in a container of its own, and while it cannot be asked (the dialog
+// then shows its SFTP lines, as it always did). Asked when the Generate dialog opens, so the answer is in by the time
+// the credential is shown.
+let _tcSftpAsk = null;
+function _tcSftpRuns() {
+    if (!_tcSftpAsk) {
+        _tcSftpAsk = fetch(`${API_BASE}/health`, { headers: { Accept: 'application/json' } })
+            .then((resp) => resp.json())
+            .then((health) => !(health && health.sftp === 'disabled'))
+            .catch(() => { _tcSftpAsk = null; return true; });
+    }
+    return _tcSftpAsk;
+}
+
 // Show temp credentials in a modal
 function showTempCredsModal(creds) {
     // The server says where SFTP clients reach it -- the published port, and a host when one is
@@ -7075,6 +7175,11 @@ function showTempCredsModal(creds) {
                     ${field('Username', creds.temp_username || 'N/A')}
                     ${field('Password', creds.credential || 'N/A')}
                     ${passcodesHtml}
+                    <div id="tc-web-sign-in">
+                        ${field('Web address', window.location.origin)}
+                        <small class="text-tertiary text-sm">Sign in there with this username and password.</small>
+                    </div>
+                    <div id="tc-sftp-fields">
                     <div class="cred-field">
                         <span class="cred-field-label">SFTP command</span>
                         <div class="cred-field-row">
@@ -7088,6 +7193,7 @@ function showTempCredsModal(creds) {
                             <code id="tc-hostkey-fp" class="cred-code mono">loading…</code>
                         </div>
                         <small class="text-tertiary text-sm">Verify this matches the fingerprint your SFTP client shows on first connect.</small>
+                    </div>
                     </div>
                     ${noteHtml}
                     ${canCreateHtml}
@@ -7123,6 +7229,13 @@ function showTempCredsModal(creds) {
     });
     modal.querySelector('#close-temp-creds-modal').addEventListener('click', closeTempCredsModal);
     modal.querySelector('#close-temp-creds-x').addEventListener('click', closeTempCredsModal);
+
+    // The SFTP lines only where the deployment runs SFTP: elsewhere the command could not connect, and the web
+    // address above is the way in.
+    _tcSftpRuns().then((runs) => {
+        const sftpFields = modal.querySelector('#tc-sftp-fields');
+        if (sftpFields && !runs) sftpFields.style.display = 'none';
+    });
 
     // Fill in the SFTP host-key fingerprint (so the customer can verify it on first connect).
     const _hostKeyPending = 'not generated yet — created when the SFTP service first starts';
@@ -7167,6 +7280,8 @@ let tempCredsLimit = 50; // how many temp-cred rows to render before "Show more"
 async function loadTempCreds() {
     const container = document.getElementById('active-temp-creds');
     if (!container) return;
+    // Not offered here: the page says so and asks for no list.
+    if (!(await tempCredsOfferedKnown())) { showTempCredsNotOffered(); return; }
 
     try {
         const creds = await apiRequest('/temp-creds/list');
@@ -20501,6 +20616,7 @@ function getNavState() {
 // sidebar item is hidden is not this account's: the dashboard opens instead. One whose item is still
 // being decided opens empty and waits for its answer (navOpenWhileDeciding).
 function navigateToSection(section) {
+    if (section === 'temp-creds' && tempCredsNotOffered()) { openTempCredsNotOffered(); return; }
     let item = document.querySelector(`.sidebar-item[data-section="${section}"]`);
     if (item && navItemHidden(item) && !navItemRefused(item)) { navOpenWhileDeciding(item, section); return; }
     if (navItemHidden(item)) item = document.querySelector('.sidebar-item[data-section="dashboard"]');
@@ -27389,6 +27505,7 @@ document.addEventListener('DOMContentLoaded', () => {
             // view, a script) opens the dashboard instead of the page behind it, or, while the item is
             // still being decided, waits for its answer.
             if (section !== 'dashboard' && navItemHidden(item)) {
+                if (section === 'temp-creds' && tempCredsNotOffered()) { openTempCredsNotOffered(); return; }
                 navigateToSection(navItemRefused(item) ? 'dashboard' : section);
                 return;
             }
