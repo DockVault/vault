@@ -49,13 +49,13 @@ SOURCE_PATHS = ["tests/signed_statements_reference.py"]
 
 CASE_FIELDS = {"name", "purpose", "type", "suite", "signer", "fields", "header", "unsigned", "message_length",
                "digest", "signature", "length"}
-CASE_EXTRA = {"data_key", "new_epoch_statement_of"}
+CASE_EXTRA = {"data_key", "new_epoch_statement_of", "previous_epoch_statement_of"}
 SOURCE_FIELDS = {"reference", "url", "revision_sha256", "taken", "checked", "values"}
 REFUSAL_FIELDS = {"name", "case", "made", "answer", "step"}
 REFUSAL_EXTRA = {"wire", "unsigned", "fields", "signer_fields", "prefix", "hash", "signed_by", "statement", "verify"}
 SHA384_ABC = ("cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed"
               "8086072ba1e7cc2358baeca134c825a7")
-CODEC_ENCODING = {"team-components": "list", "wrap-suites": "list", "bundle-components": "list"}
+CODEC_ENCODING = {"team-components": "list", "wrap-suites": "list", "bundle-components": "list", "key-suites": "list"}
 
 
 @functools.cache
@@ -117,7 +117,7 @@ def _fields(statement_type: int, values: dict) -> dict:
         elif codec == "team-components":
             out[name] = [{"role": e["role"], "key_suite": _suite(e["key_suite"]),
                           "key_hash": _key_hash(e["public_key"])} for e in value]
-        elif codec == "wrap-suites":
+        elif codec in ("wrap-suites", "key-suites"):
             out[name] = [_suite(s) for s in value]
         elif codec == "bundle-components":
             out[name] = [{"key_suite": _suite(e["key_suite"]), "generation": e["generation"],
@@ -199,7 +199,7 @@ def test_each_file_carries_its_metadata(name):
 
 def test_each_case_and_refusal_has_exactly_its_fields():
     names = [c["name"] for c in _cases()]
-    assert len(names) == len(set(names)) == 15
+    assert len(names) == len(set(names)) == 17
     for case in _cases():
         assert CASE_FIELDS <= set(case) <= CASE_FIELDS | CASE_EXTRA, case["name"]
     names = [r["name"] for r in _refusals()]
@@ -332,7 +332,7 @@ def test_the_frozen_signatures_verify_under_webcrypto():
 def test_each_key_epoch_carries_its_epochs_key_check():
     data_keys = {d["name"]: _bytes(d["key"]) for d in _load(VECTORS)["data_keys"]}
     epochs = [c for c in _cases() if c["type"] == "key epoch"]
-    assert len(epochs) == 5
+    assert len(epochs) == 6
     for case in epochs:
         f = case["fields"]
         assert _bytes(f["key_check"]) == zk.dek_check(data_keys[case["data_key"]], f["vault_id"], f["epoch"])
@@ -347,6 +347,15 @@ def test_each_reset_names_the_key_epoch_statement_it_installs():
         assert _bytes(case["fields"]["new_epoch_statement"]) == _bytes(named["digest"])
         assert (named["fields"]["vault_id"], named["fields"]["epoch"]) == (case["fields"]["vault_id"],
                                                                            case["fields"]["new_epoch"])
+        previous = _bytes(case["fields"]["previous_epoch_statement"])
+        if "previous_epoch_statement_of" in case:
+            reset_from = _case(case["previous_epoch_statement_of"])
+            assert previous == _bytes(reset_from["digest"]) and reset_from["type"] == "key epoch"
+            assert (reset_from["fields"]["vault_id"], reset_from["fields"]["epoch"]) == (
+                case["fields"]["vault_id"], case["fields"]["previous_epoch"])
+        else:
+            assert previous == ref.NO_STATEMENT
+    assert sum("previous_epoch_statement_of" in c for c in resets) == 1
 
 
 def test_a_new_signing_key_is_handed_over_by_the_old_one():
@@ -476,9 +485,27 @@ def _verify_arguments(refusal: dict) -> tuple:
     kw = {}
     if "expect" in verify:
         kw["expect"] = _fields(statement_type, verify["expect"])
-    if "after_sequence" in verify:
-        kw["after_sequence"] = verify["after_sequence"]
+    for name in ("after_sequence", "after_epoch", "pinned_generation"):
+        if name in verify:
+            kw[name] = verify[name]
+    if "accepted_digest" in verify:
+        kw["accepted_digest"] = _bytes(verify["accepted_digest"])
+    if "strongest_suite" in verify:
+        kw["strongest_suite"] = _suite(verify["strongest_suite"])
+    if "served_keys" in verify:
+        kw["served_keys"] = [(_suite(k["key_suite"]), _served(k)) for k in verify["served_keys"]]
     return statement_type, signer, kw
+
+
+def _served(entry: dict) -> bytes:
+    """A key as a server served it: its public key as registered, or, where the entry says so, a P-384 point in its
+    compressed form (SEC 1, section 2.3.3), which section 2 refuses to hash."""
+    raw = _public_keys()[entry["public_key"]][1]
+    if entry.get("form") == "compressed":
+        assert len(raw) == ref.P384_POINT_BYTES
+        return bytes([2 + (raw[-1] & 1)]) + raw[1:49]
+    assert set(entry) == {"key_suite", "public_key"}
+    return raw
 
 
 @pytest.mark.parametrize("refusal", _refusals(), ids=lambda r: r["name"])
@@ -495,6 +522,64 @@ def test_each_refusal_gives_its_answer_at_its_step(refusal):
             raise AssertionError("the second verifier accepted " + refusal["name"])
     expected = "unsupported" if refusal["answer"] == "unsupported" else "unverified"
     assert ref.result_of(refusal["answer"]) == expected
+
+
+def test_each_wrap_decision_is_the_references():
+    """Section 8.1: a verified statement naming a suite this build does not implement means no wraps, unsupported;
+    the controls, with every suite implemented, wrap."""
+    decisions = _load(REFUSALS)["wrap_decisions"]
+    assert {d["decision"] for d in decisions} == {ref.WRAP, ref.UNSUPPORTED}
+    for d in decisions:
+        assert set(d) == {"name", "case", "implemented", "decision"}, d["name"]
+        case = _case(d["case"])
+        statement = ref.verify(_statement(case), expected_type=_type(case), signer=_signer(case))
+        assert ref.wrap_decision(statement, {_suite(s) for s in d["implemented"]}) == d["decision"], d["name"]
+    with pytest.raises(ref.CallerError):
+        ref.wrap_decision(ref.parse(_statement(_case("key bundle"))), set())
+
+
+def test_the_inputs_a_verifier_keeps_pass_what_they_should():
+    """The controls for the refusals of the inputs a verifier keeps: each at the value that is still current."""
+    bundle, epoch, pinned = _case("key bundle"), _case("key epoch after a reset"), _case("vault suite on")
+    served = [(0x0101, _public_keys()["owner identity"][1]), (0x0C01, _public_keys()["signing key owner"][1])]
+    assert ref.verify(_statement(bundle), expected_type=ref.KEY_BUNDLE, signer=_signer(bundle), served_keys=served)
+    assert ref.verify(_statement(epoch), expected_type=ref.KEY_EPOCH, signer=_signer(epoch), after_epoch=5,
+                      accepted_digest=_bytes(epoch["digest"]))
+    assert ref.verify(_statement(pinned), expected_type=ref.VAULT_SUITE, signer=_signer(pinned), pinned_generation=1,
+                      strongest_suite=0x0C01)
+    reset = _case("reset")
+    assert ref.verify(_statement(reset), expected_type=ref.RESET, signer=_signer(reset), after_epoch=5)
+    assert ref.served_key_hash(0x0102, _public_keys()["owner hybrid key"][1]) == _key_hash("owner hybrid key")
+    for bad in (served[0][1][:49], served[0][1] + b"\x00"):
+        with pytest.raises(ValueError):
+            ref.served_key_hash(0x0101, bad)
+
+
+def test_a_served_key_is_hashed_in_its_one_form_by_the_reference_and_under_node():
+    """Section 2's caller rule, written twice: every P-384 and hybrid key of the vectors hashes to its key hash, and
+    its compressed form, a point off the curve and a key of the wrong length are refused by both."""
+    entries, want = [], {}
+    for name, (suite, raw, made) in _public_keys().items():
+        if suite not in (0x0101, 0x0102, 0x0C01) or made.startswith("a stand-in"):
+            continue
+        point = raw[-ref.P384_POINT_BYTES:]
+        variants = {"": raw, " / short": raw[:-1],
+                    " / off the curve": raw[:-1] + bytes([raw[-1] ^ 1])}
+        if suite != 0x0102:
+            variants[" / compressed"] = bytes([2 + (point[-1] & 1)]) + point[1:49]
+        for suffix, key in variants.items():
+            entries.append({"name": name + suffix, "key_suite": f"0x{suite:04x}", "key": key.hex()})
+            try:
+                want[name + suffix] = ref.served_key_hash(suite, key).hex()
+            except ValueError:
+                want[name + suffix] = None
+    node = shutil.which("node")
+    done = subprocess.run([node, str(NODE_HARNESS)], input=json.dumps({"items": [], "served": entries}),
+                          capture_output=True, text=True, timeout=600, cwd=ROOT)
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout)["served"] == want
+    assert all(want[k] is None for k in want if " / " in k) and len(want) > 40
+    assert all(want[k] == _key_hash(k).hex() for k in want if " / " not in k)
 
 
 def test_the_refusals_cover_every_step_and_every_answer():
@@ -555,7 +640,12 @@ def test_the_caller_errors_are_not_answers():
                {"expected_type": ref.VAULT_SUITE, "signer": ref.SignerKey(case["signer"]["user_id"], 0,
                                                                             signer.public_key)},
                {"expected_type": ref.VAULT_SUITE, "signer": signer, "expect": {"epoch": 1}},
-               {"expected_type": ref.RESET, "signer": signer, "after_sequence": 1}):
+               {"expected_type": ref.RESET, "signer": signer, "after_sequence": 1},
+               {"expected_type": ref.VAULT_SUITE, "signer": signer, "after_epoch": 1},
+               {"expected_type": ref.RESET, "signer": signer, "accepted_digest": bytes(48)},
+               {"expected_type": ref.VAULT_SUITE, "signer": signer, "served_keys": []},
+               {"expected_type": ref.VAULT_SUITE, "signer": signer, "strongest_suite": 0x0101},
+               {"expected_type": ref.VAULT_SUITE, "signer": signer, "pinned_generation": 0}):
         with pytest.raises(ref.CallerError):
             ref.verify(blob, **kw)
     with pytest.raises(ref.CallerError):

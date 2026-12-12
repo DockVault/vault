@@ -61,6 +61,11 @@ EXTERNAL_VALUES = ("P384_P", "P384_B", "P384_N", "P384_GX", "P384_GY", "P384_POI
 
 # The signature suites this reference implements. Every other one is unsupported here.
 IMPLEMENTED = frozenset({SIG_ECDSA_P384_SHA384})
+# Section 10: every signature suite of this version but 0x0c01 is post-quantum and counts as stronger; their order
+# among themselves is the design of the second's to set.
+CLASSICAL_STRENGTH, POST_QUANTUM_STRENGTH = 1, 2
+HYBRID_PUBLIC_KEY_BYTES = 1665      # docs/design/vault-zk-hybrid-wrap-v3.md, section 2
+KEY_HYBRID = 0x0102
 
 # The kinds of the registry ids the vectors use, and of every other signature the registry lists, frozen with them:
 # an id the reference knows is judged by its kind, and an id it does not know is kept and never interpreted. The tests
@@ -128,6 +133,22 @@ def check_point(point) -> tuple:
     return x, y
 
 
+def served_key_hash(key_suite: int, served: bytes) -> bytes:
+    """Section 2: the hash a caller compares with a statement, of a key it was served. The key is checked in its one
+    form first (a P-384 point of 97 bytes, uncompressed, on the curve; a hybrid key of 1,665 bytes whose point keeps
+    the same rule) and refused otherwise: a compressed point is never decompressed and hashed."""
+    served = bytes(served)
+    if key_suite in (KEY_P384, SIG_ECDSA_P384_SHA384):
+        check_point(served)
+    elif key_suite == KEY_HYBRID:
+        if len(served) != HYBRID_PUBLIC_KEY_BYTES:
+            raise ValueError("not a hybrid public key")
+        check_point(served[-P384_POINT_BYTES:])
+    else:
+        raise ValueError("a key type this reference does not check")
+    return key_hash(served)
+
+
 def point_of_pkcs8(secret: bytes) -> bytes:
     """What a reader of the envelope's signing key record checks: the key it holds, and the point it gives."""
     key = serialization.load_der_private_key(secret, password=None)
@@ -165,10 +186,11 @@ PREFIX_END = b"\x00"
 
 MODE_DIRECT, MODE_HIERARCHICAL = 0x01, 0x02
 ROLE_WRAP, ROLE_PROOF = 0x01, 0x02
-STATE_OFF, STATE_ON = 0x00, 0x01
 MAX_TEAM_COMPONENTS = 8
 MAX_WRAP_SUITES = 16
 MIN_BUNDLE_COMPONENTS, MAX_BUNDLE_COMPONENTS = 2, 16
+MAX_VAULT_KEY_SUITES = 16
+NO_STATEMENT = bytes(HASH_BYTES)     # 5.2: a reset of an epoch that has no key epoch statement
 
 # Each field's codec: its fixed size, or (entry size, fewest, most) for a list.
 CODECS = {
@@ -176,6 +198,7 @@ CODECS = {
     "team-components": (1 + 2 + HASH_BYTES, 1, MAX_TEAM_COMPONENTS),
     "wrap-suites": (2, 1, MAX_WRAP_SUITES),
     "bundle-components": (2 + 4 + HASH_BYTES, MIN_BUNDLE_COMPONENTS, MAX_BUNDLE_COMPONENTS),
+    "key-suites": (2, 0, MAX_VAULT_KEY_SUITES),
 }
 
 # 3.3: the signer block opens every statement.
@@ -183,9 +206,10 @@ SIGNER_FIELDS = (("signer_id", "uuid"), ("signer_generation", "u32"), ("signer_k
 FIELDS = {
     KEY_EPOCH: (("vault_id", "uuid"), ("mode", "u8"), ("epoch", "u32"), ("team_generation", "u32"),
                 ("key_check", "check"), ("components", "team-components"), ("wrap_suites", "wrap-suites")),
-    RESET: (("vault_id", "uuid"), ("previous_epoch", "u32"), ("new_epoch", "u32"), ("new_epoch_statement", "hash")),
+    RESET: (("vault_id", "uuid"), ("previous_epoch", "u32"), ("new_epoch", "u32"),
+            ("previous_epoch_statement", "hash"), ("new_epoch_statement", "hash")),
     KEY_BUNDLE: (("sequence", "u32"), ("components", "bundle-components")),
-    VAULT_SUITE: (("vault_id", "uuid"), ("key_suite", "u16"), ("state", "u8"), ("sequence", "u32")),
+    VAULT_SUITE: (("vault_id", "uuid"), ("key_suites", "key-suites"), ("sequence", "u32")),
 }
 
 # ----------------------------------------------------------------------------------------------------------------
@@ -276,7 +300,7 @@ def _encode_value(codec: str, value) -> bytes:
     if codec == "team-components":
         return b"".join(bytes([c["role"]]) + struct.pack(">H", c["key_suite"]) + bytes(c["key_hash"])
                         for c in value)
-    if codec == "wrap-suites":
+    if codec in ("wrap-suites", "key-suites"):
         return b"".join(struct.pack(">H", s) for s in value)
     if codec == "bundle-components":
         return b"".join(struct.pack(">HI", c["key_suite"], c["generation"]) + bytes(c["key_hash"]) for c in value)
@@ -321,7 +345,7 @@ def _decode_value(codec: str, raw: bytes):
     if codec == "team-components":
         return [{"role": e[0], "key_suite": struct.unpack(">H", e[1:3])[0], "key_hash": bytes(e[3:])}
                 for e in entries]
-    if codec == "wrap-suites":
+    if codec in ("wrap-suites", "key-suites"):
         return [struct.unpack(">H", e)[0] for e in entries]
     return [{"key_suite": struct.unpack(">H", e[0:2])[0], "generation": struct.unpack(">I", e[2:6])[0],
              "key_hash": bytes(e[6:])} for e in entries]
@@ -357,9 +381,9 @@ def check_fields(statement_type: int, suite: int, signer: dict, fields: dict, ki
     elif statement_type == KEY_BUNDLE:
         _check_key_bundle(suite, signer, fields, kinds)
     else:
-        if not _suite_of_kind(fields["key_suite"], kinds, lambda kind: kind == "key") or \
-                fields["key_suite"] == KEY_P384 or fields["state"] not in (STATE_OFF, STATE_ON) or \
-                not _counted(fields["sequence"]):
+        suites = fields["key_suites"]
+        if not _counted(fields["sequence"]) or not _ascending(suites) or KEY_P384 in suites or \
+                not all(_suite_of_kind(s, kinds, lambda kind: kind == "key") for s in suites):
             raise _malformed()
 
 
@@ -402,6 +426,10 @@ def _check_key_bundle(suite: int, signer: dict, fields: dict, kinds: dict) -> No
         raise _malformed()
     own = {"key_suite": suite, "generation": signer["signer_generation"], "key_hash": signer["signer_key_hash"]}
     if own not in components:
+        raise _malformed()
+    # 5.3: besides its own key, a bundle names at most one signing key, the next generation it hands over to.
+    others = [c for c in components if c != own and kinds.get(c["key_suite"]) == "signature"]
+    if len(others) > 1 or any(c["generation"] != signer["signer_generation"] + 1 for c in others):
         raise _malformed()
 
 
@@ -463,13 +491,25 @@ class SignerKey:
     suite: int = SIG_ECDSA_P384_SHA384
 
 
+def strength(suite: int, kinds: dict = KINDS) -> int:
+    """Section 10: 0x0c01 is the classical suite; every other signature suite of this version is post-quantum."""
+    if kinds.get(suite) != "signature":
+        raise CallerError("not a signature suite")
+    return CLASSICAL_STRENGTH if suite == SIG_ECDSA_P384_SHA384 else POST_QUANTUM_STRENGTH
+
+
 def verify(blob: bytes, *, expected_type: int, signer: SignerKey, expect: dict | None = None,
-           after_sequence: int | None = None, second: bool = False, implemented=IMPLEMENTED,
-           kinds: dict = KINDS) -> Statement:
+           after_sequence: int | None = None, after_epoch: int | None = None, accepted_digest: bytes | None = None,
+           served_keys: list | None = None, strongest_suite: int | None = None, pinned_generation: int | None = None,
+           second: bool = False, implemented=IMPLEMENTED, kinds: dict = KINDS) -> Statement:
     """Section 8, every step in order. Returns the statement, or raises ``Refused`` with the answer and the step.
 
     ``expect`` names fields whose values the caller holds itself; ``after_sequence`` is the highest sequence the caller
-    has applied. ``second`` verifies the signature with the second verifier instead of the library."""
+    has applied; ``after_epoch`` the highest epoch it has applied for the vault (a key epoch statement or a reset);
+    ``accepted_digest`` the digest of the key epoch statement it accepted for that vault and epoch; ``served_keys``
+    the (key suite, public key) pairs it was served for the components; ``strongest_suite`` the strongest signature
+    suite it has seen in a verified bundle of the signer's account, and ``pinned_generation`` the generation it holds
+    pinned for it. ``second`` verifies the signature with the second verifier instead of the library."""
     if expected_type not in TYPES:
         raise CallerError("not a statement type")
     if not isinstance(signer.user_id, str) or not _UUID.fullmatch(signer.user_id) or \
@@ -480,6 +520,17 @@ def verify(blob: bytes, *, expected_type: int, signer: SignerKey, expect: dict |
         raise CallerError("not a field of this type")
     if after_sequence is not None and "sequence" not in allowed:
         raise CallerError("this type has no sequence")
+    if after_epoch is not None and (expected_type not in (KEY_EPOCH, RESET) or not _counted(after_epoch)):
+        raise CallerError("this type has no epoch to be stale by")
+    if accepted_digest is not None and (expected_type != KEY_EPOCH or not isinstance(accepted_digest, bytes)
+                                        or len(accepted_digest) != HASH_BYTES):
+        raise CallerError("only a key epoch statement is held to an accepted digest")
+    if served_keys is not None and "components" not in allowed:
+        raise CallerError("this type has no components")
+    if strongest_suite is not None:
+        strength(strongest_suite, kinds)
+    if pinned_generation is not None and not _counted(pinned_generation):
+        raise CallerError("not a generation")
     if not isinstance(blob, (bytes, bytearray)):
         raise CallerError("not bytes")
     statement = parse(blob, expected_type=expected_type, implemented=implemented, kinds=kinds)
@@ -491,6 +542,11 @@ def verify(blob: bytes, *, expected_type: int, signer: SignerKey, expect: dict |
              "signer_key_hash": key_hash(signer.public_key)}
     if signer.suite != statement.suite or statement.signer != named:
         raise Refused("wrong-signer", "signer")
+    # 10 and 5.3: no suite weaker than the strongest seen for the account, no generation before a handover.
+    if strongest_suite is not None and strength(statement.suite, kinds) < strength(strongest_suite, kinds):
+        raise Refused("wrong-signer", "signer")
+    if pinned_generation is not None and signer.generation < pinned_generation:
+        raise Refused("wrong-signer", "signer")
     good = (verify_second if second else verify_library)(signer.public_key, message(expected_type,
                                                                                     statement.unsigned),
                                                          statement.signature)
@@ -499,9 +555,38 @@ def verify(blob: bytes, *, expected_type: int, signer: SignerKey, expect: dict |
     for name, value in (expect or {}).items():
         if statement.fields[name] != value:
             raise Refused("wrong-subject", "subject")
+    if served_keys is not None:
+        try:
+            served = sorted((suite, served_key_hash(suite, key)) for suite, key in served_keys)
+        except ValueError:
+            raise Refused("wrong-subject", "subject") from None
+        if served != sorted((c["key_suite"], c["key_hash"]) for c in statement.fields["components"]):
+            raise Refused("wrong-subject", "subject")
+    if accepted_digest is not None and statement.digest != accepted_digest:
+        raise Refused("wrong-subject", "subject")
     if after_sequence is not None and statement.fields["sequence"] <= after_sequence:
         raise Refused("stale", "subject")
+    if after_epoch is not None:
+        epoch = statement.fields["epoch" if expected_type == KEY_EPOCH else "new_epoch"]
+        if epoch < after_epoch:
+            raise Refused("stale", "subject")
     return statement
+
+
+WRAP = "wrap"
+
+
+def wrap_decision(statement: Statement, implemented) -> str:
+    """Section 8.1: whether a build that implements ``implemented`` (key types and wrap suites) may wrap with what a
+    verified statement says. A suite it does not implement means no wraps, ``unsupported``, and never a fallback."""
+    if statement.type == VAULT_SUITE:
+        named = statement.fields["key_suites"]
+    elif statement.type == KEY_EPOCH:
+        named = list(statement.fields["wrap_suites"]) + [c["key_suite"] for c in statement.fields["components"]
+                                                         if c["role"] == ROLE_WRAP]
+    else:
+        raise CallerError("only a vault suite or a key epoch statement decides wraps")
+    return WRAP if all(suite in implemented for suite in named) else UNSUPPORTED
 
 
 # ----------------------------------------------------------------------------------------------------------------

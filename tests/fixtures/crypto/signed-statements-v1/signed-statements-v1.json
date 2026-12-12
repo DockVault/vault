@@ -10,11 +10,11 @@
   "fixture_id": "signed-statements-v1",
   "description": [
     "Signed statements of version 1 made by the test-only reference: two of each type at least, and for the key",
-    "epoch statement and the key bundle the most a statement holds. Every signing key and data key is derived from",
-    "its name, and so is every component's public key: a P-384 point, a hybrid public key, or a stand-in where a",
-    "statement binds a key type only by its hash. The signatures use deterministic nonces, so the reference signs",
-    "each again to the same bytes; a writer's nonces are random, and a verifier cannot tell. Nothing here is",
-    "secret."
+    "epoch statement, the key bundle and the vault suite statement the most a statement holds or more than one",
+    "entry. Every signing key and data key is derived from its name, and so is every component's public key: a",
+    "P-384 point, a hybrid public key, or a stand-in where a statement binds a key type only by its hash. The",
+    "signatures use deterministic nonces, so the reference signs each again to the same bytes; a writer's nonces",
+    "are random, and a verifier cannot tell. Nothing here is secret."
   ],
   "sources": [
     {
@@ -757,6 +757,62 @@
       ]
     },
     {
+      "name": "direct proof key epoch 4",
+      "key_suite": "0x0101",
+      "made": "a P-384 point from its name",
+      "public_key": [
+        "04c0a6f5ecf6720b651d7156f71f0535d6b76961a2903c094a9d11a6fa5d3fe5",
+        "f7dd4704a736187e876b00ca6b48ab2347fbedf18bca562462ff1911fc22d69a",
+        "cd2794466b90caf5039e973831ee7d3f6182e0a1e0f7691bcb97954ade15c09c",
+        "7f"
+      ]
+    },
+    {
+      "name": "stand-in 0x0103 2",
+      "key_suite": "0x0103",
+      "made": "a stand-in: a statement binds a key only by its hash",
+      "public_key": [
+        "93678c427f616408a82e481b37cac41eb59fb748afe9eba4375b1c6c8e11fa04",
+        "24af53a225c0dbd2714f15c0b3f38e927b2dc876ff85b6a64511edd38689c953"
+      ]
+    },
+    {
+      "name": "stand-in 0x0104 2",
+      "key_suite": "0x0104",
+      "made": "a stand-in: a statement binds a key only by its hash",
+      "public_key": [
+        "6e749c3474ea54284efe35462e72147cf924262072c2d2c2f15e7029ef841d46",
+        "050ba1ec7fecdfc8bd4110bb6e51a688cfc4e2e41c7ca5615948b16fabb1ad41"
+      ]
+    },
+    {
+      "name": "stand-in 0x0105 2",
+      "key_suite": "0x0105",
+      "made": "a stand-in: a statement binds a key only by its hash",
+      "public_key": [
+        "83707242f9fb9ea821a30c5b963fcdfe7b0bdfa126671d5b6a4076e42352d665",
+        "8c6c701bcd066f6d2ec4db0df5ec3b24c49fbf8900a02af31248c63bf3d9f7ee"
+      ]
+    },
+    {
+      "name": "stand-in 0x0106 2",
+      "key_suite": "0x0106",
+      "made": "a stand-in: a statement binds a key only by its hash",
+      "public_key": [
+        "a862da3039aa717fb7c0cce3d4390b117f7108eaf74ca448e18bd23c15a6b03f",
+        "fc8249daa56c43e59eb5c81b76d3e5b1fa18e52235543bbf08485fecf2ba89b2"
+      ]
+    },
+    {
+      "name": "stand-in 0x01f0 2",
+      "key_suite": "0x01f0",
+      "made": "a stand-in: a statement binds a key only by its hash",
+      "public_key": [
+        "a66de85ceb1a118cb1c91e66903f3e2bb3acf8ea4044637afa79b3f9bf86cf93",
+        "81d69bf1496990041141e8cfee01eaa53ebe9aac61646dc77f70a85b6251c73d"
+      ]
+    },
+    {
       "name": "signing key owner",
       "key_suite": "0x0c01",
       "made": "the signing key's public point",
@@ -836,6 +892,10 @@
     {
       "name": "another vault epoch 1",
       "key": "b25740c0cf72790c16f8eb05c539831e1549b53762b3bd80f4575d4685ae81b8"
+    },
+    {
+      "name": "vault epoch 4",
+      "key": "125e3143b06147fe366f2cd7c6de0e17c344fe4c3abc7e698ca3f0120826fc8f"
     }
   ],
   "cases": [
@@ -1141,6 +1201,61 @@
       "length": 729
     },
     {
+      "name": "key epoch, direct, before a reset",
+      "purpose": [
+        "The epoch a later reset leaves: a direct vault at epoch 4, whose statement the reset names."
+      ],
+      "type": "key epoch",
+      "suite": "0x0c01",
+      "signer": {
+        "key": "owner",
+        "user_id": "0d9e8f7a-6b5c-4d3e-9f2a-1b0c9d8e7f6a",
+        "generation": 1
+      },
+      "fields": {
+        "vault_id": "6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b",
+        "mode": 1,
+        "epoch": 4,
+        "team_generation": 0,
+        "key_check": "4e6b87536e391e26740d06cb089fd2141f4b4d0fb3b5190c10fcb8aef1570f6a",
+        "components": [
+          {
+            "role": 2,
+            "key_suite": "0x0101",
+            "public_key": "direct proof key epoch 4"
+          }
+        ],
+        "wrap_suites": [
+          "0x0203",
+          "0x0231",
+          "0x0251"
+        ]
+      },
+      "data_key": "vault epoch 4",
+      "header": "4456535401010c01",
+      "unsigned": [
+        "4456535401010c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002436663163326139652d336234642d346535662d386137622d",
+        "39633064316532663361346200010100040000000400040000000000204e6b87",
+        "536e391e26740d06cb089fd2141f4b4d0fb3b5190c10fcb8aef1570f6a003302",
+        "010119c3003ae83a511f9017b0d1da5ec27f6502692ba0f59cec7980cf7dd613",
+        "a4b599cb19b876a63e8e549061d8a0c6f6d90006020302310251"
+      ],
+      "message_length": 273,
+      "digest": [
+        "ef6bb54a5bc9841a727ec627bf08b971b1da98689eacfa7be35482f79d72d264",
+        "c4f0910f0d2b2b63c44ab21421ecbfb9"
+      ],
+      "signature": [
+        "93ebfbc85e3997a843d26a0ff8183c57e3750ca79de3e07231ad9deab67c27a1",
+        "0a189021534db0be061455865acdb8436296029cef31d9135ac660ac5afe27b9",
+        "4ccfa8d9238866078ba6e87966b0105bb7534dc3ff3a54b13a6f81b0af88d10e"
+      ],
+      "length": 346
+    },
+    {
       "name": "key epoch after a reset",
       "purpose": [
         "The epoch an owner's reset makes: the reset statement names this one by its digest."
@@ -1198,7 +1313,8 @@
     {
       "name": "reset",
       "purpose": [
-        "The owner's reset of the direct vault from epoch 4 to epoch 5, naming the new epoch's statement."
+        "The owner resets the direct vault from epoch 4 to 5, naming the key epoch statement of each: the one it",
+        "resets and the one it installs."
       ],
       "type": "reset",
       "suite": "0x0c01",
@@ -1211,6 +1327,10 @@
         "vault_id": "6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b",
         "previous_epoch": 4,
         "new_epoch": 5,
+        "previous_epoch_statement": [
+          "ef6bb54a5bc9841a727ec627bf08b971b1da98689eacfa7be35482f79d72d264",
+          "c4f0910f0d2b2b63c44ab21421ecbfb9"
+        ],
         "new_epoch_statement": [
           "8eddf7c09501f7ff3fabe09d8b791a5018254aa824645f5d05a497d4168542d5",
           "e5b32dd62fd94b52d0b08a092ccb90d0"
@@ -1223,26 +1343,29 @@
         "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
         "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
         "7ae33807c35c002436663163326139652d336234642d346535662d386137622d",
-        "39633064316532663361346200040000000400040000000500308eddf7c09501",
-        "f7ff3fabe09d8b791a5018254aa824645f5d05a497d4168542d5e5b32dd62fd9",
-        "4b52d0b08a092ccb90d0"
+        "3963306431653266336134620004000000040004000000050030ef6bb54a5bc9",
+        "841a727ec627bf08b971b1da98689eacfa7be35482f79d72d264c4f0910f0d2b",
+        "2b63c44ab21421ecbfb900308eddf7c09501f7ff3fabe09d8b791a5018254aa8",
+        "24645f5d05a497d4168542d5e5b32dd62fd94b52d0b08a092ccb90d0"
       ],
-      "message_length": 225,
+      "message_length": 275,
       "digest": [
-        "79c56fae9f9447ae46ffdbdcb9aeb5a513847e3f90e984b27a7d3c8a752b449b",
-        "eb4b8b848f03fb735e818a5552f27108"
+        "8408157836d08415ac112d72d9f94812f5e6d1af3f177c24b5c82256d38f43a3",
+        "9075ad156cafdc1deb40e0fe5c40159c"
       ],
       "signature": [
-        "525c52df1b56a62ba22343f0917151730e15226326041a5785aa146dc7044657",
-        "bca439314cd2cbd5d8ed3d6919e60c087ff7e96c3401f9b887bbaf2be42c2a2b",
-        "4e589aad2b68b37688632681669d8cdb6f23d6febb17b215733ca1854167dab2"
+        "3d6f28bf91cce2d95f7db4f8173e32fe6a4e18429ca9ea33a91dc7ea93b287eb",
+        "090e774b10fddedbacdd2c1cd73fbffd70d1fc360bd747b728833d36a7ce92a4",
+        "d5d8e8e0f156f2ffb8d04daae1db4d506224c56bb21f455101b4bbff318904c4"
       ],
-      "length": 298
+      "length": 348,
+      "previous_epoch_statement_of": "key epoch, direct, before a reset"
     },
     {
       "name": "reset from the highest epoch it can",
       "purpose": [
-        "A reset whose new epoch is the highest an epoch may be."
+        "A reset whose new epoch is the highest an epoch may be.",
+        "Its previous epoch has no key epoch statement (made before statements): 48 zero bytes say so."
       ],
       "type": "reset",
       "suite": "0x0c01",
@@ -1255,6 +1378,10 @@
         "vault_id": "c2e4a6f8-1b3d-4c5e-8f7a-9b1d3e5f7a9c",
         "previous_epoch": 2147483646,
         "new_epoch": 2147483647,
+        "previous_epoch_statement": [
+          "0000000000000000000000000000000000000000000000000000000000000000",
+          "00000000000000000000000000000000"
+        ],
         "new_epoch_statement": [
           "6065f411a6c3e2206da7df3149c604409036e83124bb9837e8128516e54c10c3",
           "4f12c797209c62df5d0e158c6a89541c"
@@ -1267,21 +1394,22 @@
         "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
         "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
         "7ae33807c35c002463326534613666382d316233642d346335652d386637612d",
-        "39623164336535663761396300047ffffffe00047fffffff00306065f411a6c3",
-        "e2206da7df3149c604409036e83124bb9837e8128516e54c10c34f12c797209c",
-        "62df5d0e158c6a89541c"
+        "39623164336535663761396300047ffffffe00047fffffff0030000000000000",
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "0000000000000000000000306065f411a6c3e2206da7df3149c604409036e831",
+        "24bb9837e8128516e54c10c34f12c797209c62df5d0e158c6a89541c"
       ],
-      "message_length": 225,
+      "message_length": 275,
       "digest": [
-        "07373b7df99e9d19560f66d9f6bb403de9ad4ced578e063b90f947c9a43a8467",
-        "ae66ced1203e69233aba686b9697973d"
+        "8f31d98645f3cbbed1b4a776fba397eda62be93356d979d17e6dd575ae63fef5",
+        "0fa0cc0237f1a2fdf7a85fe69b0ea4f0"
       ],
       "signature": [
-        "06798721f8cbd0ac2b35f831289c4f0235d89e71072e2295ff291c566d896751",
-        "58481ec8fa6650c0b98238178b44bb5458d42e598ed6c3d1aaa10d7927a29d0a",
-        "45dd8f5c58a38dc6c974519b85656cf7ed7251ecdf8e66698315fd20a0374436"
+        "0c08cc1023624a5f795ec1e5f46a2c19162e69541d637b595bba83f890d42751",
+        "c800cf4c4841fe971af75a478027db8f72803ba3bc23268961657425bfe9d321",
+        "bfd7f97b2e325d5f58a966b0b34e36347f93ebee555aa3e52d2948e1981d6891"
       ],
-      "length": 298
+      "length": 348
     },
     {
       "name": "key bundle",
@@ -1512,9 +1640,9 @@
     {
       "name": "key bundle, the most it holds",
       "purpose": [
-        "Sixteen components at the highest sequence, signed at the highest generation: key types and",
-        "signature suites the registry reserves, and one of each that no registry lists, each kept and",
-        "not interpreted."
+        "Sixteen components, the most a bundle holds, signed at the highest generation and sequence: a key of every",
+        "type, at two generations where it can, one the registry does not list, and its own signing key, beside which",
+        "a bundle of the highest generation names no other."
       ],
       "type": "key bundle",
       "suite": "0x0c01",
@@ -1552,9 +1680,19 @@
             "public_key": "stand-in 0x0103"
           },
           {
+            "key_suite": "0x0103",
+            "generation": 2,
+            "public_key": "stand-in 0x0103 2"
+          },
+          {
             "key_suite": "0x0104",
             "generation": 1,
             "public_key": "stand-in 0x0104"
+          },
+          {
+            "key_suite": "0x0104",
+            "generation": 2,
+            "public_key": "stand-in 0x0104 2"
           },
           {
             "key_suite": "0x0105",
@@ -1562,9 +1700,19 @@
             "public_key": "stand-in 0x0105"
           },
           {
+            "key_suite": "0x0105",
+            "generation": 2,
+            "public_key": "stand-in 0x0105 2"
+          },
+          {
             "key_suite": "0x0106",
             "generation": 1,
             "public_key": "stand-in 0x0106"
+          },
+          {
+            "key_suite": "0x0106",
+            "generation": 2,
+            "public_key": "stand-in 0x0106 2"
           },
           {
             "key_suite": "0x01f0",
@@ -1572,34 +1720,14 @@
             "public_key": "stand-in 0x01f0"
           },
           {
+            "key_suite": "0x01f0",
+            "generation": 2,
+            "public_key": "stand-in 0x01f0 2"
+          },
+          {
             "key_suite": "0x0c01",
             "generation": 2147483647,
             "public_key": "signing key member"
-          },
-          {
-            "key_suite": "0x0c02",
-            "generation": 1,
-            "public_key": "stand-in 0x0c02"
-          },
-          {
-            "key_suite": "0x0c03",
-            "generation": 1,
-            "public_key": "stand-in 0x0c03"
-          },
-          {
-            "key_suite": "0x0c04",
-            "generation": 1,
-            "public_key": "stand-in 0x0c04"
-          },
-          {
-            "key_suite": "0x0c05",
-            "generation": 1,
-            "public_key": "stand-in 0x0c05"
-          },
-          {
-            "key_suite": "0x0c06",
-            "generation": 1,
-            "public_key": "stand-in 0x0c06"
           },
           {
             "key_suite": "0x0cf0",
@@ -1621,43 +1749,44 @@
         "f03e66898ccfc9040755084120603b39010200000002f9ae9ba19845f8ea8876",
         "0e83b3a4e8579c65870a5842751df79cdcb7925a0844b070f9bbee44c985663e",
         "1707a3b216c5010300000001a9b6c36781c0f9d9892afc14074bfaf04a99641f",
-        "af9baaaa4f7b0d64b1a36d863808a477fa8f91c787544945dd48d64d01040000",
-        "00019cea75880d224a6b11c8b6298cf797f5126766b830906e1583547bc4c390",
-        "6418985ba52f2dc645be29decd10c6bfb86e010500000001f4b99b670dd66863",
-        "62a57d7ce8dedc4c5780610860460fbde437398b0a457fb33e9c87c8d6179e4d",
-        "de2788c2feb1e8ee010600000001879c3e79a27c2a29c2089e21ced09458052a",
-        "7765cb7996df4225b5a725c008a37654cf68e37eab7d41fadef3b61389f501f0",
-        "0000000168e0908247aa516eebce35d9a50f67483469eec12950e9ca39cb251c",
-        "74c326751ddb3f7855efa0fc93c612496b2931da0c017fffffff716c6f8a88ea",
-        "242982ea088429f2ec60bed83ec5657a7a4e08e4abf337400c36926b88424a0e",
-        "893922d79aa2a842b35e0c0200000001d50a27accc9e6baa704a76f5df33a8e6",
-        "034863bd991ae6ef77da0986d94aa105425798614c2147b9511f9908a69b9677",
-        "0c03000000010d180c2a0ba95cc4be709ee5bb253ffdcc48a1bdf3ecfad921ce",
-        "20670d1334b22c2135d1bcdd604ffeeb1461d254d2250c0400000001d7cd35dc",
-        "0ea31453529ce63d213947b22be30cce7ec69639383ac1034a0bba0adf0cbcde",
-        "64b8d03ec454e02d7ce9f3040c050000000119f9080c9edfa5f8537a855b7577",
-        "5906ba20cdc3a5e046361ae4c213dd236c5111d4bfea9cd982e5fbcd9e4d4ab9",
-        "37970c0600000001798660ec7f1d4b227a71c86aed4b49aa61a6463d5e9cc7d2",
-        "f4c71fefb49c9a924cff4dfa394820addd11d945556a9d650cf0000000012d92",
+        "af9baaaa4f7b0d64b1a36d863808a477fa8f91c787544945dd48d64d01030000",
+        "0002508555539f6022f3ca176f882c26b0de217e61ee2bab4aa8fec07369f9dc",
+        "e940caf32d31cb28384c0cfe4325a98916920104000000019cea75880d224a6b",
+        "11c8b6298cf797f5126766b830906e1583547bc4c3906418985ba52f2dc645be",
+        "29decd10c6bfb86e0104000000027f48d43fe9f6bb2193c10a0556465a114436",
+        "aa70c5281a012cf3f2864394cd413d71f1ceee2eb579a12530863cb35c100105",
+        "00000001f4b99b670dd6686362a57d7ce8dedc4c5780610860460fbde437398b",
+        "0a457fb33e9c87c8d6179e4dde2788c2feb1e8ee0105000000029b61e6ffccab",
+        "95ee78c1b202f92ddb4d66cdc42403de7aac16472c60d42cf3ff99bc61de3676",
+        "d9cc18b72b0512860da6010600000001879c3e79a27c2a29c2089e21ced09458",
+        "052a7765cb7996df4225b5a725c008a37654cf68e37eab7d41fadef3b61389f5",
+        "010600000002a69f530c6a13bd19d199eafaa844af52be7ecb727e3c6a930da5",
+        "9385a7cb83efc23fe86c402609b73eac775362fe30d801f00000000168e09082",
+        "47aa516eebce35d9a50f67483469eec12950e9ca39cb251c74c326751ddb3f78",
+        "55efa0fc93c612496b2931da01f000000002380ea2d515525891dc03531bea2b",
+        "d4bd05fc3d78df561f6bbcbfcb3da23d772c474ceca7f67f609dbe201edfba20",
+        "29770c017fffffff716c6f8a88ea242982ea088429f2ec60bed83ec5657a7a4e",
+        "08e4abf337400c36926b88424a0e893922d79aa2a842b35e0cf0000000012d92",
         "e3961cb875251c3fd085f207f168bba41983320c06bdd27a75c2c6b7640305d2",
         "5960e8fd15fafea58529da2799e2"
       ],
       "message_length": 998,
       "digest": [
-        "6799346fb3ecad7745809bff88503f0ab8fd6bda734b7ec90d8e34c28420820d",
-        "f77ab6f3718fc43a4f770ce48ddcb5a3"
+        "3a35a568a406f8c5fba14cb794fadc4987759019109b7b04440a7403c501f6af",
+        "03d49182513f5e10f1b5e9b2ce9a2b00"
       ],
       "signature": [
-        "cd5c4276e8dbb838024137611cdf5e587981952d5c12e7eca414735ab70a75aa",
-        "08acf8fbd509a90823c6993fbe0c8c8e185219e6a26c8a1440f1b2023b0a02ab",
-        "b2d19462b51357c1de6286cf7bb03ae4dddec71a14f4f90dfee2e0b0f0a3ac41"
+        "b9d4e962e19966a2bf6febe7d9c7f72b0ced37cc9904bb4c3ddeb60408fa60ee",
+        "86418bf7d360bd372385e9475d4e140523b2a15c47f07dbf06b92e2b8ecfbc03",
+        "78d66aaf241d4d5b84f03b4314c04cc8874559da9f083522472eebca9e3e5bf3"
       ],
       "length": 1070
     },
     {
       "name": "vault suite on",
       "purpose": [
-        "The owner turns the hybrid key type on for the vault."
+        "The owner turns the hybrid key type on for the vault: the list of the key",
+        "types that are on is the hybrid one."
       ],
       "type": "vault suite",
       "suite": "0x0c01",
@@ -1668,8 +1797,9 @@
       },
       "fields": {
         "vault_id": "6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b",
-        "key_suite": "0x0102",
-        "state": 1,
+        "key_suites": [
+          "0x0102"
+        ],
         "sequence": 1
       },
       "header": "4456535401040c01",
@@ -1678,24 +1808,25 @@
         "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
         "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
         "7ae33807c35c002436663163326139652d336234642d346535662d386137622d",
-        "39633064316532663361346200020102000101000400000001"
+        "39633064316532663361346200020102000400000001"
       ],
-      "message_length": 178,
+      "message_length": 175,
       "digest": [
-        "229618df2089a57de3b2827fc1fc05095faf3fd0715f8eeeb11ad25ae5a2062f",
-        "af93fde020908d1598428fd4632287c0"
+        "59b61e7c727f39e1e11c63a71bc0730ffb919c5254dffeecda7ee637cdeb0acb",
+        "763238fb9cca039ea2994075c394e7c9"
       ],
       "signature": [
-        "dd472d8effc8b61e4c0071caf10c7cb8482d9af29a624ef3fdb71a66ae48c4d9",
-        "2326099b6e3bcac819773ebe5bf0ea7e30d20701b074fd7dfac858b34e92be11",
-        "d1931e5d67115c1917bb90a42f7ed756048717279719644d2dfe48ebaa8f1516"
+        "419eb67818b5cf07db1da350580c59670b97be221e7673144d390c1d36053dfd",
+        "a21616e11b77fa7bcd1bb94cd36899e11bfd83a3e223aa264f97b0c3b38b0cf9",
+        "7cb9fb708bcd966f2d26f5edf9d1b7271e963713130fbb7fb667de14acacba05"
       ],
-      "length": 249
+      "length": 246
     },
     {
       "name": "vault suite off",
       "purpose": [
-        "The owner turns it off again, at the next sequence."
+        "The owner turns it off again: no key type but the account key is on, an",
+        "empty list."
       ],
       "type": "vault suite",
       "suite": "0x0c01",
@@ -1706,8 +1837,7 @@
       },
       "fields": {
         "vault_id": "6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b",
-        "key_suite": "0x0102",
-        "state": 0,
+        "key_suites": [],
         "sequence": 2
       },
       "header": "4456535401040c01",
@@ -1716,19 +1846,19 @@
         "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
         "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
         "7ae33807c35c002436663163326139652d336234642d346535662d386137622d",
-        "39633064316532663361346200020102000100000400000002"
+        "3963306431653266336134620000000400000002"
       ],
-      "message_length": 178,
+      "message_length": 173,
       "digest": [
-        "26ca246e05cb93d0732de16380d653a7c34d1c455ec1ed62d94481105192c406",
-        "728ea6f3851566279eef14beea32a66e"
+        "5092fed853aeb70cb20e12646e28748a87801173b72e96273bac9d63d65f963f",
+        "d3e912e611db137c4ac019253f4e34e5"
       ],
       "signature": [
-        "09ccec442d89a2df418a8def53a887e9807f981df4f184f195f4f936d874b864",
-        "b55c8cb83e1a1d978b644f2bf0975f7a613941ff56bbe70759a56012e3567770",
-        "1da6f1b8ad64137f1d5d2bed33da1d4c2cb9e5ac1197315b29166c7910f84880"
+        "4fde9f02551189fe9341545eab87d1578a801d490fc6065d4834a4b4668edaff",
+        "7e098d6d5efb43c16271e98a7277fb38624ed446c02aad6460ed80a4d12e0e26",
+        "34be13205f490bc6124eaa409d4860004972863ffdb238360c152b022fa71176"
       ],
-      "length": 249
+      "length": 244
     },
     {
       "name": "vault suite on, by an administrator",
@@ -1744,8 +1874,9 @@
       },
       "fields": {
         "vault_id": "6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b",
-        "key_suite": "0x0102",
-        "state": 1,
+        "key_suites": [
+          "0x0102"
+        ],
         "sequence": 2147483647
       },
       "header": "4456535401040c01",
@@ -1754,19 +1885,60 @@
         "632d316433623566376139633265000400000001003085376df5f3d80ef3e7be",
         "3e6b50a51c033bf70c06653791fc63b9813933ea3b0c9de233a064c79b09a5c4",
         "49ed309713b4002436663163326139652d336234642d346535662d386137622d",
-        "3963306431653266336134620002010200010100047fffffff"
+        "3963306431653266336134620002010200047fffffff"
       ],
-      "message_length": 178,
+      "message_length": 175,
       "digest": [
-        "148607f7ff2a2111e31b7e693dd6393ea3066337cd97a5f0057c23d2602eaecf",
-        "f6498f894cfbde0f969018ca5a4fb73f"
+        "821a2f670811e5d813a971bd2d7dbde43d9797da12c04aeecb1e52963890bfd0",
+        "5f3bbe4c7295d4379706cac1afed196b"
       ],
       "signature": [
-        "7d5b933515f1ec97799d769b7f19f1d18045df4920a070f3b49d9b98c624c3d6",
-        "9291be59e2608bc283ffdfc5a297cd1f42d408429461b32b130043273afa2cbc",
-        "b684bb27b5ca5cac6ea98e57656719ef1872a9d27f60dd0c617d51bda6782c26"
+        "33c7a4286573b83378e112496a1ef9273aa29836c1f75ddf5308ffe7ccc2941a",
+        "0a7dd57b234028e7e273bc805536db763d2c881a577eb8484fef672419f2d7de",
+        "df19beef1baf9d69efeaee0a53fea79a1ab5fdf4da7a8215db2f7bdd5d0fcf0e"
       ],
-      "length": 249
+      "length": 246
+    },
+    {
+      "name": "vault suite, two key types on",
+      "purpose": [
+        "Two key types on, one the registry does not list: each statement names every key type that is on,",
+        "so the latest is the whole state."
+      ],
+      "type": "vault suite",
+      "suite": "0x0c01",
+      "signer": {
+        "key": "owner",
+        "user_id": "0d9e8f7a-6b5c-4d3e-9f2a-1b0c9d8e7f6a",
+        "generation": 1
+      },
+      "fields": {
+        "vault_id": "6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b",
+        "key_suites": [
+          "0x0102",
+          "0x01f0"
+        ],
+        "sequence": 3
+      },
+      "header": "4456535401040c01",
+      "unsigned": [
+        "4456535401040c01002430643965386637612d366235632d346433652d396632",
+        "612d31623063396438653766366100040000000100309d7cb6c15710dc80c3c5",
+        "fb7009c96f8389d7861006d70fb0ec0a439225bc9b120724ec16831aa09209f8",
+        "7ae33807c35c002436663163326139652d336234642d346535662d386137622d",
+        "3963306431653266336134620004010201f0000400000003"
+      ],
+      "message_length": 177,
+      "digest": [
+        "208d000b79c24feb35b15315232a50900eceb1708163001a6da12177a7b480ab",
+        "b6e439e73dc877dee0c0b8a1d41bff51"
+      ],
+      "signature": [
+        "6b05f978305957a8d2c8054e2a3a2cd6fb88f0942017615fe6646874139ec5e3",
+        "f79659ff03ee08ccc6d515004e17216a239627fefff2f50e51cf88458c6a5653",
+        "21df963a0db83eb8e182d5bacf2a4f908cbe9fc884849fba27147e7d8a5711d2"
+      ],
+      "length": 248
     }
   ]
 }

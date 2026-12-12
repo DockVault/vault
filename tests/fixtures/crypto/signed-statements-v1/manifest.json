@@ -6,11 +6,11 @@
   "vectors": [
     {
       "path": "signed-statements-v1.json",
-      "sha256": "9bbcd5b518652aeaa1e7fab578ec2bbbc3f44eb02030571220e37f7fa72848ab"
+      "sha256": "f4be54888eaf5af43e1714466e525b7793322ccc7fd9bd3ba890ff902153b7c0"
     },
     {
       "path": "signed-statements-v1-refusals.json",
-      "sha256": "505004426021e4bc158fc875520a8d80799c8931c75f3dbc3669792ef6780604"
+      "sha256": "95fedc2e16da1e55ffd5d45dd93ad7c44cbe1f3e1eb101c0f6d32db5a8883380"
     }
   ]
 }
