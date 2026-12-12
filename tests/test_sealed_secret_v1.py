@@ -517,6 +517,11 @@ def test_the_retirement_marker_is_kept_with_the_key_not_only_in_the_database():
     assert "may hold a copy of the list, for display only" in marker
     assert "If the two disagree, the reader takes the retired side" in marker
     assert "settings table" not in marker and "settings row" not in marker
+    assert ("The marker must sit where someone who can write to the database but has no access to the host cannot "
+            "reach it: the keys volume, beside the audit chain's head record.") in marker
+    assert ("A marker file that is missing after one was written (the keys volume restored from an older backup, "
+            "for example) is reported at start, and never read as \"nothing retired\".") in marker
+    assert "the rule is that a missing file is never taken for an empty list" in marker
     vectors_text = " ".join(_section("## 14. Vectors").split())
     assert "the file on the keys volume, with any purpose its database copy adds" in vectors_text
 

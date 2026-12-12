@@ -413,6 +413,8 @@ deployment:
   (`/app/keys`, where the audit chain's head record is kept too), written by the re-seal job and read by the
   server at start. Purpose binding guards against someone who can write to the database without the key; such
   a person could delete a database row and bring back the Fernet reading, but cannot reach the keys volume.
+  The marker must sit where someone who can write to the database but has no access to the host cannot reach
+  it: the keys volume, beside the audit chain's head record.
 - **The database copy.** The database may hold a copy of the list, for display only. If the two disagree, the
   reader takes the retired side: a purpose that either one lists is retired, so a copy that lists less, or is
   missing, retires nothing less.
@@ -420,6 +422,10 @@ deployment:
   puts both back, so the marker that was true for those values comes back with them. A database restored from
   before a purpose was stamped, beside a keys volume that lists it, holds older values that the reader refuses
   for that purpose: restore the keys volume of the same backup, or enter those values again.
+- **A missing marker.** A marker file that is missing after one was written (the keys volume restored from an
+  older backup, for example) is reported at start, and never read as "nothing retired". How the server knows
+  that one was written, from a record of it in the audit chain or from the database copy for example, is for
+  the re-seal job to settle; the rule is that a missing file is never taken for an empty list.
 - **Who stamps it.** Only the job that walks the places of section 2 (section 10), and only after it has sealed
   again in this format every stored value of that purpose, in every place the purpose names (for the mail
   relay password: the earlier mail settings too, or it clears them). A purpose with a store that it cannot
