@@ -730,6 +730,14 @@ COVERAGE: Dict[str, str] = {
     # ids, counts and codes, no name; a person's rows go with the account, a vault's with the vault, and the starting
     # administrator's id is cleared with theirs.
     "client_task_progress": DELETED,
+    # Detections an administrator marked expected (app/core/tripwire_expected.py): the administrator's id, a reason
+    # in their words, and a match of a detection's fields; deleted with the administrator's account. An erase does
+    # not change one: what it holds of another person waits for the pruner (MAX_DAYS in force, then PRUNE_AFTER_DAYS).
+    "tripwire_expected": ("deleted with the account of the administrator who made it; another person's account id or "
+                          "address in its match, or their name in its reason, is kept until the pruner deletes the "
+                          "entry, at most 120 days after it was made"),
+    # A decoy (app/core/tripwire_decoys.py): one row of made-up backup credentials, no account in it.
+    "backup_credentials": NO_PERSON,
 }
 
 

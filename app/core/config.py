@@ -672,6 +672,26 @@ class Settings(BaseSettings):
     crypto_pq_vault_opt_in: str = Field(default="owners-and-admins")
     crypto_profile: str = Field(default="default")
 
+    # What each of the vault's detectors does when it fires (app/core/tripwire.py): off, observe (the default) or
+    # block, which this release does not offer (a line that sets it stops the start). An administrator's saved value
+    # (Settings, Activity and records) replaces it unless SETTINGS_LOCKED_KEYS names the key, the group tripwire or *.
+    tripwire_mode_response_hit: str = Field(default="observe")       # a decoy's value in a response
+    tripwire_mode_decoy_presented: str = Field(default="observe")    # a decoy's value sent in a request
+    # The response filter (app/core/response_tripwire.py), which reads each response and request for the decoys'
+    # values: off stops it whatever the detectors' modes say (read from here, never from the database, so it works
+    # when the settings table cannot be read); on (the default) lets it run. RESPONSE_TRIPWIRE_MAX_BODY_MB (1-64) is
+    # the largest response body it holds and reads whole; a larger one is read piece by piece as it goes out.
+    response_tripwire: str = Field(default="on")
+    response_tripwire_max_body_mb: int = Field(default=4, ge=1, le=64)
+
+    @validator('response_tripwire')
+    def validate_response_tripwire(cls, v):
+        """on or off, in any case (empty is on): refused at start otherwise."""
+        value = str(v or "").strip().lower() or "on"
+        if value not in ("on", "off"):
+            raise ValueError('RESPONSE_TRIPWIRE must be on or off')
+        return value
+
     @validator('log_level')
     def validate_log_level(cls, v):
         """Validate log level."""

@@ -106,7 +106,7 @@ Visits to a link and uploads through one are also in the audit log.
 | Table | Personal data | Purpose | Kept for | Erased by |
 |---|---|---|---|---|
 | `audit_logs` | See [The audit log](#the-audit-log). | Accountability and security. | **For ever by default** (`AUDIT_LOG_RETENTION_DAYS=0`). | The pruner, by the maximum days (`AUDIT_LOG_RETENTION_DAYS`, or the panel) and the size cap (`AUDIT_LOG_MAX_MB`, or the panel), never below the protected minimums (`AUDIT_MIN_RETENTION_DAYS`; `AUDIT_PROTECTED_MIN_DAYS`, 365 days, for administration and security rows, which the size cap never deletes), and not while the hold switch (`RETENTION_HOLD`, or the panel) is on. **Not** deleted with the account. |
-| `security_alerts` | Event type, a message, the username and address involved, details, who resolved it and their notes. **Changed in 0.34.0:** the message no longer spells out the name and the address (it is completed from the alert's own fields when shown). | Alerting administrators to attacks. | A resolved alert: `SECURITY_ALERT_RETENTION_DAYS` (90 by default). An unresolved alert: until resolved. **New in 0.34.0:** the name and the address are cleared once the alert is older than the security record's window (`SECURITY_RECORD_DAYS`), resolved or not. | The pruner deletes old resolved alerts and clears the names and addresses, unless the hold switch is on. **Not** deleted with the account. |
+| `security_alerts` | Event type, a message, the username and address involved, details, who resolved it and their notes. **Changed in 0.34.0:** the message no longer spells out the name and the address (it is completed from the alert's own fields when shown). **New in 0.38.0:** an alert from a detection names its detector in the event type (`tripwire_` and its id) and holds the evidence it may keep in its details (see [What 0.38.0 added](#what-0380-added)). | Alerting administrators to attacks. | A resolved alert: `SECURITY_ALERT_RETENTION_DAYS` (90 by default). An unresolved alert: until resolved. **New in 0.34.0:** the name and the address are cleared once the alert is older than the security record's window (`SECURITY_RECORD_DAYS`), resolved or not. | The pruner deletes old resolved alerts and clears the names and addresses, unless the hold switch is on. **Not** deleted with the account. |
 | `security_records` **New in 0.34.0** | Each failed sign-in (a web password, a second-factor code, an SFTP password): the time, what failed, the account the name matched, the name exactly as typed (which can be a password typed into the wrong box), the address, the way in, the reason, and the alert it raised. Kept in full whatever the audit log keeps. A record that cannot be written (a fault in this table) never costs the failure's audit row: the row is written, and an alert for the administrators (`audit_recording_degraded`) says records are missing. | Blocking addresses, counting failures and investigating attacks. | `SECURITY_RECORD_DAYS` (30 by default; the panel can change it between `SECURITY_RECORD_MIN_DAYS` and `SECURITY_RECORD_MAX_DAYS`). | The pruner, unless the hold switch is on. The account id is cleared when the account is deleted. |
 | `rate_limit_records` | An address (**changed in 0.34.0:** as its throttle subject, an IPv6 address as its /64 and an IPv4 address written as IPv6 as the IPv4 one); for a password sign-in, a keyed stand-in for the name typed, with the address (**changed in 0.33.0**: it was the name as typed); for an SFTP key sign-in, the address and the name as typed; a device's id. Counts and times. | Sign-in throttling while Redis is unavailable. | An hour. | The pruner. |
 | `credential_changes` **New in 0.33.0** | The account changed; the kind of change; the requesting and deciding administrators' usernames; times; a summary, which can hold the new email address, an SSH key's name and fingerprint, or a passkey's name; while a request waits, what it would set (a password hash, an address or a key), and the ids of the administrator who asked, of the administrators that administrator's grant descends from, and of those who had changed the account in the 14 days before; and for an email change that was made, the address before and after. **New in 0.34.0:** when the server's operator released the hold the change put on the account's encryption key; and for any other change that was made, the account's email address at the time. | A second change to someone's sign-in within 14 days waits for another administrator; for 14 days after an administrator changes someone's email address, a self-service reset link goes to the address before; while a change holds the account's encryption key, the code that releases it goes to the address the account had before the change. | A request still waiting: until it is decided or expires (at most 7 days), when what it would set is cleared. A change made, or a request denied, withdrawn or expired: 14 days after that. | The pruner (every `LOG_PRUNE_INTERVAL_MINUTES`, 15 by default); deleted with the changed account. An administrator's username stays on the rows of the accounts they changed until then. The audit log keeps the history. |
@@ -121,6 +121,7 @@ Visits to a link and uploads through one are also in the audit log.
 | `audit_value_removals` **New in 0.34.0** | For each removal of values recorded under earlier recording levels: the levels it brings rows down to and the time before which its rows were written, who asked for it and who cancelled it (id and username), when, why it waits, and how many rows it changed (counts). | The removal waits its delay before it runs, and any administrator can cancel it meanwhile. | For ever, as a record alongside the audit log. | Nothing deletes a row. The account ids are cleared when the account is deleted. |
 | `erase_requests` **New in 0.34.0** | For each per-person erase: the name it removes, only sealed (AES-256-GCM under a key derived from `ENCRYPTION_KEY`, bound to the request), the placeholder it writes, who asked for it and who cancelled it (id and username), when, why it waits, and what it changed in each place (counts). | The erase waits its delay before it runs, and any administrator can cancel it meanwhile. | For ever, as a record alongside the audit log; the sealed name is deleted when the erase completes or is cancelled, or, while a confirmed legal hold stands or a compliance case is open, once neither does. | Nothing deletes a row. The sealed name is deleted with the erase's end (under a confirmed legal hold or an open case, by the pruner once neither holds it); the account ids are cleared when the account is deleted. |
 | `managed_setting_changes` **New in 0.34.0** | For each change of a managed setting that deletes records sooner: the setting, the values before and after, the id and username of the administrator who asked and of the one who cancelled it, and when. | A change that deletes records sooner waits `RETENTION_REDUCTION_DELAY_DAYS` (7 by default) and any administrator can cancel it meanwhile; this is the record of each one and how it ended. What waits, and what the pruner applies, is the audit log's integrity chain's: the retention screen lists the waiting changes from it, not from this table. | For ever, as a record alongside the audit log. | Nothing deletes it. The account ids are cleared when the account is deleted; the usernames stay. |
+| `tripwire_expected` **New in 0.38.0** | For each detection an administrator marked expected: the detector, a match (one or more of the fields a detection keeps, each with its value: an account's or a vault's id, a decoy's id, a route template, a method, a status, a client address and how it was learned, an event's name, a process's first arguments, a path from the deny list; at least one of them a decoy's, an account's or a vault's id or a client address), the reason in the administrator's words, the administrator's account id, and when it was made and expires. | While it lasts, a detection that matches it is recorded as expected and raises no alert and no email. | 90 days unless the administrator gives fewer; the pruner deletes it 30 days after it expired. | The pruner; an administrator; deleted with the account of the administrator who made it. An erase of a person (see [Erasing a person](#erasing-a-person)) does not change it: another person's account id or address in a match, or their name in the reason, is kept until the pruner deletes the entry, at most 120 days after it was made. |
 
 ### Compliance access (new in 0.34.0)
 
@@ -184,6 +185,11 @@ when. Rows are never changed or deleted: each change adds a version.
 `sftp_processes` (new in 0.34.0) holds each running SFTP server process's version and its container's
 host name, refreshed every 30 seconds; it holds no personal data. A process removes its row when it
 stops, and rows not refreshed for 7 days are removed.
+
+`backup_credentials` (new in 0.38.0) is a decoy: one row of made-up backup credentials, a label and a
+secret derived from `ENCRYPTION_KEY`, which no part of the vault reads except the start that puts it in
+place, an administrator's rotation of it and the decoys' page, which says only whether it is in place (see
+[What 0.38.0 added](#what-0380-added)). It holds no personal data.
 
 ### The audit log
 
@@ -298,6 +304,7 @@ In memory only with the shipped compose files. Every key below expires on its ow
 | `sso:logout_jti:<hash>` | That a provider's back-channel logout token was taken: a hash of the provider and the token's id. | The token's remaining life. |
 | `sso:logged-out:<hash>` | When a provider logged out a session or a person: a time, under a hash of the provider and the session id or subject. A sign-in under way that began before that time is refused. | 20 minutes. |
 | `sso:logged-out-since` | From when the notes above are whole: one time, written when the cache is first used for single sign-on after it was emptied. Nothing about a person. | No expiry. It goes when the cache is emptied (a restart of the Redis container). |
+| `tripwire:heartbeat:<role>:<process>` **New in 0.38.0** | That a server process of the vault (role `web` or `sftp`) still runs its detection: the time of its last heartbeat, under a random id of the process or of its container's start. Nothing about a person. | 70 minutes after its last write; each process writes it every hour. |
 
 Messages published between processes (the Activity page's live signal, which carries only an event's
 id and category, and security alerts) are not stored.
@@ -313,6 +320,10 @@ upload link are kept for the link's retention.
 
 What is in the files is up to the people who store them; DockVault does not read Standard vault
 files except to serve them, and cannot read zero-knowledge ones.
+
+**New in 0.38.0:** the volume also holds one decoy file at its top, `.backup-credentials`: made-up
+credentials no part of the vault opens, with no personal data (see
+[What 0.38.0 added](#what-0380-added)).
 
 ## Logs
 
@@ -339,7 +350,15 @@ files except to serve them, and cannot read zero-knowledge ones.
   address or free text) reached this log; now only the names are, a WebSocket handshake's line
   included, and a line read back through log access from before the change serves only the names too,
   except an older line whose query held nothing but bare, name-like parts, which is served as it was
-  written. The shipped compose files rotate it (**new in 0.34.0**): Docker's `json-file` driver keeps at
+  written. **New in 0.38.0:** a detection writes one line, `[tripwire]` and a record: the detector, its
+  severity and audit action, the evidence it may keep (see [What 0.38.0 added](#what-0380-added)), how many
+  fields of it were refused, and the client address at the recording level for IP addresses (not shown before
+  the process knows that level). The response filter writes a line of its own for each decoy it finds in a
+  response or a request, before the detection is queued and before the piece or frame that held it goes on: the
+  detector, the route's template, the decoy's id and where it was found, and for a response the epoch and the
+  encoding of the value found; never the value and no client address. When its queue of detections waiting to be recorded is full, it writes
+  a line for each one it drops, with the count dropped so far.
+  The shipped compose files rotate it (**new in 0.34.0**): Docker's `json-file` driver keeps at
   most `DOCKER_LOG_MAX_FILE` files (5) of `DOCKER_LOG_MAX_SIZE` (10m) per container, so the oldest lines go
   as new ones arrive. A deployment that updates only by pulling images keeps the compose files it was set
   up with, which never rotate it, until it updates its checkout. A host whose Docker sends container output
@@ -367,6 +386,9 @@ link.
 | Sign-in method changed **New in 0.36.0** | The person | What changed and when, naming the provider, and a passkey by the name the person gave it: a passkey added or removed; an authenticator app set up or turned off; a single sign-on provider linked (by the person, or by a sign-in with their verified address) or unlinked (by the person, or by an administrator, then naming that administrator's username); an administrator pointing a provider the account is linked to somewhere else, changing its password sign-in, its rule for the accounts it makes or how often it must be signed in through, or removing it; the account's SSH keys, temporary credentials and devices kept paused before a provider's removal; the account's password stopping when it stops being an administrator or holding the auditor right, or allowed again at start-up for an administrator's account or one holding that right. It cannot be switched off. |
 | Sign in through your organisation **New in 0.36.0** | A person linked to a provider that asks for a sign-in within a number of days, up to five days before the deadline (never more than half those days) | Which provider to sign in through, the deadline, a link to the vault, and whether the password and passkeys stop signing the person in too. Its wording is fixed and it cannot be switched off. |
 | How people sign in **New in 0.36.0** | Every active administrator | What changed in the passkey or single sign-on settings, the provider and the usernames of the accounts concerned where there are some, when and by whom. It cannot be switched off. |
+| Security detection **New in 0.38.0** | Every active administrator, when a detection raises a new alert (at most one for a detector and a severity every five minutes from each of the vault's processes) | The detector, how severe, what an alert from it usually means, and of what it saw only a decoy's id, the method, the route template, the status, an event's name and a count; never a decoy's value, a client address or an account. Its wording is fixed and it cannot be switched off. |
+| What the detectors do **New in 0.38.0** | Every active administrator | Which detector's mode changed, from what to what (off or observe), when and by whom (an administrator's username); or a detection marked expected: by whom, the detector, the fields it matches with their values (a client address at the recording level for IP addresses) and when it expires. It cannot be switched off. |
+| Weekly detection summary **New in 0.38.0** | Every active administrator, once a week when a detector fired or was tested in it | For each of the vault's detectors: what it does (off or observe), how many alerts it raised, how many of its detections were marked expected, how many self-tests it ran, and how many entries marked expected for it are in force; never an account, an address or a decoy's value. Its wording is fixed and it cannot be switched off. |
 | Where the administration can be reached from **New in 0.37.0** | Every active administrator | What changed in the networks or host names the administration can be reached from (the lists before and after, which can hold an administrator's own address), when and by whom (an administrator's username, or the server's operator), and how the operator undoes it from the host. It cannot be switched off. |
 | Account invitation | The invitee | The invitation link and their username. |
 | Account changed by an administrator **New in 0.33.0** | The person; for an email change, the **old** address | What changed (for an email change, the old address and the new one masked, as n***@example.com; an SSH key's name and fingerprint), when, and the administrator's username. **New in 0.34.0:** also that their password was reset when they were made an administrator, because someone else had set it. **New in 0.36.0:** a passkey's name when an administrator removes one; the address an administrator confirmed. It cannot be switched off. |
@@ -440,6 +462,13 @@ link.
   audited, since the operator can read the database anyway; approving an auditor right or a case, turning a
   case down, confirming a case's legal hold and revoking an auditor right are audited as the host operator.
   What stops going back to an older version is listed without any personal data.
+- **`python dockvault.py tripwire test`** on the host (new in 0.38.0): sends each detector's self-test (or the
+  one `--detector` names) out every way a detection goes, with evidence made for the test and never a real
+  value: a line on the tool's error output (printed on the host's terminal; the container's own log does not hold
+  it), an audit row `tripwire_self_test` (security, by the server), a security alert of its own, the Activity
+  page's signal and the email "Security detection" to every active administrator. It prints on the host's
+  terminal, for each detector, what became of each output, how many emails the mail server took, the ids of the
+  audit row and the alert, and the tool's `[tripwire]` lines; no personal data.
 
 ## The browser
 
@@ -886,3 +915,83 @@ Changes to stored data made in the browser:
 - The Client tasks page under Activity shows administrators these rows with each person's name and each vault's
   name, and exports them as CSV (no position the app reads, no lease and no message: a failure is shown by its
   code). Reading, exporting and every change there need the administrator's password each time.
+
+Detection:
+
+- A detection, an alert from one of the vault's own detectors, goes out five ways: a line on the container's
+  error output (see [Logs](#logs)), an audit row, a security alert, the Activity page's live signal, and an email
+  to every active administrator. What each may keep of what the detector saw is the same, fixed list: the ids of
+  an account, a vault, a request and a decoy (never a decoy's value), the route template (never the path
+  requested), the method, the status, the client address and how it was learned (`ip_via`), counts, an event's
+  name, the first three arguments of a process start, and a path from the deny list of files no part of the vault
+  opens. Any other field, and a value that holds what looks like a token, an environment variable's value or more
+  than a short line, is dropped, and the number dropped is kept instead (`evidence_refused`).
+- The audit log records a detection as `tripwire_response_hit` (a decoy's value in a response),
+  `tripwire_decoy_presented` (a decoy's value sent in a request), `tripwire_self_test` (a test of the
+  detectors) or `tripwire_heartbeat_missing` (a server process's heartbeat missing, below), all security,
+  written by the server with no account acting: the detector (`detector`, `severity`) and the fields above, the
+  client address in its column under the recording level for IP addresses.
+- `security_alerts`: an alert per detection, its event type `tripwire_` and the detector's id, with the client
+  address in its column and the same fields in its details. A repeat from the same address within five minutes
+  is counted on the alert already open. Resolved, it is kept as any other alert.
+- Emails (see [Email](#email)): "Security detection", to every active administrator, for a new alert: the
+  detector, how severe, what it usually means, and a decoy's id, the method, the route, the status, the event and
+  the count it saw. Its wording is fixed and it cannot be switched off.
+- What each detector does when it fires, a setting of Settings, Activity and records for each detector with a
+  mode (`TRIPWIRE_MODE_RESPONSE_HIT`, `TRIPWIRE_MODE_DECOY_PRESENTED`): off, observe (the default) or block, which
+  this release does not offer. A value an administrator sets is kept in `managed_settings` and its change in the
+  audit log, as for the other settings there. An administrator's attempt to set block is refused and recorded as
+  `tripwire_mode_refused` (security): the administrator, the setting, the value asked for and the refusal.
+- Emails (see [Email](#email)): "What the detectors do", to every active administrator, when a detector's mode
+  changes: which one, from what to what, when and by whom; and when a detection is marked expected: by whom, the
+  detector, the fields it matches with their values (a client address at the recording level for IP addresses)
+  and when it expires, never the reason. The same text is the notice in the app. It cannot be switched off.
+- Each server process of the vault, the web server and the SFTP server, writes a heartbeat to the cache every hour
+  (`tripwire:heartbeat:<role>:<process>`, see [Cache](#cache-redis)). When the web server finds its own, or the SFTP
+  server's in the same container, missing for longer than one lives, `/health` reports `degraded` and one detection
+  goes out as above, from the detector `heartbeat`: the audit log records it as `tripwire_heartbeat_missing`
+  (security), naming the process as an event (`web_heartbeat_missing` or `sftp_heartbeat_missing`) and nothing else.
+- `tripwire_expected` (see [Audit and security records](#audit-and-security-records)): detections an administrator
+  marked expected. Adding and removing one asks the second factor that guards a change of a detector's mode, and is
+  recorded as `tripwire_expected_added` or `tripwire_expected_removed` (security): the administrator, the detector,
+  the fields it matches with their values (a client address in it under the recording level for IP addresses), how
+  long it lasts and when it expires; never the reason's text. Adding one is also told to every active
+  administrator, in the app and by email ("What the detectors do"). Administrators and an auditor whose right is in
+  force can list them, with the reason and the maker's username; the Decoys card shows administrators those in
+  force, with the maker's username and when each expires. A detection that matches one is recorded as
+  `tripwire_expected` (security, by the server), with the fields above and the entry's id, and raises no alert and
+  no email.
+- Once a week the pruner records a summary of the detectors as `tripwire_digest` (security, by the server): the
+  week (`since`, `until`) and, for each detector by its id, its alerts (`detections`), its detections marked
+  expected (`expected_detections`), its self-tests (`self_tests`) and its entries marked expected in force
+  (`expected_entries`): counts only.
+- Emails (see [Email](#email)): "Weekly detection summary", to every active administrator, once a week when a
+  detector fired or was tested in it: the same counts, with what each detector does. Its wording is fixed and it
+  cannot be switched off.
+- Three decoys, made-up secrets put where no part of the vault reads them for a response, each with a value
+  derived from `ENCRYPTION_KEY` (no new secret, and the same values after a restore): a variable in `.env`,
+  `BACKUP_ENCRYPTION_KEY_OLD`, that `dockvault.py setup` writes and nothing uses; one row of the table
+  `backup_credentials`, which the start puts in place; and the file `.backup-credentials` at the top of the
+  storage volume, which the container writes as it starts. None holds personal data. Backups of `.env`, the
+  database and the storage volume carry them as they carry the rest.
+- The decoys' page (Settings, Activity and records, for administrators): whether the response filter runs, what
+  its detectors do, and for each decoy its id, whether it is in place, its epoch, the epochs it is looked for at,
+  and when the last detection that named it was recorded; never a value. An administrator can rotate the row: its
+  next epoch, with a new value, which asks the second factor that guards a change of a detector's mode and is
+  recorded as `tripwire_decoy_rotated` (security): the administrator, the decoy's id and the new epoch. The epoch
+  before is still looked for during 90 days, and a decoy is looked for at four epochs at most: a rotation past that
+  is refused until the oldest one's 90 days are over. `system_settings` holds one more row, `decoy_epochs`: the
+  row's epoch and, for each earlier epoch still looked for, when it was retired; never a value and nothing about a
+  person.
+- The response filter reads each response of the web server, and the request it answers (its path, query, headers and
+  the first 64 KiB of its body), for the decoys' values before the response goes out, and keeps nothing of either: a
+  value it finds is a detection as above (`tripwire_response_hit`, or `tripwire_decoy_presented` when the request
+  sent it), naming the decoy's id, never the value. A stream, or a body larger than `RESPONSE_TRIPWIRE_MAX_BODY_MB`
+  (4 by default), it reads piece by piece as it goes out, keeping only the last bytes of each piece (one fewer than
+  the longest form of a decoy's value) to find a value cut between two, and nothing once the response or the socket
+  ends; it reads the frames the server sends on a WebSocket, and the reason of its close, the same way, and the first
+  64 KiB of the frames a client sends for the values it sent. It does not read a stored file's bytes (a download, a
+  preview, a public link's download, a file shown in a compliance case) or a compressed response, and
+  `RESPONSE_TRIPWIRE=off` stops it. A fault of its own lets the response out unchanged, writes a `[tripwire]` line
+  naming the stage and the error's type, and raises a security alert, `response_filter_fault`, with the same and a
+  count; no request's or response's content.

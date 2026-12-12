@@ -110,6 +110,7 @@ SPEC_MODULES: tuple[str, ...] = ("app.core.rate_limit_settings", "app.core.setti
                                  "app.core.settings_pages", "app.core.audit_rewrite", "app.core.webauthn_settings",
                                  "app.core.sso_settings", "app.core.admin_access_settings",
                                  "app.core.account_limits", "app.core.contacts", "app.core.policy_settings",
+                                 "app.core.tripwire",
                                  "app.core.crypto_policy")
 
 # Keys that only .env sets and that no registry spec describes. PUT /settings refuses them too (settings_refusal),

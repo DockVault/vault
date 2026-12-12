@@ -86,6 +86,7 @@ from app.core.security import name_blind_index
 from app.core import upload_marker
 from app.core import file_expiry
 from app.core import admin_access
+from app.core import tripwire_heartbeat
 from sqlalchemy import or_
 
 # Global registry of active transports: the session token's stored hash -> transport
@@ -2862,6 +2863,11 @@ def start_sftp_server():
     version_recorder = Recorder()
     version_recorder.start()
 
+    # This process's detection heartbeat, written to Redis hourly on a thread of its own. In one container with the
+    # web server, that server's /health reads it (app/core/tripwire_heartbeat.py, imported with this module, so
+    # starting it costs only its thread's start).
+    heartbeat_beater = tripwire_heartbeat.start_sftp()
+
     # The write-progress watchdog (0 disables it). See _WriteProgressWatchdog.
     if settings.sftp_write_progress_timeout_seconds and settings.sftp_write_progress_timeout_seconds > 0:
         threading.Thread(target=_write_progress.run, daemon=True, name="sftp-write-progress").start()
@@ -2981,6 +2987,7 @@ def start_sftp_server():
     except Exception:  # noqa: BLE001
         pass
     version_recorder.stop()
+    heartbeat_beater.stop()
     safe_event('server.stopped')
 
 

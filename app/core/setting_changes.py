@@ -66,6 +66,11 @@ APPLIED_ACTION = "setting_change_applied"
 # spec and the value asked for (None: the deployment's value) and returns a refusal in plain words, or None.
 CROSS_CHECKS: list = []
 
+# What records a change the panel refused (PUT /settings/managed/{key}), added by the modules whose refusals are worth
+# a record: each is given the session, the spec, the value asked for, the refusal and the administrator, and writes
+# what it keeps of a refusal of its own settings (it commits on its own), or nothing.
+REFUSAL_RECORDERS: list = []
+
 # The in-app notice's type, and the system email every administrator is sent.
 NOTICE_TYPE = "retention_change"
 EMAIL_ACTION = "retention_change"
@@ -81,6 +86,12 @@ ADMIN_ACCESS_GROUP = "admin_access"
 ADMIN_ACCESS_NOTICE_TYPE = "admin_access_change"
 ADMIN_ACCESS_EMAIL_ACTION = "admin_access_change"
 ADMIN_ACCESS_TARGET = "#settings/security"
+# The same for what each of the vault's detectors does when it fires (app/core/tripwire.py, the group tripwire on
+# Settings, Activity and records): its own notice type and system email, and the notice opens the Settings page.
+DETECTION_GROUP = "tripwire"
+DETECTION_NOTICE_TYPE = "detection_change"
+DETECTION_EMAIL_ACTION = "detection_change"
+DETECTION_TARGET = "#settings"
 
 
 def utcnow() -> datetime:
@@ -402,15 +413,18 @@ def _date(value) -> str:
 
 
 # What a change is about, which decides its notice and its email: a setting on the Sign-in methods page, one of
-# where the administration can be reached from, or (every other) one of how long records are kept.
+# where the administration can be reached from, one of what the detectors do, or (every other) one of how long
+# records are kept.
 SIGN_IN = "sign_in"
 ADMIN_ACCESS = "admin_access"
+DETECTION = "detection"
 RECORDS = "records"
 
 
 def _kind(details) -> str:
-    """SIGN_IN, ADMIN_ACCESS or RECORDS for the setting the change is of: by its page for the Sign-in methods page,
-    by its group for where the administration can be reached from, RECORDS for any other (or none)."""
+    """SIGN_IN, ADMIN_ACCESS, DETECTION or RECORDS for the setting the change is of: by its page for the Sign-in
+    methods page, by its group for where the administration can be reached from and for what the detectors do,
+    RECORDS for any other (or none)."""
     spec = registry.spec_for(details.get("key", ""))
     if spec is None:
         return RECORDS
@@ -418,6 +432,8 @@ def _kind(details) -> str:
         return SIGN_IN
     if spec.group == ADMIN_ACCESS_GROUP:
         return ADMIN_ACCESS
+    if spec.group == DETECTION_GROUP:
+        return DETECTION
     return RECORDS
 
 
@@ -432,6 +448,8 @@ def notice_text(event: str, details: dict, by: Optional[str] = None) -> tuple:
         if kind == ADMIN_ACCESS:
             return ("Where the administration can be reached from was changed",
                     f"{by} changed “{label}” from {old} to {new}.")
+        if kind == DETECTION:
+            return ("What a detector does was changed", f"{by} changed “{label}” from {old} to {new}.")
         return ("A setting for how long records are kept was changed",
                 f"{by} changed “{label}” from {old} to {new}.")
     if event == ASKED:
@@ -465,25 +483,43 @@ def notice_text(event: str, details: dict, by: Optional[str] = None) -> tuple:
 def announce(event: str, details: dict, by: Optional[str] = None) -> None:
     """Tell every active administrator, in the app and by email, after the commit. Never raises: a notice
     never undoes the change. A sign-in setting is told as a change to how people sign in, with its own email; a
-    setting of where the administration can be reached from as such, with its own email; every other setting as a
-    change to how long records are kept."""
+    setting of where the administration can be reached from as such, with its own email; a detector's mode as a
+    change to what the detectors do, with its own email; every other setting as a change to how long records are
+    kept."""
     try:
-        from app.api import api_server as api
-        from app.core.database import get_db_context
-        from app.core.models import RoleEnum, User
         title, body = notice_text(event, details, by)
         ntype, action, target = {
             SIGN_IN: (SIGN_IN_NOTICE_TYPE, SIGN_IN_EMAIL_ACTION, SIGN_IN_TARGET),
             ADMIN_ACCESS: (ADMIN_ACCESS_NOTICE_TYPE, ADMIN_ACCESS_EMAIL_ACTION, ADMIN_ACCESS_TARGET),
+            DETECTION: (DETECTION_NOTICE_TYPE, DETECTION_EMAIL_ACTION, DETECTION_TARGET),
         }.get(_kind(details), (NOTICE_TYPE, EMAIL_ACTION, "#settings"))
-        with get_db_context() as db:
-            admins = db.query(User).filter(User.role == RoleEnum.ADMIN, User.is_active.is_(True)).all()
-            recipients = [(a.email, a.username) for a in admins]
-            api._notify_users([str(a.id) for a in admins], ntype, title=title, body=body, target=target)
-            api._fire_action_email_bulk(db, action, recipients,
-                                        {"change": body, "by": by or "", "when": api._change_time_text()})
+        _tell_administrators(ntype, action, target, title, body, by)
     except Exception as exc:  # noqa: BLE001
         registry._say(f"Warning: the administrators were not told of a settings change ({type(exc).__name__})")
+
+
+def _tell_administrators(ntype: str, action: str, target: str, title: str, body: str, by: Optional[str]) -> None:
+    """The notice in the app and the email ``action`` to every active administrator. Raises what they raise."""
+    from app.api import api_server as api
+    from app.core.database import get_db_context
+    from app.core.models import RoleEnum, User
+    with get_db_context() as db:
+        admins = db.query(User).filter(User.role == RoleEnum.ADMIN, User.is_active.is_(True)).all()
+        recipients = [(a.email, a.username) for a in admins]
+        api._notify_users([str(a.id) for a in admins], ntype, title=title, body=body, target=target)
+        api._fire_action_email_bulk(db, action, recipients,
+                                    {"change": body, "by": by or "", "when": api._change_time_text()})
+
+
+def announce_detection(title: str, body: str, by: Optional[str] = None) -> None:
+    """Tell every active administrator of a change to what the detectors do that is no setting (a detection marked
+    expected, app/core/tripwire_expected.py) exactly as a change of a detector's mode is told: the same notice and
+    the same email. After the commit; never raises."""
+    try:
+        _tell_administrators(DETECTION_NOTICE_TYPE, DETECTION_EMAIL_ACTION, DETECTION_TARGET, title, body, by)
+    except Exception as exc:  # noqa: BLE001
+        registry._say(f"Warning: the administrators were not told of a detection marked expected "
+                      f"({type(exc).__name__})")
 
 
 def outcome_details(outcome: Outcome) -> dict:

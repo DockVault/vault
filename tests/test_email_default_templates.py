@@ -29,6 +29,7 @@ _REQUIRED_TOKEN = {"email_change": "action.code",
                    "retention_change": "action.change",
                    "sign_in_policy_change": "action.change",
                    "admin_access_change": "action.change",
+                   "detection_change": "action.change",
                    "auditor_right": "action.change",
                    "recorded_values_removal": "action.change"}
 # The actions whose body needs more than one of them, each kept or the built-in body is used.
@@ -264,7 +265,7 @@ def test_seed_creates_all_defaults_and_binds_unbound_actions():
     assert n == len(_seeded_keys())                             # one default row per action but a locked one
     locked = [k for k in ea.DEFAULT_TEMPLATES if k not in _seeded_keys()]
     assert locked == ["sso_freshness_warning", "compliance_access_notice", "vault_access_notice",
-                      "encryption_key_release_code", "encryption_key_notice"]
+                      "encryption_key_release_code", "encryption_key_notice", "tripwire_alert", "tripwire_digest"]
     for key in locked:
         assert key not in sess.templates and sess.actions[key].template_id is None
     for key in _seeded_keys():

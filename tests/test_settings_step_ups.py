@@ -30,9 +30,11 @@ pytestmark = pytest.mark.unit
 # What a change of each page's settings asked for before the settings named it, and asks for still.
 SHIPPED = {"records": "admin.retention.write", "signin": "admin.auth_policy.write",
            "security": "admin.admin_access.write"}
-# Groups whose settings name a step-up of their own, whatever the step-up of the page they are on, and its key:
-# the crypto policy, on the managed page.
-OWN_STEP_UP_GROUPS = {"crypto_policy": "admin.crypto_policy.write"}
+# The keys a page's settings have named since, each only for the group it was made for: each detector's mode
+# (app/core/tripwire.py) and the crypto policy (app/core/crypto_policy.py), both on the managed page.
+ADDED = {"records": {"admin.detection.write": "tripwire", "admin.crypto_policy.write": "crypto_policy"}}
+# Groups whose settings name a step-up of their own, whatever the step-up of the page they are on, and its key.
+OWN_STEP_UP_GROUPS = {group: key for keys in ADDED.values() for key, group in keys.items()}
 # The route of each page that has one of its own.
 OWN_ROUTES = {"signin": sign_in_settings_router, "security": admin_access_router}
 # A second fixed step-up, of the same policy, for a throwaway setting of the managed page.
@@ -49,13 +51,18 @@ def test_every_setting_names_a_fixed_step_up_that_asks_for_the_password_every_ti
 
 
 def test_each_page_names_the_step_up_a_change_of_it_asked_for_before():
-    """Every setting of a page but a group with a step-up of its own asks for what the page asked for before."""
+    """Every setting of a page asks for what the page asked for before, but a group with a key of its own (ADDED)."""
     found = {}
     for spec in reg.all_specs():
-        if spec.group not in OWN_STEP_UP_GROUPS:
-            found.setdefault(spec.page, set()).add(spec.step_up)
-    assert found == {page: {key} for page, key in SHIPPED.items()}
+        found.setdefault(spec.page, set()).add(spec.step_up)
+    assert found == {page: {key} | set(ADDED.get(page, {})) for page, key in SHIPPED.items()}
     assert reg.MANAGED_STEP_UP == SHIPPED[reg.MANAGED_PAGE] == routes.STEP_UP_ACTION
+    # Each added key is named by its group's settings and no other: every other setting's step-up is unchanged.
+    added = {key: group for keys in ADDED.values() for key, group in keys.items()}
+    for spec in reg.all_specs():
+        assert (spec.step_up in added) == (spec.group in added.values()), spec.key
+        if spec.step_up in added:
+            assert spec.group == added[spec.step_up], spec.key
 
 
 def test_a_group_with_a_step_up_of_its_own_names_it_for_every_setting_of_it_and_the_route_guards_it():

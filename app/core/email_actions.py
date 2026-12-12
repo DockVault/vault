@@ -363,6 +363,22 @@ DEFAULT_TEMPLATES: dict[str, dict] = {
             "<p><small>Sent by {{vault.name}}.</small></p>"
         ),
     },
+    "detection_change": {
+        "name": "What the detectors do",
+        "subject": "A change to what the {{vault.name}} detectors do",
+        "body_html": (
+            "<h2>A change to what the detectors do</h2>"
+            "<p>Hi {{user.username}},</p>"
+            "<p>{{action.change}}</p>"
+            "<p>When: {{action.when}}</p>"
+            "<p>By: {{action.by}}</p>"
+            "<p>A detector that is off no longer records or reports what it watches for. A detection marked expected "
+            "is still recorded, but no longer raises an alert. If you did not expect this, check Settings, Activity "
+            "and records at once.</p>"
+            "<hr>"
+            "<p><small>Sent by {{vault.name}}.</small></p>"
+        ),
+    },
     "recorded_values_removal": {
         "name": "Removal of recorded values",
         "subject": "A removal of recorded values in the {{vault.name}} audit log",
@@ -402,6 +418,35 @@ DEFAULT_TEMPLATES: dict[str, dict] = {
             "<p>{{action.change}}</p>"
             "<p>When: {{action.when}}</p>"
             "<p>If you did not expect this, contact your administrators.</p>"
+            "<hr>"
+            "<p><small>Sent by {{vault.name}}.</small></p>"
+        ),
+    },
+    "tripwire_alert": {
+        "name": "Security detection",
+        "subject": "A security detection fired on {{vault.name}}",
+        "body_html": (
+            "<h2>A security detection fired</h2>"
+            "<p>Hi {{user.username}},</p>"
+            "<p>{{action.change}}</p>"
+            "<p>When: {{action.when}}</p>"
+            "<p>The security alerts and the Activity page of {{vault.name}} hold what it found. The same detection "
+            "again within a few minutes is counted on its alert and not emailed again.</p>"
+            "<hr>"
+            "<p><small>Sent by {{vault.name}}.</small></p>"
+        ),
+    },
+    "tripwire_digest": {
+        "name": "Weekly detection summary",
+        "subject": "The week's detections on {{vault.name}}",
+        "body_html": (
+            "<h2>The week's detections</h2>"
+            "<p>Hi {{user.username}},</p>"
+            "<p>How often each of the detectors of {{vault.name}} fired in the week, by detector:</p>"
+            "<p>{{action.change}}</p>"
+            "<p>The week: {{action.when}}</p>"
+            "<p>Each detection is on the Activity page, and each alert in the security alerts. This summary is sent "
+            "once a week, when a detector fired or was tested.</p>"
             "<hr>"
             "<p><small>Sent by {{vault.name}}.</small></p>"
         ),
@@ -488,6 +533,10 @@ _ACTION_META: tuple[tuple[str, str, str, str], ...] = (
      "Sent to every administrator when the networks or the host names the administration can be reached from are "
      "narrowed, changed or cleared in Settings, Security, or cleared by the server's operator from the host -- says "
      "what, when and by whom, and how the operator undoes it from the host.", SYSTEM),
+    ("detection_change", "What the detectors do",
+     "Sent to every administrator when what one of the vault's detectors does when it fires (off or observe) is "
+     "changed in Settings, Activity and records, or a detection is marked expected -- says what, when and by whom.",
+     SYSTEM),
     ("recorded_values_removal", "Removal of recorded values",
      "Sent to every administrator when a removal of the values the audit log recorded under earlier "
      "recording levels is asked for, cancelled or completed — says what, when and by whom.", SYSTEM),
@@ -501,6 +550,16 @@ _ACTION_META: tuple[tuple[str, str, str, str], ...] = (
      "their own encryption key (at most once an hour), when an encryption key is set up for their account, "
      "and to a vault's managers when its owner resets its key — says what happened and when. Its wording is "
      "fixed: it cannot be changed or turned off.", LOCKED),
+    ("tripwire_alert", "Security detection",
+     "Sent to every administrator when a detection fires (a decoy value found in a response, for one) -- names the "
+     "detector, how severe it is, what it usually means, and the route, method and status it saw; never a decoy's "
+     "value or a client address. At most one for a detector and a severity every few minutes. Its wording is "
+     "fixed: it cannot be changed or turned off.", LOCKED),
+    ("tripwire_digest", "Weekly detection summary",
+     "Sent to every administrator once a week when a detector fired or was tested in it -- for each detector, what it "
+     "does (off or observe), its alerts, its detections marked expected, its self-tests and its entries marked "
+     "expected in force; never an account, an address or a decoy's value. Its wording is fixed: it cannot be "
+     "changed or turned off.", LOCKED),
 )
 
 ACTION_CATALOG: tuple[dict, ...] = tuple(

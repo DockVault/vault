@@ -17,8 +17,11 @@
 A change that deletes data sooner waits before it applies, and any administrator may cancel it meanwhile
 (app/core/setting_changes.py); every administrator is told of every change. Changing a value asks for the fixed
 step-up the setting names (SettingSpec.step_up: ``admin.retention.write`` for each setting of the Records page but
-the crypto policy's, which name ``admin.crypto_policy.write``), the password every time plus any second factor the
-account has enrolled, which no setting of the step-up matrix weakens.
+the detection modes, which name ``admin.detection.write``, and the crypto policy's, which name
+``admin.crypto_policy.write``), the password every time plus any second factor the account has enrolled,
+which no setting of the step-up matrix weakens. A refused change is answered 400 with the reason; a module
+that keeps a record of the refusals of its own settings is handed it first
+(setting_changes.REFUSAL_RECORDERS: a detection mode asked to block, app/core/tripwire.py).
 
 Every route is a plain ``def``, so it runs on the thread pool, and every statement it sends is bounded by a
 statement timeout. Only an interactive administrator reaches them (a temporary credential is refused). A
@@ -66,9 +69,10 @@ STEP_UP_ACTION = registry.MANAGED_STEP_UP
 # The fixed step-ups the settings these routes write may name. A change asks for the one its own setting names
 # (_step_up). A guard for each is made here, as this module is imported, so that the boot contract sees each guarded
 # by a route; a setting that names any other key is never written here. A test holds this list to exactly the keys
-# those settings name: the Records page's, and the crypto policy's (app/core/crypto_policy.py, STEP_UP), whose
-# settings sit on the same page under a step-up of their own.
-STEP_UPS = (registry.MANAGED_STEP_UP, "admin.crypto_policy.write")
+# those settings name: the Records page's key, the detection modes' own (app/core/tripwire.py, MODE_STEP_UP),
+# and the crypto policy's (app/core/crypto_policy.py, STEP_UP), whose settings sit on the same page under a
+# step-up of their own.
+STEP_UPS = (registry.MANAGED_STEP_UP, "admin.detection.write", "admin.crypto_policy.write")
 _GUARDS = {key: fixed_step_up.guard(key) for key in STEP_UPS}
 
 
@@ -229,6 +233,20 @@ def refusal(spec: registry.SettingSpec, value) -> Optional[str]:
     return None
 
 
+def record_refusal(db: Session, spec: registry.SettingSpec, value, why: str, user: User) -> None:
+    """Hand a refused change to each module that records the refusals of its own settings
+    (setting_changes.REFUSAL_RECORDERS). One that fails is left behind: the answer is the refusal either way."""
+    for record in list(setting_changes.REFUSAL_RECORDERS):
+        try:
+            record(db, spec, value, why, user)
+        except Exception as exc:  # noqa: BLE001 -- the refusal stands whether or not it was recorded
+            try:
+                db.rollback()
+            except Exception:  # noqa: BLE001
+                pass
+            log_failure(f"a refused change of {spec.key} was not recorded", exc)
+
+
 def stopped_refusal(why: str, stopped: audit_integrity.ChainStopped) -> str:
     """The 409's text for a change refused while sealing is stopped (chain_seals.while_stopped): it says the change
     deletes records sooner only when that is known; while this process has not read the chain through, it says so
@@ -250,6 +268,7 @@ def put_managed_setting(key: str, body: ManagedValue, request: Request,
     spec = spec_or_404(key)
     why = refusal(spec, body.value)
     if why:
+        record_refusal(db, spec, body.value, why, current_user)
         raise HTTPException(status_code=400, detail=why)
     _step_up(spec, db, current_user, request)       # may commit (a receipt is used once): bound the rest again
     limit_statements(db)

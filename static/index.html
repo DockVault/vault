@@ -3326,6 +3326,21 @@
                             <div class="card-header"><h3>Storage</h3></div>
                             <div class="p-lg" id="retention-storage"></div>
                         </div>
+                        <!-- The decoys (static/js/settings-decoys.js): what each is and its epoch, never a value; a
+                             rotation asks for the password. -->
+                        <div class="card mb-lg" id="decoys-card">
+                            <div class="card-header"><h3>Decoys</h3></div>
+                            <div class="p-lg">
+                                <p class="text-secondary mb-md">
+                                    Decoys are made-up secrets put where no part of the vault reads them for a
+                                    response. A response that holds one is recorded as a detection. They catch the
+                                    common, clumsy leak through the vault's own responses, not a value sent another
+                                    way, encoded to hide it, or read from the database by someone holding its
+                                    password, nor anything on the SFTP data channel.
+                                </p>
+                                <div id="decoys-list"></div>
+                            </div>
+                        </div>
                         <!-- Erase a person's records (static/js/settings-erase.js): previewed first, asked for with the
                              password, and run after the delay unless an administrator cancels it. -->
                         <div class="card mb-lg" id="erase-card">
@@ -4549,6 +4564,7 @@
     <script src="/static/js/welcome-tour.js?v=20261207a"></script>
     <script src="/static/js/account-pages.js?v=20261207a"></script>
     <script src="/static/js/compliance.js?v=20261207a"></script>
+    <script src="/static/js/settings-decoys.js?v=20261212a"></script>
 </body>
 </html>
 

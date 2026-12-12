@@ -347,6 +347,13 @@ async def _request_validation_error_handler(request: StarletteRequest, exc: Requ
 from app.core.body_limit import BodyLimitMiddleware  # noqa: E402
 app.add_middleware(BodyLimitMiddleware)
 
+# Each response, and the request it answers, is read for the decoys' values before it goes out (see
+# app/core/response_tripwire.py). Added right after the body limit, so it sees the body limit's own 413
+# and every response the exception handlers write, and every other layer wraps what it lets out. In
+# observe mode every response goes out unchanged; RESPONSE_TRIPWIRE=off turns it off.
+from app.core.response_tripwire import ResponseTripwireMiddleware  # noqa: E402
+app.add_middleware(ResponseTripwireMiddleware)
+
 # A WebSocket's messages and connects are bounded too (see app/core/websocket_guard.py): every
 # message the application reads is at most a few KiB, checked before it is parsed, and one address
 # may open only so many sockets a minute. The HTTP rate limiter and the body limit never see one.
@@ -920,6 +927,9 @@ app.include_router(compliance_router)
 # The audit log's integrity status on the Activity page: the chain's head and the last check.
 from app.api.audit_integrity_router import router as audit_integrity_router  # noqa: E402
 app.include_router(audit_integrity_router)
+# Detections marked expected (app/core/tripwire_expected.py): their list, and adding and removing one.
+from app.api.tripwire_router import router as tripwire_router  # noqa: E402
+app.include_router(tripwire_router)
 # The changes a person's own app makes in their browser: its list, its lease and its reports.
 from app.api.client_tasks_router import router as client_tasks_router  # noqa: E402
 app.include_router(client_tasks_router)
@@ -2641,6 +2651,7 @@ def set_update_settings_endpoint(payload: dict, request: Request,
 
 
 _HEALTH_REDIS_PROBE_TIMEOUT = 1.0  # seconds; the off-loop health ping's own short bound
+_HEALTH_HEARTBEAT_TIMEOUT = 1.0    # seconds; how long /health waits for its reading of the detection heartbeats
 
 
 @app.get("/health")
@@ -2665,8 +2676,9 @@ async def health_check():
     # Never write the breaker; keep the report exactly as honest and no richer (it is unauthenticated).
     #
     # Budget: these two run sequentially on the default executor -- the DB connect timeout (5 s) plus
-    # the probe (1 s) is a 6 s worst case, under the container HEALTHCHECK's --timeout=8s. Raising the
-    # DB connect timeout past ~7 s would blow that budget and make a DB outage restart the container
+    # the probe (1 s) is a 6 s worst case, and the detection heartbeats' reading below waits at most
+    # its own bound (1 s) after them: 7 s, under the container HEALTHCHECK's --timeout=8s. Raising the
+    # DB connect timeout past ~6 s would blow that budget and make a DB outage restart the container
     # after the healthcheck's retry count, so keep it well under.
     loop = asyncio.get_running_loop()
     db_ok = await loop.run_in_executor(None, check_db_connection)
@@ -2682,6 +2694,24 @@ async def health_check():
     storage = check_storage_status()
     schema = check_schema_state()
 
+    # Whether the server processes this one answers for still run their detection: each writes a
+    # heartbeat to Redis hourly (app/core/tripwire_heartbeat.py). Read only once Redis answered the
+    # probe, on the probe's own client, off the loop and within a bound of its own; a reading that
+    # fails or runs long finds nothing. With Redis down nothing is read: the summary below is
+    # degraded for Redis already. A heartbeat missing raises one alert, never one per request.
+    from app.core import tripwire_heartbeat
+    heartbeat_missing = False
+    if not redis_ok:
+        tripwire_heartbeat.unreadable()
+    elif tripwire_heartbeat.beating():
+        from app.core.database import redis_probe_client
+        try:
+            heartbeat_missing = await asyncio.wait_for(loop.run_in_executor(
+                None, lambda: tripwire_heartbeat.watch(sftp, redis=redis_probe_client())),
+                timeout=_HEALTH_HEARTBEAT_TIMEOUT)
+        except Exception:  # noqa: BLE001 — health is fail-quiet: a reading that fails is not a finding
+            heartbeat_missing = False
+
     # SFTP is opt-in, so `disabled` is a healthy state, and so is `external` (a split deployment
     # serves SFTP from its own container, which this process cannot and should not answer for) —
     # only a vault that was meant to serve SFTP from HERE and is not counts against the summary.
@@ -2689,7 +2719,7 @@ async def health_check():
     # fail, and nothing else would have said so.
     from app.core.healthcheck import SFTP_DOWN
     degraded = ((not db_ok) or (not redis_ok) or sftp in SFTP_DOWN
-                or storage != "writable" or schema != "complete")
+                or storage != "writable" or schema != "complete" or heartbeat_missing)
 
     body = {
         "status": "degraded" if degraded else "healthy",
@@ -32742,6 +32772,9 @@ async def lifespan(app: FastAPI):
             _settle_privileged_provider_only_accounts()   # an administrator flagged provider-only by an earlier release
             _add_name_uniqueness()  # after backfill so freshly-sealed name_bi values are indexed
             _admin_bootstrap_status = _seed_admin_user()
+            # The decoys (app/core/tripwire_decoys.py): the database's row put in place; never stops the start.
+            from app.core import tripwire_decoys
+            tripwire_decoys.plant_at_start()
         # Once the admin is bootstrapped, ADMIN_PASSWORD is spent: drop it (remove a writable mounted
         # ADMIN_PASSWORD_FILE, clear it from this process's env, or warn) so a plaintext admin password
         # is not retained. Fail-safe -- never breaks boot.
@@ -32790,6 +32823,14 @@ async def lifespan(app: FastAPI):
     from app.core import transfer_census
     census_task = asyncio.create_task(transfer_census.run_forever(_process_transfers))
     print("[OK] Session cleanup task started")
+    # This process's detection heartbeat, written to Redis hourly on a thread of its own; /health reads it, and the
+    # SFTP server's beside it in this container (app/core/tripwire_heartbeat.py).
+    from app.core import tripwire_heartbeat
+    heartbeat_beater = tripwire_heartbeat.start_web()
+    # The decoys' epochs, read now and every minute on a thread of its own, so the response filter looks for a decoy
+    # another process rotated (app/core/tripwire_decoys.py).
+    from app.core import tripwire_decoys
+    tripwire_decoys.start_refresh()
 
     # File expiry. First, before the sweep can run: take the deadline off the files in vaults whose
     # expiry is off, which versions before enforcement left there, and say how many files are past
@@ -32904,6 +32945,8 @@ async def lifespan(app: FastAPI):
         await retention_task
     except asyncio.CancelledError:
         pass
+    heartbeat_beater.stop()
+    tripwire_decoys.stop_refresh()
     await _stop_live_sockets()
     settings_registry.stop()
     audit_privacy.stop()

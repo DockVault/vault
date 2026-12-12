@@ -1,5 +1,6 @@
 """The hardening guide says how to set passkeys and single sign-on up safely, under the names the Settings page
-shows and with the defaults the code has. Offline: it reads the guide and the settings' own descriptions."""
+shows and with the defaults the code has, and what the response filter costs and writes. Offline: it reads the guide
+and the settings' own descriptions."""
 import re
 from pathlib import Path
 
@@ -122,3 +123,31 @@ def test_the_guide_and_the_readme_keep_from_a_providers_hold_only_an_auditor_rig
         grants["now"] = types.SimpleNamespace(status=status) if status else None
         assert sso_freshness.may_be_held(object(), person) is held, status
     assert sso_freshness.may_be_held(object(), types.SimpleNamespace(id=uuid.uuid4(), role=RoleEnum.ADMIN)) is False
+
+
+def test_the_detection_section_gives_the_response_filters_own_numbers_and_lines():
+    """The section on the response filter names its settings with their defaults, the size of its report queue and
+    the lines it writes, as the code has them."""
+    from app.core import response_tripwire as rt
+    from app.core.config import Settings
+    section = _flat(_section(_guide(), "## Detection: the response filter"))
+    assert (ROOT / "app" / "core" / "response_tripwire.py").is_file() and "`app/core/response_tripwire.py`" in section
+    fields = Settings.__fields__ if hasattr(Settings, "__fields__") else Settings.model_fields
+    assert "response_tripwire" in fields and "response_tripwire_max_body_mb" in fields
+    assert rt.MAX_BODY_MB_DEFAULT == 4 and "`RESPONSE_TRIPWIRE_MAX_BODY_MB` (4 by default)" in section
+    assert rt.REPORTS_WAITING == 1024 and "At most 1,024 reports wait" in section
+    assert '`"stage": "found"`' in section and '`"stage": "report"`, `"failed": "Full"`' in section
+    assert "A dropped report is still in the local log" in section
+    # The early line has a name of its own; hits are counted from emit's lines, by the detectors' actions.
+    from app.core import tripwire
+    assert f'`"message": "{rt.EARLY_MESSAGE}"`' in section and rt.EARLY_MESSAGE not in tripwire.ACTIONS
+    for detector in (rt.RESPONSE_DETECTOR, rt.PRESENTED_DETECTOR):
+        assert f'`"action": "{detector.action}"`' in section
+    assert "One detection makes one such line: count hits from those lines, never from the early ones." in section
+    assert "An early line with no line of the action to match it is a report that was lost" in section
+    # An entry marked expected: the fields that qualify, as the code has them, and its announcement.
+    from app.core import tripwire_expected
+    assert ", ".join(f"`{f}`" for f in tripwire_expected.IDENTIFYING_FIELDS) in section
+    told = "Adding an entry is told to every administrator, in the app and by email, as a change of a detector's mode"
+    assert told in section and "recorded in the audit log only" in section
+    assert "A lower setting does not remove the cost; it moves it." in section

@@ -486,6 +486,14 @@ ROUTES = {
     "GET /users/{user_id}/storage": ADMIN,
     "POST /users/{user_id}/terminate-sessions": ADMIN,
     "GET /zk/unsealed": ADMIN,
+    # Detections marked expected (app/api/tripwire_router.py): read by an administrator or an auditor, changed by an
+    # administrator.
+    "GET /detection/expected": ADMIN,
+    "POST /detection/expected": ADMIN,
+    "DELETE /detection/expected/{entry_id}": ADMIN,
+    # The decoys (app/api/tripwire_router.py): read and rotated by an administrator.
+    "GET /detection/decoys": ADMIN,
+    "POST /detection/decoys/{decoy_id}/rotate": ADMIN,
     "GET /client-tasks/mine": USER,
     "POST /client-tasks/{progress_id}/lease": USER,
     "POST /client-tasks/{progress_id}/progress": USER,

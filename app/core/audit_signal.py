@@ -103,6 +103,17 @@ def install(target) -> bool:
     return True
 
 
+def take(session) -> List[Tuple[str, str]]:
+    """Take the audit rows ``session`` has flushed and not yet committed out of the signal its commit sends, as
+    (id, category): the caller sends their signal itself (enqueue) once its commit is done, as a step of its own
+    (app/core/tripwire.py). Empty for a session whose factory does not listen. Never raises."""
+    try:
+        rows = session.info.pop(_INFO_KEY, None) or []
+        return [(str(row_id), category_of(action)) for _obj, row_id, action in rows if row_id is not None]
+    except Exception:  # noqa: BLE001 - taking a signal must never fail the write
+        return []
+
+
 # --- Publishing, off the request ----------------------------------------------------------------------
 
 def enqueue(row_id: str, category: str) -> bool:

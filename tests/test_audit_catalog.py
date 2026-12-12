@@ -58,6 +58,7 @@ PASS_THROUGH = {
     ("app/core/case_access.py", "record"),
     ("app/core/case_access.py", "record_once"),
     ("app/core/admin_run.py", "_add_row"),
+    ("app/core/tripwire_expected.py", "_audit"),
     ("app/core/client_tasks.py", "_audit"),
     ("app/core/client_task_admin.py", "_audit"),
 }
@@ -72,6 +73,11 @@ COMPUTED = {
     ("app/sftp/sftp_server.py", "rename",
      "'file_rename' if f is not None else 'folder_rename'"): ("file_rename", "folder_rename"),
     ("app/services/sso_freshness.py", "_audit", "action"): ("sso_freshness_warned", "sso_freshness_expired"),
+    # A detection writes its detector's action, one of app/core/tripwire.py's ACTIONS (register refuses any other), or
+    # for one that matched an entry marked expected, EXPECTED, and for a self-test, SELF_TEST.
+    ("app/core/tripwire.py", "_write_audit_row", "_ROW_ACTION.get(kind) or detector.action"): (
+        "tripwire_response_hit", "tripwire_decoy_presented", "tripwire_self_test", "tripwire_heartbeat_missing",
+        "tripwire_expected"),
 }
 
 

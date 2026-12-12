@@ -443,6 +443,30 @@ ACTIONS: Tuple[AuditAction, ...] = (
     AuditAction("vault_cap_denied", "security", "Vault action outside the credential's rights refused", "warning"),
     AuditAction("vault_scope_denied", "security", "Vault outside the granted scope refused", "warning"),
     AuditAction("vault_self_access_refused", "security", "Self-granted vault access refused", "warning"),
+    # A detection (app/core/tripwire.py), written by the server with no one acting: the detector and the evidence its
+    # filter lets through, never a decoy's value. A decoy's value in a response; the same value sent in a request,
+    # where the response only echoes it; a check that fires each detector once with a value made for the test.
+    AuditAction("tripwire_response_hit", "security", "Decoy value found in a response", "warning", automatic=True),
+    AuditAction("tripwire_decoy_presented", "security", "Decoy value sent in a request", "warning", automatic=True),
+    AuditAction("tripwire_self_test", "security", "Detection test run", "info", automatic=True),
+    # A server process whose heartbeat went missing, so what its detectors notice may not be seen
+    # (app/core/tripwire_heartbeat.py): which process, as an event's name.
+    AuditAction("tripwire_heartbeat_missing", "security", "Detection heartbeat missing", "warning", automatic=True),
+    # An administrator's change of a detector's mode to block, which this release does not offer: refused, nothing
+    # changed (app/core/tripwire.py). The setting, the value asked for and the refusal.
+    AuditAction("tripwire_mode_refused", "security", "Detector set to block refused", "notice"),
+    # A detection that matched an entry an administrator marked expected: recorded with the entry's id, and raised as
+    # no alert and no email (app/core/tripwire.py). Adding and removing such an entry: the detector, the fields it
+    # matches with their values, and how long it lasts (app/core/tripwire_expected.py); never its reason's text.
+    AuditAction("tripwire_expected", "security", "Detection marked expected", "info", automatic=True),
+    AuditAction("tripwire_expected_added", "security", "Detection marked expected by an administrator", "warning"),
+    AuditAction("tripwire_expected_removed", "security", "Expected detection removed", "notice"),
+    # The weekly summary of the detectors (app/core/tripwire_digest.py), written by the server: the week, and for each
+    # detector its alerts, its detections marked expected, its self-tests and its entries marked expected in force.
+    AuditAction("tripwire_digest", "security", "Weekly detection summary", "info", automatic=True),
+    # An administrator's rotation of a decoy (app/api/tripwire_router.py): the decoy's id and its new epoch; the
+    # epoch before stays armed for the grace period. Never a value.
+    AuditAction("tripwire_decoy_rotated", "security", "Decoy rotated", "notice"),
 
     # Compliance access: the auditor right, cases, what an auditor opens in one, legal holds, names revealed
     # outside a case, and the owner's notice. Rows carry ids, never names or the case's free text (which is

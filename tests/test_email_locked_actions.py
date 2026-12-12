@@ -96,11 +96,12 @@ def test_an_action_that_is_not_locked_still_sends_its_bound_template(sent):
     assert msg["cfg"] == ADMINS_RELAY and "relay.example" in msg["html"]
 
 
-def test_the_catalog_names_exactly_the_encryption_key_emails_and_the_owners_notices_as_locked():
+def test_the_catalog_names_exactly_the_encryption_key_emails_the_owners_notices_and_the_detection_as_locked():
     for key in LOCKED:
         assert email_actions.SPEC_BY_KEY[key]["category"] == email_actions.LOCKED
     assert {a["key"] for a in email_actions.ACTION_CATALOG if a["category"] == email_actions.LOCKED} == (
-        set(LOCKED) | {"compliance_access_notice", "vault_access_notice", "sso_freshness_warning"})
+        set(LOCKED) | {"compliance_access_notice", "vault_access_notice", "sso_freshness_warning", "tripwire_alert",
+                       "tripwire_digest"})
     # Always sent, and no default template is made for them: what they send is their built-in wording.
     assert email_actions.LOCKED in email_actions.ALWAYS_ON
     assert not set(LOCKED) & {p["key"] for p in email_actions.default_template_payloads()}

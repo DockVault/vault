@@ -64,6 +64,7 @@ MENU = [
     ("cases", "Cases - compliance access: approve an auditor right or a case when no administrator can"),
     ("audit", "Audit log - retention, verify the integrity chain, unarchive, compact"),
     ("crypto", "Crypto - inventory: stored keys by suite and kind, the crypto providers in use"),
+    ("tripwire", "Detection - test each detector: fire it once with a test-only decoy, report each output"),
 ]
 
 
@@ -384,6 +385,37 @@ DISCOVERY_ENV_KEYS = ("DIRECTORY_DISCOVERY", "SHARE_WITH_CONTACTS_ONLY", "DEFAUL
 # managing operator's) or personal. Setup does not ask for it; the value the current .env sets is kept, as written,
 # across a fresh volume set, and an install that never set it is written without it.
 PROFILE_ENV_KEYS = ("DEPLOYMENT_PROFILE",)
+# What each of the vault's detectors does when it fires (see .env.example, "Detection"): off, observe (the default) or
+# block, which the vault does not offer yet. Setup asks for none of them; each one the current .env sets is kept, as
+# written, across a fresh volume set, and an install that never set them is written without them.
+DETECTION_ENV_KEYS = ("TRIPWIRE_MODE_RESPONSE_HIT", "TRIPWIRE_MODE_DECOY_PRESENTED")
+# `tripwire test`: the outputs a detection goes out by, in the order the vault writes them, as the detection tool in the
+# container names them (python -m app.core.host_tripwire), each with what it is; and the form of a detector's id. The
+# tool runs beside the server (docker compose exec), so its error output is its own, not the container's log: this
+# tool prints the tool's [tripwire] lines after the outputs (TRIPWIRE_LINES_SHOWN at most).
+TRIPWIRE_OUTPUTS = (("stderr", "the error output (lines below)"), ("audit_row", "the audit log (Activity page)"),
+                    ("alert", "the security alerts"), ("signal", "the Activity page's live signal"),
+                    ("email", "the administrators' email"))
+TRIPWIRE_DETECTOR_ID = re.compile(r"[a-z][a-z0-9_]{1,39}")
+TRIPWIRE_LINE_PREFIX = "[tripwire] "
+TRIPWIRE_LINES_SHOWN = 40
+
+
+def tripwire_lines(text):
+    """The [tripwire] lines of the detection tool's error output, in order (TRIPWIRE_LINES_SHOWN at most)."""
+    lines = [line for line in (text or "").splitlines() if line.startswith(TRIPWIRE_LINE_PREFIX)]
+    return lines[:TRIPWIRE_LINES_SHOWN]
+# A decoy (see .env.example, "Detection"): a variable setup writes to .env and no part of the vault reads, whose value
+# is derived from ENCRYPTION_KEY the way the vault derives its decoys' values (decoy_value; app/core/tripwire_canary.py
+# and app/core/tripwire_decoys.py in the vault), by the decoy's id and epoch. The container gets it with the rest of
+# .env, so a response that holds it shows that something printed the vault's environment. Update never copies it.
+DECOY_ENV_KEY = "BACKUP_ENCRYPTION_KEY_OLD"
+DECOY_ENV_ID = "env-variable"
+DECOY_EPOCH = 1
+# The response filter (see .env.example, "Detection"): RESPONSE_TRIPWIRE (on, the default, or off) and the largest
+# response body it holds and reads whole, RESPONSE_TRIPWIRE_MAX_BODY_MB. Setup asks for neither; each one the current
+# .env sets is kept, as written, across a fresh volume set, and an install that never set them is written without them.
+RESPONSE_FILTER_ENV_KEYS = ("RESPONSE_TRIPWIRE", "RESPONSE_TRIPWIRE_MAX_BODY_MB")
 # A size as Docker reads it (a number, then k/m/g/t/p, optionally "i" and "b"; decimal units).
 _LOG_SIZE = re.compile(r"^(\d+(?:\.\d+)?) ?([kmgtp])?i?b?$", re.IGNORECASE)
 _LOG_SIZE_UNITS = {None: 1, "k": 10 ** 3, "m": 10 ** 6, "g": 10 ** 9, "t": 10 ** 12, "p": 10 ** 15}
@@ -1500,6 +1532,21 @@ def admin_surface_status_line(env):
             + ".", "cyan")
 
 
+def decoy_value(encryption_key, decoy_id=DECOY_ENV_ID, epoch=DECOY_EPOCH):
+    """The value of the decoy ``decoy_id`` in ``epoch`` under ``encryption_key`` (ENCRYPTION_KEY as the vault reads
+    it), as the vault derives it: HKDF-SHA256 of the key's UTF-8 bytes, with no salt and the info
+    dockvault/canary-key/v1, makes a 32-byte key; the first 16 bytes of HMAC-SHA256 under it over
+    dockvault/canary/v1/<id>/<epoch> are the value, as 32 lower-case hex digits. None when there is no key. Pure."""
+    import hmac
+    secret = str(encryption_key or "")
+    if not secret.strip():
+        return None
+    prk = hmac.new(bytes(32), secret.encode("utf-8"), hashlib.sha256).digest()
+    key = hmac.new(prk, b"dockvault/canary-key/v1\x01", hashlib.sha256).digest()
+    message = b"dockvault/canary/v1/" + ("%s/%d" % (decoy_id, epoch)).encode("ascii")
+    return hmac.new(key, message, hashlib.sha256).digest()[:16].hex()
+
+
 def build_env_lines(cfg):
     """Build the .env content (list of lines) from a collected-config dict — deterministic + pure
     (it does NOT generate secrets; the caller passes them in). Values are single-quoted, matching
@@ -1729,6 +1776,22 @@ def build_env_lines(cfg):
     for _cfg_key, _env_name, _default in CRYPTO_ENV_KEYS:
         if str(cfg.get(_cfg_key) or "").strip() not in ("", _default):
             bare(_env_name, str(cfg[_cfg_key]).strip())
+    # What each detector does when it fires: each value the .env before this one set, as it was written; none
+    # otherwise (observe).
+    for name in DETECTION_ENV_KEYS:
+        value = str(cfg.get(name.lower()) or "").strip()
+        if value:
+            bare(name, value)
+    # The response filter's switch and cap: each value the .env before this one set, as it was written; none
+    # otherwise (on, 4 MiB).
+    for name in RESPONSE_FILTER_ENV_KEYS:
+        value = str(cfg.get(name.lower()) or "").strip()
+        if value:
+            bare(name, value)
+    # The decoy (DECOY_ENV_KEY): derived from the ENCRYPTION_KEY above, so the same key always writes the same line.
+    decoy = decoy_value(cfg.get("encryption_key"))
+    if decoy:
+        bare(DECOY_ENV_KEY, "'%s'" % decoy)
     return lines
 
 
@@ -3626,6 +3689,12 @@ def new_set_config(current_env, new_prefix, new_id):
         # And the crypto policy.
         **{cfg_key: (current_env.get(env_name) or "").strip() or None
            for cfg_key, env_name, _default in CRYPTO_ENV_KEYS},
+        # And what each detector does when it fires, each value the current .env sets.
+        **{name.lower(): str(current_env[name]).strip() for name in DETECTION_ENV_KEYS
+           if str(current_env.get(name) or "").strip()},
+        # And the response filter's switch and cap, each value the current .env sets.
+        **{name.lower(): str(current_env[name]).strip() for name in RESPONSE_FILTER_ENV_KEYS
+           if str(current_env.get(name) or "").strip()},
     }
     return cfg
 
@@ -4933,12 +5002,13 @@ def settings_locked_tokens(raw):
     return frozenset(t.strip().lower() for t in text.replace(";", ",").replace(" ", ",").split(",") if t.strip())
 
 
-# The keys setup makes for each deployment (its secrets, and the ids that name its volume set), and DATABASE_URL, which
-# holds the database password: .env.example has only a placeholder for each, so update never copies one into .env.
+# The keys setup makes for each deployment (its secrets, the ids that name its volume set, and the decoy derived from
+# ENCRYPTION_KEY), and DATABASE_URL, which holds the database password: .env.example has only a placeholder or a name
+# for each, so update never copies one into .env.
 GENERATED_ENV_KEYS = frozenset({
     "ENCRYPTION_KEY", "JWT_SECRET_KEY", "VAULT_DB_PASSWORD", "REDIS_PASSWORD", "ADMIN_PASSWORD", "LOG_TOKEN_PEPPER",
     "INVITE_TOKEN_PEPPER", "AUDIT_FINGERPRINT_KEY", "AUDIT_CHAIN_KEY", "DEPLOYMENT_ID", "VAULT_VOLUME_PREFIX",
-    "DATABASE_URL"})
+    "DATABASE_URL", DECOY_ENV_KEY})
 
 # A line of .env.example that sets a key, and one that shows a key commented out: "# KEY=value", with at most one space
 # after the #, so that a sentence quoting a key further into a comment is not taken for one.
@@ -12392,6 +12462,104 @@ class DockVault:
                 print(pal.paint("  an administrator can confirm it: %s" % ", ".join(
                     server_text(a) for a in c["independent_confirmers"]), "yellow"))
 
+    # --- detection from the host ----------------------------------------------------------------------------------
+    def tripwire(self, args=None):
+        """Detection from the host: `tripwire test` sends each detector's self-test (or the one --detector names)
+        out every way a detection goes, and prints what became of each output. It runs the detection tool in the
+        web container (python -m app.core.host_tripwire). A self-test is recorded as one, never as a detection: an
+        audit row, an alert of its own and an email to every active administrator. The exit status is 1 when an
+        output of a self-test failed, or the tool refused or did not answer."""
+        pal = self.pal
+        interactive = not (args and getattr(args, "non_interactive", False))
+        action = getattr(args, "tripwire_action", None) if args else None
+        detector = getattr(args, "detector", None) if args else None
+        if action is None:
+            if not interactive:
+                self._fail("say what to do: tripwire test")
+            print(pal.paint("\n  Detection", "cyan"))
+            print("  %s) Test each detector: fire it once with a test-only decoy, report each output"
+                  % pal.paint("1", "bold"))
+            try:
+                choice = parse_menu_choice(input(pal.paint("\nChoose: ", "cyan")), 1)
+            except EOFError:
+                choice = 0
+            if not choice:
+                print(pal.paint("  Nothing was sent.\n", "yellow"))
+                return
+            action = "test"
+        if detector is not None and not TRIPWIRE_DETECTOR_ID.fullmatch(detector):
+            self._fail("a detector's id is a lower-case name of 2 to 40 letters, digits and underscores. Nothing was "
+                       "sent.")
+        answer = self._run_tripwire_tool(action, *(("--detector", detector) if detector else ()))
+        if not answer.get("ok"):
+            self._fail(server_text(answer.get("error")) or "nothing was sent")
+        results = [r for r in answer.get("detectors") or [] if isinstance(r, dict)]
+        if not results:
+            self._fail("the deployment named no detector to test")
+        for result in results:
+            self._show_self_test(result)
+        lines = getattr(self, "_tripwire_lines", None) or []
+        print(pal.paint("\n  The detection tool's error output, its [tripwire] lines (the tool runs beside the server, "
+                        "so the container's own log does not hold them):", "cyan"))
+        for line in lines:
+            print("    %s" % server_text(line))
+        if not lines:
+            print(pal.paint("    none", "yellow"))
+        if answer.get("reached") is not True:
+            self._fail("an output of a self-test failed (marked FAILED above); the [tripwire] lines above name it")
+        print(pal.paint("\n  Every output was reached. Each self-test is on the Activity page and in the security "
+                        "alerts, recorded as a test.\n", "green"))
+
+    def _show_self_test(self, result):
+        """What became of each output of one self-test, as the detection tool answered it."""
+        pal = self.pal
+        print(pal.paint("\n  %s (%s)" % (server_text(result.get("label")), server_text(result.get("detector"))),
+                        "cyan"))
+        outputs = result.get("outputs") if isinstance(result.get("outputs"), dict) else {}
+        for key, what in TRIPWIRE_OUTPUTS:
+            state = outputs.get(key)
+            if state == "done":
+                note = ""
+                if key == "alert" and result.get("alert_new") is False:
+                    note = " (counted on its alert already open)"
+                elif key == "email":
+                    note = " (%s sent)" % server_text(result.get("emails"), "0")
+                print("    %-34s %s%s" % (what, pal.paint("done", "green"), note))
+            elif state == "skipped" and key == "email":
+                print("    %-34s %s" % (what, pal.paint(
+                    "not sent: no active administrator with an address took it (is mail set up?)", "yellow")))
+            elif state == "skipped":
+                print("    %-34s %s" % (what, pal.paint("skipped", "yellow")))
+            elif state == "failed":
+                print("    %-34s %s" % (what, pal.paint("FAILED", "red")))
+            else:
+                print("    %-34s %s" % (what, pal.paint("not reported", "yellow")))
+        if result.get("row_id") or result.get("alert_id"):
+            print("    audit row %s; alert %s" % (server_text(result.get("row_id"), "none"),
+                                                  server_text(result.get("alert_id"), "none")))
+        if result.get("error"):
+            print(pal.paint("    %s" % server_text(result.get("error")), "red"))
+
+    def _run_tripwire_tool(self, *tool_args):
+        """Run `python -m app.core.host_tripwire ...` inside the running web container and return its JSON answer
+        (the one-container layout names the service `vault`, the split one `vault-api`)."""
+        ok, why = docker_available()
+        if not ok:
+            self._fail("Docker is not available: %s" % why)
+        for service in ("vault", "vault-api"):
+            try:
+                r = self._run_dc("exec", "-T", service, "python", "-m", "app.core.host_tripwire", *tool_args,
+                                 timeout=300)
+            except (OSError, subprocess.SubprocessError) as exc:
+                self._fail("could not run the detection tool: %s" % type(exc).__name__)
+            answer = parse_operator_answer(getattr(r, "stdout", ""))
+            if answer is not None:
+                stderr = getattr(r, "stderr", "")
+                self._tripwire_lines = tripwire_lines(stderr if isinstance(stderr, str) else "")
+                return answer
+        self._fail("the detection tool did not answer. Is the deployment running, on 0.38.0 or later? "
+                   "(python dockvault.py status)")
+
     # --- the administration from the host -------------------------------------------------------------------------
     # How a start is waited for: replaced in tests, which have no time to spend.
     _admin_clock = None
@@ -13095,6 +13263,11 @@ def build_parser():
                     help="inventory (the default): stored keys by suite and kind, and the crypto providers in use")
     cr.add_argument("--json", dest="json", action="store_true",
                     help="the inventory as JSON, with its schema_version, instead of text")
+    tw = parsers["tripwire"]
+    tw.add_argument("tripwire_action", nargs="?", choices=("test",),
+                    help="test: fire each detector once with a test-only decoy and report what became of each output")
+    tw.add_argument("--detector", dest="detector", help="test: the one detector to test, by its id (each by default)")
+    tw.add_argument("--non-interactive", dest="non_interactive", action="store_true", help="use flags, never prompt")
     return p
 
 

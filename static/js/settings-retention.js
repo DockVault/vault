@@ -28,6 +28,7 @@
         ['audit_integrity', 'Sealing'],
         ['working_records', 'Fixed periods'],
         ['compliance', 'Compliance access'],   // only .env sets them (app/core/compliance_settings.py)
+        ['tripwire', 'Detection'],             // each detector's mode (app/core/tripwire.py)
         ['crypto_policy', 'Cryptography'],     // two raised here, the rest .env (app/core/crypto_policy.py)
     ];
     // "unread": the server has not read the audit log's integrity chain yet, which holds the value in force.
@@ -135,6 +136,18 @@
             box.checked = !!row.value;
             return box;
         }
+        if (row.kind === 'enum') {
+            // One of the setting's choices; one the server does not offer is refused there, saying why.
+            const list = el('select', 'form-control retention-choice');
+            list.id = id;
+            (row.choices || []).forEach((choice) => {
+                const option = el('option', null, String(choice));
+                option.value = String(choice);
+                list.appendChild(option);
+            });
+            list.value = String(row.value);
+            return list;
+        }
         const field = el('input', 'form-control retention-number');
         field.type = 'number';
         field.id = id;
@@ -147,6 +160,7 @@
 
     function readInput(row, field) {
         if (row.kind === 'bool') return field.checked;
+        if (row.kind === 'enum') return field.value;
         const text = field.value.trim();
         if (!/^\d+$/.test(text)) return undefined;
         return parseInt(text, 10);

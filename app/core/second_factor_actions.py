@@ -93,6 +93,11 @@ FIXED_STEP_UP_ACTIONS: dict = {
     # matrix cannot switch off. The password every time plus any second factor the account has enrolled, as for
     # how people sign in.
     "admin.admin_access.write": ("Change where the administration can be reached from", "password_always"),
+    # What each of the vault's detectors does when it fires (app/core/tripwire.py, the detection modes on Settings,
+    # Activity and records): turning one off leaves what it watches for unseen, so a change has a step-up of its own
+    # that the matrix cannot switch off. The password every time plus any second factor the account has enrolled, as
+    # for how long records are kept.
+    "admin.detection.write": ("Change what the vault's detectors do", "password_always"),
     # The crypto policy (app/core/crypto_policy.py), whose settings an administrator raises through
     # app/api/managed_settings_router.py: a security setting, so a step-up of its own that the matrix cannot switch
     # off. The password every time plus any second factor the account has enrolled, as for how people sign in.
