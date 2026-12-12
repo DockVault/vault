@@ -12730,7 +12730,7 @@ async def confirm_totp(
     them ONCE. The enrollment stays 'unconfirmed' until acknowledge — the codes are not optional.
     Reachable with a normal session OR a forced-enrollment pre-auth token."""
     from app.core import second_factor as sf
-    from app.core.security import SecretPurpose, decrypt_secret
+    from app.core.security import SecretPurpose, decrypt_secret_strict
     from app.core.models import SecondFactorEnrollment, SecondFactorRecoveryCode
     from datetime import datetime, timezone
 
@@ -12745,7 +12745,7 @@ async def confirm_totp(
     if not enr or not enr.secret_enc:
         raise HTTPException(status_code=400, detail="Start TOTP enrollment first.")
     try:
-        seed = decrypt_secret(enr.secret_enc, SecretPurpose.SECOND_FACTOR_SEED)
+        seed = decrypt_secret_strict(enr.secret_enc, SecretPurpose.SECOND_FACTOR_SEED)
     except Exception:      # noqa: BLE001
         raise HTTPException(status_code=400, detail="Enrollment is corrupt; start again.")
     step = sf.matching_totp_step(seed, body.code)

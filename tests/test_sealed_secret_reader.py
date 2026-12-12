@@ -540,3 +540,80 @@ def test_the_start_stops_on_either_canary_answer():
     source = (ROOT / "app" / "api" / "api_server.py").read_text(encoding="utf-8")
     hook = source.split("def _verify_encryption_key_canary", 1)[1].split("\ndef ", 1)[0]
     assert "except (EncryptionKeyMismatch, EncryptionKeyCanaryUnsupported):\n        raise" in hook
+
+
+# --------------------------------------------------------------------------------------------------------------
+# Which reader each purpose uses: the lenient one only for the mail relay password
+# --------------------------------------------------------------------------------------------------------------
+
+
+def test_only_the_mail_relay_password_is_read_with_the_lenient_reader():
+    """Legacy plaintext exists only for the mail relay password; every other purpose is read strictly, so a value
+    planted as plaintext by someone who can write the database without the key is refused."""
+    reads = [r for r in _reads() if r[2] in READER_NAMES]
+    lenient = {(rel, where) for rel, where, name, call in reads if name == "decrypt_secret"}
+    assert lenient == {("app/core/email_send.py", "opened_relay_password")}
+    for rel, where, name, call in reads:
+        purpose = _purpose_of(call.args[1])
+        if purpose == SecretPurpose.MAIL_RELAY_PASSWORD.value:
+            assert name == "decrypt_secret", (rel, where)
+        else:
+            assert name == "decrypt_secret_strict", (rel, where, purpose)
+
+
+class _ClaimsTheStep:
+    """A database where the conditional update that claims a code's step always wins."""
+
+    def query(self, *a):
+        return self
+
+    def filter(self, *a):
+        return self
+
+    def update(self, *a, **k):
+        return 1
+
+    def commit(self):
+        pass
+
+
+def _code_now(seed: str) -> str:
+    from app.core import second_factor
+    return second_factor._totp_at_step(seed, second_factor.current_totp_step())
+
+
+def test_a_planted_plaintext_seed_does_not_pass_the_second_factor(monkeypatch):
+    """A base32 seed written in the clear into the enrolment row, with a code made from it: refused. The same
+    seed sealed by this deployment passes, so the refusal is the reader's, not the code's."""
+    from app.core import second_factor
+    _hold(monkeypatch)
+    seed = "JBSWY3DPEHPK3PXP"
+    user = SimpleNamespace(id="user")
+    enrolment = SimpleNamespace(method="totp", secret_enc=seed)
+    monkeypatch.setattr(second_factor, "_active_enrollment", lambda db, u: enrolment)
+    assert second_factor._verify_totp(_ClaimsTheStep(), user, _code_now(seed)) is False
+    enrolment.secret_enc = security.encrypt_secret(seed)
+    assert second_factor._verify_totp(_ClaimsTheStep(), user, _code_now(seed)) is True
+
+
+def test_a_planted_plaintext_client_secret_or_id_token_is_refused(monkeypatch):
+    from app.core import sign_in_codes
+    from app.services import sso_sign_in
+    _hold(monkeypatch)
+    row = SimpleNamespace(id="provider", issuer="https://idp.example.test", client_id="c", token_auth=None,
+                          scopes=None, discovery_url=None, private_network=False, client_secret_enc="planted")
+    with pytest.raises(sso_sign_in.Refusal):
+        sso_sign_in.provider_config(row)
+    row.client_secret_enc = security.encrypt_secret("sealed")
+    assert sso_sign_in.provider_config(row).client_secret == "sealed"
+    assert sign_in_codes._decrypted("planted-id-token") is None
+    assert sign_in_codes._decrypted(security.encrypt_secret("id-token")) == "id-token"
+
+
+def test_the_mail_relay_password_still_takes_what_it_took(monkeypatch):
+    """Legacy plaintext, a Fernet token and an empty value answer as before the strict readers came."""
+    _hold(monkeypatch)
+    for legacy in ("legacy-pw", "correct horse battery staple", "user:pass", "gAAAAAnot-a-token"):
+        assert email_send.opened_relay_password(legacy) == {"smtp_password": legacy}
+    assert email_send.opened_relay_password(security.encrypt_secret("sealed")) == {"smtp_password": "sealed"}
+    assert email_send.opened_relay_password("") == {"smtp_password": ""}

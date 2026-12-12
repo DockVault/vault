@@ -19,7 +19,7 @@ from typing import List, Optional, Tuple
 
 from app.core import otp_service
 from app.core.models import SecondFactorEnrollment, SecondFactorRecoveryCode
-from app.core.security import SecretPurpose, decrypt_secret, hash_password, verify_password
+from app.core.security import SecretPurpose, decrypt_secret_strict, hash_password, verify_password
 
 TOTP_STEP_SECONDS = 30
 TOTP_DIGITS = 6
@@ -147,7 +147,8 @@ def _verify_totp(db, user, code: str) -> bool:
     if not enr or enr.method != "totp" or not enr.secret_enc:
         return False
     try:
-        seed = decrypt_secret(enr.secret_enc, SecretPurpose.SECOND_FACTOR_SEED)
+        # Strict: a seed this server did not seal (planted as plaintext) is refused, never used as the seed.
+        seed = decrypt_secret_strict(enr.secret_enc, SecretPurpose.SECOND_FACTOR_SEED)
     except Exception:      # noqa: BLE001 - a corrupt/undecryptable seed is a failed verify, never a 500
         return False
     step = matching_totp_step(seed, code)
