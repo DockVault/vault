@@ -1128,12 +1128,11 @@ The [hardening guide](docs/guides/hardening.md#sign-in-passkeys-and-single-sign-
 - **Transport:** run it behind TLS — a reverse proxy, or the included HTTPS deployment
   script. Where the vault serves HTTPS itself, it agrees each connection's keys with the hybrid post-quantum
   exchange `X25519MLKEM768` whenever the browser offers it; behind a reverse proxy, the proxy decides
-  (see [Post-quantum HTTPS](docs/guides/hardening.md#post-quantum-https), and `python dockvault.py status`).
+  (see [Post-quantum key exchange](#post-quantum-key-exchange) below, and `python dockvault.py status`).
   SFTP uses SSH host keys, and agrees its session keys with the hybrid post-quantum exchange
   `mlkem768x25519-sha256` (ML-KEM-768 with X25519) whenever the client lists it first (the client's order
   decides, and OpenSSH 9.9 and later list it first). That is `SFTP_KEX_POLICY=default`;
-  `SFTP_KEX_POLICY=pq-required` refuses clients that do not offer it (see `.env.example`). The vault's own
-  HTTPS uses a post-quantum key exchange with current browsers (below).
+  `SFTP_KEX_POLICY=pq-required` refuses clients that do not offer it (see `.env.example`).
 - **Container hardening:** runs as a non-root user on a read-only root filesystem with no
   new privileges; login throttling and account lockout are built in.
 - **Administration:** `ADMIN_SURFACE=on_demand` keeps it off the web address; it opens from the server for a set
@@ -1156,12 +1155,16 @@ with a classical key exchange, as does any TLS 1.2 client. The certificate stays
 the server's identity while the connection is made, and a recording cannot be used to forge it later.
 
 **Behind a reverse proxy**, where the vault serves plain HTTP and the proxy terminates HTTPS, the proxy
-chooses the key exchange, not the vault: what browsers get depends on the proxy and its TLS library.
+chooses the key exchange, not the vault: what browsers get depends on the proxy and its TLS library. The
+[hardening guide](docs/guides/hardening.md#post-quantum-https) says what a proxy must offer.
 
 To check:
 
-- `python dockvault.py status` asks the running web container which group a default client negotiates
-  (X25519MLKEM768 is the hybrid), or says that the vault serves plain HTTP behind a proxy.
+- `python dockvault.py status` asks the running web container which group a default client negotiates, and
+  prints it on its `HTTPS key exchange:` line. The client is the image's own OpenSSL with its default groups
+  (`X25519MLKEM768` first, as current browsers offer it), so this host's OpenSSL plays no part. The line is
+  green when the vault chooses X25519MLKEM768, the hybrid. Where the vault serves plain HTTP behind a proxy,
+  the line says so: the proxy decides, and the next check is the one for it.
 - From any machine with OpenSSL 3.5 or later, against the vault or the proxy in front of it:
 
   ```bash

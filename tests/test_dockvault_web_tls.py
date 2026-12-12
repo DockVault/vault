@@ -155,7 +155,7 @@ def test_status_checks_nothing_when_the_containers_were_not_listed(app, monkeypa
     monkeypatch.setattr(app, "_print_status", lambda p: None)
     monkeypatch.setattr(app, "_run_dc", lambda *a, **k: seen.append(a))
     app.status()
-    assert seen == [] and "Web TLS" not in capsys.readouterr().out
+    assert seen == [] and "HTTPS key exchange" not in capsys.readouterr().out
 
 
 def test_status_says_not_checked_when_the_container_does_not_answer(app, monkeypatch, capsys):
@@ -163,7 +163,45 @@ def test_status_says_not_checked_when_the_container_does_not_answer(app, monkeyp
     monkeypatch.setattr(app, "_print_status", lambda p: True)
     monkeypatch.setattr(app, "_run_dc", lambda *a, **k: _Proc(1, "", "service \"vault\" is not running"))
     app.status()
-    assert "Web TLS: not checked" in capsys.readouterr().out
+    assert "HTTPS key exchange: not checked" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("profiles, running", [("combined", ("vault",)), ("split", ("vault-api", "vault-sftp"))])
+def test_status_checks_https_once_and_only_inside_the_web_container(app, monkeypatch, capsys, tmp_path, profiles,
+                                                                    running):
+    """status has one HTTPS check: the web container's. This host connects to no port of the deployment, whatever
+    .env publishes, so the host's own OpenSSL never decides what is said."""
+    app.root = str(tmp_path)
+    (tmp_path / ".env").write_text("COMPOSE_PROFILES=%s\n" % profiles, encoding="utf-8")
+    env = {"COMPOSE_PROFILES": profiles, "ALLOWED_HOSTS": "vault.example.com", "WEB_HOST_PORT": "8443",
+           "RUN_SFTP": "true"}
+    monkeypatch.setattr(app, "_load_env", lambda: dict(env))
+    monkeypatch.setattr(app, "_passkey_addresses", lambda: None)
+    monkeypatch.setattr(dv, "cert_self_issued", lambda path: False)
+    monkeypatch.setattr(dv, "container_running", lambda name, run=None: name in running)
+    monkeypatch.setattr(dv, "container_exists", lambda name: True)
+
+    def no_connection(*_a, **_k):
+        raise AssertionError("status connected from the host")
+    monkeypatch.setattr(socket, "create_connection", no_connection)
+    monkeypatch.setattr(socket.socket, "connect", no_connection)
+    asked = []
+
+    def run_dc(*args, **_kw):
+        asked.append(args)
+        return _Proc(0, json.dumps(HYBRID) + "\n" if args[:1] == ("exec",) else "")
+    monkeypatch.setattr(app, "_run_dc", run_dc)
+    app.status()
+    out = capsys.readouterr().out
+    lines = [line for line in out.splitlines() if "HTTPS key exchange" in line]
+    assert len(lines) == 1, out
+    assert lines[0].startswith("  HTTPS key exchange: the vault serves HTTPS itself") and "X25519MLKEM768" in lines[0]
+    assert [a for a in asked if a[:1] == ("exec",)] == [("exec", "-T", "vault-api" if profiles == "split" else "vault",
+                                                        "python", "-B", "-m", "app.core.tls_probe")]
+    assert "Web TLS" not in out
+    # The host-side probe and its pieces are gone from the tool.
+    for name in ("tls_hybrid_probe", "tls_probe_target", "tls_hybrid_status_line", "TLS_PROXY_NOTE"):
+        assert not hasattr(dv, name), name
 
 
 def test_print_status_reports_whether_it_listed_the_containers(app, monkeypatch, tmp_path):

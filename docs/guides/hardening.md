@@ -26,8 +26,8 @@ Treat `.env` and the backups as the most sensitive things you hold.
 - **Terminate TLS in front of the app**, and name your reverse proxy in `TRUSTED_PROXIES` so the audit log and the
   sign-in limits see real addresses.
 - **Check the key exchange.** The vault's own HTTPS uses the post-quantum hybrid X25519MLKEM768 with current
-  browsers; behind a reverse proxy, the proxy decides. `python dockvault.py status` says which applies, and the
-  README's "Post-quantum key exchange" says how to check a proxy.
+  browsers; behind a reverse proxy, the proxy decides. `python dockvault.py status` says which applies, and
+  [Post-quantum HTTPS](#post-quantum-https) below says how to check a proxy.
 - **Publish only what is used:** the web port, and the SFTP port only if SFTP is used. Keep PostgreSQL and Redis on
   the internal network; set `REDIS_PASSWORD` and `ALLOWED_HOSTS`.
 - **Post-quantum SFTP.** `SFTP_KEX_POLICY` takes two values. `default` (also what you get with no value) agrees
@@ -72,13 +72,15 @@ the proxy must offer `X25519MLKEM768` itself. A proxy built on OpenSSL 3.5 or la
 names only classical ones, such as an nginx `ssl_ecdh_curve` line, turns it off, and one that ranks a classical
 group above it can give browsers the classical group.
 
-**How to check.** While the deployment runs, `python dockvault.py status` asks the vault's own HTTPS port (the
-address `WEB_BIND` and `WEB_HOST_PORT` publish) with a client that offers `X25519MLKEM768` and nothing else, then
-as browsers ask (`X25519MLKEM768` first, classical groups too), and prints an `HTTPS key exchange:` line. It is
-green only when both agree `X25519MLKEM768`; otherwise it says what the port did instead: refused the hybrid and
-chose a classical group when asked again, or agreed the hybrid alone but gave browsers a classical group. It checks
-the vault, never the proxy; where the vault serves plain HTTP behind a proxy, the line says it could not check. To
-check the address people use (the proxy's), run OpenSSL 3.5 or later from any machine:
+**How to check.** While the deployment runs, `python dockvault.py status` asks the running web container and
+prints an `HTTPS key exchange:` line. Inside the container, a client on the image's own OpenSSL with its default
+groups (`X25519MLKEM768` first, classical groups too, as browsers ask) connects to the vault's own HTTPS port and
+reads the group the vault chooses, so this host's OpenSSL plays no part. The line is green only when that group is
+`X25519MLKEM768`; otherwise it names the classical group the vault chose and what can cause it: an image whose
+OpenSSL is older than 3.5, or something given to the deployment that narrows the groups, such as an OpenSSL
+configuration file. It checks the vault, never the proxy: where the vault serves plain HTTP behind a proxy, the line
+says so, and that the proxy decides. To check the address people use (the proxy's), run OpenSSL 3.5 or later from
+any machine:
 
 ```bash
 openssl s_client -connect vault.example.com:443 -groups X25519MLKEM768 </dev/null
