@@ -17,7 +17,7 @@ import textwrap
 import threading
 import time
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -291,6 +291,80 @@ def test_a_second_rotation_keeps_both_earlier_epochs_and_drops_one_past_the_grac
     db.commit()
     assert rotated.epochs[ROW] == D.Epochs(4, {2: t + 10, 3: t + GRACE + 5})
     assert _row(db) == (C.token(ROW, 4, C.decoy_key(SECRET)), 4)
+
+
+def test_a_rotation_past_four_epochs_is_refused_until_the_oldest_ends_and_none_is_retired_early(db):
+    D.plant_table(db, SECRET)
+    key = C.decoy_key(SECRET)
+    t = 1_800_000_000.0
+    for step in range(3):
+        D.rotate(db, ROW, secret=SECRET, now=t + 10 * step)
+        db.commit()
+    epochs = D.parse_epochs(_state(db))
+    assert D.armed_epochs(ROW, epochs, now=t + 30) == (4, 3, 2, 1) and D.MAX_ARMED == 4
+    before = (_state(db), _row(db))
+
+    # A fourth rotation would make a fifth epoch: refused, saying when the oldest (epoch 1) ends; nothing moves.
+    with pytest.raises(D.RotationRefused) as refused:
+        D.rotate(db, ROW, secret=SECRET, now=t + GRACE - 1)
+    db.rollback()
+    ends = datetime.fromtimestamp(t + GRACE, tz=timezone.utc).strftime("%Y-%m-%d %H:%M")
+    assert str(refused.value) == (f"the decoy is already looked for at 4 epochs, the most there can be; the oldest, "
+                                  f"epoch 1, is looked for until {ends} UTC, and the decoy can be rotated again "
+                                  f"after that")
+    assert (_state(db), _row(db)) == before
+    assert C.Matcher(C.needles(ROW, 1, key)).scan(str(refused.value).encode()) is None
+
+    # Once epoch 1 is past its grace the rotation is made, and the decoy is again looked for at four epochs.
+    rotated = D.rotate(db, ROW, secret=SECRET, now=t + GRACE)
+    db.commit()
+    assert rotated.epochs[ROW] == D.Epochs(5, {2: t + 10, 3: t + 20, 4: t + GRACE})
+    assert D.armed_epochs(ROW, rotated.epochs, now=t + GRACE) == (5, 4, 3, 2)
+    assert _row(db) == (C.token(ROW, 5, key), 5)
+
+
+def test_the_refusal_past_four_epochs_reaches_the_administrator_and_records_nothing(db):
+    ada = _admin(db)
+    D.plant_table(db, SECRET)
+    for _step in range(3):
+        _rotate(db, ada, _request(_receipt(db, ada)))
+    held, before = D.held_epochs(), (_state(db), _row(db))
+    assert D.armed_epochs(ROW) == (4, 3, 2, 1)
+
+    refused = _refused(_rotate, db, ada, _request(_receipt(db, ada)))
+
+    assert refused.status_code == 409
+    assert refused.detail.startswith("the decoy is already looked for at 4 epochs") and "epoch 1" in refused.detail
+    assert (_state(db), _row(db)) == before and D.held_epochs() is held
+    assert db.query(AuditLog).filter(AuditLog.action == routes.ROTATED_ACTION).count() == 3
+    page = routes.list_decoys(current_user=ada, db=db)
+    assert page["max_armed"] == 4 and {d["id"]: d for d in page["decoys"]}[ROW]["armed_epochs"] == [4, 3, 2, 1]
+    _no_value_in(refused.detail, page)
+
+
+def _epochs_looked_for(scanner):
+    """decoy id -> the epochs the scanner's matcher of that decoy looks for."""
+    return {decoy_id: {needle.hit.epoch for needle in matcher._needles} for decoy_id, matcher in scanner._matchers}
+
+
+def test_the_filter_looks_for_at_most_four_epochs_of_a_decoy_whatever_is_kept(db):
+    D.plant_table(db, SECRET)
+    t = time.time()
+    for step in range(3):
+        D.rotate(db, ROW, secret=SECRET, now=t + step)
+        db.commit()
+    D.hold(D.parse_epochs(_state(db)))
+    rt.forget()
+    assert _epochs_looked_for(rt.scanner()) == {"env-variable": {1}, ROW: {4, 3, 2, 1}, "storage-file": {1}}
+
+    # A row changed by hand to keep nine epochs still armed: the filter looks for the newest four, no more.
+    D.hold(D.parse_epochs({ROW: {"epoch": 10, "retired": {str(e): t for e in range(1, 10)}}}))
+    rt.forget()
+    looked_for = _epochs_looked_for(rt.scanner())
+    assert looked_for[ROW] == {10, 9, 8, 7}
+    assert all(len(epochs) <= D.MAX_ARMED for epochs in looked_for.values())
+    assert D.armed_epochs(ROW) == (10, 9, 8, 7)
+    assert len(D.decoy_matcher(ROW, secret=SECRET)) == 4 * len(C.needles(ROW, 1, C.decoy_key(SECRET)))
 
 
 def test_only_the_row_can_be_rotated_and_a_refusal_comes_before_the_step_up(db):

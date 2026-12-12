@@ -943,8 +943,10 @@ Detection:
   and when the last detection that named it was recorded; never a value. An administrator can rotate the row: its
   next epoch, with a new value, which asks the second factor that guards a change of a detector's mode and is
   recorded as `tripwire_decoy_rotated` (security): the administrator, the decoy's id and the new epoch. The epoch
-  before is still looked for during 90 days. `system_settings` holds one more row, `decoy_epochs`: the row's epoch
-  and, for each earlier epoch still looked for, when it was retired; never a value and nothing about a person.
+  before is still looked for during 90 days, and a decoy is looked for at four epochs at most: a rotation past that
+  is refused until the oldest one's 90 days are over. `system_settings` holds one more row, `decoy_epochs`: the
+  row's epoch and, for each earlier epoch still looked for, when it was retired; never a value and nothing about a
+  person.
 - The response filter reads each response of the web server, and the request it answers (its path, query, headers and
   the first 64 KiB of its body), for the decoys' values before the response goes out, and keeps nothing of either: a
   value it finds is a detection as above (`tripwire_response_hit`, or `tripwire_decoy_presented` when the request

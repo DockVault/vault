@@ -107,7 +107,9 @@
         box.appendChild(renderSummary(S.page));
         box.appendChild(renderTable(S.page));
         box.appendChild(el('p', 'text-secondary mt-md',
-            `After a rotation the epoch before is still looked for during ${S.page.grace_days} days.`));
+            `After a rotation the epoch before is still looked for during ${S.page.grace_days} days. A decoy is `
+            + `looked for at ${S.page.max_armed} epochs at most, so a rotation past that waits for the oldest `
+            + 'to end.'));
     }
 
     async function rotateDecoy(d) {

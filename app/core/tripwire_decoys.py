@@ -31,9 +31,11 @@ Epochs and rotation. The .env variable and the file are put in place by the host
 at EPOCH, and stay there, so they are armed at EPOCH always. The row is the one decoy the vault puts in place itself,
 so it is the one a rotation can move (ROTATABLE): ``rotate`` starts its next epoch and puts the row in place at it,
 and the epoch before stays armed for tripwire_canary.GRACE_SECONDS (90 days) after the rotation that retired it, as a
-value taken before the rotation is still a signal. The epochs are kept in the row EPOCHS_KEY of system_settings:
-each rotatable decoy's epoch and, for each earlier epoch still armed, when it was retired; never a value. A rotation
-asks for the step-up that guards a change of a detector's mode (app/api/tripwire_router.py).
+value taken before the rotation is still a signal. A decoy is looked for at MAX_ARMED epochs at most, its own
+included: a rotation that would make one more is refused until the oldest is past its grace, never retired early.
+The epochs are kept in the row EPOCHS_KEY of system_settings: each rotatable decoy's epoch and, for each earlier epoch
+still armed, when it was retired; never a value. A rotation asks for the step-up that guards a change of a detector's
+mode (app/api/tripwire_router.py).
 
 Each process looks for the decoys at its copy of the epochs (``held_epochs``): the start's step holds what it read,
 the web server reads them again every REFRESH_SECONDS on a thread of its own (``start_refresh``), so a rotation made
@@ -77,6 +79,9 @@ ROTATABLE: Tuple[str, ...] = (DATABASE_ROW.id,)
 EPOCHS_KEY = "decoy_epochs"
 # How often the web server reads the epochs again, in seconds.
 REFRESH_SECONDS = 60.0
+# The most epochs one decoy is looked for at, its own included. A rotation that would make one more is refused until
+# the oldest is past its grace: an epoch is never retired early, and the filter's work per decoy stays bounded.
+MAX_ARMED = 4
 
 # Where each is put. The name in .env is dockvault.py's DECOY_ENV_KEY; the file's name is docker-entrypoint.py's
 # _DECOY_NAME, in the folder it writes it to (the storage volume, settings.file_storage_path in the vault).
@@ -192,7 +197,8 @@ def armed_epochs(decoy_id: str, epochs: Optional[Mapping[str, Epochs]] = None, *
     entry = (held_epochs() if epochs is None else epochs).get(decoy_id) if decoy_id in ROTATABLE else None
     if entry is None:
         return (EPOCH,)
-    return tripwire_canary.armed_epochs(entry.current, entry.retired, now=now)
+    # A rotation never makes more than MAX_ARMED; a row changed by hand to hold more is read at the newest of them.
+    return tripwire_canary.armed_epochs(entry.current, entry.retired, now=now)[:MAX_ARMED]
 
 
 def armed(epochs: Optional[Mapping[str, Epochs]] = None) -> Tuple[Tuple[str, int], ...]:
@@ -326,7 +332,8 @@ def rotate(db, decoy_id: str, *, secret: Optional[str] = None, now: Optional[flo
     Flushes, never commits: the caller commits with the audit row, then holds the epochs (hold).
 
     Raises NotRotatable for a decoy a rotation cannot move, and RotationRefused when there is no key, the decoy's
-    table is missing, or no epoch is left."""
+    table is missing, no epoch is left, or the decoy is already looked for at MAX_ARMED epochs (an epoch is never
+    retired before its grace is over to make room)."""
     from app.core import settings_store
     from app.core.models import BackupCredentialDecoy as Row
     check_rotatable(decoy_id)
@@ -344,6 +351,12 @@ def rotate(db, decoy_id: str, *, secret: Optional[str] = None, now: Optional[flo
         raise RotationRefused("the decoy has no epoch left")
     retired = {epoch: when for epoch, when in (before.retired if before is not None else {}).items()
                if now - when < tripwire_canary.GRACE_SECONDS}
+    if len(retired) + 1 >= MAX_ARMED:
+        oldest = min(retired, key=lambda epoch: (retired[epoch], epoch))
+        until = datetime.fromtimestamp(retired[oldest] + tripwire_canary.GRACE_SECONDS, tz=timezone.utc)
+        raise RotationRefused(f"the decoy is already looked for at {MAX_ARMED} epochs, the most there can be; the "
+                              f"oldest, epoch {oldest}, is looked for until {until:%Y-%m-%d %H:%M} UTC, and the "
+                              f"decoy can be rotated again after that")
     retired[previous] = now
     epochs[decoy_id] = Epochs(previous + 1, retired)
     settings_store.write(db, EPOCHS_KEY, stored(epochs))
@@ -516,4 +529,4 @@ def listing(db, *, storage_root=None, secret: Optional[str] = None, now: Optiona
     return {"filter": response_tripwire.ON if response_tripwire.switched_on() else response_tripwire.OFF,
             "modes": {detector_id: tripwire.mode(detector_id) for detector_id in
                       (response_tripwire.RESPONSE_HIT_ID, response_tripwire.PRESENTED_ID)},
-            "grace_days": int(tripwire_canary.GRACE_SECONDS // 86400), "decoys": decoys}
+            "grace_days": int(tripwire_canary.GRACE_SECONDS // 86400), "max_armed": MAX_ARMED, "decoys": decoys}
