@@ -245,7 +245,7 @@ def test_a_save_writes_the_fields_and_keeps_the_secret_encrypted(P, db):
     assert out == {"changed": ["label", "issuer", "client_id", "client_secret"], "connection_changed": True,
                    "secret_cleared": False, "made_sso_only": [], "restored": []}
     assert row.client_secret_enc and "s3cret" not in row.client_secret_enc
-    assert decrypt_secret(row.client_secret_enc, SecretPurpose.SSO_CLIENT_SECRET) == "s3cret"
+    assert decrypt_secret(row.client_secret_enc, SecretPurpose.SSO_CLIENT_SECRET, row=str(row.id)) == "s3cret"
     assert P.configured(row)
     # The same values again change nothing; a label or an order is not the connection.
     assert P.apply(db, row, P.clean({"issuer": ISSUER, "client_id": "client-1"}), None)["changed"] == []
@@ -313,8 +313,8 @@ def test_pointing_a_provider_somewhere_else_drops_the_stored_secret(P, db):
     and nobody learns a secret they never entered."""
     from app.core.security import SecretPurpose, decrypt_secret
 
-    def opened(enc):
-        return decrypt_secret(enc, SecretPurpose.SSO_CLIENT_SECRET)
+    def opened(row):
+        return decrypt_secret(row.client_secret_enc, SecretPurpose.SSO_CLIENT_SECRET, row=str(row.id))
 
     moves = ({"issuer": ISSUER + "/other"},
              {"discovery_url": "https://elsewhere.example.org/.well-known/openid-configuration"},
@@ -328,14 +328,14 @@ def test_pointing_a_provider_somewhere_else_drops_the_stored_secret(P, db):
     # A new secret in the same change is the one kept.
     row = _ready(P, db, name="moved-with-secret")
     out = P.apply(db, row, P.clean({"issuer": ISSUER + "/other", "client_secret": "the-new-one"}, row=row), None)
-    assert out["secret_cleared"] is False and opened(row.client_secret_enc) == "the-new-one"
+    assert out["secret_cleared"] is False and opened(row) == "the-new-one"
     # What does not say where the provider is leaves the secret alone.
     stays = ({"client_id": "client-2"}, {"token_auth": "client_secret_post"}, {"scopes": "openid email"},
              {"claims": {"groups": "roles"}}, {"label": "Staff"}, {"issuer": ISSUER})
     for n, change in enumerate(stays):
         row = _ready(P, db, name=f"stays-{n}")
         out = P.apply(db, row, P.clean(change, row=row), None)
-        assert out["secret_cleared"] is False and opened(row.client_secret_enc) == "s3cret", change
+        assert out["secret_cleared"] is False and opened(row) == "s3cret", change
 
 
 def test_turning_a_provider_off_holds_the_accounts_whose_sign_in_there_had_lapsed(P, db):

@@ -579,7 +579,9 @@ def test_a_server_provider_that_answers_one_case_wrongly_fails_the_grid(files, m
     cls, method, when, vector = WRONG_ONCE[family]
     monkeypatch.setattr(cls, method, _wrong_once(getattr(cls, method), when))
     runs, failures, _ = _server_grid(_families(), REG, files)
-    expected = [r for r in runs if r.family == family and r.vector == vector]
+    # Each change picks out the first case of its file: a file with more cases has those runs pass.
+    first = files[vector]["cases"][0]["id"] if vector in files else None
+    expected = [r for r in runs if r.family == family and r.vector == vector and first in (None, r.case)]
     assert expected
     assert len(failures) == len(expected), "\n".join(failures)
     assert all(str(r) in f for r, f in zip(expected, failures))

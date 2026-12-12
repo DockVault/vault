@@ -91,6 +91,14 @@ one, if there is one, the **shadow**:
 A reserved suite is refused: nothing implements it. What comes back is bound to the suite or algorithm
 and takes the provider method's arguments less that one.
 
+**Direction.** Every operation either writes (makes something new under the suite) or reads. The writes are:
+`keygen` and `encapsulate` of a KEM, `seal` of a wrap, and `seal` of an AEAD; everything else reads. A write is
+refused with `UnsupportedSuite`, before any provider runs, when the suite asked for, or for a KEM the key suite
+it resolves to, has a status under which this build writes nothing: `legacy-read-only` or `disabled` (the
+registry's section 5). Reading under those suites goes on as before: a stored object is never made unreadable by
+a status. What comes back from `aead_for`, `kdf_for` and `mac_for` keeps the suite it was asked for, so the
+same algorithm is written under one suite and only read under another.
+
 `PROVIDERS` in `app/core/crypto_providers/__init__.py` is the set this build uses: one pyca provider in
 each family and no shadow.
 
@@ -104,7 +112,8 @@ application start. `known_answers.py` holds the values, each with its source:
   curve that must be refused;
 - HKDF-SHA256: RFC 5869, Test Case 1;
 - HMAC-SHA256: RFC 4231, Test Case 2;
-- AES-256-GCM: Test Case 14 of the GCM specification, plus a flipped tag that must be refused;
+- AES-256-GCM: Test Cases 14 and 16 of the GCM specification (16 binds associated data), plus a flipped tag
+  and changed associated data that must each be refused;
 - the kem-dem wrap: the frozen version-2 direct wrap of `tests/fixtures/crypto/direct-wrap-v2/`, opened
   from its stored form, then a fresh seal that must open, and a flipped tag and other `info` that must
   not.
@@ -127,8 +136,11 @@ dropped:
 ## 6. A second provider checks the first
 
 With a shadow, the set's `cross_check` says how often the shadow checks the primary: `always` (the
-default), `sample` (one operation in `sample_every`) or `off`. A check runs the operation on both and
-needs the same answer, or a refusal from both:
+default), `sample` (each operation with a chance of one in `sample_every`, drawn from the operating system's
+random source, so a caller who counts operations cannot place one between two checks) or `off`. A check runs
+the operation on both and needs the same answer, or the same refusal from both: two refusals of different
+kinds (one provider says the ciphertext does not open, the other that the key is not a key) are a
+disagreement, not an agreement:
 
 - decapsulating, opening a wrap or a ciphertext, deriving a key, computing a MAC, reading or writing a
   key: both run, and the answers must be equal;
@@ -281,16 +293,32 @@ algorithms is frozen: nothing on the page can send a use to another suite.
 - `mac`: `importRaw`, `compute`; `aead`: `generate`, `importRaw`, `exportRaw`, `seal`, `open`;
   `key-wrap`: `wrap`, `unwrap`; `hash`: `digest`.
 
+AES-256-GCM takes a 12-byte nonce, as on the server (`pyca-aesgcm` refuses any other length): `seal` and
+`open` refuse a nonce of any other length, for every use, before the platform is asked. WebCrypto itself takes
+any non-empty IV and hashes one of another length into the counter, so without this a reader could open a
+value under a nonce no format of the vault writes. Every AES-GCM format the vault has written, from the first
+public release on, server and browser, legacy formats included, uses 12 bytes, so no stored value is refused.
+
+**Direction: not yet.** The browser's providers do not yet refuse a write through a use whose suite is
+`legacy-read-only`, as the server's do (section 4): the client's first-generation writers (the direct and team
+AES-KW wraps, the version-1 team private wrap, the legacy whole-file content), reachable only with the
+version-2 writer switches off, still write through their legacy uses, and the tests make their legacy inputs
+with those writers. The refusal comes with a change that takes those writers out of the client and gives the
+tests a writer of their own.
+
 Keys cross this interface as the platform's key handles, never as bytes, and every handle keeps the
 extractability and usages its caller asked for. Nothing here is random by choice: the page's one
 random source stays the crypto module's own gate, and there is no hook to pass one in.
 
 **Self-tests.** A family checks itself the first time it is used, against published answers:
 NIST CAVP P-384 COUNT = 0 (the public point of the scalar, the shared secret, the PKCS#8 and SPKI round
-trips, a point off the curve refused), RFC 5869 Test Case 1 (as bytes and as a key), RFC 7914's
-PBKDF2-HMAC-SHA256 vector (as bytes and as a key), RFC 4231 Test Case 2, GCM Test Case 14 (sealed,
-opened, a changed tag refused as an authentication failure), RFC 3394 section 4.6 (wrapped, unwrapped,
-a changed wrap refused) and SHA-256 of "abc". These are the cases of the vector files of section 5,
+trips, a point off the curve refused), RFC 5869 Test Case 1 (as bytes and as a key), RFC 7914 section 11's
+two PBKDF2-HMAC-SHA256 vectors (the first, c = 1, as bytes and as a key; the second, c = 80,000, as bytes, so a
+platform that ignores the iteration count is caught), RFC 4231 Test Case 2, GCM Test Cases 14 and 16 (sealed,
+opened, a changed tag refused as an authentication failure; 16 with associated data, and refused when that
+data is changed), RFC 3394 section 4.6 (wrapped, unwrapped, a changed wrap refused) and SHA-256 of "abc". The
+80,000 iterations run once a page, the first time the family is used: tens of milliseconds, where unlocking an
+envelope runs 600,000 or more. These are the cases of the vector files of section 5,
 and a test holds `KNOWN_ANSWERS` to them. The checks generate no key and draw no randomness. A
 family that answers any of them wrongly, or throws, is dropped for the life of the page: every use of
 it fails with `CRYPTO_UNAVAILABLE @ provider.selfTest`, and nothing falls back to anything. A page with
@@ -328,7 +356,7 @@ that answer a question rather than read an input keep their answers when crypto 
 
 **Tests.** `tests/test_crypto_providers_js.py`, through `tests/js/crypto_providers.js`: every known
 answer recomputed in Python, and equal to the server's copy where both hold one; every family passes
-on Node's WebCrypto, making no key and drawing nothing; seventeen wrong platforms, each a Proxy that
+on Node's WebCrypto, making no key and drawing nothing; twenty wrong platforms, each a Proxy that
 changes one answer of the real one, each losing its family and no other; a page without crypto; every
 use against the registry, and the table of uses that cannot be changed; a reserved suite, a doubled or
 missing component and no registry; the keys that come back; the methods each family must offer; the

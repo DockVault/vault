@@ -5395,7 +5395,7 @@ async def send_test_email(
     username = (cfg.get("smtp_username") or "").strip()
     # Read as system mail reads these settings: a stored value of the sealed-secret format that does not open is
     # never sent as the password, and the test is refused before anything connects.
-    opened = _email_send.opened_relay_password(cfg.get("smtp_password"))
+    opened = _email_send.opened_relay_password(cfg.get("smtp_password"), settings_store.GLOBAL)
     if opened.get(_email_send.PASSWORD_REFUSED):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=opened[_email_send.PASSWORD_REFUSED])
     password = opened["smtp_password"]
@@ -12730,7 +12730,7 @@ async def confirm_totp(
     them ONCE. The enrollment stays 'unconfirmed' until acknowledge — the codes are not optional.
     Reachable with a normal session OR a forced-enrollment pre-auth token."""
     from app.core import second_factor as sf
-    from app.core.security import SecretPurpose, decrypt_secret
+    from app.core.security import SecretPurpose, decrypt_secret_strict
     from app.core.models import SecondFactorEnrollment, SecondFactorRecoveryCode
     from datetime import datetime, timezone
 
@@ -12745,7 +12745,7 @@ async def confirm_totp(
     if not enr or not enr.secret_enc:
         raise HTTPException(status_code=400, detail="Start TOTP enrollment first.")
     try:
-        seed = decrypt_secret(enr.secret_enc, SecretPurpose.SECOND_FACTOR_SEED)
+        seed = decrypt_secret_strict(enr.secret_enc, SecretPurpose.SECOND_FACTOR_SEED, row=str(enr.id))
     except Exception:      # noqa: BLE001
         raise HTTPException(status_code=400, detail="Enrollment is corrupt; start again.")
     step = sf.matching_totp_step(seed, body.code)

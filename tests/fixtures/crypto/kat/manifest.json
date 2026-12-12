@@ -6,7 +6,7 @@
   "vectors": [
     {
       "path": "aes-256-gcm-mcgrew-viega.json",
-      "sha256": "526789a9a3ce0cc527447897da9bef34cb1140b15c1b949c64ca4a888785ed60"
+      "sha256": "b72905d7a8ad6402e00796d722f1f553e5a47821218bf8570e1ec00054d80ae1"
     },
     {
       "path": "aes-256-key-wrap-rfc3394.json",
@@ -26,7 +26,7 @@
     },
     {
       "path": "pbkdf2-hmac-sha256-rfc7914.json",
-      "sha256": "f66ce942125a3245cebf9951876490a086dc518e68adb8808cd8b4de83be283e"
+      "sha256": "4e8dee5bd75f2d79f0540fed08edf7eeaf33eae9cc54dbf6e36332a69594204f"
     },
     {
       "path": "sha-256-fips-180-2.json",

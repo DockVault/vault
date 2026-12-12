@@ -394,7 +394,8 @@ async def test_profile(payload: ProfileTestIn, request: Request,
         if p is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Profile not found.")
         cfg = {"smtp_server": p.smtp_server, "smtp_port": p.smtp_port,
-               "smtp_username": p.smtp_username or "", **email_send.opened_relay_password(p.smtp_password),
+               "smtp_username": p.smtp_username or "",
+               **email_send.opened_relay_password(p.smtp_password, str(p.id)),
                "from_email": p.from_email, "from_name": p.from_name or "",
                "smtp_allow_insecure_tls": bool(p.smtp_allow_insecure_tls)}
         stored = mail_relay.of_profile(p)
@@ -1019,7 +1020,7 @@ class SendIn(BaseModel):
 
 def _profile_cfg(p: EmailProfile) -> dict:
     return {"smtp_server": p.smtp_server, "smtp_port": p.smtp_port,
-            "smtp_username": p.smtp_username or "", **email_send.opened_relay_password(p.smtp_password),
+            "smtp_username": p.smtp_username or "", **email_send.opened_relay_password(p.smtp_password, str(p.id)),
             "from_email": p.from_email, "from_name": p.from_name or "",
             "smtp_allow_insecure_tls": bool(p.smtp_allow_insecure_tls)}
 

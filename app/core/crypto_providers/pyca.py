@@ -254,3 +254,15 @@ class PycaAead(AeadProvider):
             pass
         else:
             raise SelfTestFailed("AES-256-GCM opened a ciphertext with a wrong tag")
+        # With associated data: sealed and opened under it, and refused under associated data changed by a bit.
+        key, nonce, aad = kat.AES_256_GCM_AAD_KEY, kat.AES_256_GCM_AAD_NONCE, kat.AES_256_GCM_AAD_AAD
+        sealed = self.seal(alg, key, nonce, kat.AES_256_GCM_AAD_PLAINTEXT, aad)
+        _check(sealed == kat.AES_256_GCM_AAD_SEALED, "AES-256-GCM with associated data")
+        _check(self.open(alg, key, nonce, sealed, aad) == kat.AES_256_GCM_AAD_PLAINTEXT,
+               "AES-256-GCM open with associated data")
+        try:
+            self.open(alg, key, nonce, sealed, aad[:-1] + bytes([aad[-1] ^ 1]))
+        except OpenFailed:
+            pass
+        else:
+            raise SelfTestFailed("AES-256-GCM opened a ciphertext under other associated data")

@@ -6,11 +6,11 @@
   "vectors": [
     {
       "path": "sealed-secret-v1.json",
-      "sha256": "058bdd28b119e45ca077e63c5638b3b7c015dbd93d60f754cf882532362742e3"
+      "sha256": "c5b6b3635c358712433f53e5cf7d239effe5d515a96dde9e4565ba09747c6bd4"
     },
     {
       "path": "sealed-secret-v1-refusals.json",
-      "sha256": "e9e87004318e74ea780240ff2c0df8bde09f6f74d42691441683bc5d2980131c"
+      "sha256": "cb38fd1c3d060b992029235ba590f6e3567384c3e62b103e7047513720537c9f"
     }
   ]
 }

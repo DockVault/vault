@@ -448,6 +448,9 @@ def test_the_key_check_and_lineage_tag_bind_what_they_claim():
 
 # ---------------------------------------------------------------------------- the strict decrypt
 
+ROW = "00000000-0000-4000-8000-000000000008"   # a challenge's id: the row its sealed key is bound to
+
+
 @pytest.fixture
 def fernet_key(monkeypatch):
     key = Fernet.generate_key().decode()
@@ -460,15 +463,15 @@ def test_the_strict_decrypt_opens_only_what_this_deployment_sealed(fernet_key):
     sealed = security.encrypt_secret(pem)
     assert "BEGIN" not in sealed
     proof = security.SecretPurpose.KEY_PROOF_CHALLENGE_KEY
-    assert security.decrypt_secret_strict(sealed, proof) == pem
+    assert security.decrypt_secret_strict(sealed, proof, row=ROW) == pem
     for planted in (pem, "", None, "not-a-token", "gAAAAAB" + "A" * 80):
         with pytest.raises(ValueError):
-            security.decrypt_secret_strict(planted, proof)
+            security.decrypt_secret_strict(planted, proof, row=ROW)
     other = Fernet(Fernet.generate_key()).encrypt(pem.encode()).decode()
     with pytest.raises(ValueError):
-        security.decrypt_secret_strict(other, proof)
+        security.decrypt_secret_strict(other, proof, row=ROW)
     # The lenient decrypt keeps its back-compat behaviour for stored credentials.
-    assert security.decrypt_secret(pem, proof) == pem
+    assert security.decrypt_secret(pem, proof, row=ROW) == pem
 
 
 # ----------------------------------------------------------------------------- the browser module

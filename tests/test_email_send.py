@@ -198,6 +198,7 @@ def test_profile_to_cfg_decrypts_the_stored_password(monkeypatch):
     assert token and token != "Auth-Pw-77"                       # genuinely encrypted at rest
 
     class _P:
+        id = "00000000-0000-4000-8000-000000000001"
         smtp_server = "relay.example.com"; smtp_port = 587; smtp_username = "svc"
         smtp_password = token; from_email = "no-reply@example.com"; from_name = "V"
         smtp_allow_insecure_tls = True
@@ -215,6 +216,7 @@ def test_profile_to_cfg_passes_through_legacy_plaintext_password(monkeypatch):
                         lambda: type("S", (), {"encryption_key": Fernet.generate_key().decode()})())
 
     class _P:
+        id = "00000000-0000-4000-8000-000000000001"
         smtp_server = "s"; smtp_port = 587; smtp_username = "u"
         smtp_password = "legacy-plaintext-pw"; from_email = "f@x.test"; from_name = "N"
         smtp_allow_insecure_tls = False

@@ -6,9 +6,9 @@ implemented is refused from then on (``UnsupportedSuite``): it fails closed, it 
 something else. For each suite the first provider left that implements it is the primary; the next
 one, if there is one, is the shadow.
 
-With a shadow, ``cross_check`` decides how often it checks the primary: "always", "sample" (one
-operation in ``sample_every``) or "off". A check runs the same operation on both and needs the same
-answer, or a refusal from both:
+With a shadow, ``cross_check`` decides how often it checks the primary: "always", "sample" (each
+operation with a chance of one in ``sample_every``, drawn at random) or "off". A check runs the same
+operation on both and needs the same answer, or the same kind of refusal from both:
 
   * decapsulating, opening a wrap or a ciphertext, deriving a key, computing a MAC, reading or
     writing a key: both run, and the answers must be equal;
@@ -22,18 +22,25 @@ suite and the two providers, never a key, a secret or a plaintext. Neither answe
 The bound objects ``kem_for``, ``wrap_for``, ``kdf_for``, ``mac_for`` and ``aead_for`` return take the
 same arguments as the provider methods in ``interfaces.py``, less the suite or algorithm they are bound
 to.
+
+Every operation either writes or reads. The writes (a KEM's ``keygen`` and ``encapsulate``, a wrap's and an
+AEAD's ``seal``) are refused with ``UnsupportedSuite`` when the suite asked for, or the key suite a KEM resolves
+it to, has a status under which this build writes nothing (``READ_ONLY_STATUSES``); reading under it goes on.
 """
 
 from __future__ import annotations
 
 import collections
-import itertools
 import logging
+import secrets
 from typing import Callable, Optional
 
 from app.core.crypto_providers.interfaces import ProviderMismatch, UnsupportedSuite
 
 CROSS_CHECK_MODES = ("always", "sample", "off")
+# The registry statuses under which this build reads a suite and writes nothing under it
+# (docs/design/vault-crypto-suite-registry.md, section 5).
+READ_ONLY_STATUSES = frozenset({"legacy-read-only", "disabled"})
 FAMILIES = ("kem", "wrap", "kdf", "mac", "aead")
 
 _log = logging.getLogger(__name__)
@@ -55,7 +62,9 @@ class ProviderSet:
         self.sample_every = sample_every
         self.on_mismatch = on_mismatch or _log_mismatch
         self.mismatches = collections.Counter()
-        self._operations = itertools.count(1)
+        # Which sampled operation is checked is drawn from the operating system's random source, so a caller
+        # that counts operations cannot place one between two checks. A test may replace it.
+        self._draw = secrets.randbelow
         dropped, self._families = [], {}
         for family, providers in zip(FAMILIES, (kem, wrap, kdf, mac, aead)):
             kept = []
@@ -85,13 +94,14 @@ class ProviderSet:
     def kem_for(self, suite) -> "CheckedKem":
         """The KEM of a ``key`` suite, or of the key type a wrap or proof suite names."""
         self._usable(suite)
+        asked = suite
         if suite.kind != "key":
             if suite.key_suite is None:
                 raise UnsupportedSuite(f"{suite.name} names no key type")
             suite = self.registry.by_name(suite.key_suite)
             self._usable(suite)
         primary, shadow = self._pick("kem", suite.name, lambda p: suite.name in p.suites())
-        return CheckedKem(self, suite, primary, shadow)
+        return CheckedKem(self, suite, primary, shadow, written=(asked, suite))
 
     def wrap_for(self, suite) -> "CheckedWrap":
         """The seal and open of a wrap suite, by the registry ``body`` it names."""
@@ -100,7 +110,7 @@ class ProviderSet:
             raise UnsupportedSuite(f"{suite.name} names no body")
         primary, shadow = self._pick(
             "wrap", f"{suite.name} ({suite.body})", lambda p: p.body == suite.body and suite.name in p.suites())
-        return CheckedWrap(self, suite, primary, shadow)
+        return CheckedWrap(self, suite, primary, shadow, written=(suite,))
 
     def _component(self, family: str, role: str, suite):
         self._usable(suite)
@@ -112,13 +122,13 @@ class ProviderSet:
         return alg, primary, shadow
 
     def kdf_for(self, suite) -> "CheckedKdf":
-        return CheckedKdf(self, *self._component("kdf", "kdf", suite))
+        return CheckedKdf(self, *self._component("kdf", "kdf", suite), written=(suite,))
 
     def mac_for(self, suite) -> "CheckedMac":
-        return CheckedMac(self, *self._component("mac", "mac", suite))
+        return CheckedMac(self, *self._component("mac", "mac", suite), written=(suite,))
 
     def aead_for(self, suite) -> "CheckedAead":
-        return CheckedAead(self, *self._component("aead", "aead", suite))
+        return CheckedAead(self, *self._component("aead", "aead", suite), written=(suite,))
 
     # ---------------------------------------------------------------------------------- checking
 
@@ -127,7 +137,7 @@ class ProviderSet:
             return True
         if self.cross_check == "off":
             return False
-        return next(self._operations) % self.sample_every == 0
+        return self._draw(self.sample_every) == 0
 
     def _mismatch(self, operation: str, name: str, primary, shadow):
         self.mismatches[(operation, name)] += 1
@@ -153,7 +163,7 @@ class ProviderSet:
             second = run(shadow)
         except Exception as exc:  # noqa: BLE001
             second_error = exc
-        if first_error is not None and second_error is not None:
+        if first_error is not None and second_error is not None and type(first_error) is type(second_error):
             raise first_error
         if first_error is None and second_error is None and first == second:
             return first
@@ -177,8 +187,17 @@ class ProviderSet:
 
 
 class _Bound:
-    def __init__(self, owner: ProviderSet, bound, primary, shadow):
+    def __init__(self, owner: ProviderSet, bound, primary, shadow, *, written=()):
         self.owner, self.bound, self.primary, self.shadow = owner, bound, primary, shadow
+        # The suites whose status decides whether this build may write through this object.
+        self.written = tuple(written)
+
+    def _write(self, operation: str) -> None:
+        """Refuse a write under a suite this build only reads, before any provider runs."""
+        for suite in self.written:
+            if suite.status in READ_ONLY_STATUSES:
+                raise UnsupportedSuite(f"{suite.name} is {suite.status}: this build reads it and writes nothing "
+                                       f"under it ({operation})")
 
     @property
     def _name(self) -> str:
@@ -190,12 +209,14 @@ class _Bound:
 
 class CheckedKem(_Bound):
     def keygen(self, *, seed=None):
+        self._write("keygen")
         public, secret = self.primary.keygen(self.bound, seed=seed)
         if self.shadow is not None:
             self._agree("keygen", lambda p: p.check_public(self.bound, public))
         return public, secret
 
     def encapsulate(self, public: bytes, *, entropy=None):
+        self._write("encapsulate")
         if self.shadow is not None:
             self._agree("encapsulate", lambda p: p.check_public(self.bound, public))
         return self.primary.encapsulate(self.bound, public, entropy=entropy)
@@ -226,6 +247,7 @@ class CheckedWrap(_Bound):
     def seal(self, recipient_public: bytes, info: bytes, aad: bytes, plaintext: bytes, *, entropy=None,
              own_secret: Optional[bytes] = None) -> bytes:
         """``own_secret``: the recipient's secret key, when the sealer holds it (a wrap to oneself)."""
+        self._write("seal")
         body = self.primary.seal(self.bound, recipient_public, info, aad, plaintext, entropy=entropy)
         if own_secret is not None and self.shadow is not None:
             self._agree("seal", lambda p: plaintext if p is self.primary
@@ -248,6 +270,7 @@ class CheckedMac(_Bound):
 
 class CheckedAead(_Bound):
     def seal(self, key: bytes, nonce: bytes, plaintext: bytes, aad: bytes) -> bytes:
+        self._write("seal")
         return self._agree("seal", lambda p: p.seal(self.bound, key, nonce, plaintext, aad))
 
     def open(self, key: bytes, nonce: bytes, ciphertext: bytes, aad: bytes) -> bytes:

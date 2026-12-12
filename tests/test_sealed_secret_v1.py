@@ -75,7 +75,12 @@ def _text(case: dict) -> str:
 
 def _sealed(case: dict) -> str:
     return ref.seal(case["deployment_key"], case["key_version"], case["purpose"], _plaintext(case),
-                    bytes.fromhex(case["nonce_hex"]))
+                    bytes.fromhex(case["nonce_hex"]), case.get("row"))
+
+
+def _row_for(purpose: str, row: str):
+    """``row`` for a purpose that binds one, and None for the ID token."""
+    return row if ref.binds_row(purpose) else None
 
 
 def _held(refusals: dict) -> dict:
@@ -134,6 +139,18 @@ def test_the_manifest_pins_the_exact_fixture_set():
         assert vectors.sha256_file(FIXTURE_DIR / entry["path"]) == entry["sha256"]
 
 
+def test_the_files_are_what_the_generator_writes():
+    """The vectors and their manifest come from tests/sealed_secret_vectors.py, through the reference, byte for
+    byte: none is written by hand."""
+    import sealed_secret_vectors as generator
+
+    texts = generator.documents()
+    assert sorted(texts) == sorted([VECTORS, REFUSALS])
+    for name, text in texts.items():
+        assert (FIXTURE_DIR / name).read_bytes() == text.encode("ascii"), name
+    assert (FIXTURE_DIR / "manifest.json").read_bytes() == generator.manifest(texts).encode("ascii")
+
+
 @pytest.mark.parametrize("name", (VECTORS, REFUSALS))
 def test_every_vector_file_is_public_test_material_and_names_its_specification(name):
     value = _load(name)
@@ -154,7 +171,10 @@ def test_every_vector_file_is_public_test_material_and_names_its_specification(n
 def test_the_reference_reproduces_every_vector_byte_for_byte(case):
     kv, purpose = case["key_version"], case["purpose"]
     assert ref.derive_key(case["deployment_key"], kv).hex() == case["derived_key_hex"]
-    assert ref.associated_data(kv, purpose).decode("ascii") == case["aad"]
+    assert ref.associated_data(kv, purpose, case.get("row")).decode("ascii") == case["aad"]
+    assert ("row" in case) == ref.binds_row(purpose)
+    expected_aad = ref.header(kv) + purpose + (":" + case["row"] if "row" in case else "")
+    assert case["aad"] == expected_aad
     sealed = _sealed(case)
     if "sealed" in case:
         assert sealed == case["sealed"]
@@ -170,7 +190,7 @@ def test_the_reference_opens_every_vector(case):
     sealed = case.get("sealed") or _sealed(case)
     keys = {case["key_version"]: case["deployment_key"]}
     assert ref.classify(sealed) == ref.THIS_FORMAT
-    assert ref.open_sealed(keys, case["purpose"], sealed) == _plaintext(case)
+    assert ref.open_sealed(keys, case["purpose"], sealed, case.get("row")) == _plaintext(case)
 
 
 def test_the_vectors_cover_what_the_document_promises():
@@ -185,6 +205,16 @@ def test_the_vectors_cover_what_the_document_promises():
     # The same key text under two key versions gives two keys: the info names the version.
     same = [c for c in cases if c["deployment_key"] == cases[0]["deployment_key"]]
     assert len({c["derived_key_hex"] for c in same}) == len({c["key_version"] for c in same}) == 3
+    # Every row the document names in section 2 has a vector: a UUID, each settings row's key, and no row for the
+    # ID token.
+    rows = {c["purpose"]: set() for c in cases}
+    for c in cases:
+        rows[c["purpose"]].add(c.get("row"))
+    assert rows["sso-id-token"] == {None}
+    assert {"global", re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-8[0-9a-f]{3}-[0-9a-f]{12}").fullmatch(
+        cases[0]["row"]).group(0)} <= rows["mail-relay-password"]
+    assert rows["key-canary"] == {"encryption_key_canary"}
+    assert all(None not in r for p, r in rows.items() if p != "sso-id-token")
 
 
 def test_the_reference_derivation_is_rfc_5869_and_the_librarys():
@@ -201,28 +231,65 @@ def test_the_reference_derivation_is_rfc_5869_and_the_librarys():
 
 
 def test_the_cipher_is_aes_256_gcm_by_its_published_answer():
-    (case,) = kat.load_all()["aes-256-gcm-mcgrew-viega.json"]["cases"]
-    sealed = AESGCM(bytes.fromhex(case["key"])).encrypt(
-        bytes.fromhex(case["iv"]), bytes.fromhex(case["plaintext"]), bytes.fromhex(case["aad"]) or None)
-    assert sealed.hex() == case["ciphertext"] + case["tag"]
+    cases = kat.load_all()["aes-256-gcm-mcgrew-viega.json"]["cases"]
+    assert any(case["aad"] for case in cases), "a published case with associated data"
+    for case in cases:
+        sealed = AESGCM(bytes.fromhex(case["key"])).encrypt(
+            bytes.fromhex(case["iv"]), bytes.fromhex(case["plaintext"]), bytes.fromhex(case["aad"]) or None)
+        assert sealed.hex() == case["ciphertext"] + case["tag"]
 
 
 def test_the_reference_refuses_to_write_what_the_format_does_not_allow():
-    key = _cases()[0]["deployment_key"]
+    key, row = _cases()[0]["deployment_key"], _cases()[0]["row"]
     nonce = bytes(ref.NONCE_BYTES)
     for bad in ("", "x" * (ref.MAX_PLAINTEXT_BYTES + 1)):
         with pytest.raises(ValueError):
-            ref.seal(key, 1, "mail-relay-password", bad, nonce)
+            ref.seal(key, 1, "mail-relay-password", bad, nonce, row)
     for bad_nonce in (bytes(11), bytes(13)):
         with pytest.raises(ValueError):
-            ref.seal(key, 1, "mail-relay-password", "x", bad_nonce)
+            ref.seal(key, 1, "mail-relay-password", "x", bad_nonce, row)
     for bad_version in (0, ref.MAX_KEY_VERSION + 1, -1):
         with pytest.raises(ValueError):
-            ref.seal(key, bad_version, "mail-relay-password", "x", nonce)
+            ref.seal(key, bad_version, "mail-relay-password", "x", nonce, row)
     with pytest.raises(TypeError):
-        ref.seal(key, True, "mail-relay-password", "x", nonce)
+        ref.seal(key, True, "mail-relay-password", "x", nonce, row)
     with pytest.raises(ValueError):
-        ref.seal(key, 1, "smtp-password", "x", nonce)
+        ref.seal(key, 1, "smtp-password", "x", nonce, row)
+
+
+@pytest.mark.parametrize("row", [None, "", "x" * 65, "Global", "row:1", "row 1", "r\u00f6w", b"global", 1])
+def test_a_purpose_that_binds_a_row_is_sealed_and_read_only_with_one_written_as_the_document_says(row):
+    case = _cases()[0]
+    keys = {1: case["deployment_key"]}
+    with pytest.raises(TypeError):
+        ref.seal(case["deployment_key"], 1, case["purpose"], "x", bytes(12), row)
+    with pytest.raises(TypeError):
+        ref.open_sealed(keys, case["purpose"], case["sealed"], row)
+    with pytest.raises(TypeError):
+        ref.associated_data(1, case["purpose"], row)
+
+
+def test_the_id_token_binds_no_row():
+    (case,) = [c for c in _cases() if c["name"] == "provider ID token"]
+    keys = {1: case["deployment_key"]}
+    for row in ("global", _cases()[0]["row"]):
+        with pytest.raises(TypeError):
+            ref.seal(case["deployment_key"], 1, case["purpose"], "x", bytes(12), row)
+        with pytest.raises(TypeError):
+            ref.open_sealed(keys, case["purpose"], case["sealed"], row)
+    assert ref.open_sealed(keys, case["purpose"], case["sealed"]) == case["plaintext"]
+    assert ref.UNBOUND_PURPOSES == ("sso-id-token",)
+    assert [p for p in ref.PURPOSES if not ref.binds_row(p)] == list(ref.UNBOUND_PURPOSES)
+
+
+def test_the_longest_row_is_bound_and_one_character_more_is_refused():
+    case = _cases()[0]
+    keys = {1: case["deployment_key"]}
+    longest = "a" * 64
+    sealed = ref.seal(case["deployment_key"], 1, case["purpose"], "x", bytes(12), longest)
+    assert ref.open_sealed(keys, case["purpose"], sealed, longest) == "x"
+    with pytest.raises(ref.Invalid):
+        ref.open_sealed(keys, case["purpose"], sealed, longest[:-1])
 
 
 # --------------------------------------------------------------------------------------------------------------
@@ -234,14 +301,28 @@ def test_the_reference_refuses_to_write_what_the_format_does_not_allow():
 def test_every_refusal_vector_answers_as_given(case):
     held = _held(_refusals())
     text = _text(case)
+    if "retired" in case:
+        # Read by a reader whose retirement marker holds these purposes (section 11.1).
+        assert ref.classify(text) == ref.OTHER and case["retired"] == sorted(set(case["retired"]))
+        if case["outcome"] == "other":
+            assert "step" not in case and case["purpose"] not in case["retired"]
+            assert ref.older_reading(case["purpose"], text, case["retired"]) is None
+            return
+        with pytest.raises(ref.Invalid) as refused:
+            ref.older_reading(case["purpose"], text, case["retired"])
+        assert case["outcome"] == "invalid" and refused.value.step == case["step"] == ref.RETIRED_STEP
+        # The same value is left to the older steps when no purpose is retired.
+        assert ref.older_reading(case["purpose"], text) is None
+        return
     if case["outcome"] == "other":
         assert ref.classify(text) == ref.OTHER
         assert "step" not in case
+        assert text and ref.older_reading(case["purpose"], text) is None
         return
     assert ref.classify(text) == ref.THIS_FORMAT
     expected = ref.Unsupported if case["outcome"] == "unsupported" else ref.Invalid
     with pytest.raises((ref.Unsupported, ref.Invalid)) as refused:
-        ref.open_sealed(held, case["purpose"], text)
+        ref.open_sealed(held, case["purpose"], text, case.get("row"))
     assert type(refused.value) is expected
     assert refused.value.step == case["step"]
     assert (case["step"] in ref.UNSUPPORTED_STEPS) == (case["outcome"] == "unsupported")
@@ -249,7 +330,12 @@ def test_every_refusal_vector_answers_as_given(case):
 
 def test_the_refusal_vectors_reach_every_step_and_every_answer():
     cases = _refusals()["cases"]
-    assert {c["step"] for c in cases if "step" in c} == set(ref.STEPS)
+    assert {c["step"] for c in cases if "step" in c} == {*ref.STEPS, ref.RETIRED_STEP}
+    retired = [c for c in cases if "retired" in c]
+    assert {(c["outcome"], ref.classify(_text(c))) for c in retired} == {("invalid", ref.OTHER), ("other", ref.OTHER)}
+    by_name = {c["name"]: _text(c) for c in cases}
+    refused = {_text(c) for c in retired if c["outcome"] == "invalid"}
+    assert refused == {by_name["a Fernet token under the same deployment key"], by_name["legacy plaintext"]}
     assert {c["outcome"] for c in cases} == {"unsupported", "invalid", "other"}
     assert [int(v) for v in _refusals()["held_key_versions"]] == [1]
 
@@ -259,7 +345,37 @@ def test_a_value_held_under_another_key_version_opens_once_that_key_is_held():
     refused = {c["name"]: c for c in _refusals()["cases"]}["a key version this reader does not hold"]
     (case,) = [c for c in _cases() if c.get("sealed") == refused["text"]]
     keys = {**_held(_refusals()), case["key_version"]: case["deployment_key"]}
-    assert ref.open_sealed(keys, case["purpose"], refused["text"]) == case["plaintext"]
+    assert refused["row"] == case["row"]
+    assert ref.open_sealed(keys, case["purpose"], refused["text"], refused["row"]) == case["plaintext"]
+
+
+def test_a_value_opens_in_its_own_row_and_no_other():
+    """For every purpose that binds a row, the vector opens with its row and with no other row, the same purpose
+    and the same key: the row is in the associated data."""
+    checked = 0
+    for case in (c for c in _cases() if "sealed" in c and "row" in c):
+        keys = {case["key_version"]: case["deployment_key"]}
+        assert ref.open_sealed(keys, case["purpose"], case["sealed"], case["row"]) == case["plaintext"]
+        for other in {c["row"] for c in _cases() if "row" in c} - {case["row"]}:
+            with pytest.raises(ref.Invalid) as refused:
+                ref.open_sealed(keys, case["purpose"], case["sealed"], other)
+            assert refused.value.step == "authentication"
+        checked += 1
+    assert checked >= len(ref.PURPOSES) - len(ref.UNBOUND_PURPOSES)
+
+
+def test_a_retired_purpose_still_opens_its_values_of_this_format():
+    """Retiring a purpose's older readings touches only values that are not of this family: step 3 is never asked
+    for a value of this format, and that value opens as before."""
+    case = _cases()[0]
+    keys = {case["key_version"]: case["deployment_key"]}
+    with pytest.raises(ValueError):
+        ref.older_reading(case["purpose"], case["sealed"], [case["purpose"]])
+    with pytest.raises(ValueError):
+        ref.older_reading(case["purpose"], "", [case["purpose"]])
+    with pytest.raises(ValueError):
+        ref.older_reading(case["purpose"], "legacy", ["smtp-password"])
+    assert ref.open_sealed(keys, case["purpose"], case["sealed"], case["row"]) == case["plaintext"]
 
 
 def test_a_changed_byte_anywhere_in_the_body_does_not_open():
@@ -273,19 +389,20 @@ def test_a_changed_byte_anywhere_in_the_body_does_not_open():
             changed = bytearray(raw)
             changed[i] ^= bit
             with pytest.raises(ref.Invalid) as refused:
-                ref.open_sealed(keys, case["purpose"], header + ref.b64url(bytes(changed)))
+                ref.open_sealed(keys, case["purpose"], header + ref.b64url(bytes(changed)), case["row"])
             assert refused.value.step == "authentication", i
 
 
 @pytest.mark.parametrize("case", [c for c in _cases() if "sealed" in c], ids=lambda c: c["name"])
 def test_a_value_opens_for_its_own_purpose_and_no_other(case):
     keys = {case["key_version"]: case["deployment_key"]}
+    row = case.get("row") or _cases()[0]["row"]
     for purpose in ref.PURPOSES:
         if purpose == case["purpose"]:
-            assert ref.open_sealed(keys, purpose, case["sealed"]) == case["plaintext"]
+            assert ref.open_sealed(keys, purpose, case["sealed"], case.get("row")) == case["plaintext"]
             continue
         with pytest.raises(ref.Invalid) as refused:
-            ref.open_sealed(keys, purpose, case["sealed"])
+            ref.open_sealed(keys, purpose, case["sealed"], _row_for(purpose, row))
         assert refused.value.step == "authentication"
 
 
@@ -333,6 +450,7 @@ def test_the_documents_example_is_the_first_vector():
         "deployment key": case["deployment_key"],
         "key version": str(case["key_version"]),
         "purpose": case["purpose"],
+        "row": case["row"],
         "nonce (hex)": case["nonce_hex"],
         "plaintext": case["plaintext"],
         "HKDF salt": ref.HKDF_SALT.decode("ascii"),
@@ -355,7 +473,11 @@ def test_the_documents_layout_and_key_derivation_are_the_references():
     assert f'info    "{ref.HKDF_INFO_PREFIX.decode()}" followed by the key version in decimal, e.g. ' \
            f'"{ref.hkdf_info(1).decode()}"' in key
     assert f"length  {ref.KEY_BYTES} bytes" in key
-    assert f"For example `{ref.associated_data(1, 'mail-relay-password').decode()}`." in aad
+    first = _cases()[0]
+    assert first["row"] in " ".join(aad.split())
+    assert f"For example `{ref.associated_data(1, 'mail-relay-password', first['row']).decode()}`, and for the " \
+           f"ID token `{ref.associated_data(1, 'sso-id-token').decode()}`." in " ".join(aad.split())
+    assert f'row             = 1*{ref.ROW_GRAMMAR.pattern.split("{1,")[1].rstrip("}")}(' in aad
 
 
 def test_the_documents_sizes_are_the_references():
@@ -388,6 +510,9 @@ def test_the_documents_reading_steps_are_the_references_in_order():
     assert [s for s, answer in steps if answer == "unsupported"] == list(ref.UNSUPPORTED_STEPS)
     assert "begins with the four characters `dvss`, then one or more ASCII digits, then a colon" in \
         " ".join(reading.split())
+    third = re.search(r"^3\. \*\*Retired older readings\.\*\* (.*?)^4\. ", reading, re.M | re.S).group(1)
+    assert f"**invalid**, with the step `{ref.RETIRED_STEP}`" in " ".join(third.split())
+    assert re.search(r"^4\. \*\*A Fernet token\*\*", reading, re.M)
 
 
 def test_the_documents_purposes_are_the_references():

@@ -100,6 +100,8 @@ _SEALED_SECRET_LABEL = "dvss1:"
 _SEALED_SECRET_FAMILY = re.compile(r"dvss[0-9]+:")         # ASCII digits only: \d would take other scripts' digits
 _SEALED_SECRET_KEY_VERSION = re.compile(r"k([1-9][0-9]{0,4}):")
 _SEALED_SECRET_BODY = re.compile(r"[A-Za-z0-9_-]+")
+# The row identifier of a place, bound into the associated data of every purpose but the ID token's.
+_SEALED_SECRET_ROW = re.compile(r"[a-z0-9_-]{1,64}")
 _SEALED_SECRET_MAX_KEY_VERSION = 65535
 # The key of each key version: HKDF-SHA256 over the deployment key's text, with a salt and an info no other key
 # uses. The registry records this derivation in the suite's params.
@@ -128,6 +130,25 @@ def _secret_purpose(purpose) -> "SecretPurpose":
     return purpose
 
 
+def purpose_binds_row(purpose) -> bool:
+    """Whether a value of ``purpose`` is bound to the row of its place as well as to the purpose. Every purpose
+    is, but the ID token's, which moves verbatim between rows and stores."""
+    return _secret_purpose(purpose) is not SecretPurpose.SSO_ID_TOKEN
+
+
+def _secret_row(purpose: "SecretPurpose", row) -> Optional[str]:
+    """The row identifier a reader of ``purpose`` was given: required, as 1 to 64 lowercase letters, digits,
+    hyphens or underscores (a UUID in its canonical text), for a purpose that binds one, and refused for the ID
+    token. A mistake here is the caller's, so it is a TypeError, never a refusal of the stored value."""
+    if not purpose_binds_row(purpose):
+        if row is not None:
+            raise TypeError("the ID token is bound to no row")
+        return None
+    if not isinstance(row, str) or not _SEALED_SECRET_ROW.fullmatch(row):
+        raise TypeError("a sealed secret of this purpose is read with the identifier of its row")
+    return row
+
+
 def _sealed_secret_keys() -> dict:
     """The deployment key of each key version this build holds: version 1 is ENCRYPTION_KEY, as configured."""
     return {1: _runtime_settings().encryption_key}
@@ -140,9 +161,10 @@ def _sealed_secret_key(key_text: str, key_version: int) -> bytes:
     ).derive(key_text.encode("utf-8"))
 
 
-def _open_sealed_secret(value: str, purpose: "SecretPurpose") -> str:
-    """Open a value of the sealed-secret family for ``purpose``, in the format's reading order. Raises
-    SealedSecretUnsupported or SealedSecretInvalid; never answers with the stored text."""
+def _open_sealed_secret(value: str, purpose: "SecretPurpose", row: Optional[str]) -> str:
+    """Open a value of the sealed-secret family for ``purpose`` and the ``row`` of its place (None for the ID
+    token), in the format's reading order. Raises SealedSecretUnsupported or SealedSecretInvalid; never answers
+    with the stored text."""
     family = _SEALED_SECRET_FAMILY.match(value)
     if family.group(0) != _SEALED_SECRET_LABEL:
         raise SealedSecretUnsupported("format-version", "sealed in a format version this build does not read")
@@ -167,10 +189,11 @@ def _open_sealed_secret(value: str, purpose: "SecretPurpose") -> str:
     from app.core import crypto_providers
     from app.core.crypto_providers import OpenFailed, uses
     header = value[:family.end() + field.end()]
+    aad = header + purpose.value + ("" if row is None else ":" + row)
     try:
         data = crypto_providers.PROVIDERS.aead_for(uses.SEALED_SECRET).open(
             _sealed_secret_key(keys[key_version], key_version), raw[:_SEALED_SECRET_NONCE],
-            raw[_SEALED_SECRET_NONCE:], (header + purpose.value).encode("ascii"))
+            raw[_SEALED_SECRET_NONCE:], aad.encode("ascii"))
     except OpenFailed:
         raise SealedSecretInvalid("authentication", "does not open under its key version for this purpose") from None
     try:
@@ -179,27 +202,29 @@ def _open_sealed_secret(value: str, purpose: "SecretPurpose") -> str:
         raise SealedSecretInvalid("text", "opens to bytes that are not UTF-8 text") from None
 
 
-def decrypt_secret(stored: str, purpose: SecretPurpose) -> str:
-    """Decrypt a value written by encrypt_secret, for the ``purpose`` of the place it was read from.
+def decrypt_secret(stored: str, purpose: SecretPurpose, row: Optional[str] = None) -> str:
+    """Decrypt a value written by encrypt_secret, for the ``purpose`` of the place it was read from and, for
+    every purpose but the ID token, the identifier of that place's ``row``.
 
     A value of the AES-256-GCM sealed-secret format opens as that format says, or raises SealedSecretUnsupported
     or SealedSecretInvalid: it is never used as the secret itself. Back-compat: a value that is neither that nor a
     valid Fernet token (a LEGACY plaintext credential written before at-rest encryption) is returned unchanged, so
     existing profiles keep working and are transparently re-encrypted the next time they are saved."""
     purpose = _secret_purpose(purpose)
+    row = _secret_row(purpose, row)
     if not stored:
         return ""
     if is_sealed_secret(stored):
-        return _open_sealed_secret(stored, purpose)
+        return _open_sealed_secret(stored, purpose, row)
     try:
         return _fernet().decrypt(stored.encode("ascii")).decode("utf-8")
     except (InvalidToken, ValueError, UnicodeDecodeError):
         return stored  # legacy plaintext (pre-encryption) — used as-is until re-saved
 
 
-def decrypt_secret_strict(stored: str, purpose: SecretPurpose) -> str:
+def decrypt_secret_strict(stored: str, purpose: SecretPurpose, row: Optional[str] = None) -> str:
     """Decrypt a value written by encrypt_secret, and ONLY such a value, for the ``purpose`` of the place it was
-    read from.
+    read from and, for every purpose but the ID token, the identifier of that place's ``row``.
 
     decrypt_secret hands a value that is not a Fernet token back unchanged, which is right for a stored
     credential written before at-rest encryption and wrong for anything a verifier then relies on: there
@@ -208,10 +233,11 @@ def decrypt_secret_strict(stored: str, purpose: SecretPurpose) -> str:
     of the AES-256-GCM sealed-secret format opens as that format says, or raises SealedSecretUnsupported or
     SealedSecretInvalid, both ValueError."""
     purpose = _secret_purpose(purpose)
+    row = _secret_row(purpose, row)
     if not stored or not isinstance(stored, str):
         raise ValueError("no sealed value")
     if is_sealed_secret(stored):
-        return _open_sealed_secret(stored, purpose)
+        return _open_sealed_secret(stored, purpose, row)
     try:
         return _fernet().decrypt(stored.encode("ascii")).decode("utf-8")
     except (InvalidToken, ValueError, UnicodeDecodeError) as exc:

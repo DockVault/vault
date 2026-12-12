@@ -137,6 +137,8 @@ SELF_TEST_BREAKERS = {
     "aead-seal": lambda: _corrupt(PycaAead(), "seal", _flip),
     "aead-open": lambda: _corrupt(PycaAead(), "open", _flip),
     "aead-open-any-tag": lambda: _lenient_aead(),
+    "aead-ignores-aad": lambda: _aead_ignoring_aad(seal=True, open_=True),
+    "aead-opens-under-any-aad": lambda: _aead_ignoring_aad(seal=False, open_=True),
     "wrap-open": lambda: _corrupt(KemDemWrap(PycaKem(), PycaKdf(), PycaAead()), "open", _flip),
     "wrap-seal": lambda: _wrap_sealing_another_plaintext(),
     "wrap-any-tag": lambda: _wrap_opening_any_last_tag_byte(),
@@ -157,6 +159,25 @@ def _lenient_aead():
     changed tag shows it."""
     aead = PycaAead()
     aead.open = lambda alg, key, nonce, ciphertext, aad: bytes(len(ciphertext) - 16)
+    return aead
+
+
+def _aead_ignoring_aad(*, seal: bool, open_: bool):
+    """An AEAD that binds no associated data: when sealing, when opening, or both. Test Case 14 has none, so
+    only Test Case 16 and the changed associated data show it."""
+    aead = PycaAead()
+    sealed, opened = aead.seal, aead.open
+    if seal:
+        aead.seal = lambda alg, key, nonce, plaintext, aad: sealed(alg, key, nonce, plaintext, b"")
+    if open_ and seal:
+        aead.open = lambda alg, key, nonce, ciphertext, aad: opened(alg, key, nonce, ciphertext, b"")
+    elif open_:
+        def open_any(alg, key, nonce, ciphertext, aad):
+            try:
+                return opened(alg, key, nonce, ciphertext, aad)
+            except interfaces.OpenFailed:
+                return opened(alg, key, nonce, ciphertext, kat.AES_256_GCM_AAD_AAD)
+        aead.open = open_any
     return aead
 
 
@@ -230,6 +251,26 @@ def test_report_at_startup_says_what_passed_and_what_was_dropped(monkeypatch):
     cp.report_at_startup(log=lines.append)
     assert lines[1] == ("⚠ The crypto provider pyca-hmac failed its self-test (SelfTestFailed) and is not used; "
                         "what only it implements is refused")
+
+
+def test_the_start_names_a_dropped_aead_provider_and_nothing_of_a_key(monkeypatch):
+    """A stored mail password the server cannot open sends the operator to the server log: there, at start, is the
+    name of the AES-GCM provider whose self-test failed, and nothing of its keys, nonces or answers."""
+    aead = PycaAead()
+
+    def fail():
+        raise interfaces.SelfTestFailed(f"wrong answer under {kat.AES_256_GCM_AAD_KEY.hex()}")
+    aead.self_test = fail
+    monkeypatch.setattr(cp, "PROVIDERS", _pyca_set(aead=[aead]))
+    lines = []
+    cp.report_at_startup(log=lines.append)
+    dropped = [line for line in lines if "failed its self-test" in line]
+    assert dropped == ["⚠ The crypto provider pyca-aesgcm failed its self-test (SelfTestFailed) and is not used; "
+                       "what only it implements is refused"]
+    said = "\n".join(lines)
+    for secret in (kat.AES_256_GCM_AAD_KEY, kat.AES_256_GCM_KEY, kat.AES_256_GCM_AAD_SEALED):
+        assert secret.hex() not in said
+    assert "wrong answer" not in said
 
 
 def test_report_at_startup_never_raises(monkeypatch):
@@ -321,6 +362,47 @@ def test_a_suite_is_bound_to_the_providers_its_components_name():
                     lambda: cp.PROVIDERS.mac_for(REG.by_name("dv-jwt-hs384"))):
         with pytest.raises(interfaces.UnsupportedSuite):
             refused()
+
+
+def test_a_write_under_a_suite_this_build_only_reads_is_refused_and_a_read_is_not():
+    """A legacy-read-only suite is read and never written: a seal, an encapsulation or a key pair under it is
+    refused before any provider runs; opening and decapsulating under it go on."""
+    from app.core.crypto_providers.provider_set import READ_ONLY_STATUSES
+    assert READ_ONLY_STATUSES == {"legacy-read-only", "disabled"}
+    legacy_aead = REG.by_name("dv-content-server-gcm-0x10")
+    legacy_wrap = REG.by_name("dv-wrap-teampriv-p384-gcm-v1")
+    assert legacy_aead.status == legacy_wrap.status == "legacy-read-only"
+    key, nonce = bytes(range(32)), bytes(12)
+    sealed = cp.PROVIDERS.aead_for(DIRECT_V2).seal(key, nonce, b"plain", b"aad")
+    aead = cp.PROVIDERS.aead_for(legacy_aead)
+    with pytest.raises(interfaces.UnsupportedSuite, match="legacy-read-only"):
+        aead.seal(key, nonce, b"plain", b"aad")
+    assert aead.open(key, nonce, sealed, b"aad") == b"plain"
+    kem = cp.PROVIDERS.kem_for(legacy_wrap)
+    assert kem.bound is P384                     # the key suite itself is written; the wrap suite is not
+    public, secret = cp.PROVIDERS.kem_for(P384).keygen()
+    with pytest.raises(interfaces.UnsupportedSuite):
+        kem.encapsulate(public)
+    with pytest.raises(interfaces.UnsupportedSuite):
+        kem.keygen()
+    kem_output, shared = cp.PROVIDERS.kem_for(P384).encapsulate(public)
+    assert kem.decapsulate(secret, kem_output) == shared
+
+
+def test_a_disabled_suite_is_read_and_not_written():
+    import dataclasses
+    disabled = dataclasses.replace(DIRECT_V2, status="disabled")
+    key, nonce = bytes(range(32)), bytes(12)
+    sealed = cp.PROVIDERS.aead_for(DIRECT_V2).seal(key, nonce, b"plain", b"")
+    with pytest.raises(interfaces.UnsupportedSuite, match="disabled"):
+        cp.PROVIDERS.aead_for(disabled).seal(key, nonce, b"plain", b"")
+    assert cp.PROVIDERS.aead_for(disabled).open(key, nonce, sealed, b"") == b"plain"
+    with pytest.raises(interfaces.UnsupportedSuite):
+        cp.PROVIDERS.wrap_for(disabled).seal(bytes(97), b"info", b"aad", b"x")
+    # Every status a suite in use may have that writes is written.
+    for status in ("preferred", "allowed", "deprecated", "experimental"):
+        written = dataclasses.replace(DIRECT_V2, status=status)
+        assert cp.PROVIDERS.aead_for(written).seal(key, nonce, b"plain", b"") == sealed
 
 
 # =================================================================================================
@@ -584,6 +666,30 @@ def test_both_refusing_is_agreement_and_one_refusing_is_a_mismatch():
     assert recorder.events[0]["operation"] == "encapsulate"
 
 
+def test_two_refusals_of_different_kinds_are_a_disagreement():
+    """The shadow refuses a ciphertext as a key that is not a key, where the primary says it does not open."""
+    providers, recorder = _shadowed()
+    aead = providers.aead_for(DIRECT_V2)
+
+    def not_a_key(*a, **k):
+        raise interfaces.NotAKey("refused")
+    _shadow(aead).open = not_a_key
+    with pytest.raises(interfaces.ProviderMismatch):
+        aead.open(bytes(32), bytes(12), bytes(20), b"")
+    assert [e["operation"] for e in recorder.events] == ["open"]
+    # The same refusal from both is still agreement, and the primary's refusal is the answer.
+    _shadow(aead).open = PycaAead().open
+    with pytest.raises(interfaces.OpenFailed):
+        aead.open(bytes(32), bytes(12), bytes(20), b"")
+    assert len(recorder.events) == 1
+
+
+def test_the_operation_a_sample_checks_is_drawn_from_the_operating_systems_random_source():
+    import secrets
+    providers, _ = _shadowed(cross_check="sample", sample_every=5)
+    assert providers._draw is secrets.randbelow
+
+
 def _flipping(method):
     return lambda shadow: _corrupt(shadow, method, _flip)
 
@@ -664,6 +770,13 @@ def test_a_wrap_is_checked_on_open_and_on_a_seal_to_ones_own_key():
 
 def test_sample_checks_one_operation_in_n_and_off_checks_none():
     providers, recorder = _shadowed(cross_check="sample", sample_every=3)
+    asked = []
+    draws = iter([2, 1, 0, 1])
+
+    def draw(n):
+        asked.append(n)
+        return next(draws)
+    providers._draw = draw
     mac = providers.mac_for(REG.by_name("dv-proof-registration-v1"))
     _corrupt(_shadow(mac), "compute", _flip)
     mac.compute(b"key", b"1")
@@ -671,7 +784,7 @@ def test_sample_checks_one_operation_in_n_and_off_checks_none():
     with pytest.raises(interfaces.ProviderMismatch):
         mac.compute(b"key", b"3")
     mac.compute(b"key", b"4")
-    assert len(recorder.events) == 1
+    assert len(recorder.events) == 1 and asked == [3, 3, 3, 3]
     providers, recorder = _shadowed(cross_check="off")
     mac = providers.mac_for(REG.by_name("dv-proof-registration-v1"))
     _corrupt(_shadow(mac), "compute", _flip)

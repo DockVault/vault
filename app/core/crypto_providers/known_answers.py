@@ -44,6 +44,19 @@ AES_256_GCM_KEY = bytes(32)
 AES_256_GCM_NONCE = bytes(12)
 AES_256_GCM_PLAINTEXT = bytes(16)
 AES_256_GCM_SEALED = _hex("cea7403d4d606b6e074ec5d3baf39d18", "d0d1c8a799996bf0265b98b5d48ab919")
+# AES-256-GCM with associated data. The same source, Test Case 16.
+AES_256_GCM_AAD_KEY = _hex("feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308")
+AES_256_GCM_AAD_NONCE = _hex("cafebabefacedbaddecaf888")
+AES_256_GCM_AAD_AAD = _hex("feedfacedeadbeeffeedfacedeadbeefabaddad2")
+AES_256_GCM_AAD_PLAINTEXT = _hex(
+    "d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a72",
+    "1c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39",
+)
+AES_256_GCM_AAD_SEALED = _hex(
+    "522dc1f099567d07f47f37a32a84427d643a8cdcbfe5c0c97598a2bd2555d1aa",
+    "8cb08e48590dbb3da7b08b1056828838c5f61e6393ba7a0abcc9f662",
+    "76fc6ece0f4e1768cddf8853bb2d551b",
+)
 
 # The kem-dem wrap: the version-2 direct wrap of tests/fixtures/crypto/direct-wrap-v2/direct-wrap-v2-baseline.json,
 # laid out as a WrapProvider body (the ephemeral point, then the nonce, then ciphertext and tag).
