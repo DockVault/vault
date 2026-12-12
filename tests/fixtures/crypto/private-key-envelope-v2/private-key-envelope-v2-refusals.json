@@ -2672,6 +2672,78 @@
         "generation": 1
       },
       "derives": true
+    },
+    {
+      "name": "a body sealed under the envelope key from before the passphrase change",
+      "purpose": [
+        "Whoever kept the envelope key the earlier passphrase unlocked seals a body with a record of their",
+        "choosing behind the new passphrase slot. The change drew a new envelope key, so it does not open."
+      ],
+      "base": "passphrase-changed",
+      "edit": [
+        {
+          "op": "reseal_body",
+          "plaintext": [
+            "010100000001000000b93081b6020100301006072a8648ce3d020106052b8104002204819e30819b",
+            "02010104304c96e5695b59bf1aced150c02801e476a47342bd4af24e0fb872858e21742b95173851",
+            "dd17bbd0474e9959d920bd33e0a1640362000482a71abdb11cafe33a544e47e84589721e47dff9c6",
+            "50e55e40327f1a729c7e6734786e4d262833addbc93283076ab42de80ca8cb3d905f40ce71ad3741",
+            "7e150feb1661d71ace89bb9277a110467a2009c0c21c90b235dfd821354fb065df488d0102000000",
+            "0100000020041460f774048038d9918b0fb086591bc20cae362c8c4634c7f06a6db3527c4b010200",
+            "0000020000002066e449cca749a7f3125ff899e4964741598bfaf0fb52256daec75b25ffd318f301",
+            "030000000100000020460fbfc31bf06fab53219e0d73e781bc91bfdf57fa1bf28169533e041e691b",
+            "467f0200000001000000188bd3b54799a2d65f5fc67397cfc8903f2bfd6c766b64061c"
+          ],
+          "envelope_key": "7c215fc689c21062e03730532d8797b2d42d9963a4aa39b60ece7ed81a17c516"
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 11
+      },
+      "derives": true
+    },
+    {
+      "name": "NaN where the version stands",
+      "purpose": [
+        "Not JSON to a browser's JSON.parse, so not JSON to this reader either: NaN is no number."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "text",
+          "value": "{\"v\":NaN,\"env\":\"RFZQSw==\"}"
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 2
+      },
+      "derives": false
+    },
+    {
+      "name": "Infinity where the version stands",
+      "purpose": [
+        "Not JSON to a browser's JSON.parse, so not JSON to this reader either: Infinity is no number."
+      ],
+      "base": "minimal",
+      "edit": [
+        {
+          "op": "text",
+          "value": "{\"v\":Infinity,\"env\":\"RFZQSw==\"}"
+        }
+      ],
+      "build": "reference",
+      "registered_key": "account",
+      "expect": {
+        "answer": "ENVELOPE_INVALID",
+        "step": 2
+      },
+      "derives": false
     }
   ],
   "kit_cases": [
@@ -2981,6 +3053,24 @@
       "passphrase": "DOCKVAULT-PUBLIC-TEST-ONLY-RECOVERY-PASSPHRASE",
       "expect": {
         "opens": true
+      }
+    },
+    {
+      "name": "NaN where the kit's version stands",
+      "purpose": [
+        "A browser's JSON.parse refuses NaN, and so does this reader."
+      ],
+      "base": "kit",
+      "edit": [
+        {
+          "op": "text",
+          "value": "{\"type\":\"dockvault-zk-recovery-key\",\"version\":NaN}"
+        }
+      ],
+      "passphrase": "DOCKVAULT-PUBLIC-TEST-ONLY-RECOVERY-PASSPHRASE",
+      "expect": {
+        "answer": "RECOVERY_KIT_INVALID",
+        "step": 2
       }
     }
   ]

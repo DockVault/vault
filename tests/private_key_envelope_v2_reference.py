@@ -428,6 +428,11 @@ def _utf8_len(text: str) -> int:
     return len(text.encode("utf-8"))
 
 
+def _refuse_constant(name: str):
+    """Python's JSON reader takes NaN, Infinity and -Infinity, which a browser's JSON.parse refuses: so does this."""
+    raise ValueError(f"{name} is not JSON")
+
+
 def _canonical_b64(value) -> bytes:
     if not isinstance(value, str):
         _refuse(ENVELOPE_INVALID, STEP_ENCODING, "env is not a string")
@@ -448,7 +453,7 @@ def parse(raw, *, registry: Optional[dict] = None, build: Build = REFERENCE_BUIL
         if _utf8_len(raw) > MAX_SERIALIZED:
             _refuse(ENVELOPE_INVALID, STEP_SIZE, "serialized envelope too large")
         try:
-            obj = json.loads(raw)
+            obj = json.loads(raw, parse_constant=_refuse_constant)
         except ValueError:
             _refuse(ENVELOPE_INVALID, STEP_JSON, "not JSON")
     if not isinstance(obj, dict):
@@ -589,13 +594,43 @@ def _merge(records: Iterable[Record], add: Iterable[Record]) -> list:
     return sorted(merged, key=lambda r: r.order)
 
 
+def opens_the_slot(opened: Opened, passphrase: str, derive_fn: Callable = derive) -> bool:
+    """Whether ``passphrase`` is the one that opened this envelope: it opens its passphrase slot to its envelope key."""
+    slot = opened.slot
+    k_slot = derive_fn(slot.kdf_suite, passphrase, slot.salt, opened.iterations)
+    try:
+        key = AESGCM(k_slot).decrypt(slot.nonce, slot.wrapped, slot_aad(TYPE_PASSPHRASE, len(slot.value()),
+                                                                          slot.prefix()))
+    except InvalidTag:
+        return False
+    return key == opened.envelope_key
+
+
 def rewrite(opened: Opened, *, passphrase: str, kdf_suite: int, iterations: int, salt: bytes, slot_nonce: bytes,
             body_nonce: bytes, add: Iterable[Record] = (), derive_fn: Callable = derive) -> str:
-    """A rewrite by a writer that holds the passphrase: the same envelope key, a new passphrase slot (fresh salt and
-    nonce), every other outer record byte for byte in place, every key record kept and the new ones added."""
+    """A rewrite by a writer that holds the passphrase, the same one, typed again: the same envelope key, a new
+    passphrase slot (fresh salt and nonce), every other outer record byte for byte in place, every key record kept
+    and the new ones added. Another passphrase is a passphrase change (``change_passphrase``), never a rewrite."""
+    if not opens_the_slot(opened, passphrase, derive_fn):
+        raise ValueError("another passphrase is a passphrase change, which draws a new envelope key")
     return seal(_merge(opened.records, add), passphrase=passphrase, kdf_suite=kdf_suite, iterations=iterations,
                 salt=salt, slot_nonce=slot_nonce, body_nonce=body_nonce, envelope_key=opened.envelope_key,
                 others=opened.kept_outer, derive_fn=derive_fn)
+
+
+def change_passphrase(opened: Opened, *, new_passphrase: str, kdf_suite: int, iterations: int, salt: bytes,
+                      slot_nonce: bytes, body_nonce: bytes, envelope_key: bytes, add: Iterable[Record] = (),
+                      derive_fn: Callable = derive) -> str:
+    """A passphrase change (section 8): a new envelope key, a new passphrase slot under the new passphrase, no PRF
+    slot and no outer record of another type (each may hold the earlier envelope key), every key record kept and
+    the new ones added, the body sealed under the new key."""
+    if envelope_key == opened.envelope_key:
+        raise ValueError("a passphrase change draws a new envelope key")
+    if opens_the_slot(opened, new_passphrase, derive_fn):
+        raise ValueError("the same passphrase is a rewrite, not a change")
+    return seal(_merge(opened.records, add), passphrase=new_passphrase, kdf_suite=kdf_suite, iterations=iterations,
+                salt=salt, slot_nonce=slot_nonce, body_nonce=body_nonce, envelope_key=envelope_key, others=(),
+                derive_fn=derive_fn)
 
 
 def rewrite_keeping_slot(opened: Opened, *, body_nonce: bytes, add: Iterable[Record] = ()) -> str:
@@ -650,7 +685,7 @@ def read_kit(text) -> tuple:
     if _utf8_len(text) > KIT_MAX_FILE:
         _refuse(RECOVERY_KIT_INVALID, KIT_STEP_SIZE, "file too large")
     try:
-        kit = json.loads(text)
+        kit = json.loads(text, parse_constant=_refuse_constant)
     except ValueError:
         _refuse(RECOVERY_KIT_INVALID, KIT_STEP_JSON, "not JSON")
     if not isinstance(kit, dict):
@@ -810,7 +845,9 @@ def apply_edit(text: str, ops: list, *, envelope_key: bytes) -> str:
             else:
                 plaintext = bytes.fromhex("".join(op["plaintext"]))
                 pre = join(header, outer, b"")
-                body = body[:NONCE_BYTES] + AESGCM(envelope_key).encrypt(body[:NONCE_BYTES], plaintext, pre)
+                # A vector may name the key it seals under: an envelope key the case does not hold.
+                key = bytes.fromhex(op["envelope_key"]) if "envelope_key" in op else envelope_key
+                body = body[:NONCE_BYTES] + AESGCM(key).encrypt(body[:NONCE_BYTES], plaintext, pre)
             binary = join(header, outer, body)
         else:
             raise ValueError(f"unknown edit {kind}")

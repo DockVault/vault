@@ -98,9 +98,10 @@ Outer records are outside the encryption and are read before any key is derived.
 - Outer records are in ascending order of type; records of one type stay in the order they were written.
 - `0x0000` is never a type.
 - **A record of a type the reader does not know is kept byte for byte, in place, by every rewrite
-  (section 8)**; a passphrase change drops it, with the PRF slots. For that to be safe, a later version may add an outer record only if a reader that ignores it
-  still reads everything else correctly: another way of unlocking, for example. A change to how the body or
-  another record is read is a new envelope version, never a new record type.
+  (section 8)**; a passphrase change drops it, with the PRF slots. For that to be safe, a later version may
+  add an outer record only if a reader that ignores it still reads everything else correctly: another way of
+  unlocking, for example. A change to how the body or another record is read is a new envelope version, never
+  a new record type.
 - The body's seal binds every outer record (section 5), so a changed, added, removed or reordered outer record
   makes the body fail to open, which is reported as damage, not as a wrong passphrase (section 7).
 

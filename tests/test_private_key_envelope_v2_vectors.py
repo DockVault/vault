@@ -236,6 +236,12 @@ def _reproduce(case: dict) -> str:
     if made == "rewrite-keeping-the-slot":
         return ref.rewrite_keeping_slot(_opened(case["base"]), body_nonce=_bytes(case["body_nonce"]),
                                         add=_records(case["added"]))
+    if made == "change-passphrase":
+        return ref.change_passphrase(_opened(case["base"]), new_passphrase=case["passphrase"],
+                                     kdf_suite=int(case["kdf_suite"], 16), iterations=case["iterations"],
+                                     salt=_bytes(case["salt"]), slot_nonce=_bytes(case["slot_nonce"]),
+                                     body_nonce=_bytes(case["body_nonce"]), envelope_key=_bytes(case["envelope_key"]),
+                                     add=_records(case["added"]), derive_fn=_derive)
     assert made == "restore"
     kit = _kit()
     return ref.restore(_text(kit["text"]), case["recovery_passphrase"], new_passphrase=case["passphrase"],
@@ -285,7 +291,8 @@ def test_the_vectors_cover_what_the_document_promises():
     assert {r.suite for r in full.records} == {ref.KEY_P384, ref.KEY_HYBRID, UNLISTED["key record"]}
     assert _opened("sha512").kdf_suite == ref.KDF_PBKDF2_SHA512
     assert not _case("sha512")["passphrase"].isascii()
-    assert {c["made"] for c in _cases()} == {"seal", "rewrite", "rewrite-keeping-the-slot", "restore"}
+    assert {c["made"] for c in _cases()} == {"seal", "rewrite", "rewrite-keeping-the-slot", "change-passphrase",
+                                             "restore"}
     minimal = _case("minimal")
     assert (minimal["binary_length"], minimal["text_length"]) == (design._example()[1], 460)
     assert minimal["iterations"] == ref.READER_FLOOR
@@ -325,6 +332,57 @@ def test_a_rewrite_keeps_every_record_it_does_not_know_in_place(name):
     else:
         assert rewritten.outer[0] == full.outer[0]
     assert rewritten.binary[-ref.TAG_BYTES:] != full.binary[-ref.TAG_BYTES:]
+
+
+def test_a_passphrase_change_draws_a_new_envelope_key_and_drops_every_other_slot():
+    """Section 8: whoever kept the envelope key an earlier passphrase unlocked holds nothing of the new envelope."""
+    full, changed = _opened("full"), _opened("passphrase-changed")
+    assert _case("passphrase-changed")["passphrase"] != _case("full")["passphrase"]
+    assert changed.envelope_key != full.envelope_key
+    assert [o.type for o in changed.outer] == [ref.TYPE_PASSPHRASE] and changed.kept_outer == []
+    assert full.prf_slots and not changed.prf_slots
+    kept = {r.encode() for r in full.records}
+    assert kept <= {r.encode() for r in changed.records}
+    assert [r.order for r in changed.records if r.encode() not in kept] == [(ref.KEY_HYBRID, 2)]
+    # The earlier passphrase opens none of it.
+    with pytest.raises(ref.Refused) as refused:
+        _open(_text(_case("passphrase-changed")["text"]), _case("full")["passphrase"])
+    assert (refused.value.answer, refused.value.step) == (ref.AUTH_FAILED, ref.STEP_SLOT)
+
+
+def test_the_forged_body_fails_only_for_its_envelope_key():
+    """The control for the refusal of a body sealed under the earlier key: the same plaintext sealed under the
+    changed envelope's own key opens, record of the forger's choosing and all."""
+    (refusal,) = [r for r in _refusals() if r["name"].startswith("a body sealed under the envelope key from before")]
+    op = dict(refusal["edit"][0])
+    assert bytes.fromhex(op.pop("envelope_key")) == _opened("full").envelope_key
+    case = _case(refusal["base"])
+    text = ref.apply_edit(_text(case["text"]), [op], envelope_key=_bytes(case["envelope_key"]))
+    assert any(r.suite == 0x0103 for r in _open(text, case["passphrase"]).records)
+
+
+def test_a_rewrite_never_takes_another_passphrase_and_a_change_never_keeps_the_key():
+    full, case = _opened("full"), _case("passphrase-changed")
+    args = dict(kdf_suite=0x0511, iterations=case["iterations"], salt=_bytes(case["salt"]),
+                slot_nonce=_bytes(case["slot_nonce"]), body_nonce=_bytes(case["body_nonce"]), derive_fn=_derive)
+    with pytest.raises(ValueError, match="passphrase change"):
+        ref.rewrite(full, passphrase=case["passphrase"], **args)
+    with pytest.raises(ValueError, match="draws a new envelope key"):
+        ref.change_passphrase(full, new_passphrase=case["passphrase"], envelope_key=full.envelope_key, **args)
+    with pytest.raises(ValueError, match="is a rewrite"):
+        ref.change_passphrase(full, new_passphrase=_case("full")["passphrase"],
+                              envelope_key=_bytes(case["envelope_key"]), **args)
+
+
+def test_the_reference_reads_json_as_a_browser_does():
+    """NaN, Infinity and -Infinity are not JSON to JSON.parse; Python's reader takes them unless told not to."""
+    for constant in ("NaN", "Infinity", "-Infinity"):
+        with pytest.raises(ref.Refused) as refused:
+            ref.parse('{"v":%s,"env":"RFZQSw=="}' % constant)
+        assert (refused.value.answer, refused.value.step) == (ref.ENVELOPE_INVALID, ref.STEP_JSON)
+        with pytest.raises(ref.Refused) as refused:
+            ref.read_kit('{"type":"%s","version":%s}' % (ref.KIT_TYPE, constant))
+        assert (refused.value.answer, refused.value.step) == (ref.RECOVERY_KIT_INVALID, ref.KIT_STEP_JSON)
 
 
 def test_a_build_that_does_not_implement_the_hybrid_key_keeps_its_record():

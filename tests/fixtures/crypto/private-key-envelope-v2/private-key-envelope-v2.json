@@ -10,8 +10,9 @@
   "fixture_id": "private-key-envelope-v2",
   "description": [
     "Envelopes of version 2 made by the test-only reference: written, rewritten with and without the",
-    "passphrase, and restored from a recovery kit of version 2. Every salt, nonce, envelope key and",
-    "secret is derived from its name, and every key from its name; nothing here is secret."
+    "passphrase, changed to a new passphrase, and restored from a recovery kit of version 2. Every salt,",
+    "nonce, envelope key and secret is derived from its name, and every key from its name; nothing here",
+    "is secret."
   ],
   "sources": [
     {
@@ -358,9 +359,9 @@
     {
       "name": "rewritten",
       "purpose": [
-        "The full envelope rewritten by a writer that holds the passphrase, after the passphrase was changed",
-        "and a second hybrid key was gained: the same envelope key, a new passphrase slot at a higher cost,",
-        "every other outer record and every key record kept byte for byte, the new record added in order."
+        "The full envelope rewritten by a writer that holds its passphrase (the same one, typed again) after a",
+        "second hybrid key was gained: the same envelope key, a new passphrase slot with a fresh salt at a higher",
+        "cost, every other outer record and every key record kept byte for byte, the new record added in order."
       ],
       "made": "rewrite",
       "base": "full",
@@ -374,7 +375,7 @@
           "secret": "d73f7eecee722343b369399b063f2f7fcf8f40b2b76a05784f737caad9ae258d"
         }
       ],
-      "passphrase": "DOCKVAULT-PUBLIC-TEST-ONLY-PASSPHRASE changed",
+      "passphrase": "DOCKVAULT-PUBLIC-TEST-ONLY-PASSPHRASE full",
       "account_key": "account",
       "kdf_suite": "0x0511",
       "iterations": 650000,
@@ -434,8 +435,8 @@
       "text_length": 1024,
       "binary": [
         "4456504b0204000100630511040009eb1017e52dccbf9e3e74ba97dcafa1373f640ae552c00655b9faf6ed1d4cc3aa15",
-        "95ac39962240cd46beb0549c144fc597f25ca0e1f0446ffffc43ef08e395698c50822da5523e2ae1c1ea3f88e2c53a8b",
-        "be318c15ceca9441df0434bbb100020070fe0100100f3a8190c95a54285202acc8adcc5915638a8559db7930e0852bf1",
+        "95ac39962240cd46beb0549c14cf293d82a2cabc4a348c2ed5f6065a0b97f814026f8524a9bb202a15172578f113a56b",
+        "e5330718d56042341c1878cd2b00020070fe0100100f3a8190c95a54285202acc8adcc5915638a8559db7930e0852bf1",
         "fb24f52b8245374b754c17588e9d7798714fd5c2f361ae84c585030c2f180818dcd64bfef065dd67266c9840ec5a1955",
         "24c6463fb6e8ad1f685fee943fff758389f3e9d7ec323d0e00ba0b348e56bb7f6c000200a0fe0100406ac52ef5655537",
         "81327085ea815ecb13a4e4f95ee93fbbf06ce81f480f87e4d744993be8d1248c3f9b1d02aac7ca76b1184ecee75a6ea8",
@@ -448,11 +449,11 @@
         "1ffe50b88996d6729a38b8f958be7f336e5dca3d1f57fe078a334a3a9a605c68dbcefc4c84a0c925e7cdbca15d82e868",
         "e9e86cbc552048defb1ac48b3fe50d3238df28af6fffe9c125a3bd9778b51aad196bca5fdc9873c0e0831f27af962178",
         "75323c9072bceea56c4b37fae3efdc615e2593b21d0af689ddd37c51af60dddb33fc16c0c3b171bf0d08d60919a8de5d",
-        "e2428edf01478e7a4ddee69a6b62caf03d26d612cf70a522a8b82dff18695522ab9b"
+        "e2428edf01478e7a4ddee69a6b62caf03d26a2e7734fda73217297066967eb073388"
       ],
       "text": [
-        "{\"v\":2,\"env\":\"RFZQSwIEAAEAYwURBAAJ6xAX5S3Mv54+dLqX3K+hNz9kCuVSwAZVufr27R1Mw6oVlaw5liJAzUa+sFScFE",
-        "/Fl/JcoOHwRG///EPvCOOVaYxQgi2lUj4q4cHqP4jixTqLvjGMFc7KlEHfBDS7sQACAHD+AQAQDzqBkMlaVChSAqzIrcxZFW",
+        "{\"v\":2,\"env\":\"RFZQSwIEAAEAYwURBAAJ6xAX5S3Mv54+dLqX3K+hNz9kCuVSwAZVufr27R1Mw6oVlaw5liJAzUa+sFScFM",
+        "8pPYKiyrxKNIwu1fYGWguX+BQCb4UkqbsgKhUXJXjxE6Vr5TMHGNVgQjQcGHjNKwACAHD+AQAQDzqBkMlaVChSAqzIrcxZFW",
         "OKhVnbeTDghSvx+yT1K4JFN0t1TBdYjp13mHFP1cLzYa6ExYUDDC8YCBjc1kv+8GXdZyZsmEDsWhlVJMZGP7borR9oX+6UP/",
         "91g4nz6dfsMj0OALoLNI5Wu39sAAIAoP4BAEBqxS71ZVU3gTJwheqBXssTpOT5Xuk/u/Bs6B9ID4fk10SZO+jRJIw/mx0Cqs",
         "fKdrEYTs7nWm6oemzY0Zk2bFc5/d67lKjOWiLajeeloFriz4upNLm/79mO/Tt4CTTUqTu777JQypCkT+eaB3PNDTlnl9adI2",
@@ -461,7 +462,7 @@
         "clyXgfDJYvowaUWoHgPnIHY7odViU6wjG+bdRpDxax006XfUuDrC0OuiJiMDJ7arji2AatmU/5QgF6aAoh8l3zcqbrwNaO/t",
         "MjytGBAVDGFGoCH/5QuImW1nKaOLj5WL5/M25dyj0fV/4HijNKOppgXGjbzvxMhKDJJefNvKFdguho6ehsvFUgSN77GsSLP+",
         "UNMjjfKK9v/+nBJaO9l3i1Gq0Za8pf3JhzwOCDHyevliF4dTI8kHK87qVsSzf64+/cYV4lk7IdCvaJ3dN8Ua9g3dsz/BbAw7",
-        "Fxvw0I1gkZqN5d4kKO3wFHjnpN3uaaa2LK8D0m1hLPcKUiqLgt/xhpVSKrmw==\"}"
+        "Fxvw0I1gkZqN5d4kKO3wFHjnpN3uaaa2LK8D0moudzT9pzIXKXBmln6wcziA==\"}"
       ]
     },
     {
@@ -569,6 +570,84 @@
         "XpXwp7QobCwCgo609vKLOOVZrC/3W1Dj2jDGCxXCuIkmXYUCudIGV7NxXwasoRaE65OoBYNx6PVp0SPqSQLf3PnMU24Tdw1v",
         "FLNyBMtxx8o1odnfon6dCkSS4ceym4MAIKG911zZGxZP5YO+IZpmYg/J1Kzaqs4L5GXOyv7EBnVqesgKm2IivF+5yC6g6uSX",
         "Bz5DuzMy301QiBpq3gQsbLV/VCN3ZXQtNJdNH5QzQsrRefVC5N7yvVU5nvcQ==\"}"
+      ]
+    },
+    {
+      "name": "passphrase-changed",
+      "purpose": [
+        "The full envelope after the person changed their passphrase and gained a second hybrid key: a new",
+        "envelope key, a new passphrase slot under the new passphrase, the two PRF slots and the outer record",
+        "of an unknown type dropped (each may hold the earlier envelope key), every key record kept byte for",
+        "byte and the new record added in order."
+      ],
+      "made": "change-passphrase",
+      "base": "full",
+      "salt": "27900556cc760b0ffc23441b0d474686160110d63d0ffede77a523c3b309e2d1",
+      "slot_nonce": "1a3880c57a86b6fbfa6e7fb6",
+      "body_nonce": "1e62dff463b173b1728644f2",
+      "added": [
+        {
+          "suite": "0x0102",
+          "generation": 2,
+          "secret": "66e449cca749a7f3125ff899e4964741598bfaf0fb52256daec75b25ffd318f3"
+        }
+      ],
+      "passphrase": "DOCKVAULT-PUBLIC-TEST-ONLY-PASSPHRASE changed",
+      "account_key": "account",
+      "kdf_suite": "0x0511",
+      "iterations": 650000,
+      "envelope_key": "991d6ff640d14bfc631a3ad741050c28f30567f6ac8f12dbae59644606cd4610",
+      "records": [
+        {
+          "suite": "0x0101",
+          "generation": 1,
+          "secret": [
+            "3081b6020100301006072a8648ce3d020106052b8104002204819e30819b02010104304c96e5695b59bf1aced150c028",
+            "01e476a47342bd4af24e0fb872858e21742b95173851dd17bbd0474e9959d920bd33e0a1640362000482a71abdb11caf",
+            "e33a544e47e84589721e47dff9c650e55e40327f1a729c7e6734786e4d262833addbc93283076ab42de80ca8cb3d905f",
+            "40ce71ad37417e150feb1661d71ace89bb9277a110467a2009c0c21c90b235dfd821354fb065df488d"
+          ]
+        },
+        {
+          "suite": "0x0102",
+          "generation": 1,
+          "secret": "041460f774048038d9918b0fb086591bc20cae362c8c4634c7f06a6db3527c4b"
+        },
+        {
+          "suite": "0x0102",
+          "generation": 2,
+          "secret": "66e449cca749a7f3125ff899e4964741598bfaf0fb52256daec75b25ffd318f3"
+        },
+        {
+          "suite": "0x7f02",
+          "generation": 1,
+          "secret": "8bd3b54799a2d65f5fc67397cfc8903f2bfd6c766b64061c"
+        }
+      ],
+      "kept_outer": [],
+      "account_generation": 1,
+      "binary_length": 450,
+      "text_length": 616,
+      "binary": [
+        "4456504b0201000100630511040009eb1027900556cc760b0ffc23441b0d474686160110d63d0ffede77a523c3b309e2",
+        "d11a3880c57a86b6fbfa6e7fb602ee0acd6c45058673108fee63c11088e79d14f246c9ef4b3dc7558a7c4e09c958583e",
+        "433fa8d63d9daadf4d7ec1abea1e62dff463b173b1728644f2e6080527be4eba9cc70f97eb539658b2166b95489ef47a",
+        "094a01399b34d8aee4353ef2bc6a3b2f05c4916461e1aa7b5d8f71c4d370b13b80a3d8e4ff03df629155c50aba6e65cd",
+        "d406ad0992a9e39cefef720887746f730e225b2601ee77c569767e4b4fc2c4bf08336c2cbd5b60aa23b3d59c25fdc518",
+        "090747fefb0ba26183aaa1000a541a140e52e9cb7a31a12a47b4c6c1130db3c98d9a651c4378a034d07badbbc4d0aae4",
+        "452f6b98a979bc75df2a22532b49e6e8ffa18fbacada4673925b45b88fb2601cf3244d2229fcb90def75e232296ec0e5",
+        "d3e1a1a5c46ae35b07b099fbb330bd48eb7f3d44d9a8336fecaa2e3bf10a9fbebd323eb0ccaff77f1de42d63266bc1d4",
+        "c1b2a43b3435451dbb1dccc308a30599f5c7b4b5bcf7bfd4ae486c360dcd980811ab6cf49620b4c6d0069266c86478c8",
+        "8ad4ad6010a0bcd8c50f374ee287872e3182"
+      ],
+      "text": [
+        "{\"v\":2,\"env\":\"RFZQSwIBAAEAYwURBAAJ6xAnkAVWzHYLD/wjRBsNR0aGFgEQ1j0P/t53pSPDswni0Ro4gMV6hrb7+m5/tg",
+        "LuCs1sRQWGcxCP7mPBEIjnnRTyRsnvSz3HVYp8TgnJWFg+Qz+o1j2dqt9NfsGr6h5i3/RjsXOxcoZE8uYIBSe+Trqcxw+X61",
+        "OWWLIWa5VInvR6CUoBOZs02K7kNT7yvGo7LwXEkWRh4ap7XY9xxNNwsTuAo9jk/wPfYpFVxQq6bmXN1AatCZKp45zv73IIh3",
+        "Rvcw4iWyYB7nfFaXZ+S0/CxL8IM2wsvVtgqiOz1Zwl/cUYCQdH/vsLomGDqqEAClQaFA5S6ct6MaEqR7TGwRMNs8mNmmUcQ3",
+        "igNNB7rbvE0KrkRS9rmKl5vHXfKiJTK0nm6P+hj7rK2kZzkltFuI+yYBzzJE0iKfy5De914jIpbsDl0+GhpcRq41sHsJn7sz",
+        "C9SOt/PUTZqDNv7KouO/EKn769Mj6wzK/3fx3kLWMma8HUwbKkOzQ1RR27HczDCKMFmfXHtLW897/UrkhsNg3NmAgRq2z0li",
+        "C0xtAGkmbIZHjIitStYBCgvNjFDzdO4oeHLjGC\"}"
       ]
     },
     {
