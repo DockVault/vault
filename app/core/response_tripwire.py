@@ -60,8 +60,9 @@ output, written before it was queued.
 The filter never fails a request because of its own fault: a fault (reading the modes, deriving the decoys, reading
 a response or a request, sending a detection) lets the response go out unchanged, is counted in FAULTS by its stage,
 is written on the error output and raises the security alert FAULT_EVENT (each at most once a cool-down for its stage,
-from each process), so the administrators know the filter is blind. An error of the application is passed on as it
-was, after whatever the filter held of its response has gone out.
+from each process), so the administrators know the filter is blind. An error of the application (or a client gone, or
+the task cancelled) is passed on as it was, after whatever the filter held of its response has gone out; what the
+filter found and the faults it met are queued all the same, as when the application returns.
 
 RESPONSE_TRIPWIRE=off in .env turns the filter off whatever the modes say: it reads nothing and holds nothing. It is
 read from the deployment's settings, not from the database, so it works when the settings table cannot be read.
@@ -868,6 +869,11 @@ class _Cycle(_Reading):
         if self.held:
             _count(UNREAD, "unfinished")
             await self.release_quietly()
+        self.settle()
+
+    def settle(self) -> None:
+        """Queue what is still to be sent: the detections of the request and its response, and the faults' alerts.
+        Run once the response has gone out, whether the application returned or raised."""
         found_in_response = self.found if self.response_mode == tripwire.OBSERVE else {}
         presented: Dict[str, str] = {}
         if self.presented_mode == tripwire.OBSERVE or found_in_response:
@@ -885,10 +891,8 @@ class _Cycle(_Reading):
         except Exception as exc:  # noqa: BLE001
             _note_fault("report", exc, self.faults)
         write_found(made, found_in_response)
-        await self.report(made)
-
-    async def report(self, made: Sequence[Detection]) -> None:
-        queue_report(made, self.faults)
+        faults, self.faults = self.faults, []
+        queue_report(made, faults)
 
 
 # What a socket's server sends that is read: a frame, and a close (its reason, which the client is shown).
@@ -934,7 +938,7 @@ class _Socket(_Reading):
         if message.get("type") == "websocket.connect":
             # The handshake is whole once the client connects: a decoy it holds is told now, not when the socket ends.
             if self.presented_mode == tripwire.OBSERVE:
-                await self._tell({})
+                self._tell({})
             return message
         if message.get("type") == "websocket.receive" and self.received < REQUEST_BODY_READ:
             new: Dict[str, str] = {}
@@ -950,7 +954,7 @@ class _Socket(_Reading):
             for decoy_id in new:
                 self.from_client.setdefault(decoy_id, IN_CLIENT_FRAME)
             if (new and self.presented_mode == tripwire.OBSERVE) or self.faults:
-                await self._tell({})
+                self._tell({})
         return message
 
     async def send(self, message):
@@ -969,7 +973,7 @@ class _Socket(_Reading):
                     self.stopped.add("sent")
                     _note_fault("read", exc, self.faults)
             if new or self.faults:
-                await self._tell(new)
+                self._tell(new)
             await self._send(message)
 
     def _presented(self) -> Dict[str, str]:
@@ -987,7 +991,7 @@ class _Socket(_Reading):
             presented.setdefault(decoy_id, where)
         return presented
 
-    async def _tell(self, hits: Mapping[str, str]) -> None:
+    def _tell(self, hits: Mapping[str, str]) -> None:
         """Queue now what is still to be sent: a detection of response_hit for each decoy of ``hits`` (found in a frame
         the server sends) that the client had not sent, one of decoy_presented for each decoy the client has sent so
         far, each once a socket, and the faults' alerts."""
@@ -1011,7 +1015,18 @@ class _Socket(_Reading):
     async def finish(self) -> None:
         """After the application returned: send what is still to be sent (a fault, or a decoy the handshake held when
         the application never read the client's connect)."""
-        await self._tell({})
+        self.settle()
+
+    def settle(self) -> None:
+        """Queue what is still to be sent, whether the application returned or raised."""
+        self._tell({})
+
+
+def _settle_quietly(cycle) -> None:
+    try:
+        cycle.settle()
+    except Exception as exc:  # noqa: BLE001 - the application's error is the one that goes on
+        _note_fault("report", exc, [])
 
 
 class ResponseTripwireMiddleware:
@@ -1058,7 +1073,12 @@ class ResponseTripwireMiddleware:
         try:
             await self.app(scope, cycle.receive, cycle.send)
         except BaseException:
-            await cycle.release_quietly()
+            # What is held goes out, then what was found and the faults met are queued as when the application
+            # returns: a fault's alert is not lost to an error, a client gone or a task cancelled.
+            try:
+                await cycle.release_quietly()
+            finally:
+                _settle_quietly(cycle)
             raise
         try:
             await cycle.finish()

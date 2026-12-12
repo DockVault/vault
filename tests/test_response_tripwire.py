@@ -583,6 +583,76 @@ def test_an_error_before_the_start_goes_on_with_nothing_sent(state):
     assert sent == []
 
 
+def _failing_app(how):
+    """An application that sends a start and part of a body, then ends by ``how``: an error, or its task
+    cancelled."""
+    async def app(scope, receive, send):
+        for message in _response(b'{"name": "abc"}', pieces=2)[:2]:
+            await send(message)
+        if how == "cancelled":
+            raise asyncio.CancelledError()
+        raise Stopped("the application stopped")
+    return app
+
+
+def _run_failing(app, scope=None, get=scanner):
+    """Run ``app`` through the filter: the type of what the filter raised (Stopped or CancelledError), or None."""
+    async def send(message):
+        pass
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def run():
+        try:
+            await rt.ResponseTripwireMiddleware(app, scanner=get)(
+                scope or {"type": "http", "method": "GET", "path": "/x", "headers": []}, receive, send)
+        except (Stopped, asyncio.CancelledError) as exc:
+            return type(exc)
+        return None
+
+    return run_coroutine(run())
+
+
+@pytest.mark.parametrize("how", ["error", "cancelled"])
+def test_a_fault_met_in_a_request_whose_application_fails_is_alerted(state, how):
+    """A fault takes its stage's cool-down when it is met: its alert is queued when the application fails too, so the
+    first fault after a start (a key that cannot be read, say) is never lost and then silences the next ones."""
+    def broken():
+        raise tripwire_canary.DecoyKeyUnavailable("no key")
+
+    raised = _run_failing(_failing_app(how), get=broken)
+    assert raised is (Stopped if how == "error" else asyncio.CancelledError)
+    assert rt.FAULTS == Counter({"derive": 1}) and state.alerts == [("derive", "DecoyKeyUnavailable")]
+    # The next fault in the cool-down is counted, and the alert already raised stands for it.
+    _run(_stand_in(_response(b"{}")), get=broken)
+    assert rt.FAULTS == Counter({"derive": 2}) and state.alerts == [("derive", "DecoyKeyUnavailable")]
+
+
+@pytest.mark.parametrize("how", ["error", "cancelled"])
+def test_a_decoy_presented_in_a_request_whose_application_fails_is_told(state, how):
+    scope = {"type": "http", "method": "GET", "path": "/x", "headers": [(b"x-probe", ENV.encode())]}
+    assert _run_failing(_failing_app(how), scope=scope) is not None
+    assert found(state) == {(PRESENTED, "env-variable", "request.headers")} and not rt.FAULTS
+
+
+def test_a_socket_whose_application_fails_before_reading_tells_what_its_handshake_held(state):
+    async def app(scope, receive, send):
+        raise Stopped("the application stopped")
+
+    async def send(message):
+        pass
+
+    async def receive():
+        return {"type": "websocket.connect"}
+
+    scope = {"type": "websocket", "path": "/ws/monitor", "headers": [], "query_string": b"t=" + ROW.encode(),
+             "client": (ADDRESS, 50000)}
+    with pytest.raises(Stopped):
+        run_coroutine(rt.ResponseTripwireMiddleware(app, scanner=scanner)(scope, receive, send))
+    assert found(state) == {(PRESENTED, "database-row", "request.query")} and not rt.FAULTS
+
+
 def test_a_scanner_that_cannot_be_built_is_not_tried_again_until_the_wait_is_over(monkeypatch):
     calls = []
 
