@@ -126,3 +126,12 @@ def test_the_browser_reader_takes_an_hpke_suite_the_python_reader_takes(tmp_path
     got = _node("load", str(path))
     assert got["ok"] is True, got
     assert got["view"] == json.loads(json.dumps(parse_registry(data).canonical()))
+
+
+def test_the_shipped_registry_writes_every_number_as_a_whole_number():
+    """JSON.parse reads 3 and 3.0 as the same number and the Python reader does not, so the two readers could
+    disagree on a number written with a fraction or an exponent. The shipped file has none: both read it alike."""
+    def no_fraction(text):
+        raise AssertionError(f"a number written with a fraction or an exponent: {text}")
+
+    json.loads(REGISTRY_FILE.read_text(encoding="utf-8"), parse_float=no_fraction)
