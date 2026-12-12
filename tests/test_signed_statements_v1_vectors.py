@@ -592,13 +592,28 @@ def test_a_served_key_is_hashed_in_its_one_form_by_the_reference_and_under_node(
                 want[name + suffix] = ref.served_key_hash(suite, key).hex()
             except ValueError:
                 want[name + suffix] = None
+    # A coordinate written as itself + p is the same field element: the curve equation still holds, and only the
+    # rule that each coordinate is below p refuses it. That needs a point whose x is below 2^384 - p, so take the
+    # smallest x on the curve and its y.
+    x = next(x for x in range(64) if pow(x ** 3 - 3 * x + ref.P384_B, (ref.P384_P - 1) // 2, ref.P384_P) == 1)
+    y = pow(x ** 3 - 3 * x + ref.P384_B, (ref.P384_P + 1) // 4, ref.P384_P)
+    small = b"\x04" + x.to_bytes(48, "big") + y.to_bytes(48, "big")
+    for suffix, key in {"": small, " / x written as x + p": b"\x04" + (x + ref.P384_P).to_bytes(48, "big")
+                        + y.to_bytes(48, "big")}.items():
+        entries.append({"name": "the point of the smallest x" + suffix, "key_suite": "0x0101", "key": key.hex()})
+        try:
+            want["the point of the smallest x" + suffix] = ref.served_key_hash(0x0101, key).hex()
+        except ValueError:
+            want["the point of the smallest x" + suffix] = None
+    assert want["the point of the smallest x"] is not None
+    assert want["the point of the smallest x / x written as x + p"] is None
     node = shutil.which("node")
     done = subprocess.run([node, str(NODE_HARNESS)], input=json.dumps({"items": [], "served": entries}),
                           capture_output=True, text=True, timeout=600, cwd=ROOT)
     assert done.returncode == 0, done.stderr
     assert json.loads(done.stdout)["served"] == want
     assert all(want[k] is None for k in want if " / " in k) and len(want) > 40
-    assert all(want[k] == _key_hash(k).hex() for k in want if " / " not in k)
+    assert all(want[k] == _key_hash(k).hex() for k in want if " / " not in k and "smallest x" not in k)
 
 
 def test_the_refusals_cover_every_step_and_every_answer():
