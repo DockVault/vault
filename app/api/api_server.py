@@ -24624,14 +24624,21 @@ async def list_vault_group_access(
         .where(vault_group_access.c.vault_id == vault_id)
         .order_by(Group.name)
     ).all()
-    # Who granted each department, named the same way as the members' list: one lookup for all rows.
+    # Who granted each department, from one lookup for all rows, and named by the members' list's rule
+    # (contacts.names_shown): one whom the viewer could add by account id and could not find shows no username, the
+    # vault's owner always. The row keeps the granter's id.
     granter_ids = {r[5] for r in rows if r[5]}
     granter_names = dict(db.query(User.id, User.username).filter(User.id.in_(granter_ids)).all()) if granter_ids else {}
+    named = (contacts.names_shown(db, current_user, list(granter_ids), contacts.policy(db),
+                                  scope=_directory_search_scope(db)) if granter_ids else None)
+    if named is not None:
+        named.add(str(vault.owner_id))
     return [{"group_id": str(r[0]), "permission": r[1],
              "added_at": r[2].isoformat() if r[2] else None,
              "name": r[3], "color": r[4],
              "added_by": str(r[5]) if r[5] else None,
-             "added_by_username": granter_names.get(r[5]) if r[5] else None} for r in rows]
+             "added_by_username": granter_names.get(r[5])
+             if r[5] and (named is None or str(r[5]) in named) else None} for r in rows]
 
 
 @app.post("/vaults/{vault_id}/group-access")

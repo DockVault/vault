@@ -293,6 +293,36 @@ def test_who_added_a_member_is_named_by_the_same_rule_and_the_owner_always(membe
         {"root", "olga", "max"}
 
 
+def _group_access(w, viewer):
+    """GET /vaults/{id}/group-access for ``viewer``: each department's granter as (id, username), by department."""
+    with w.factory() as db:
+        rows = run_coroutine(_raw(api.list_vault_group_access)(vault_id=w.V, current_user=db.get(m.User, viewer),
+                                                               db=db))
+    return {row["name"]: (row["added_by"], row["added_by_username"]) for row in rows}
+
+
+def test_who_granted_a_department_is_named_by_the_member_lists_rule_and_the_owner_always(members):
+    """exact_username. root (an administrator, whom max could add by id but cannot find) granted Ops, olga (the
+    owner) Legal, max himself Sales, ann (his contact) HR. The group-access view shows max the names the member list
+    shows him: root's not, the others'; every row keeps its granter's id. Mutations: the granters named whatever the
+    rule says: root named; caught. The owner left to the rule: olga held back; caught."""
+    w = members
+    for name, granter in (("Ops", w.root), ("Legal", w.olga), ("Sales", w.max), ("HR", w.ann)):
+        group = w.dept if name == "Sales" else _insert(w, "groups", name=name)
+        _insert(w, "vault_group_access", vault_id=w.V, group_id=group, permission="read", added_by=granter)
+    _settings(w, directory_discovery="exact_username")
+    assert _group_access(w, w.max) == {"Ops": (str(w.root), None), "Legal": (str(w.olga), "olga"),
+                                       "Sales": (str(w.max), "max"), "HR": (str(w.ann), "ann")}
+    # The member list agrees: it names neither root nor anyone else the view holds back.
+    assert _usernames(w, _list(w, w.max))["root"] is None
+    # An administrator acting as one, and the deployment's defaults, name every granter.
+    everyone = {"Ops": (str(w.root), "root"), "Legal": (str(w.olga), "olga"), "Sales": (str(w.max), "max"),
+                "HR": (str(w.ann), "ann")}
+    assert _group_access(w, w.root) == everyone
+    _settings(w)
+    assert _group_access(w, w.max) == everyone
+
+
 # --------------------------------------------------------------------------- the web app's member list
 
 APP = (ROOT / "static" / "js" / "app.js").read_text(encoding="utf-8")
