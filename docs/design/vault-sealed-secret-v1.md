@@ -366,6 +366,21 @@ the text of each version's key goes through section 4 unchanged, and version 1 s
 `ENCRYPTION_KEY`. A reader that meets a version it does not hold answers unsupported, never invalid and never
 plaintext, so rolling back past a key change says what is wrong.
 
+**What this build does, and why it is not the rule.** This build maps key version 1 to the `ENCRYPTION_KEY`
+configured now, read on every read (`_sealed_secret_keys` in `app/core/security.py`). That is right only while
+the key has never changed, and the key canary (section 2.3) holds that at start: a changed key stops the start
+before any value is read. It is not what this section asks once the key can change. If a release let an operator
+change `ENCRYPTION_KEY` and still mapped version 1 to the configured key, every value sealed under the earlier
+key would answer **invalid** (changed, or under another key) where it should answer **unsupported** (the key it
+names is missing), which is the confusion this section exists to prevent. So the release that lets the key
+change:
+
+- keeps a table of each key version and its key, apart from `ENCRYPTION_KEY`, and keeps version 1 in it as the
+  key that sealed under version 1;
+- makes the configured key the newest version in that table, never version 1 by default;
+- carries a test that a value of key version 1, read after `ENCRYPTION_KEY` changed and with no table that holds
+  version 1, answers unsupported, not invalid.
+
 ## 11. Compatibility
 
 - **An older reader.** A release without this reader answers a value of this format from `decrypt_secret` as
