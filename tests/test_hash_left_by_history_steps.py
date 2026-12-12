@@ -2,14 +2,16 @@
 
 The section of ``static/js/app.js`` from the hash kept for the sign-in to the ``hashchange`` listener is lifted
 verbatim and run under Node with a stand-in browser: a session history of entries, an address read from the current
-entry, and a Navigation API whose ``navigate`` event fires as Chromium fires it (for a link followed, a step through
-history, and the page's own ``pushState`` and ``replaceState``), before the ``popstate`` and ``hashchange`` events.
+entry, and a Navigation API whose ``navigate`` event fires as Chromium fires it (for a link followed, Enter in the
+address bar on the address shown, a step through history, and the page's own ``pushState`` and ``replaceState``, the
+last two never as ``userInitiated``), before the ``popstate`` and ``hashchange`` events.
 
-A link followed or pasted into the tab is kept: marked as the page's own when someone is signed in, and out of the
-address until the sign-in opens it otherwise. A step through history to an entry the page did not write leaves the
-address at once, and a sign-in that follows never opens it. How the last navigation came about speaks only for the
-address it went to, and the page's own ``pushState`` and ``replaceState`` (the handler's own included) never leave a
-kind behind for a later step, so a step the browser reports without a ``navigate`` event of its own is dropped, as
+A link followed or pasted into the tab, or Enter in the address bar on the address shown, is kept: marked as the
+page's own when someone is signed in, and out of the address until the sign-in opens it otherwise. A step through
+history to an entry the page did not write leaves the address at once, and a sign-in that follows never opens it. How
+the last navigation came about speaks only for the address it went to, and the page's own ``pushState`` and
+``replaceState`` (the handler's own included) never leave a kind behind for a later step, even at the address it
+shows, so a step the browser reports without a ``navigate`` event of its own is dropped, as
 where there is no Navigation API at all.
 """
 import json
@@ -46,19 +48,19 @@ const location = {
     get pathname() { return new URL(entries[at].url).pathname; },
     get search() { return new URL(entries[at].url).search; },
 };
-function navigate(navigationType, url, hashChange) {
-    for (const fn of navigateListeners) fn({ navigationType, hashChange, destination: { url } });
+function navigate(navigationType, url, hashChange, userInitiated) {
+    for (const fn of navigateListeners) fn({ navigationType, hashChange, userInitiated, destination: { url } });
 }
 const history = {
     get state() { return entries[at].state; },
     replaceState(state, _title, url) {
         const to = abs(url);
-        navigate('replace', to, false);
+        navigate('replace', to, false, false);
         entries[at] = { url: to, state };
     },
     pushState(state, _title, url) {
         const to = abs(url);
-        navigate('push', to, false);
+        navigate('push', to, false, false);
         entries = entries.slice(0, at + 1);
         entries.push({ url: to, state });
         at += 1;
@@ -75,22 +77,31 @@ function fire(type) { for (const fn of listeners[type] || []) fn({}); }
 function link(url, how) {
     const to = abs(url);
     const hashMoved = new URL(to).hash !== location.hash;
-    navigate(how, to, hashMoved);
+    navigate(how, to, hashMoved, true);
     if (how === 'push') { entries = entries.slice(0, at + 1); entries.push({ url: to, state: null }); at += 1; }
     else entries[at] = { url: to, state: null };
     fire('popstate');
     if (hashMoved) fire('hashchange');
 }
+// Enter in the address bar on the address shown: Chromium reports a push with no hash change and a popstate.
+function enter(how) {
+    navigate(how, location.href, false, true);
+    const here = location.href;
+    if (how === 'push') { entries = entries.slice(0, at + 1); entries.push({ url: here, state: null }); at += 1; }
+    else entries[at] = { url: here, state: null };
+    fire('popstate');
+}
 // Back or Forward by delta; announced says whether the browser fires a navigate event for the step.
 function step(delta, announced) {
     const target = at + delta;
     const hashMoved = new URL(entries[target].url).hash !== location.hash;
-    if (announced) navigate('traverse', entries[target].url, hashMoved);
+    if (announced) navigate('traverse', entries[target].url, hashMoved, true);
     at = target;
     fire('popstate');
     if (hashMoved) fire('hashchange');
 }
 const EARLIER = ORIGIN + '/#activity?q=earlier';
+const SHOWN = ORIGIN + '/#activity?q=shown';
 const ours = () => { const s = history.state; return !!(s && typeof s === 'object' && s.dvDoc === _DOC_MARK); };
 """
 
@@ -115,7 +126,7 @@ if (scenario === 'own-write-then-silent-step') {
     // A link's navigate event to another address whose navigation never arrives, then a silent step back.
     entries = [{ url: EARLIER, state: null }, { url: ORIGIN + '/', state: null }];
     at = 1;
-    navigate('push', ORIGIN + '/#activity?q=elsewhere', true);
+    navigate('push', ORIGIN + '/#activity?q=elsewhere', true, true);
     step(-1, false);
 } else if (scenario === 'kind-read-at-a-hashless-entry') {
     // A link's navigate event to an earlier entry's address whose navigation never arrives, a silent step to an
@@ -123,9 +134,28 @@ if (scenario === 'own-write-then-silent-step') {
     // entry: the kind was spent on the first step.
     entries = [{ url: EARLIER, state: null }, { url: ORIGIN + '/', state: null }, { url: ORIGIN + '/?x', state: null }];
     at = 2;
-    navigate('push', EARLIER, true);
+    navigate('push', EARLIER, true, true);
     step(-1, false);
     out.between = location.href;
+    step(-1, false);
+} else if (scenario === 'enter-push' || scenario === 'enter-replace') {
+    // The address shown carries a hash (this page's own entry when signed in), and the person presses Enter on it.
+    entries = [{ url: SHOWN, state: authToken ? dvHistoryState({}) : null }];
+    enter(scenario === 'enter-push' ? 'push' : 'replace');
+} else if (scenario === 'own-push-at-the-address-shown') {
+    // This page's own pushState at the address it shows (the event's view on a phone), then a step the browser
+    // reports silently back to an earlier page's entry at that same address.
+    entries = [{ url: EARLIER, state: null }, { url: EARLIER, state: dvHistoryState({}) }];
+    at = 1;
+    history.pushState(dvHistoryState({ activityDetail: true }), '', location.href);
+    out.written = at === 2 && location.href === EARLIER && ours();
+    step(-2, false);
+} else if (scenario === 'person-went-elsewhere-and-never-arrived') {
+    // The person's own navigation to another address with no hash change (a document of its own), which never
+    // arrives, then a step the browser reports silently to an earlier page's entry at that address.
+    entries = [{ url: EARLIER, state: null }, { url: ORIGIN + '/', state: null }];
+    at = 1;
+    navigate('push', EARLIER, false, true);
     step(-1, false);
 } else if (scenario === 'link') {
     link('/#activity?q=pasted', 'push');
@@ -219,3 +249,30 @@ def test_a_step_back_to_an_entry_the_page_did_not_write_leaves_the_address(signe
 @pytest.mark.parametrize("signed_in", [True, False])
 def test_without_the_navigation_api_a_link_is_dropped(signed_in):
     assert _run(False, signed_in, "link") == _dropped(signed_in)
+
+
+@pytest.mark.parametrize("how", ["enter-push", "enter-replace"])
+def test_enter_in_the_address_bar_on_the_address_shown_keeps_its_hash_while_signed_in(how):
+    assert _run(True, True, how) == {"href": HOME + "#activity?q=shown", "ours": True}
+
+
+@pytest.mark.parametrize("how", ["enter-push", "enter-replace"])
+def test_enter_in_the_address_bar_on_the_address_shown_on_the_sign_in_screen_waits_for_the_sign_in(how):
+    assert _run(True, False, how) == {"href": HOME, "ours": False, "afterSignIn": HOME + "#activity?q=shown"}
+
+
+@pytest.mark.parametrize("signed_in", [True, False])
+def test_the_pages_own_push_at_the_address_it_shows_does_not_speak_for_a_step_there(signed_in):
+    got = _run(True, signed_in, "own-push-at-the-address-shown")
+    assert got.pop("written") is True
+    assert got == _dropped(signed_in)
+
+
+@pytest.mark.parametrize("signed_in", [True, False])
+def test_the_persons_move_with_no_hash_change_speaks_only_for_the_address_shown(signed_in):
+    assert _run(True, signed_in, "person-went-elsewhere-and-never-arrived") == _dropped(signed_in)
+
+
+@pytest.mark.parametrize("signed_in", [True, False])
+def test_without_the_navigation_api_enter_on_the_address_shown_drops_its_hash(signed_in):
+    assert _run(False, signed_in, "enter-push") == _dropped(signed_in)
