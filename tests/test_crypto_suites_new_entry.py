@@ -35,7 +35,7 @@ DUMMY_WRAP = {
     "id": "0x0205", "name": "dv-wrap-direct-dummy-v9", "kind": "wrap-direct", "status": "allowed",
     "summary": "A direct wrap no build has, added only by a test.",
     "label": DUMMY_LABEL, "label_field": "vault_member_keys.wrapping_algorithm",
-    "key_suite": "dv-key-p384",
+    "key_suite": "dv-key-p384", "body": "kem-dem",
     "components": [{"role": "kem", "alg": "ECDH P-384"}, {"role": "kdf", "alg": "HKDF-SHA256"},
                    {"role": "aead", "alg": "AES-256-GCM"}],
     "params": {"hkdf_info": "dummy-direct-v9"},

@@ -155,6 +155,47 @@ def _bad_two_writers(d): _suite(d, "dv-wrap-direct-p384-aeskw-v1")["status"] = "
 def _bad_order(d): d["suites"][0], d["suites"][1] = d["suites"][1], d["suites"][0]
 
 
+def _hpke_ready(d, name="dv-wrap-direct-mlkem1024-p384-v3", **params) -> dict:
+    """Move a version-3 wrap and its key type out of reserved as the hybrid wrap design's section 12 says: body
+    hpke, version 3, the kind's purpose, an info_label and a size. A breaker then breaks one rule of it."""
+    key = _suite(d, "dv-key-mlkem1024-p384-cg")
+    key.update(status="allowed", source=["app/core/crypto_suites.py"])
+    wrap = _suite(d, name)
+    purpose = crypto_suites.HPKE_PURPOSES[wrap["kind"]]
+    wrap.update(status="allowed", source=["app/core/crypto_suites.py"], body="hpke",
+                params={"version": 3, "purpose": purpose, "info_label": "dv-w3-direct", "length": 1721, **params})
+    return wrap
+
+
+def _bad_hpke_no_body(d): w = _hpke_ready(d); del w["body"]; w["params"] = {}
+def _bad_hpke_kind(d):
+    _hpke_ready(d)
+    proof = _suite(d, "dv-proof-key-change-kem-v2")
+    proof.update(status="allowed", source=["app/core/crypto_suites.py"], body="hpke",
+                 params={"version": 3, "purpose": 1, "info_label": "dv-w3-kem", "length": 1721})
+def _bad_hpke_label(d): w = _hpke_ready(d); w["label"] = "MLKEM1024-P384-DIRECT"; w["label_field"] = "x.y"
+def _bad_hpke_no_params(d): _hpke_ready(d)["params"] = {}
+def _bad_hpke_version(d): _hpke_ready(d, version=2)
+def _bad_hpke_purpose(d): _hpke_ready(d, purpose=4)
+def _bad_hpke_no_purpose(d): del _hpke_ready(d)["params"]["purpose"]
+def _bad_hpke_info_label_grammar(d): _hpke_ready(d, info_label="dv_w3_direct")
+def _bad_hpke_info_label_long(d): _hpke_ready(d, info_label="dv-w3-direct-xyz")
+def _bad_hpke_no_info_label(d): del _hpke_ready(d)["params"]["info_label"]
+def _bad_hpke_no_size(d): del _hpke_ready(d)["params"]["length"]
+def _bad_hpke_both_sizes(d): _hpke_ready(d, min_length=1690, max_length=8192)
+def _bad_hpke_min_alone(d): w = _hpke_ready(d, min_length=1690); del w["params"]["length"]
+def _bad_hpke_min_above_max(d):
+    w = _hpke_ready(d, min_length=8000, max_length=1690); del w["params"]["length"]
+def _bad_hpke_above_ceiling(d): _hpke_ready(d, length=8193)
+def _bad_info_label_twice(d):
+    _hpke_ready(d)
+    _hpke_ready(d, "dv-wrap-team-mlkem1024-p384-v3", length=1721)
+def _bad_info_label_prefix(d):
+    _hpke_ready(d)
+    _hpke_ready(d, "dv-wrap-team-mlkem1024-p384-v3", info_label="dv-w3-directx")
+def _bad_info_label_name(d): _hpke_ready(d, info_label="dv-key-p384")
+
+
 BROKEN = {
     "top_unknown": (_bad_top_unknown, "unknown fields: extra"),
     "top_missing": (_bad_top_missing, "lacks: kinds"),
@@ -221,7 +262,43 @@ BROKEN = {
     "reserved_body": (_bad_reserved_body, "a reserved suite has no body"),
     "two_writers": (_bad_two_writers, 'the kind "wrap-direct" has one writer'),
     "order": (_bad_order, "suites must be listed in the order of their ids"),
+    "hpke_no_body": (_bad_hpke_no_body, "a wrap in use that seals to a key_suite names its body"),
+    "hpke_kind": (_bad_hpke_kind, "a body of hpke is for a wrap kind with a version-3 form"),
+    "hpke_label": (_bad_hpke_label, "a body of hpke has no label"),
+    "hpke_no_params": (_bad_hpke_no_params, "a body of hpke has params.version 3"),
+    "hpke_version": (_bad_hpke_version, "a body of hpke has params.version 3"),
+    "hpke_purpose": (_bad_hpke_purpose, "params.purpose is not the purpose of wrap-direct"),
+    "hpke_no_purpose": (_bad_hpke_no_purpose, "params.purpose is not the purpose of wrap-direct"),
+    "hpke_info_label_grammar": (_bad_hpke_info_label_grammar, "params.info_label is lowercase ASCII letters"),
+    "hpke_info_label_long": (_bad_hpke_info_label_long, "hyphens, 1 to 15 bytes"),
+    "hpke_no_info_label": (_bad_hpke_no_info_label, "params.info_label is lowercase ASCII letters"),
+    "hpke_no_size": (_bad_hpke_no_size, "a body of hpke gives length, or min_length and max_length"),
+    "hpke_both_sizes": (_bad_hpke_both_sizes, "a body of hpke gives length, or min_length and max_length"),
+    "hpke_min_alone": (_bad_hpke_min_alone, "a body of hpke gives length, or min_length and max_length"),
+    "hpke_min_above_max": (_bad_hpke_min_above_max, "a body of hpke gives length, or min_length and max_length"),
+    "hpke_above_ceiling": (_bad_hpke_above_ceiling, "from 1 to 8192"),
+    "info_label_twice": (_bad_info_label_twice, 'the info_label "dv-w3-direct" names both'),
+    "info_label_prefix": (_bad_info_label_prefix, 'the info_label "dv-w3-direct" is a prefix of "dv-w3-directx"'),
+    "info_label_name": (_bad_info_label_name, 'the info_label "dv-key-p384" is a registry name or label'),
 }
+
+
+def _hpke_pair(d) -> None:
+    """Two version-3 wraps out of reserved, each as section 12 of the hybrid wrap design says."""
+    _hpke_ready(d)
+    params = _hpke_ready(d, "dv-wrap-teampriv-mlkem1024-p384-v3", info_label="dv-w3-teampriv")["params"]
+    del params["length"]
+    params.update(min_length=1926, max_length=8192)
+
+
+def test_a_suite_whose_body_is_hpke_loads_when_it_says_what_section_12_asks():
+    """The control for the hpke rules: the same moves, with no rule broken, give a registry the reader takes."""
+    data = _shipped()
+    _hpke_pair(data)
+    view = parse_registry(data)
+    assert dict(view.by_name("dv-wrap-teampriv-mlkem1024-p384-v3").params) == {
+        "version": 3, "purpose": 3, "info_label": "dv-w3-teampriv", "min_length": 1926, "max_length": 8192}
+    assert view.by_name("dv-wrap-direct-mlkem1024-p384-v3").usable
 
 
 @pytest.mark.parametrize("case", sorted(BROKEN))

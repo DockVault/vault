@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 
 from app.core.crypto_suites import RegistryError, parse_registry
-from test_crypto_suites import BROKEN, REGISTRY_FILE, _bad_two_writers, _shipped
+from test_crypto_suites import BROKEN, REGISTRY_FILE, _bad_two_writers, _hpke_pair, _shipped
 
 pytestmark = pytest.mark.unit
 
@@ -114,3 +114,15 @@ def test_nothing_in_the_view_can_be_changed_after_it_is_built():
     assert frozen == {key: True for key in frozen}, frozen
     assert set(frozen) == {"module", "view", "suites", "kinds", "suite", "components", "params", "source",
                            "pushRefused", "statusRefused"}
+
+
+def test_the_browser_reader_takes_an_hpke_suite_the_python_reader_takes(tmp_path):
+    """The control for the hpke refusals both readers share: a registry that keeps every rule is taken by both, and
+    their views agree."""
+    data = _shipped()
+    _hpke_pair(data)
+    path = tmp_path / "hpke.json"
+    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    got = _node("load", str(path))
+    assert got["ok"] is True, got
+    assert got["view"] == json.loads(json.dumps(parse_registry(data).canonical()))

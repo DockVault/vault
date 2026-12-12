@@ -453,6 +453,7 @@ def _registry_with_an_hpke_wrap():
     data["suites"].append({
         "id": "0x02f0", "name": "dv-wrap-direct-hpke-p384-test", "kind": "wrap-direct", "status": "experimental",
         "summary": "A test-only HPKE body over P-384.", "key_suite": "dv-key-p384", "body": "hpke",
+        "params": {"version": 3, "purpose": 1, "info_label": "dv-test-hpke", "length": 1721},
         "components": [{"role": "kem", "alg": "DHKEM(P-384, HKDF-SHA384)"}, {"role": "kdf", "alg": "HKDF-SHA384"},
                        {"role": "aead", "alg": "AES-256-GCM"}],
         "source": ["tests/test_crypto_providers.py"],
@@ -489,6 +490,8 @@ def test_the_body_alone_decides_even_where_the_other_construction_could_compute_
     twin = dict(next(s for s in data["suites"] if s["name"] == DIRECT_V2.name))
     twin.update({"id": "0x02f1", "name": "dv-wrap-direct-hpke-twin-test", "status": "experimental", "body": "hpke",
                  "source": ["tests/test_crypto_providers.py"]})
+    # A body of hpke says what the registry asks of it (version 3, purpose, info label, size), salt kept.
+    twin["params"] = dict(twin["params"], version=3, info_label="dv-test-twin", length=1721)
     for field in ("label", "label_field"):
         twin.pop(field, None)
     data["suites"] = sorted(data["suites"] + [twin], key=lambda s: int(s["id"], 16))

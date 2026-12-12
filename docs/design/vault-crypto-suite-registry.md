@@ -96,7 +96,7 @@ two different suites at once) sets `single_writer` to `false`.
 | `label` | no | The text the vault writes into the suite's data to name it (section 6). |
 | `label_field` | with `label` | Where that text is written. |
 | `key_suite` | no | For a wrap or a proof: the name of the `key` suite the recipient or prover holds. |
-| `body` | for a wrap in use that names a `key_suite` | How the wrap is sealed to the recipient's key: `hpke` is one HPKE base-mode seal (RFC 9180), `kem-dem` a key encapsulation followed by the vault's own key derivation and cipher. It picks the code that seals and opens the suite's wraps. Every wrap of the version-1 and version-2 families is `kem-dem`. |
+| `body` | for a wrap in use that names a `key_suite` | How the wrap is sealed to the recipient's key: `hpke` is one HPKE base-mode seal (RFC 9180), `kem-dem` a key encapsulation followed by the vault's own key derivation and cipher. It picks the code that seals and opens the suite's wraps. Every wrap of the version-1 and version-2 families is `kem-dem`. A body of `hpke` also holds the params of `docs/design/vault-zk-hybrid-wrap-v3.md` section 12, and both readers refuse a registry that leaves one out. |
 | `params` | no | Labels and numbers the construction uses (section 7). |
 | `source` | not when reserved | Repository paths of the files that implement it (section 7). |
 

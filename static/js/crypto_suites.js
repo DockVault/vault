@@ -26,6 +26,14 @@ const CryptoSuites = (() => {
     const SUITE_REQUIRED = ['id', 'name', 'kind', 'status', 'summary', 'components'];
     // How a wrap suite seals to its recipient's key (the Python reader says more).
     const BODIES = Object.freeze(['hpke', 'kem-dem']);
+    // A body of hpke is the version-3 hybrid wrap: its kinds, their purpose bytes, the wrap ceiling and the
+    // info_label rule (docs/design/vault-zk-hybrid-wrap-v3.md, sections 5.1 and 12).
+    const HPKE_PURPOSES = Object.freeze({
+        'wrap-direct': 1, 'wrap-team': 2, 'wrap-teampriv': 3, 'wrap-index': 5, 'wrap-linktoken': 6,
+    });
+    const HPKE_MAX_WRAP = 8192;
+    const HPKE_MAX_INFO_LABEL = 15;
+    const INFO_LABEL = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
     const SUITE_OPTIONAL = ['label', 'label_field', 'key_suite', 'body', 'params', 'source'];
     const COMPONENT_REQUIRED = ['role', 'alg'];
     const COMPONENT_FIELDS = ['role', 'alg', 'spec'];
@@ -166,6 +174,10 @@ const CryptoSuites = (() => {
         } else if (!source.length) {
             fail(`${where}: a suite in use names the source that implements it`);
         }
+        if (status !== 'reserved' && kind.startsWith('wrap-') && keySuite !== null && body === null) {
+            fail(`${where}: a wrap in use that seals to a key_suite names its body`);
+        }
+        if (body === 'hpke') checkHpke(where, kind, label, params);
 
         return Object.freeze({
             id, name, kind, status,
@@ -177,6 +189,47 @@ const CryptoSuites = (() => {
             number: parseInt(id.slice(2), 16),
             usable: status !== 'reserved',
         });
+    }
+
+    // What a suite whose body is hpke must say before it is read (the hybrid wrap design, section 12).
+    function checkHpke(where, kind, label, params) {
+        if (!has(HPKE_PURPOSES, kind)) fail(`${where}: a body of hpke is for a wrap kind with a version-3 form`);
+        if (label !== null) fail(`${where}: a body of hpke has no label (a row names its suite by id)`);
+        if (params.version !== 3) fail(`${where}: a body of hpke has params.version 3`);
+        if (params.purpose !== HPKE_PURPOSES[kind]) fail(`${where}: params.purpose is not the purpose of ${kind}`);
+        const infoLabel = params.info_label;
+        if (typeof infoLabel !== 'string' || !INFO_LABEL.test(infoLabel) || infoLabel.length > HPKE_MAX_INFO_LABEL) {
+            fail(`${where}: params.info_label is lowercase ASCII letters, digits and hyphens, 1 to `
+                + `${HPKE_MAX_INFO_LABEL} bytes`);
+        }
+        const sizes = ['length', 'min_length', 'max_length'].filter(key => has(params, key)).sort();
+        const shapeOk = (sizes.length === 1 && sizes[0] === 'length')
+            || (sizes.length === 2 && sizes[0] === 'max_length' && sizes[1] === 'min_length');
+        const inRange = key => isWholeNumber(params[key]) && params[key] >= 1 && params[key] <= HPKE_MAX_WRAP;
+        if (!shapeOk || !sizes.every(inRange) || (sizes.length === 2 && params.min_length > params.max_length)) {
+            fail(`${where}: a body of hpke gives length, or min_length and max_length, from 1 to ${HPKE_MAX_WRAP}`);
+        }
+    }
+
+    // No two hpke suites share an info_label, none is a prefix of another, and none is a registry name or
+    // label, so that no two constructions can make the same HPKE info.
+    function checkInfoLabels(suites) {
+        const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+        const held = suites.filter(s => s.body === 'hpke').map(s => [s.params.info_label, s.name])
+            .sort((a, b) => cmp(a[0], b[0]) || cmp(a[1], b[1]));
+        const taken = new Set(suites.map(s => s.name));
+        for (const s of suites) if (s.label !== null) taken.add(s.label);
+        for (let i = 0; i + 1 < held.length; i++) {
+            const [a, aName] = held[i];
+            const [b, bName] = held[i + 1];
+            if (a === b) fail(`the info_label ${q(a)} names both ${q(aName)} and ${q(bName)}`);
+            if (b.startsWith(a)) fail(`the info_label ${q(a)} is a prefix of ${q(b)}`);
+        }
+        for (const [infoLabel, name] of held) {
+            if (taken.has(infoLabel)) {
+                fail(`suite ${q(name)}: the info_label ${q(infoLabel)} is a registry name or label`);
+            }
+        }
     }
 
     // No name is a prefix or a suffix of another, so a search for one never finds another.
@@ -289,6 +342,7 @@ const CryptoSuites = (() => {
             }
         }
         checkNames(Array.from(seenNames.keys()));
+        checkInfoLabels(suites);
 
         for (let i = 0; i + 1 < suites.length; i++) {
             if (suites[i].number > suites[i + 1].number) fail('suites must be listed in the order of their ids');

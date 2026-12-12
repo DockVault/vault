@@ -50,6 +50,14 @@ STATUSES = (
 # that seals and opens the suite's wraps.
 BODIES = ("hpke", "kem-dem")
 
+# A body of "hpke" is the version-3 hybrid wrap (docs/design/vault-zk-hybrid-wrap-v3.md, section 12): only
+# these kinds have a version-3 form, each with the purpose byte of its header, and the size of a wrap is
+# never above the ceiling. Its info_label keeps the label rule of that document's section 5.1.
+HPKE_PURPOSES = {"wrap-direct": 1, "wrap-team": 2, "wrap-teampriv": 3, "wrap-index": 5, "wrap-linktoken": 6}
+HPKE_MAX_WRAP = 8192
+HPKE_MAX_INFO_LABEL = 15
+_INFO_LABEL = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+
 # The file is small, and a file many times larger than any honest registry is not one.
 MAX_FILE_BYTES = 1024 * 1024
 
@@ -373,6 +381,10 @@ def _parse_suite(obj, index: int, kinds) -> Suite:
             raise RegistryError(f"{where}: a reserved suite has no source (nothing implements it)")
     elif not source:
         raise RegistryError(f"{where}: a suite in use names the source that implements it")
+    if status != "reserved" and kind.startswith("wrap-") and key_suite is not None and body is None:
+        raise RegistryError(f"{where}: a wrap in use that seals to a key_suite names its body")
+    if body == "hpke":
+        _check_hpke(where, kind, label, params)
 
     return Suite(
         id=suite_id, name=name, kind=kind, status=status,
@@ -380,6 +392,44 @@ def _parse_suite(obj, index: int, kinds) -> Suite:
         components=parsed_components, label=label, label_field=label_field, key_suite=key_suite,
         body=body, params=MappingProxyType(dict(params)), source=tuple(source),
     )
+
+
+def _check_hpke(where: str, kind: str, label, params) -> None:
+    """What a suite whose body is hpke must say before it is read (the hybrid wrap design, section 12)."""
+    if kind not in HPKE_PURPOSES:
+        raise RegistryError(f"{where}: a body of hpke is for a wrap kind with a version-3 form")
+    if label is not None:
+        raise RegistryError(f"{where}: a body of hpke has no label (a row names its suite by id)")
+    if params.get("version") != 3 or not _is_int(params.get("version")):
+        raise RegistryError(f"{where}: a body of hpke has params.version 3")
+    if params.get("purpose") != HPKE_PURPOSES[kind] or not _is_int(params.get("purpose")):
+        raise RegistryError(f"{where}: params.purpose is not the purpose of {kind}")
+    info_label = params.get("info_label")
+    if (not isinstance(info_label, str) or not info_label.isascii() or not _INFO_LABEL.fullmatch(info_label)
+            or len(info_label) > HPKE_MAX_INFO_LABEL):
+        raise RegistryError(f"{where}: params.info_label is lowercase ASCII letters, digits and hyphens, 1 to "
+                            f"{HPKE_MAX_INFO_LABEL} bytes")
+    sizes = sorted(key for key in ("length", "min_length", "max_length") if key in params)
+    if sizes not in (["length"], ["max_length", "min_length"]) or not all(
+            _is_int(params[key]) and 1 <= params[key] <= HPKE_MAX_WRAP for key in sizes) or (
+            sizes != ["length"] and params["min_length"] > params["max_length"]):
+        raise RegistryError(f"{where}: a body of hpke gives length, or min_length and max_length, from 1 to "
+                            f"{HPKE_MAX_WRAP}")
+
+
+def _check_info_labels(suites) -> None:
+    """No two hpke suites share an info_label, none is a prefix of another, and none is a registry name or
+    label, so that no two constructions can make the same HPKE info (the hybrid wrap design, section 5.1)."""
+    held = sorted((s.params["info_label"], s.name) for s in suites if s.body == "hpke")
+    taken = {s.name for s in suites} | {s.label for s in suites if s.label is not None}
+    for (a, a_name), (b, b_name) in zip(held, held[1:]):
+        if a == b:
+            raise RegistryError(f"the info_label {_q(a)} names both {_q(a_name)} and {_q(b_name)}")
+        if b.startswith(a):
+            raise RegistryError(f"the info_label {_q(a)} is a prefix of {_q(b)}")
+    for info_label, name in held:
+        if info_label in taken:
+            raise RegistryError(f"suite {_q(name)}: the info_label {_q(info_label)} is a registry name or label")
 
 
 def _check_names(names) -> None:
@@ -429,6 +479,7 @@ def parse_registry(data) -> Registry:
                                     f"{_q(s.name)}")
             seen_labels[s.label] = s.name
     _check_names(seen_names)
+    _check_info_labels(suites)
 
     numbers = [s.number for s in suites]
     if numbers != sorted(numbers):
