@@ -197,7 +197,8 @@ class _World:
         self.threads.append(("item row", threading.current_thread().name))
         if self.refuse == "item row" and self.waited:
             return None
-        return SimpleNamespace(id=uuid.uuid4(), size_bytes=10, folder_id=None, original_name="a.txt")
+        return SimpleNamespace(id=uuid.uuid4(), size_bytes=10, folder_id=None, original_name="a.txt",
+                               mime_type="text/plain")
 
 
 def _raw(endpoint):
