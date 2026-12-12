@@ -528,8 +528,10 @@ function allowBulkSelect() {
 // dashboard card, the quick action and Generate; the page, reached anyway (a link, a saved view), says so in one
 // sentence instead of offering the Generate dialog. Until the answer comes they are offered as before: a standard
 // deployment, which offers them with or without SFTP, loses nothing to a slow answer, and the server refuses where
-// they are not offered. An answer that does not come is asked again by the next caller.
+// they are not offered. An answer that does not come is asked again by the next caller; one that takes longer than
+// TEMP_CREDS_ASK_MS counts as not come, so the dashboard and its quick actions, which wait for it, never wait long.
 const TEMP_CREDS_NOT_OFFERED = 'Temporary credentials are not offered on this deployment.';
+const TEMP_CREDS_ASK_MS = 4000;
 let tempCredsOffered = null;    // true or false once GET /features has answered
 let _tempCredsOfferedAsk = null;
 
@@ -537,11 +539,19 @@ let _tempCredsOfferedAsk = null;
 function tempCredsOfferedKnown() {
     if (tempCredsOffered !== null) return Promise.resolve(tempCredsOffered);
     if (!_tempCredsOfferedAsk) {
-        _tempCredsOfferedAsk = Promise.resolve()
-            .then(() => fetch(`${API_BASE}/features`, { headers: { Accept: 'application/json' } }))
+        const stop = typeof AbortController === 'function' ? new AbortController() : null;
+        let timer = null;
+        const late = new Promise((resolve) => {
+            timer = setTimeout(() => { if (stop) stop.abort(); resolve(null); }, TEMP_CREDS_ASK_MS);
+        });
+        const asked = Promise.resolve()
+            .then(() => fetch(`${API_BASE}/features`, { headers: { Accept: 'application/json' },
+                                                        signal: stop ? stop.signal : undefined }))
             .then((resp) => (resp.ok ? resp.json() : null))
-            .catch(() => null)
+            .catch(() => null);
+        _tempCredsOfferedAsk = Promise.race([asked, late])
             .then((features) => {
+                clearTimeout(timer);
                 _tempCredsOfferedAsk = null;
                 const services = features && features.services;
                 if (services && typeof services.temp_credentials === 'boolean') {

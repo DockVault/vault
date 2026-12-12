@@ -30,21 +30,26 @@ def _function(name, source=APP):
 
 
 def _ask(answers):
-    """Call tempCredsOfferedKnown once per answer in ``answers`` (a JSON body, or "fail"): what each call resolved
-    to, what tempCredsOffered was after it, how many requests were sent and how many times the page was hidden."""
+    """Call tempCredsOfferedKnown once per answer in ``answers`` (a JSON body, "fail", or "hang" for a request that
+    never answers; the wait is cut to 50 ms here): what each call resolved to, what tempCredsOffered was after it, how
+    many requests were sent, how many times the page was hidden, and whether each hung request was called off."""
     node = shutil.which("node")
     assert node, "Node is required: the page's own code must not be skipped"
     code = r"""
 const API_BASE = 'https://vault.example.com';
-const answers = ANSWERS;
+const answers = __ANSWERS__;
+const TEMP_CREDS_ASK_MS = 50;
 let sent = 0, applied = 0;
-global.fetch = async (url) => {
+const hung = [];
+global.fetch = async (url, options) => {
     if (url !== API_BASE + '/features') throw new Error('asked ' + url);
     const answer = answers[sent++];
     if (answer === 'fail') throw new Error('offline');
+    if (answer === 'hang') { hung.push(options && options.signal); return new Promise(() => {}); }
     return { ok: true, json: async () => answer };
 };
-""".replace("ANSWERS", json.dumps(answers)) + r"""
+const stalled = setTimeout(() => { console.log(JSON.stringify({ stalled: true })); process.exit(0); }, 3000);
+""".replace("__ANSWERS__", json.dumps(answers)) + r"""
 let tempCredsOffered = null;
 let _tempCredsOfferedAsk = null;
 function applyTempCredsOffered() { if (tempCredsOffered === false) applied++; }
@@ -55,7 +60,9 @@ function applyTempCredsOffered() { if (tempCredsOffered === false) applied++; }
         const resolved = await tempCredsOfferedKnown();
         seen.push({ resolved, offered: tempCredsOffered, not_offered: tempCredsNotOffered() });
     }
-    console.log(JSON.stringify({ seen, sent, applied }));
+    clearTimeout(stalled);
+    const called_off = hung.map((signal) => !!(signal && signal.aborted));
+    console.log(JSON.stringify({ seen, sent, applied, called_off }));
 })().catch((e) => { console.error(e); process.exit(1); });
 """
     done = subprocess.run([node, "-"], input=code, capture_output=True, text=True, encoding="utf-8", timeout=60,
@@ -83,6 +90,18 @@ def test_an_answer_that_does_not_say_leaves_them_offered_and_is_asked_again(answ
     assert got["seen"][0] == {"resolved": True, "offered": None, "not_offered": False}
     assert got["seen"][1] == {"resolved": False, "offered": False, "not_offered": True}
     assert (got["sent"], got["applied"]) == (2, 1)
+
+
+def test_an_answer_that_hangs_is_not_waited_for():
+    """The dashboard and its quick actions wait for this answer: a /features that never answers counts, after a short
+    wait, as one that did not come (offered, as on a standard deployment), is called off, and is asked again."""
+    got = _ask(["hang", {"services": {"temp_credentials": False}}])
+    assert "stalled" not in got, "the page waited for an answer that never came"
+    assert got["seen"][0] == {"resolved": True, "offered": None, "not_offered": False}
+    assert got["seen"][1] == {"resolved": False, "offered": False, "not_offered": True}
+    assert (got["sent"], got["called_off"]) == (2, [True])
+    wait = int(re.search(r"^const TEMP_CREDS_ASK_MS = (\d+);$", APP, re.MULTILINE).group(1))
+    assert 0 < wait <= 5000, "a short wait"
 
 
 def test_the_page_never_reads_sftp_enabled_for_temporary_credentials():
@@ -272,7 +291,8 @@ def test_sftp_runs_counts_as_running_while_health_cannot_be_asked_and_asks_again
 
 def _quick_actions(*, offered, scoped=False):
     """Draw the dashboard's quick actions (static/js/dashboard-actions.js) for a person who may make a temporary
-    credential: ``offered`` is what tempCredsOfferedKnown resolves to, or "absent" for a page without it."""
+    credential: ``offered`` is what tempCredsOfferedKnown resolves to, "absent" for a page without it, or "hang" for
+    app.js's own tempCredsOfferedKnown with a GET /features that never answers."""
     module = ACTIONS.replace("window.DashboardActions = { render,",
                              "window.DashboardActions = { renderQuickActions, render,", 1)
     assert module != ACTIONS
@@ -295,10 +315,18 @@ var isScopedTemp = __SCOPED__;
 var sessionAccess = { temp_perms: { create: true }, scope_caps: [] };
 function hasPermission(group) { return group === 'TEMP_CREDS_MANAGE'; }
 const OFFERED_ANSWER = __OFFERED__;
-if (OFFERED_ANSWER !== 'absent') {
+if (OFFERED_ANSWER !== 'absent' && OFFERED_ANSWER !== 'hang') {
     global.tempCredsOfferedKnown = () => Promise.resolve(OFFERED_ANSWER);
 }
-""".replace("__SCOPED__", json.dumps(scoped)).replace("__OFFERED__", json.dumps(offered)) + module + r"""
+""".replace("__SCOPED__", json.dumps(scoped)).replace("__OFFERED__", json.dumps(offered)) + (r"""
+const API_BASE = 'https://vault.example.com';
+const TEMP_CREDS_ASK_MS = 50;
+let tempCredsOffered = null;
+let _tempCredsOfferedAsk = null;
+function applyTempCredsOffered() {}
+global.fetch = () => new Promise(() => {});   // GET /features never answers
+""" + _function("tempCredsOfferedKnown") + "global.tempCredsOfferedKnown = tempCredsOfferedKnown;\n"
+        if offered == "hang" else "") + module + r"""
 window.DashboardActions.renderQuickActions({ vaults: [] }).then(() => {
     console.log(JSON.stringify({ ids: host.children.map((b) => b.id), hidden: host.hidden }));
 }, (e) => { console.error(e); process.exit(1); });
@@ -311,6 +339,11 @@ def test_the_quick_action_follows_whether_they_are_offered(scoped):
     assert _quick_actions(offered=True, scoped=scoped) == {"ids": ["qa-temp-cred"], "hidden": False}
     assert _quick_actions(offered=False, scoped=scoped) == {"ids": [], "hidden": True}
     assert _quick_actions(offered="absent", scoped=scoped) == {"ids": ["qa-temp-cred"], "hidden": False}
+
+
+def test_the_quick_actions_are_drawn_when_features_never_answers():
+    """Not left waiting: drawn after the short wait, the action offered as on a standard deployment."""
+    assert _quick_actions(offered="hang") == {"ids": ["qa-temp-cred"], "hidden": False}
 
 
 def _dialog(*, health, surface="user", source=APP):
