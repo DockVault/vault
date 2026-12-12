@@ -463,10 +463,11 @@ link.
   What stops going back to an older version is listed without any personal data.
 - **`python dockvault.py tripwire test`** on the host (new in 0.38.0): sends each detector's self-test (or the
   one `--detector` names) out every way a detection goes, with evidence made for the test and never a real
-  value: a line on the container's error output, an audit row `tripwire_self_test` (security, by the server),
-  a security alert of its own, the Activity page's signal and the email "Security detection" to every active
-  administrator. It prints on the host's terminal, for each detector, what became of each output, how many
-  emails the mail server took, and the ids of the audit row and the alert; no personal data.
+  value: a line on the tool's error output (printed on the host's terminal; the container's own log does not hold
+  it), an audit row `tripwire_self_test` (security, by the server), a security alert of its own, the Activity
+  page's signal and the email "Security detection" to every active administrator. It prints on the host's
+  terminal, for each detector, what became of each output, how many emails the mail server took, the ids of the
+  audit row and the alert, and the tool's `[tripwire]` lines; no personal data.
 
 ## The browser
 

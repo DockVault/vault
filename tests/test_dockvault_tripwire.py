@@ -200,3 +200,46 @@ def test_the_data_inventory_says_what_the_command_prints_and_records():
     text = (ROOT / "docs" / "data-inventory.md").read_text(encoding="utf-8")
     assert "**`python dockvault.py tripwire test`**" in text
     assert "`tripwire_self_test`" in text
+
+
+def _through_the_container(app, monkeypatch, answer, stderr):
+    """The detection tool run through a stand-in `docker compose exec` that answers ``answer`` on its standard output
+    and writes ``stderr`` on its error output, as the tool in the container does."""
+    import json
+    monkeypatch.setattr(dv, "docker_available", lambda: (True, ""))
+    monkeypatch.setattr(app, "_run_dc", lambda *argv, **kw: _Proc(0, "noise\n" + json.dumps(answer) + "\n", stderr))
+
+
+LINE = '[tripwire] {"action": "tripwire_self_test", "detector": "heartbeat", "evidence": {"event": "x"}}'
+
+
+def test_the_tools_tripwire_lines_are_printed_since_the_containers_log_never_gets_them(app, monkeypatch, capsys):
+    """The tool runs under `docker compose exec`: its error output is captured here, never the container's log, so
+    the [tripwire] lines it wrote are printed on the host's terminal, and nothing else of that output."""
+    stderr = "Traceback noise\n" + LINE + "\nmore noise\n"
+    _through_the_container(app, monkeypatch, _answer(_result()), stderr)
+    app.tripwire(_args("test", "--non-interactive"))
+    out = capsys.readouterr().out
+    assert "    " + LINE in out.splitlines() and "noise" not in out
+    assert "container's error output" not in out and "the container's own log does not hold them" in out
+    assert "Every output was reached" in out
+
+
+def test_with_an_output_failed_the_tool_points_to_the_lines_it_printed(app, monkeypatch, capsys):
+    _through_the_container(app, monkeypatch, _answer(_result(alert="failed"), reached=False), LINE + "\n")
+    with pytest.raises(SystemExit) as stopped:
+        app.tripwire(_args("test", "--non-interactive"))
+    out = capsys.readouterr().out
+    assert stopped.value.code == 1 and "    " + LINE in out.splitlines()
+    assert "the [tripwire] lines above name it" in out and "container's log" not in out
+
+
+def test_no_tripwire_line_is_said_and_a_line_cannot_act_on_the_terminal(app, monkeypatch, capsys):
+    _through_the_container(app, monkeypatch, _answer(_result()), "")
+    app.tripwire(_args("test", "--non-interactive"))
+    assert "    none" in capsys.readouterr().out.splitlines()
+    _through_the_container(app, monkeypatch, _answer(_result()), "[tripwire] {\"x\": \"\x1b]0;owned\x07\"}\n")
+    app.tripwire(_args("test", "--non-interactive"))
+    out = capsys.readouterr().out
+    assert "\x1b" not in out and "\x07" not in out and "[tripwire] " in out
+    assert dv.tripwire_lines("\n".join([LINE] * (dv.TRIPWIRE_LINES_SHOWN + 5))) == [LINE] * dv.TRIPWIRE_LINES_SHOWN

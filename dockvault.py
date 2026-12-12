@@ -387,11 +387,21 @@ PROFILE_ENV_KEYS = ("DEPLOYMENT_PROFILE",)
 # written, across a fresh volume set, and an install that never set them is written without them.
 DETECTION_ENV_KEYS = ("TRIPWIRE_MODE_RESPONSE_HIT", "TRIPWIRE_MODE_DECOY_PRESENTED")
 # `tripwire test`: the outputs a detection goes out by, in the order the vault writes them, as the detection tool in the
-# container names them (python -m app.core.host_tripwire), each with what it is; and the form of a detector's id.
-TRIPWIRE_OUTPUTS = (("stderr", "the container's error output"), ("audit_row", "the audit log (Activity page)"),
+# container names them (python -m app.core.host_tripwire), each with what it is; and the form of a detector's id. The
+# tool runs beside the server (docker compose exec), so its error output is its own, not the container's log: this
+# tool prints the tool's [tripwire] lines after the outputs (TRIPWIRE_LINES_SHOWN at most).
+TRIPWIRE_OUTPUTS = (("stderr", "the error output (lines below)"), ("audit_row", "the audit log (Activity page)"),
                     ("alert", "the security alerts"), ("signal", "the Activity page's live signal"),
                     ("email", "the administrators' email"))
 TRIPWIRE_DETECTOR_ID = re.compile(r"[a-z][a-z0-9_]{1,39}")
+TRIPWIRE_LINE_PREFIX = "[tripwire] "
+TRIPWIRE_LINES_SHOWN = 40
+
+
+def tripwire_lines(text):
+    """The [tripwire] lines of the detection tool's error output, in order (TRIPWIRE_LINES_SHOWN at most)."""
+    lines = [line for line in (text or "").splitlines() if line.startswith(TRIPWIRE_LINE_PREFIX)]
+    return lines[:TRIPWIRE_LINES_SHOWN]
 # A decoy (see .env.example, "Detection"): a variable setup writes to .env and no part of the vault reads, whose value
 # is derived from ENCRYPTION_KEY the way the vault derives its decoys' values (decoy_value; app/core/tripwire_canary.py
 # and app/core/tripwire_decoys.py in the vault), by the decoy's id and epoch. The container gets it with the rest of
@@ -12016,9 +12026,15 @@ class DockVault:
             self._fail("the deployment named no detector to test")
         for result in results:
             self._show_self_test(result)
+        lines = getattr(self, "_tripwire_lines", None) or []
+        print(pal.paint("\n  The detection tool's error output, its [tripwire] lines (the tool runs beside the server, "
+                        "so the container's own log does not hold them):", "cyan"))
+        for line in lines:
+            print("    %s" % server_text(line))
+        if not lines:
+            print(pal.paint("    none", "yellow"))
         if answer.get("reached") is not True:
-            self._fail("an output of a self-test failed (marked FAILED above); the container's log has a [tripwire] "
-                       "line that names it")
+            self._fail("an output of a self-test failed (marked FAILED above); the [tripwire] lines above name it")
         print(pal.paint("\n  Every output was reached. Each self-test is on the Activity page and in the security "
                         "alerts, recorded as a test.\n", "green"))
 
@@ -12066,6 +12082,8 @@ class DockVault:
                 self._fail("could not run the detection tool: %s" % type(exc).__name__)
             answer = parse_operator_answer(getattr(r, "stdout", ""))
             if answer is not None:
+                stderr = getattr(r, "stderr", "")
+                self._tripwire_lines = tripwire_lines(stderr if isinstance(stderr, str) else "")
                 return answer
         self._fail("the detection tool did not answer. Is the deployment running, on 0.38.0 or later? "
                    "(python dockvault.py status)")

@@ -6,10 +6,13 @@ Run inside the web container by ``dockvault.py tripwire test`` (docker compose e
     python -m app.core.host_tripwire test --detector <id>      the one detector named
 
 A self-test (app/core/tripwire.py, ``self_test``) sends the evidence the detector carries for it, made for the test
-and never a real value, out every way a detection goes: the line on the container's error output, an audit row
+and never a real value, out every way a detection goes: the line on the error output, an audit row
 (``tripwire_self_test``, so it shows on the Activity page), an alert of its own (info), the Activity page's live
 signal for the row, and the locked email to every active administrator, sent before the answer. It is recorded as a
 test, never as a detection, and neither an entry marked expected nor the email's cool-down holds it back.
+
+This tool runs beside the server (docker compose exec), so its error output is its own: the container's log
+(``docker logs``) never holds its lines. dockvault.py prints the tool's ``[tripwire]`` lines on the host's terminal.
 
 The answer is one JSON object on standard output, its last line: for each detector, what became of each output
 (``done``, ``skipped`` or ``failed``), whether its alert is new or was counted on the one already open, how many
