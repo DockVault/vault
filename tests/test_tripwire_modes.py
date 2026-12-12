@@ -473,4 +473,7 @@ def test_the_email_is_a_system_email_that_carries_what_changed():
     for token in ("{{action.change}}", "{{action.when}}", "{{action.by}}"):
         assert token in body
     assert "Settings, Activity and records" in body and "how long records are kept" not in body
+    assert ("A detector that is off no longer records or reports what it watches for. A detection marked expected "
+            "is still recorded, but no longer raises an alert. If you did not expect this, check Settings, Activity "
+            "and records at once.") in body
     assert email_actions._fallback_body_if_missing_required_token(email_actions.SYSTEM, "<p>Hi</p>", spec) == body

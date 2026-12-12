@@ -372,8 +372,9 @@ DEFAULT_TEMPLATES: dict[str, dict] = {
             "<p>{{action.change}}</p>"
             "<p>When: {{action.when}}</p>"
             "<p>By: {{action.by}}</p>"
-            "<p>A detector that is off no longer records or reports what it watches for. If you did not expect "
-            "this, check Settings, Activity and records at once.</p>"
+            "<p>A detector that is off no longer records or reports what it watches for. A detection marked expected "
+            "is still recorded, but no longer raises an alert. If you did not expect this, check Settings, Activity "
+            "and records at once.</p>"
             "<hr>"
             "<p><small>Sent by {{vault.name}}.</small></p>"
         ),
