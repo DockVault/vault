@@ -118,7 +118,7 @@ NO_STORED_BYTES = {
     ("app/core/crypto_providers/provider_set.py", "CheckedAead.open"): (["p.open"], DECRYPTS),
     ("app/core/crypto_providers/provider_set.py", "CheckedWrap.open"): (["p.open"], DECRYPTS),
     ("app/core/crypto_providers/provider_set.py", "CheckedWrap.seal"): (["p.open"], DECRYPTS),
-    ("app/core/crypto_providers/pyca.py", "PycaAead.self_test"): (["self.open"] * 2, DECRYPTS),
+    ("app/core/crypto_providers/pyca.py", "PycaAead.self_test"): (["self.open"] * 4, DECRYPTS),
     # A sealed secret of the AES-256-GCM format, opened in memory through the providers' AEAD.
     ("app/core/security.py", "_open_sealed_secret"): (["crypto_providers.PROVIDERS.aead_for(uses.SEALED_SECRET).open"],
                                                       DECRYPTS),
