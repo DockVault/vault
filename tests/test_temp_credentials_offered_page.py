@@ -252,12 +252,14 @@ def test_opening_the_page_where_they_are_not_offered_opens_the_sentence_alone():
     assert got["calls"]["cleanup"] == ["temp-creds"] and got["calls"]["stopWaiting"] == 1, got
 
 
-def _sftp_runs(answers):
+def _sftp_runs(answers, fresh=None):
     """Call _tcSftpRuns once per answer (a /health body, "fail" for a request that fails, or "garbled" for a body
-    that is not JSON): what each call resolved to, and how many requests were sent."""
+    that is not JSON), with ``fresh[i]`` as the call's argument: what each call resolved to, and how many requests
+    were sent."""
     code = r"""
 const API_BASE = 'https://vault.example.com';
 const answers = __ANSWERS__;
+const fresh = __FRESH__;
 let sent = 0;
 global.fetch = async (url) => {
     if (url !== API_BASE + '/health') throw new Error('asked ' + url);
@@ -266,12 +268,13 @@ global.fetch = async (url) => {
     const json = async () => { if (answer === 'garbled') throw new SyntaxError('not JSON'); return answer; };
     return { ok: true, json };
 };
-""".replace("__ANSWERS__", json.dumps(answers)) + _function("_tcSftpRuns").replace("function _tcSftpRuns", """
+""".replace("__ANSWERS__", json.dumps(answers)).replace("__FRESH__", json.dumps(fresh or [])) \
+        + _function("_tcSftpRuns").replace("function _tcSftpRuns", """
 let _tcSftpAsk = null;
 function _tcSftpRuns""", 1) + r"""
 (async () => {
     const seen = [];
-    for (let i = 0; i < answers.length; i++) seen.push(await _tcSftpRuns());
+    for (let i = 0; i < answers.length; i++) seen.push(await _tcSftpRuns(fresh[i]));
     console.log(JSON.stringify({ seen, sent }));
 })().catch((e) => { console.error(e); process.exit(1); });
 """
@@ -287,6 +290,14 @@ def test_sftp_runs_is_false_only_where_health_says_disabled(sftp, runs):
 def test_sftp_runs_counts_as_running_while_health_cannot_be_asked_and_asks_again(answer):
     """The dialog then shows its SFTP lines, as it always did; the next dialog asks again."""
     assert _sftp_runs([answer, {"sftp": "disabled"}]) == {"seen": [True, False], "sent": 2}
+
+
+def test_sftp_runs_is_kept_for_the_dialog_and_asked_afresh_when_generate_opens():
+    assert _sftp_runs([{"sftp": "running"}, {"sftp": "disabled"}]) == {"seen": [True, True], "sent": 1}
+    assert _sftp_runs([{"sftp": "running"}, {"sftp": "disabled"}], fresh=[True, True]) == \
+        {"seen": [True, False], "sent": 2}
+    assert "_tcSftpRuns(true);" in _function("showGenerateTempCreds")
+    assert "_tcSftpRuns().then((runs) => {" in _function("showTempCredsModal"), "the dialog reads that answer"
 
 
 def _quick_actions(*, offered, scoped=False):

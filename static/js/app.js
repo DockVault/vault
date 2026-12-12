@@ -6498,7 +6498,7 @@ let _tcModalLoadSeq = 0;
 async function showGenerateTempCreds() {
     // Not offered here: the page's sentence, never the dialog.
     if (tempCredsNotOffered()) { openTempCredsNotOffered(); return; }
-    _tcSftpRuns();   // asked now, for the dialog that shows the credential
+    _tcSftpRuns(true);   // asked afresh each time, for the dialog that shows the credential
     const modal = document.getElementById('generate-temp-creds-modal');
     if (!modal) {
         // Fallback: modal markup missing, generate with server defaults
@@ -7117,10 +7117,11 @@ async function generateTempCreds(options = {}) {
 
 // Whether this deployment runs SFTP, from GET /health (asked without a sign-in): false only when it says 'disabled'
 // (RUN_SFTP unset); true when SFTP runs here or in a container of its own, and while it cannot be asked (the dialog
-// then shows its SFTP lines, as it always did). Asked when the Generate dialog opens, so the answer is in by the time
-// the credential is shown.
+// then shows its SFTP lines, as it always did). Asked afresh (``fresh``) each time the Generate dialog opens, so the
+// answer is in by the time the credential is shown and is never older than that dialog.
 let _tcSftpAsk = null;
-function _tcSftpRuns() {
+function _tcSftpRuns(fresh) {
+    if (fresh) _tcSftpAsk = null;
     if (!_tcSftpAsk) {
         _tcSftpAsk = fetch(`${API_BASE}/health`, { headers: { Accept: 'application/json' } })
             .then((resp) => resp.json())
