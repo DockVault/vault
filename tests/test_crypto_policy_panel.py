@@ -120,10 +120,12 @@ def _written(p):
 
 # --------------------------------------------------------------------------- the step-up
 
-def test_the_key_is_a_fixed_step_up_that_asks_for_the_password_every_time_last_in_the_list():
+def test_the_key_is_a_fixed_step_up_that_asks_for_the_password_every_time_added_at_the_end():
     assert acts.FIXED_STEP_UP_ACTIONS[STEP_UP] == ("Change the crypto policy", pol.POLICY_PASSWORD_ALWAYS)
     listed = [key for key in acts.FIXED_STEP_UP_ACTIONS if key not in acts.COMPLIANCE_STEP_UPS]
-    assert listed[-1] == STEP_UP and cp.STEP_UP == STEP_UP
+    # Added at the end: after every key of 0.37.0, whose last was the administration's address (other keys added
+    # since may follow it).
+    assert listed.index(STEP_UP) > listed.index("admin.admin_access.write") and cp.STEP_UP == STEP_UP
     assert STEP_UP not in acts.ACTION_KEYS and acts.is_step_up_action(STEP_UP)
     assert STEP_UP in routes.STEP_UPS and routes._GUARDS[STEP_UP].action == STEP_UP
     [row] = [row for row in fixed_step_up.describe() if row["key"] == STEP_UP]
