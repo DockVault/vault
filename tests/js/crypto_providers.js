@@ -508,6 +508,32 @@ async function conformance(file) {
     return { table: CryptoProviders.USES, providers, results };
 }
 
+// For every use whose suite has an AES-GCM component: a seal and an open under a nonce of each length.
+async function nonces() {
+    const out = {};
+    const raw = new Uint8Array(32).fill(5);
+    for (const use of Object.keys(CryptoProviders.USES)) {
+        const set = CryptoProviders.createSet({ subtle: () => real });
+        let aead;
+        try {
+            aead = set.aead(use);
+        } catch (err) {
+            continue;
+        }
+        const key = await real.importKey('raw', raw, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+        const sealed = await real.encrypt({ name: 'AES-GCM', iv: new Uint8Array(12) }, key, new Uint8Array(4));
+        const row = {};
+        for (const length of [0, 1, 8, 11, 12, 13, 16, 32]) {
+            const nonce = new Uint8Array(length);
+            row[`seal ${length}`] = await settle(() => aead.seal(key, nonce, new Uint8Array(4)));
+            row[`open ${length}`] = await settle(() => aead.open(key, nonce, sealed));
+            row[`open ${length} as a buffer`] = await settle(() => aead.open(key, nonce.buffer, sealed));
+        }
+        out[use] = row;
+    }
+    return out;
+}
+
 // A section that throws is recorded as what it threw, so one broken section fails its own tests only.
 async function section(fn) {
     try {
@@ -533,6 +559,7 @@ async function section(fn) {
         registry: await section(registryCases),
         keys: await section(keys),
         interfaces: await section(interfaces),
+        nonces: await section(nonces),
     };
     process.stdout.write(JSON.stringify(out));
 })().catch(err => {

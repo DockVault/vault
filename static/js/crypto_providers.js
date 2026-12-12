@@ -211,7 +211,9 @@ const CryptoProviders = (() => {
         'PBKDF2-HMAC-SHA256': Object.freeze({ name: 'PBKDF2', hash: 'SHA-256' }),
     });
     const MACS = Object.freeze({ 'HMAC-SHA256': Object.freeze({ name: 'HMAC', hash: 'SHA-256' }) });
-    const AEADS = Object.freeze({ 'AES-256-GCM': Object.freeze({ name: 'AES-GCM', length: 256, tagLength: 128 }) });
+    const AEADS = Object.freeze({
+        'AES-256-GCM': Object.freeze({ name: 'AES-GCM', length: 256, tagLength: 128, nonce: 12 }),
+    });
     const KEY_WRAPS = Object.freeze({ 'AES-256 key wrap': Object.freeze({ name: 'AES-KW', length: 256 }) });
     const HASHES = Object.freeze({ 'SHA-256': 'SHA-256' });
 
@@ -349,6 +351,11 @@ const CryptoProviders = (() => {
         };
 
         const gcm = (a, nonce, aad) => {
+            // The platform takes any non-empty IV; every AES-GCM format of the vault uses 12 bytes, and a
+            // nonce of another length is refused for every use, as the server's provider refuses it.
+            if (!nonce || nonce.byteLength !== a.nonce) {
+                throw new TypeError(`AES-256-GCM takes a ${a.nonce}-byte nonce`);
+            }
             const params = { name: a.name, iv: nonce, tagLength: a.tagLength };
             if (aad !== undefined && aad !== null) params.additionalData = aad;
             return params;

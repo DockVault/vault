@@ -261,7 +261,18 @@ def _key(type_, extractable, algorithm, usages):
     return {"type": type_, "extractable": extractable, "algorithm": algorithm, "usages": usages}
 
 
-def test_the_keys_that_come_back_are_what_the_caller_asked_for(seen):
+def test_every_use_of_aes_gcm_takes_a_twelve_byte_nonce_and_no_other(seen):
+    """The platform takes any non-empty IV; the provider refuses every length but 12, sealing and opening, for
+    every use whose suite has an AES-GCM component, legacy uses included."""
+    n = seen["nonces"]
+    aead_uses = [use for use, bound in seen["selection"]["uses"].items() if bound["aead"] == "AES-256-GCM"]
+    assert sorted(n) == sorted(aead_uses) and len(n) >= 10
+    for use, row in n.items():
+        for length in (0, 1, 8, 11, 13, 16, 32):
+            for op in (f"seal {length}", f"open {length}", f"open {length} as a buffer"):
+                assert row[op].startswith("uncoded TypeError: AES-256-GCM takes a 12-byte nonce"), (use, op, row[op])
+        assert row["seal 12"] == row["open 12"] == row["open 12 as a buffer"] == "accepted", (use, row)
+
     gcm = {"name": "AES-GCM", "length": 256}
     ecdh = {"name": "ECDH", "namedCurve": "P-384"}
     hmac_ = {"name": "HMAC", "length": 256, "hash": "SHA-256"}
