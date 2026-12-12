@@ -91,7 +91,7 @@ FILE_NAME = ".backup-credentials"
 TABLE_LABEL = "offsite-backup"
 
 # What load found of each decoy, and what the page says of it.
-NOT_READ = "not read"          # the variable in .env: nothing reads it, by design
+NOT_READ = "not read"          # the variable in .env is set: nothing reads it, by design
 PLANTED = "planted"            # the row was not there and was written
 IN_PLACE = "in place"          # the row, or the file, is there as it should be
 REPLACED = "replaced"          # the row was there with another value and was written again
@@ -384,11 +384,18 @@ def file_status(storage_root=None) -> str:
         return ABSENT
 
 
+def env_status() -> str:
+    """NOT_READ when the decoy variable is in this process's environment (from .env), ABSENT when it is not: setup
+    writes it, and an update or a setup that keeps an older .env does not. Only its name is looked for: the value is
+    never read."""
+    return NOT_READ if ENV_NAME in os.environ else ABSENT
+
+
 def load(db, *, storage_root=None, secret: Optional[str] = None) -> Loaded:
     """Put the decoy row in place, look at the decoy file, and say what was found of each decoy, with the decoys
     armed; this process holds the epochs read. Never raises."""
     status = {
-        ENV_VARIABLE.id: NOT_READ,
+        ENV_VARIABLE.id: env_status(),
         DATABASE_ROW.id: plant_table(db, secret),
         STORAGE_FILE.id: file_status(storage_root),
     }
@@ -516,7 +523,7 @@ def listing(db, *, storage_root=None, secret: Optional[str] = None, now: Optiona
     from app.core import response_tripwire, tripwire
     epochs = read_epochs(db)
     now = time.time() if now is None else now
-    status = {ENV_VARIABLE.id: NOT_READ, DATABASE_ROW.id: row_status(db, secret, epochs),
+    status = {ENV_VARIABLE.id: env_status(), DATABASE_ROW.id: row_status(db, secret, epochs),
               STORAGE_FILE.id: file_status(storage_root)}
     decoys = []
     for decoy in DECOYS:

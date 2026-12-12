@@ -48,6 +48,8 @@ SECRET = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="     # a well-formed Fern
 DETECTION = "admin.detection.write"
 ROW = D.DATABASE_ROW.id
 GRACE = C.GRACE_SECONDS
+# The variable's value as setup writes it: the env decoy's at epoch 1.
+FROZEN_ENV = C.token(D.ENV_VARIABLE.id, 1, C.decoy_key(SECRET))
 
 
 def _every_needle(epochs=range(1, 6)):
@@ -147,7 +149,8 @@ def _hit(db, action, decoy_id, when, detector="response_hit"):
     db.commit()
 
 
-def test_the_page_lists_each_decoy_with_its_epoch_and_what_the_detectors_do_and_never_a_value(db):
+def test_the_page_lists_each_decoy_with_its_epoch_and_what_the_detectors_do_and_never_a_value(db, monkeypatch):
+    monkeypatch.setenv(D.ENV_NAME, FROZEN_ENV)
     ada = _admin(db)
     assert D.plant_table(db, SECRET) == D.PLANTED
     t0 = datetime(2026, 12, 1, 8, 0, 0)
@@ -177,6 +180,19 @@ def test_the_page_lists_each_decoy_with_its_epoch_and_what_the_detectors_do_and_
     assert by_id["storage-file"]["last_hit"] is None
     assert set(by_id[ROW]) == {"id", "where", "label", "status", "epoch", "since", "armed_epochs", "rotatable",
                                "last_hit"}
+    _no_value_in(page)
+
+
+def test_the_page_says_the_env_decoy_is_not_in_place_when_its_variable_is_not_set(db, monkeypatch):
+    """The page tells the variable set in .env (by name, never its value) from one an update or a kept .env left
+    out."""
+    ada = _admin(db)
+    monkeypatch.delenv(D.ENV_NAME, raising=False)
+    assert {d["id"]: d["status"] for d in routes.list_decoys(current_user=ada, db=db)["decoys"]}[
+        "env-variable"] == D.ABSENT
+    monkeypatch.setenv(D.ENV_NAME, FROZEN_ENV)
+    page = routes.list_decoys(current_user=ada, db=db)
+    assert {d["id"]: d["status"] for d in page["decoys"]}["env-variable"] == D.NOT_READ
     _no_value_in(page)
 
 

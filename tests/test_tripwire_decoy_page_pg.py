@@ -106,7 +106,8 @@ def _rows(url):
         engine.dispose()
 
 
-def test_the_last_detection_is_found_by_the_decoys_id_in_the_details(clean):
+def test_the_last_detection_is_found_by_the_decoys_id_in_the_details(clean, monkeypatch):
+    monkeypatch.setenv(D.ENV_NAME, "set by setup")
     db, engine = _session(clean)
     try:
         t0 = datetime(2026, 12, 1, 8, 0, 0)

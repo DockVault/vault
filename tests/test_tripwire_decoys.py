@@ -185,7 +185,8 @@ def test_every_value_put_in_place_is_found_by_the_vaults_matcher(tmp_path, monke
     assert sum(found.scan(v.encode("ascii")) is not None for v in _values().values()) == 3
 
 
-def test_every_decoy_is_armed_whatever_load_found(tmp_path):
+def test_every_decoy_is_armed_whatever_load_found(tmp_path, monkeypatch):
+    monkeypatch.setenv(D.ENV_NAME, "set by setup")
     engine = _engine(tmp_path)                        # no table at all
     db = sessionmaker(bind=engine)()
     loaded = D.load(db, storage_root=tmp_path, secret=SECRET)
@@ -193,6 +194,16 @@ def test_every_decoy_is_armed_whatever_load_found(tmp_path):
     assert loaded.status == {"env-variable": D.NOT_READ, "database-row": D.NO_TABLE, "storage-file": D.ABSENT}
     assert D.describe(loaded) == "env-variable not read, database-row no table, storage-file absent"
     assert len(D.matcher(SECRET)) == len(set(_all_needles()))
+
+
+def test_the_env_decoy_is_said_absent_when_its_variable_is_not_set(tmp_path, monkeypatch):
+    """Update never writes the variable, and a setup that keeps an older .env keeps it as it was: then the decoy is
+    not in place, and load says so rather than that setup wrote it."""
+    monkeypatch.delenv(D.ENV_NAME, raising=False)
+    loaded = D.load(sessionmaker(bind=_engine(tmp_path))(), storage_root=tmp_path, secret=SECRET)
+    assert loaded.status["env-variable"] == D.ABSENT and D.env_status() == D.ABSENT
+    monkeypatch.setenv(D.ENV_NAME, "set by setup")
+    assert D.env_status() == D.NOT_READ
 
 
 # ---- stable across restarts ----------------------------------------------------------------------------------------
@@ -332,6 +343,7 @@ def test_the_start_runs_the_step_once_and_never_fails_on_it(tmp_path, monkeypatc
     from app.core.config import settings
     monkeypatch.setattr(database, "get_db_context", session)
     monkeypatch.setattr(settings, "encryption_key", SECRET)
+    monkeypatch.setenv(D.ENV_NAME, "set by setup")
     loaded = D.plant_at_start()
     assert loaded is not None and loaded.status["database-row"] == D.PLANTED
     assert "[OK] Decoys: env-variable not read, database-row planted, storage-file" in capsys.readouterr().out
@@ -455,7 +467,8 @@ def test_update_never_copies_the_variable_and_the_example_gives_it_no_value():
 
 
 def test_the_vault_reads_the_variable_nowhere():
-    """Only the module that names the decoys names it, as a name to describe; no settings field holds it."""
+    """Only the module that names the decoys names it, as a name to describe and to look for in the environment (is
+    it there: never its value); no settings field holds it."""
     from app.core.config import Settings
     assert "backup_encryption_key_old" not in Settings.model_fields
     assert Settings.model_config.get("extra") == "ignore"                 # a .env line it does not know is ignored
@@ -463,7 +476,7 @@ def test_the_vault_reads_the_variable_nowhere():
                     if D.ENV_NAME in p.read_text(encoding="utf-8"))
     assert naming == ["app/core/tripwire_decoys.py"], naming
     source = (ROOT / "app" / "core" / "tripwire_decoys.py").read_text(encoding="utf-8")
-    assert "os.environ" not in source and "getenv(" not in source
+    assert source.count("os.environ") == 1 and "ENV_NAME in os.environ" in source and "getenv(" not in source
 
 
 def test_a_restore_installs_the_backups_line_byte_for_byte(tmp_path, monkeypatch, capsys):
