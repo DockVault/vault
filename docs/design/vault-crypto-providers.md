@@ -290,6 +290,12 @@ algorithms is frozen: nothing on the page can send a use to another suite.
 - `mac`: `importRaw`, `compute`; `aead`: `generate`, `importRaw`, `exportRaw`, `seal`, `open`;
   `key-wrap`: `wrap`, `unwrap`; `hash`: `digest`.
 
+AES-256-GCM takes a 12-byte nonce, as on the server (`pyca-aesgcm` refuses any other length): `seal` and
+`open` refuse a nonce of any other length, for every use, before the platform is asked. WebCrypto itself takes
+any non-empty IV and hashes one of another length into the counter, so without this a reader could open a
+value under a nonce no format of the vault writes. Every AES-GCM format the vault has written, from the first
+public release on, server and browser, legacy formats included, uses 12 bytes, so no stored value is refused.
+
 **Direction: not yet.** The browser's providers do not yet refuse a write through a use whose suite is
 `legacy-read-only`, as the server's do (section 4): the client's first-generation writers (the direct and team
 AES-KW wraps, the version-1 team private wrap, the legacy whole-file content), reachable only with the
