@@ -1,0 +1,134 @@
+"""Settings -> Activity and records: the Decoys card in the browser (static/js/settings-decoys.js).
+
+The card lists the three decoys and never shows a value: neither the page nor any answer the browser receives holds
+one, in any encoding the response filter looks for. Rotating the database's decoy asks for confirmation, then for the
+password, and the card then shows the new epoch with the earlier ones still looked for. A rotation that would make a
+fifth epoch looked for is refused after the password, and the card says why and stays as it was.
+
+The rotations change the stack's decoy for its grace period (90 days): on a stack whose decoy is already looked for at
+four epochs only the refusal can be shown, so the test needs a stack where it is not.
+"""
+import re
+
+import pytest
+from playwright.sync_api import Page, expect
+
+from _settings_ui import show_advanced
+from conftest import ENV_FILE, _read_env_file
+
+pytestmark = pytest.mark.ui
+
+DECOY_IDS = ("env-variable", "database-row", "storage-file")
+ROW = "database-row"
+MOST = 4
+
+
+def _login(page: Page, username: str, password: str):
+    page.goto("/")
+    expect(page.locator("#login-screen")).to_be_visible()
+    page.fill("#username", username)
+    page.fill("#password", password)
+    page.click("#login-form button[type=submit]")
+    expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
+
+
+def _open(page: Page):
+    page.click('.sidebar-item[data-section="settings"]')
+    expect(page.locator("#settings-section")).to_be_visible(timeout=10000)
+    page.click('#sidebar .sidebar-settings-item[data-tab="records"]')
+    show_advanced(page, "records")
+    expect(page.locator("#decoys-card")).to_be_visible()
+    expect(page.locator("#decoys-list tbody tr")).to_have_count(len(DECOY_IDS), timeout=15000)
+
+
+def _cells(page: Page):
+    """The database decoy's row: its epoch and the epochs it is looked for at, as the card shows them."""
+    row = page.locator("#decoys-list tbody tr").filter(has_text=ROW)
+    epoch = int(row.locator("td").nth(2).inner_text().strip())
+    armed = [int(e) for e in row.locator("td").nth(3).inner_text().split(",")]
+    return row, epoch, armed
+
+
+def _rotate(page: Page, password: str):
+    row = page.locator("#decoys-list tbody tr").filter(has_text=ROW)
+    row.locator("button", has_text="Rotate").click()
+    expect(page.locator("#confirm-modal")).to_have_class(re.compile(r"\bactive\b"), timeout=10000)
+    expect(page.locator("#confirm-modal-message")).to_contain_text("Start epoch")
+    page.click("#confirm-modal-confirm-btn")
+    # The server asks for the password before it rotates anything.
+    expect(page.locator("#stepup-modal.active")).to_be_visible(timeout=10000)
+    expect(page.locator("#stepup-modal-body")).to_contain_text("assword")
+    page.fill("#stepup-password-input", password)
+    page.locator("#stepup-modal-body .btn-primary").click()
+    expect(page.locator("#stepup-modal.active")).to_have_count(0, timeout=15000)
+
+
+def _no_value_matcher(secret: str, last_epoch: int):
+    """A matcher for every decoy's value at every epoch up to ``last_epoch``, in every encoding the filter knows."""
+    from app.core import tripwire_canary as canary
+    key = canary.decoy_key(secret)
+    return canary.Matcher(needle for decoy_id in DECOY_IDS for epoch in range(1, last_epoch + 1)
+                          for needle in canary.needles(decoy_id, epoch, key))
+
+
+def test_the_decoys_card_lists_rotates_after_the_password_and_refuses_a_fifth_epoch(page: Page, admin_creds):
+    secret = _read_env_file(ENV_FILE).get("ENCRYPTION_KEY", "")
+    assert secret, f"the stack's ENCRYPTION_KEY is needed to look for the decoys' values ({ENV_FILE})"
+    errors, answers = [], []
+    page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+    page.on("response", lambda answer: answers.append(answer))
+    password = admin_creds["password"]
+
+    _login(page, admin_creds["username"], password)
+    origin = re.match(r"https?://[^/]+", page.url).group(0)
+    _open(page)
+    rows = page.locator("#decoys-list tbody tr")
+    for decoy_id in DECOY_IDS:
+        expect(rows.filter(has_text=decoy_id)).to_have_count(1)
+    expect(rows.filter(has_text="env-variable")).to_contain_text("Set by the host")
+    expect(rows.filter(has_text="storage-file")).to_contain_text("Set by the host")
+    expect(page.locator("#decoys-list")).to_contain_text(f"looked for at {MOST} epochs at most")
+    row, epoch, armed = _cells(page)
+    assert armed and armed[0] == epoch, (epoch, armed)
+    if len(armed) >= MOST:
+        pytest.skip(f"the database decoy is already looked for at {MOST} epochs on this stack")
+
+    # Each rotation asks for the password, and the card then shows its new epoch with the earlier ones.
+    for _ in range(MOST - len(armed)):
+        _rotate(page, password)
+        epoch += 1
+        expect(page.locator("#toast-container .toast-success").filter(
+            has_text=f"The decoy is now at epoch {epoch}")).to_have_count(1, timeout=15000)
+        expect(row.locator("td").nth(2)).to_have_text(str(epoch), timeout=15000)
+    expect(row.locator("td").nth(3)).to_have_text(", ".join(str(e) for e in range(epoch, epoch - MOST, -1)))
+
+    # The next would make a fifth epoch looked for: refused after the password, saying when the oldest ends.
+    _rotate(page, password)
+    refusal = page.locator("#toast-container .toast-error").filter(has_text=f"already looked for at {MOST} epochs")
+    expect(refusal).to_have_count(1, timeout=15000)
+    expect(refusal).to_contain_text(f"epoch {epoch - MOST + 1}")
+    expect(refusal).to_contain_text("can be rotated again after that")
+    expect(row.locator("td").nth(2)).to_have_text(str(epoch))
+    expect(row.locator("td").nth(3)).to_have_text(", ".join(str(e) for e in range(epoch, epoch - MOST, -1)))
+
+    # No decoy value anywhere: not on the page, not in any answer the browser received from the vault.
+    found = _no_value_matcher(secret, epoch + 1)
+    assert found.scan(page.content().encode()) is None
+    assert found.scan(page.locator("body").inner_text().encode()) is None
+    read = set()
+    for answer in answers:
+        if not answer.url.startswith(origin + "/"):
+            continue
+        try:
+            body = answer.body()
+        except Exception:  # noqa: BLE001 - a redirect or an answer the browser dropped has no body
+            continue
+        assert found.scan(body) is None, answer.url
+        read.add((answer.request.method, answer.url.split("?")[0][len(origin):]))
+    assert ("GET", "/detection/decoys") in read, sorted(read)
+    assert ("POST", f"/detection/decoys/{ROW}/rotate") in read, sorted(read)
+    # The refusals the browser logs for the step-up's 403 and the last rotation's 409 are the only errors.
+    assert not [e for e in errors if not e.startswith("Failed to load resource")
+                and not (e.startswith("API Error: ") and f"already looked for at {MOST} epochs" in e)], errors
+    for error in errors:
+        assert found.scan(error.encode()) is None

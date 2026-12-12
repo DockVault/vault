@@ -1970,6 +1970,7 @@ ADMINISTRATION_PAGES = {
     "tests/test_ui_compliance_sign_out.py": "Compliance",
     "tests/test_ui_compliance_step_ups.py": "Compliance",
     "tests/test_ui_credential_requests.py": "Users, credential requests",
+    "tests/test_ui_decoys.py": "Settings, Activity and records",
     "tests/test_ui_email_actions.py": "Settings, Email",
     "tests/test_ui_email_load_from.py": "Settings, Email",
     "tests/test_ui_email_templates.py": "Settings, Email",
