@@ -41,6 +41,7 @@ The deletions run as processes of their own, as web workers would (one, a statem
 own); the steps run here.
 tests/test_deleting_a_case_auditor.py, tests/test_cases.py and tests/test_legal_holds.py cover the rest offline.
 """
+import itertools
 import json
 import os
 import secrets
@@ -65,7 +66,7 @@ from _bare_api_env import set_bare_api_env
 set_bare_api_env()
 
 from _throwaway_pg import reclaim_stale  # noqa: E402
-from app.core import host_accounts, legal_holds  # noqa: E402
+from app.core import case_numbers, host_accounts, legal_holds  # noqa: E402
 from app.core import models as m  # noqa: E402
 
 pytestmark = pytest.mark.unit
@@ -76,6 +77,25 @@ _PG_PW = secrets.token_hex(16)
 TURN_CLASS, TURN_KEY = legal_holds.HOLD_TURN
 NOW = datetime(2026, 12, 8, 9, 0)
 _REQUEST = SimpleNamespace(headers={}, client=None)
+# The numbers of the cases written here by hand: one each, never repeated in a run (the module's database is shared by
+# all its tests), and from 9001 up, clear of the numbers a hold placed here is given (from 0001, in order).
+_HAND_NUMBERS = itertools.count(9001)
+
+
+def _case_number():
+    """A case number, in the format approvals give, that no other case of this run has."""
+    return case_numbers.format_number(NOW.year, next(_HAND_NUMBERS))
+
+
+def test_the_case_numbers_written_here_never_repeat_and_stay_clear_of_the_ones_holds_are_given():
+    """No database needed. Far more numbers than a run writes, each in the format approvals give (the column is
+    unique, String(20)), none twice, none from the range a hold placed here is given."""
+    drawn = [_case_number() for _ in range(300)]
+    assert len(set(drawn)) == len(drawn)
+    for number in drawn:
+        prefix, year, serial = number.split("-")
+        assert (prefix, year) == (case_numbers.PREFIX, str(NOW.year)) and len(number) <= 20, number
+        assert serial.isdigit() and len(serial) >= 4 and int(serial) > 9000, number
 
 
 @pytest.fixture(scope="module")
@@ -219,7 +239,7 @@ def _open_a_case(db, ids, how):
     "auditor", with the deleted person as its auditor, or "named", naming them (bea audits it). Not committed."""
     legal_holds.take_turn(db, shared=False)
     auditor = ids["cy"] if how == "auditor" else ids["bea"]
-    case = m.ComplianceCase(id=uuid.uuid4(), number="C-2026-0%03d" % secrets.randbelow(1000), status="active",
+    case = m.ComplianceCase(id=uuid.uuid4(), number=_case_number(), status="active",
                             purpose="litigation_hold", legal_basis="legal_obligation", justification_enc="sealed",
                             owner_note_enc="sealed", auditor_id=auditor, auditor_username="whoever",
                             requested_at=NOW, created_at=NOW, updated_at=NOW)
@@ -605,7 +625,7 @@ def _a_hold(url, ids, *, released: bool):
     ``released`` confirmed by root and released a day later, its purge ten days after that. Its id."""
     db = sessionmaker(bind=create_engine(url))()
     try:
-        case = m.ComplianceCase(id=uuid.uuid4(), number="C-2026-1%03d" % secrets.randbelow(1000), status="hold_only",
+        case = m.ComplianceCase(id=uuid.uuid4(), number=_case_number(), status="hold_only",
                                 purpose="litigation_hold", legal_basis="legal_obligation", justification_enc="sealed",
                                 owner_note_enc="sealed", auditor_id=ids["ann"], auditor_username="ann",
                                 requested_at=NOW, hold_requested=True, access_days=0, created_at=NOW, updated_at=NOW)
@@ -811,7 +831,7 @@ def _a_row_naming_bea(url, ids, how):
         if how == "revoke":
             db.commit()
             return grant.id, None
-        case = m.ComplianceCase(id=uuid.uuid4(), number="C-2026-2%03d" % secrets.randbelow(1000), status="active",
+        case = m.ComplianceCase(id=uuid.uuid4(), number=_case_number(), status="active",
                                 purpose="litigation_hold", legal_basis="legal_obligation", justification_enc="sealed",
                                 owner_note_enc="sealed", auditor_id=ids["ann"], auditor_username="ann",
                                 grant_id=grant.id, requested_at=NOW - timedelta(days=2), hold_requested=False,
