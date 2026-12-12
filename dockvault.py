@@ -47,7 +47,7 @@ MENU = [
     ("stop",    "Stop - stop the deployment, KEEP containers (faster restart; secrets remain until 'down')"),
     ("down",    "Down - stop + REMOVE containers (clears secrets from Docker; confirms first; data kept)"),
     ("restart", "Restart - stop then start (health-checked)"),
-    ("status",  "Status - containers, health, ports, lock state, web TLS key exchange"),
+    ("status",  "Status - containers, health, ports, lock state, HTTPS key exchange"),
     ("lock",    "Lock - seal .env into an encrypted .env.enc"),
     ("unlock",  "Unlock - open .env.enc back into .env"),
     ("change-passphrase", "Change passphrase - re-key .env.enc (recovery key unchanged)"),

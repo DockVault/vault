@@ -72,6 +72,14 @@ def test_a_classical_group_on_an_old_openssl_asks_for_a_newer_image():
     assert "older than 3.5" in said and "python dockvault.py update" in said and "narrows" not in said
 
 
+def test_the_menu_names_the_line_status_prints():
+    label = dict(dv.MENU)["status"]
+    assert label.endswith(", HTTPS key exchange"), label
+    assert "TLS key exchange" not in label, label
+    for answer in (None, HYBRID, dict(HYBRID, group="x25519", group_id=0x001D, hybrid=False)):
+        assert dv.describe_web_tls(answer)[0][0].startswith("HTTPS key exchange: "), answer
+
+
 def test_plain_http_says_the_proxy_decides():
     answer = {"ok": True, "answer": "http", "serves_tls": False, "trusted_proxies": True}
     said = _said(answer)
