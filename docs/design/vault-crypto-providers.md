@@ -91,6 +91,14 @@ one, if there is one, the **shadow**:
 A reserved suite is refused: nothing implements it. What comes back is bound to the suite or algorithm
 and takes the provider method's arguments less that one.
 
+**Direction.** Every operation either writes (makes something new under the suite) or reads. The writes are:
+`keygen` and `encapsulate` of a KEM, `seal` of a wrap, and `seal` of an AEAD; everything else reads. A write is
+refused with `UnsupportedSuite`, before any provider runs, when the suite asked for, or for a KEM the key suite
+it resolves to, has a status under which this build writes nothing: `legacy-read-only` or `disabled` (the
+registry's section 5). Reading under those suites goes on as before: a stored object is never made unreadable by
+a status. What comes back from `aead_for`, `kdf_for` and `mac_for` keeps the suite it was asked for, so the
+same algorithm is written under one suite and only read under another.
+
 `PROVIDERS` in `app/core/crypto_providers/__init__.py` is the set this build uses: one pyca provider in
 each family and no shadow.
 
@@ -280,6 +288,13 @@ algorithms is frozen: nothing on the page can send a use to another suite.
 - `kdf`: `derive` to bytes and `deriveKey` to a key, for HKDF-SHA256 and PBKDF2-HMAC-SHA256;
 - `mac`: `importRaw`, `compute`; `aead`: `generate`, `importRaw`, `exportRaw`, `seal`, `open`;
   `key-wrap`: `wrap`, `unwrap`; `hash`: `digest`.
+
+**Direction: not yet.** The browser's providers do not yet refuse a write through a use whose suite is
+`legacy-read-only`, as the server's do (section 4): the client's first-generation writers (the direct and team
+AES-KW wraps, the version-1 team private wrap, the legacy whole-file content), reachable only with the
+version-2 writer switches off, still write through their legacy uses, and the tests make their legacy inputs
+with those writers. The refusal comes with a change that takes those writers out of the client and gives the
+tests a writer of their own.
 
 Keys cross this interface as the platform's key handles, never as bytes, and every handle keeps the
 extractability and usages its caller asked for. Nothing here is random by choice: the page's one
