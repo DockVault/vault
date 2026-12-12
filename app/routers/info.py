@@ -111,6 +111,7 @@ async def get_features():
     - Trial period settings
     - API access
     - SFTP server status
+    - Whether temporary credentials are offered
     - SSO support
 
     Operational capability flags (not branding chrome) — read from the process-level
@@ -136,6 +137,9 @@ async def get_features():
         "services": {
             "api_enabled": branding.enable_api,
             "sftp_enabled": branding.enable_sftp and not deployment_profile.sftp_closed(),
+            # Whether this deployment makes temporary credentials: the decision the routes that make one refuse
+            # by. Not sftp_enabled: a standard deployment without SFTP still makes them (they sign in to the web).
+            "temp_credentials": deployment_profile.temporary_credentials_offered(),
         },
     }
 

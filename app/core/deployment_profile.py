@@ -183,6 +183,15 @@ def sftp_closed(settings=None) -> bool:
     return is_personal(settings)
 
 
+def temporary_credentials_offered(settings=None) -> bool:
+    """Whether this deployment offers temporary credentials at all. Not under the personal profile, which offers no
+    SFTP and lets no temporary credential sign in to the web app either. A standard deployment offers them whether
+    or not it runs SFTP: a temporary credential also signs in to the web app. The one decision: the routes that make
+    one refuse by it (NO_TEMPORARY_CREDENTIALS), and GET /features reports it (services.temp_credentials), so the
+    web app offers what the server makes."""
+    return not sftp_closed(settings)
+
+
 def _explicit(candidate, field: str) -> bool:
     """Whether the .env (or the environment) sets ``field``: pydantic counts what a source gave it, and the
     environment says so for a namespace that is no settings object. An empty line is no value."""

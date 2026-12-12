@@ -10178,9 +10178,10 @@ async def create_temp_credentials(
     override the configured default lifetime. When omitted, the server defaults
     are used.
     """
-    # A personal deployment offers no SFTP, and a temporary credential is one (app/core/deployment_profile.py).
+    # The one decision whether this deployment offers temporary credentials, which GET /features reports too
+    # (app/core/deployment_profile.py: temporary_credentials_offered).
     from app.core import deployment_profile
-    if deployment_profile.sftp_closed():
+    if not deployment_profile.temporary_credentials_offered():
         raise HTTPException(status_code=403, detail=deployment_profile.NO_TEMPORARY_CREDENTIALS)
     auth_service = AuthService(db)
     audit_logger = AuditLogger(db)

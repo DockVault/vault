@@ -1045,10 +1045,10 @@ class AuthService:
         Returns:
             Dictionary with temporary credentials information
         """
-        # A deployment that offers no SFTP makes no temporary credential, through any route
-        # (app/core/deployment_profile.py).
+        # A deployment that offers no temporary credentials makes none, through any route
+        # (app/core/deployment_profile.py: temporary_credentials_offered).
         from app.core import deployment_profile
-        if deployment_profile.sftp_closed():
+        if not deployment_profile.temporary_credentials_offered():
             raise HTTPException(status_code=403, detail=deployment_profile.NO_TEMPORARY_CREDENTIALS)
         from app.services import sso_freshness
         lapse = sso_freshness.lapsed(self.db, user_id)
