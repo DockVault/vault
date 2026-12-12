@@ -30,20 +30,25 @@ DEK-only rotation is accepted instead. The removed member's retained team privat
 the new DEK. Revocation reports success and does nothing.
 
 So the widening has to land **before** any writer exists, not alongside it. This module is
-that widening: membership tests, not equality tests, over a vocabulary declared once.
+that widening: membership tests, not equality tests, over a vocabulary declared once. The
+vocabulary is declared in the suite registry, `docs/crypto-suites.json`, and this module is its
+view for the three kinds of wrap the server files: a set is every label of the registry kind
+`wrap-direct`, `wrap-teampriv` or `wrap-index`, and nothing else.
 
 **The canonical constants are what we WRITE; the sets are what we ACCEPT.** New rows are now
 written with the generation-2 labels, in lockstep with the browser's v2 wrap writer; the sets
-still accept every generation, so rows written by older builds keep reading. This is the one
-place that decides the written label, so the writer flip could not be done here and forgotten
-somewhere else -- and it is paired with the client flag by a test that fails if the two disagree.
+still accept every generation, so rows written by older builds keep reading. The written label of
+each kind is the label of that kind's one `preferred` suite in the registry, so the writer flip
+could not be made in one place and forgotten in another -- and it is paired with the client flag by
+a test that fails if the two disagree. A registry with no such suite, or two, stops the import.
 
 **Registering a label into the prune is a claim about epochs, not just a name.** The stale-key
-prune compares `key_version` against a floor chosen per kind. Adding a label to one of these sets
-therefore asserts that rows carrying it sit on that kind's epoch axis and may be *deleted* by that
-kind's floor. That is a stronger statement than "this reader should accept it", and it is why the
-v2 labels are declared here rather than being invented at the call site: a future generation that
-changes the versioning scheme must revisit these sets before it ships a writer, not after.
+prune compares `key_version` against a floor chosen per kind. Giving a registry suite of one of
+these kinds a label therefore asserts that rows carrying it sit on that kind's epoch axis and may
+be *deleted* by that kind's floor. That is a stronger statement than "this reader should accept
+it", and it is why the v2 labels are declared in the registry rather than being invented at the
+call site: a future generation that changes the versioning scheme must revisit these kinds before
+it ships a writer, not after.
 
 **On the model's column default.** `VaultMemberKey.wrapping_algorithm` defaults to
 `'ECDH-AES-256-GCM'`. That default is not hypothetical — rows written before the labels became
@@ -58,32 +63,76 @@ against it. Omission is guarded where it happens instead: a test asserts every c
 `VaultMemberKey` passes the field explicitly.
 """
 
-# --- generation 1: shipped, and what every current row carries -------------------------------
-DIRECT_DEK_ALGO_V1 = 'ECDH-P384-AES-KW'
-TEAMPRIV_ALGO_V1 = 'ECDH-P384-AES-GCM-TEAMPRIV'
+from app.core.crypto_suites import REGISTRY as _REGISTRY
 
-# Rows predating the explicit labels carry the model's column default. They are direct-DEK
-# wraps in direct vaults -- the read path at `get_vault_keys` skips the algorithm filter
-# precisely so it does not exclude them. Classifying them is what keeps the prune's
-# unclassified tripwire silent on an ordinary old deployment.
-DIRECT_DEK_ALGO_LEGACY = 'ECDH-AES-256-GCM'
+# The registry kinds this module serves.
+_DIRECT_KIND = 'wrap-direct'
+_TEAMPRIV_KIND = 'wrap-teampriv'
+_NAME_INDEX_KIND = 'wrap-index'
 
-# --- generation 2: the v2 envelope grammar, and now the labels we write ----------------------
-# Declared here ahead of the writer, and now selected as the canonical write labels below. The
-# queries accept these alongside generation 1, because the failure mode of a late widening is silent.
-DIRECT_DEK_ALGO_V2 = 'ECDH-P384-AES-GCM-DIRECT-V2'
-TEAMPRIV_ALGO_V2 = 'ECDH-P384-AES-GCM-TEAMPRIV-V2'
-# The name-index key has only ever been wrapped by the v2 writer (the table and the wrap shipped in
-# the same release), so it has one generation and no legacy label of its own. Rows written before
-# this label existed carry the column default -- a member-key label that was never true of them --
-# and a marker-guarded boot migration relabels them (app/core/name_index_label_migration.py).
-NAME_INDEX_ALGO_V2 = 'ECDH-P384-AES-GCM-NAMEIDX-V2'
 
-# --- what we accept --------------------------------------------------------------------------
-DIRECT_DEK_ALGOS = frozenset({DIRECT_DEK_ALGO_LEGACY, DIRECT_DEK_ALGO_V1, DIRECT_DEK_ALGO_V2})
-TEAMPRIV_ALGOS = frozenset({TEAMPRIV_ALGO_V1, TEAMPRIV_ALGO_V2})
-NAME_INDEX_ALGOS = frozenset({NAME_INDEX_ALGO_V2})
-ALL_KNOWN_ALGOS = DIRECT_DEK_ALGOS | TEAMPRIV_ALGOS | NAME_INDEX_ALGOS
+def _label_of(registry, name):
+    """The label of the registry suite `name`. A suite renamed or without a label stops the import."""
+    label = registry.by_name(name).label
+    if label is None:
+        raise RuntimeError(f"the registry suite {name} has no label")
+    return label
+
+
+def _written_label(registry, kind):
+    """The label of the one `preferred` suite of `kind`: what this build stamps on a new row."""
+    preferred = registry.preferred(kind)
+    if len(preferred) != 1 or preferred[0].label is None:
+        raise RuntimeError(f"the registry has no single preferred {kind} suite with a label")
+    return preferred[0].label
+
+
+def _vocabulary(registry):
+    """Every constant this module exports, read from `registry`."""
+    v = {
+        # --- generation 1: shipped, and still readable ----------------------------------------
+        'DIRECT_DEK_ALGO_V1': _label_of(registry, 'dv-wrap-direct-p384-aeskw-v1'),
+        'TEAMPRIV_ALGO_V1': _label_of(registry, 'dv-wrap-teampriv-p384-gcm-v1'),
+        # Rows predating the explicit labels carry the model's column default. They are direct-DEK
+        # wraps in direct vaults -- the read path at `get_vault_keys` skips the algorithm filter
+        # precisely so it does not exclude them. Classifying them is what keeps the prune's
+        # unclassified tripwire silent on an ordinary old deployment.
+        'DIRECT_DEK_ALGO_LEGACY': _label_of(registry, 'dv-wrap-direct-default-label'),
+        # --- generation 2: the v2 envelope grammar, and now the labels we write ----------------
+        'DIRECT_DEK_ALGO_V2': _label_of(registry, 'dv-wrap-direct-p384-gcm-v2'),
+        'TEAMPRIV_ALGO_V2': _label_of(registry, 'dv-wrap-teampriv-p384-gcm-v2'),
+        # The name-index key has only ever been wrapped by the v2 writer (the table and the wrap
+        # shipped in the same release), so it has one generation and no legacy label of its own.
+        # Rows written before this label existed carry the column default -- a member-key label that
+        # was never true of them -- and a marker-guarded boot migration relabels them
+        # (app/core/name_index_label_migration.py).
+        'NAME_INDEX_ALGO_V2': _label_of(registry, 'dv-wrap-index-p384-gcm-v2'),
+        # --- what we accept: every label of the kind, each generation alike ---------------------
+        'DIRECT_DEK_ALGOS': registry.labels(_DIRECT_KIND),
+        'TEAMPRIV_ALGOS': registry.labels(_TEAMPRIV_KIND),
+        'NAME_INDEX_ALGOS': registry.labels(_NAME_INDEX_KIND),
+        # --- what we write -------------------------------------------------------------------
+        'DIRECT_DEK_ALGO': _written_label(registry, _DIRECT_KIND),
+        'TEAMPRIV_ALGO': _written_label(registry, _TEAMPRIV_KIND),
+        'NAME_INDEX_ALGO': _written_label(registry, _NAME_INDEX_KIND),
+    }
+    v['ALL_KNOWN_ALGOS'] = v['DIRECT_DEK_ALGOS'] | v['TEAMPRIV_ALGOS'] | v['NAME_INDEX_ALGOS']
+    return v
+
+
+_VOCABULARY = _vocabulary(_REGISTRY)
+
+DIRECT_DEK_ALGO_V1 = _VOCABULARY['DIRECT_DEK_ALGO_V1']
+TEAMPRIV_ALGO_V1 = _VOCABULARY['TEAMPRIV_ALGO_V1']
+DIRECT_DEK_ALGO_LEGACY = _VOCABULARY['DIRECT_DEK_ALGO_LEGACY']
+DIRECT_DEK_ALGO_V2 = _VOCABULARY['DIRECT_DEK_ALGO_V2']
+TEAMPRIV_ALGO_V2 = _VOCABULARY['TEAMPRIV_ALGO_V2']
+NAME_INDEX_ALGO_V2 = _VOCABULARY['NAME_INDEX_ALGO_V2']
+
+DIRECT_DEK_ALGOS = _VOCABULARY['DIRECT_DEK_ALGOS']
+TEAMPRIV_ALGOS = _VOCABULARY['TEAMPRIV_ALGOS']
+NAME_INDEX_ALGOS = _VOCABULARY['NAME_INDEX_ALGOS']
+ALL_KNOWN_ALGOS = _VOCABULARY['ALL_KNOWN_ALGOS']
 
 # No two kinds may share a label; if they did, one filter would match another's rows -- the prune
 # would apply the wrong epoch floor to them, or sweep up index rows that have no epoch at all.
@@ -91,10 +140,9 @@ assert not (DIRECT_DEK_ALGOS & TEAMPRIV_ALGOS), "a label cannot name both kinds 
 assert not (NAME_INDEX_ALGOS & (DIRECT_DEK_ALGOS | TEAMPRIV_ALGOS)), \
     "a name-index label cannot name a member-key wrap"
 
-# --- what we write ----------------------------------------------------------------------------
-DIRECT_DEK_ALGO = DIRECT_DEK_ALGO_V2
-TEAMPRIV_ALGO = TEAMPRIV_ALGO_V2
-NAME_INDEX_ALGO = NAME_INDEX_ALGO_V2
+DIRECT_DEK_ALGO = _VOCABULARY['DIRECT_DEK_ALGO']
+TEAMPRIV_ALGO = _VOCABULARY['TEAMPRIV_ALGO']
+NAME_INDEX_ALGO = _VOCABULARY['NAME_INDEX_ALGO']
 
 
 def is_direct_dek(label) -> bool:

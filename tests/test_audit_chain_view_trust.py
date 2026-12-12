@@ -571,7 +571,7 @@ def test_a_change_judged_while_a_check_clears_the_view_is_refused_as_not_known(e
 def _route(env):
     """The managed-settings routes, the step-up passed."""
     from app.api import managed_settings_router as routes
-    env.monkeypatch.setattr(routes, "_step_up", lambda db, user, request: None)
+    env.monkeypatch.setattr(routes, "_step_up", lambda spec, db, user, request: None)
     return routes
 
 

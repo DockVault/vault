@@ -76,7 +76,7 @@ _PLACEHOLDER = re.compile(r"^erased-[0-9a-f]{8}$")
 _UNREADABLE = object()
 
 registry.register(registry.SettingSpec(
-    level=registry.ADVANCED, since="0.34.0",
+    level=registry.ADVANCED, since="0.34.0", step_up=registry.MANAGED_STEP_UP,
     key=FULL_DAYS_KEY, kind="int", default=0, env="audit_ip_full_days", minimum=1, maximum=36500, unlimited=0,
     reduction=registry.LOWER, group="audit_retention", unit="days",
     label="Keep full addresses in audit rows for",

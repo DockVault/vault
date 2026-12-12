@@ -88,7 +88,11 @@ that snapshot, so the copy would have replaced the file with an older one, undoi
 scanner noticing (a scanner reads the Python version, not the file). The copy was retired with the
 move to 3.14.8. A future patch to the standard library must check the base image's own file hash
 before it overwrites anything, so that a base which has moved on fails the build instead of being
-undone. The Docker build removes pip after the locked dependency installation.
+undone. The Docker build removes pip after the locked dependency installation. The image starts and
+reports its health without a shell: its entrypoint, its default command and its health check are
+Python programs, declared in exec form. `tests/test_image_contract.py` holds both, in the Dockerfile
+and in the running image: no shell form, nothing that puts pip back, no pip in the image, and nothing
+there that the build removes.
 
 No SQLite in the image. The vault keeps its data in PostgreSQL, and nothing that runs in the image
 (the application, its locked dependencies, the commands `dockvault.py` runs in the container) imports

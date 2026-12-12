@@ -1132,7 +1132,8 @@ The [hardening guide](docs/guides/hardening.md#sign-in-passkeys-and-single-sign-
   SFTP uses SSH host keys, and agrees its session keys with the hybrid post-quantum exchange
   `mlkem768x25519-sha256` (ML-KEM-768 with X25519) whenever the client lists it first (the client's order
   decides, and OpenSSH 9.9 and later list it first). That is `SFTP_KEX_POLICY=default`;
-  `SFTP_KEX_POLICY=pq-required` refuses clients that do not offer it (see `.env.example`).
+  `SFTP_KEX_POLICY=pq-required` refuses clients that do not offer it (see `.env.example`). The vault's own
+  HTTPS uses a post-quantum key exchange with current browsers (below).
 - **Container hardening:** runs as a non-root user on a read-only root filesystem with no
   new privileges; login throttling and account lockout are built in.
 - **Administration:** `ADMIN_SURFACE=on_demand` keeps it off the web address; it opens from the server for a set
@@ -1141,6 +1142,42 @@ The [hardening guide](docs/guides/hardening.md#sign-in-passkeys-and-single-sign-
 - **Secrets:** all keys and passwords come from `.env`. Use fresh encryption/JWT keys per deployment.
 - **What the operator can do outside the app**, what stays the operator's to do, and how compliance access is run
   safely: the [hardening guide](docs/guides/hardening.md).
+
+### Post-quantum key exchange
+
+When the vault serves HTTPS itself (`API_USE_HTTPS=true`, which `dockvault.py setup` and
+`deploy/docker-compose.secure.yml` use), a current browser and the vault agree on their session keys
+with **X25519MLKEM768**, a post-quantum hybrid key exchange: ML-KEM-768 combined with X25519
+(RFC 10024). Traffic recorded today cannot be decrypted later by breaking X25519 alone, which is what a
+future quantum computer is expected to do. The vault sets no key exchange group, curve or cipher of its
+own; the image's OpenSSL (3.5 or later) prefers the hybrid by default, and current Chrome, Edge and
+Firefox, and Apple's iOS, iPadOS and macOS 26, offer it. A client that does not offer it still connects
+with a classical key exchange, as does any TLS 1.2 client. The certificate stays classical: it proves
+the server's identity while the connection is made, and a recording cannot be used to forge it later.
+
+**Behind a reverse proxy**, where the vault serves plain HTTP and the proxy terminates HTTPS, the proxy
+chooses the key exchange, not the vault: what browsers get depends on the proxy and its TLS library.
+
+To check:
+
+- `python dockvault.py status` asks the running web container which group a default client negotiates
+  (X25519MLKEM768 is the hybrid), or says that the vault serves plain HTTP behind a proxy.
+- From any machine with OpenSSL 3.5 or later, against the vault or the proxy in front of it:
+
+  ```bash
+  openssl s_client -connect vault.example.com:443 -groups X25519MLKEM768 </dev/null 2>/dev/null | grep 'Negotiated TLS1.3 group'
+  ```
+
+  `Negotiated TLS1.3 group: X25519MLKEM768` means the server offers the hybrid; no output (the handshake
+  failed) means it does not.
+- In Chrome or Edge, the Security panel of the developer tools names the key exchange of the page's
+  connection.
+
+**What stays classical.** The key exchange protects traffic, not stored data. The keys of zero-knowledge
+vaults are still wrapped with ECDH on P-384, so a copy of the database or of a backup taken today could be
+opened by whoever keeps it and can later break P-384, as a large enough quantum computer is expected to
+do. Keep such copies few and encrypted. [`.github/SECURITY.md`](.github/SECURITY.md), "Post-quantum
+protection", says what this release protects and what it does not.
 
 ## Production checklist
 

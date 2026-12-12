@@ -746,7 +746,8 @@ def test_the_running_version_is_read_from_a_real_container():
     if reachable.returncode != 0:
         pytest.skip(f"cannot reach {container}: {(reachable.stderr or '').strip()[:200]}")
 
-    probe = sp.run(["docker", "exec", container, "cat", "/app/VERSION"],
+    # The tool's own read: the image's Python, given its code inline.
+    probe = sp.run(["docker", "exec", container, *dv.FILE_READ, "/app/VERSION"],
                    capture_output=True, text=True, timeout=60)
     skip_if_container_absent(probe, container)
     assert probe.returncode == 0, (

@@ -448,6 +448,9 @@ def test_the_key_check_and_lineage_tag_bind_what_they_claim():
 
 # ---------------------------------------------------------------------------- the strict decrypt
 
+ROW = "00000000-0000-4000-8000-000000000008"   # a challenge's id: the row its sealed key is bound to
+
+
 @pytest.fixture
 def fernet_key(monkeypatch):
     key = Fernet.generate_key().decode()
@@ -459,15 +462,16 @@ def test_the_strict_decrypt_opens_only_what_this_deployment_sealed(fernet_key):
     pem = "-----BEGIN PRIVATE KEY-----\nMIG2...\n-----END PRIVATE KEY-----\n"
     sealed = security.encrypt_secret(pem)
     assert "BEGIN" not in sealed
-    assert security.decrypt_secret_strict(sealed) == pem
+    proof = security.SecretPurpose.KEY_PROOF_CHALLENGE_KEY
+    assert security.decrypt_secret_strict(sealed, proof, row=ROW) == pem
     for planted in (pem, "", None, "not-a-token", "gAAAAAB" + "A" * 80):
         with pytest.raises(ValueError):
-            security.decrypt_secret_strict(planted)
+            security.decrypt_secret_strict(planted, proof, row=ROW)
     other = Fernet(Fernet.generate_key()).encrypt(pem.encode()).decode()
     with pytest.raises(ValueError):
-        security.decrypt_secret_strict(other)
+        security.decrypt_secret_strict(other, proof, row=ROW)
     # The lenient decrypt keeps its back-compat behaviour for stored credentials.
-    assert security.decrypt_secret(pem) == pem
+    assert security.decrypt_secret(pem, proof, row=ROW) == pem
 
 
 # ----------------------------------------------------------------------------- the browser module
@@ -611,10 +615,13 @@ def test_a_sealed_key_fails_closed_with_the_code_for_each_fault():
   res.check_hmac = await code(() => lib.dekCheck(hmacKey, s.vault_id, 1));
   realLog(JSON.stringify(res));
 """)
+    # A version above 2 is a key check a newer version wrote, not a malformed one: this build cannot read
+    # it, and nothing is wrong with it (the client crypto failure contract, amended 2026-11-25).
     assert out == {
         "wrong_dek": "WRAP_FAILED", "other_vault": "WRAP_FAILED", "other_epoch": "WRAP_FAILED",
         "other_public_key": "WRAP_FAILED", "flipped_tag": "WRAP_FAILED",
-        "magic": "WRAP_INVALID", "version": "WRAP_INVALID", "purpose": "WRAP_INVALID", "reserved": "WRAP_INVALID",
+        "magic": "WRAP_INVALID", "version": "WRAP_UNSUPPORTED", "purpose": "WRAP_INVALID",
+        "reserved": "WRAP_INVALID",
         "too_short": "WRAP_INVALID", "too_long": "WRAP_INVALID", "not_base64": "WRAP_INVALID",
         "bad_public_key": "WRAP_INVALID", "mismatched_private_half": "KEY_MISMATCH",
         "aes128_dek": "INVALID_INPUT", "hmac_dek": "INVALID_INPUT", "seal_aes128": "INVALID_INPUT",

@@ -45,7 +45,7 @@ MENU = [
     ("stop",    "Stop - stop the deployment, KEEP containers (faster restart; secrets remain until 'down')"),
     ("down",    "Down - stop + REMOVE containers (clears secrets from Docker; confirms first; data kept)"),
     ("restart", "Restart - stop then start (health-checked)"),
-    ("status",  "Status - containers, health, ports, lock state"),
+    ("status",  "Status - containers, health, ports, lock state, web TLS key exchange"),
     ("lock",    "Lock - seal .env into an encrypted .env.enc"),
     ("unlock",  "Unlock - open .env.enc back into .env"),
     ("change-passphrase", "Change passphrase - re-key .env.enc (recovery key unchanged)"),
@@ -6229,6 +6229,78 @@ def second_factor_text(account):
     return "set up (%s)" % " and ".join(held) if held else "not set up"
 
 
+# --- reads inside the web container: its own Python, never a shell tool ------------------------------------
+# Each read runs the image's Python with its code given inline, so a running image older than this tool answers as a
+# new one does (no module has to be in it), and the image needs no shell, `cat` or `df` for it. Each takes the path
+# it reads as its one argument.
+FILE_READ = ("python", "-B", "-c", "import sys;sys.stdout.buffer.write(open(sys.argv[1],'rb').read())")
+# The 1024-blocks, Used and Available counts `df -kP` prints, from os.statvfs the way the image's df (busybox)
+# computes them: a count of fragments times the fragment size, rounded to the nearest KiB.
+VOLUME_SPACE_READ = ("python", "-B", "-c",
+                     "import os,sys;s=os.statvfs(sys.argv[1]);f=s.f_frsize or s.f_bsize;"
+                     "print(*((n*f+512)//1024 for n in (s.f_blocks,s.f_blocks-s.f_bfree,s.f_bavail)))")
+
+
+def parse_volume_space(text):
+    """(used, available, total) bytes from what VOLUME_SPACE_READ printed: the 1024-blocks, Used and Available counts
+    of `df -kP`, in that order, on its last line. None when that line is not three counts. Pure."""
+    lines = [line for line in (text or "").splitlines() if line.strip()]
+    counts = lines[-1].split() if lines else []
+    if len(counts) != 3 or not all(re.fullmatch(r"[0-9]+", count) for count in counts):
+        return None
+    total, used, available = (int(count) * 1024 for count in counts)
+    return (used, available, total)
+
+
+# --- web TLS: the key exchange the vault's own HTTPS negotiates --------------------------------------------
+WEB_TLS_PROBE = ("python", "-B", "-m", "app.core.tls_probe")
+
+
+def describe_web_tls(answer):
+    """What `status` says about the web server's TLS, as (sentence, colour) pairs, from the JSON that
+    app.core.tls_probe printed inside the web container (None when it printed none).
+
+    The probe's client is the image's own OpenSSL with its defaults, which since OpenSSL 3.5 offers the
+    post-quantum hybrid X25519MLKEM768 first, as current browsers do; so the group it gets is the one a
+    current browser gets from the vault itself. Behind a reverse proxy the browser talks to the proxy,
+    and the proxy decides."""
+    if answer is None:
+        return [("Web TLS: not checked. The web container is not running, or its image is older than "
+                 "this check.", "grey")]
+    if not answer.get("ok"):
+        return [("Web TLS: the check could not reach the web server: %s."
+                 % server_text(answer.get("error"), "no reason given"), "yellow")]
+    if answer.get("serves_tls") is False:
+        return [("Web TLS: the vault serves plain HTTP on its port (API_USE_HTTPS is off), so HTTPS ends at "
+                 "the reverse proxy in front of it, and that proxy decides the key exchange. README.md, "
+                 "'Post-quantum key exchange', says how to check it.", "cyan")]
+    if answer.get("answer") != "tls":
+        return [("Web TLS: the web server's answer to a TLS client could not be read (%s)."
+                 % server_text(answer.get("answer"), "no answer"), "yellow")]
+    group = server_text(answer.get("group"), "no named group")
+    version = server_text(answer.get("tls_version"), "an unknown version")
+    client = server_text(answer.get("client_openssl"), "the image's OpenSSL")
+    if answer.get("hybrid"):
+        lines = [("Web TLS: the vault serves HTTPS itself, and a default client negotiates %s over %s: a "
+                  "post-quantum hybrid key exchange (checked inside the web container with %s)."
+                  % (group, version, client), "green")]
+    else:
+        lines = [("Web TLS: the vault serves HTTPS itself, and a default client negotiates %s over %s: a "
+                  "classical key exchange, so traffic recorded now could be decrypted by a future quantum "
+                  "computer (checked inside the web container with %s)." % (group, version, client), "yellow")]
+        found = re.search(r"OpenSSL (\d+)\.(\d+)", client)
+        if found and (int(found.group(1)), int(found.group(2))) < (3, 5):
+            lines.append(("The image's OpenSSL is older than 3.5, the first with the post-quantum groups: "
+                          "update the image (python dockvault.py update).", "yellow"))
+        else:
+            lines.append(("This OpenSSL offers X25519MLKEM768 by default, so something given to this "
+                          "deployment narrows the groups, such as an OpenSSL configuration file.", "yellow"))
+    if answer.get("trusted_proxies"):
+        lines.append(("TRUSTED_PROXIES is set: browsers that reach the vault through that proxy negotiate "
+                      "with the proxy, and the proxy decides.", "cyan"))
+    return lines
+
+
 # --- cases (compliance access, from the host) ------------------------------------------------------
 CASE_ACTIONS = (
     ("list", "List the auditor rights and the cases that are open"),
@@ -7023,10 +7095,24 @@ class DockVault:
                        "built or taken down." % (command, version, running, source, version.lstrip("vV"), version))
 
     def status(self, args=None):
-        """Show credential lock state + container/health/port status (read-only)."""
-        self._print_status(self._load_env().get("COMPOSE_PROFILES", "combined"))
+        """Show credential lock state + container/health/port status, and the key exchange a default
+        client negotiates with the web server's own HTTPS (read-only)."""
+        profiles = self._load_env().get("COMPOSE_PROFILES", "combined")
+        if self._print_status(profiles):
+            self._print_web_tls(profiles)
+
+    def _print_web_tls(self, profiles):
+        """Ask app.core.tls_probe in the running web container which key exchange a default client gets from the
+        vault's own HTTPS, or whether the vault serves plain HTTP behind a proxy (describe_web_tls words it)."""
+        try:
+            r = self._run_dc("exec", "-T", self._web_service(profiles), *WEB_TLS_PROBE, timeout=60)
+        except (OSError, subprocess.SubprocessError):
+            r = None
+        for text, colour in describe_web_tls(parse_operator_answer(getattr(r, "stdout", ""))):
+            print(self.pal.paint("  " + text, colour))
 
     def _print_status(self, profiles):
+        """Print the lock state and the deployment's containers; True when the containers were listed."""
         pal = self.pal
         if self._is_locked():
             print(pal.paint("  Credentials: LOCKED (.env.enc present; run 'unlock' to open)", "yellow"))
@@ -7087,6 +7173,8 @@ class DockVault:
             self._run_dc("ps", capture=False, timeout=30)
         except (OSError, subprocess.SubprocessError):
             print(pal.paint("  (could not list containers)", "yellow"))
+            return False
+        return True
 
     def _print_sign_in_lines(self, env):
         """What `status` says about signing in at this deployment, and a healthy update says after it: only the lines
@@ -10362,7 +10450,7 @@ class DockVault:
         """
         service = self._web_service(profiles or self._load_env().get("COMPOSE_PROFILES", "combined"))
         try:
-            out = subprocess.run(["docker", "exec", service, "cat", "/app/VERSION"],
+            out = subprocess.run(["docker", "exec", service, *FILE_READ, "/app/VERSION"],
                                  capture_output=True, text=True, timeout=30)
         except (OSError, subprocess.SubprocessError):
             out = None
@@ -11107,26 +11195,17 @@ class DockVault:
         """(used, available, total) bytes of the filesystem holding the storage volume, or None.
 
         Read from INSIDE the app container so it reports the volume the vault actually writes to,
-        whatever the host path or driver is. Best-effort: purely informational."""
+        whatever the host path or driver is, by the image's own Python (VOLUME_SPACE_READ). Best-effort:
+        purely informational."""
         try:
-            r = self._run_dc("exec", "-T", "vault", "df", "-kP", "/app/storage", timeout=60)
+            r = self._run_dc("exec", "-T", "vault", *VOLUME_SPACE_READ, "/app/storage", timeout=60)
             if getattr(r, "returncode", 1) != 0:
-                r = self._run_dc("exec", "-T", "vault-api", "df", "-kP", "/app/storage", timeout=60)
+                r = self._run_dc("exec", "-T", "vault-api", *VOLUME_SPACE_READ, "/app/storage", timeout=60)
         except (OSError, subprocess.SubprocessError):
             return None
         if getattr(r, "returncode", 1) != 0:
             return None
-        lines = [ln for ln in (r.stdout or "").splitlines() if ln.strip()]
-        if len(lines) < 2:
-            return None
-        parts = lines[-1].split()
-        if len(parts) < 4:
-            return None
-        try:  # df -kP columns: Filesystem 1024-blocks Used Available Capacity Mounted
-            total, used, avail = (int(parts[1]) * 1024, int(parts[2]) * 1024, int(parts[3]) * 1024)
-        except ValueError:
-            return None
-        return (used, avail, total)
+        return parse_volume_space(r.stdout)
 
     def storage(self, args=None):
         """Show what this deployment stores and set MAX_STORAGE_GB — the hard ceiling an

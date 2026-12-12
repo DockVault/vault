@@ -28,7 +28,8 @@ from app.core.session_hash_utils import hash_session_token
 from app.core.database import redis_client, get_db_context
 from app.core.safe_log import safe_event
 from app.core.config import settings
-from app.core import rate_limit_settings, sign_in_lockout, surfaces, vault_attempt_throttle
+from app.core import (password_rehash, rate_limit_settings, sign_in_lockout, stand_in_hashes, surfaces,
+                      vault_attempt_throttle)
 from app.core.temp_cred_slot import outstanding_conditions
 
 
@@ -77,10 +78,10 @@ def _cache_guard_record_success() -> None:
     redis_guard.guard_record_success()
 
 
-# Precomputed Argon2 hash used to equalize login timing: verifying the supplied password
-# against this on the "no such user" path makes a non-existent username cost ~the same as a
-# real one, closing the username-enumeration timing oracle. Computed once at import.
-_DUMMY_PASSWORD_HASH = hash_password("dummy-account-do-not-use-x9Q2")
+# The "no such user" paths verify the supplied password against a stand-in Argon2 hash, so a
+# non-existent name costs ~the same as a real one, closing the username-enumeration timing oracle.
+# There is one stand-in for each parameter set the stored hashes hold, and a name is given the same
+# one every time (app/core/stand_in_hashes.py).
 
 
 def user_reaches_active_zk_vault(db, user_id) -> bool:
@@ -636,12 +637,15 @@ class AuthService:
             # under a hold on the name in the cache (an account's turn), refused at the same point an
             # account's automatic lock would refuse it, and counted after its stand-in check. So being
             # refused, when, and how long a burst of attempts takes, never tell whether an account
-            # exists. The stand-in check equalizes each attempt's timing with the real path. While the
-            # cache cannot be reached the attempt is taken in this transaction instead, which is
-            # committed here as an account's failure is, ending its turn.
+            # exists. The stand-in check equalizes each attempt's timing with the real path: the name is
+            # always given the same stand-in hash, with parameters accounts hold, each set as often as
+            # they hold it (app/core/stand_in_hashes.py). While the cache cannot be reached the attempt
+            # is taken in this transaction instead, which is committed here as an account's failure is,
+            # ending its turn.
             try:
                 phantom = sign_in_lockout.phantom_attempt(
-                    username, ip_address, lambda: verify_password(password, _DUMMY_PASSWORD_HASH), db=self.db)
+                    username, ip_address,
+                    lambda: verify_password(password, stand_in_hashes.for_name(username)), db=self.db)
             except sign_in_lockout.Busy as busy:
                 raise RateLimitExceededError(str(busy), retry_after=busy.retry_after)
             self.db.commit()
@@ -782,6 +786,10 @@ class AuthService:
         # web sign-in cut off the account's SFTP transfers in flight.
         if channel == self.WEB:
             self._terminate_existing_sessions(user.id, commit=False)     # with this sign-in's session, in its turn
+            # A password hashed at a lower cost than the hasher's is hashed again, with this sign-in's writes, so
+            # it commits with the session below or not at all; a failure to do it never fails the sign-in
+            # (app/core/password_rehash.py). At the web only, for now.
+            password_rehash.rehash_upward(self.db, user, password)
 
         # Create new session with an absolute server-side lifetime. Regular logins used to store
         # expires_at = NULL, which cleanup_expired_sessions never sweeps, so abandoned rows
@@ -874,8 +882,10 @@ class AuthService:
         if not temp_cred:
             # Equalize timing with the real verify path so an absent temp_username isn't
             # distinguishable by response time (temp-credential-enumeration oracle). Mirrors
-            # authenticate_user's dummy verify. verify_temporary_credential wraps verify_password.
-            verify_temporary_credential(credential, _DUMMY_PASSWORD_HASH)
+            # authenticate_user's dummy verify. verify_temporary_credential wraps verify_password. A known
+            # name checks the credential's own hash, so the stand-ins here stand in for those hashes.
+            verify_temporary_credential(
+                credential, stand_in_hashes.for_name(temp_username, stand_in_hashes.TEMPORARY_CREDENTIALS))
             self._record_failed_login(temp_username, ip_address)
             raise InvalidCredentialsError("Invalid temporary credentials")
 

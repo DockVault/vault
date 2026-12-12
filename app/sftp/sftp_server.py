@@ -2850,6 +2850,11 @@ def start_sftp_server():
     # row written before that reads the policy itself (app/core/audit_privacy.py).
     from app.core import audit_privacy
     audit_privacy.start(load_now=False)
+    # The stand-in hashes a sign-in checks for a name that is no account, one for each parameter set the stored
+    # hashes hold, counted and made on a thread of their own; until then the hasher's own stand-in is used
+    # (app/core/stand_in_hashes.py).
+    from app.core import stand_in_hashes
+    stand_in_hashes.prepare_in_background()
 
     # Which version this process runs, recorded in the database now and while it runs, on a thread of its
     # own, so the web app can tell whether every SFTP process runs its version (app/core/sftp_versions.py).

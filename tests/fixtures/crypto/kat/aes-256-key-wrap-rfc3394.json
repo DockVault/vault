@@ -1,0 +1,22 @@
+{
+  "schema": "dockvault-crypto-kat-v1",
+  "test_only": true,
+  "notice": "PUBLIC TEST VECTOR - NOT A SECRET - NEVER USED BY A DEPLOYMENT",
+  "role": "key-wrap",
+  "alg": "AES-256 key wrap",
+  "source": {
+    "reference": "RFC 3394, section 4",
+    "url": "https://www.rfc-editor.org/rfc/rfc3394",
+    "revision_sha256": null,
+    "date_read": "2026-12-08"
+  },
+  "cases_sha256": "5ed20c70aa962ad6b2b333226b1bec2ad065fb1ada7c50d5470e1254cadf566f",
+  "cases": [
+    {
+      "id": "4.6, wrap 256 bits of key data with a 256-bit key",
+      "kek": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "key_data": "00112233445566778899aabbccddeeff000102030405060708090a0b0c0d0e0f",
+      "ciphertext": "28c9f404c4b810f4cbccb35cfb87f8263f5786e2d80ed326cbc7f0e71a99f43bfb988b9b7a02dd21"
+    }
+  ]
+}

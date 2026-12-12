@@ -272,9 +272,9 @@ def _encrypted(token: Optional[str]) -> Optional[str]:
 def _decrypted(token_enc: Optional[str]) -> Optional[str]:
     if not token_enc:
         return None
-    from app.core.security import decrypt_secret
+    from app.core.security import SecretPurpose, decrypt_secret_strict
     try:
-        return decrypt_secret(token_enc)
+        return decrypt_secret_strict(token_enc, SecretPurpose.SSO_ID_TOKEN)
     except Exception:  # noqa: BLE001 -- a token the key cannot open is no token
         return None
 

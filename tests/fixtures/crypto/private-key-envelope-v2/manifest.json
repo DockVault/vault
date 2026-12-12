@@ -1,0 +1,16 @@
+{
+  "schema": "dockvault-crypto-manifest-v1",
+  "test_only": true,
+  "notice": "PUBLIC TEST VECTOR - NOT A SECRET - NEVER USED BY A DEPLOYMENT",
+  "format": "account private-key envelope v2",
+  "vectors": [
+    {
+      "path": "private-key-envelope-v2.json",
+      "sha256": "a56ef723f97d4ce81a65697cbf69b1b2112384bbf96c2764d001b5eefea4d546"
+    },
+    {
+      "path": "private-key-envelope-v2-refusals.json",
+      "sha256": "1130b1e4e7c644c5474e93ac286f551f791c7165135166bcc41d8aece40856a4"
+    }
+  ]
+}

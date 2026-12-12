@@ -611,6 +611,67 @@ def test_a_good_id_token_is_accepted_for_every_allowed_algorithm(alg, kid):
     assert claims["sub"] == "user-1" and claims["email"] == "a@example.com"
 
 
+def _key_of_kind(alg, rsa_key):
+    """A key the token library signs with under ``alg``, and the JWK the provider would publish for it (None for
+    a shared secret or for no signature, which a provider never publishes)."""
+    from cryptography.hazmat.primitives.asymmetric import ed25519
+    if alg == "none":
+        return None, None
+    if alg.startswith("HS"):
+        return b"s" * 64, None
+    if alg.startswith(("RS", "PS")):
+        return rsa_key, json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(rsa_key.public_key()))
+    if alg == "EdDSA":
+        key = ed25519.Ed25519PrivateKey.generate()
+        return key, json.loads(jwt.algorithms.OKPAlgorithm.to_jwk(key.public_key()))
+    curve = {"ES256": ec.SECP256R1, "ES256K": ec.SECP256K1, "ES384": ec.SECP384R1, "ES512": ec.SECP521R1,
+             "ES521": ec.SECP521R1}[alg]
+    key = ec.generate_private_key(curve())
+    return key, json.loads(jwt.algorithms.ECAlgorithm.to_jwk(key.public_key()))
+
+
+def test_a_provider_token_is_accepted_for_the_registry_algorithms_and_refused_for_every_other():
+    """docs/crypto-suites.json lists the algorithms a provider may sign its tokens with, and a drift test holds
+    ALLOWED_ALGS to it. This holds the check itself: every algorithm the token library can sign with is tried,
+    with a key of its kind published under its own key id, on an ID token and on a logout token. Only the
+    registry's are accepted; every other is refused for its algorithm, before any key is looked up."""
+    from app.core.crypto_suites import REGISTRY
+    oc = _oc()
+    signer = Signer()
+    listed = {s.params["jose_alg"] for s in REGISTRY.of_kind("oidc-signature") if s.usable}
+    every = set(jwt.algorithms.get_default_algorithms())
+    assert listed and listed <= every, (listed, every)
+    assert {"ES384", "ES512", "PS384", "RS512", "EdDSA", "HS256", "none"} <= every - listed, every - listed
+    keys, published = {}, []
+    for alg in sorted(every):
+        keys[alg], jwk = _key_of_kind(alg, signer.rsa)
+        if jwk is not None:
+            published.append({**jwk, "kid": "k-" + alg, "use": "sig"})
+    jwks = {"keys": published}
+    d = _disc(oc, signer)
+    for alg in sorted(every):
+        tokens = {
+            "id": jwt.encode(signer.id_claims(), keys[alg], algorithm=alg, headers={"kid": "k-" + alg}),
+            "logout": jwt.encode(_logout_claims(signer, jti="j-" + alg), keys[alg], algorithm=alg,
+                                 headers={"kid": "k-" + alg}),
+        }
+        verify = {
+            "id": lambda token: oc.verify_id_token(_provider(oc), d, token, nonce="n1",
+                                                   fetch=_fetch_for(signer, jwks=jwks), cache=oc.Cache(),
+                                                   resolve=_PUBLIC, now=NOW),
+            "logout": lambda token: oc.verify_logout_token(_provider(oc), d, token, seen_jti=lambda jti, ttl: False,
+                                                           fetch=_fetch_for(signer, jwks=jwks), cache=oc.Cache(),
+                                                           resolve=_PUBLIC, now=NOW),
+        }
+        for which, token in tokens.items():
+            if alg in listed:
+                assert verify[which](token)["iss"] == ISSUER, (alg, which)
+            else:
+                with pytest.raises(oc.OidcError) as e:
+                    verify[which](token)
+                assert (e.value.code, e.value.detail) == ("token_invalid", "algorithm not allowed"), (alg, which)
+
+
 def _tamper(token, changes):
     """The same signature over a payload that was changed afterwards."""
     h, p, s = token.split(".")

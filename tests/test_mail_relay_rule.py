@@ -26,7 +26,9 @@ from app.api import api_server as api  # noqa: E402
 from app.api import email_studio_router as studio  # noqa: E402
 from app.core import email_send, mail_relay  # noqa: E402
 from app.core.models import AuditLog, EmailProfile, RoleEnum, SystemSetting, User  # noqa: E402
-from app.core.security import decrypt_secret, encrypt_secret  # noqa: E402
+from app.core.security import SecretPurpose, decrypt_secret, encrypt_secret  # noqa: E402
+
+MAIL = SecretPurpose.MAIL_RELAY_PASSWORD
 
 pytestmark = pytest.mark.unit
 
@@ -201,7 +203,7 @@ def test_a_profile_save_that_moves_the_stored_password_without_it_is_refused(db,
     kept = _reloaded(db, p)
     assert (kept.name, kept.smtp_server, kept.smtp_port, kept.smtp_username, kept.smtp_allow_insecure_tls) == (
         "Relay", RELAY["smtp_server"], RELAY["smtp_port"], RELAY["smtp_username"], False)
-    assert decrypt_secret(kept.smtp_password) == STORED
+    assert decrypt_secret(kept.smtp_password, MAIL, row=str(kept.id)) == STORED
     [row] = _refusals(db)
     field = next(iter(over))
     assert row.status == "failure" and row.details["surface"] == "profile_update"
@@ -214,7 +216,7 @@ def test_a_profile_save_with_the_password_moves_it_and_records_the_change(db, ad
     p = _profile(db)
     out = _update(db, admin, p, smtp_server="elsewhere.example", smtp_password=FRESH)
     assert out["smtp_server"] == "elsewhere.example" and out["has_password"] is True
-    assert decrypt_secret(_reloaded(db, p).smtp_password) == FRESH
+    assert decrypt_secret(_reloaded(db, p).smtp_password, MAIL, row=str(p.id)) == FRESH
     [row] = _rows(db, "email_profile_updated")
     assert row.details["changes"] == {
         "smtp_server": {"old": RELAY["smtp_server"], "new": "elsewhere.example"},
@@ -229,7 +231,7 @@ def test_a_profile_save_that_moves_nothing_keeps_the_stored_password(db, admin, 
     out = _update(db, admin, p, name="Renamed", from_email="other@example.test",
                   smtp_server="MAIL.example.test", smtp_allow_insecure_tls=False, **kept)
     assert out["name"] == "Renamed" and out["has_password"] is True
-    assert decrypt_secret(_reloaded(db, p).smtp_password) == STORED
+    assert decrypt_secret(_reloaded(db, p).smtp_password, MAIL, row=str(p.id)) == STORED
     [row] = _rows(db, "email_profile_updated")
     assert "changes" not in row.details or not row.details["changes"]
     assert _refusals(db) == []
@@ -242,7 +244,7 @@ def test_a_profile_that_skips_the_certificate_check_keeps_its_stored_password_wh
     out = _update(db, admin, p, name="Renamed", smtp_allow_insecure_tls=True)
     assert out["name"] == "Renamed" and out["has_password"] is True
     kept = _reloaded(db, p)
-    assert kept.smtp_allow_insecure_tls is True and decrypt_secret(kept.smtp_password) == STORED
+    assert kept.smtp_allow_insecure_tls is True and decrypt_secret(kept.smtp_password, MAIL, row=str(kept.id)) == STORED
     _test(db, admin, profile_id=p.id, smtp_allow_insecure_tls=True)
     [used] = sent
     assert used["smtp_password"] == STORED and used["smtp_allow_insecure_tls"] is True
@@ -288,7 +290,7 @@ def test_a_test_send_with_the_password_goes_where_it_is_pointed(db, admin, sent)
     assert used["smtp_allow_insecure_tls"] is True
     [row] = _rows(db, "email_profile_test_sent")
     assert set(row.details["changes"]) == {"smtp_server", "smtp_allow_insecure_tls"}
-    assert decrypt_secret(_reloaded(db, p).smtp_password) == STORED      # a test saves nothing
+    assert decrypt_secret(_reloaded(db, p).smtp_password, MAIL, row=str(p.id)) == STORED      # a test saves nothing
 
 
 @KEPT
@@ -298,6 +300,27 @@ def test_a_test_send_that_moves_nothing_uses_the_stored_password(db, admin, sent
           from_email="other@example.test", **kept)
     [used] = sent
     assert used["smtp_password"] == STORED and _refusals(db) == []
+
+
+def test_a_stored_password_that_does_not_open_is_never_sent_and_one_given_replaces_it(db, admin, monkeypatch):
+    """A stored password sealed in a format version or under a key version this build cannot open: a test send
+    that keeps it is refused before anything connects, and one with a newly typed password uses that one."""
+    tried = []
+
+    def send(cfg, msg):
+        tried.append(dict(cfg))
+        email_send._refuse_unopened_password(cfg)
+    monkeypatch.setattr(email_send, "smtp_send", send)
+    p = _profile(db, password=None)
+    p.smtp_password = "dvss1:k7:" + "A" * 40
+    db.commit()
+    with pytest.raises(HTTPException) as refused:
+        _test(db, admin, profile_id=p.id)
+    assert refused.value.status_code == 400 and "Update DockVault" in refused.value.detail
+    assert tried[-1]["smtp_password"] == "" and "dvss" not in refused.value.detail
+    _test(db, admin, profile_id=p.id, smtp_password=FRESH)
+    assert tried[-1]["smtp_password"] == FRESH and email_send.PASSWORD_REFUSED not in tried[-1]
+    assert _reloaded(db, p).smtp_password == "dvss1:k7:" + "A" * 40       # a test saves nothing
 
 
 def test_an_unsaved_profile_is_tested_with_what_it_is_given(db, admin, sent):
@@ -402,6 +425,57 @@ def test_the_settings_test_send_reads_nothing_from_the_request():
     assert reads <= {"request.headers", "request.client"}, reads
 
 
+def test_the_settings_test_send_never_sends_a_stored_password_that_does_not_open(db, admin, monkeypatch):
+    """The older settings' password is read as system mail reads it: one of the sealed-secret format that this
+    build cannot open is refused before anything connects, and a plaintext one is still sent as it is."""
+    import smtplib
+    seen = []
+
+    class _Server:
+        def __init__(self, host, port, **kwargs):
+            seen.append(("connect", host, port))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def ehlo(self):
+            pass
+
+        def has_extn(self, name):
+            return name == "starttls"
+
+        def starttls(self, **kwargs):
+            pass
+
+        def login(self, username, password):
+            seen.append(("login", username, password))
+
+        def send_message(self, msg):
+            seen.append(("sent",))
+    monkeypatch.setattr(smtplib, "SMTP", _Server)
+    monkeypatch.setattr(smtplib, "SMTP_SSL", _Server)
+    _store(db, smtp_password="dvss1:k7:" + "A" * 40)
+    with pytest.raises(HTTPException) as refused:
+        run_coroutine(api.send_test_email(request=_request(), current_user=admin, db=db))
+    assert refused.value.status_code == 400 and "Update DockVault" in refused.value.detail
+    assert "dvss" not in refused.value.detail and seen == []
+    db.delete(db.get(SystemSetting, api._SETTINGS_KEY))
+    db.commit()
+    _store(db)
+    run_coroutine(api.send_test_email(request=_request(), current_user=admin, db=db))
+    assert seen == [("connect", "mail.example.test", 587), ("login", "relay-user", STORED), ("sent",)]
+    # One sealed by this server opens to the password, as system mail opens it; the token is never sent.
+    seen.clear()
+    db.delete(db.get(SystemSetting, api._SETTINGS_KEY))
+    db.commit()
+    _store(db, smtp_password=encrypt_secret(STORED))
+    run_coroutine(api.send_test_email(request=_request(), current_user=admin, db=db))
+    assert seen == [("connect", "mail.example.test", 587), ("login", "relay-user", STORED), ("sent",)]
+
+
 # --------------------------------------------------------------------------- two saves at once
 
 def _other_session(db):
@@ -446,7 +520,7 @@ def test_a_password_saved_while_a_profile_save_is_confirmed_is_not_paired_with_i
     assert refused.value.status_code == 400 and refused.value.detail == REFUSAL
     kept = _reloaded(db, p)
     assert (kept.smtp_server, kept.smtp_allow_insecure_tls) == (RELAY["smtp_server"], False)
-    assert decrypt_secret(kept.smtp_password) == FRESH
+    assert decrypt_secret(kept.smtp_password, MAIL, row=str(kept.id)) == FRESH
     [row] = _refusals(db)
     assert row.details["surface"] == "profile_update"
     assert set(row.details["changes"]) == {"smtp_server", "smtp_allow_insecure_tls"}

@@ -5406,7 +5406,12 @@ async def send_test_email(
     except (TypeError, ValueError):
         port = 587
     username = (cfg.get("smtp_username") or "").strip()
-    password = cfg.get("smtp_password") or ""
+    # Read as system mail reads these settings: a stored value of the sealed-secret format that does not open is
+    # never sent as the password, and the test is refused before anything connects.
+    opened = _email_send.opened_relay_password(cfg.get("smtp_password"), settings_store.GLOBAL)
+    if opened.get(_email_send.PASSWORD_REFUSED):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=opened[_email_send.PASSWORD_REFUSED])
+    password = opened["smtp_password"]
     from_name = (cfg.get("from_name") or "").strip()
 
     try:
@@ -12213,6 +12218,11 @@ async def update_own_account(
     if "password" in changes:
         _revoke_sessions(db, user_id=user.id, actor_username=user.username)
         sign_in.spend_sign_ins_under_way(db, user.id)
+    elif sensitive:
+        # The current password was checked and stays: hashed again with the change when it was hashed at a lower
+        # cost than the hasher's, never failing the change (app/core/password_rehash.py).
+        from app.core import password_rehash
+        password_rehash.rehash_upward(db, user, body.current_password)
     db.commit()
     db.refresh(user)
     try:
@@ -12783,7 +12793,7 @@ async def confirm_totp(
     them ONCE. The enrollment stays 'unconfirmed' until acknowledge — the codes are not optional.
     Reachable with a normal session OR a forced-enrollment pre-auth token."""
     from app.core import second_factor as sf
-    from app.core.security import decrypt_secret
+    from app.core.security import SecretPurpose, decrypt_secret_strict
     from app.core.models import SecondFactorEnrollment, SecondFactorRecoveryCode
     from datetime import datetime, timezone
 
@@ -12798,7 +12808,7 @@ async def confirm_totp(
     if not enr or not enr.secret_enc:
         raise HTTPException(status_code=400, detail="Start TOTP enrollment first.")
     try:
-        seed = decrypt_secret(enr.secret_enc)
+        seed = decrypt_secret_strict(enr.secret_enc, SecretPurpose.SECOND_FACTOR_SEED, row=str(enr.id))
     except Exception:      # noqa: BLE001
         raise HTTPException(status_code=400, detail="Enrollment is corrupt; start again.")
     step = sf.matching_totp_step(seed, body.code)
@@ -32133,15 +32143,15 @@ def _verify_encryption_key_canary():
     stops); any ambiguous condition is logged and boot continues (the migrations are loss-safe on their
     own). The first boot of this version SEEDS the canary under the current key, so an upgrade never
     refuses -- only a later key change does. Logic lives in app.core.key_canary so it is testable."""
-    from app.core.key_canary import EncryptionKeyMismatch, verify_or_seed_key_canary
+    from app.core.key_canary import EncryptionKeyCanaryUnsupported, EncryptionKeyMismatch, verify_or_seed_key_canary
     try:
         from app.core.database import get_db_context
         with get_db_context() as db:
             status = verify_or_seed_key_canary(db)
         if status not in ("ok", "seeded"):
             print(f"⚠ encryption-key canary check inconclusive: {status}")
-    except EncryptionKeyMismatch:
-        raise                              # fatal on purpose -- do not run migrations under a wrong key
+    except (EncryptionKeyMismatch, EncryptionKeyCanaryUnsupported):
+        raise                              # fatal on purpose -- do not run migrations under a key not proven
     except Exception as e:  # noqa: BLE001 — never brick boot on an unexpected canary-check error
         print(f"⚠ encryption-key canary check skipped: {e}")
 
@@ -32563,6 +32573,20 @@ async def _stop_live_sockets() -> None:
         print(f"⚠ the live sockets did not stop cleanly ({type(e).__name__})")
 
 
+async def _prepare_sign_in_stand_ins() -> None:
+    """Before the first sign-in: the stand-in hashes a sign-in checks for a name that is no account, one for each
+    parameter set the stored hashes hold, counted in one bounded query and made off the event loop
+    (app/core/stand_in_hashes.py). Never stops the start: until it is done, or if the count fails, the hasher's own
+    stand-in is used, as before."""
+    from app.core import stand_in_hashes
+    try:
+        counted = await asyncio.to_thread(stand_in_hashes.prepare)
+        print(f"Sign-in stand-in hashes: {stand_in_hashes.describe()}"
+              + ("" if counted else " (the stored hashes were not counted)"))
+    except Exception as e:  # noqa: BLE001 -- never stops the start
+        print(f"⚠ The sign-in stand-in hashes were not made at the start ({type(e).__name__})")
+
+
 @asynccontextmanager
 async def _on_demand_administration_lifespan(app: FastAPI):
     """The start and the end of the administration's own process on demand (app/api/admin_server.py).
@@ -32610,6 +32634,7 @@ async def _on_demand_administration_lifespan(app: FastAPI):
         await asyncio.to_thread(audit_integrity.read_at_start, _require_engine())
     except Exception as e:  # noqa: BLE001 -- never stops the start
         print(f"⚠ The audit log's integrity chain was not read at the start ({type(e).__name__})")
+    await _prepare_sign_in_stand_ins()
     # The record, its row and the end of the earlier sessions, in one transaction: raises (and nothing serves) when
     # any of them cannot be written, or when the launcher asked it to stop while it started (then nothing is opened).
     ended = await asyncio.to_thread(admin_run.open_unless_stopped, run, port=settings.admin_api_port)
@@ -32760,6 +32785,10 @@ async def lifespan(app: FastAPI):
     # Say so when requests that change zero-knowledge keys are accepted without a key proof.
     from app.services import zk_key_proof
     zk_key_proof.report_at_startup()
+    # Which crypto providers passed their known-answer self-tests (run when they were imported), and
+    # which failed and are not used.
+    from app.core import crypto_providers
+    crypto_providers.report_at_startup()
     # And when the encryption-key envelope is not held after an administrator changes an account.
     from app.core import envelope_hold
     envelope_hold.report_at_startup()
@@ -32825,6 +32854,7 @@ async def lifespan(app: FastAPI):
         await asyncio.to_thread(audit_integrity.read_at_start, _require_engine())
     except Exception as e:  # noqa: BLE001 -- never stops the start
         print(f"⚠ The audit log's integrity chain was not read at the start ({type(e).__name__})")
+    await _prepare_sign_in_stand_ins()
 
     # Database maintenance the app does not need in order to be correct (an index built or dropped
     # concurrently, a table's storage settings), last and off the startup path, on a thread of its own,
@@ -32894,13 +32924,10 @@ def _should_warn_plaintext_transport(use_https, environment, trusted_proxies):
 def uvicorn_options(*, host: str, port: int) -> dict:
     """How this app is served by uvicorn, the web process's way and the administration's own process's (app/api/
     admin_server.py) alike: the address, the log level, TLS when API_USE_HTTPS, and the server's own settings below."""
-    from app.core import websocket_guard
-    ssl_config = {}
-    if settings.api_use_https:
-        ssl_config = {
-            "ssl_keyfile": settings.api_ssl_keyfile,
-            "ssl_certfile": settings.api_ssl_certfile,
-        }
+    from app.core import web_tls, websocket_guard
+    # The certificate and its key only, so that OpenSSL's defaults choose the key exchange, the hybrid
+    # post-quantum group first (app/core/web_tls.py).
+    ssl_config = web_tls.server_options(settings)
     return dict(
         host=host,
         port=port,

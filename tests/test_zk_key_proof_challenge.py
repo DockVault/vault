@@ -82,9 +82,9 @@ def test_a_planted_plaintext_key_does_not_unseal(monkeypatch):
     key = Fernet.generate_key().decode()
     monkeypatch.setattr(security, "_runtime_settings", lambda: type("S", (), {"encryption_key": key})())
     pem = "-----BEGIN PRIVATE KEY-----\nMIG2AgEA\n-----END PRIVATE KEY-----\n"
-    assert ecc_router._unseal_challenge_key(security.encrypt_secret(pem)) == pem
+    assert ecc_router._unseal_challenge_key(security.encrypt_secret(pem), "challenge") == pem
     with pytest.raises(ValueError):
-        ecc_router._unseal_challenge_key(pem)
+        ecc_router._unseal_challenge_key(pem, "challenge")
 
 
 def test_one_reachability_check_serves_every_key_route():

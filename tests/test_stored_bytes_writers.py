@@ -91,6 +91,7 @@ CONTROL = ("the administration on demand's requests and state, between the host 
            "at every start of the launcher, never stored bytes")
 RENDER_PROCESS = ("a rendered preview's own process: it reads the file's text from a pipe and answers on another, "
                   "writes no bytecode (-B), and writes no file")
+DECRYPTS = "not a file: a crypto provider's open(), which decrypts a ciphertext or a wrap held in memory"
 
 # (file, enclosing function) -> (the writing calls in it that hold no stored bytes, and why).
 NO_STORED_BYTES = {
@@ -114,6 +115,16 @@ NO_STORED_BYTES = {
     ("app/core/admin_on_demand.py", "prepare_run_dir"): (["os.mkdir"], CONTROL),
     ("app/core/admin_on_demand.py", "write_whole"): (["os.open", "os.replace"], CONTROL),
     ("app/core/preview_render.py", "_start_render_process"): (["subprocess.Popen"], RENDER_PROCESS),
+    # The crypto providers' open(suite, secret, info, aad, body): its second argument is not a mode.
+    ("app/core/crypto_providers/kem_dem.py", "KemDemWrap.open"): (["self.aead.open"], DECRYPTS),
+    ("app/core/crypto_providers/kem_dem.py", "KemDemWrap.self_test"): (["self.open"] * 3, DECRYPTS),
+    ("app/core/crypto_providers/provider_set.py", "CheckedAead.open"): (["p.open"], DECRYPTS),
+    ("app/core/crypto_providers/provider_set.py", "CheckedWrap.open"): (["p.open"], DECRYPTS),
+    ("app/core/crypto_providers/provider_set.py", "CheckedWrap.seal"): (["p.open"], DECRYPTS),
+    ("app/core/crypto_providers/pyca.py", "PycaAead.self_test"): (["self.open"] * 4, DECRYPTS),
+    # A sealed secret of the AES-256-GCM format, opened in memory through the providers' AEAD.
+    ("app/core/security.py", "_open_sealed_secret"): (["crypto_providers.PROVIDERS.aead_for(uses.SEALED_SECRET).open"],
+                                                      DECRYPTS),
 }
 
 # --------------------------------------------------------------------------- the scan
@@ -1109,4 +1120,4 @@ def test_each_synced_writer_is_synced_through_durable_write_where_its_entry_says
 def test_every_entry_says_why():
     for key, (calls, reason) in NO_STORED_BYTES.items():
         assert calls and reason in (HELPER, LOG, LIVENESS, WRITE_TEST, SCRATCH, RESUME_HINT, IN_MEMORY, NOT_A_FILE,
-                                    LOCK, QR_IN_MEMORY, CONTROL, RENDER_PROCESS), key
+                                    LOCK, QR_IN_MEMORY, CONTROL, RENDER_PROCESS, DECRYPTS), key

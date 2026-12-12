@@ -169,6 +169,147 @@ def test_absent_webcrypto_is_its_own_code_on_every_entry_point() -> None:
     }
 
 
+# Inputs every reader below accepts, written by a client with working crypto. The readers are then run by
+# clients that cannot run their crypto, in three ways.
+_READERS = """
+  const VAULT = '11111111-1111-4111-8111-111111111111';
+  const USER = '22222222-2222-4222-8222-222222222222';
+  const LINK = '33333333-3333-4333-8333-333333333333';
+  const OBJECT = '44444444-4444-4444-8444-444444444444';
+  const Lib = require(%s);
+  const kp = await lib.generateKeypair();
+  const team = await lib.generateKeypair();
+  const dek = await lib.generateVaultDEK();
+  const indexKey = await lib.generateVaultDEK();
+  const direct = { vaultId: VAULT, recipientUserId: USER, dekEpoch: 1 };
+  const member = { vaultId: VAULT, recipientUserId: USER };
+  const content = { vaultId: VAULT, objectId: OBJECT, dekEpoch: 1 };
+  const d = await lib.wrapVaultDEKV2(dek, kp.publicKey, direct);
+  const t = await lib.wrapTeamDEKV2(dek, team.publicKey, { vaultId: VAULT, dekEpoch: 1 });
+  const p = await lib.wrapTeamPrivateKeyV2(team.privateKey, kp.publicKey, member);
+  const i = await lib.wrapNameIndexKeyV2(indexKey, kp.publicKey, member);
+  const l = await lib.wrapLinkTokenV2('token', kp.publicKey, { linkId: LINK, ownerId: USER });
+  const s = await lib.sealKeyProofKey(dek, VAULT, 1);
+  const lineage = { vaultId: VAULT, prevEpoch: 1, mode: 'direct', nextTeamEpoch: 1,
+                    nextVerifierPem: s.publicKeyPem, nextDekCheck: s.dekCheck };
+  const file = (await lib.encryptFileV2(new Uint8Array(4096 * 2 + 5).fill(7), dek, content,
+                                        { chunkSize: 4096 })).bytes;
+  const streamOf = bytes => new ReadableStream({ pull(c) { c.enqueue(bytes); c.close(); } });
+  const READS = {
+    unwrapVaultDEK_direct: c => c.unwrapVaultDEK(d.wrappedDEK, d.ephemeralPublicKey, kp.privateKey, direct),
+    unwrapVaultDEK_team: c => c.unwrapVaultDEK(t.wrappedDEK, t.ephemeralPublicKey, team.privateKey,
+                                               { vaultId: VAULT, dekEpoch: 1, teamMode: true }),
+    unwrapPrivateKeyFromWrapped: c => c.unwrapPrivateKeyFromWrapped(p.wrappedKey, p.ephemeralPublicKey,
+                                                                    kp.privateKey, false, member),
+    unwrapNameIndexKeyV2: c => c.unwrapNameIndexKeyV2(i.wrappedKey, i.ephemeralPublicKey, kp.privateKey, member),
+    unwrapLinkTokenV2: c => c.unwrapLinkTokenV2(l, kp.privateKey, { linkId: LINK, ownerId: USER }),
+    openKeyProofKey: c => c.openKeyProofKey(s.sealedKey, s.publicKeyPem, dek, VAULT, 1),
+    keyLineageTag: c => c.keyLineageTag(dek, lineage),
+    decryptFileV2: c => c.decryptFileV2(file, dek, content),
+    decryptBlobV2: c => c.decryptBlobV2(new Blob([file]), dek, content, () => {}),
+    decryptStreamV2: c => c.decryptStreamV2(streamOf(file), file.length, dek, content, () => {}),
+  };
+  const answer = async fn => {
+    try { await fn(); return 'read'; } catch (e) { return e && e.code ? e.code + ' @ ' + e.operation : String(e); }
+  };
+  const random = { getRandomValues: v => webcrypto.getRandomValues(v) };
+  const bound = (t, k) => (typeof t[k] === 'function' ? t[k].bind(t) : t[k]);
+"""
+
+
+def test_without_its_crypto_a_reader_says_so_and_never_judges_the_input() -> None:
+    """A step that turns every failure into one verdict on its input -- a malformed point, a wrap that does not
+    authenticate, a damaged record -- lets CRYPTO_UNAVAILABLE through first. A client that cannot run its crypto
+    has learned nothing about the input; calling it malformed or tampered with sends the user to a backup.
+
+    Three ways to lose it: no platform crypto at all; a platform whose key agreement is broken, so that
+    provider fails its self-test and the others pass; and crypto that goes away in the middle of a read, after
+    the step before has worked.
+    """
+    out = _node(_READERS % json.dumps(str(CRYPTO_JS)) + """
+  const working = {};
+  for (const [name, read] of Object.entries(READS)) working[name] = await answer(() => read(lib));
+
+  global.window = { crypto: random };
+  const none = {};
+  for (const [name, read] of Object.entries(READS)) none[name] = await answer(() => read(new Lib()));
+
+  global.window = { crypto: Object.assign({}, random, { subtle: new Proxy(webcrypto.subtle, {
+    get: (t, k) => k !== 'deriveBits' ? bound(t, k) : async (alg, ...rest) => {
+      if (alg && alg.name === 'ECDH') { const e = new Error('no'); e.name = 'NotSupportedError'; throw e; }
+      return t.deriveBits(alg, ...rest);
+    },
+  }) }) };
+  const noKeyAgreement = {};
+  for (const [name, read] of Object.entries(READS)) noKeyAgreement[name] = await answer(() => read(new Lib()));
+
+  // The platform's crypto goes away as soon as an AES-GCM open has worked. Each client reads once first, so
+  // its providers have checked themselves and the next read reaches the step after the open.
+  let armed = false;
+  const vanishing = new Proxy(webcrypto.subtle, {
+    get: (t, k) => k !== 'decrypt' ? bound(t, k) : async (...args) => {
+      const plain = await t.decrypt(...args);
+      if (armed) global.window = { crypto: random };
+      return plain;
+    },
+  });
+  const midway = {};
+  for (const name of ['openKeyProofKey', 'decryptFileV2', 'decryptBlobV2', 'decryptStreamV2']) {
+    global.window = { crypto: Object.assign({}, random, { subtle: vanishing }) };
+    const c = new Lib();
+    armed = false;
+    const first = await answer(() => READS[name](c));
+    armed = true;
+    midway[name] = [first, await answer(() => READS[name](c))];
+  }
+  out(JSON.stringify({ working, none, noKeyAgreement, midway }));
+""")
+    names = {"unwrapVaultDEK_direct", "unwrapVaultDEK_team", "unwrapPrivateKeyFromWrapped", "unwrapNameIndexKeyV2",
+             "unwrapLinkTokenV2", "openKeyProofKey", "keyLineageTag", "decryptFileV2", "decryptBlobV2",
+             "decryptStreamV2"}
+    assert out["working"] == {name: "read" for name in names}
+    assert out["none"] == {name: "CRYPTO_UNAVAILABLE @ subtle" for name in names}
+    # Key agreement is what fails; a read that needs none of it still reads.
+    agreement = {"unwrapVaultDEK_direct", "unwrapVaultDEK_team", "unwrapPrivateKeyFromWrapped",
+                 "unwrapNameIndexKeyV2", "unwrapLinkTokenV2", "openKeyProofKey", "keyLineageTag"}
+    assert out["noKeyAgreement"] == {name: ("CRYPTO_UNAVAILABLE @ provider.selfTest" if name in agreement
+                                            else "read") for name in names}
+    assert out["midway"] == {name: ["read", "CRYPTO_UNAVAILABLE @ subtle"]
+                             for name in ("openKeyProofKey", "decryptFileV2", "decryptBlobV2", "decryptStreamV2")}
+
+
+def test_every_catch_that_judges_its_input_lets_unavailable_crypto_through() -> None:
+    """The source half of the test above, for every such catch, including those no harness can reach.
+
+    A catch whose body turns the error into a verdict (`_fail`) must first rethrow CRYPTO_UNAVAILABLE, or
+    every coded error. The exceptions decode base64 or JSON, which is not crypto.
+    """
+    source = CRYPTO_JS.read_text(encoding="utf-8")
+    exempt = ("'.base64'", "`envelope.${field}.decode`")
+    judged = []
+    lines = source.splitlines()
+    for at, line in enumerate(lines):
+        catch = re.search(r"\} catch \((\w+)\) \{$", line)
+        if not catch:
+            continue
+        name = catch.group(1)
+        body = []
+        for following in lines[at + 1:]:
+            if re.match(r"\s*\}", following):
+                break
+            if not following.strip().startswith("//"):
+                body.append(following.strip())
+        if not any("_fail(" in stmt for stmt in body) or any(op in " ".join(body) for op in exempt):
+            continue
+        judged.append(at + 1)
+        assert body[0] in (f"if (_isUnavailable({name})) throw {name};",
+                           f"if ({name} && {name}.isCryptoError === true) throw {name};"), (at + 1, body)
+    assert len(judged) == 15, judged
+    helper = source[source.index("function _isUnavailable("):]
+    helper = helper[: helper.index("\n}\n")]
+    assert "err.isCryptoError === true" in helper and "CRYPTO_ERROR_CODES.CRYPTO_UNAVAILABLE" in helper
+
+
 # ---------------------------------------------------------------------------------------------
 # The shapes the rest of the system depends on
 # ---------------------------------------------------------------------------------------------
@@ -423,22 +564,38 @@ def test_the_authentication_path_does_not_absorb_other_failures() -> None:
   const kp = await lib.generateKeypair();
   const blob = JSON.stringify(
       await lib.encryptPrivateKey(await lib.exportPrivateKeyPEM(kp.privateKey), 'pw'));
-  const broken = new (require(%s))();
-  broken._subtle = () => new Proxy(webcrypto.subtle, {
+  const Lib = require(%s);
+  const unusableDecrypt = () => new Proxy(webcrypto.subtle, {
       get: (t, k) => k === 'decrypt'
           ? async () => { const err = new Error('no'); err.name = 'NotSupportedError'; throw err; }
           : (typeof t[k] === 'function' ? t[k].bind(t) : t[k]),
   });
+  // The decrypt fails only after the client has checked its crypto and found it working: the
+  // providers' self-tests run once, on first use, so this instance opens one envelope first.
+  const later = new Lib();
+  const warmed = (await later.decryptPrivateEnvelope(blob, 'pw')).startsWith('-----BEGIN');
+  later._subtle = unusableDecrypt;
+  // The decrypt fails from the start, so the client's check of its crypto finds it.
+  const fromStart = new Lib();
+  fromStart._subtle = unusableDecrypt;
+  let failedClosed = null;
+  try { await fromStart.decryptPrivateEnvelope(blob, 'pw'); } catch (e) { failedClosed = [e.code, e.operation]; }
   out(JSON.stringify({
+    warmed,
     genuine_wrong_passphrase: await codeOf(() => lib.decryptPrivateEnvelope(blob, 'WRONG')),
-    algorithm_unusable:       await codeOf(() => broken.decryptPrivateEnvelope(blob, 'pw')),
+    algorithm_unusable:       await codeOf(() => later.decryptPrivateEnvelope(blob, 'pw')),
+    unusable_from_the_start:  failedClosed,
   }));
 """ % json.dumps(str(CRYPTO_JS)))
+    assert out["warmed"] is True
     # Still one outcome for the case that genuinely is one outcome...
     assert out["genuine_wrong_passphrase"] == "AUTH_FAILED"
     # ...and emphatically not for the case that is not.
     assert out["algorithm_unusable"] != "AUTH_FAILED"
     assert out["algorithm_unusable"] == "CRYPTO_OPERATION_FAILED"
+    # A platform whose AES-GCM cannot decrypt at all fails the client's check of its crypto, and
+    # says so -- before the step whose failure would blame the passphrase.
+    assert out["unusable_from_the_start"] == ["CRYPTO_UNAVAILABLE", "provider.selfTest"]
 
 
 # ---------------------------------------------------------------------------------------------

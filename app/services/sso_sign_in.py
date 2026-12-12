@@ -179,11 +179,11 @@ def reason_text(code: str) -> str:
 
 def provider_config(row) -> oc.ProviderConfig:
     """The client's view of a provider row; the secret is decrypted here and goes nowhere else."""
-    from app.core.security import decrypt_secret
+    from app.core.security import SecretPurpose, decrypt_secret_strict
     secret = ""
     if row.client_secret_enc:
         try:
-            secret = decrypt_secret(row.client_secret_enc)
+            secret = decrypt_secret_strict(row.client_secret_enc, SecretPurpose.SSO_CLIENT_SECRET, row=str(row.id))
         except Exception as exc:  # noqa: BLE001 -- a secret the key cannot open is a provider error, not a 500
             raise Refusal(oc.PROVIDER_ERROR, f"client secret unreadable: {type(exc).__name__}") from exc
     return oc.ProviderConfig(
@@ -1731,7 +1731,7 @@ def provider_logout_url(db, session_row) -> Optional[str]:
     try:
         from urllib.parse import urlencode
         from app.core.models import SsoProvider, SsoSession
-        from app.core.security import decrypt_secret
+        from app.core.security import SecretPurpose, decrypt_secret_strict
         come_back_to = post_logout_address()
         if come_back_to is None:
             return None
@@ -1741,7 +1741,8 @@ def provider_logout_url(db, session_row) -> Optional[str]:
         row = db.query(SsoProvider).filter(SsoProvider.id == sso_session.provider_id).first()
         if row is None or not policy_of(row)["sso_idp_logout"]:
             return None
-        config, hint = provider_config(row), decrypt_secret(sso_session.id_token_enc)
+        config = provider_config(row)
+        hint = decrypt_secret_strict(sso_session.id_token_enc, SecretPurpose.SSO_ID_TOKEN)
         if not any(getattr(db, pending, None) for pending in ("new", "dirty", "deleted")):
             db.rollback()
         discovery = oc.discover(config, fetch=oc.fetch_json)

@@ -91,7 +91,8 @@ def _spec(key: str, kind: str, default: Any, label: str, help: str = "", **kw) -
     # Advanced, on the page of the other records' settings: only .env sets them, and few deployments change them.
     return registry.register(registry.SettingSpec(
         key=key, kind=kind, default=default, env=key, editable=registry.ENV_ONLY, lockable=True, group=GROUP,
-        label=label, help=help, since="0.34.0", level=registry.ADVANCED, page=registry.MANAGED_PAGE, **kw))
+        label=label, help=help, since="0.34.0", level=registry.ADVANCED, page=registry.MANAGED_PAGE,
+        step_up=registry.MANAGED_STEP_UP, **kw))
 
 
 _spec(ACCESS, "enum", ENABLED, "Compliance access", choices=(ENABLED, DISABLED),

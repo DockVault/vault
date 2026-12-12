@@ -15,9 +15,10 @@
                                                        (app/core/retention_storage.py).
 
 A change that deletes data sooner waits before it applies, and any administrator may cancel it meanwhile
-(app/core/setting_changes.py); every administrator is told of every change. Changing a value asks for the
-password every time, plus any second factor the account has enrolled (the fixed step-up
-``admin.retention.write``), which no setting of the step-up matrix weakens.
+(app/core/setting_changes.py); every administrator is told of every change. Changing a value asks for the fixed
+step-up the setting names (SettingSpec.step_up: ``admin.retention.write`` for each setting of the Records page),
+the password every time plus any second factor the account has enrolled, which no setting of the step-up matrix
+weakens.
 
 Every route is a plain ``def``, so it runs on the thread pool, and every statement it sends is bounded by a
 statement timeout. Only an interactive administrator reaches them (a temporary credential is refused). A
@@ -59,9 +60,16 @@ router = APIRouter(tags=["Managed settings"])
 # How long any statement of these routes may run.
 STATEMENT_TIMEOUT_MS = 5000
 
-# The fixed step-up every change asks for.
-STEP_UP_ACTION = "admin.retention.write"
-_step_up = fixed_step_up.guard(STEP_UP_ACTION)
+# The fixed step-up the Records page's settings name (SettingSpec.step_up), which erasing a person asks for too
+# (app/api/person_erase_router.py).
+STEP_UP_ACTION = registry.MANAGED_STEP_UP
+# The fixed step-ups the settings these routes write may name. A change asks for the one its own setting names
+# (_step_up). A guard for each is made here, as this module is imported, so that the boot contract sees each guarded
+# by a route; a setting that names any other key is never written here. A test holds this list to exactly the keys
+# those settings name.
+STEP_UPS = (registry.MANAGED_STEP_UP,)
+_GUARDS = {key: fixed_step_up.guard(key) for key in STEP_UPS}
+
 
 def limit_statements(db: Session, timeout_ms: int = STATEMENT_TIMEOUT_MS) -> None:
     """Bound every statement of the transaction ``db`` is in (Postgres; another database has no such
@@ -111,6 +119,15 @@ def get_managed_settings(current_user: User = Depends(require_interactive_admin)
 # that would keep out the administrator saving it, under its own fixed step-up). Neither listed nor written here.
 # The Security page's rate limits are listed keys another store keeps, which this list does not touch.
 OWN_ROUTE_PAGES = ("signin", "security")
+
+
+def _step_up(spec: registry.SettingSpec, db, user, request) -> None:
+    """Ask for the fixed step-up ``spec`` names, with its guard (STEP_UPS). A setting that names a key no guard was
+    made for is never written: it raises."""
+    check = _GUARDS.get(spec.step_up)
+    if check is None:
+        raise LookupError(f"{spec.key} names the step-up {spec.step_up!r}, which no guard of these routes asks for")
+    check(db, user, request)
 
 
 def listed_specs() -> list:
@@ -233,7 +250,7 @@ def put_managed_setting(key: str, body: ManagedValue, request: Request,
     why = refusal(spec, body.value)
     if why:
         raise HTTPException(status_code=400, detail=why)
-    _step_up(db, current_user, request)       # may commit (a receipt is used once): bound the rest again
+    _step_up(spec, db, current_user, request)       # may commit (a receipt is used once): bound the rest again
     limit_statements(db)
     try:
         try:

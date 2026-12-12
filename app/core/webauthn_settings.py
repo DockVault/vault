@@ -42,6 +42,7 @@ from app.core.admin_power import is_admin_role
 GROUP = "webauthn"
 PAGE = "signin"                 # the Settings section's slot for how people sign in
 SINCE = "0.36.0"
+# The fixed step-up a change of these settings asks for (SettingSpec.step_up; app/api/sign_in_settings_router.py).
 STEP_UP_ACTION = "admin.auth_policy.write"
 
 MODE = "webauthn_mode"
@@ -78,7 +79,7 @@ def _uuids(value) -> Optional[str]:
 def _spec(key: str, kind: str, default, label: str, help: str = "", level: str = registry.ESSENTIAL, **kw):
     return registry.register(registry.SettingSpec(
         key=key, kind=kind, default=default, editable=registry.ADMIN, lockable=True, group=GROUP, label=label,
-        help=help, since=SINCE, level=level, page=PAGE, **kw))
+        help=help, since=SINCE, level=level, page=PAGE, step_up=STEP_UP_ACTION, **kw))
 
 
 _spec(MODE, "enum", OPTIONAL, "Passkeys", choices=(OFF, OPTIONAL, REQUIRED_FOR_ROLES), env=MODE,

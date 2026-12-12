@@ -65,19 +65,19 @@ collide with prose.
 |---|---|---|
 | `CRYPTO_UNAVAILABLE` | No usable WebCrypto. | Use a supported browser over a secure origin. |
 | `ENVELOPE_INVALID` | Not structurally an envelope this build accepts. | The stored key is damaged; restore from a recovery kit. |
-| `ENVELOPE_UNSUPPORTED` | Structurally valid, declares something unimplemented here. | Upgrade this deployment. **Do not re-register.** |
+| `ENVELOPE_UNSUPPORTED` | Structurally valid, declares something unimplemented here. | Load a newer client: reload the page or update the desktop app, then update the deployment. **Do not re-register.** |
 | `WORK_FACTOR_REJECTED` | Declared KDF work factor outside the accepted range. | Refuse; possibly hostile input. |
 | `AUTH_FAILED` | Authenticated decryption of a **passphrase-derived** key failed. | Re-enter the passphrase. |
 | `CONTENT_AUTH_FAILED` | Authenticated decryption of **vault-key-encrypted content** failed. | The item is damaged. **Not a passphrase problem.** |
-| `CONTENT_UNSUPPORTED` | Content in a format this build does not implement. | Update this deployment. **The item is fine.** |
+| `CONTENT_UNSUPPORTED` | Content in a format this build does not implement. | Load a newer client, then update the deployment. **The item is fine.** |
 | `CONTENT_INVALID` | Content that is not structurally a format this build recognises. | Wrong or damaged input — but not a format from the future. |
-| `WRAP_UNSUPPORTED` | A key wrap in a format this build does not implement. | Update this deployment. **The grant is fine.** |
+| `WRAP_UNSUPPORTED` | A key wrap in a format this build does not implement. | Load a newer client, then update the deployment. **The grant is fine.** |
 | `WRAP_INVALID` | A key wrap that is not structurally recognisable. | Ask an owner to share the vault again. |
 | `KEY_UNUSABLE` | Key material could not be imported, parsed, or derived. | The key is malformed. |
 | `KEY_MISMATCH` | Key does not match the account it was compared against. | This key belongs to a different account. |
 | `WRAP_FAILED` | Wrapping or unwrapping a data key failed. | The vault-key grant is damaged. |
 | `RECOVERY_KIT_INVALID` | The supplied file is not a well-formed recovery kit. | Wrong or damaged file. |
-| `RECOVERY_KIT_UNSUPPORTED` | A well-formed kit of a version this build does not implement. | Upgrade this deployment. |
+| `RECOVERY_KIT_UNSUPPORTED` | A well-formed kit of a version this build does not implement. | Load a newer client, then update the deployment. **Keep the kit.** |
 | `INVALID_INPUT` | The caller passed something the operation cannot use. | A programming error. |
 | `CRYPTO_OPERATION_FAILED` | A WebCrypto primitive rejected for a reason that is not authentication, not policy, and not input. | Unexpected; report it. |
 
@@ -128,6 +128,92 @@ one sends a person to the update notes, the other to a backup. Conflating them w
 the original defect in a subtler form.
 
 The set is closed again. Adding a code is a change to this document first.
+
+### The amendment of 2026-11-25: a later version is recognised at any length
+
+No code is added; this changes when the four `UNSUPPORTED` codes are raised, and what the page
+says for them.
+
+**What was wrong.** The codes of 2026-08-09 could only be raised for a payload that looked like
+version 2 in every respect but its version byte. The readers judged a payload by its length, its
+reserved bytes or its set of members *before* its version. A data-key wrap was dispatched on
+length, 68 bytes or 40, and any other length was `WRAP_INVALID`; a header with non-zero reserved
+bytes was malformed whatever its version; an envelope with members other than version 1's was
+`ENVELOPE_INVALID` before its `v` was read. The next version of the key wraps changes all three:
+it is far longer than 68 bytes, it puts a suite identifier where version 2 has its reserved bytes,
+and the private-key envelope after version 1 has different members. So the first data written in
+it would have read, on every page built before this amendment, as "ask an owner to share the vault
+again" or "restore it from a recovery key file": advice about damage, for data that is intact and
+only newer than the page.
+
+**The rule: the version is read before anything whose meaning the version defines.**
+
+- **The `DVZ2` family**: every key wrap, the sealed proof key, the link-token copy and chunk-framed
+  content. Only the first five bytes mean the same thing in every version: the four-byte magic and
+  the version byte. The header is eight bytes in every version. A payload of eight bytes or more
+  that begins with the magic and carries a version above 2 is `WRAP_UNSUPPORTED`, or
+  `CONTENT_UNSUPPORTED` for content, **at any length, and whatever the bytes after the version
+  say**. A payload shorter than eight bytes is not a member of the family.
+- **Version 2's own rules are unchanged.** Under version 2, a purpose outside `0x01`–`0x07`, a
+  non-zero reserved byte, and a version below 2 are each still `*_INVALID`: none of them can be a
+  later format. Those rules describe version 2's bytes, so they do not apply to a later version.
+- **One exception to "any length": the legacy data-key wrap.** A data-key wrap of exactly 40 bytes
+  is the legacy format and goes to the legacy reader whatever its first bytes say, because a legacy
+  wrap is random bytes and may begin with the magic. **No version may write a 40-byte data-key
+  wrap.** The team private key and content have a legacy form told apart by the magic alone, and
+  for them nothing changes about which payloads are read as legacy: one of eight bytes or more that
+  begins with the magic was refused before, and still is; only its code can change.
+- **A size ceiling that keeps a hostile server from making the browser allocate memory** (the team
+  private key's) is version 2's. A payload above it is still recognised as a later version, from
+  its first bytes decoded alone; the rest is never decoded.
+- **The private-key envelope.** An envelope whose `v` member is an integer above the highest version
+  the page reads (1 until the version-2 reader shipped, 2 since) is `ENVELOPE_UNSUPPORTED`, whatever its
+  other members. The serialized size bound is still checked
+  first, so a later envelope must stay within it. **Every later envelope keeps an integer `v`.**
+- **The recovery kit** already read its version before its fields, and is unchanged.
+
+**Purposes.** Version 2's purposes are closed at `0x01`–`0x07`. Three of them were added after
+version 2 first shipped, and a page from before each addition calls the new purpose malformed;
+that cannot be undone for pages already shipped, and it is not repeated: **a new purpose is a new
+version**, which every page from this amendment on reports as unsupported.
+
+**Suites.** A version that names its cryptographic suite in its header (the next version puts the
+suite's registry id where version 2 has its reserved bytes) is read the same way one level down. A
+suite that this build does not implement for that kind of payload is `*_UNSUPPORTED`. A suite that
+this build implements but did not expect at this call (not the suite the stored row names, or
+below a floor the reader has pinned) is never `*_UNSUPPORTED`: updating cannot help, and saying it
+can would present a substitution as progress. The design of the reader for that version decides
+which of the other codes it is, before that reader ships.
+
+**Who chooses the reader for content.** The page chooses between the chunk-framed readers and the
+whole-file reader by looking at a file's first bytes. The header inspector recognises every
+version of the family, but the chunk-framed readers read version 2 only. So the page first passes
+those bytes to `refuseNewerContent`, which raises `CONTENT_UNSUPPORTED` for a later version before
+the rest of the file is fetched, and otherwise returns. A version-2 reader called directly still
+reports a header that is not version 2 as `CONTENT_INVALID`: it was asked to read version 2.
+
+**What the page says.** An `UNSUPPORTED` code means the page is older than the data. The sentence
+for each of the four:
+
+- says that a newer version of DockVault wrote it;
+- tells the person to reload the page or update the desktop app, and only if that does not help,
+  to ask an administrator to update DockVault. A tab left open across an update, or a desktop app
+  carrying an older page, is the common case, and the person can fix it alone;
+- says that the data itself is fine;
+- uses no word of damage or loss, and gives no `INVALID` remedy: no recovery kit, no new share,
+  no new registration. For the envelope, re-registration appears only as a prohibition.
+
+The key check of a direct vault, which the page opens on its own and words itself, follows the same
+rule. A sealed proof key a newer version wrote (or a grant of the vault's key that the page cannot
+read for the same reason) is "cannot be checked here", not "does not open": nothing is reported to
+the vault's owner, no reset of the vault's key is offered, and the page says to reload or update.
+A server gains nothing by claiming a later version, because it can already skip that check by
+withholding the key.
+
+**What this cannot do.** It reaches only pages built with it: a page from before it still reports
+a longer wrap as malformed. So a server that stores data in a later version must not hand it to a
+client that has not said it reads that version. That rule belongs to the release that first
+stores such data.
 
 ### 3.1 Two exclusions
 
@@ -190,7 +276,7 @@ registered with its default code, like every other public method:
 | Operation | Raises | Default |
 |---|---|---|
 | `sealKeyProofKey` | `INVALID_INPUT` for a DEK that is not AES-GCM-256, or a malformed vault id or epoch | `CRYPTO_OPERATION_FAILED` |
-| `openKeyProofKey` | `WRAP_INVALID` for a blob that is not a sealed proof key, `WRAP_FAILED` when it does not authenticate, `KEY_MISMATCH` when it opens but holds a key other than the one its public key names, `INVALID_INPUT` for a DEK that is not AES-GCM-256 | `WRAP_FAILED` |
+| `openKeyProofKey` | `WRAP_INVALID` for a blob that is not a sealed proof key, `WRAP_UNSUPPORTED` for one a later version wrote, `WRAP_FAILED` when it does not authenticate, `KEY_MISMATCH` when it opens but holds a key other than the one its public key names, `INVALID_INPUT` for a DEK that is not AES-GCM-256 | `WRAP_FAILED` |
 | `dekCheck`, `keyLineageTag` | `INVALID_INPUT` for a bad DEK, id, epoch or field | `CRYPTO_OPERATION_FAILED` |
 | `verifyKeyLineageTag`, `teamPrivateKeyMatchesPublic` | nothing: each answers false, including when it cannot compute an answer | `CRYPTO_OPERATION_FAILED`, `KEY_UNUSABLE` |
 | `keyProofTranscript` | `INVALID_INPUT` for an unknown operation or mode, a nonce that is not 32 bytes, or a malformed id or epoch | `INVALID_INPUT` |

@@ -1,0 +1,25 @@
+{
+  "schema": "dockvault-crypto-kat-v1",
+  "test_only": true,
+  "notice": "PUBLIC TEST VECTOR - NOT A SECRET - NEVER USED BY A DEPLOYMENT",
+  "role": "kem",
+  "alg": "ECDH P-384",
+  "source": {
+    "reference": "NIST CAVP, ECC CDH primitive test vectors (KAS_ECC_CDH_PrimitiveTest.txt), [P-384]",
+    "url": null,
+    "revision_sha256": null,
+    "date_read": "2026-12-08"
+  },
+  "cases_sha256": "9aaf7c1fc0c08945db3f187286aadf1c4069c80318a0847b1cdb1c9879d3683e",
+  "cases": [
+    {
+      "id": "[P-384] COUNT = 0",
+      "qcavs_x": "a7c76b970c3b5fe8b05d2838ae04ab47697b9eaf52e764592efda27fe7513272734466b400091adbf2d68c58e0c50066",
+      "qcavs_y": "ac68f19f2e1cb879aed43a9969b91a0839c4c38a49749b661efedf243451915ed0905a32b060992b468c64766fc8437a",
+      "d_iut": "3cc3122a68f0d95027ad38c067916ba0eb8c38894d22e1b15618b6818a661774ad463b205da88cf699ab4d43c9cf98a1",
+      "qiut_x": "9803807f2f6d2fd966cdd0290bd410c0190352fbec7ff6247de1302df86f25d34fe4a97bef60cff548355c015dbb3e5f",
+      "qiut_y": "ba26ca69ec2f5b5d9dad20cc9da711383a9dbe34ea3fa5a2af75b46502629ad54dd8b7d73a8abb06a3a3be47d650cc99",
+      "ziut": "5f9d29dc5e31a163060356213669c8ce132e22f57c9a04f40ba7fcead493b457e5621e766c40a2e3d4d6a04b25e533f1"
+    }
+  ]
+}

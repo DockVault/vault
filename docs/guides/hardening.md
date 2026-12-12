@@ -25,6 +25,9 @@ Treat `.env` and the backups as the most sensitive things you hold.
   vault that holds data.
 - **Terminate TLS in front of the app**, and name your reverse proxy in `TRUSTED_PROXIES` so the audit log and the
   sign-in limits see real addresses.
+- **Check the key exchange.** The vault's own HTTPS uses the post-quantum hybrid X25519MLKEM768 with current
+  browsers; behind a reverse proxy, the proxy decides. `python dockvault.py status` says which applies, and the
+  README's "Post-quantum key exchange" says how to check a proxy.
 - **Publish only what is used:** the web port, and the SFTP port only if SFTP is used. Keep PostgreSQL and Redis on
   the internal network; set `REDIS_PASSWORD` and `ALLOWED_HOSTS`.
 - **Post-quantum SFTP.** `SFTP_KEX_POLICY` takes two values. `default` (also what you get with no value) agrees

@@ -1,0 +1,374 @@
+# Crypto providers on the server
+
+Status: **in force**. `app/core/crypto_providers/` is loaded when the application starts. This document
+gives what a provider offers, how one is chosen for a suite, how it checks itself and how a second one
+checks it. The suites themselves are in the registry, whose rules are in
+`docs/design/vault-crypto-suite-registry.md`. Section 12 gives the browser's providers.
+
+## 1. What it is for
+
+A registry suite (`docs/crypto-suites.json`) names algorithms; a provider implements them over one
+library. Code that uses a suite asks the providers for it and calls what comes back, so:
+
+- the library behind a suite can change without the code that uses the suite changing;
+- a provider is checked against published known answers before anything uses it, and one that gives a
+  wrong answer is not used;
+- a second implementation can run beside the first and compare every answer it can compare.
+
+The providers implement P-384 ECDH, HKDF-SHA256, HMAC-SHA256 and AES-256-GCM over pyca's `cryptography`,
+the way the server calls them today. Nothing a provider writes or accepts differs from what the code wrote
+and accepted before it went through a provider. Section 9 says which server code goes through them.
+
+## 2. What a provider offers
+
+`interfaces.py` fixes the methods. Keys cross the interface as bytes, in the forms both runtimes export:
+a public key in the suite's public encoding (for P-384 the 97-byte uncompressed point, and no other
+form: a compressed point is refused as not a key), a secret key as PKCS#8 DER. PEM is what the
+protocols carry, and the `*_pem` methods convert it.
+
+- `KemProvider`, for `key` suites: `suites`, `keygen`, `encapsulate` (it returns the KEM output, then
+  the shared secret, whatever order a library uses), `decapsulate`, `kem_output_length`,
+  `check_public`, `public_from_pem`, `public_to_pem`, `secret_from_pem`, `secret_to_pem`.
+- `WrapProvider`, for the wrap suites of one registry `body`: `suites`,
+  `seal(suite, recipient_public, info, aad, plaintext)`, `open(suite, recipient_secret, info, aad, body)`.
+- `KdfProvider`, for a suite's `kdf` component: `algorithms`, `derive`.
+- `MacProvider`, for a suite's `mac` component: `algorithms`, `compute`.
+- `AeadProvider`, for a suite's `aead` component: `algorithms`, `seal`, `open`.
+- `SignatureProvider` and `PasswordHashProvider`: the interface only. No server code signs, verifies or
+  hashes a password through a provider yet.
+
+Every provider also has `name`, `library()` (the library and its version) and `self_test()`.
+
+ECDH is a KEM here: the KEM output is the sender's one-time public point, and the shared secret is the
+x-coordinate the exchange yields. A wrap provider seals to a recipient's key whatever the registry
+`body` of its suite is:
+
+- `kem-dem` (`kem_dem.py`): a KEM, then HKDF under the suite's `hkdf_salt` and the caller's `info`, then
+  an AEAD with the caller's associated data. Its output is the KEM output, the 12-byte nonce, then
+  ciphertext and tag. It implements a wrap suite whose components are exactly a KEM, a KDF and an AEAD
+  its parts implement and whose params name an `hkdf_salt`; that is every version-2 wrap. The
+  first-generation wraps (AES key wrap, or no salt) are not that construction and are refused.
+- `hpke`: one HPKE base-mode seal (RFC 9180), where `aad` must be empty and the binding goes into
+  `info`. No build has one yet; a test seals and opens through the same interface with a test-only HPKE
+  provider, so the interface does not change when one is added.
+
+`seed` (to `keygen`) and `entropy` (to `encapsulate` and to a wrap's `seal`) fix what is otherwise
+random. They exist for known-answer tests: they are keyword-only, `None` by default, and section 7 says
+who may pass them.
+
+## 3. Errors
+
+Not about the caller's input (`ProviderError`, an `Exception` and not a `ValueError`):
+
+- `UnsupportedSuite`: no provider that passed its self-test implements the suite or algorithm, or the
+  suite is reserved. Refused, never done some other way.
+- `SelfTestFailed`: a provider gave a wrong answer to one of its known answers.
+- `ProviderMismatch`: two providers gave different answers. Neither is used.
+- `KeyAlgorithmUnsupported`: the library does not know the key's algorithm or curve at all.
+- `OpenFailed`: a ciphertext or a wrap did not authenticate. Nothing of its plaintext is returned.
+
+Refusing the caller's key material (`KeyRefused`, a `ValueError`):
+
+- `NotAKey`: the bytes are not a key in the expected encoding.
+- `OtherKeyType`: a key of another type; `elliptic_curve` says whether it is an elliptic-curve key on
+  another curve.
+
+Refusals of the caller's key material are `ValueError`s, as the library's own are, so code that
+already handles a library's refusal handles a provider's. The others are not: they are about the
+providers, not the input.
+
+## 4. Choosing a provider
+
+`provider_set.py` holds, for each family (KEM, wrap, KDF, MAC, AEAD), an ordered list of providers.
+For a suite, the first provider left in the list that implements it is the **primary**, and the next
+one, if there is one, the **shadow**:
+
+- `kem_for(suite)` takes a `key` suite, or the key type a wrap or proof suite names in `key_suite`;
+- `wrap_for(suite)` takes a provider whose `body` is the suite's `body` and that implements the suite;
+  a provider of another body is never chosen, even one that claims the suite;
+- `kdf_for`, `mac_for` and `aead_for` take the algorithm of the suite's one component of that role.
+
+A reserved suite is refused: nothing implements it. What comes back is bound to the suite or algorithm
+and takes the provider method's arguments less that one.
+
+**Direction.** Every operation either writes (makes something new under the suite) or reads. The writes are:
+`keygen` and `encapsulate` of a KEM, `seal` of a wrap, and `seal` of an AEAD; everything else reads. A write is
+refused with `UnsupportedSuite`, before any provider runs, when the suite asked for, or for a KEM the key suite
+it resolves to, has a status under which this build writes nothing: `legacy-read-only` or `disabled` (the
+registry's section 5). Reading under those suites goes on as before: a stored object is never made unreadable by
+a status. What comes back from `aead_for`, `kdf_for` and `mac_for` keeps the suite it was asked for, so the
+same algorithm is written under one suite and only read under another.
+
+`PROVIDERS` in `app/core/crypto_providers/__init__.py` is the set this build uses: one pyca provider in
+each family and no shadow.
+
+## 5. Self-tests
+
+Every provider checks itself when the set is built, which is when the package is imported: at
+application start. `known_answers.py` holds the values, each with its source:
+
+- P-384 ECDH: NIST CAVP, ECC CDH primitive test vectors, P-384, COUNT = 0 (key derivation from the
+  scalar, then the shared secret), plus a fresh pair that must agree with itself and a point off the
+  curve that must be refused;
+- HKDF-SHA256: RFC 5869, Test Case 1;
+- HMAC-SHA256: RFC 4231, Test Case 2;
+- AES-256-GCM: Test Cases 14 and 16 of the GCM specification (16 binds associated data), plus a flipped tag
+  and changed associated data that must each be refused;
+- the kem-dem wrap: the frozen version-2 direct wrap of `tests/fixtures/crypto/direct-wrap-v2/`, opened
+  from its stored form, then a fresh seal that must open, and a flipped tag and other `info` that must
+  not.
+
+Each published set is also a vector file of `tests/fixtures/crypto/kat/`, named
+`<algorithm>-<source>.json`: the registry component it is for, its source and the date it was read,
+and the SHA-256 of its canonical case list; the directory's `manifest.json` pins each file's bytes.
+The values in `known_answers.py` and the browser's (section 12) must be the files' cases; a test holds
+both, and fails on an answer either side adds that no file has.
+
+A provider that gives a wrong answer, or raises, is dropped, and from then on a suite or algorithm only
+it implemented is refused with `UnsupportedSuite`: the code that needs it fails closed and never falls
+back to something else. The server says at start which libraries passed, and names any provider it
+dropped:
+
+```
+[OK] Crypto providers passed their known-answer self-tests: pyca/cryptography 51.0.1
+```
+
+## 6. A second provider checks the first
+
+With a shadow, the set's `cross_check` says how often the shadow checks the primary: `always` (the
+default), `sample` (each operation with a chance of one in `sample_every`, drawn from the operating system's
+random source, so a caller who counts operations cannot place one between two checks) or `off`. A check runs
+the operation on both and needs the same answer, or the same refusal from both: two refusals of different
+kinds (one provider says the ciphertext does not open, the other that the key is not a key) are a
+disagreement, not an agreement:
+
+- decapsulating, opening a wrap or a ciphertext, deriving a key, computing a MAC, reading or writing a
+  key: both run, and the answers must be equal;
+- encapsulating to a public key, or making a key pair: both must accept the public key. The
+  encapsulation itself runs on the primary alone, so **an encapsulation to someone else is checked by
+  one implementation only**: the randomness is fresh, so the two answers could not be compared;
+- sealing a wrap to one's own key (the caller passes `own_secret`): the shadow must open what the
+  primary sealed.
+
+A disagreement raises `ProviderMismatch` and counts it, and the set's `on_mismatch` is told the
+operation, the suite, the two providers and the count; never a key, a secret, a plaintext or either
+answer. By default that is an error line in the log. A report that fails does not hide the mismatch.
+
+No build has a shadow yet. A test adds a second pyca provider in each family and shows every check
+above stopping an operation that one of them answers differently.
+
+## 7. The known-answer hooks
+
+`seed` and `entropy` would make a key or a wrap predictable, so:
+
+- no server code outside `app/core/crypto_providers/` passes either;
+- inside it, a call passes one only when it hands on its own caller's `seed` or `entropy` (sliced, or
+  `None`), or inside a `self_test`;
+- every method that takes one takes it by keyword, with no value by default.
+
+`tests/test_crypto_provider_guards.py` reads the source and holds all three.
+
+## 8. The server opens no wrap
+
+The server holds no one's private key and never opens or seals a wrap to a person's key: that happens
+in the browser and in the desktop app. The kem-dem provider is a reference implementation of the
+version-2 wrap format, which its known answer and the tests check against every frozen wrap, and the
+shape a later wrap provider fits. No server module asks for a wrap provider, and a test fails if one
+does.
+
+## 9. What goes through the providers
+
+The three proofs of possession the server checks go through the providers, each for its own suite,
+which `app/core/crypto_providers/uses.py` names:
+
+- registering a public key (`app/services/ecc_pop.py`, `dv-proof-registration-v1`);
+- replacing the stored private-key envelope (`app/services/ecc_update_pop.py`, `dv-proof-key-update-v1`);
+- a change to a zero-knowledge vault's keys (`app/services/zk_key_proof.py`, `dv-proof-key-change-v1`).
+
+Each makes its one-time key pair, reads the public key it is given, runs the key exchange, derives the
+MAC key and computes the MAC through the providers, and imports no crypto library itself. Each keeps
+its own refusals of a key, with their messages, in the order it made them before. The transcripts
+are still SHA-256 from Python's standard library, and the comparison of two MACs is still
+`hmac.compare_digest`: neither is a suite component a provider implements.
+
+A sealed secret of the AES-256-GCM format (`dv-sealed-secret-aes256gcm-v1`,
+`docs/design/vault-sealed-secret-v1.md`) is opened through the providers' AEAD for that suite, which
+`uses.py` names. Its key is still derived with HKDF from the library directly: the suite lists no `kdf`
+component, and records the derivation in its params.
+
+The rest of the server's cryptography does not go through a provider yet, although the registry
+names most of it: server-side content encryption and upload staging, field seals, Fernet sealed
+secrets, the vault-key and configuration seals, keyed hashes, digests, session tokens, password hashing,
+one-time codes, and the signatures checked for passkeys and single sign-on. Each of those still calls
+its library directly. Moving one is a change of its own, held to frozen outputs of that code the way
+`tests/test_server_proof_outputs.py` holds the proofs.
+
+A provider that fails its self-test at start does not stop the server: each proof that needs it
+refuses when it runs, with `UnsupportedSuite`, which the proof's check turns into a refusal.
+
+## 10. Adding an algorithm or a suite
+
+A suite of an existing kind whose algorithms a provider already implements needs no provider change:
+it is chosen by its components and, for a wrap, its body. A new algorithm is a new provider, or a new
+entry in an existing provider's table, with its published known answer in `known_answers.py`, the
+same answer as a vector file of `tests/fixtures/crypto/kat/` (section 5), and its self-test. No suite
+name is written outside the registry, its readers and views, and this package; a test fails if one is.
+
+A suite in use needs a vector for each thing a provider would run for it: each component's algorithm,
+each algorithm a browser use runs for it unlisted, and, for a wrap a provider seals, a frozen wrap. A
+component that names no algorithm (section 12) is not one: the suite it names has vectors of its own. The
+conformance test (section 11) then runs every provider on it with no change to the test. A suite that
+lacks one fails that test until it gets one, or until it is in the test's owed list with what it lacks
+and why; a suite on the list that lacks nothing fails until it is taken off.
+
+## 11. Tests
+
+- `tests/test_crypto_providers.py`: every known answer is recomputed without the providers; the
+  providers this build uses pass; a provider that answers any of its known answers wrongly fails its
+  self-test, is dropped, and what only it implements is refused; the start-up line; the KEM reads,
+  writes and refuses keys, each wrong key with its own error; the kem-dem wrap writes and reads every
+  frozen version-2 wrap byte for byte and refuses a wrap that should not open; a wrap suite is sealed
+  only by a provider of its body; a shadow that disagrees stops each checked operation, always or one
+  in N, and the report carries no key material; this build has no shadow.
+- `tests/test_crypto_provider_guards.py`: no suite name outside the registry, its readers and views,
+  and the providers; the rules of section 7; no server module asks for a wrap provider.
+- `tests/test_crypto_provider_uses.py`: each module of section 9 imports no crypto library and asks
+  the providers for its own suite and no other; a second provider that disagrees on the key exchange,
+  the derivation or the MAC stops its proof; with a provider dropped at start it makes no challenge
+  and accepts no proof.
+- `tests/test_server_proof_outputs.py`: what the three modules write and accept, refusals and their
+  messages included, is what they wrote and accepted before they went through the providers
+  (`tests/fixtures/crypto/server-proof-outputs/`).
+- `tests/test_crypto_known_answer_files.py`: the vector files of `tests/fixtures/crypto/kat/` are the
+  ones their manifest pins, byte for byte; each names its source and the date it was read, its case
+  list hashes to its pin, and it is for an algorithm a suite in use names; every published answer the
+  server's and the browser's providers embed is a file's case, and every case is embedded; the loader
+  (`tests/crypto_kat_vectors.py`) refuses each kind of broken file.
+- `tests/test_crypto_provider_conformance.py`: every provider, primary and shadow, against every suite
+  in use it would be chosen for, by the rules the set chooses by: a KEM, KDF, MAC or AEAD runs every
+  case of the vector files for the component it is bound to, and a wrap provider seals and opens every
+  frozen wrap of its suite, byte for byte. The browser's providers run the same cases for every use of
+  the table, through the harness of section 12. A second implementation in the tests
+  (`tests/crypto_second_lane.py`: HMAC, HKDF and PBKDF2 written out from their RFCs over the standard
+  library's SHA-256) checks both sides on random inputs at the lengths where the constructions change
+  their path, where one published answer per algorithm says little. The second implementation is
+  checked first: it gives the published answers, agrees with the standard library, and tells a changed,
+  shortened or lengthened answer, or an answer for other inputs, from the right one. Each suite in use
+  that lacks a vector is in the test's owed list with what it lacks and why (section 10). A provider
+  changed to answer one case wrongly fails that case and no other; an HMAC that ignores its key past 32
+  bytes gives the published answer and fails on the random inputs.
+
+## 12. The browser's providers
+
+`static/js/crypto_providers.js` is the browser's counterpart of `app/core/crypto_providers/`. The page
+loads the registry (`static/js/crypto_suites.js`), then the providers, then `static/js/ecc_crypto.js`.
+
+**Uses.** `USES` names, once, the suite of each place the browser uses cryptography: `wrap.direct`,
+`content`, `check.lineage` and so on. A use is resolved through the registry: `kem(use)` takes the
+use's suite if it is a `key` suite and its `key_suite` otherwise; `kdf`, `mac`, `aead`, `keyWrap` and
+`hash` take the algorithm of the suite's one component of that role. A reserved suite, a missing or
+doubled component, an unknown use and a page without the registry all fail closed with
+`CRYPTO_UNAVAILABLE`. Two uses run a SHA-256 their suite's entry does not list (the sealed proof key's
+point digest and the lineage digest); each says so in `USES` with its reason, a test holds the list,
+and an unlisted algorithm is only ever for a role its suite has no component of. Those entries are not
+changed for it: a suite in use never changes meaning. One component names no algorithm: the `kdf` of the
+version-2 private-key envelope (`dv-envelope-v2`), which each envelope names in its passphrase slot by an
+`envelope-kdf` suite. No provider claims it, so `kdf('envelope.v2')` fails closed with
+`CRYPTO_UNAVAILABLE @ provider.kdf`; the slot key is derived under `envelope.kdf`, the use of the one
+envelope-kdf suite the browser implements, and `envelope.v2` binds only the AES-256-GCM of the slot and
+the body. A test holds that this is the only such component, and that the suite it names has a vector for
+each of its own. The key-update transcript's SHA-256 is a component of its suite, as the key-change
+transcript's is: that entry was completed before the
+registry first shipped. Every suite the registry gives `static/js/ecc_crypto.js` as its source has a use, and no
+other suite does. The module exports `USES`, so the table, each entry and each list of unlisted
+algorithms is frozen: nothing on the page can send a use to another suite.
+
+**Families.** One WebCrypto provider per family, each with `name`, `library()` and `selfTest()`:
+
+- `kem`: `generate`, `encapsulate` (a one-time key pair, the exchange, and its public point as the KEM
+  output), `decapsulate` (which takes the KEM output already read in, so a caller can tell a point that
+  is not a key from an exchange that later fails), `kemOutputLength`, and the reading and writing of
+  keys: raw points, SPKI, PKCS#8, and the public key of a private one;
+- `kdf`: `derive` to bytes and `deriveKey` to a key, for HKDF-SHA256 and PBKDF2-HMAC-SHA256;
+- `mac`: `importRaw`, `compute`; `aead`: `generate`, `importRaw`, `exportRaw`, `seal`, `open`;
+  `key-wrap`: `wrap`, `unwrap`; `hash`: `digest`.
+
+AES-256-GCM takes a 12-byte nonce, as on the server (`pyca-aesgcm` refuses any other length): `seal` and
+`open` refuse a nonce of any other length, for every use, before the platform is asked. WebCrypto itself takes
+any non-empty IV and hashes one of another length into the counter, so without this a reader could open a
+value under a nonce no format of the vault writes. Every AES-GCM format the vault has written, from the first
+public release on, server and browser, legacy formats included, uses 12 bytes, so no stored value is refused.
+
+**Direction: not yet.** The browser's providers do not yet refuse a write through a use whose suite is
+`legacy-read-only`, as the server's do (section 4): the client's first-generation writers (the direct and team
+AES-KW wraps, the version-1 team private wrap, the legacy whole-file content), reachable only with the
+version-2 writer switches off, still write through their legacy uses, and the tests make their legacy inputs
+with those writers. The refusal comes with a change that takes those writers out of the client and gives the
+tests a writer of their own.
+
+Keys cross this interface as the platform's key handles, never as bytes, and every handle keeps the
+extractability and usages its caller asked for. Nothing here is random by choice: the page's one
+random source stays the crypto module's own gate, and there is no hook to pass one in.
+
+**Self-tests.** A family checks itself the first time it is used, against published answers:
+NIST CAVP P-384 COUNT = 0 (the public point of the scalar, the shared secret, the PKCS#8 and SPKI round
+trips, a point off the curve refused), RFC 5869 Test Case 1 (as bytes and as a key), RFC 7914 section 11's
+two PBKDF2-HMAC-SHA256 vectors (the first, c = 1, as bytes and as a key; the second, c = 80,000, as bytes, so a
+platform that ignores the iteration count is caught), RFC 4231 Test Case 2, GCM Test Cases 14 and 16 (sealed,
+opened, a changed tag refused as an authentication failure; 16 with associated data, and refused when that
+data is changed), RFC 3394 section 4.6 (wrapped, unwrapped, a changed wrap refused) and SHA-256 of "abc". The
+80,000 iterations run once a page, the first time the family is used: tens of milliseconds, where unlocking an
+envelope runs 600,000 or more. These are the cases of the vector files of section 5,
+and a test holds `KNOWN_ANSWERS` to them. The checks generate no key and draw no randomness. A
+family that answers any of them wrongly, or throws, is dropped for the life of the page: every use of
+it fails with `CRYPTO_UNAVAILABLE @ provider.selfTest`, and nothing falls back to anything. A page with
+no crypto at all is not a failed check: the use gets the accessor's own error, `CRYPTO_UNAVAILABLE @
+subtle`, and the check runs again when crypto is there.
+
+**The client.** `static/js/ecc_crypto.js` makes its set of providers on first use, hands it its own
+accessor to the platform, and calls nothing on the platform itself. Every step names the use it
+serves. Where one function reads two formats, it picks the use from the format it read: a legacy team
+wrap opens under `wrap.team.legacy` and a direct one under `wrap.direct.legacy`, a version-1 name under
+`name.legacy`, a version-1 or legacy envelope under `envelope` or `envelope.legacy`, and a version-2
+envelope's slot and body under `envelope.v2`, its slot key derived under `envelope.kdf`, and its account
+key read under `kem('key')`. The vault key is at once a wrap's
+payload and the key of names and content; it is made, written out and read in through `aead('name')`.
+The name-index key goes through `aead('wrap.index')`, and a team private key's PKCS#8 through
+`kem('key')`. What the client writes and accepts did not change: `tests/test_client_crypto_outputs.py`
+holds it byte for byte against what the client wrote and accepted before
+(`tests/fixtures/crypto/client-outputs/`), in both directions. For the writing direction the harness
+fixes the randomness inside the test; the client has no such hook.
+
+**Missing crypto is not a verdict on the input.** A step whose catch turned every failure into one
+verdict on its input (a malformed point, a wrap that does not authenticate, a damaged record) now
+lets `CRYPTO_UNAVAILABLE` through first. A client that cannot run its crypto has learned nothing
+about the input, and calling it malformed or tampered with would send the user to a backup for no
+reason. A reader also readies the family it authenticates with before the step that judges, so a
+family that failed its self-test is reported as that and not as a bad record. One answer the frozen
+file holds changes for this, and the test that compares the outputs names it with its reason: opening
+a direct version-2 wrap on a page without crypto used to report `WRAP_INVALID` at the point check and
+now reports `CRYPTO_UNAVAILABLE @ subtle`. Likewise, a platform whose AES-GCM decryption fails from
+the start now loses that family at its self-test, so opening an envelope there reports
+`CRYPTO_UNAVAILABLE @ provider.selfTest` where it used to report a failed operation. Three functions
+that answer a question rather than read an input keep their answers when crypto is missing:
+`privateKeyMatchesRegisteredPublicKey` and `verifyKeyLineageTag` answer false and
+`compareTeamPrivateKeyToPublic` answers null, as they did before.
+
+**Tests.** `tests/test_crypto_providers_js.py`, through `tests/js/crypto_providers.js`: every known
+answer recomputed in Python, and equal to the server's copy where both hold one; every family passes
+on Node's WebCrypto, making no key and drawing nothing; twenty wrong platforms, each a Proxy that
+changes one answer of the real one, each losing its family and no other; a page without crypto; every
+use against the registry, and the table of uses that cannot be changed; a reserved suite, a doubled or
+missing component and no registry; the keys that come back; the methods each family must offer; the
+client reaching the platform only through the providers; every call in the client naming a known use
+or passing on the one it was given, every use named somewhere, and no suite name in the client. Given
+a file of operations, the same harness runs each through the provider its use binds, and
+`tests/test_crypto_provider_conformance.py` compares the answers (section 11): every use, every family
+it resolves, every vector file, and random inputs for the algorithms the second implementation
+computes.
+
+`tests/test_client_crypto_outputs.py`: what the client writes and accepts, refusals included, against
+the frozen file, with each intended change named. `tests/test_client_crypto_errors_v1.py`: ten readers
+on a page without crypto, on one whose key agreement is broken, and on one that loses its crypto in the
+middle of a read, each saying crypto is unavailable and none judging its input; and every catch in the
+client that judges its input letting `CRYPTO_UNAVAILABLE` through.

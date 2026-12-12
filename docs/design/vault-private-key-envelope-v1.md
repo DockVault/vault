@@ -235,7 +235,9 @@ Readers accept **both** formats. Dispatch is by shape, in this order:
 
 1. Not a JSON object, or an array, or `null` → reject.
 2. Has a `v` member → v1. `v` must be exactly `1`; any other value is an unknown version and is
-   rejected rather than guessed at.
+   rejected rather than guessed at. An integer `v` above 1 is read before the members: it is a
+   later version, unsupported rather than invalid whatever its other members, because a later
+   envelope defines its own (`vault-client-crypto-errors-v1.md`, the amendment of 2026-11-25).
 3. Otherwise, has `encrypted` and `salt` → legacy: `encrypted` is base64 of
    `iv12 ‖ ciphertext ‖ tag16`, `salt` is base64 of 32 bytes, `iterations` is optional and defaults
    to 600,000 when absent. No AAD.

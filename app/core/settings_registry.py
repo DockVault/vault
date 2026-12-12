@@ -4,8 +4,8 @@ Each setting is described by a SettingSpec: its kind and bounds; whether an admi
 the panel (``editable``); whether the deployment may lock it (``lockable``); a floor and a ceiling the
 deployment may set in .env; which direction of change deletes data sooner (``reduction``: the caller delays
 such a change in the panel rather than applying it at once, and for a setting only .env sets, the host's
-``dockvault.py audit retention`` says so before it writes the line); and its labels. The value in force is
-resolved in this order:
+``dockvault.py audit retention`` says so before it writes the line); the fixed step-up that guards a change of it
+(``step_up``); and its labels. The value in force is resolved in this order:
 
 1. the deployment's value: the .env setting the spec names (``env``), else the spec's default;
 2. the administrator's value stored in ``managed_settings``, when the setting is editable in the panel, is
@@ -62,6 +62,14 @@ SETTINGS_LOCKED_KEYS never names it. Every entry of every kind carries:
 
 register(), register_listed(), register_lock_group() and register_field() refuse an entry without a valid
 level, since or page, so no entry reaches the pages unclassified.
+
+Each spec names the step-up a change of it asks for (``step_up``): a key of
+second_factor_actions.FIXED_STEP_UP_ACTIONS, whose policy is fixed in code, never an action of the step-up matrix,
+which an administrator can switch off. The route that writes the setting asks for that key: PUT
+/settings/managed/{key} for the settings of a page without a route of its own (app/api/managed_settings_router.py),
+the page's own route otherwise. register() refuses a spec that names no fixed step-up (the list as this module is
+imported, which a test may replace afterwards), so no setting reaches the panel without one; a test holds each to a
+step-up whose policy asks for the password every time.
 """
 from __future__ import annotations
 
@@ -73,6 +81,8 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Callable, Iterable, Mapping, Optional, Union
+
+from app.core.second_factor_actions import FIXED_STEP_UP_ACTIONS as _FIXED_STEP_UPS
 
 # What an administrator may do with a setting in the panel.
 ADMIN = "admin"          # change it, within the bounds and the deployment's floor and ceiling
@@ -140,6 +150,9 @@ PAGES = ("general", "branding", "storage", "security", "accounts", "sftp", "shar
          "email", "records", "logs", "signin")
 # The page that shows the settings this registry resolves (the managed settings).
 MANAGED_PAGE = "records"
+# The fixed step-up a change of a setting on that page asks for (SettingSpec.step_up): the password every time, plus
+# any second factor the account has enrolled.
+MANAGED_STEP_UP = "admin.retention.write"
 
 _VERSION = re.compile(r"(\d{1,4})\.(\d{1,4})\.(\d{1,4})")
 
@@ -189,6 +202,9 @@ class SettingSpec:
     # How prominently the Settings pages show it (LEVELS), and the page it is on.
     level: str = ""
     page: str = MANAGED_PAGE
+    # The fixed step-up (second_factor_actions.FIXED_STEP_UP_ACTIONS) the route that writes it asks for before a
+    # change: MANAGED_STEP_UP for the settings of the managed page.
+    step_up: str = ""
 
 
 @dataclass(frozen=True)
@@ -253,6 +269,9 @@ def register(spec: SettingSpec) -> SettingSpec:
     if _is_taken(spec.key):
         raise ValueError(f"{spec.key} is registered twice")
     _check_placing(spec.key, spec.level, spec.since, spec.page)
+    if not isinstance(spec.step_up, str) or spec.step_up not in _FIXED_STEP_UPS:
+        raise ValueError(f"{spec.key}: a setting needs the fixed step-up that guards a change of it, a key of "
+                         f"FIXED_STEP_UP_ACTIONS (got {spec.step_up!r})")
     if spec.kind not in KINDS:
         raise ValueError(f"{spec.key}: unknown kind {spec.kind!r}")
     if spec.editable not in _EDITABLE:

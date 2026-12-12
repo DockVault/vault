@@ -1,0 +1,36 @@
+{
+  "schema": "dockvault-crypto-manifest-v1",
+  "test_only": true,
+  "notice": "PUBLIC TEST VECTOR - NOT A SECRET - NEVER USED BY A DEPLOYMENT",
+  "format": "published known answers of the crypto providers",
+  "vectors": [
+    {
+      "path": "aes-256-gcm-mcgrew-viega.json",
+      "sha256": "b72905d7a8ad6402e00796d722f1f553e5a47821218bf8570e1ec00054d80ae1"
+    },
+    {
+      "path": "aes-256-key-wrap-rfc3394.json",
+      "sha256": "87dac588396cb758874ed48891469d908b16fdbd8cb88dfdc4a5fd415320681f"
+    },
+    {
+      "path": "ecdh-p384-nist-cavp.json",
+      "sha256": "ae764e8ab71aec9d195d6b118b1dcde464ce60fca3987edf4f631428b2bfccbd"
+    },
+    {
+      "path": "hkdf-sha256-rfc5869.json",
+      "sha256": "691eb6324b7b40c17ac19029e3137c71cbbe035b1caa4c5e4f5749f62ff935e6"
+    },
+    {
+      "path": "hmac-sha256-rfc4231.json",
+      "sha256": "298ca0773e51a852232e3f646a5891380eb053ef284af01e7fa9b94c2df4e8db"
+    },
+    {
+      "path": "pbkdf2-hmac-sha256-rfc7914.json",
+      "sha256": "4e8dee5bd75f2d79f0540fed08edf7eeaf33eae9cc54dbf6e36332a69594204f"
+    },
+    {
+      "path": "sha-256-fips-180-2.json",
+      "sha256": "1631c79603c9ff9c2b0f142b55edbdd4a328613aab4b5d5f8a0654f03a8e021f"
+    }
+  ]
+}

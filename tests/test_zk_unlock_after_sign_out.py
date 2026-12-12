@@ -273,7 +273,7 @@ const zkWrapPrivateKey = held('wrap');
 const apiRequest = (path) => held('api ' + path)();
 const lib = {
   parsePrivateEnvelope: () => ({}),
-  parseRecoveryKitFile: () => ({ kit: { public_key: 'PUB', recovery: 'sealed for recovery' } }),
+  parseRecoveryKitFile: () => ({ kit: { version: 1, public_key: 'PUB', recovery: 'sealed for recovery' } }),
   decryptPrivateEnvelope: held('derive'),
   derivePublicKeyPEMFromPrivatePEM: held('public from private'),
   privateKeyMatchesRegisteredPublicKey: held('match'),

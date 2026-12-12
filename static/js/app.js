@@ -16631,17 +16631,25 @@ function safeMessageForCode(code, flow) {
         case 'AUTH_FAILED':
             return ZK_AUTH_SENTENCE[flow] || ZK_AUTH_SENTENCE.unlock;
         case 'CONTENT_UNSUPPORTED':
-            // The file is intact. This build cannot read the format it was written in, and
-            // saying "damaged" would send someone looking for a backup they do not need.
-            return 'This item was saved by a newer version of DockVault and cannot be read here. '
-                 + 'Update this deployment. The item itself is fine.';
+            // The file is intact. This page cannot read the format it was written in, and
+            // saying "damaged" would send someone looking for a backup they do not need. The
+            // page is older than the file: usually a tab left open across an update, or a
+            // desktop app that carries an older page, both of which the person fixes alone.
+            return 'This item was saved by a newer version of DockVault than this page. Reload '
+                 + 'the page to get the latest version, or update the DockVault desktop app. If it '
+                 + 'still cannot be opened, ask your administrator to update DockVault. The item '
+                 + 'itself is fine.';
         case 'CONTENT_INVALID':
             // Structurally wrong rather than failing authentication: not a tampered file, and
             // not a format from the future either.
             return 'This item is not in a format DockVault recognises.';
         case 'WRAP_UNSUPPORTED':
-            return 'Your access to this vault was granted by a newer version of DockVault and '
-                 + 'cannot be read here. Update this deployment.';
+            // Never the advice of the invalid case: a new share is not needed, and asking an
+            // owner for one would make them doubt a grant that is intact.
+            return 'Your access to this vault was granted by a newer version of DockVault than '
+                 + 'this page. Reload the page to get the latest version, or update the DockVault '
+                 + 'desktop app. If that does not help, ask your administrator to update DockVault. '
+                 + 'Your access itself is fine.';
         case 'WRAP_INVALID':
             return 'Your access to this vault is recorded in a form DockVault does not '
                  + 'recognise. Ask an owner to share the vault with you again.';
@@ -16654,11 +16662,15 @@ function safeMessageForCode(code, flow) {
             // The envelope is FINE and the passphrase is FINE; this build is behind. Emphatically
             // not an invitation to re-register: the server refuses that while a key exists, and
             // it would orphan every vault key if it did not.
-            return 'Your encryption key was saved by a newer version of DockVault and cannot be '
-                 + 'read here. Update this deployment. Do not re-register your key.';
+            return 'Your encryption key was saved by a newer version of DockVault than this page. '
+                 + 'Reload the page to get the latest version, or update the DockVault desktop '
+                 + 'app. If that does not help, ask your administrator to update DockVault. Your '
+                 + 'key itself is fine. Do not re-register your key.';
         case 'RECOVERY_KIT_UNSUPPORTED':
-            return 'This recovery key file was written by a newer version of DockVault. Update '
-                 + 'this deployment to use it.';
+            return 'This recovery key file was written by a newer version of DockVault than this '
+                 + 'page. Reload the page to get the latest version, or update the DockVault '
+                 + 'desktop app, then try again. If that does not help, ask your administrator to '
+                 + 'update DockVault. Keep the file: it is fine.';
         case 'RECOVERY_KIT_INVALID':
             return 'That file is not a valid DockVault recovery key.';
         case 'ENVELOPE_INVALID':
@@ -16824,7 +16836,7 @@ async function _zkUnlockOnce() {
         throw new Error('No encryption key is set up for your account.');
     }
     // Validate shape and bounds BEFORE asking for a passphrase, so a corrupt or hostile blob
-    // fails immediately rather than after the user has typed one. Accepts legacy and v1 alike.
+    // fails immediately rather than after the user has typed one. Accepts legacy, v1 and v2 alike.
     try {
         eccLib().parsePrivateEnvelope(priv.encrypted_private_key);
     } catch (e) {
@@ -16843,7 +16855,10 @@ async function _zkUnlockOnce() {
     if (pass === null) throw new Error('Unlock cancelled.');
     let pem;
     try {
-        pem = await step(() => eccLib().decryptPrivateEnvelope(priv.encrypted_private_key, pass));
+        // A version-2 envelope is read with the registered key, which picks the account key out of
+        // its records; without it the read fails closed.
+        pem = await step(() => eccLib().decryptPrivateEnvelope(priv.encrypted_private_key, pass,
+                                                               pub && pub.public_key));
     } catch (e) {
         // A wrong passphrase and tampered ciphertext are one outcome to AES-GCM. Everything
         // else -- an unsupported envelope, an unusable key, no WebCrypto at all -- is NOT, and
@@ -16952,11 +16967,15 @@ async function zkChangePassphrase() {
     if (!priv || !priv.has_keypair || !priv.encrypted_private_key) {
         throw new Error('No encryption key is set up for your account.');
     }
+    let format;
     try {
-        eccLib().parsePrivateEnvelope(priv.encrypted_private_key);
+        ({ format } = eccLib().parsePrivateEnvelope(priv.encrypted_private_key));
     } catch (e) {
         throw new Error(safeMessageForCode(e && e.code, 'change'));
     }
+    // This page reads a version-2 envelope and writes none: rewritten in an older format, it would
+    // lose every record this page cannot write. Refused before the prompt, as before this page read it.
+    if (format === 'v2') throw new Error(safeMessageForCode('ENVELOPE_UNSUPPORTED', 'change'));
     const current = await step(() => showPrompt('Enter your CURRENT encryption passphrase.', 'Change passphrase', { password: true }));
     if (current === null) throw new Error('Cancelled.');
     let pem;
@@ -17001,11 +17020,15 @@ async function zkExportRecoveryKey() {
     const step = _zkSteps();
     const priv = await step(() => zkFetchPrivateEnvelope());
     if (!priv || !priv.has_keypair || !priv.encrypted_private_key) throw new Error('No encryption key is set up for your account.');
+    let format;
     try {
-        eccLib().parsePrivateEnvelope(priv.encrypted_private_key);
+        ({ format } = eccLib().parsePrivateEnvelope(priv.encrypted_private_key));
     } catch (e) {
         throw new Error(safeMessageForCode(e && e.code, 'export'));
     }
+    // A kit this page writes holds the key in an older format, without the records of a version-2
+    // envelope it cannot write. Refused before the prompt, as before this page read version 2.
+    if (format === 'v2') throw new Error(safeMessageForCode('ENVELOPE_UNSUPPORTED', 'export'));
     const current = await step(() => showPrompt('Enter your CURRENT encryption passphrase to export a recovery key.', 'Export recovery key', { password: true }));
     if (current === null) throw new Error('Cancelled.');
     let pem;
@@ -17065,14 +17088,19 @@ async function zkRestoreFromRecoveryKey(kitText) {
     // This file is the only fully attacker-supplied envelope the app reads, so the wrapper AND
     // the envelope inside it are bounded here — before the passphrase prompt and before any key
     // derivation. See docs/design/vault-private-key-envelope-v1.md §1.1.
-    let kit;
-    try { kit = eccLib().parseRecoveryKitFile(kitText).kit; }
+    let kit, format;
+    try { ({ kit, format } = eccLib().parseRecoveryKitFile(kitText)); }
     catch (e) {
         // Which artifact is wrong matters here more than anywhere else in the app. A kit written
         // by a NEWER build is perfectly good and the remedy is to update this deployment; calling
         // it invalid invites the user to discard the only copy of their key.
         throw new Error(safeMessageForCode(e && e.code, 'restore'));
     }
+    // This page reads a kit of version 2 and a version-2 envelope in any kit, and writes neither: a
+    // restore stores the key in an older format, without every record it cannot write. Such a kit is
+    // refused before its passphrase is asked for, with the answer this page gave before it read them.
+    if (kit.version !== 1) throw new Error(safeMessageForCode('RECOVERY_KIT_UNSUPPORTED', 'restore'));
+    if (format === 'v2') throw new Error(safeMessageForCode('ENVELOPE_UNSUPPORTED', 'restore'));
     const pub = await step(() => apiRequest('/ecc/keys/public', { silent: true }));
     if (!pub || !pub.has_keypair || !pub.public_key) throw new Error('This account has no encryption key to restore.');
     // Fast pre-check on the kit's ASSERTED public key (untrusted metadata — a nicety so an
@@ -17645,8 +17673,10 @@ async function zkCheckVaultKey(vault) {
             try {
                 await zkOpenProofKey(vid, epoch, view, dek);
                 summary.seal = 'ok';
-            } catch (_) {
-                summary.seal = 'failed';
+            } catch (e) {
+                // One a newer version wrote cannot be checked by this page; it has not failed. A server
+                // gains nothing by claiming that: it can already skip this check by withholding the key.
+                summary.seal = e && e.reason === 'zk-key-proof-material-newer' ? 'newer' : 'failed';
             }
         }
         let prevDek = null;
@@ -17764,8 +17794,11 @@ function zkRenderKeyDetails(vault, summary) {
             'vault-key-copy', w === ZkKeyChecks.WRITE_MISMATCH ? 'text-warning' : null);
         if (summary.seal) {
             row('Key check', summary.seal === 'ok' ? "It opens with the vault's key."
-                : "It does not open with the vault's key.", 'vault-key-seal',
-                summary.seal === 'ok' ? null : 'text-warning');
+                : summary.seal === 'newer'
+                    ? 'A newer version of DockVault wrote it, so this page cannot check it. Reload the page '
+                      + 'or update the DockVault desktop app.'
+                    : "It does not open with the vault's key.", 'vault-key-seal',
+                summary.seal === 'failed' ? 'text-warning' : null);
         }
         let history = ZkKeyChecks.LINEAGE_TEXT[summary.lineage] || '';
         if (summary.lineage === ZkKeyChecks.LINEAGE_RESET && summary.view && summary.view.created_at) {
@@ -17901,6 +17934,14 @@ async function zkOpenProofKey(vaultId, dekEpoch, verifier, dek) {
         key = await eccLib().openKeyProofKey(verifier.sealed_private_key, verifier.public_key,
                                              dek || await zkGetVaultDek(vaultId, dekEpoch), vaultId, dekEpoch);
     } catch (e) {
+        // Written by a newer version than this page (the key check, or this member's grant of the key):
+        // nothing is wrong with it, and calling it unusable would offer the owner a reset the vault
+        // does not need, and tell the owner of a fault nobody should act on.
+        if (isCodedCryptoError(e) && e.code === 'WRAP_UNSUPPORTED') {
+            throw zkKeyProofError("This vault's key check was written by a newer version of DockVault than "
+                + 'this page. Reload the page or update the DockVault desktop app to change its key. The '
+                + 'vault can still be read.', 'zk-key-proof-material-newer');
+        }
         throw zkKeyProofError("This vault's key check does not open with its key, so the key cannot be "
             + 'changed this way. The vault can still be read.', 'zk-key-proof-material-unusable');
     }
@@ -18091,6 +18132,9 @@ async function zkMaybeDecryptBlob(blob, vault, keyVersion = null, fileId = null)
     // can be released until all of it has arrived, and that is a property of the file rather than
     // of this code.
     const head = new Uint8Array(await blob.slice(0, 8).arrayBuffer());
+    // A later version of the format is refused here, from its header: the chunk-framed reader below
+    // reads version 2 only and would call such a file malformed.
+    if (typeof lib.refuseNewerContent === 'function') lib.refuseNewerContent(head);
     if (lib.decryptBlobV2 && lib._inspectV2Header(head) === 'UNSUPPORTED') {
         // A Blob per piece, as it arrives -- and deliberately so. Keeping the pieces as plain bytes
         // and building one Blob at the end was tried, and measured on a 250 MiB file: it buys
@@ -18396,6 +18440,10 @@ async function zkTryStreamedDownload(response, vault, keyVersion, fileId, fileNa
     // is -- and the length has to be known BEFORE the sink is opened, because it becomes the
     // download's Content-Length and is what lets the browser call a short body a failure.
     const peeked = await lib._peekStream(response.body, 28);
+    // A later version of the format is refused before a download is opened. Thrown rather than
+    // answered `false`: false would send a large file to the "too large to download here"
+    // refusal, which is not why it cannot be read.
+    if (typeof lib.refuseNewerContent === 'function') lib.refuseNewerContent(peeked.head, peeked.stream);
     if (lib._inspectV2Header(peeked.head) !== 'UNSUPPORTED') return false;
 
     let framing;
@@ -18490,6 +18538,8 @@ async function zkMaybeDecryptResponse(response, vault, keyVersion = null, fileId
     // Peeking would normally cost the bytes it looks at; this hands back a stream that still
     // begins with them, so a file in the older format loses nothing by having been inspected.
     const { head, stream } = await lib._peekStream(response.body, 8);
+    // A later version of the format is refused before the rest of it is fetched.
+    if (typeof lib.refuseNewerContent === 'function') lib.refuseNewerContent(head, stream);
     if (lib._inspectV2Header(head) !== 'UNSUPPORTED') {
         return zkMaybeDecryptBlob(await new Response(stream).blob(), vault, keyVersion, fileId);
     }
@@ -19572,9 +19622,12 @@ async function _downloadFile(fileId, fileName) {
             showInfo(`Download of "${fileName}" cancelled.`);
             return;
         }
-        console.error('Download failed:', error);
-        // A refusal the server explained (a view-only share, a scoped credential) is shown in its words.
-        showError((error && error.refusal) || 'Failed to download file');
+        // A coded crypto failure keeps its cause off the console, as every crypto path does.
+        console.error('Download failed:', isCodedCryptoError(error) ? error.code : error);
+        // A refusal the server explained (a view-only share, a scoped credential) is shown in its words,
+        // and a coded crypto failure (a file or a grant from a newer version) in the contract's.
+        showError((error && error.refusal)
+            || (isCodedCryptoError(error) ? safeMessageForCode(error.code, 'unlock') : 'Failed to download file'));
     } finally {
         _downloadsOfThisSession.delete(_dlAbort);
     }

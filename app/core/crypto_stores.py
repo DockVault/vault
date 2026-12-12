@@ -1,0 +1,190 @@
+"""Every place the server stores a wrapped key or a key envelope, and how each one names its suite.
+
+A wrap is stored in one of a few columns, and each column tells the suite of what it holds in its own way:
+
+- by a **label** beside the value: a column of the same row (``vault_member_keys.wrapping_algorithm``), or a
+  member of a JSON column (``method`` in ``vaults.key_encryption_metadata``);
+- by its own **header**: the version and purpose bytes that open a version-2 zero-knowledge value
+  (``docs/design/vault-zk-envelope-v2.md``, section 6.1), or the ``v`` member of a private-key envelope
+  (``docs/design/vault-private-key-envelope-v1.md``, section 5).
+
+This module lists those columns as data, each with the registry kinds (``docs/crypto-suites.json``) it holds, so
+code that must reach every stored wrap, such as a count by suite or a change of suite, reads one list instead of
+knowing the tables. Nothing in the application reads it yet.
+
+**What is a store here.** A column whose value is a key wrapped by a member's browser to another key (the
+registry's wrap kinds), the private key a member's passphrase protects (``envelope``), or a Standard vault's key
+the server seals under the vault's password or the master key (``vault-key-seal``). Two families look alike and
+are not stores: a sealed secret, which the server seals under its own key whatever the value (an authenticator
+seed, a provider's client secret, the one-time private key of a challenge), and a sealed text field. ``NOT_STORES``
+names every column that looks like a store and is not one, with the kind of what it holds instead.
+
+``tests/test_crypto_stores.py`` holds the list whole: every column a written rule over the models marks as
+wrapped material is a store, a store's label column, or in ``NOT_STORES``; every kind named is a registry kind;
+every wrap kind and the envelope kind has a store; every label the code writes into a store is a registry label
+of one of its kinds; and every purpose byte is the one the registry gives the store's kind.
+
+Only the standard library is imported here, as in the registry reader, so anything can read the list.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Optional, Tuple
+
+# How a store names the suite of what it holds.
+LABEL = "label"     # a label beside the value: a column of the row, or a member of a JSON column
+HEADER = "header"   # the value itself: its version and purpose bytes, or its version member
+
+# Who makes what is stored, and so who can open it.
+CLIENT = "client"   # a member's browser; the server holds the value and cannot open it
+SERVER = "server"   # the server, under a vault's password or the master key
+
+
+@dataclass(frozen=True)
+class Store:
+    """One column that holds a wrap or an envelope.
+
+    ``kinds`` are the registry kinds of what the column holds; a column holds more than one only where a label
+    tells them apart. ``label_column`` (and ``label_member``, for a JSON column) is where a ``LABEL`` store's
+    label is. ``purpose`` is the purpose byte of a ``HEADER`` store's version-2 header, and ``version_member``
+    the member that names a JSON value's version; a ``HEADER`` store has one of the two. ``entry_member`` is,
+    for a column that holds a JSON object of entries, the member of each entry that holds the wrap.
+    """
+
+    table: str
+    column: str
+    kinds: Tuple[str, ...]
+    told_by: str
+    made_by: str
+    label_column: Optional[str] = None
+    label_member: Optional[str] = None
+    purpose: Optional[int] = None
+    version_member: Optional[str] = None
+    entry_member: Optional[str] = None
+    about: str = ""
+
+
+@dataclass(frozen=True)
+class NotAStore:
+    """A column that looks like a store and is not one. ``kind`` is the registry kind of what it holds, or None
+    when it holds no protected value."""
+
+    table: str
+    column: str
+    kind: Optional[str]
+    about: str
+
+
+STORES: Tuple[Store, ...] = (
+    Store(
+        "vault_member_keys", "encrypted_dek", ("wrap-direct", "wrap-teampriv"), LABEL, CLIENT,
+        label_column="wrapping_algorithm",
+        about="A direct vault's data key wrapped to one member, one row per data-key epoch, or a hierarchical "
+              "vault's team private key wrapped to one member, one row per team epoch. The label tells the two "
+              "kinds apart and names the generation (app/core/key_wrap_algorithms.py).",
+    ),
+    Store(
+        "vaults", "team_key", ("wrap-team",), HEADER, CLIENT,
+        purpose=0x02, entry_member="wrapped_dek",
+        about="JSON text with one entry per data-key epoch of a hierarchical vault; each entry's wrapped_dek is "
+              "the data key wrapped to the team public key. A version-2 wrap opens with its header; a 40-byte "
+              "value is the version-1 wrap.",
+    ),
+    Store(
+        "vault_member_index_keys", "encrypted_index_key", ("wrap-index",), LABEL, CLIENT,
+        label_column="wrapping_algorithm",
+        about="A vault's name-index key wrapped to one member.",
+    ),
+    Store(
+        "note_public_links", "token_enc", ("wrap-linktoken",), HEADER, CLIENT,
+        purpose=0x06,
+        about="A note link's address token wrapped to the link's owner, when the owner's browser kept a copy. "
+              "The server checks the header and never opens it.",
+    ),
+    Store(
+        "public_links", "token_enc", ("wrap-linktoken",), HEADER, CLIENT,
+        purpose=0x06,
+        about="A file or folder link's address token wrapped to the link's owner, as for a note link.",
+    ),
+    Store(
+        "receivers", "token_enc", ("wrap-linktoken",), HEADER, CLIENT,
+        purpose=0x06,
+        about="An upload link's address token wrapped to the link's owner, as for a note link; "
+              "receivers.token_enc_for says which address it is a copy of.",
+    ),
+    Store(
+        "vault_key_proofs", "sealed_private_key", ("wrap-proofkey",), HEADER, CLIENT,
+        purpose=0x07,
+        about="A direct vault epoch's proof private key, sealed under that epoch's data key in a member's browser. "
+              "The row's format column names the format of its stored material.",
+    ),
+    Store(
+        "user_keypairs", "encrypted_private_key", ("envelope",), HEADER, CLIENT,
+        version_member="v",
+        about="A member's private key under a key derived from their passphrase: a JSON object whose v member "
+              "names its version; an object without one is the earlier shape. A version-1 envelope's kdf member "
+              "names its key derivation (kind envelope-kdf).",
+    ),
+    Store(
+        "vaults", "encrypted_vault_key", ("vault-key-seal",), LABEL, SERVER,
+        label_column="key_encryption_metadata", label_member="method",
+        about="A Standard vault's key, sealed by the server under the vault's password or the master key. A vault "
+              "with no method recorded is read as password-sealed when it has a password, else as master-key "
+              "sealed (app/core/vault_key_utils.py).",
+    ),
+    Store(
+        "vault_key_history", "encrypted_key", ("vault-key-seal",), LABEL, SERVER,
+        label_column="key_encryption_metadata", label_member="method",
+        about="An earlier key of a Standard vault, kept as vaults.encrypted_vault_key keeps the current one.",
+    ),
+)
+
+
+NOT_STORES: Tuple[NotAStore, ...] = (
+    NotAStore("audit_logs", "seal_nonce", "audit-chain",
+              "A random value per row that the audit log's integrity chain commits to; it protects nothing."),
+    NotAStore("auditor_grants", "note_enc", "field-seal", "Text sealed under a key the server derives."),
+    NotAStore("auditor_grants", "reject_reason_enc", "field-seal", "Text sealed under a key the server derives."),
+    NotAStore("auditor_grants", "revoke_reason_enc", "field-seal", "Text sealed under a key the server derives."),
+    NotAStore("compliance_cases", "justification_enc", "field-seal", "Text sealed under a key the server derives."),
+    NotAStore("compliance_cases", "owner_note_enc", "field-seal", "Text sealed under a key the server derives."),
+    NotAStore("compliance_cases", "objection_enc", "field-seal", "Text sealed under a key the server derives."),
+    NotAStore("compliance_cases", "reject_reason_enc", "field-seal", "Text sealed under a key the server derives."),
+    NotAStore("compliance_cases", "close_reason_enc", "field-seal", "Text sealed under a key the server derives."),
+    NotAStore("compliance_notice_outbox", "address_enc", "field-seal",
+              "An address sealed under a key the server derives."),
+    NotAStore("compliance_notice_outbox", "previous_address_enc", "field-seal",
+              "An address sealed under a key the server derives."),
+    NotAStore("compliance_reveals", "reason_text_enc", "field-seal", "Text sealed under a key the server derives."),
+    NotAStore("legal_hold_vaults", "release_reason_enc", "field-seal",
+              "Text sealed under a key the server derives."),
+    NotAStore("ecc_registration_challenges", "server_private_key", "sealed-secret",
+              "The server's one-time private key of a challenge, sealed under the deployment key as every sealed "
+              "secret is; the row is deleted when it is used or expires."),
+    NotAStore("ecc_key_update_challenges", "server_private_key", "sealed-secret",
+              "The server's one-time private key of a challenge, sealed under the deployment key as every sealed "
+              "secret is; the row is deleted when it is used or expires."),
+    NotAStore("zk_key_proof_challenges", "server_private_key_sealed", "sealed-secret",
+              "The server's one-time private key of a challenge, sealed under the deployment key as every sealed "
+              "secret is; the row is deleted when it is used or expires."),
+    NotAStore("second_factor_enrollments", "secret_enc", "sealed-secret",
+              "An authenticator app's seed, sealed under the deployment key."),
+    NotAStore("sso_providers", "client_secret_enc", "sealed-secret",
+              "A sign-in provider's client secret, sealed under the deployment key."),
+    NotAStore("sso_sessions", "id_token_enc", "sealed-secret",
+              "A provider's ID token kept for signing out, sealed under the deployment key."),
+    NotAStore("receivers", "envelope", None,
+              "Nothing is written here: an upload link with a password envelope is not available yet."),
+    NotAStore("receivers", "token_enc_for", None,
+              "The first characters of the hash of the address receivers.token_enc is a copy of."),
+    NotAStore("vaults", "key_wrapping_mode", None,
+              "Whether the vault wraps its data key to each member (direct) or to a team key (hierarchical)."),
+    NotAStore("vaults", "member_keys", None,
+              "Unused: nothing writes or reads it. vault_member_keys holds the members' wraps."),
+)
+
+
+def stores_of_kind(kind: str) -> Tuple[Store, ...]:
+    """The stores that hold wraps of the registry kind ``kind``."""
+    return tuple(s for s in STORES if kind in s.kinds)

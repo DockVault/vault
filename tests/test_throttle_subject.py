@@ -153,22 +153,32 @@ class _Scanner:
                                 self.subject(key, env)))
         return out
 
-    def subject(self, expr, env, seen=frozenset()):
-        """Whether a source_of(...) call is reachable from ``expr`` (through names and helpers)."""
+    def subject(self, expr, env, seen=None):
+        """Whether a source_of(...) call is reachable from ``expr`` (through names and helpers).
+
+        ``seen`` holds every helper and every name already followed for this one question, not only
+        those on the current path. Whether source_of is reachable does not depend on the way a helper
+        was reached, so following each once gives the same answer, and keeps the scan linear where
+        methods of one name call one another (following every path took longer than a test may).
+        A name is keyed on its ``_Env`` itself, which the set keeps alive, so no id is reused.
+        """
+        seen = set() if seen is None else seen
         for node in ast.walk(expr):
             if isinstance(node, ast.Call):
                 name = _call_name(node)
                 if name == SUBJECT:
                     return True
                 if name in self.functions and name not in seen:
+                    seen.add(name)
                     for helper in self.functions[name]:
                         helper_env = _Env(helper)
                         for ret in _own_nodes(helper):
                             if isinstance(ret, ast.Return) and ret.value is not None and \
-                                    self.subject(ret.value, helper_env, seen | {name}):
+                                    self.subject(ret.value, helper_env, seen):
                                 return True
-            if isinstance(node, ast.Name) and (id(env), node.id) not in seen and node.id in env.values:
-                if any(self.subject(v, env, seen | {(id(env), node.id)}) for v in env.values[node.id]):
+            if isinstance(node, ast.Name) and (env, node.id) not in seen and node.id in env.values:
+                seen.add((env, node.id))
+                if any(self.subject(v, env, seen) for v in env.values[node.id]):
                     return True
         return False
 

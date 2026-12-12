@@ -1,0 +1,259 @@
+# Cryptographic suite registry
+
+Status: **in force**. `docs/crypto-suites.json` is read when the application starts and when the
+browser loads its scripts. This document gives the rules both readers apply. Change this document
+first, then the file and the readers.
+
+## 1. What it is for
+
+The vault uses several dozen cryptographic constructions: key wraps, content formats, sealed fields,
+key derivations, proofs, keyed indexes, password hashes, session tokens. Until the registry existed,
+only the key wraps had names, as the `wrapping_algorithm` labels of one module, and nothing listed the
+rest in one place.
+
+The registry gives every construction:
+
+- an **id** and a **name** that are never reused and never change meaning;
+- its **label**, where the vault writes one into the data the suite produces, so a stored object
+  can be traced to the suite that made it;
+- a **status**, which says whether this build writes it, only reads it, or neither;
+- its **components** (which algorithms, from which standards) and its **params** (the salts, info
+  strings, version bytes and work factors it uses, each exactly as the code writes it);
+- the **source** files that implement it.
+
+It also **reserves** ids and names for suites that no build implements yet: the hybrid ML-KEM-1024
+and P-384 key type and its wraps, pure ML-KEM, HQC, post-quantum and classical signatures, the
+next private-key envelope, sealed-secret and fingerprint formats, and the SHA-384 and SHA-512
+successors of the zero-knowledge name index, the Standard-vault content format and key seals, the
+stored password hash and the audit chain. Their names are fixed before any code depends on them, and
+the readers refuse to treat a reserved suite as usable.
+
+It also lists what the vault verifies but never makes: the algorithms a passkey may sign with and
+those a single sign-on provider may sign its tokens with, each in a kind of its own, and the PKCE
+method that ties the end of a sign-in to its start. A test holds each of those lists in the code to
+the registry, whichever side moves (section 10).
+
+The registry is data. A suite of a kind that already exists is added by changing the file, not a
+reader (section 9). A suite in use still needs its implementation: the registry describes what the
+code does; it does not make the code do it.
+
+What the registry is not:
+
+- **Not configuration.** No setting selects another file, and nothing fetches the file at run time
+  to decide what to accept. A registry chosen at run time would let whoever chose it decide what the
+  vault reads. The copy shipped with the code is the authority.
+- **Not a policy.** A status says what a build may do with a suite. A deployment setting that
+  narrows the choice may come later; it can only be stricter than the registry, never looser.
+- **Not a description of the transport protocols.** TLS groups and SSH key exchange methods are
+  negotiated by their libraries. They get kinds and entries when the vault chooses or checks them.
+
+## 2. Scope: what is a suite
+
+A suite is a construction that protects stored or transmitted data, or proves who holds a key or a
+secret, at the granularity at which it could be changed on its own: its own key derivation labels,
+its own format, its own label. Two constructions that differ only in where they are called are one
+suite; two that derive their keys under different labels are two.
+
+Not suites: random number generation, an unkeyed hash used only to name or cache something (a
+schema fingerprint, a response cache tag), and the encodings around a suite (base64, PEM).
+
+## 3. The file
+
+UTF-8, at most 1 MiB, one JSON object:
+
+| Field | Meaning |
+|---|---|
+| `schema_version` | `1`. A reader refuses any other value. |
+| `about` | One paragraph for a person reading the file. |
+| `kinds` | The kinds of suite, each declared once. |
+| `suites` | The suites, in the order of their ids. |
+
+A reader refuses: an unknown field at any level, a missing field, a key given twice in one object
+(JSON parsers otherwise keep the last one without a word), `NaN` and `Infinity`, and a file over the
+size limit.
+
+### 3.1 Kinds
+
+| Field | Meaning |
+|---|---|
+| `name` | Lowercase words joined by hyphens. |
+| `single_writer` | `true` when a build writes at most one suite of this kind; a reader refuses two `preferred` suites of such a kind. |
+| `summary` | What a suite of this kind protects. |
+
+A kind with many writers (for example `field-seal`, where notes and compliance text are sealed by
+two different suites at once) sets `single_writer` to `false`.
+
+### 3.2 Suites
+
+| Field | Required | Meaning |
+|---|---|---|
+| `id` | yes | `0x` and four lowercase hex digits, `0x0001` to `0xfffe` (section 4). |
+| `name` | yes | `dv-` and lowercase words joined by hyphens, at most 64 characters (section 4). |
+| `kind` | yes | A declared kind. |
+| `status` | yes | See section 5. |
+| `summary` | yes | What the suite is, in a sentence or two. |
+| `components` | yes | A non-empty list of `{role, alg, spec}`: `role` is a lowercase word (`kem`, `kdf`, `aead`, `key-wrap`, `mac`, `hash`, `password-hash`, `signature`), `alg` names the algorithm, `spec` (optional) the standard. |
+| `label` | no | The text the vault writes into the suite's data to name it (section 6). |
+| `label_field` | with `label` | Where that text is written. |
+| `key_suite` | no | For a wrap or a proof: the name of the `key` suite the recipient or prover holds. |
+| `body` | for a wrap in use that names a `key_suite` | How the wrap is sealed to the recipient's key: `hpke` is one HPKE base-mode seal (RFC 9180), `kem-dem` a key encapsulation followed by the vault's own key derivation and cipher. It picks the code that seals and opens the suite's wraps. Every wrap of the version-1 and version-2 families is `kem-dem`. A body of `hpke` also holds the params of `docs/design/vault-zk-hybrid-wrap-v3.md` section 12, and both readers refuse a registry that leaves one out. |
+| `params` | no | Labels and numbers the construction uses (section 7). |
+| `source` | not when reserved | Repository paths of the files that implement it (section 7). |
+
+## 4. Ids and names
+
+- **Never reused, never changed.** An id and a name, once shipped, keep their meaning. An entry is
+  never removed: a suite no build writes any more stays, with its status changed. A test pins every
+  shipped entry's id, name, kind and label, and every suite in use's key type, components and params
+  (section 10).
+- **Ids** are grouped by kind for reading: `0x01xx` key types, `0x02xx` wraps, `0x03xx` content,
+  `0x04xx` names, `0x05xx` envelopes, `0x06xx` password hashes, `0x07xx` proofs, key checks,
+  fingerprints and the PKCE method, `0x08xx` server seals, `0x09xx` keyed hashes and digests, `0x0axx`
+  session tokens and one-time codes, `0x0bxx` the audit chain and local tags, `0x0cxx` signatures,
+  those the vault only verifies included. The grouping carries no meaning and no reader relies on
+  it. `0x0000` and `0xffff` are never ids.
+- **Names** are ASCII and lowercase. **No name is a prefix or a suffix of another**, so a search for
+  one name never finds another. That is why the first-generation team private-key wrap is
+  `dv-wrap-teampriv-p384-gcm-v1` and not `dv-wrap-teampriv-p384-gcm`, which would be a prefix of the
+  version-2 name.
+- A name ending in **`-family`** holds a family whose parameter set is not chosen (HQC, SLH-DSA,
+  FN-DSA). A usable member of the family gets an entry of its own that names its parameter set; the
+  family entry stays reserved.
+
+## 5. Statuses
+
+| Status | Read | Written |
+|---|---|---|
+| `preferred` | yes | by default. At most one per single-writer kind. |
+| `allowed` | yes | where a setting or a source switch selects it (for example `HS512` session tokens, or the version-1 envelope whose writer is a source constant that is off). |
+| `legacy-read-only` | yes | never by this build. |
+| `deprecated` | yes | only where a setting still selects it; nothing chooses it by default. |
+| `disabled` | yes, for recovery | never. A stored object is never made unreadable by a status (section 9). |
+| `experimental` | behind an opt-in | behind an opt-in. |
+| `reserved` | no | no. |
+
+A reserved suite has no label, no params, no body and no source: nothing implements it, and its design
+fixes those when it is written. A suite in use names its source. A suite in use cannot name a reserved
+`key_suite`: a wrap to a key type nobody can hold is not a wrap.
+
+For a kind the vault only verifies (`passkey-signature`, `oidc-signature`), "written" reads "offered
+or accepted": a `preferred` suite is offered and accepted by default, and a setting may narrow the
+list (the passkey algorithm setting does); an `allowed` one would be accepted only where a setting
+selects it.
+
+## 6. Labels
+
+A label is the text that names a suite in the data it produces, stored or handed to a client and
+read back: the `wrapping_algorithm` column of a member key wrap, a prefix such as `zk2:` on a sealed
+name, the `alg` of a session token's header, the PHC prefix of a password hash, the `kdf` field of a
+version-1 envelope.
+
+- A label is printable ASCII with no surrounding space, at most 50 characters (the narrowest column a
+  label is written to is `String(50)`).
+- **A label names one suite in the whole registry**, not only within a kind: the two member-key wrap
+  kinds share one column, and the name-index wraps use the same vocabulary in another.
+- A label a build does not know stays visible. `key_wrap_algorithms.classify()` answers `None` for
+  it, and a query over a kind's labels never sweeps it up.
+- **A name a protocol gives an algorithm is not a label.** A passkey names its algorithm by a COSE
+  number, a provider's token by a JOSE `alg`; the vault reads them and writes neither, and one name
+  can mean the same algorithm in two protocols (`ES256` is both). The suite records the name as a
+  param (`cose_name`, `jose_alg`), and a test holds the code's lists to those params. The PKCE method
+  `S256` is a label: the vault writes it into the authorization request it sends a provider.
+- A label may be the only place a suite's name lives. Since the key wrap labels became a view of
+  the registry (section 8), the strings `ECDH-P384-AES-GCM-DIRECT-V2` and the others are written
+  nowhere else in the source.
+
+## 7. Params and sources
+
+`params` records the labels and numbers a construction uses: HKDF salts and info strings, associated
+data prefixes, magic bytes, version and purpose bytes, lengths, iteration counts. Each string is
+written exactly as the code writes it, including a trailing NUL where the code has one. Keys are
+lowercase words; values are non-empty strings or whole numbers.
+
+`source` lists the files that implement the suite. A test reads the string literals of those files
+(comments and docstrings left out) and fails when a string param is not among them, so the registry
+cannot go on describing a derivation label the code no longer uses. Whole numbers are not checked
+against the code that way. That check alone would also let a string param move to another string
+the same file writes, such as one wrap's info string to another wrap's. So every param of a suite in
+use, whole numbers included, is also pinned to the value it shipped with (section 9), and a change to
+any of them fails a test.
+
+The `DVZ2` magic of the version-2 zero-knowledge family is built from bytes rather than written as a
+string, so those entries record its version and purpose bytes and say "DVZ2 header" in the summary;
+`docs/design/vault-zk-envelope-v2.md` defines the header.
+
+## 8. Readers and views
+
+**`app/core/crypto_suites.py`** reads the file when it is imported. A file that breaks any rule raises
+`RegistryError`, and the import stops: there is no partial registry and no repaired one. JSON that
+Python's reader stops on with an error of its own (nesting too deep, a number of more digits than it
+converts) is also a `RegistryError`. Its path is
+fixed relative to the module (`docs/crypto-suites.json` beside `app/`, in a checkout and in the
+image); no setting changes it. It imports only the standard library. It offers exact lookups (`by_id`,
+`by_name`, `by_label`), `of_kind`, `preferred`, `labels` and a `canonical()` form of the whole view.
+
+**`static/js/crypto_suites.js`** is the browser's reader. The browser cannot be trusted to read a file
+the server hands it at run time, so the script carries a copy of the file between two marker lines,
+byte for byte, and checks it as the script loads; a copy that breaks a rule throws, and `CryptoSuites`
+is never defined. Its messages are the Python reader's, word for word, and both quote values as JSON
+writes them. JavaScript cannot tell `1.0` from `1`, so a whole number written with a decimal point
+is refused only by the Python reader; that reader runs when the application starts and in the tests,
+before any copy reaches a browser.
+
+**Views.** `app/core/key_wrap_algorithms.py` is a view of the registry:
+
+- the labels it accepts for direct, team-private and name-index wraps are every label of the kinds
+  `wrap-direct`, `wrap-teampriv` and `wrap-index`;
+- the label it writes for each is the label of that kind's one `preferred` suite, and the module
+  refuses to load if a kind has none or no label;
+- the named generation constants (`DIRECT_DEK_ALGO_V1` and the others) are looked up by suite name.
+
+Its behaviour is unchanged by being a view: the same constants, the same sets, the same answers from
+`classify()`, pinned by a test that lists them literally.
+
+**Providers.** On the server, a suite's algorithms are implemented by the providers in
+`app/core/crypto_providers/`, chosen by the suite's components and, for a wrap, its `body`;
+`docs/design/vault-crypto-providers.md` describes them. Apart from the registry, its readers and
+views, only the providers write a suite's name.
+
+**Stores.** `app/core/crypto_stores.py` lists, as data, every column that holds a wrapped key or a key
+envelope, with the registry kinds it holds and how it tells its suite: by a label beside the value, or
+by the value's own header (its version and purpose bytes, or its version member). Code that must reach
+every stored wrap, such as a count by suite, reads that list instead of knowing the tables. Columns
+that look like stores and are not, such as sealed secrets and sealed text, are listed beside it with
+the kind of what they hold.
+
+## 9. Changing the registry
+
+**Adding a suite** of an existing kind touches: the registry file, the copy inside
+`static/js/crypto_suites.js`, the pin lists of the drift test (a suite in use is pinned in `PINNED`
+and `IN_USE`, a reserved one in `PINNED` and `RESERVED_ALGS`), and the code that implements the
+suite, if it is not reserved. Neither reader changes, and no view changes: a test adds a suite to a copy of
+the registry and shows both readers and the key-wrap view take it with no code edit.
+
+**Adding a kind** is a line in `kinds`. A view that serves the kind is code. A kind that protects a
+key, and any new column that stores one, also needs its entry in `app/core/crypto_stores.py`.
+
+**Changing a status** is a change to the file, held to the same bar as any release change, and it
+follows the order that keeps stored data readable: a reader ships one release before any writer can
+be switched on, a writer flag is a deployment decision, and no status makes a stored object
+unreadable. A suite that must stop being written becomes `deprecated` or `disabled`; it is never
+removed.
+
+**Never changed:** an id, a name, a kind, a label once written; the params, the key type, the body and
+the role and algorithm of each component of a suite in use; and the algorithms of a reserved suite's
+components. A suite that needs any of those to differ is a new suite with a new id and name. A suite
+in use never goes back to `reserved`, which would leave its stored objects with no reader. A suite's
+summary and its components' specs may still be made more exact.
+
+## 10. Tests
+
+| Test | What it holds |
+|---|---|
+| `tests/test_crypto_suites.py` | The Python reader loads the shipped file, refuses a file that breaks any one rule, with a message that names the rule, refuses JSON with a repeated key, a non-number, bad bytes or an oversized file, and stops the import of a copy of the module given a broken file. |
+| `tests/test_crypto_suites_js.py` | The browser reader refuses the same broken files with the same messages, stops loading when its copy is broken, and hands out a view nothing can change. |
+| `tests/test_crypto_suites_drift.py` | The browser's copy is the file byte for byte; the two readers' views are equal and are the file; `key_wrap_algorithms` knows exactly the registry's wrap labels; every string param is in a source the suite names; every shipped entry is pinned and unchanged; every suite in use has its key type, components and params pinned and unchanged, and stays in use; every wrap in use to a key, and nothing else, names a body, pinned and unchanged; every reserved entry's algorithms are pinned and unchanged. |
+| `tests/test_key_wrap_algorithms_registry_view.py` | Every constant and set of `key_wrap_algorithms`, and `classify()` over every label and a set of unknown values, pinned to the values the module had before it became a view. |
+| `tests/test_crypto_suites_sign_in.py` | The passkey algorithms of the settings, the service, the routes and the configuration default, the algorithms a provider may sign its tokens with, and the PKCE method the vault sends and checks are each exactly the registry's, whichever side moves; each suite's RSA key floor is the code's; a key of each listed passkey algorithm is registered and signs in. |
+| `tests/test_crypto_suites_new_entry.py` | A suite added to a copy of the registry, and a new kind, reach both readers and the key-wrap view with no code edit: a wrap of each of the three kinds the view serves is accepted as that kind and no other, and moving a kind's writer to it moves that kind's written label alone; a second writer for a kind is refused. |
+| `tests/test_crypto_stores.py` | Every model column a rule marks by its name as one that may hold wrapped material is a store in `crypto_stores`, a store's label column, or named as not a store; every kind named is a registry kind, and every kind that protects a key has a store; every label the code writes into a store is a registry label of one of its kinds; each header store's purpose byte is its kind's, and the server checks that byte where it checks one. |

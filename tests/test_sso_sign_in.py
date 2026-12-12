@@ -203,7 +203,7 @@ class Harness:
         monkeypatch.setattr(sso_state, "_redis", lambda redis: self.redis)
         monkeypatch.setattr(sign_in_codes, "_redis", lambda redis: self.redis)
         import app.core.security as security
-        monkeypatch.setattr(security, "decrypt_secret", lambda v: "s3cret")
+        monkeypatch.setattr(security, "decrypt_secret_strict", lambda v, purpose, **kw: "s3cret")
         import app.core.public_url as public_url
         monkeypatch.setattr(public_url, "public_base_url", lambda: BASE)
         monkeypatch.setattr(oc, "_resolve", lambda host: ["8.8.8.8"])

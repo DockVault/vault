@@ -1,0 +1,24 @@
+{
+  "schema": "dockvault-crypto-kat-v1",
+  "test_only": true,
+  "notice": "PUBLIC TEST VECTOR - NOT A SECRET - NEVER USED BY A DEPLOYMENT",
+  "role": "kdf",
+  "alg": "HKDF-SHA256",
+  "source": {
+    "reference": "RFC 5869, Appendix A",
+    "url": "https://www.rfc-editor.org/rfc/rfc5869",
+    "revision_sha256": null,
+    "date_read": "2026-12-08"
+  },
+  "cases_sha256": "cff5db05acb5eed21d385d070e57fa0508115432b4b3437dd5489bd04652326c",
+  "cases": [
+    {
+      "id": "A.1, Test Case 1",
+      "ikm": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+      "salt": "000102030405060708090a0b0c",
+      "info": "f0f1f2f3f4f5f6f7f8f9",
+      "length": 42,
+      "okm": "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865"
+    }
+  ]
+}
