@@ -121,10 +121,8 @@ def test_the_page_where_they_are_not_offered_is_one_sentence():
 
 
 def test_the_new_credentials_sftp_lines_follow_whether_sftp_runs():
-    modal = _function("showTempCredsModal")
-    assert 'id="tc-web-sign-in"' in modal and "window.location.origin" in modal
-    assert 'id="tc-sftp-fields"' in modal
-    assert "if (sftpFields && !runs) sftpFields.style.display = 'none';" in modal
+    """Driven below (_dialog); here, that the dialog asks the one question."""
+    assert "_tcSftpRuns().then((runs) => {" in _function("showTempCredsModal")
     runs = _function("_tcSftpRuns")
     assert "health.sftp === 'disabled'" in runs and "/health" in runs
 
@@ -313,3 +311,89 @@ def test_the_quick_action_follows_whether_they_are_offered(scoped):
     assert _quick_actions(offered=True, scoped=scoped) == {"ids": ["qa-temp-cred"], "hidden": False}
     assert _quick_actions(offered=False, scoped=scoped) == {"ids": [], "hidden": True}
     assert _quick_actions(offered="absent", scoped=scoped) == {"ids": ["qa-temp-cred"], "hidden": False}
+
+
+def _dialog(*, health, surface="user", source=APP):
+    """Show the new credential's dialog (showTempCredsModal) with a fake page: ``health`` is GET /health's body, or
+    "fail" for a request that fails; ``surface`` is the page's (GET /info). What the dialog's markup was, which of
+    its fields were hidden afterwards, and what was put in front of them."""
+    code = r"""
+const API_BASE = 'https://vault.example.com';
+global.window = { location: { origin: 'https://vault.example.com', hostname: 'vault.example.com' } };
+const HEALTH = __HEALTH__;
+global.fetch = async (url) => {
+    if (url !== API_BASE + '/health') throw new Error('asked ' + url);
+    if (HEALTH === 'fail') throw new Error('offline');
+    return { ok: true, json: async () => HEALTH };
+};
+let pageSurface = __SURFACE__;
+let _tcSftpAsk = null;
+let _tcVaultObjs = {};
+function iconSvg(name, cls) { return '<svg data-icon="' + name + '" class="' + (cls || '') + '"></svg>'; }
+function formatServerTime(value, fallback) { return value || fallback; }
+function closeTempCredsModal() {}
+function showError() {}
+function apiRequest() { return Promise.resolve({ available: true, fingerprint_sha256: 'SHA256:abc' }); }
+const wired = [];
+function part(name) {
+    return { name, style: {}, put: [], addEventListener() {}, textContent: '',
+             insertAdjacentHTML(where, html) { this.put.push([where, html]); },
+             querySelectorAll(sel) {
+                 return (name === 'web' && (sel === '.cred-copy-btn' || sel === '.cred-field-input'))
+                     ? [{ addEventListener: () => wired.push(sel) }] : [];
+             } };
+}
+const commandField = part('sftp-command'), keyField = part('sftp-host-key'), web = part('web');
+let markup = null;
+const modal = {
+    querySelectorAll: (sel) => (sel === '.cred-code'
+        ? [{ closest: (s) => (s === '.cred-field' ? commandField : null) },
+           { closest: (s) => (s === '.cred-field' ? keyField : null) }] : []),
+    querySelector: (sel) => (sel === '#tc-web-sign-in' ? (commandField.put.length ? web : null) : part(sel)),
+};
+global.document = {
+    body: { insertAdjacentHTML: (where, html) => { markup = html; } },
+    getElementById: (id) => (id === 'temp-creds-modal' ? modal : null),
+};
+""".replace("__HEALTH__", json.dumps(health)).replace("__SURFACE__", json.dumps(surface)) \
+        + _function("escapeHtml", source) + _function("_tcSftpRuns", source) \
+        + _function("showTempCredsModal", source) + r"""
+showTempCredsModal({ temp_username: 'temp_ab12', credential: 'pw-1', sftp_port: 2222, expires_at: 'soon',
+                     validity_minutes: 60 });
+setTimeout(() => {
+    console.log(JSON.stringify({ markup, hidden: [commandField.style.display || '', keyField.style.display || ''],
+                                 put: commandField.put.concat(keyField.put), wired }));
+}, 20);
+"""
+    return _node(code)
+
+
+@pytest.mark.parametrize("health", [{"sftp": "running"}, {"sftp": "external"}, "fail"])
+@pytest.mark.parametrize("surface", ["user", "admin", "combined"])
+def test_where_sftp_runs_the_dialog_is_as_it_always_was(health, surface):
+    """No web address, the SFTP command and host key shown, nothing hidden or added: the standard dialog."""
+    got = _dialog(health=health, surface=surface)
+    assert "Web address" not in got["markup"] and "tc-web-sign-in" not in got["markup"]
+    assert "tc-sftp-fields" not in got["markup"]
+    assert "SFTP command" in got["markup"] and "sftp -P 2222 temp_ab12@vault.example.com" in got["markup"]
+    assert "SFTP host key fingerprint" in got["markup"]
+    assert got["hidden"] == ["", ""] and got["put"] == [] and got["wired"] == [], got
+
+
+@pytest.mark.parametrize("surface", ["user", "combined", None])
+def test_where_sftp_does_not_run_the_web_address_replaces_the_sftp_lines(surface):
+    got = _dialog(health={"sftp": "disabled"}, surface=surface)
+    assert got["hidden"] == ["none", "none"], got
+    [(where, html)] = got["put"]
+    assert where == "beforebegin" and 'id="tc-web-sign-in"' in html
+    assert ">Web address<" in html and 'value="https://vault.example.com"' in html
+    assert "Sign in there with this username and password." in html
+    assert set(got["wired"]) == {".cred-copy-btn", ".cred-field-input"}, "its Copy works like the others"
+    assert got["markup"] == _dialog(health={"sftp": "running"}, surface=surface)["markup"], \
+        "the dialog is drawn the same; only the answer changes it"
+
+
+def test_on_the_administrations_own_page_no_web_address_is_given():
+    """No temporary credential signs in there, and a holder is not sent to it; the SFTP lines still go."""
+    got = _dialog(health={"sftp": "disabled"}, surface="admin")
+    assert got["hidden"] == ["none", "none"] and got["put"] == [] and got["wired"] == [], got

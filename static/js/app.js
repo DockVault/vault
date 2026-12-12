@@ -7175,11 +7175,6 @@ function showTempCredsModal(creds) {
                     ${field('Username', creds.temp_username || 'N/A')}
                     ${field('Password', creds.credential || 'N/A')}
                     ${passcodesHtml}
-                    <div id="tc-web-sign-in">
-                        ${field('Web address', window.location.origin)}
-                        <small class="text-tertiary text-sm">Sign in there with this username and password.</small>
-                    </div>
-                    <div id="tc-sftp-fields">
                     <div class="cred-field">
                         <span class="cred-field-label">SFTP command</span>
                         <div class="cred-field-row">
@@ -7193,7 +7188,6 @@ function showTempCredsModal(creds) {
                             <code id="tc-hostkey-fp" class="cred-code mono">loading…</code>
                         </div>
                         <small class="text-tertiary text-sm">Verify this matches the fingerprint your SFTP client shows on first connect.</small>
-                    </div>
                     </div>
                     ${noteHtml}
                     ${canCreateHtml}
@@ -7210,7 +7204,7 @@ function showTempCredsModal(creds) {
 
     const modal = document.getElementById('temp-creds-modal');
     // Self-contained copy — does not rely on the global copyToClipboard.
-    modal.querySelectorAll('.cred-copy-btn').forEach(btn => {
+    const wireCopy = btn => {
         btn.addEventListener('click', () => {
             const text = btn.getAttribute('data-copy');
             navigator.clipboard.writeText(text).then(() => {
@@ -7220,21 +7214,35 @@ function showTempCredsModal(creds) {
                 setTimeout(() => { btn.innerHTML = orig; btn.classList.remove('is-copied'); }, 1500);
             }).catch(() => showError('Copy failed - click the field and press Ctrl+C.'));
         });
-    });
+    };
+    modal.querySelectorAll('.cred-copy-btn').forEach(wireCopy);
     // Clicking a field selects all of its text for easy manual copy.
-    modal.querySelectorAll('.cred-field-input').forEach(inp => {
+    const wireSelect = inp => {
         const sel = () => inp.select();
         inp.addEventListener('focus', sel);
         inp.addEventListener('click', sel);
-    });
+    };
+    modal.querySelectorAll('.cred-field-input').forEach(wireSelect);
     modal.querySelector('#close-temp-creds-modal').addEventListener('click', closeTempCredsModal);
     modal.querySelector('#close-temp-creds-x').addEventListener('click', closeTempCredsModal);
 
-    // The SFTP lines only where the deployment runs SFTP: elsewhere the command could not connect, and the web
-    // address above is the way in.
+    // Where the deployment runs SFTP, and while that cannot be asked, the dialog stays as it always was. Where it
+    // runs none, the SFTP lines (which could not connect) go, and the web address is given as the way in, except on
+    // the administration's own page: no temporary credential signs in there, and a holder is not sent to it.
     _tcSftpRuns().then((runs) => {
-        const sftpFields = modal.querySelector('#tc-sftp-fields');
-        if (sftpFields && !runs) sftpFields.style.display = 'none';
+        if (runs) return;
+        const sftpFields = Array.from(modal.querySelectorAll('.cred-code'), (code) => code.closest('.cred-field'));
+        sftpFields.forEach((f) => { if (f) f.style.display = 'none'; });
+        if (pageSurface === 'admin' || !sftpFields[0]) return;
+        sftpFields[0].insertAdjacentHTML('beforebegin', `
+                    <div id="tc-web-sign-in">
+                        ${field('Web address', window.location.origin)}
+                        <small class="text-tertiary text-sm">Sign in there with this username and password.</small>
+                    </div>`);
+        const web = modal.querySelector('#tc-web-sign-in');
+        if (!web) return;
+        web.querySelectorAll('.cred-copy-btn').forEach(wireCopy);
+        web.querySelectorAll('.cred-field-input').forEach(wireSelect);
     });
 
     // Fill in the SFTP host-key fingerprint (so the customer can verify it on first connect).

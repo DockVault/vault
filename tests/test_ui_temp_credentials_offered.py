@@ -3,8 +3,9 @@
 On a personal deployment none are offered: the sidebar item, the dashboard card, the quick action and Generate are
 hidden, and the page reached anyway (a link, a script) shows one sentence, never the Generate dialog; nothing asks
 the server for a credential or a list. On a standard deployment, with or without SFTP, they are offered as before,
-and the dialog that shows a new credential gives the web address to sign in at; its SFTP lines show only where the
-deployment runs SFTP (GET /health). Each test runs on the kind of stack it is about and skips on the other.
+and the dialog that shows a new credential is as it always was where the deployment runs SFTP (GET /health); where
+it runs none, the SFTP lines go and the web address to sign in at is given (not on the administration's own page).
+Each test runs on the kind of stack it is about and skips on the other.
 """
 import pytest
 import requests
@@ -86,13 +87,16 @@ def test_a_standard_deployment_still_offers_them_and_says_where_to_sign_in(page:
     modal = page.locator("#temp-creds-modal")
     expect(modal).to_be_visible(timeout=10000)
     web = modal.locator("#tc-web-sign-in")
-    expect(web).to_be_visible()
-    expect(web.locator("input")).to_have_value(page.evaluate("window.location.origin"))
-    sftp = modal.locator("#tc-sftp-fields")
+    command = modal.locator(".cred-field", has_text="SFTP command")
     if _public("/health").get("sftp") == "disabled":
-        expect(sftp).to_be_hidden()   # the command could not connect here
+        expect(command).to_be_hidden()   # the command could not connect here
+        if page.evaluate("pageSurface") == "admin":
+            expect(web).to_have_count(0)   # no temporary credential signs in on the administration's own page
+        else:
+            expect(web).to_be_visible()
+            expect(web.locator("input")).to_have_value(page.evaluate("window.location.origin"))
     else:
-        expect(sftp).to_be_visible()
-        expect(sftp).to_contain_text("SFTP command")
+        expect(command).to_be_visible()   # the dialog as it always was: no web address
+        expect(web).to_have_count(0)
     page.click("#close-temp-creds-modal")
     expect(modal).to_have_count(0)
