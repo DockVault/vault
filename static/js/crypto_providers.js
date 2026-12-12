@@ -389,11 +389,13 @@ const CryptoProviders = (() => {
                     'AES-256-GCM open');
                 const flipped = hex(g.sealed);
                 flipped[flipped.length - 1] ^= 0x01;
+                // Any rejection counts as refused, as in the key-wrap self-test: the known answers above prove the
+                // engine right, and an engine that named a failed tag otherwise must not lock every vault.
                 let refused = false;
                 try {
                     await aead.open('AES-256-GCM', key, hex(g.nonce), flipped);
                 } catch (error) {
-                    refused = error && error.name === 'OperationError';
+                    refused = true;
                 }
                 expect(refused, 'AES-256-GCM with a flipped tag');
                 const d = KNOWN_ANSWERS.aes256GcmAad;
@@ -408,7 +410,7 @@ const CryptoProviders = (() => {
                 try {
                     await aead.open('AES-256-GCM', aadKey, hex(d.nonce), hex(d.sealed), otherAad);
                 } catch (error) {
-                    aadRefused = error && error.name === 'OperationError';
+                    aadRefused = true;
                 }
                 expect(aadRefused, 'AES-256-GCM under changed associated data');
             },

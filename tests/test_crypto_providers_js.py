@@ -146,7 +146,7 @@ def test_the_self_tests_make_no_key_and_draw_no_randomness(seen):
     "SPKI carries another key",
     "AES-GCM seals to other bytes",
     "AES-GCM opens a changed tag",
-    "AES-GCM refuses a changed tag with another error",
+    "AES-GCM opens a changed tag when there is no associated data",
     "AES key wrap wraps to other bytes",
     "AES key wrap opens a changed wrap",
     "HKDF is not there",
@@ -167,6 +167,23 @@ def test_a_platform_that_answers_wrongly_loses_that_family_and_only_that_one(see
 def test_every_family_has_a_wrong_answer_its_self_test_catches(seen):
     assert {result["family"] for result in seen["lies"].values()} == set(FAMILIES)
     assert len(seen["lies"]) == 20
+
+
+def test_any_refusal_of_a_changed_ciphertext_passes_the_aead_self_test_and_an_opening_fails_it(seen):
+    # A failed tag is OperationError on every supported engine, but the self-test does not depend on the name: an
+    # engine that refused with another error would otherwise lock every zero-knowledge vault. The known answers
+    # prove the engine right.
+    assert set(seen["refusals"]) == {"AES-GCM refuses a changed ciphertext with a plain Error",
+                                     "AES-GCM refuses a changed ciphertext with a TypeError",
+                                     "AES-GCM refuses a changed ciphertext with a value that is not an Error"}
+    for name, result in seen["refusals"].items():
+        assert result == {"families": {f: "passed" for f in FAMILIES}, "used": "accepted"}, name
+    # A changed ciphertext that is opened, not refused, still fails the family, under a changed tag and under
+    # changed associated data alike.
+    for lie in ("AES-GCM opens a changed tag", "AES-GCM opens a changed tag when there is no associated data",
+                "AES-GCM opens under other associated data"):
+        assert seen["lies"][lie]["families"]["aead"] == "failed", lie
+        assert seen["lies"][lie]["refused"] == REFUSED, lie
 
 
 def test_without_platform_crypto_the_page_gets_the_accessors_error_and_nothing_is_dropped(seen):

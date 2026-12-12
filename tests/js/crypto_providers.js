@@ -146,9 +146,12 @@ const LIES = {
         family: 'aead', change: { encrypt: async (f, p, key, data) => flip(await f(p, key, data)) } },
     'AES-GCM opens a changed tag': {
         family: 'aead', change: { decrypt: (f, p, key, data) => f(p, key, data).catch(() => new ArrayBuffer(16)) } },
-    'AES-GCM refuses a changed tag with another error': {
+    'AES-GCM opens a changed tag when there is no associated data': {
         family: 'aead',
-        change: { decrypt: (f, p, key, data) => f(p, key, data).catch(() => { throw new TypeError('x'); }) } },
+        change: { decrypt: (f, p, key, data) => f(p, key, data).catch((err) => {
+            if (p.additionalData === undefined) return new ArrayBuffer(16);
+            throw err;
+        }) } },
     'AES key wrap wraps to other bytes': {
         family: 'key-wrap', change: { wrapKey: async (f, ...args) => flip(await f(...args)) } },
     'AES key wrap opens a changed wrap': {
@@ -173,6 +176,26 @@ const LIES = {
     'AES key wrap is not there': {
         family: 'key-wrap', change: { importKey: missing('AES-KW') } },
 };
+
+// Each way an engine may refuse a changed ciphertext that is still a refusal: the AEAD self-test passes. (A changed
+// ciphertext that is opened, under a changed tag or other associated data, is among LIES.)
+const REFUSALS = {
+    'AES-GCM refuses a changed ciphertext with a plain Error': {
+        decrypt: (f, p, key, data) => f(p, key, data).catch(() => { throw new Error('the tag did not match'); }) },
+    'AES-GCM refuses a changed ciphertext with a TypeError': {
+        decrypt: (f, p, key, data) => f(p, key, data).catch(() => { throw new TypeError('x'); }) },
+    'AES-GCM refuses a changed ciphertext with a value that is not an Error': {
+        decrypt: (f, p, key, data) => f(p, key, data).catch(() => { throw 'refused'; }) },
+};
+
+async function refusals() {
+    const out = {};
+    for (const [name, change] of Object.entries(REFUSALS)) {
+        const set = CryptoProviders.createSet({ subtle: () => lying(change) });
+        out[name] = { families: results(await set.report()), used: await settle(() => useOf(set, 'aead')) };
+    }
+    return out;
+}
 
 // One operation of each family through a use, with inputs the real platform accepts.
 async function useOf(set, family) {
@@ -554,6 +577,7 @@ async function section(fn) {
         report: await section(() => set.report()),
         effects: await section(effects),
         lies: await section(lies),
+        refusals: await section(refusals),
         platform: await section(platform),
         selection: await section(selection),
         registry: await section(registryCases),
