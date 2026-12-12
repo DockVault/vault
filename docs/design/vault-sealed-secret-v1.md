@@ -46,9 +46,11 @@ signing key and a 16-byte AES-128 key. It has three gaps this format closes:
 
 Every place that keeps a sealed secret has one purpose. The purpose is bound into the associated data
 (section 5). It names a kind of secret, not a row: the same kind of secret in two stores has one purpose,
-because a value is carried between them (for the ID token, verbatim). These are all the places and callers in
-the code today; `tests/test_sealed_secret_v1.py` fails when a file of `app/` seals or opens a sealed secret and
-is not named here, and when a sealed-secret column of `app/core/crypto_stores.py` is not named here.
+because a value is carried between them (for the ID token, verbatim). Every purpose but `sso-id-token` also
+binds the row of its place: each section below names the row identifier that goes into the associated data.
+These are all the places and callers in the code today; `tests/test_sealed_secret_v1.py` fails when a file of
+`app/` seals or opens a sealed secret and is not named here, and when a sealed-secret column of
+`app/core/crypto_stores.py` is not named here.
 
 ### 2.1 `mail-relay-password`
 
@@ -57,6 +59,8 @@ A mail profile's SMTP password.
 - Stored in `email_profiles.smtp_password`. Also read from the earlier mail settings (the `smtp_password`
   member of the `global` settings row) when they are imported into the first mail profile, and by their test
   send.
+- Row: the profile's `email_profiles.id`; for the earlier mail settings, `global`, the key of their settings
+  row.
 - Sealed by `create_profile` and `update_profile` in `app/api/email_studio_router.py`.
 - Opened by `opened_relay_password` in `app/core/email_send.py`, for `test_profile` and `_profile_cfg` in
   `app/api/email_studio_router.py`, `_profile_to_cfg` and `_legacy_cfg` in `app/core/email_send.py`, and
@@ -67,6 +71,7 @@ A mail profile's SMTP password.
 An authenticator app's seed.
 
 - Stored in `second_factor_enrollments.secret_enc`.
+- Row: the enrolment's `second_factor_enrollments.id`, which stays the same from enrolment to confirmation.
 - Sealed by `enroll_totp` in `app/api/api_server.py`.
 - Opened by `confirm_totp` in `app/api/api_server.py` and by `_verify_totp` in `app/core/second_factor.py`.
 
@@ -75,6 +80,7 @@ An authenticator app's seed.
 A fixed text that proves at start that `ENCRYPTION_KEY` is the key that sealed the stored data.
 
 - Stored in the `ct` member of the `encryption_key_canary` settings row.
+- Row: `encryption_key_canary`, the key of that settings row.
 - Sealed and opened by `verify_or_seed_key_canary` in `app/core/key_canary.py`.
 
 ### 2.4 `sso-client-secret`
@@ -82,6 +88,7 @@ A fixed text that proves at start that `ENCRYPTION_KEY` is the key that sealed t
 A sign-in provider's client secret.
 
 - Stored in `sso_providers.client_secret_enc`.
+- Row: the provider's `sso_providers.id`.
 - Sealed by `apply` in `app/services/sso_providers.py`.
 - Opened by `provider_config` in `app/services/sso_sign_in.py`.
 
@@ -93,6 +100,8 @@ The ID token a sign-in provider gave, kept to end the person's session at the pr
   the record that hands the finished sign-in over, and in `sso_sessions.id_token_enc` for the session's life.
   When a session is renewed, the value moves verbatim to the new session's row
   (`carry_renewed_provider_session` in `app/services/sign_in.py`).
+- Row: none. The value moves verbatim between the three stores and between session rows, so it binds only the
+  purpose.
 - Sealed by `begin_pending` and `_record_provider_session` in `app/services/sign_in.py`, and by `_encrypted` in
   `app/core/sign_in_codes.py`.
 - Opened by `provider_session_of` in `app/services/sign_in.py`, by `_decrypted` in `app/core/sign_in_codes.py`
@@ -103,6 +112,7 @@ The ID token a sign-in provider gave, kept to end the person's session at the pr
 The server's one-time private key of a key registration challenge.
 
 - Stored in `ecc_registration_challenges.server_private_key`; the row is deleted when it is used or expires.
+- Row: the challenge's `ecc_registration_challenges.id`.
 - Sealed by `register_challenge` in `app/api/ecc_router.py`.
 - Opened by `_unseal_pop_challenge_key`, from `_verify_registration_pop`, in `app/api/ecc_router.py`.
 
@@ -111,6 +121,7 @@ The server's one-time private key of a key registration challenge.
 The server's one-time private key of a private-key update challenge.
 
 - Stored in `ecc_key_update_challenges.server_private_key`; the row is deleted when it is used or expires.
+- Row: the challenge's `ecc_key_update_challenges.id`.
 - Sealed by `key_update_challenge` in `app/api/ecc_router.py`.
 - Opened by `_unseal_pop_challenge_key`, from `update_private_key`, in `app/api/ecc_router.py`.
 
@@ -119,6 +130,7 @@ The server's one-time private key of a private-key update challenge.
 The server's one-time private key of a zero-knowledge key proof challenge.
 
 - Stored in `zk_key_proof_challenges.server_private_key_sealed`; the row is deleted when it is used or expires.
+- Row: the challenge's `zk_key_proof_challenges.id`.
 - Sealed by `key_proof_challenge` in `app/api/ecc_router.py`.
 - Opened by `_unseal_challenge_key`, from `_consume_key_proof_challenge`, in `app/api/ecc_router.py`.
 
@@ -189,11 +201,18 @@ length  32 bytes
 ## 5. Associated data
 
 ```text
-associated data = header || purpose      (ASCII; the header exactly as written in the value)
+associated data = header || purpose || ":" || row    (every purpose but sso-id-token)
+associated data = header || purpose                  (sso-id-token)
+                                                     (ASCII; the header exactly as written in the value)
+row             = 1*64( %x61-7A / DIGIT / "-" / "_" )   ; lowercase letters, digits, hyphen, underscore
 ```
 
-For example `dvss1:k1:mail-relay-password`. The purpose is the one of the place being read or written
-(section 2); the header ends with a colon and a purpose has none, so the two parts cannot be confused.
+For example `dvss1:k1:mail-relay-password:00000000-0000-4000-8000-000000000001`, and for the ID token
+`dvss1:k1:sso-id-token`. The purpose is the one of the place being read or written, and the row is the row
+identifier section 2 names for that place. A row whose identifier is a UUID is written in its canonical text:
+36 characters, lowercase hexadecimal digits and four hyphens. The header ends with a colon, a purpose has
+none, and a row has none, so the parts cannot be confused; and a purpose either always takes a row or never
+does, so one associated data cannot be read two ways.
 
 What this binds:
 
@@ -202,14 +221,19 @@ What this binds:
   readings are retired (section 11.1), a reader of that purpose still opens a Fernet token, which carries no
   purpose, so a Fernet token moved from a place of another purpose opens there. Purpose binding has no effect
   against that move while Fernet is accepted.
+- **The row**, for every purpose but `sso-id-token`. A value moved to another row of the same purpose does not
+  open: an authenticator seed copied into another person's enrolment, profile A's relay password copied into
+  profile B (whose server may point elsewhere), one provider's client secret copied into another's row, or one
+  challenge's key copied into another challenge.
 - **The header.** The format version and the key version are authenticated. Changing the key version digits
   also changes the key, and changing either changes the associated data.
 
 What it does not bind, the same as Fernet today:
 
-- **The row, the account or the time.** A value can be moved between two rows of one purpose, an older value
-  of the same purpose can be put back, and a value can be deleted. The ID token moves verbatim between session
-  rows (section 2.5), so binding the row would break that move; a format that binds the row is a new suite.
+- **The ID token's row.** It moves verbatim between the sign-in stores and between session rows (section 2.5),
+  so it binds only its purpose: an ID token can be moved between two places of that purpose.
+- **The account or the time.** An older value of the same row and purpose can be put back, and a value can be
+  deleted.
 - Anyone who holds `ENCRYPTION_KEY`, or reads the server's memory, can open every value.
 
 ## 6. The nonce
@@ -239,8 +263,12 @@ sealed: it is stored as an empty value, as `encrypt_secret` does today. A reader
 
 ## 8. Reading
 
-A reader is given a stored value and the purpose of the place it reads, and holds the deployment key of each
-key version it knows (in a release with one key: key version 1, `ENCRYPTION_KEY`). It reads in this order.
+A reader is given a stored value, the purpose of the place it reads and, for every purpose but `sso-id-token`,
+the row identifier of that place (section 2), and holds the deployment key of each key version it knows (in a
+release with one key: key version 1, `ENCRYPTION_KEY`). In `app/core/security.py` both readers take the row as
+`row=`: a bound purpose read without a row, an ID token read with one, or a row that is not written as section
+5 says, is a `TypeError` raised before the value is read, as for a purpose not in the table. It reads in this
+order.
 
 1. **An empty value** answers as today: `decrypt_secret` answers an empty text, `decrypt_secret_strict`
    refuses.
@@ -257,7 +285,7 @@ key version it knows (in a release with one key: key version 1, `ENCRYPTION_KEY`
    6. `body-length`: the body is 29 to 65,564 bytes. Otherwise **invalid**.
    7. `authentication`: AES-256-GCM opens the body with the key of that version (section 4), the first 12
       bytes as the nonce, the rest as ciphertext and tag, and the associated data of section 5 for the
-      reader's purpose. Otherwise **invalid**.
+      reader's purpose and row. Otherwise **invalid**.
    8. `text`: the plaintext is UTF-8. Otherwise **invalid**. The answer is that text.
 3. **Retired older readings.** When the older readings of the reader's purpose are retired (section 11.1), a
    value that is not of this family is **invalid**, with the step `retired`, and the steps below are not
@@ -314,6 +342,9 @@ No build writes this format. When a writer comes, it:
 
 - seals under the newest key version the deployment holds (1, until the key changes);
 - binds the purpose of the place it writes; a place with no purpose in section 2 cannot be sealed;
+- binds the row of the place it writes, for every purpose but `sso-id-token`: the row's identifier is set
+  before the value is sealed (a new row takes its identifier from the writer, not from a default the database
+  fills in after the insert);
 - draws the nonce as section 6 says, and keeps the sizes of section 7;
 - writes the header and the body and nothing else.
 
@@ -434,14 +465,16 @@ sealed                           dvss1:k1:AAECAwQFBgcICQoL56ICC-6JAxXw0F11DdusAd
 `tests/fixtures/crypto/sealed-secret-v1/` holds two files, pinned by `manifest.json`:
 
 - `sealed-secret-v1.json`: values that open. One per purpose, text beyond ASCII, the shortest and the longest
-  secret, key version 2 under another key and under the same key text, and the highest key version. Each gives
-  the deployment key, the key version, the purpose, the nonce, the plaintext, the derived key, the associated
-  data and the sealed text (the longest by its length and SHA-256).
+  secret, key version 2 under another key and under the same key text, the highest key version, and the
+  earlier mail settings' row. Each gives the deployment key, the key version, the purpose, the row (none for
+  the ID token), the nonce, the plaintext, the derived key, the associated data and the sealed text (the
+  longest by its length and SHA-256).
 - `sealed-secret-v1-refusals.json`: values a reader holding key version 1 refuses or leaves to the older steps,
   each with its answer (`unsupported`, `invalid`, or `other` for a value that is not of this family) and, for a
   refusal, the step of section 8 that refuses it. Among them: every step's refusal, each part of the body
-  changed, another purpose, a body relabelled to another key version, a seal of nothing, a Fernet token under
-  the same deployment key, and legacy plaintext. A vector with a `retired` list is read by a reader whose
+  changed, another purpose, another row of the same purpose, a value sealed without its row, a body
+  relabelled to another key version, a seal of nothing, a Fernet token under the same deployment key, and
+  legacy plaintext. A vector with a `retired` list is read by a reader whose
   retirement marker (section 11.1) holds those purposes: a Fernet token or legacy plaintext for a retired
   purpose answers `invalid` at the step `retired`, and the same token where only another purpose is retired
   answers `other`.
