@@ -76,7 +76,7 @@ def pg():
             pytest.skip("throwaway postgres never accepted a connection: %r" % last)
         yield base
     finally:
-        subprocess.run(["docker", "rm", "-f", _PG_NAME], capture_output=True, text=True)
+        subprocess.run(["docker", "rm", "-f", "-v", _PG_NAME], capture_output=True, text=True)
 
 
 @pytest.fixture

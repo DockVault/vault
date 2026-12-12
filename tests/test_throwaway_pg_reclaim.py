@@ -3,6 +3,7 @@
 Docker is stubbed: these check which containers the helper removes, never a real one."""
 import subprocess
 from datetime import datetime, timezone
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -42,7 +43,7 @@ def docker(monkeypatch):
 
 def test_only_a_container_of_this_kind_left_long_enough_ago_is_removed(docker):
     assert tp.reclaim_stale(MINE, now=NOW) == ["dvhx-pg-audit-11111111"]
-    assert [c for c in docker if c[0] == "rm"] == [["rm", "-f", "dvhx-pg-audit-11111111"]]
+    assert [c for c in docker if c[0] == "rm"] == [["rm", "-f", "-v", "dvhx-pg-audit-11111111"]]
     assert ["ps", "-a", "--filter", "name=dvhx-pg-audit-", "--format", "{{.Names}}"] in docker
 
 
@@ -51,3 +52,16 @@ def test_without_docker_nothing_is_removed_and_nothing_fails(monkeypatch):
         raise FileNotFoundError("docker")
     monkeypatch.setattr(subprocess, "run", missing)
     assert tp.reclaim_stale(MINE, now=NOW) == []
+
+
+def test_every_throwaway_postgres_is_removed_with_its_anonymous_volume():
+    """The postgres image keeps its data in an anonymous volume, which `docker rm -f` leaves behind: one more volume
+    on the host for each module and run. Each module that starts its own container removes it with `-v`."""
+    here = Path(__file__).resolve()
+    starts = [p for p in sorted(here.parent.glob("*.py"))
+              if p != here and '"--name", _PG_NAME' in p.read_text(encoding="utf-8")]
+    assert len(starts) >= 30, [p.name for p in starts]
+    for path in starts:
+        text = path.read_text(encoding="utf-8")
+        assert '["docker", "rm", "-f", "-v", _PG_NAME]' in text, path.name
+        assert '["docker", "rm", "-f", _PG_NAME]' not in text, path.name

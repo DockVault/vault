@@ -5,6 +5,10 @@ remove each other's database. A run that ends before its fixture's ``finally`` (
 lane stopped by hand) leaves its container running. The next run of a module with that base removes every container
 named <base>-<8 hex digits> created more than STALE ago: no live run's container is that old (a module's container
 lives for the minutes its tests take), and nothing but these tests makes a container of such a name.
+
+The postgres image keeps its data directory in an anonymous volume. Every removal of one of these containers, the
+fixture's own and the reclaim's here, is `docker rm -f -v`, which removes that volume with it; without `-v` each
+module left one volume on the host each run.
 """
 import re
 import subprocess
@@ -46,7 +50,7 @@ def reclaim_stale(name, now=None):
         created = _created(other)
         if created is not None and now - created > STALE:
             try:
-                _docker("rm", "-f", other)
+                _docker("rm", "-f", "-v", other)
             except (OSError, subprocess.TimeoutExpired):
                 continue
             removed.append(other)

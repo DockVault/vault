@@ -65,7 +65,7 @@ def engine():
     finally:
         if made is not None:
             made.dispose()
-        subprocess.run(["docker", "rm", "-f", _PG_NAME], capture_output=True, text=True)
+        subprocess.run(["docker", "rm", "-f", "-v", _PG_NAME], capture_output=True, text=True)
 
 
 def _run(engine, *only):

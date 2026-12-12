@@ -98,7 +98,7 @@ def _pg_engine():
         yield engine
         engine.dispose()
     finally:
-        subprocess.run(["docker", "rm", "-f", _PG_NAME], capture_output=True, text=True)
+        subprocess.run(["docker", "rm", "-f", "-v", _PG_NAME], capture_output=True, text=True)
 
 
 @pytest.mark.docker

@@ -115,7 +115,7 @@ def pg():
         for engine in (seeded, admin):
             if engine is not None:
                 engine.dispose()
-        subprocess.run(["docker", "rm", "-f", _PG_NAME], capture_output=True, text=True)
+        subprocess.run(["docker", "rm", "-f", "-v", _PG_NAME], capture_output=True, text=True)
 
 
 @pytest.mark.parametrize("deletion", sorted(vr.DELETIONS))

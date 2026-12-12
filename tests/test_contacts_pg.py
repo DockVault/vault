@@ -80,7 +80,7 @@ def pg_url():
         engine.dispose()
         yield url
     finally:
-        subprocess.run(["docker", "rm", "-f", _PG_NAME], capture_output=True, text=True)
+        subprocess.run(["docker", "rm", "-f", "-v", _PG_NAME], capture_output=True, text=True)
 
 
 def _person(c, name):

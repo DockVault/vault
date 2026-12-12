@@ -99,7 +99,7 @@ def _pg():
         yield engine
         engine.dispose()
     finally:
-        subprocess.run(["docker", "rm", "-f", _PG_NAME], capture_output=True, text=True)
+        subprocess.run(["docker", "rm", "-f", "-v", _PG_NAME], capture_output=True, text=True)
 
 
 def _session(engine):
