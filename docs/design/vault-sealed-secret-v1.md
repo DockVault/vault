@@ -280,6 +280,13 @@ Both must be refusals that a caller of `decrypt_secret_strict` already treats as
 caller does with a refusal is the reader's change to make; none may use the stored text as the secret. The
 key canary in particular must answer an unsupported value with "update", not with "wrong key".
 
+**Which reader each purpose uses.** Only the mail relay password is read with `decrypt_secret`, because it is
+the only purpose with legacy plaintext (section 11). Every other purpose is read with `decrypt_secret_strict`:
+no released version ever stored a second-factor seed, a client secret, an ID token or a challenge key as
+plaintext (every writer of each has sealed it since the place was added), so a value of those purposes that is
+neither of this format nor a Fernet token was written by someone who can write the database without the key,
+and is refused, never used as the secret. A planted plaintext seed would otherwise pass the second factor.
+
 In `app/core/security.py` the two refusals are `SealedSecretUnsupported` and `SealedSecretInvalid`, both
 subclasses of `SealedSecretRefused`, a `ValueError`; each carries the name of its step. Both readers raise
 them, `decrypt_secret` included. What each caller does with one:
@@ -339,7 +346,8 @@ plaintext, so rolling back past a key change says what is wrong.
   difference: a legacy plaintext value that begins with `dvss`, ASCII digits and a colon is refused instead of
   used. Legacy plaintext is a mail relay password saved by a release before at-rest sealing, or copied as it
   is when the earlier mail settings are imported into the first mail profile; saving the password again seals
-  it.
+  it. It is the only purpose whose reader takes legacy plaintext (section 8); a value of any other purpose that
+  is neither of this format nor a Fernet token is refused.
 - **Fernet stays readable.** Suite `0x0811` keeps its reader for a purpose until that purpose's older readings
   are retired (section 11.1). Until then purpose binding does not stop a Fernet token moved between places
   (sections 1 and 5): the reader cannot tell a token sealed for its place from one copied there.
