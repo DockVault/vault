@@ -156,6 +156,20 @@ def test_every_vector_opens_when_its_key_is_held_and_is_unsupported_when_not(mon
 
 
 @pytest.mark.parametrize("reader", READERS, ids=lambda f: f.__name__)
+@pytest.mark.parametrize("case", [c for c in VECTORS if c["key_version"] != 1], ids=lambda c: c["name"])
+def test_a_build_that_holds_another_key_version_opens_its_vectors_under_that_version(monkeypatch, reader, case):
+    """A later build may hold more key versions than 1. Each derives its own key, with the version in the
+    derivation's info, so a vector of key version 2 or 65535 opens once that version is held, and a value
+    of version 1 still opens beside it."""
+    first = VECTORS[0]
+    assert first["key_version"] == 1
+    held = {1: first["deployment_key"], case["key_version"]: case["deployment_key"]}
+    monkeypatch.setattr(security, "_sealed_secret_keys", lambda: held)
+    assert reader(_sealed(case), SecretPurpose(case["purpose"])) == _plaintext(case)
+    assert reader(_sealed(first), SecretPurpose(first["purpose"])) == _plaintext(first)
+
+
+@pytest.mark.parametrize("reader", READERS, ids=lambda f: f.__name__)
 @pytest.mark.parametrize("case", [c for c in VECTORS if c["key_version"] == 1], ids=lambda c: c["name"])
 def test_a_value_opens_for_its_own_purpose_and_no_other(monkeypatch, reader, case):
     _hold(monkeypatch)
