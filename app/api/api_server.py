@@ -5393,7 +5393,12 @@ async def send_test_email(
     except (TypeError, ValueError):
         port = 587
     username = (cfg.get("smtp_username") or "").strip()
-    password = cfg.get("smtp_password") or ""
+    # Read as system mail reads these settings: a stored value of the sealed-secret format that does not open is
+    # never sent as the password, and the test is refused before anything connects.
+    opened = _email_send.opened_relay_password(cfg.get("smtp_password"))
+    if opened.get(_email_send.PASSWORD_REFUSED):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=opened[_email_send.PASSWORD_REFUSED])
+    password = opened["smtp_password"]
     from_name = (cfg.get("from_name") or "").strip()
 
     try:

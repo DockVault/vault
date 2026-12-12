@@ -425,6 +425,57 @@ def test_the_settings_test_send_reads_nothing_from_the_request():
     assert reads <= {"request.headers", "request.client"}, reads
 
 
+def test_the_settings_test_send_never_sends_a_stored_password_that_does_not_open(db, admin, monkeypatch):
+    """The older settings' password is read as system mail reads it: one of the sealed-secret format that this
+    build cannot open is refused before anything connects, and a plaintext one is still sent as it is."""
+    import smtplib
+    seen = []
+
+    class _Server:
+        def __init__(self, host, port, **kwargs):
+            seen.append(("connect", host, port))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def ehlo(self):
+            pass
+
+        def has_extn(self, name):
+            return name == "starttls"
+
+        def starttls(self, **kwargs):
+            pass
+
+        def login(self, username, password):
+            seen.append(("login", username, password))
+
+        def send_message(self, msg):
+            seen.append(("sent",))
+    monkeypatch.setattr(smtplib, "SMTP", _Server)
+    monkeypatch.setattr(smtplib, "SMTP_SSL", _Server)
+    _store(db, smtp_password="dvss1:k7:" + "A" * 40)
+    with pytest.raises(HTTPException) as refused:
+        run_coroutine(api.send_test_email(request=_request(), current_user=admin, db=db))
+    assert refused.value.status_code == 400 and "Update DockVault" in refused.value.detail
+    assert "dvss" not in refused.value.detail and seen == []
+    db.delete(db.get(SystemSetting, api._SETTINGS_KEY))
+    db.commit()
+    _store(db)
+    run_coroutine(api.send_test_email(request=_request(), current_user=admin, db=db))
+    assert seen == [("connect", "mail.example.test", 587), ("login", "relay-user", STORED), ("sent",)]
+    # One sealed by this server opens to the password, as system mail opens it; the token is never sent.
+    seen.clear()
+    db.delete(db.get(SystemSetting, api._SETTINGS_KEY))
+    db.commit()
+    _store(db, smtp_password=encrypt_secret(STORED))
+    run_coroutine(api.send_test_email(request=_request(), current_user=admin, db=db))
+    assert seen == [("connect", "mail.example.test", 587), ("login", "relay-user", STORED), ("sent",)]
+
+
 # --------------------------------------------------------------------------- two saves at once
 
 def _other_session(db):

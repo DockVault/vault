@@ -50,10 +50,12 @@ is not named here, and when a sealed-secret column of `app/core/crypto_stores.py
 A mail profile's SMTP password.
 
 - Stored in `email_profiles.smtp_password`. Also read from the earlier mail settings (the `smtp_password`
-  member of the `global` settings row) when they are imported into the first mail profile.
+  member of the `global` settings row) when they are imported into the first mail profile, and by their test
+  send.
 - Sealed by `create_profile` and `update_profile` in `app/api/email_studio_router.py`.
 - Opened by `opened_relay_password` in `app/core/email_send.py`, for `test_profile` and `_profile_cfg` in
-  `app/api/email_studio_router.py` and `_profile_to_cfg` and `_legacy_cfg` in `app/core/email_send.py`.
+  `app/api/email_studio_router.py`, `_profile_to_cfg` and `_legacy_cfg` in `app/core/email_send.py`, and
+  `send_test_email` in `app/api/api_server.py`.
 
 ### 2.2 `second-factor-seed`
 
