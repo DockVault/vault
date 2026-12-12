@@ -98,7 +98,7 @@ Outer records are outside the encryption and are read before any key is derived.
 - Outer records are in ascending order of type; records of one type stay in the order they were written.
 - `0x0000` is never a type.
 - **A record of a type the reader does not know is kept byte for byte, in place, by every rewrite
-  (section 8).** For that to be safe, a later version may add an outer record only if a reader that ignores it
+  (section 8)**; a passphrase change drops it, with the PRF slots. For that to be safe, a later version may add an outer record only if a reader that ignores it
   still reads everything else correctly: another way of unlocking, for example. A change to how the body or
   another record is read is a new envelope version, never a new record type.
 - The body's seal binds every outer record (section 5), so a changed, added, removed or reordered outer record
@@ -184,6 +184,10 @@ For both PBKDF2 suites the slot key is PBKDF2 with HMAC-SHA256 or HMAC-SHA512 (R
 passphrase's UTF-8 bytes exactly as typed, with no normalisation (as version 1 does, so one passphrase works
 in both versions), the slot's 32-byte salt and the slot's iteration count, giving 32 bytes. A cost of any
 other length than 4 is malformed for these suites.
+
+The reader derives with the suite the slot names, and with no other: it chooses its derivation by the slot's
+KDF suite id, never by a default. A reader that implements a second suite names the derivation of each id;
+an id it implements but has no derivation for is a reader fault, never derived as another suite.
 
 Argon2id has no cost layout or bounds here. A release that implements it defines both in a section of this
 document before any reader accepts it; until then a slot naming it is a key derivation the reader does not
@@ -335,16 +339,31 @@ acts on.
 
 ## 8. Writing and rewriting: what is kept
 
-**A new envelope key** is drawn (32 random bytes) only when an envelope is made from something that is not a
+**A new envelope key** is drawn (32 random bytes) when an envelope is made from something that is not a
 version-2 envelope of the same person: at key registration, when a version-1 or legacy envelope is converted,
-when a recovery kit is written (each kit has its own, section 10), and when one is restored from a kit.
+when a recovery kit is written (each kit has its own, section 10), and when one is restored from a kit. It is
+also drawn **when the person changes their passphrase**: the change below.
+
+**A passphrase change** is a write whose passphrase slot is made under a passphrase other than the one that
+opened the current envelope. Whoever knew the earlier passphrase may hold the envelope key it unlocked, and
+with that key alone can seal a body that the new passphrase slot would open, with key records of their
+choosing in it (section 15). So a passphrase change:
+
+1. draws a new envelope key;
+2. writes a new passphrase slot under the new passphrase, with a fresh salt and nonce;
+3. drops every PRF slot and every outer record of a type it does not know: each holds, or may hold, the
+   earlier envelope key, which the writer cannot seal again into a slot it cannot open. The page says that
+   unlocking with a passkey must be set up again. No PRF slot is written by this version, so none is lost
+   today;
+4. keeps every key record, byte for byte, and adds a record only for a key the person has just gained;
+5. seals the body under the new envelope key and a fresh nonce.
 
 **Every other write is a rewrite**, by a writer that has opened the current envelope and so holds its
 envelope key. A rewrite:
 
 1. keeps the envelope key;
-2. writes the passphrase slot again with a fresh salt and a fresh nonce if it holds the passphrase (it was
-   just typed); otherwise it copies the passphrase slot byte for byte;
+2. writes the passphrase slot again with a fresh salt and a fresh nonce if it holds the passphrase (the same
+   passphrase, just typed again); otherwise it copies the passphrase slot byte for byte;
 3. copies every PRF slot and every outer record of a type it does not know byte for byte, in place;
 4. keeps every key record, byte for byte, the ones it does not implement included; adds a record only for a
    key the person has just gained, and removes none: removing a key is an operation of its own, which this
@@ -352,7 +371,8 @@ envelope key. A rewrite:
 5. seals the body again under a fresh nonce.
 
 Keeping the envelope key is what keeps a PRF slot, or a slot of a later type, working across a rewrite: each
-holds the envelope key, which the writer cannot seal again into a slot it cannot open.
+holds the envelope key, which the writer cannot seal again into a slot it cannot open. A writer that holds a
+passphrase other than the one that opened the envelope never rewrites: it makes the change above.
 
 Every write draws its salt and nonces from a cryptographic random source, never carries a salt or nonce
 forward from an earlier envelope, and uses each nonce once. A writer derives with a PBKDF2 suite only, at a
@@ -517,15 +537,20 @@ binds only the AES-256-GCM of its slot and body, and the slot derives through th
 
 - **Offline guessing of a weak passphrase.** A copy of the database holds the passphrase slot; each guess costs
   one key derivation at the slot's cost. The floor makes guessing slower, not a weak passphrase strong.
-- **Someone who knew an earlier passphrase.** A rewrite keeps the envelope key, so whoever learned an earlier
-  passphrase and holds a copy of an envelope written under it can read, from a later copy, the records added
-  since. Changing the passphrase does not take back what the earlier one opened: that needs new keys, as it
+- **Someone who knew an earlier passphrase.** A passphrase change draws a new envelope key (section 8), so an
+  earlier passphrase, and the envelope key it unlocked, neither read nor forge an envelope written since the
+  change. Changing the passphrase does not take back what the earlier one opened: that needs new keys, as it
   does for the P-384 key today.
+- **Someone who holds the current envelope key.** Whoever holds it (the person's own page, or anyone who
+  learned the current passphrase) can write a body the current passphrase slot opens, with any key record in
+  it: the slot binds only itself (section 5). So a build uses a key record of a type other than the account's
+  P-384 key only after it has checked that record against a public value the person's client trusts, as
+  step 13 does for the account key.
 - **An older copy served as the current one.** A server can serve an envelope from before a key was added. The
   reader cannot tell it from the newest; a build that implements the added key type notices that the key is
   missing when it compares the person's key components with the records.
 - **Loss of the envelope.** A server can delete or damage it; the recovery kit is the remedy. No one can add a
-  working slot without the envelope key.
+  working slot without the envelope key, and a passphrase change draws a new one.
 - **Modified code.** An operator who serves modified JavaScript to the browser reads everything the person
   unlocks, as with version 1.
 - **The browser's memory.** While the person's keys are unlocked, the page holds the envelope key and every
