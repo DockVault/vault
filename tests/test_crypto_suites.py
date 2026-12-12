@@ -195,6 +195,7 @@ def _bad_info_label_prefix(d):
     _hpke_ready(d)
     _hpke_ready(d, "dv-wrap-team-mlkem1024-p384-v3", info_label="dv-w3-directx")
 def _bad_info_label_name(d): _hpke_ready(d, info_label="dv-key-p384")
+def _bad_info_label_label(d): _hpke_ready(d, info_label="password")
 
 
 BROKEN = {
@@ -283,6 +284,7 @@ BROKEN = {
     "info_label_twice": (_bad_info_label_twice, 'the info_label "dv-w3-direct" names both'),
     "info_label_prefix": (_bad_info_label_prefix, 'the info_label "dv-w3-direct" is a prefix of "dv-w3-directx"'),
     "info_label_name": (_bad_info_label_name, 'the info_label "dv-key-p384" is a registry name or label'),
+    "info_label_label": (_bad_info_label_label, 'the info_label "password" is a registry name or label'),
 }
 
 
