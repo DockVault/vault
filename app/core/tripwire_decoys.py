@@ -325,16 +325,9 @@ def check_rotatable(decoy_id) -> str:
     return decoy_id
 
 
-def rotate(db, decoy_id: str, *, secret: Optional[str] = None, now: Optional[float] = None) -> Rotated:
-    """Start the next epoch of the decoy ``decoy_id``, in ``db``'s transaction: its epochs kept with the one before
-    retired at ``now`` (and an earlier one retired the grace or more before ``now`` dropped: it is armed no more), and
-    its row put in place at the new epoch. Reads the epochs with their row's lock, so two rotations at once take turns.
-    Flushes, never commits: the caller commits with the audit row, then holds the epochs (hold).
-
-    Raises NotRotatable for a decoy a rotation cannot move, and RotationRefused when there is no key, the decoy's
-    table is missing, no epoch is left, or the decoy is already looked for at MAX_ARMED epochs (an epoch is never
-    retired before its grace is over to make room)."""
-    from app.core import settings_store
+def _next_epoch(db, decoy_id: str, secret: Optional[str], now: float, *, lock: bool) -> tuple:
+    """(the key, the epochs read, the epoch in force, the epochs retired within the grace) for rotating ``decoy_id``;
+    raises what rotate raises when it would refuse."""
     from app.core.models import BackupCredentialDecoy as Row
     check_rotatable(decoy_id)
     try:
@@ -343,8 +336,7 @@ def rotate(db, decoy_id: str, *, secret: Optional[str] = None, now: Optional[flo
         raise RotationRefused("there is no ENCRYPTION_KEY to derive the decoys from") from None
     if not _has_table(db, Row):
         raise RotationRefused("the decoy's table is missing; the next start makes it")
-    now = time.time() if now is None else now
-    epochs = read_epochs(db, lock=True)
+    epochs = read_epochs(db, lock=lock)
     before = epochs.get(decoy_id)
     previous = before.current if before is not None else EPOCH
     if previous >= tripwire_canary.MAX_EPOCH:
@@ -357,6 +349,27 @@ def rotate(db, decoy_id: str, *, secret: Optional[str] = None, now: Optional[flo
         raise RotationRefused(f"the decoy is already looked for at {MAX_ARMED} epochs, the most there can be; the "
                               f"oldest, epoch {oldest}, is looked for until {until:%Y-%m-%d %H:%M} UTC, and the "
                               f"decoy can be rotated again after that")
+    return key, epochs, previous, retired
+
+
+def precheck_rotation(db, decoy_id: str, *, secret: Optional[str] = None, now: Optional[float] = None) -> None:
+    """Raise what rotate would raise now (NotRotatable, RotationRefused), reading without a lock and writing nothing:
+    so a rotation that would be refused is refused before the second factor is spent on it."""
+    _next_epoch(db, decoy_id, secret, time.time() if now is None else now, lock=False)
+
+
+def rotate(db, decoy_id: str, *, secret: Optional[str] = None, now: Optional[float] = None) -> Rotated:
+    """Start the next epoch of the decoy ``decoy_id``, in ``db``'s transaction: its epochs kept with the one before
+    retired at ``now`` (and an earlier one retired the grace or more before ``now`` dropped: it is armed no more), and
+    its row put in place at the new epoch. Reads the epochs with their row's lock, so two rotations at once take turns.
+    Flushes, never commits: the caller commits with the audit row, then holds the epochs (hold).
+
+    Raises NotRotatable for a decoy a rotation cannot move, and RotationRefused when there is no key, the decoy's
+    table is missing, no epoch is left, or the decoy is already looked for at MAX_ARMED epochs (an epoch is never
+    retired before its grace is over to make room)."""
+    from app.core import settings_store
+    now = time.time() if now is None else now
+    key, epochs, previous, retired = _next_epoch(db, decoy_id, secret, now, lock=True)
     retired[previous] = now
     epochs[decoy_id] = Epochs(previous + 1, retired)
     settings_store.write(db, EPOCHS_KEY, stored(epochs))

@@ -347,6 +347,9 @@ def test_the_refusal_past_four_epochs_reaches_the_administrator_and_records_noth
     held, before = D.held_epochs(), (_state(db), _row(db))
     assert D.armed_epochs(ROW) == (4, 3, 2, 1)
 
+    # Refused before the second factor is asked for, so none is spent on it.
+    early = _refused(_rotate, db, ada, _request())
+    assert early.status_code == 409 and early.detail.startswith("the decoy is already looked for at 4 epochs")
     refused = _refused(_rotate, db, ada, _request(_receipt(db, ada)))
 
     assert refused.status_code == 409
@@ -400,7 +403,7 @@ def test_a_rotation_without_a_key_or_a_table_is_refused_and_changes_nothing(db):
         D.rotate(db, ROW, secret="")
     db.execute(sa.text("DROP TABLE backup_credentials"))
     db.commit()
-    refused = _refused(_rotate, db, ada, _request(_receipt(db, ada)))
+    refused = _refused(_rotate, db, ada, _request())       # before the second factor is asked for
     assert refused.status_code == 409 and "missing" in refused.detail
     assert _state(db) is None and D.held_epochs() == {}
 

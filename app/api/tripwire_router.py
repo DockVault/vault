@@ -147,6 +147,13 @@ def rotate_decoy(decoy_id: str, request: Request, current_user: User = Depends(r
     except decoys.NotRotatable as exc:
         raise HTTPException(status_code=404 if decoy_id not in {d.id for d in decoys.DECOYS} else 400,
                             detail=str(exc))
+    # A rotation that would be refused is refused before the second factor is spent on it.
+    try:
+        decoys.precheck_rotation(db, decoy_id)
+    except decoys.RotationRefused as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail=str(exc))
+    db.rollback()
     _step_up(db, current_user, request)       # may commit (a receipt is used once)
     limit_statements(db)
     try:
