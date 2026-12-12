@@ -726,6 +726,10 @@ COVERAGE: Dict[str, str] = {
     "email": "email already sent cannot be called back",
     "exports and backups": "exports, backups and copies made before the erase keep what they held",
     "the browser": "nothing of another person is kept in a browser",
+    # How far a person, or a vault, has come through a change only their own app can make (app/core/client_tasks.py):
+    # ids, counts and codes, no name; a person's rows go with the account, a vault's with the vault, and the starting
+    # administrator's id is cleared with theirs.
+    "client_task_progress": DELETED,
 }
 
 

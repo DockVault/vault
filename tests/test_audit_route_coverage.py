@@ -101,6 +101,10 @@ NOT_RECORDED = {
         "counts what an erase would change; nothing is stored (asking for the erase is recorded)",
     ("app/api/value_removal_router.py", "POST /settings/value-removals/preview"):
         "counts what a removal would change; nothing is stored (asking for the removal is recorded)",
+    ("app/api/client_tasks_router.py", "POST /client-tasks/{progress_id}/lease"):
+        "takes or renews the person's own app's turn at a browser task, at every run and every renewal; it "
+        "changes only who holds the turn and until when, and what the run changes is recorded by its progress "
+        "route: its completion, a done set aside, a move to the background",
 }
 
 

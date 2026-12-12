@@ -62,6 +62,9 @@ class SecurityEventType:
     # malicious content (a script tag, event handler, javascript: URL, etc.) and was rejected at
     # save or before send. Tied to the acting user so it is attributable.
     MALICIOUS_EMAIL_CONTENT = "malicious_email_content"
+    # Raised once when a blocking update in a person's browser (app/core/client_tasks.py) failed three times in a row
+    # and went on in the background for them: an administrator looks at why.
+    CLIENT_TASK_FAILING = "client_task_failing"
 
 
 class SecurityAlertLevel:

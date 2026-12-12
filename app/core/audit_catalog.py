@@ -496,6 +496,27 @@ ACTIONS: Tuple[AuditAction, ...] = (
                 "info"),
     AuditAction("owner_notice_email_sent", "compliance", "Owner notice emailed", "info", automatic=True),
     AuditAction("owner_notice_email_failed", "compliance", "Owner notice email failed", "warning", automatic=True),
+
+    # Client tasks: changes to stored data only a person's own browser or desktop app can make
+    # (app/core/client_tasks.py). Rows carry the task's key and version, counts and ids, never key material.
+    # An administrator starts one for chosen people or vaults, sets its mode or deadline, or cancels it.
+    AuditAction("client_task_started", "administration", "Update in the browser started for people or vaults",
+                "notice"),
+    AuditAction("client_task_mode_changed", "administration", "Update in the browser made blocking or background",
+                "notice"),
+    AuditAction("client_task_deadline_set", "administration", "Deadline set for an update in the browser", "notice"),
+    AuditAction("client_task_cancelled", "administration", "Update in the browser cancelled", "warning"),
+    # A client reported a unit done that the stored rows say is not: the report is set aside and the unit waits again.
+    AuditAction("client_task_progress_mismatch", "security", "Update reported done, but the stored data says not",
+                "warning"),
+    # A blocking update the person cannot run (what it needs is missing, or it failed three times in a row) goes on in
+    # the background, so it never stops them working.
+    AuditAction("client_task_dropped_to_background", "zero_knowledge", "Blocking update moved to the background",
+                "notice", automatic=True),
+    # The server found a unit done from the rows it stores.
+    AuditAction("client_task_completed", "zero_knowledge", "Update in the browser finished", "info"),
+    # An administrator exported who has which update in the browser (the Client tasks page): a count of units only.
+    AuditAction("client_task_exported", "administration", "Updates in the browser exported", "notice"),
 )
 
 _CATEGORY_LABELS: Dict[str, str] = dict(CATEGORIES)

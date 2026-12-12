@@ -2140,6 +2140,9 @@ document.getElementById('login-form').addEventListener('submit', async (e) => {
         // Prompt a keyless user who's been invited to a ZK vault to set up a key.
         zkMaybePromptPendingInvites();
 
+        // The changes only this browser can make to the account's stored data (static/js/client_tasks.js).
+        clientTasksAt('sign-in');
+
     } catch (error) {
         console.error('Login error:', error);
         // The passkey's sign-in is over (too many wrong passwords, or it ran out): back to an ordinary sign-in.
@@ -4192,6 +4195,10 @@ function logout(how, reason) {
     isScopedTemp = false;
     showAdministrationElsewhere(null);   // the line said to this administrator goes with them
     if (window.AccountPages) AccountPages.sessionKnown(null);   // and the person's own pages, emptied
+    // What this page knew of the changes this person's browser makes to their stored data, and what shows them.
+    if (typeof ClientTasks !== 'undefined') { try { ClientTasks.clear(); } catch (_) {} }
+    clientTasksSession += 1;
+    if (typeof ClientTaskAdmin !== 'undefined') { try { ClientTaskAdmin.close(); } catch (_) {} }
     zkResetKeys();  // drop the in-memory ECC private key + per-vault DEKs
     // An unlock of the account key (or its setup, change, recovery export or restore) still running belongs to this
     // person: it stops at its next step without keeping the key, and the next person's first unlock is their own, not
@@ -11084,6 +11091,26 @@ async function openAppTarget(target) {
     return false;
 }
 
+// The changes to the account's stored data that only this browser can make (static/js/client_tasks.js), asked for at
+// each sign-in and unlock: one request for the list, and with nothing listed nothing more, nothing shown and nothing
+// logged, a failed or refused request alike. Nothing of the sign-in or the unlock waits for it. A temporary
+// credential runs none.
+// Each sign-in and sign-out moves this on: a run of client tasks goes on only within the session it began in. A
+// renewal of the session's token is not a new session, so it does not stop a run, whose requests send the token in
+// force.
+let clientTasksSession = 0;
+
+function clientTasksAt(moment) {
+    if (typeof ClientTasks === 'undefined' || !authToken || isScopedTemp) return;
+    if (sessionAccess && sessionAccess.is_temp_session) return;
+    if (moment === 'sign-in') clientTasksSession += 1;
+    const session = clientTasksSession;
+    try {
+        ClientTasks.at(moment, { base: API_BASE, token: () => authToken,
+            live: () => !!authToken && clientTasksSession === session, unlocked: zkKeyUnlocked });
+    } catch (_) { /* never the sign-in's or the unlock's failure */ }
+}
+
 async function initNotifications() {
     // Idempotent — called on login AND on refresh-restore. A temp session owns no notifications.
     if (!authToken || isScopedTemp) return;
@@ -16881,6 +16908,7 @@ async function _zkUnlockOnce() {
     zkState.privateKey = await step(() => eccLib().importPrivateKeyPEM(pem, false));  // non-extractable runtime key
     zkArmIdleLock();  // start the inactivity auto-lock countdown now a key is in memory
     try { zkAfterUnlock(); } catch (_) { /* background work only (static/js/zk-background.js) */ }
+    clientTasksAt('unlock');
     zkNudgeWeakPassphrase(pass);
     return zkState.privateKey;
 }
@@ -26999,6 +27027,9 @@ async function enterAuthedSession() {
 
     // Prompt a keyless user who's been invited to a ZK vault to set up a key.
     zkMaybePromptPendingInvites();
+
+    // The changes only this browser can make to the account's stored data (static/js/client_tasks.js).
+    clientTasksAt('sign-in');
 }
 
 // Pull the current user's server-saved UI preferences and apply them, so their

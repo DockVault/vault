@@ -421,3 +421,15 @@ def test_the_providers_row_says_whom_the_last_test_can_name_and_what_an_erase_do
     assert "own account only" not in row
     assert "which can name the account a sign-in of the tested identity would link or create" in row
     assert "replaced by the erase's placeholder" in row and "when the tester is erased" not in row
+
+
+def test_every_column_of_each_table_new_in_0_38_0_is_in_its_row_and_its_list_names_it():
+    # As for 0.36.0: a table the release adds names each of its columns in its row, so a column added later fails here
+    # until the row says what it keeps; and the release's own list at the end names the table.
+    tables = re.findall(r"^\| `([a-z_]+)` \*\*New in 0\.38\.0\*\* \|", _text(), re.M)
+    assert "client_task_progress" in tables, tables
+    missing = {table: _undescribed(table) for table in tables}
+    assert not any(missing.values()), f"these rows say nothing of these columns of the model: {missing}"
+    release = _text().split("\n## What 0.38.0 added\n", 1)[1].split("\n## ", 1)[0]
+    for table in tables:
+        assert f"`{table}`" in release, table

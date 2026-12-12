@@ -1,0 +1,260 @@
+/* The changes the person's browser makes to their stored data (static/js/client_task_views.js): the standard
+   view, the indicator in the header and the progress panel. Each element is made only while a task is listed;
+   every rule here names one of them, so with no task nothing on the page changes. Colours, type and radii come
+   from the skin in use, so both skins show them in their own style. */
+
+/* The standard view: over the app, under every dialog (1000 and up), so the dialogs it opens (account recovery,
+   the unlock) open over it. */
+.ct-view {
+    position: fixed;
+    inset: 0;
+    z-index: 900;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: var(--space-md, 1rem);
+    overflow: auto;
+    background: var(--page-bg, var(--surface-1));
+}
+
+.ct-view-card {
+    width: 100%;
+    max-width: 34rem;
+    padding: 1.5rem;
+    background: var(--surface-0);
+    color: var(--text-primary);
+    border: 1px solid var(--surface-3);
+    border-radius: var(--radius-lg, .5rem);
+    box-shadow: var(--shadow-xl, none);
+}
+
+.ct-view-title,
+.ct-panel-title {
+    margin: 0 0 .5rem;
+    font-size: var(--text-xl, 1.0625rem);
+    font-weight: 600;
+    color: var(--text-primary);
+}
+
+.ct-view-title:focus,
+.ct-panel-title:focus {
+    outline: none;
+}
+
+.ct-why,
+.ct-note,
+.ct-meanwhile,
+.ct-count,
+.ct-row-says,
+.ct-row-status,
+.ct-recovery-note {
+    margin: 0 0 .5rem;
+    font-size: var(--text-base, .875rem);
+    color: var(--text-secondary);
+}
+
+.ct-count,
+.ct-row-says {
+    color: var(--text-primary);
+    font-weight: 500;
+}
+
+.ct-recovery-note {
+    margin: .75rem 0 0;
+    font-size: var(--text-xs, .75rem);
+    color: var(--text-tertiary, var(--text-secondary));
+}
+
+.ct-progress {
+    display: block;
+    width: 100%;
+    height: .5rem;
+    margin: .75rem 0 .375rem;
+    accent-color: var(--brand-secondary);
+}
+
+.ct-actions,
+.ct-escapes {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .5rem;
+    margin-top: .75rem;
+}
+
+.ct-escapes {
+    padding-top: .75rem;
+    border-top: 1px solid var(--surface-3);
+}
+
+/* The indicator: a chip in the header, before the notifications. */
+.ct-indicator {
+    display: inline-flex;
+    align-items: center;
+    gap: .375rem;
+    margin-right: var(--space-md, 1rem);
+    padding: .25rem .625rem;
+    font: inherit;
+    font-size: var(--text-sm, .8125rem);
+    line-height: 1.2;
+    color: var(--text-primary);
+    background: var(--surface-1);
+    border: 1px solid var(--surface-3);
+    border-radius: 999px;
+    cursor: pointer;
+}
+
+.ct-indicator:focus-visible,
+.ct-panel-close:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+}
+
+.ct-dot {
+    width: .5rem;
+    height: .5rem;
+    border-radius: 50%;
+    background: var(--brand-secondary);
+}
+
+.ct-indicator[data-tone="asking"] .ct-dot,
+.ct-indicator[data-tone="update"] .ct-dot,
+.ct-indicator[data-tone="waiting"] .ct-dot {
+    background: var(--warning);
+}
+
+.ct-indicator[data-tone="error"] {
+    border-color: var(--error);
+}
+
+.ct-indicator[data-tone="error"] .ct-dot {
+    background: var(--error);
+}
+
+.ct-badge {
+    min-width: 1.25rem;
+    padding: 0 .3rem;
+    font-weight: 600;
+    text-align: center;
+    color: var(--text-secondary);
+    background: var(--surface-2);
+    border-radius: 999px;
+}
+
+/* The panel: a drawer at the right, over the standard view, under every dialog. */
+.ct-panel {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 950;
+    display: flex;
+    flex-direction: column;
+    width: min(26rem, 100%);
+    padding: 1rem;
+    overflow: auto;
+    color: var(--text-primary);
+    background: var(--surface-0);
+    border-left: 1px solid var(--surface-3);
+    box-shadow: var(--shadow-xl, none);
+}
+
+.ct-panel-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: .5rem;
+}
+
+.ct-panel-close {
+    padding: .25rem .5rem;
+    font: inherit;
+    font-size: var(--text-sm, .8125rem);
+    color: var(--text-secondary);
+    background: transparent;
+    border: 1px solid var(--surface-3);
+    border-radius: var(--radius-sm, .25rem);
+    cursor: pointer;
+}
+
+.ct-rows {
+    margin: .5rem 0 0;
+    padding: 0;
+    list-style: none;
+}
+
+.ct-row {
+    padding: .75rem 0;
+    border-top: 1px solid var(--surface-3);
+}
+
+.ct-row[data-dropped="failures"] .ct-row-status,
+.ct-row[data-status="failed"] .ct-row-status {
+    color: var(--error-strong, var(--error));
+}
+
+/* The Client tasks page under Activity (static/js/client_task_admin.js): while it is open, it is the page. */
+#activity-section.ct-admin-open > :not(.act-head):not(#client-task-admin) {
+    display: none;
+}
+
+.ct-admin {
+    display: grid;
+    gap: 1.25rem;
+    margin-top: 1rem;
+}
+
+.ct-admin[hidden] {
+    display: none;
+}
+
+.ct-admin-head {
+    display: grid;
+    gap: .5rem;
+}
+
+.ct-admin-tools,
+.ct-admin-actions,
+.ct-admin-start {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .5rem;
+}
+
+.ct-admin-days {
+    display: inline-flex;
+    align-items: center;
+    gap: .375rem;
+    font-size: var(--text-sm, .8125rem);
+    color: var(--text-secondary);
+}
+
+.ct-admin-days-input {
+    width: 6rem;
+}
+
+.ct-admin-task,
+.ct-admin-vaults,
+.ct-admin-persons,
+.ct-admin-inactive {
+    display: grid;
+    gap: .75rem;
+    padding: 1rem;
+    background: var(--surface-1);
+    border: 1px solid var(--surface-3);
+    border-radius: var(--radius-md, .5rem);
+}
+
+.ct-admin-table {
+    width: 100%;
+}
+
+.ct-admin-people {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .25rem 1rem;
+}
+
+.ct-admin-message[data-kind="error"] {
+    color: var(--error-strong, var(--error));
+}

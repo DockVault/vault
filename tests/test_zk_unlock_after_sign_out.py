@@ -57,6 +57,8 @@ let armed = 0;
 const zkArmIdleLock = () => { armed++; };
 const zkAfterUnlock = () => {};
 const zkNudgeWeakPassphrase = () => {};
+const tasksAsked = [];
+const clientTasksAt = (moment) => { tasksAsked.push(moment); };
 const signOut = () => { _zkSignOuts += 1; _zkUnlockInFlight = null; };
 const tick = () => new Promise((r) => setTimeout(r, 0));
 const ANSWERS = {
@@ -99,13 +101,16 @@ for (const name of STEPS) {{
   waiting[name].resolve(ANSWERS[name]);
 }}
 await tick();
-console.log(JSON.stringify({{ got: await outcome(p), key: zkState.privateKey, armed, begun, inFlight: _zkUnlockInFlight === null ? null : 'kept' }}));
+console.log(JSON.stringify({{ got: await outcome(p), key: zkState.privateKey, armed, begun, tasksAsked,
+  inFlight: _zkUnlockInFlight === null ? null : 'kept' }}));
 """)
-    if at is None:      # the control: no sign-out, the key is unlocked and kept
-        assert out == {"got": "unlocked: THE-KEY", "key": "THE-KEY", "armed": 1, "begun": STEPS, "inFlight": None}
+    if at is None:      # the control: no sign-out, the key is unlocked and kept, and the unlock's tasks are asked for
+        assert out == {"got": "unlocked: THE-KEY", "key": "THE-KEY", "armed": 1, "begun": STEPS,
+                       "tasksAsked": ["unlock"], "inFlight": None}
     else:
         assert out["got"] == "pending" and out["key"] is None and out["armed"] == 0, out
         assert out["begun"] == STEPS[:STEPS.index(at) + 1], out
+        assert out["tasksAsked"] == [], out
         assert out["inFlight"] is None, out
 
 

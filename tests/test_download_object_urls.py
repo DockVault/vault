@@ -147,10 +147,11 @@ def test_a_saved_file_is_handed_over_as_plain_bytes_under_its_own_name(saved, in
 
 # ---- every object address the web app makes ------------------------------------------------------------------------
 
-# By script, what each address is made from. Only three are made from a blob as it came:
+# By script, what each address is made from. Only four are made from a blob as it came:
 #   activity.js   the activity export, whose type the server fixes itself (CSV or NDJSON);
 #   app.js        a picture of the mail editor, which the server types from the picture's own bytes when an
-#                 administrator uploads it, and the recovery kit, which the page builds itself as JSON.
+#                 administrator uploads it, and the recovery kit, which the page builds itself as JSON;
+#   client_task_admin.js   the client tasks' export, whose type the server fixes itself (CSV).
 # Every other one is re-made under a type the page chose: none takes the type a file was stored with.
 OBJECT_ADDRESSES = {
     "activity.js": ["blob"],
@@ -167,6 +168,7 @@ OBJECT_ADDRESSES = {
         "new Blob([blob], { type: viewerBlobType(type.startsWith('video/') ? 'video' : 'audio', type) })",
         "new Blob([blob], { type: 'application/zip' })",
     ],
+    "client_task_admin.js": ["blob"],
 }
 
 
@@ -199,3 +201,18 @@ def test_the_three_made_from_a_blob_as_it_came_are_never_a_stored_file():
     export = export[:export.index("URL.createObjectURL(blob)")]
     assert export.count("await post(") == 1 and "await post('/activity/export', p, ctl.signal)" in export
     assert export.count("const blob = ") == 1 and "const blob = await resp.blob();" in export
+
+
+def test_the_client_tasks_export_address_is_the_export_routes_answer_and_is_withdrawn():
+    code = strip_comments((JS / "client_task_admin.js").read_text(encoding="utf-8"))
+    # The only fetch it is made from: the export route, whose answer the server types as CSV.
+    fetcher = code[code.index("async function fetchCsv(receipt) {"):]
+    fetcher = fetcher[:fetcher.index("\n    }\n")]
+    assert fetcher.count("fetch(") == 1 and "/admin/client-tasks/export`, { headers })" in fetcher
+    export = code[code.index("async function exportCsv() {"):]
+    export = export[:export.index("\n    }\n")]
+    assert export.count("fetch(") == 0 and export.count("resp = await fetchCsv(") == 2
+    assert export.count("const blob = ") == 1 and "const blob = await resp.blob();" in export
+    # Made, clicked, and withdrawn.
+    assert ("const url = URL.createObjectURL(blob);" in export
+            and "setTimeout(() => URL.revokeObjectURL(url), 1000);" in export)

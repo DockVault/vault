@@ -33,6 +33,8 @@
     <link rel="stylesheet" href="/static/css/welcome-tour.css?v=20261207a">
     <!-- The person's own pages from the account menu (static/js/account-pages.js). -->
     <link rel="stylesheet" href="/static/css/account-pages.css?v=20261207a">
+    <!-- The changes the browser makes to the person's stored data (static/js/client_task_views.js). -->
+    <link rel="stylesheet" href="/static/css/client-tasks.css?v=20261209a">
     <!-- Phone-width layout shared by both skins; after them so it wins at the same specificity. -->
     <link rel="stylesheet" href="/static/css/mobile.css?v=20261207a">
     <script src="/static/js/ui-boot.js?v=20260703a"></script>
@@ -1708,6 +1710,8 @@
                                 <button type="button" class="seg-btn" role="radio" aria-checked="false" data-range="30d">30 d</button>
                                 <button type="button" class="seg-btn act-range-custom" role="radio" aria-checked="false" data-range="custom" id="act-range-custom">Custom…</button>
                             </div>
+                            <button type="button" class="btn btn-secondary btn-sm act-client-tasks-btn"
+                                    id="act-client-tasks" hidden>Client tasks</button>
                             <button type="button" class="btn btn-secondary btn-sm act-pause" id="act-pause" aria-pressed="false" aria-label="Pause"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-pause"/></svg><span class="act-btn-text">Pause</span></button>
                             <div class="menu-wrap act-menu-wrap">
                                 <button type="button" class="btn btn-secondary btn-sm act-export-btn" id="activity-export" aria-haspopup="true" aria-expanded="false" aria-controls="act-export-menu" aria-label="Export"><svg class="icon icon-sm act-export-more" aria-hidden="true"><use href="#i-more"/></svg><span class="act-btn-text">Export</span><svg class="icon icon-sm act-chevron" aria-hidden="true"><use href="#i-chevron-down"/></svg></button>
@@ -1723,6 +1727,9 @@
                     <div class="act-blocked" id="act-blocked" hidden></div>
                     <!-- The audit log's integrity: the chain's head and the last check (static/js/audit-integrity.js). -->
                     <div class="act-integrity" id="act-integrity" aria-live="polite" hidden></div>
+                    <!-- The Client tasks page: what people's apps change in their browsers
+                         (static/js/client_task_admin.js). -->
+                    <section class="ct-admin" id="client-task-admin" aria-labelledby="ct-admin-title" hidden></section>
 
                     <section id="act-band" class="act-band" aria-label="Summary">
                         <div class="act-panel act-now" id="act-p-now"></div>
@@ -4519,6 +4526,9 @@
     <script src="/static/js/tables.js?v=20261207a"></script>
     <script src="/static/js/passkeys.js?v=20261126c"></script>
     <script src="/static/js/sso.js?v=20261207a"></script>
+    <script src="/static/js/client_tasks.js?v=20261209a"></script>
+    <script src="/static/js/client_task_views.js?v=20261209a"></script>
+    <script src="/static/js/client_task_admin.js?v=20261209a"></script>
     <script src="/static/js/app.js?v=20261207a"></script>
     <script src="/static/js/dashboard-actions.js?v=20261117a"></script>
     <script src="/static/js/session-watch.js?v=20261126c"></script>
