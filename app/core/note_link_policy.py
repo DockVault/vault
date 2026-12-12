@@ -159,6 +159,7 @@ def tag_allows_target(tag, target_kind: str) -> bool:
 # default, Extend had no room on any seeded tag. Confidential keeps its password and its single view, so
 # a second day only helps a recipient who has not opened the link yet. Seed-time only, like the rest:
 # an existing deployment keeps the ceilings it saved, and an administrator raises one in the tag's form.
+# Each description gives both, the default and the ceiling, in days.
 _NOTE_ONLY = ["note"]
 _ALL_TARGETS = ["note", "file", "folder"]
 
@@ -167,16 +168,21 @@ DEFAULT_NOTE_LINK_TAGS = (
      "border_color": "green", "icon": "globe", "min_token_len": 6,
      "default_ttl_hours": None, "max_ttl_hours": None, "require_secret": "none",
      "max_uses_cap": None, "auto_enroll_new_users": True, "allowed_targets": list(_NOTE_ONLY)},
-    {"name": "Restricted", "description": "Long link to a note, file or folder — expires after 7 days, no password.",
+    {"name": "Restricted",
+     "description": "Long link to a note, file or folder — expires after 7 days by default, at most 14, no password.",
      "border_color": "amber", "icon": "clock", "min_token_len": 20,
      "default_ttl_hours": 168, "max_ttl_hours": 336, "require_secret": "none",
      "max_uses_cap": None, "auto_enroll_new_users": True, "allowed_targets": list(_ALL_TARGETS)},
-    {"name": "Client delivery", "description": "Password-protected link to a file or folder for a client — expires after 30 days.",
+    {"name": "Client delivery",
+     "description": "Password-protected link to a file or folder for a client — expires after 30 days by default, "
+                    "at most 60.",
      "border_color": "blue", "icon": "link", "min_token_len": 20,
      "default_ttl_hours": 720, "max_ttl_hours": 1440, "require_secret": "password",
      "password_min_len": 8, "password_require_alnum": True, "max_uses_cap": None,
      "auto_enroll_new_users": True, "allowed_targets": ["file", "folder"]},
-    {"name": "Confidential", "description": "Long link to a note, file or folder — password-protected, one view, expires in 1 day.",
+    {"name": "Confidential",
+     "description": "Long link to a note, file or folder — password-protected, one view, "
+                    "expires in 1 day by default, at most 2.",
      "border_color": "red", "icon": "lock", "min_token_len": 20,
      "default_ttl_hours": 24, "max_ttl_hours": 48, "require_secret": "password",
      "password_min_len": 8, "password_require_alnum": True, "max_uses_cap": 1,

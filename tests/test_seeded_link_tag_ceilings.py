@@ -51,6 +51,23 @@ def test_each_seeded_link_tag_that_expires_lets_a_link_live_twice_its_default():
         rp.validate_tag_fields(dict(t))
 
 
+def test_each_seeded_description_gives_the_default_and_the_ceiling_in_days():
+    # The description is written once, at the seed, and never revisited: what it says of the lifetime has to be
+    # true of the tag it is written with, both the default and how far a link may be extended.
+    from app.core import note_link_policy as nlp, receiver_policy as rp
+    said = re.compile(r"expires (?:in|after) (\d+) days? by default, at most (\d+)\b")
+    expiring = [t for t in nlp.DEFAULT_NOTE_LINK_TAGS + rp.DEFAULT_RECEIVER_TAGS if t["default_ttl_hours"]]
+    assert sorted(t["name"] for t in expiring) == ["Client delivery", "Confidential", "Confidential inbox",
+                                                  "Drop vault", "Restricted"]
+    for t in expiring:
+        found = said.findall(t["description"])
+        assert len(found) == 1, (t["name"], t["description"])
+        assert [int(n) for n in found[0]] == [t["default_ttl_hours"] // 24, t["max_ttl_hours"] // 24], t["name"]
+    # The tag that never expires its links says so, and gives no number of days.
+    opent = next(t for t in nlp.DEFAULT_NOTE_LINK_TAGS if t["name"] == "Open")
+    assert "no expiry" in opent["description"] and not re.search(r"\d+ days?", opent["description"])
+
+
 def test_a_new_link_still_gets_the_default_and_its_maker_may_choose_up_to_the_ceiling():
     from app.core import note_link_policy as nlp, receiver_policy as rp
     restricted = next(t for t in nlp.DEFAULT_NOTE_LINK_TAGS if t["name"] == "Restricted")
