@@ -138,4 +138,11 @@ def test_the_detection_section_gives_the_response_filters_own_numbers_and_lines(
     assert rt.REPORTS_WAITING == 1024 and "At most 1,024 reports wait" in section
     assert '`"stage": "found"`' in section and '`"stage": "report"`, `"failed": "Full"`' in section
     assert "A dropped report is still in the local log" in section
+    # The early line has a name of its own; hits are counted from emit's lines, by the detectors' actions.
+    from app.core import tripwire
+    assert f'`"message": "{rt.EARLY_MESSAGE}"`' in section and rt.EARLY_MESSAGE not in tripwire.ACTIONS
+    for detector in (rt.RESPONSE_DETECTOR, rt.PRESENTED_DETECTOR):
+        assert f'`"action": "{detector.action}"`' in section
+    assert "One detection makes one such line: count hits from those lines, never from the early ones." in section
+    assert "An early line with no line of the action to match it is a report that was lost" in section
     assert "A lower setting does not remove the cost; it moves it." in section

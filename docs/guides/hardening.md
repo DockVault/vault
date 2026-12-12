@@ -341,10 +341,17 @@ it for this answer.
 ### When recording is slow
 
 What the filter finds is recorded (the audit row, the alert, its email) by a thread of its own, so nothing that goes
-out waits on the database, Redis or mail. Before a detection is handed to that thread, the filter writes one line on
-the container's error output, `[tripwire]` and a record with `"stage": "found"`: the detector, the route's template,
-the decoy's id, the epoch and the encoding of the value found, and where it was found; never the value. For a
-stream or a WebSocket this line is written before the piece or frame that held the value goes on.
+out waits on the database, Redis or mail. Before a detection is handed to that thread, the filter writes an early
+line on the container's error output, `[tripwire]` and a record with `"message": "detection_found_early"` and
+`"stage": "found"`: the detector, the route's template, the decoy's id and where it was found, and for a value in a
+response the epoch and the encoding of the value found; never the value. For a stream or a WebSocket this line is
+written before the piece or frame that held the value goes on. A decoy sent in a request (`decoy_presented`) gets
+the same early line, without the epoch or the encoding.
+
+When the thread records the detection, it writes another line, named by the detection's audit action
+(`"action": "tripwire_response_hit"` or `"action": "tripwire_decoy_presented"`). **One detection makes one such
+line: count hits from those lines, never from the early ones.** An early line with no line of the action to match it
+is a report that was lost: dropped (below), or still waiting when the process stopped.
 
 At most 1,024 reports wait for that thread. When that many are waiting (the database or Redis is down, or very
 slow), a new report is dropped at once and nothing waits: the reports already waiting are kept and recorded in turn,

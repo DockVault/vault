@@ -49,13 +49,15 @@ piece read as it passes, or in a frame, is queued at once, before that piece or 
 piece (the client gone, the application failing) and a socket may stay open for hours, and what went out before is a
 leak whether or not the rest follows. Each decoy is told once a response, and once a socket for each detector.
 
-Before a report is queued, each detection of response_hit in it is written as one line on the error output
-(write_found): the detector, the route's template, the decoy's id, the epoch and the encoding of the value found, and
-where it was found; never the value. The queue holds REPORTS_WAITING reports. When it is full, a new report is
+Before a report is queued, each detection in it is written as one early line on the error output (write_found), named
+EARLY_MESSAGE in its "message" field: the detector, the route's template, the decoy's id and where it was found, and
+for response_hit the epoch and the encoding of the value found; never the value. The line emit writes when it sends
+the detection (its "action", the detector's audit action) is another line, so each detection makes one of each, and
+hits are counted from emit's lines alone. The queue holds REPORTS_WAITING reports. When it is full, a new report is
 dropped, never waited for: the reports already waiting are kept, the drop is counted in DROPPED (and as a fault of
 "report"), and a line on the error output gives the count of reports dropped so far. A report dropped, or still
-waiting when the process stops, is lost to the audit log, the alert and the email, but its hits are in the error
-output, written before it was queued.
+waiting when the process stops, is lost to the audit log, the alert and the email, but its detections are in the
+error output, written before it was queued: an early line with no emit line to match it is a report that was lost.
 
 The filter never fails a request because of its own fault: a fault (reading the modes, deriving the decoys, reading
 a response or a request, sending a detection) lets the response go out unchanged, is counted in FAULTS by its stage,
@@ -462,29 +464,33 @@ def detections(found_in_response: Mapping[str, str], presented: Mapping[str, str
 
 
 _ENCODING_NAMES = frozenset(name for name, _encode in tripwire_canary.ENCODINGS)
+# The "message" of an early line (write_found): a fixed name of its own, never one of the audit actions that name the
+# line emit writes for the same detection.
+EARLY_MESSAGE = "detection_found_early"
 
 
 def write_found(made: Sequence[Detection], found: Mapping[str, str]) -> None:
-    """Write one line on the error output for each detection of response_hit in ``made``, before its report is queued
-    (and so before the piece or frame that held it goes on): the detector, the route's template, the decoy's id, the
-    epoch and the encoding of the value found (``found``, a Found), and where it was found. Never the value, and
-    nothing else of the request or the response: a report dropped (REPORTS_WAITING) or still waiting when the process
-    stops is still in this log. Never raises."""
+    """Write one early line on the error output for each detection in ``made``, before its report is queued (and so
+    before the piece or frame that held it goes on): EARLY_MESSAGE, the detector, the route's template, the decoy's id
+    and where it was found, and for response_hit the epoch and the encoding of the value found (``found``, a Found).
+    Never the value (nor, for a value the request sent, its encoding), and nothing else of the request or the response:
+    a report dropped (REPORTS_WAITING) or still waiting when the process stops is still in this log. Never raises."""
     epochs = getattr(found, "epochs", {})
     for detection in made:
         try:
-            if detection.detector != RESPONSE_HIT_ID:
+            if detection.detector not in (RESPONSE_HIT_ID, PRESENTED_ID):
                 continue
             evidence = detection.evidence
             decoy_id = evidence.get("decoy_id")
-            record: Dict[str, object] = {"detector": RESPONSE_HIT_ID, "stage": "found", "decoy_id": decoy_id,
-                                         "event": evidence.get("event")}
-            epoch = epochs.get(decoy_id)
-            if isinstance(epoch, int) and not isinstance(epoch, bool):
-                record["epoch"] = epoch
-            encoding = found.get(decoy_id)
-            if encoding in _ENCODING_NAMES:
-                record["encoding"] = encoding
+            record: Dict[str, object] = {"message": EARLY_MESSAGE, "detector": detection.detector, "stage": "found",
+                                         "decoy_id": decoy_id, "event": evidence.get("event")}
+            if detection.detector == RESPONSE_HIT_ID:
+                epoch = epochs.get(decoy_id)
+                if isinstance(epoch, int) and not isinstance(epoch, bool):
+                    record["epoch"] = epoch
+                encoding = found.get(decoy_id)
+                if encoding in _ENCODING_NAMES:
+                    record["encoding"] = encoding
             if evidence.get("route") is not None:
                 record["route"] = evidence["route"]
             _line(record)

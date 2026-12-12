@@ -957,6 +957,7 @@ def test_a_stream_followed_by_trailers_is_read_up_to_them_and_counted(state):
 # --------------------------------------------------------------------------- the reporting thread
 
 QUEUE_REPORT = rt.queue_report      # the real one; the fixtures above send reports on the caller's thread instead
+EMIT = tripwire.emit                # the real one; the fixtures replace it
 # The longest a piece or frame holding a decoy, or the end of a held response, may take to go out while the alert path
 # is slow or failing. Queuing a report is a put on a queue (and, at the first report, a thread's start), well under a
 # millisecond; 100 ms leaves room for a loaded test machine and is fifty times shorter than SLOW, so a piece that waited
@@ -1128,8 +1129,8 @@ def test_a_full_queue_drops_the_new_report_counts_it_and_never_waits(reporting, 
     assert rt.DROPPED == Counter({"reports": 2, "detections": 3}) and rt.FAULTS == Counter({"report": 2})
     lines = _filter_lines(err.getvalue())
     assert lines == [
-        {"detector": HIT, "output": "response_filter", "stage": "found", "decoy_id": "database-row", "epoch": 1,
-         "encoding": "raw", "event": IN_STREAM, "route": "/activity/export"},
+        {"message": rt.EARLY_MESSAGE, "detector": HIT, "output": "response_filter", "stage": "found",
+         "decoy_id": "database-row", "epoch": 1, "encoding": "raw", "event": IN_STREAM, "route": "/activity/export"},
         {"detector": HIT, "output": "response_filter", "stage": "report", "failed": "Full", "dropped": 1,
          "dropped_detections": 1},
         {"detector": HIT, "output": "response_filter", "stage": "report", "failed": "Full", "dropped": 2,
@@ -1208,8 +1209,8 @@ def test_a_hits_line_is_written_before_its_piece_goes_on_and_never_holds_the_val
     names = {name for name, _encode in tripwire_canary.ENCODINGS}
     for name, messages, scope, event, route, encoding, before in cases:
         when_out, after, text = _lines_when_out(messages, scope)
-        line = {"detector": HIT, "output": "response_filter", "stage": "found", "decoy_id": "database-row",
-                "epoch": EPOCH, "encoding": encoding, "event": event, "route": route}
+        line = {"message": rt.EARLY_MESSAGE, "detector": HIT, "output": "response_filter", "stage": "found",
+                "decoy_id": "database-row", "epoch": EPOCH, "encoding": encoding, "event": event, "route": route}
         assert encoding in names, name
         # Written before it went on (a held response is told once it has gone out), and once.
         assert when_out == ([line] if before else []), name
@@ -1225,14 +1226,88 @@ def test_a_hits_line_is_written_before_its_piece_goes_on_and_never_holds_the_val
         (HIT, "database-row", rt.IN_RESPONSE)]
 
 
-def test_a_line_is_written_for_hits_only_and_a_found_without_an_epoch_leaves_it_out(state, monkeypatch):
+def test_a_presented_line_holds_no_epoch_or_encoding_and_a_found_without_an_epoch_leaves_it_out(state, monkeypatch):
     err = io.StringIO()
     monkeypatch.setattr(sys, "stderr", err)
+    found = rt.Found()
+    found.update({"database-row": "raw", "env-variable": "not-an-encoding"})
+    found.epochs["database-row"] = 2
     presented = rt.Detection(PRESENTED, tripwire.WARNING, {"decoy_id": "database-row", "event": "request.query"})
-    rt.write_found([presented, _hit("env-variable", IN_STREAM)], {"env-variable": "not-an-encoding"})
+    other = rt.Detection("heartbeat", tripwire.WARNING, {"decoy_id": "database-row", "event": "request.query"})
+    rt.write_found([presented, other, _hit("env-variable", IN_STREAM)], found)
     assert _filter_lines(err.getvalue()) == [
-        {"detector": HIT, "output": "response_filter", "stage": "found", "decoy_id": "env-variable",
-         "event": IN_STREAM}]
+        {"message": rt.EARLY_MESSAGE, "detector": PRESENTED, "output": "response_filter", "stage": "found",
+         "decoy_id": "database-row", "event": "request.query"},
+        {"message": rt.EARLY_MESSAGE, "detector": HIT, "output": "response_filter", "stage": "found",
+         "decoy_id": "env-variable", "event": IN_STREAM}]
+
+
+def _all_lines(text):
+    return [json.loads(line[len(tripwire.LINE_PREFIX):]) for line in text.splitlines()
+            if line.startswith(tripwire.LINE_PREFIX)]
+
+
+def test_the_early_line_and_the_emit_line_are_named_apart_and_a_hit_makes_one_of_each(state, monkeypatch):
+    """Hits are counted from emit's lines (by the detector's audit action) and never from the early lines (by
+    EARLY_MESSAGE): a hit makes exactly one of each, and neither carries the other's name."""
+    monkeypatch.setattr(tripwire, "emit", EMIT)
+    for name in ("_expected_entry", "_write_audit_row", "_raise_alert", "_signal", "_queue_email"):
+        monkeypatch.setattr(tripwire, name, lambda *args, **kwargs: None)
+    err = io.StringIO()
+    monkeypatch.setattr(sys, "stderr", err)
+    scope = dict(HTTP_SCOPE, route=SimpleNamespace(path="/activity/export"))
+    run_coroutine(rt.ResponseTripwireMiddleware(
+        _app(_stream_messages([b"a,b\n", ROW.encode() + b"\n"])), scanner=_scanner)(scope, _no_body, _discard))
+    lines = _all_lines(err.getvalue())
+    early = [line for line in lines if line.get("message") == rt.EARLY_MESSAGE]
+    emitted = [line for line in lines if line.get("action") == tripwire.RESPONSE_HIT]
+    assert len(early) == 1 and len(emitted) == 1 and len(lines) == 2, lines
+    assert rt.EARLY_MESSAGE not in tripwire.ACTIONS and rt.EARLY_MESSAGE != tripwire.EXPECTED
+    assert "action" not in early[0] and "message" not in emitted[0]
+    assert early[0]["decoy_id"] == emitted[0]["evidence"]["decoy_id"] == "database-row"
+
+
+def _app(messages):
+    async def app(scope, receive, send):
+        for message in messages:
+            await send(message)
+    return app
+
+
+async def _no_body():
+    return {"type": "http.request", "body": b"", "more_body": False}
+
+
+async def _discard(message):
+    pass
+
+
+def test_a_value_presented_while_the_queue_is_full_still_has_its_early_line_and_never_its_value(
+        reporting, state, monkeypatch):
+    """decoy_presented gets the same early line as a hit, before its report is queued: with the queue full the report
+    is dropped and the line is there, naming the route, the decoy and where the request held it; never the value
+    the request sent, nor its encoding."""
+    err = io.StringIO()
+    monkeypatch.setattr(sys, "stderr", err)
+    reporter = rt._Reporter(size=1)
+    monkeypatch.setattr(rt, "REPORTER", reporter)
+    rt.queue_report([_hit("env-variable", IN_STREAM)], [])
+    assert reporting.entered.wait(SLOW)          # the thread holds the first; one more waits in the queue
+    rt.queue_report([_hit("storage-file", IN_STREAM)], [])
+    sent = base64.b64encode(b"q" + ROW.encode())
+    scope = dict(HTTP_SCOPE, path="/notes/n", route=SimpleNamespace(path="/notes/{note_id}"),
+                 headers=[(b"x-probe", sent)])
+    run_coroutine(rt.ResponseTripwireMiddleware(_app(_held(b'{"ok": true}')), scanner=_scanner)(
+        scope, _no_body, _discard))
+    assert rt.DROPPED == Counter({"reports": 1, "detections": 1})
+    early = [line for line in _filter_lines(err.getvalue()) if line.get("message") == rt.EARLY_MESSAGE]
+    assert early == [{"message": rt.EARLY_MESSAGE, "detector": PRESENTED, "output": "response_filter",
+                      "stage": "found", "decoy_id": "database-row", "event": "request.headers",
+                      "route": "/notes/{note_id}"}]
+    text = err.getvalue()
+    assert _scanner().find([text.encode()]) == {} and sent.decode() not in text and ROW not in text
+    reporting.gate.set()
+    assert reporter.wait(2 * SLOW) and (PRESENTED, "database-row", "request.headers") not in state.made
 
 
 def test_the_reporting_thread_is_started_again_once_it_is_gone(reporting, state):
