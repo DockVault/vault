@@ -50,17 +50,19 @@ TYPES = {
            [("vault_id", "uuid"), ("mode", "u8"), ("epoch", "u32"), ("team_generation", "u32"),
             ("key_check", "check"), ("components", "list"), ("wrap_suites", "list")]),
     0x02: ("reset", "dockvault-key-reset v1", "5.2 Reset (`0x02`)",
-           [("vault_id", "uuid"), ("previous_epoch", "u32"), ("new_epoch", "u32"), ("new_epoch_statement", "hash")]),
+           [("vault_id", "uuid"), ("previous_epoch", "u32"), ("new_epoch", "u32"), ("previous_epoch_statement", "hash"),
+            ("new_epoch_statement", "hash")]),
     0x03: ("key bundle", "dockvault-key-bundle v1", "5.3 Key bundle (`0x03`)",
            [("sequence", "u32"), ("components", "list")]),
     0x04: ("vault suite", "dockvault-vault-suite v1", "5.4 Vault suite (`0x04`)",
-           [("vault_id", "uuid"), ("key_suite", "u16"), ("state", "u8"), ("sequence", "u32")]),
+           [("vault_id", "uuid"), ("key_suites", "list"), ("sequence", "u32")]),
 }
 # (fewest, most, entry bytes) of each list, and the parts of an entry.
 LISTS = {
     (0x01, "components"): (1, 8, 51, ("u8", "u16", "hash")),
     (0x01, "wrap_suites"): (1, 16, 2, ("u16",)),
     (0x03, "components"): (2, 16, 54, ("u16", "u32", "hash")),
+    (0x04, "key_suites"): (0, 16, 2, ("u16",)),
 }
 STEPS = ["family", "version", "size", "type", "suite", "fields", "signature encoding", "signer", "signature",
          "subject"]
@@ -168,7 +170,7 @@ def test_the_tables_are_read():
         assert len(_field_rows("### " + heading)) == len(fields), heading
     assert len(_prefix_rows()) == 4 and len(_size_rows()) == 4
     assert len(_steps()) == 10 and len(_result_rows()) == 3 and len(_registry_rows()) == 1
-    assert len(_example()) == 15
+    assert len(_example()) == 14
 
 
 def test_the_signature_suite_exists_and_is_reserved_with_nothing_to_act_on():
@@ -346,8 +348,7 @@ def _example_message() -> tuple:
         struct.pack(">I", int(ex["signer generation"])),
         hashlib.sha384(point).digest(),
         ex["vault id"].encode("ascii"),
-        struct.pack(">H", int(ex["key suite"], 16)),
-        bytes([int(ex["state"], 16)]),
+        b"".join(struct.pack(">H", int(suite, 16)) for suite in ex["key suites"].split(", ")),
         struct.pack(">I", int(ex["sequence"])),
     ))
     prefix = TYPES[type_byte][1].encode("ascii")
@@ -369,7 +370,8 @@ def test_the_example_is_recomputed_from_the_rules():
     signature = bytes.fromhex(ex["signature (hex)"])
     assert ex["header (hex)"] == header.hex()
     assert ex["unsigned (hex)"] == unsigned.hex()
-    assert int(ex["statement bytes"]) == len(unsigned) + len(signature) == _size_rows()["vault suite"][1]
+    suites = len(ex["key suites"].split(", "))
+    assert int(ex["statement bytes"]) == len(unsigned) + len(signature) == _bytes_of(0x04, {"key_suites": suites})
     assert int(ex["message bytes"]) == len(message)
     assert ex["digest"] == hashlib.sha384(message).hexdigest()
     assert len(signature) == SIGNATURE_BYTES and len(point) == 97 and point[0] == 4
