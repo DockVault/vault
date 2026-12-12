@@ -25,11 +25,12 @@ jobs:
   preflight:
     name: Strict collection and offline tests
     runs-on: ubuntu-latest
-    # The limit ends a hang; it is not a budget for a normal run. The offline lane (about 11,000 tests) takes
-    # about 17 minutes, after about two minutes installing and checking the locks, and the lock refresh below
-    # may take up to five more. A limit of 15 minutes cancelled the job with no test failing, and a run took
-    # 25 of the next limit's 30.
-    timeout-minutes: 45
+    # The limit ends a hang; it is not a budget for a normal run. A limit of 15 minutes cancelled the job with
+    # no test failing, and a run took 25 of the next limit's 30. With 0.37.0's offline lane (about 17,500
+    # tests) the job took 29 to 37 minutes, the lane itself about 31, after about two minutes installing and
+    # checking the locks; the lock refresh below may take up to five more. The lane has grown by about a fifth
+    # since, so the job may now take 45 minutes on a slow runner: 75 is one and a half to twice a run.
+    timeout-minutes: 75
     outputs:
       test-count: ${{ steps.collection.outputs.test_count }}
 

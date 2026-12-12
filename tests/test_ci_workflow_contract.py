@@ -280,13 +280,14 @@ def test_a_candidate_or_release_tests_run_includes_the_fast_lanes():
         assert own in triggers                              # it still runs on its own as well
     lane = fast["jobs"]["fast"]
     assert sorted(lane["strategy"]["matrix"]["os"]) == ["ubuntu-latest", "windows-latest"]
-    # The offline lane takes about 23 minutes on Linux with installing and about an hour on Windows; a
-    # 25-minute limit cancelled the Windows lane with nothing failing and left Linux two minutes. Windows has
-    # about twice a run there; Linux has 45, so a hang there still ends within the hour.
-    assert lane["timeout-minutes"] == "${{ matrix.os == 'windows-latest' && 120 || 45 }}"
+    # The offline lane took 29 minutes on Linux with installing on 0.37.0 and about an hour on Windows, and it
+    # has grown by about a fifth since; a 25-minute limit cancelled the Windows lane with nothing failing and
+    # left Linux two minutes. Windows has about twice a run there; Linux has 60, so a hang there still ends
+    # within the hour.
+    assert lane["timeout-minutes"] == "${{ matrix.os == 'windows-latest' && 120 || 60 }}"
     # The preflight job runs the same lane on Linux after installing and refreshing the locks; 15 minutes
-    # cancelled it with nothing failing, and a run took 25 of 30.
-    assert yaml.safe_load(_PREFLIGHT)["jobs"]["preflight"]["timeout-minutes"] == 45
+    # cancelled it with nothing failing, a run took 25 of 30, and on 0.37.0 runs took 29 to 37 of 45.
+    assert yaml.safe_load(_PREFLIGHT)["jobs"]["preflight"]["timeout-minutes"] == 75
     checkout = [s for s in lane["steps"] if s.get("uses", "").startswith("actions/checkout@")]
     assert len(checkout) == 1
     assert checkout[0]["with"]["ref"] == "${{ inputs.expected_sha || github.sha }}"
