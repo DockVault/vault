@@ -20,6 +20,11 @@
 //
 //   {"mode": "constants"}
 //     The version-2 constants of the shipped module, and the suites of the uses they stand for.
+//
+//   {"mode": "kdf-uses", "text", "passphrase", "registered": PEM}
+//     Which use the shipped reader derives a version-2 slot with: its table of key derivations is replaced by
+//     one naming a use of its own for the slot's id, served by the real envelope.kdf, and each use asked for is
+//     recorded. Answers {"uses": [...], "key": hex or null, "error": the failure or null}.
 
 const path = require('path');
 const { webcrypto } = require('crypto');
@@ -168,12 +173,39 @@ function constants() {
     for (const name of names) out[name] = lib[name];
     out.PRIV_ENVELOPE_V2_MAGIC = Buffer.from(lib.PRIV_ENVELOPE_V2_MAGIC).toString('ascii');
     out.PRIV_ENVELOPE_V2_KDFS = Array.from(lib.PRIV_ENVELOPE_V2_KDFS, id);
+    out.PRIV_ENVELOPE_V2_KDF_USES = Object.fromEntries(
+        Object.entries(lib.PRIV_ENVELOPE_V2_KDF_USES).map(([k, use]) => [id(Number(k)), use]));
     out.PRIV_ENVELOPE_V2_ACCOUNT_KEY = id(lib.PRIV_ENVELOPE_V2_ACCOUNT_KEY);
     out.PRIV_ENVELOPE_V2_RECORD_KINDS = lib.PRIV_ENVELOPE_V2_RECORD_KINDS.slice();
     out.RECOVERY_KIT_VERSIONS = lib.RECOVERY_KIT_VERSIONS.slice();
     out.uses = {};
     for (const use of ['envelope.kdf', 'envelope.v2', 'key']) out.uses[use] = providers.USES[use].suite;
     return out;
+}
+
+async function kdfUses(request) {
+    const { lib } = shipped();
+    const real = lib._crypto();
+    const uses = [];
+    const slotKdf = lib.parsePrivateEnvelope(request.text).slot.kdf;
+    lib.PRIV_ENVELOPE_V2_KDF_USES = Object.freeze({ [slotKdf]: 'the slot\'s own derivation' });
+    // The provider set is a frozen object, so a copy of it stands in, with its kdf recorded.
+    const recorded = Object.freeze(Object.assign({}, real, {
+        kdf: use => {
+            uses.push(use);
+            return real.kdf(use === 'the slot\'s own derivation' ? 'envelope.kdf' : use);
+        },
+    }));
+    lib._crypto = () => recorded;
+    let key = null;
+    let error = null;
+    try {
+        const pem = await lib.decryptPrivateEnvelope(request.text, request.passphrase, request.registered);
+        key = hex(Buffer.from(pem.replace(/-----[A-Z ]+-----|\s/g, ''), 'base64'));
+    } catch (e) {
+        error = e && e.isCryptoError ? `${e.code} ${e.operation}` : String(e);
+    }
+    return { uses, key, error };
 }
 
 async function main() {
@@ -188,6 +220,8 @@ async function main() {
         out = await read(request);
     } else if (request.mode === 'constants') {
         out = constants();
+    } else if (request.mode === 'kdf-uses') {
+        out = await kdfUses(request);
     } else {
         throw new Error('unknown mode');
     }

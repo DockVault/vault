@@ -439,6 +439,7 @@ def test_the_readers_constants_are_the_documents_the_registrys_and_its_uses():
         ref.VERSION, ref.READER_FLOOR, ref.READER_CEILING)
     # The derivations it implements are those of the suite its key derivation use serves, and nothing else.
     assert got["PRIV_ENVELOPE_V2_KDFS"] == [REGISTRY.by_name(got["uses"]["envelope.kdf"]).id] == ["0x0511"]
+    assert got["PRIV_ENVELOPE_V2_KDF_USES"] == {"0x0511": "envelope.kdf"}
     assert got["PRIV_ENVELOPE_V2_ACCOUNT_KEY"] == REGISTRY.by_name(got["uses"]["key"]).id == _hex_id(ref.KEY_P384)
     assert got["PRIV_ENVELOPE_V2_MAGIC"] == ref.MAGIC.decode("ascii")
     assert got["PRIV_ENVELOPE_V2_RECORD_KINDS"] == list(ref.RECORD_KINDS)
@@ -621,3 +622,13 @@ def test_the_page_still_restores_from_a_kit_of_version_1():
                 passphrase=fixture["inputs"]["password"])
     assert out["got"] == "done" and out["asked"][:3] == ["public key", "prompt", "derive"], out
     assert out["key"] == "private ECDH false" and out["armed"] == 1, out
+
+
+def test_a_slot_is_derived_with_the_use_of_the_suite_it_names():
+    """The reader picks its key derivation by the slot's KDF suite id, never by a default: given a table that names
+    another use for that id, it asks for that use, and the envelope still opens."""
+    case = v2._case("minimal")
+    got = v2._node({"mode": "kdf-uses", "text": v2._text(case["text"]), "passphrase": case["passphrase"],
+                    "registered": _registered()["account"]})
+    assert got["uses"] == ["the slot's own derivation"] and got["error"] is None, got
+    assert got["key"] == ref.pkcs8_der(ref.p384_test_key("account")).hex()

@@ -351,11 +351,17 @@ def test_the_client_names_a_use_at_every_call_and_every_use_is_named(seen):
             # A literal that is not a use must be one the choice compares against, never one it picks.
             assert all(f"=== '{name}'" in arg for name in literals if name not in uses), site.group(0)
             named.update(chosen)
-        elif arg == "use":
+        elif arg in ("use", "kdfUse"):
+            # A use given by the caller, or (for a key derivation) one the version-2 table below names.
             passed_on += 1
         else:
             assert len(literals) == 1 and arg == f"'{literals[0]}'" and literals[0] in uses, site.group(0)
             named.add(literals[0])
+    # The version-2 envelope derives a slot with the use its KDF suite id names in this table.
+    (table,) = re.findall(r"PRIV_ENVELOPE_V2_KDF_USES = Object\.freeze\(\{([^}]*)\}\)", source)
+    table_uses = re.findall(r"'([^']*)'", table)
+    assert table_uses and all(name in uses for name in table_uses), table
+    named.update(table_uses)
     assert calls > 100 and passed_on > 20
     assert named == uses
     for suite in crypto_suites.REGISTRY.suites:

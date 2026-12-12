@@ -187,9 +187,11 @@ class ECCCryptoLibrary {
         // Outer record types. Every other type but 0 is kept, and never used.
         this.PRIV_ENVELOPE_V2_PASSPHRASE_SLOT = 0x0001;
         this.PRIV_ENVELOPE_V2_PRF_SLOT = 0x0002;
-        // Registry ids. The key derivations this build computes (PBKDF2-HMAC-SHA256, through the
-        // envelope.kdf use), and the account key (the P-384 key of the key use).
-        this.PRIV_ENVELOPE_V2_KDFS = Object.freeze([0x0511]);
+        // Registry ids. The key derivations this build computes, each with the use that derives it
+        // (PBKDF2-HMAC-SHA256 through envelope.kdf), and the account key (the P-384 key of the key use).
+        // A slot is derived with the use of the id it names, never with a default.
+        this.PRIV_ENVELOPE_V2_KDF_USES = Object.freeze({ 0x0511: 'envelope.kdf' });
+        this.PRIV_ENVELOPE_V2_KDFS = Object.freeze(Object.keys(this.PRIV_ENVELOPE_V2_KDF_USES).map(Number));
         this.PRIV_ENVELOPE_V2_ACCOUNT_KEY = 0x0101;
         // The kinds a key record may name. A record of an id the registry does not list is kept.
         this.PRIV_ENVELOPE_V2_RECORD_KINDS = Object.freeze(['key', 'signature']);
@@ -1795,7 +1797,10 @@ class ECCCryptoLibrary {
     async _openPrivateEnvelopeV2(p, password, registeredPoint) {
         const E = CRYPTO_ERROR_CODES;
         const slot = p.slot;
-        const slotKey = await this._deriveKeyFromPassword('envelope.v2', password, slot.salt, p.iter);
+        const kdfUse = Object.prototype.hasOwnProperty.call(this.PRIV_ENVELOPE_V2_KDF_USES, slot.kdf)
+            ? this.PRIV_ENVELOPE_V2_KDF_USES[slot.kdf] : null;
+        if (kdfUse === null) this._fail(E.ENVELOPE_UNSUPPORTED, 'envelope.v2.kdf.unimplemented');
+        const slotKey = await this._deriveKeyFromPassword('envelope.v2', password, slot.salt, p.iter, kdfUse);
         // Made ready before the try, as version 1 does: an unavailable platform is not a wrong passphrase.
         const aead = await this._crypto().aead('envelope.v2').ready();
         const type = this.PRIV_ENVELOPE_V2_PASSPHRASE_SLOT;
@@ -3914,13 +3919,13 @@ class ECCCryptoLibrary {
     // =========================================================================
     
     /**
-     * Derive an envelope's key from a password, with the envelopes' password derivation (PBKDF2),
-     * as a key for the AEAD of `use`'s envelope.
+     * Derive an envelope's key from a password, with the password derivation of `kdfUse` (the
+     * envelopes' PBKDF2 unless a slot names another), as a key for the AEAD of `use`'s envelope.
      * @private
      */
-    async _deriveKeyFromPassword(use, password, salt, iterations = null) {
+    async _deriveKeyFromPassword(use, password, salt, iterations = null, kdfUse = 'envelope.kdf') {
         const iters = iterations || this.PBKDF2_ITERATIONS;
-        return await this._crypto().kdf('envelope.kdf').deriveKey(
+        return await this._crypto().kdf(kdfUse).deriveKey(
             new TextEncoder().encode(password),
             { salt: salt, iterations: iters },
             this._crypto().aead(use).algorithm,
