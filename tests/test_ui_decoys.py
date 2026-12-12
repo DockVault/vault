@@ -7,14 +7,19 @@ fifth epoch looked for is refused before the password is asked for, and the card
 
 The rotations change the stack's decoy for its grace period (90 days): on a stack whose decoy is already looked for at
 four epochs only the refusal can be shown, so the test needs a stack where it is not.
+
+Each rotation spends one of the administrator's step-ups, which the server allows ten of in five minutes for each
+address and account. The tests before this one in a run may have spent them, so the test starts with the
+administrator's step-up windows empty, as on a fresh stack; the limit itself is the server's.
 """
 import re
+import subprocess
 
 import pytest
 from playwright.sync_api import Page, expect
 
 from _settings_ui import show_advanced
-from conftest import ENV_FILE, _read_env_file
+from conftest import ENV_FILE, REDIS_CONTAINER, _read_env_file, step_up_entries
 
 pytestmark = pytest.mark.ui
 
@@ -66,6 +71,17 @@ def _rotate(page: Page, password):
     expect(page.locator("#stepup-modal.active")).to_have_count(0, timeout=15000)
 
 
+def _free_the_step_ups(user_id):
+    """Empty the account ``user_id``'s step-up windows (sf_step_up, one for each address it stepped up from), so
+    none of the step-ups earlier tests made counts against this one's."""
+    assert user_id, "the administrator's account id is needed to find its step-up windows"
+    for key in sorted({entry.split(" ", 1)[0] for entry in step_up_entries(user_id)}):
+        done = subprocess.run(["docker", "exec", REDIS_CONTAINER, "redis-cli", "del", key],
+                              capture_output=True, text=True, timeout=30)
+        assert done.returncode == 0, f"the step-up window {key} was not emptied: {done.stderr[-300:]}"
+    assert step_up_entries(user_id) == set()
+
+
 def _no_value_matcher(secret: str, last_epoch: int):
     """A matcher for every decoy's value at every epoch up to ``last_epoch``, in every encoding the filter knows."""
     from app.core import tripwire_canary as canary
@@ -74,7 +90,7 @@ def _no_value_matcher(secret: str, last_epoch: int):
                           for needle in canary.needles(decoy_id, epoch, key))
 
 
-def test_the_decoys_card_lists_rotates_after_the_password_and_refuses_a_fifth_epoch(page: Page, admin_creds):
+def test_the_decoys_card_lists_rotates_after_the_password_and_refuses_a_fifth_epoch(page: Page, admin_creds, admin):
     secret = _read_env_file(ENV_FILE).get("ENCRYPTION_KEY", "")
     assert secret, f"the stack's ENCRYPTION_KEY is needed to look for the decoys' values ({ENV_FILE})"
     errors, answers = [], []
@@ -97,6 +113,7 @@ def test_the_decoys_card_lists_rotates_after_the_password_and_refuses_a_fifth_ep
         pytest.skip(f"the database decoy is already looked for at {MOST} epochs on this stack")
 
     # Each rotation asks for the password, and the card then shows its new epoch with the earlier ones.
+    _free_the_step_ups((admin.user or {}).get("id"))
     for _ in range(MOST - len(armed)):
         _rotate(page, password)
         epoch += 1
