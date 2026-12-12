@@ -94,7 +94,7 @@ def test_an_expired_entry_no_longer_suppresses(wired):
     {"decoy_id": "env-decoy", "status": 404},                        # one of two differs
     {"decoy_id": "env-decoy", "vault_id": USER_ID},                  # the detection has no such field
     {"client_ip": "198.51.100.1"},                                   # another address
-    {"process_args": ["/bin/sh"]},                                   # a field the detection does not hold
+    {"decoy_id": "env-decoy", "process_args": ["/bin/sh"]},          # a field the detection does not hold
 ])
 def test_a_detection_that_differs_in_any_field_still_alerts(wired, match):
     _entry(wired["db"], match)
@@ -166,6 +166,57 @@ def test_a_match_holds_only_what_a_detection_keeps_in_its_form(match):
 def test_a_match_is_stored_in_the_form_a_detection_keeps():
     assert expected.normalize_match({"user_id": USER_ID.upper(), "client_ip": " 203.0.113.7 ", "method": "GET"}) == {
         "user_id": USER_ID, "client_ip": "203.0.113.7", "method": "GET"}
+
+
+# A valid value of each field a match may name.
+FIELD_VALUES = {"decoy_id": "env-decoy", "user_id": USER_ID, "vault_id": "6a4f1a3c-1d2e-4c5b-9a8f-0b1c2d3e4f50",
+                "client_ip": ADDRESS, "route": "/api/vaults/{vault_id}/files", "method": "GET", "status": 404,
+                "ip_via": "direct", "event": "response.body", "process_args": ["/bin/sh"],
+                "deny_list_path": "/etc/shadow"}
+OTHER_FIELDS = tuple(f for f in expected.MATCH_FIELDS if f not in expected.IDENTIFYING_FIELDS)
+
+
+def test_the_identifying_fields_are_those_that_say_who_or_what_and_every_field_has_a_value_here():
+    assert expected.IDENTIFYING_FIELDS == ("decoy_id", "user_id", "vault_id", "client_ip")
+    assert set(FIELD_VALUES) == set(expected.MATCH_FIELDS)
+    assert set(OTHER_FIELDS) == {"route", "method", "status", "ip_via", "event", "process_args", "deny_list_path"}
+
+
+@pytest.mark.parametrize("field", ["decoy_id", "user_id", "vault_id", "client_ip"])
+def test_a_match_of_one_identifying_field_alone_or_beside_a_route_is_taken(field):
+    assert set(expected.normalize_match({field: FIELD_VALUES[field]})) == {field}
+    both = expected.normalize_match({field: FIELD_VALUES[field], "route": FIELD_VALUES["route"], "method": "GET"})
+    assert set(both) == {field, "route", "method"}
+
+
+@pytest.mark.parametrize("fields", [(f,) for f in sorted(set(FIELD_VALUES) - {"decoy_id", "user_id", "vault_id",
+                                                                             "client_ip"})]
+                         + [("route", "method"), ("route", "method", "status", "ip_via"),
+                            ("route", "method", "status", "ip_via", "event", "process_args", "deny_list_path")],
+                         ids=lambda fields: "+".join(fields))
+def test_a_match_of_no_identifying_field_is_refused_saying_which_fields_qualify(fields):
+    """A route alone, a method, a status or how an address was learned (or all of them together) would silence a
+    detector for a kind of traffic: refused, naming the fields that qualify."""
+    with pytest.raises(expected.Refused) as refused:
+        expected.normalize_match({f: FIELD_VALUES[f] for f in fields})
+    assert str(refused.value) == expected.NOT_IDENTIFYING
+    assert all(f in str(refused.value) for f in expected.IDENTIFYING_FIELDS)
+
+
+def test_an_entry_of_no_identifying_field_written_some_other_way_matches_nothing(wired):
+    """A row that reached the table without the check (written by hand, or by an earlier build) silences nothing."""
+    s = wired["db"]()
+    try:
+        admin = s.query(User).filter(User.username == "admin1").one()
+        s.add(TripwireExpected(id=uuid.uuid4(), detector=DETECTOR.id, match={"route": EVIDENCE["route"]},
+                               reason="r", created_by=admin.id, created_at=datetime.utcnow(),
+                               expires_at=datetime.utcnow() + timedelta(days=1)))
+        s.commit()
+    finally:
+        s.close()
+    assert expected.matches({"route": EVIDENCE["route"]}, EVIDENCE, ADDRESS) is False
+    out = tripwire.emit(DETECTOR.id, tripwire.WARNING, EVIDENCE)
+    assert out.expected is None and out.outputs["alert"] == tripwire.DONE
 
 
 @pytest.mark.parametrize("reason", [None, "", "   ", "x" * 301, "two\nlines", 5])
@@ -332,7 +383,8 @@ def test_marking_expected_asks_the_detection_step_up_and_writes_its_audit_row(db
 def test_a_mark_without_days_lasts_90_and_a_bad_one_is_refused_before_the_step_up(db):
     ada = _admin(db)
     for bad in ({"days": 91}, {"reason": ""}, {"detector": "no_such_detector"}, {"match": {"count": 1}},
-                {"alert_id": uuid.uuid4()}):
+                {"alert_id": uuid.uuid4()}, {"match": {"route": "/api/vaults/{vault_id}/files"}},
+                {"match": {"method": "GET", "status": 200, "ip_via": "direct"}}):
         refused = _refused(_post, db, ada, _request(), **bad)
         assert refused.status_code == 400, bad
     _post(db, ada, _request(_receipt(db, ada)))

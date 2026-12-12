@@ -82,7 +82,8 @@ def test_the_digest_counts_each_detector_in_its_week(summed):
     tripwire.emit(TESTED.id, tripwire.WARNING, EVIDENCE)
     tripwire.emit(TESTED.id, tripwire.WARNING, EVIDENCE)
     entry = _entry_marked(db, TESTED.id)
-    assert tripwire.emit(TESTED.id, tripwire.WARNING, {"event": "nightly_scan"}).expected == entry
+    scan = {"event": "nightly_scan", "decoy_id": "scan-decoy"}
+    assert tripwire.emit(TESTED.id, tripwire.WARNING, scan).expected == entry
     tripwire.self_test(TESTED.id)
     tripwire.emit(MODED.id, tripwire.CRITICAL, {"event": "response.body"})
     now = _now()
@@ -116,8 +117,8 @@ def _entry_marked(db_factory, detector_id):
     s = db_factory()
     try:
         admin = s.query(User).filter(User.username == "admin1").one()
-        entry = expected.add(s, detector_id=detector_id, match={"event": "nightly_scan"}, reason="the nightly scan",
-                             actor=admin)
+        entry = expected.add(s, detector_id=detector_id, match={"event": "nightly_scan", "decoy_id": "scan-decoy"},
+                             reason="the nightly scan", actor=admin)
         s.commit()
         return str(entry.id)
     finally:

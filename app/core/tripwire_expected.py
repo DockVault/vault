@@ -2,7 +2,9 @@
 
 An entry names a detector and a match: one or more fields of a detection's evidence, each with the value it must
 have (an account's or a vault's id, a decoy's id, a route template, a method, a status, the client's address, how
-that address was learned, an event's name, a process's first arguments, a path on the deny list). While the entry
+that address was learned, an event's name, a process's first arguments, a path on the deny list). At least one of
+them says who or what the detection is about (IDENTIFYING_FIELDS: a decoy's id, an account's or a vault's id, the
+client's address); a route, a method or a status alone would silence a detector for a kind of traffic. While the entry
 lasts, a detection of that detector whose evidence holds every field of the match with the same value is recorded as
 expected (app/core/tripwire.py, EXPECTED) and raises no alert and no email; a detection that differs in any field, or
 comes from another detector, is not touched. An entry lasts DEFAULT_DAYS unless the administrator gives fewer days
@@ -38,6 +40,12 @@ MAX_REASON = 300
 # The evidence fields a match may name: every field a detection keeps but its request id and its counts.
 MATCH_FIELDS = ("user_id", "vault_id", "decoy_id", "route", "method", "status", "client_ip", "ip_via", "event",
                 "process_args", "deny_list_path")
+# The fields that say who or what a detection is about. A match names at least one: the others (a route, a method, a
+# status, how an address was learned...) count only beside one of these, since on their own they cover a kind of
+# traffic, not a case.
+IDENTIFYING_FIELDS = ("decoy_id", "user_id", "vault_id", "client_ip")
+NOT_IDENTIFYING = ("a match names at least one of these fields, which say who or what the detection is about: "
+                   + ", ".join(IDENTIFYING_FIELDS) + "; the other fields count only beside one of them")
 
 ADDED = "tripwire_expected_added"
 REMOVED = "tripwire_expected_removed"
@@ -95,13 +103,21 @@ def normalize_match(match) -> Dict[str, Any]:
             out[key] = tripwire.FIELDS[key](value)
         except tripwire._Refusal as refusal:
             raise Refused(f"the field {key} is {refusal.reason}") from None
+    if not identifies(out):
+        raise Refused(NOT_IDENTIFYING)
     return out
+
+
+def identifies(match) -> bool:
+    """Whether ``match`` names at least one of IDENTIFYING_FIELDS."""
+    return isinstance(match, Mapping) and any(key in match for key in IDENTIFYING_FIELDS)
 
 
 def matches(match, kept: Mapping[str, Any], address: Optional[str]) -> bool:
     """Whether a detection whose kept evidence is ``kept`` (and whose client address is ``address``) holds every
-    field of ``match`` with the same value. An empty or malformed match matches nothing."""
-    if not isinstance(match, Mapping) or not match:
+    field of ``match`` with the same value. An empty or malformed match, or one that names none of
+    IDENTIFYING_FIELDS (a row written some other way), matches nothing."""
+    if not isinstance(match, Mapping) or not match or not identifies(match):
         return False
     for key, value in match.items():
         if key not in MATCH_FIELDS:
