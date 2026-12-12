@@ -13,8 +13,11 @@ not expired), and the pruner deletes it PRUNE_AFTER_DAYS later.
 
 Adding and removing an entry is for an interactive administrator who proves a second factor for
 ``admin.detection.write`` (app/api/tripwire_router.py), and each writes an audit row in the same transaction as the
-change (ADDED, REMOVED). Administrators and a live auditor can list the entries. An entry goes with the account of the
-administrator who made it (its row's foreign key cascades).
+change (ADDED, REMOVED). An entry added weakens the detectors, so it is told to every active administrator, in the app
+and by email, exactly as a change of a detector's mode is (announce_added): who added it, its fields and values, and
+when it expires. Removing one, or its expiry, makes them stronger: the audit row only. Administrators and a live
+auditor can list the entries. An entry goes with the account of the administrator who made it (its row's foreign key
+cascades).
 
 The match holds only what a detection may keep: each value passes the same check as a detection's evidence
 (tripwire.FIELDS), so it never holds a decoy's value, a token or a body. A request id or a count is never matched: each
@@ -198,6 +201,44 @@ def add(db, *, detector_id, match, reason, days=None, actor, address: Optional[s
     db.add(entry)
     _audit(db, ADDED, actor, address, entry, {"days": lasts, "expires_at": _iso(entry.expires_at)})
     return entry
+
+
+NOTICE_TITLE = "A detection was marked expected"
+
+
+def _shown(key: str, value) -> str:
+    if key == "client_ip":
+        from app.core import audit_privacy
+        return audit_privacy.for_output(audit_privacy.ADDRESS, value)
+    if isinstance(value, (list, tuple)):
+        return " ".join(str(v) for v in value)
+    return str(value)
+
+
+def notice_text(entry, by: Optional[str], label: Optional[str] = None) -> str:
+    """What every administrator is told of an entry added: who added it, the detector, each field of its match with
+    its value (a client address at the recording level for addresses), and when it expires. Never its reason."""
+    from app.core.setting_changes import _date
+    fields = "; ".join(f"{key} {_shown(key, value)}" for key, value in (entry.match or {}).items())
+    return (f"{by or 'An administrator'} marked detections of “{label or entry.detector}” ({entry.detector}) "
+            f"expected that match {fields}. Until {_date(entry.expires_at)}, such a detection is recorded but "
+            "raises no alert and no email.")
+
+
+def announce_added(entry, by: Optional[str]) -> None:
+    """Tell every active administrator of the entry added, as a change of a detector's mode is told (the same notice
+    and email). After the commit; never raises. Removing an entry, or its expiry, makes the detectors stronger: it
+    is recorded in the audit log only."""
+    from app.core import setting_changes
+    try:
+        detector = tripwire.load_detectors().get(entry.detector)
+        body = notice_text(entry, by, detector.label if detector is not None else None)
+    except Exception as exc:  # noqa: BLE001 - a notice never undoes the change
+        from app.core import settings_registry as registry
+        registry._say(f"Warning: the administrators were not told of a detection marked expected "
+                      f"({type(exc).__name__})")
+        return
+    setting_changes.announce_detection(NOTICE_TITLE, body, by)
 
 
 def remove(db, entry_id, *, actor, address: Optional[str] = None, now: Optional[datetime] = None) -> bool:

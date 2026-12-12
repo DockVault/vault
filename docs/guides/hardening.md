@@ -359,3 +359,12 @@ and each drop writes a line with `"stage": "report"`, `"failed": "Full"` and the
 dropped so far. **A dropped report is still in the local log:** its hits were written on the error output before it
 was handed over, so keep the container's output (or ship it) as you keep the audit log. A report still waiting when
 the process stops is lost to the audit log the same way, and is in the local log the same way.
+
+### Detections marked expected
+
+An entry marked expected silences its detector's alert and email for the detections it matches, so its match must
+name who or what they are about: a decoy's, an account's or a vault's id, or a client address (`decoy_id`,
+`user_id`, `vault_id`, `client_ip`); a route, a method or a status counts only beside one of them. **Adding an entry
+is told to every administrator, in the app and by email, as a change of a detector's mode is**, with who added it,
+what it matches and when it expires; removing one, or its running out, is recorded in the audit log only. The Decoys
+card (Settings, Activity and records) lists the entries in force.

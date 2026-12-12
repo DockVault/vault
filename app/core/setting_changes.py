@@ -487,23 +487,39 @@ def announce(event: str, details: dict, by: Optional[str] = None) -> None:
     change to what the detectors do, with its own email; every other setting as a change to how long records are
     kept."""
     try:
-        from app.api import api_server as api
-        from app.core.database import get_db_context
-        from app.core.models import RoleEnum, User
         title, body = notice_text(event, details, by)
         ntype, action, target = {
             SIGN_IN: (SIGN_IN_NOTICE_TYPE, SIGN_IN_EMAIL_ACTION, SIGN_IN_TARGET),
             ADMIN_ACCESS: (ADMIN_ACCESS_NOTICE_TYPE, ADMIN_ACCESS_EMAIL_ACTION, ADMIN_ACCESS_TARGET),
             DETECTION: (DETECTION_NOTICE_TYPE, DETECTION_EMAIL_ACTION, DETECTION_TARGET),
         }.get(_kind(details), (NOTICE_TYPE, EMAIL_ACTION, "#settings"))
-        with get_db_context() as db:
-            admins = db.query(User).filter(User.role == RoleEnum.ADMIN, User.is_active.is_(True)).all()
-            recipients = [(a.email, a.username) for a in admins]
-            api._notify_users([str(a.id) for a in admins], ntype, title=title, body=body, target=target)
-            api._fire_action_email_bulk(db, action, recipients,
-                                        {"change": body, "by": by or "", "when": api._change_time_text()})
+        _tell_administrators(ntype, action, target, title, body, by)
     except Exception as exc:  # noqa: BLE001
         registry._say(f"Warning: the administrators were not told of a settings change ({type(exc).__name__})")
+
+
+def _tell_administrators(ntype: str, action: str, target: str, title: str, body: str, by: Optional[str]) -> None:
+    """The notice in the app and the email ``action`` to every active administrator. Raises what they raise."""
+    from app.api import api_server as api
+    from app.core.database import get_db_context
+    from app.core.models import RoleEnum, User
+    with get_db_context() as db:
+        admins = db.query(User).filter(User.role == RoleEnum.ADMIN, User.is_active.is_(True)).all()
+        recipients = [(a.email, a.username) for a in admins]
+        api._notify_users([str(a.id) for a in admins], ntype, title=title, body=body, target=target)
+        api._fire_action_email_bulk(db, action, recipients,
+                                    {"change": body, "by": by or "", "when": api._change_time_text()})
+
+
+def announce_detection(title: str, body: str, by: Optional[str] = None) -> None:
+    """Tell every active administrator of a change to what the detectors do that is no setting (a detection marked
+    expected, app/core/tripwire_expected.py) exactly as a change of a detector's mode is told: the same notice and
+    the same email. After the commit; never raises."""
+    try:
+        _tell_administrators(DETECTION_NOTICE_TYPE, DETECTION_EMAIL_ACTION, DETECTION_TARGET, title, body, by)
+    except Exception as exc:  # noqa: BLE001
+        registry._say(f"Warning: the administrators were not told of a detection marked expected "
+                      f"({type(exc).__name__})")
 
 
 def outcome_details(outcome: Outcome) -> dict:

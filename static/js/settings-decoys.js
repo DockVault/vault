@@ -7,14 +7,15 @@
  * filter runs and what its detectors do, and for each decoy what it is, whether it is in place, its epoch, the epochs
  * it is looked for at and the last detection that named it. It never shows a value: the server sends none. A decoy
  * the vault puts in place itself can be rotated: a new epoch, with the one before still looked for during the grace
- * period. The server asks for the password every time (apiRequest prompts for it).
+ * period. The server asks for the password every time (apiRequest prompts for it). Below the decoys, the detections
+ * marked expected that are in force (GET /detection/expected): what each matches, who added it and when it expires.
  *
  * Uses app.js's helpers (apiRequest, showToast, showConfirm). Builds the card with createElement and textContent.
  */
 (function () {
     'use strict';
 
-    const S = { page: null, busy: false };
+    const S = { page: null, busy: false, expected: [] };
 
     const STATUS = {
         'not read': 'Written by setup; nothing reads it',
@@ -110,6 +111,57 @@
             `After a rotation the epoch before is still looked for during ${S.page.grace_days} days. A decoy is `
             + `looked for at ${S.page.max_armed} epochs at most, so a rotation past that waits for the oldest `
             + 'to end.'));
+        renderExpected(box);
+    }
+
+    function matchText(match) {
+        const parts = [];
+        Object.keys(match || {}).forEach((k) => {
+            const v = match[k];
+            parts.push(`${k} ${Array.isArray(v) ? v.join(' ') : String(v)}`);
+        });
+        return parts.join('; ');
+    }
+
+    // The detections marked expected that are in force (GET /detection/expected), in a box of their own after the
+    // decoys' list: what each matches, who added it and when it ends. Each one silences its detector's alert and email
+    // for the detections it matches.
+    function renderExpected(after) {
+        let box = byId('decoys-expected');
+        if (!box) {
+            box = el('div', 'mt-md');
+            box.id = 'decoys-expected';
+            after.after(box);
+        }
+        box.replaceChildren();
+        box.appendChild(el('h4', null, 'Detections marked expected'));
+        if (S.expected === null) {
+            box.appendChild(el('p', 'text-secondary', 'The detections marked expected could not be read.'));
+            return;
+        }
+        const live = (S.expected || []).filter((e) => !e.expired);
+        if (!live.length) {
+            box.appendChild(el('p', 'text-secondary', 'No detection is marked expected.'));
+            return;
+        }
+        const table = el('table', 'data-table');
+        const head = el('tr');
+        ['Detector', 'Matches', 'Added by', 'Added', 'Expires'].forEach((h) => head.appendChild(el('th', null, h)));
+        const thead = el('thead');
+        thead.appendChild(head);
+        table.appendChild(thead);
+        const body = el('tbody');
+        live.forEach((e) => {
+            const tr = el('tr');
+            tr.appendChild(el('td', null, e.label || e.detector));
+            tr.appendChild(el('td', null, matchText(e.match)));
+            tr.appendChild(el('td', null, e.created_by || 'An account since deleted'));
+            tr.appendChild(el('td', null, when(e.created_at)));
+            tr.appendChild(el('td', null, when(e.expires_at)));
+            body.appendChild(tr);
+        });
+        table.appendChild(body);
+        box.appendChild(table);
     }
 
     async function rotateDecoy(d) {
@@ -142,6 +194,11 @@
             S.page = await apiRequest('/detection/decoys', { silent: true });
         } catch (e) {
             S.page = null;
+        }
+        try {
+            S.expected = (await apiRequest('/detection/expected', { silent: true })).entries || [];
+        } catch (e) {
+            S.expected = null;
         }
         render();
     }

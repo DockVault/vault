@@ -410,6 +410,92 @@ def test_unmarking_asks_the_detection_step_up_and_writes_its_audit_row(db):
     assert refused.status_code == 404
 
 
+@pytest.fixture
+def told(db, monkeypatch):
+    """Every notice and email the administrators are sent, through the same calls a change of a detector's mode
+    makes; the administrators are read from the test's database."""
+    from contextlib import contextmanager
+
+    from app.core import database
+    seen = {"notices": [], "emails": []}
+
+    @contextmanager
+    def ctx():
+        yield db
+
+    monkeypatch.setattr(database, "get_db_context", ctx)
+    monkeypatch.setattr(api, "_notify_users", lambda ids, ntype, title, body=None, target=None, **k: seen[
+        "notices"].append((sorted(ids), ntype, title, body, target)))
+    monkeypatch.setattr(api, "_fire_action_email_bulk", lambda db_, key, recipients, ctx=None: seen["emails"].append(
+        (key, sorted(recipients), ctx)))
+    return seen
+
+
+def test_an_entry_added_is_told_to_every_administrator_as_a_change_of_a_mode_is(db, told, monkeypatch):
+    """Adding an entry weakens a detector: every active administrator gets the notice and the email a change of a
+    detector's mode sends, naming who added it, its fields and values (an address at the recording level for
+    addresses), and when it expires; never its reason."""
+    from app.core import setting_changes
+    monkeypatch.setattr(audit_privacy, "for_output", lambda kind, value, cached_only=False: f"({kind} as recorded)")
+    ada, bob = _admin(db), _admin(db, "bob")
+    gone = _admin(db, "gone")
+    gone.is_active = False
+    _admin(db, "user", role=RoleEnum.USER)
+    db.commit()
+
+    _post(db, ada, _request(_receipt(db, ada)), days=30,
+          match={"decoy_id": "env-decoy", "client_ip": ADDRESS, "route": "/api/vaults/{vault_id}/files"})
+
+    (entry,) = db.query(TripwireExpected).all()
+    ((ids, ntype, title, body, target),) = told["notices"]
+    assert ids == sorted([str(ada.id), str(bob.id)])
+    assert (ntype, target) == (setting_changes.DETECTION_NOTICE_TYPE, setting_changes.DETECTION_TARGET)
+    assert title == expected.NOTICE_TITLE
+    address = f"({audit_privacy.ADDRESS} as recorded)"
+    assert ADDRESS not in body
+    assert body == (f"ada marked detections of “{DETECTOR.label}” ({DETECTOR.id}) expected that match decoy_id "
+                    f"env-decoy; client_ip {address}; route /api/vaults/{{vault_id}}/files. Until "
+                    f"{setting_changes._date(entry.expires_at)}, such a detection is recorded but raises no alert "
+                    "and no email.")
+    assert "nightly scan" not in body
+    ((key, recipients, ctx),) = told["emails"]
+    assert key == setting_changes.DETECTION_EMAIL_ACTION == "detection_change"
+    assert recipients == [("ada@example.com", "ada"), ("bob@example.com", "bob")]
+    assert ctx["change"] == body and ctx["by"] == "ada"
+
+
+def test_removing_an_entry_tells_no_one_and_is_recorded_only(db, told):
+    """Removing an entry makes the detectors stronger: the audit row, and no notice or email."""
+    ada = _admin(db)
+    _post(db, ada, _request(_receipt(db, ada)))
+    (entry,) = db.query(TripwireExpected).all()
+    entry_id = entry.id
+    told["notices"].clear()
+    told["emails"].clear()
+    _delete(db, ada, entry_id, _request(_receipt(db, ada), method="DELETE"))
+    assert db.query(AuditLog).filter(AuditLog.action == expected.REMOVED).count() == 1
+    assert told == {"notices": [], "emails": []}
+
+
+def test_a_refused_entry_is_told_to_no_one(db, told):
+    ada = _admin(db)
+    refused = _refused(_post, db, ada, _request(_receipt(db, ada)), match={"route": "/api/vaults/{vault_id}/files"})
+    assert refused.status_code == 400 and told == {"notices": [], "emails": []}
+
+
+def test_a_notice_that_cannot_be_sent_never_undoes_the_entry(db, monkeypatch, capsys):
+    ada = _admin(db)
+
+    def down(*args, **kwargs):
+        raise RuntimeError("the mail server is gone")
+
+    from app.core import setting_changes
+    monkeypatch.setattr(setting_changes, "_tell_administrators", down)
+    out = _post(db, ada, _request(_receipt(db, ada)))
+    assert out["status"] == "added" and db.query(TripwireExpected).count() == 1
+    assert "were not told of a detection marked expected (RuntimeError)" in capsys.readouterr().out
+
+
 def test_an_alert_can_be_marked_expected_by_its_fields(db):
     ada = _admin(db)
     alert = SecurityAlert(id=uuid.uuid4(), event_type="tripwire_" + DETECTOR.id, severity="warning", message="m",
@@ -491,7 +577,11 @@ def test_an_entry_goes_with_the_account_of_the_administrator_who_made_it():
     assert (fk.column.table.name, fk.ondelete) == ("users", "CASCADE")
 
 
-def test_the_pruner_deletes_an_entry_30_days_after_it_expired(db_factory):
+def test_the_pruner_deletes_an_entry_30_days_after_it_expired_and_tells_no_one(db_factory, monkeypatch):
+    """An entry running out, and its deletion, make the detectors stronger: no notice and no email."""
+    from app.core import setting_changes
+    told = []
+    monkeypatch.setattr(setting_changes, "_tell_administrators", lambda *args: told.append(args))
     s = db_factory()
     admin = User(id=uuid.uuid4(), username="ada", password_hash="x", role=RoleEnum.ADMIN, is_active=True)
     s.add(admin)
@@ -509,6 +599,7 @@ def test_the_pruner_deletes_an_entry_30_days_after_it_expired(db_factory):
     assert done.deleted == 1
     assert sorted(e.reason for e in _rows(db_factory, TripwireExpected)) == ["just past", "live"]
     assert [j.name for j in retention.JOBS if j.run is retention.prune_tripwire_expected] == ["tripwire_expected"]
+    assert told == []
 
 
 # --------------------------------------------------------------------------- catalogued and classified

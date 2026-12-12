@@ -16,8 +16,9 @@ decoys (app/core/tripwire_decoys.py): what each is, and rotating one.
 The list is for an administrator or a live auditor, in their own interactive session (an auditor's read is recorded).
 Adding and removing an entry is for an interactive administrator who proves a second factor for
 ``admin.detection.write``, the step-up that guards a change of a detector's mode; each writes its audit row in the
-same transaction as the change. The decoys are for an interactive administrator: the page is a Settings page, and a
-rotation asks the same step-up and writes its audit row (ROTATED_ACTION) in the same transaction as the new epoch.
+same transaction as the change, and an entry added is told to every administrator as a change of a mode is. The
+decoys are for an interactive administrator: the page is a Settings page, and a rotation asks the same step-up and
+writes its audit row (ROTATED_ACTION) in the same transaction as the new epoch.
 Every route is a plain ``def`` (the thread pool) and every statement it sends is bounded by a statement timeout.
 """
 from __future__ import annotations
@@ -102,6 +103,8 @@ def add_expected(body: ExpectedIn, request: Request, current_user: User = Depend
     except expected.Refused as exc:
         db.rollback()
         raise HTTPException(status_code=400, detail=str(exc))
+    # Told to every administrator, as a change of a detector's mode is; a removal is recorded only.
+    expected.announce_added(entry, current_user.username)
     return {"status": "added", "id": str(entry.id), "detector": entry.detector, "match": entry.match,
             "expires_at": expected._iso(entry.expires_at)}
 

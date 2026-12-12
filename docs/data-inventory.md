@@ -386,7 +386,7 @@ link.
 | Sign in through your organisation **New in 0.36.0** | A person linked to a provider that asks for a sign-in within a number of days, up to five days before the deadline (never more than half those days) | Which provider to sign in through, the deadline, a link to the vault, and whether the password and passkeys stop signing the person in too. Its wording is fixed and it cannot be switched off. |
 | How people sign in **New in 0.36.0** | Every active administrator | What changed in the passkey or single sign-on settings, the provider and the usernames of the accounts concerned where there are some, when and by whom. It cannot be switched off. |
 | Security detection **New in 0.38.0** | Every active administrator, when a detection raises a new alert (at most one for a detector and a severity every five minutes from each of the vault's processes) | The detector, how severe, what an alert from it usually means, and of what it saw only a decoy's id, the method, the route template, the status, an event's name and a count; never a decoy's value, a client address or an account. Its wording is fixed and it cannot be switched off. |
-| What the detectors do **New in 0.38.0** | Every active administrator | Which detector's mode changed, from what to what (off or observe), when and by whom (an administrator's username). It cannot be switched off. |
+| What the detectors do **New in 0.38.0** | Every active administrator | Which detector's mode changed, from what to what (off or observe), when and by whom (an administrator's username); or a detection marked expected: by whom, the detector, the fields it matches with their values (a client address at the recording level for IP addresses) and when it expires. It cannot be switched off. |
 | Weekly detection summary **New in 0.38.0** | Every active administrator, once a week when a detector fired or was tested in it | For each of the vault's detectors: what it does (off or observe), how many alerts it raised, how many of its detections were marked expected, how many self-tests it ran, and how many entries marked expected for it are in force; never an account, an address or a decoy's value. Its wording is fixed and it cannot be switched off. |
 | Where the administration can be reached from **New in 0.37.0** | Every active administrator | What changed in the networks or host names the administration can be reached from (the lists before and after, which can hold an administrator's own address), when and by whom (an administrator's username, or the server's operator), and how the operator undoes it from the host. It cannot be switched off. |
 | Account invitation | The invitee | The invitation link and their username. |
@@ -916,7 +916,9 @@ Detection:
   audit log, as for the other settings there. An administrator's attempt to set block is refused and recorded as
   `tripwire_mode_refused` (security): the administrator, the setting, the value asked for and the refusal.
 - Emails (see [Email](#email)): "What the detectors do", to every active administrator, when a detector's mode
-  changes: which one, from what to what, when and by whom. It cannot be switched off.
+  changes: which one, from what to what, when and by whom; and when a detection is marked expected: by whom, the
+  detector, the fields it matches with their values (a client address at the recording level for IP addresses)
+  and when it expires, never the reason. The same text is the notice in the app. It cannot be switched off.
 - Each server process of the vault, the web server and the SFTP server, writes a heartbeat to the cache every hour
   (`tripwire:heartbeat:<role>:<process>`, see [Cache](#cache-redis)). When the web server finds its own, or the SFTP
   server's in the same container, missing for longer than one lives, `/health` reports `degraded` and one detection
@@ -926,10 +928,12 @@ Detection:
   marked expected. Adding and removing one asks the second factor that guards a change of a detector's mode, and is
   recorded as `tripwire_expected_added` or `tripwire_expected_removed` (security): the administrator, the detector,
   the fields it matches with their values (a client address in it under the recording level for IP addresses), how
-  long it lasts and when it expires; never the reason's text. Administrators and an auditor whose right is in force
-  can list them, with the reason and the maker's username. A detection that matches one is recorded as
-  `tripwire_expected` (security, by the server), with the fields above and the entry's id, and raises no alert and no
-  email.
+  long it lasts and when it expires; never the reason's text. Adding one is also told to every active
+  administrator, in the app and by email ("What the detectors do"). Administrators and an auditor whose right is in
+  force can list them, with the reason and the maker's username; the Decoys card shows administrators those in
+  force, with the maker's username and when each expires. A detection that matches one is recorded as
+  `tripwire_expected` (security, by the server), with the fields above and the entry's id, and raises no alert and
+  no email.
 - Once a week the pruner records a summary of the detectors as `tripwire_digest` (security, by the server): the
   week (`since`, `until`) and, for each detector by its id, its alerts (`detections`), its detections marked
   expected (`expected_detections`), its self-tests (`self_tests`) and its entries marked expected in force

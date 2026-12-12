@@ -145,4 +145,9 @@ def test_the_detection_section_gives_the_response_filters_own_numbers_and_lines(
         assert f'`"action": "{detector.action}"`' in section
     assert "One detection makes one such line: count hits from those lines, never from the early ones." in section
     assert "An early line with no line of the action to match it is a report that was lost" in section
+    # An entry marked expected: the fields that qualify, as the code has them, and its announcement.
+    from app.core import tripwire_expected
+    assert ", ".join(f"`{f}`" for f in tripwire_expected.IDENTIFYING_FIELDS) in section
+    told = "Adding an entry is told to every administrator, in the app and by email, as a change of a detector's mode"
+    assert told in section and "recorded in the audit log only" in section
     assert "A lower setting does not remove the cost; it moves it." in section
