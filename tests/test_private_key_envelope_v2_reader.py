@@ -518,6 +518,8 @@ let armed = 0;
 const zkArmIdleLock = () => { armed++; };
 const zkAfterUnlock = () => {};
 const zkNudgeWeakPassphrase = () => {};
+const tasksAsked = [];
+const clientTasksAt = (moment) => { tasksAsked.push(moment); };
 const downloads = [];
 const document = {
   createElement: () => ({ click() { downloads.push(this.download); }, remove() {} }),
@@ -537,7 +539,7 @@ def _page(op: str, *, envelope=None, kit=None, public=None, passphrase=None) -> 
   let got;
   try {{ await {run}; got = 'done'; }} catch (e) {{ got = 'failed: ' + e.message; }}
   const key = zkState.privateKey;
-  console.log(JSON.stringify({{ got, asked, given, armed, downloads: downloads.length,
+  console.log(JSON.stringify({{ got, asked, given, armed, downloads: downloads.length, tasksAsked,
     key: key ? key.type + ' ' + key.algorithm.name + ' ' + key.extractable : null }}));
 }})().catch(e => {{ process.stderr.write(String(e && e.stack)); process.exit(1); }});
 """
@@ -556,14 +558,14 @@ def _registered_public(point_name: str = "account") -> dict:
 
 def test_the_page_unlocks_a_version_2_envelope_with_the_registered_key():
     """The unlock hands the registered key to the read, which picks the account key out of the records; the key
-    is then checked against it as before, and kept, not extractable."""
+    is then checked against it as before, and kept, not extractable; then the unlock's client tasks are asked for."""
     case = v2._case("full")
     out = _page("unlock", envelope=v2._text(case["text"]), public=_registered_public(),
                 passphrase=case["passphrase"])
     assert out["got"] == "done", out
     assert out["asked"] == ["envelope", "public key", "prompt", "derive"] and out["armed"] == 1, out
     assert out["given"] == [[_registered_public()["public_key"]]], out
-    assert out["key"] == "private ECDH false", out
+    assert out["key"] == "private ECDH false" and out["tasksAsked"] == ["unlock"], out
 
 
 def test_the_page_refuses_to_unlock_with_another_accounts_registered_key():
@@ -571,6 +573,7 @@ def test_the_page_refuses_to_unlock_with_another_accounts_registered_key():
     out = _page("unlock", envelope=v2._text(case["text"]), public=_registered_public("other"),
                 passphrase=case["passphrase"])
     assert out["got"] == "failed: KEY_MISMATCH @ unlock" and out["key"] is None and out["armed"] == 0, out
+    assert out["tasksAsked"] == [], out
 
 
 @pytest.mark.parametrize("op", ["change", "export"])
@@ -580,7 +583,7 @@ def test_the_page_writes_no_version_2_envelope_and_refuses_before_the_prompt(op)
     case = v2._case("full")
     out = _page(op, envelope=v2._text(case["text"]), public=_registered_public(), passphrase=case["passphrase"])
     assert out == {"got": f"failed: ENVELOPE_UNSUPPORTED @ {op}", "asked": ["envelope"], "given": [], "armed": 0,
-                   "downloads": 0, "key": None}
+                   "downloads": 0, "tasksAsked": [], "key": None}
 
 
 @pytest.mark.parametrize("op", ["change", "export"])
@@ -603,12 +606,12 @@ def test_the_page_restores_from_no_kit_of_version_2_and_no_version_2_envelope():
     out = _page("restore", kit=v2._text(kit["text"]), public=_registered_public(),
                 passphrase=kit["recovery_passphrase"])
     assert out == {"got": "failed: RECOVERY_KIT_UNSUPPORTED @ restore", "asked": [], "given": [], "armed": 0,
-                   "downloads": 0, "key": None}
+                   "downloads": 0, "tasksAsked": [], "key": None}
     (refusal,) = [r for r in v2._kit_refusals() if r["name"] == "a kit of version 1 carrying a version-2 envelope"]
     out = _page("restore", kit=ref.apply_kit_edit(v2._text(kit["text"]), refusal["edit"]),
                 public=_registered_public(), passphrase=kit["recovery_passphrase"])
     assert out == {"got": "failed: ENVELOPE_UNSUPPORTED @ restore", "asked": [], "given": [], "armed": 0,
-                   "downloads": 0, "key": None}
+                   "downloads": 0, "tasksAsked": [], "key": None}
 
 
 def test_the_page_still_restores_from_a_kit_of_version_1():
