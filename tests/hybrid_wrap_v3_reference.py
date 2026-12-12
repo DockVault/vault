@@ -20,7 +20,12 @@ What it does not do: expand the 32-byte seed of the hybrid key type into its two
 way to, and the published KEM vectors that fix the expansion are still to be checked (section 15). A key here is
 held as its two halves, the 64-byte ML-KEM-1024 seed ``d || z`` and the P-384 scalar. A wrap depends only on the
 public key, so every byte of a wrap is fixed all the same; but that the 32-byte seed record of a team private-key
-list expands to the vault's hybrid public key (section 8) is not checked here.
+list expands to the vault's hybrid public key (section 8) is not checked here, and the team private-key vectors say
+so ("seed expansion not checked").
+
+What "this build implements" means in the reading order (section 11, step 3) and which ids a skipped record of a
+team private-key list may carry (section 8) are read from the suite registry's file, ``docs/crypto-suites.json``:
+data, not application code.
 
 The names follow the document's sections: the key (2), the header (4), the info (5), body A (6), the plaintexts
 (8), the sizes (9), the writer (10) and the reading order (11).
@@ -28,11 +33,14 @@ The names follow the document's sections: the key (2), the header (4), the info 
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import hmac
+import json
 import re
 import struct
 from dataclasses import dataclass
+from pathlib import Path
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hpke, serialization
@@ -121,11 +129,13 @@ class WrapSuite:
         return HEADER_BYTES + ENC_BYTES + self.max_plaintext + TAG_BYTES
 
 
-# 8. The plaintexts: a 32-byte key; a token of 1 to 6,503 bytes; a team key list of one hybrid record at least,
-# and as many bytes as the ceiling leaves.
+# 8. The plaintexts: a 32-byte key; a token of 1 to 6,503 bytes; a team key list of the classical and the hybrid
+# record at least, and as many bytes as the ceiling leaves.
 MAX_VARIABLE_PLAINTEXT = WRAP_CEILING - HEADER_BYTES - ENC_BYTES - TAG_BYTES
 RECORD_HEAD_BYTES = 2 + 4 + 4
-MIN_KEY_LIST = RECORD_HEAD_BYTES + HYBRID_SEED_BYTES
+CLASSICAL_PKCS8_BYTES = 185         # the one PKCS#8 form of section 8, with the public key and no curve parameters
+MIN_KEY_LIST = 2 * RECORD_HEAD_BYTES + CLASSICAL_PKCS8_BYTES + HYBRID_SEED_BYTES
+UTF8_BOM = b"\xef\xbb\xbf"
 
 WRAPS = {
     "direct": WrapSuite("direct", 0x0204, "dv-wrap-direct-mlkem1024-p384-v3", 0x01, "dv-w3-direct",
@@ -174,10 +184,6 @@ ANSWERS = (WRAP_UNSUPPORTED, WRAP_INVALID, WRAP_FAILED, KEY_MISMATCH)
 STEPS = ("own-key", "version", "purpose", "suite", "header-and-length", "kem-output", "context", "open",
          "plaintext")
 
-# What is no version-3 wrap at all, before any answer: it goes to the reader that reads it today.
-NOT_THE_FAMILY = "not-the-family"
-VERSION_2 = "version-2"
-
 
 class Refused(ValueError):
     """The reader's answer to a version-3 wrap that does not give its plaintext, and the step that gave it."""
@@ -188,13 +194,33 @@ class Refused(ValueError):
         self.step = step
 
 
-class NotVersion3(ValueError):
-    """Bytes that are not a version-3 wrap: shorter than the header or not the magic, or of version 2. Each goes
-    on to the reader that reads it today, unchanged; this format gives it no answer."""
+# ----------------------------------------------------------------------------------------------------------------
+# The suite registry's file, read as data
+# ----------------------------------------------------------------------------------------------------------------
 
-    def __init__(self, route: str):
-        super().__init__(route)
-        self.route = route
+REGISTRY_FILE = Path(__file__).resolve().parents[1] / "docs" / "crypto-suites.json"
+
+
+@functools.cache
+def registry_suites() -> dict:
+    """Every suite the registry lists, by its numeric id: (kind, status)."""
+    suites = json.loads(REGISTRY_FILE.read_text(encoding="utf-8"))["suites"]
+    return {int(s["id"], 16): (s["kind"], s["status"]) for s in suites}
+
+
+def implemented_elsewhere(suite_id: int) -> bool:
+    """A suite this build implements that is none of the five of this document: listed, and not reserved."""
+    listed = registry_suites().get(suite_id)
+    return suite_id not in BY_SUITE and listed is not None and listed[1] != "reserved"
+
+
+def skippable_key_type(suite_id: int) -> bool:
+    """An id a skipped record of a team private-key list may carry: never 0x0000 or 0xffff, and never the id of
+    a suite the registry lists under another kind than ``key``."""
+    if suite_id in (0x0000, 0xFFFF):
+        return False
+    listed = registry_suites().get(suite_id)
+    return listed is None or listed[0] == "key"
 
 
 # ----------------------------------------------------------------------------------------------------------------
@@ -398,6 +424,8 @@ def parse_records(plaintext: bytes, epoch: int) -> list:
             raise ValueError("the records are not in strictly ascending order of key type")
         if generation != epoch:
             raise ValueError("a record's generation is not the wrap's epoch")
+        if suite not in (KEY_SUITE_P384, KEY_SUITE_HYBRID) and not skippable_key_type(suite):
+            raise ValueError("a record names an id that is no key type")
         records.append(KeyRecord(suite, generation, plaintext[at:at + length]))
         at += length
     hybrid = [r for r in records if r.key_suite_id == KEY_SUITE_HYBRID]
@@ -405,6 +433,8 @@ def parse_records(plaintext: bytes, epoch: int) -> list:
         raise ValueError("not exactly one hybrid record")
     if len(hybrid[0].secret) != HYBRID_SEED_BYTES:
         raise ValueError("the hybrid record is not a 32-byte seed")
+    if not any(r.key_suite_id == KEY_SUITE_P384 for r in records):
+        raise ValueError("not exactly one classical record")
     return records
 
 
@@ -413,6 +443,8 @@ def check_plaintext(wrap: WrapSuite, plaintext: bytes, epoch: int) -> None:
     if not wrap.min_plaintext <= len(plaintext) <= wrap.max_plaintext:
         raise ValueError("the plaintext is not of this wrap's size")
     if wrap.kind == "linktoken":
+        if plaintext.startswith(UTF8_BOM):
+            raise ValueError("a token begins with the byte-order mark")
         plaintext.decode("utf-8")
     elif wrap.kind == "teampriv":
         for record in parse_records(plaintext, epoch):
@@ -421,13 +453,25 @@ def check_plaintext(wrap: WrapSuite, plaintext: bytes, epoch: int) -> None:
 
 
 def classical_key(secret: bytes) -> ec.EllipticCurvePrivateKey:
+    """The classical record's key, in the one PKCS#8 form of section 8 and no other: the library also loads a SEC1
+    key and PKCS#8 without the public key or with explicit parameters, so the key is encoded again and compared."""
     try:
         key = serialization.load_der_private_key(secret, password=None)
     except (ValueError, TypeError) as exc:
         raise ValueError("the classical record is not a PKCS#8 key") from exc
     if not isinstance(key, ec.EllipticCurvePrivateKey) or not isinstance(key.curve, ec.SECP384R1):
         raise ValueError("the classical record is not a P-384 key")
+    canonical = key.private_bytes(serialization.Encoding.DER, serialization.PrivateFormat.PKCS8,
+                                  serialization.NoEncryption())
+    if secret != canonical:
+        raise ValueError("the classical record is not in the one PKCS#8 form")
     return key
+
+
+def classical_point(key: ec.EllipticCurvePrivateKey) -> bytes:
+    """The public point of a classical key computed from its scalar, never taken from an embedded public key."""
+    scalar = key.private_numbers().private_value
+    return p384_point(ec.derive_private_key(scalar, ec.SECP384R1()).public_key())
 
 
 # ----------------------------------------------------------------------------------------------------------------
@@ -586,15 +630,14 @@ def open_wrap(kind: str, expected_suite: int, blob: bytes, ctx: Context, key: Hy
     wrap = WRAPS[kind]
     if stored_public_key is not None and stored_public_key != key.public_key:
         raise Refused(KEY_MISMATCH, "own-key", "this key does not give the stored public key")
-    # 1. The family and the version.
+    # 1. The family and the version. A version-3 call site hands nothing to an older reader: bytes without the
+    # magic, or of version 2, in a row of a version-3 suite are refused here.
     if len(blob) < HEADER_BYTES or blob[:4] != MAGIC:
-        raise NotVersion3(NOT_THE_FAMILY)
-    if blob[4] == 2:
-        raise NotVersion3(VERSION_2)
+        raise Refused(WRAP_INVALID, "version", "not a version-3 wrap")
     if blob[4] > VERSION:
         raise Refused(WRAP_UNSUPPORTED, "version", "a later version")
-    if blob[4] < 2:
-        raise Refused(WRAP_INVALID, "version", "a version below 2")
+    if blob[4] != VERSION:
+        raise Refused(WRAP_INVALID, "version", "not version 3")
     # 2. The purpose.
     if blob[5] != wrap.purpose:
         raise Refused(WRAP_INVALID, "purpose", "not the purpose of this call site")
@@ -605,6 +648,8 @@ def open_wrap(kind: str, expected_suite: int, blob: bytes, ctx: Context, key: Hy
     row = BY_SUITE.get(expected_suite)
     if row is not None and row.kind != kind:
         raise Refused(WRAP_INVALID, "suite", "a suite of another kind")
+    if row is None and implemented_elsewhere(expected_suite):
+        raise Refused(WRAP_INVALID, "suite", "a suite this build implements, not a version-3 one of this kind")
     if row is None:
         raise Refused(WRAP_UNSUPPORTED, "suite", "a suite this reference does not implement")
     # 4. The rest of the header, and the length.
@@ -618,11 +663,15 @@ def open_wrap(kind: str, expected_suite: int, blob: bytes, ctx: Context, key: Hy
         check_point(enc[MLKEM1024_CT_BYTES:])
     except ValueError as exc:
         raise Refused(WRAP_INVALID, "kem-output", "the one-time point") from exc
-    # 6. The context.
+    # 6. The context: each value, the shape this wrap binds, and the classical team component a team private-key
+    # list is checked against.
     try:
         info_bytes = info(row, ctx, key.public_key)
+        _writer_checks(row, ctx)
     except (ValueError, TypeError, AttributeError) as exc:
         raise Refused(WRAP_INVALID, "context", "a context value") from exc
+    if kind == "teampriv" and classical_public_key is None:
+        raise Refused(WRAP_INVALID, "context", "no classical team component of this generation")
     # 7. Opening.
     try:
         if second:
@@ -643,11 +692,7 @@ def open_wrap(kind: str, expected_suite: int, blob: bytes, ctx: Context, key: Hy
     return plaintext
 
 
-def _check_pairs(records: list, classical_public_key: bytes | None) -> None:
-    classical = [r for r in records if r.key_suite_id == KEY_SUITE_P384]
-    if classical_public_key is None:
-        return
-    if not classical:
-        raise Refused(WRAP_INVALID, "plaintext", "the vault lists a classical team key and the list has none")
-    if p384_point(classical_key(classical[0].secret).public_key()) != classical_public_key:
+def _check_pairs(records: list, classical_public_key: bytes) -> None:
+    (classical,) = [r for r in records if r.key_suite_id == KEY_SUITE_P384]
+    if classical_point(classical_key(classical.secret)) != classical_public_key:
         raise Refused(WRAP_FAILED, "plaintext", "the classical key is not the listed component's pair")

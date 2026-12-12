@@ -16,7 +16,8 @@
     "KEM output, through ss_pq, ss_t, the shared secret, the key and the base nonce. A key is given",
     "as its two halves, the ML-KEM-1024 seed d || z and the P-384 scalar, each derived from the key's",
     "name; the 32-byte seed of the hybrid key type, and the seed record of a team private-key list,",
-    "are not expanded here."
+    "are not expanded here, so each team private-key case says \"seed expansion not checked\": a",
+    "reader that checks the expansion refuses it until the cases are made from a real team seed."
   ],
   "sources": [
     {
@@ -886,118 +887,8 @@
         "87aa33e5f5eb7c45a53f5026c27dab7568c33e294d252ef45ecdecb1bdb51e14",
         "8d0204ecd6b5992b7830214bf399a1ffa30ad7a44864ee8afa51da38400f67bd",
         "2614f3da4f67"
-      ]
-    },
-    {
-      "name": "team private key, the hybrid seed alone",
-      "kind": "teampriv",
-      "suite": "0x0223",
-      "purpose": 3,
-      "label": "dv-w3-teampriv",
-      "recipient_key": "member",
-      "context": {
-        "subject_type": "vault",
-        "subject_id": "6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b",
-        "recipient_type": "user",
-        "recipient_id": "0d9e8f7a-6b5c-4d3e-9f2a-1b0c9d8e7f6a",
-        "recipient_key_suite": "0x0102",
-        "recipient_generation": 1,
-        "epoch": 3
-      },
-      "records": [
-        {
-          "key_suite_id": "0x0102",
-          "generation": 3,
-          "secret": "e5e0159ba40d0ac466f617d7f83e9e72ca87edc849fbccfd45a35b3577f0dedd"
-        }
       ],
-      "plaintext": [
-        "01020000000300000020e5e0159ba40d0ac466f617d7f83e9e72ca87edc849fb",
-        "ccfd45a35b3577f0dedd"
-      ],
-      "header": "44565a3203030223",
-      "context_bytes": [
-        "000e64762d77332d7465616d70726976000844565a3203030223000101002436",
-        "663163326139652d336234642d346535662d386137622d396330643165326633",
-        "613462000101002430643965386637612d366235632d346433652d396632612d",
-        "3162306339643865376636610002010200040000000100307911aa81325115af",
-        "cfa22d7f8c7976f5a393d4d1d3f300a55c66c3aaa87fcc0891d5f3b711da219a",
-        "80ecbc07426daac3000400000003"
-      ],
-      "context_sha384": [
-        "a3aeac59d91838f6d17cb15871d5321f32ef4ae1f6aa1244f2bf99133adad786",
-        "59a4bc767cbc3a44f418a705d27183fb"
-      ],
-      "info": [
-        "0e64762d77332d7465616d70726976a3aeac59d91838f6d17cb15871d5321f32",
-        "ef4ae1f6aa1244f2bf99133adad78659a4bc767cbc3a44f418a705d27183fb"
-      ],
-      "ss_pq": "09364f7520d77fad7efe99232fcf737293fa948bcbcf6f3c543e6838fde67427",
-      "ss_t": [
-        "f9df473c69773aca862581dc931f0be38c55bc56de4caf6f80bc1ef633f34246",
-        "84299491c3656d4c8b3748cb84bbb657"
-      ],
-      "shared_secret": "7176fd2391c859eb765078d24b4ca2928c107e53fee303b4eb0345599a436e10",
-      "key": "b785cfd4a3301895a95c6f65d83a8b46fe560ed179cc4df2501ccb892b0d3d36",
-      "base_nonce": "9e03a26d85313a0331f93f7b",
-      "wrap_length": 1731,
-      "wrap": [
-        "44565a3203030223462a0f4fd925a9b61d0db237a516acfe173edb66c8c6ad84",
-        "cd52d85ba208b5d4d89a828cc8ed67bcb7414b9feb28592017083429ec1a492f",
-        "f6ad08658fbb3cdfbb65f76fdda6e08e62336f4b384b37cd4bfbbdaf2fa17123",
-        "45e3af69bf5ec261985c6abdc61fbe1b6471a65f0f90f2d44ac40dc7c7fc3ad9",
-        "0ccad7bf5002af2f70c5ffd71ac4377423e17aee62ea25d22746903a9c5346d3",
-        "73a26e2e6e0c2822a17af5812f37698bb6e57e812619534fa8d965f1436eb3ad",
-        "870140c8fa658309d2cf33af38b6ba08711996c3ef0ed48ffe92a392906c9e52",
-        "c636fcea84fa8d6ebae260a6a16a98558d1c1122f4fa44bf0a386ab26702e454",
-        "d8a0b9190cec17479f26c6e3b52578de9970c12746362cee76485f4b8612c643",
-        "491be96a8121059db986e2d589f5b40835e7375c3a1b0fa64a216b28408bfe3c",
-        "dd7faaaffc33fbaa9b0c3690bc05c440b725c6eb390f3cb76eb514ec49b40f98",
-        "25738f2b78441496aabed4c449b7b0bf5bf050271251925a9ec2fd4920fe3fba",
-        "51e4b137951a38d53d59cebc3944e849e019f36769406ddf5661fd69c8551b27",
-        "144b6c0ba3f167db9d387657d4e52d9df3571f80ce4a3132fb533752a592d3b3",
-        "e270a8c48331e0132cbadf995df326d1db9098c89e532b95ae541e8cb9904bae",
-        "3a61ae574baf63793d94bf1c192f50b67f1f58747a2b156d2f4386b965f661d9",
-        "69b4e94e2d57ec17f682d941489a34e4cb42a2a5bdec1d5de9581dfa94203271",
-        "8cb81e8114b6e3aeb62b81a5a9c8b926b9ebbd7c68143c8a6bb32dca9de24e9f",
-        "cedd282c6532a6439e831219d2714b45929cce1b47f2d9e537b0f16c27ac2f13",
-        "a4ba69209d350bc82b0e2100375ab4d31a647f22b769f1ebbd2bd8f440276165",
-        "bf9a1c779205ba4a3e8521ca743c4df8e4681e578c1fb1dc40298815ca4ebeab",
-        "d943b84eacd6946a7ab5c12319afe3ef6b8fc76d26210e2e84ba659019ee4287",
-        "99263d52fb923af800aad529bef1af1cc3b8022900ac68bce587a9c2ac51f1f9",
-        "98f65bb2f62f8207b6d1643ded9fe7b145933f988a43b7c6fcc813d5fcfdc9f0",
-        "1d337647493da147bb444b0a949a8e55ba219f20743595cca48f0ab0e9e3c37d",
-        "0fb0289a294e475352d9ba268e77c8e3015f439ccd2c250823acf8c9f934d322",
-        "9be36ce11ce5292b413a3604809368dee4f205ec31eb1c3ff6ecca4a4d4359fc",
-        "0459e0ed8ab7375b576557c8abef48c555b773f206d296dca4fb854713160beb",
-        "1b24490082b41125c7e9d6f5caaf6cba3d3be359cced04e48808bc883aaa3fe4",
-        "694696ca81cfe8f4e16300703d3b6e677af055106f7d38e4f300c45e98615800",
-        "e85db4b9726684d7076daa28dc54a73936804e84cb94ec6201d4473d76a60604",
-        "ff87fc1b9938a0c4ace98db2e24cff436188ea96ec593d9403d8498885049fb3",
-        "2d9ee79225c2e26614d7cbdc09e23f9ee2dd8ed7f9bb5517bfe575ddbc26a08d",
-        "8c626872fc683a792a1a3839668b13cd2784a883ac2f4c03abffcafcdc753085",
-        "0fbe089e8b74544f6d2e978876e261f2234c965bdbedc4afe5a10ca02053ab2a",
-        "7323d942d903d74bea680ece5fe6114c0faf31c5e32d6b3e10e9b2856b9d943e",
-        "6403a80ae74e90afa00a6c02272fe2f284c63414b006b71b6a5bbc7e8beab7a2",
-        "45d6bb9e580aa32225b0259ec64d4c900fe2f88319f27e1b1ce31e400dac8d3f",
-        "eabd4175e03821f8ebebc3d87742f1e9d054531e3e0b9742d33d6c2cec8048c9",
-        "72b94ae3c5543a3dc8f875553338d5f3d77847c9cabb0f9c12c7dd5e5a4b5e5c",
-        "bd0c0e645c96ffc2676641b4b158e979aa7b488665c750bc606914da63b27e39",
-        "85bd4bb7a6bfd06394c67551dd385d9c2648655b83db5ab77f1c8a19e63d69cf",
-        "adbe186cdd8c7de1d3c09f7c87ffc507ccc0bef71cda32a9da54c8f961617249",
-        "144624d38e8e01b776eb39da75798ef04689540e7c5cb4d169d3ff3527b2906f",
-        "043169ed80774262b5824de3cdee203296c5cecae4a4effa9e615c5538a0811a",
-        "e90acf2975b060537e458f457cda91651e2522c8e575672c0d41c80163385ef3",
-        "708d5c09124228daca65860262d55e16d94c7254509cc0191d5aa36fd365955e",
-        "4bcae526a7e28b6dde436e7fda12185c161738cd345f2ad839efc86ecb043380",
-        "57b299087dee7edbc76b636df4f3b60e13564ae2630cf87766a6790ff76af9f3",
-        "30dc150e5f01317904cdf196f840a648a5ed1fee16a90c5564219b2f26172199",
-        "0be941f85fe518e7b2d47bffc98f90143db038029dc3f8ed7354b6b095970537",
-        "e4f841487301fce252679f744eea152ded7190ddb09c9e682544cfd01ba00de2",
-        "4ef82a9e5d598949362a96f0038edf338db4d89d0e33bbdfccb5e36b12c20f63",
-        "0e210ceddbb3c0ab31e929f56dfe26ac346567f59f21d0317b61474200dea258",
-        "c2e4db"
-      ]
+      "seed_expansion": "not checked"
     },
     {
       "name": "team private key, with a key type this reader does not implement",
@@ -1139,7 +1030,8 @@
         "581315afed4593dd62d76ac300cbc16df2669a03e6679ca88fbaac9c3b00f0ba",
         "5a3889cc28ac72de6f654c387cff1481272496d33cfdd896fe9885912e2155bd",
         "061326e166a620d3d14c57799521f37ec4a0f0e0e25128378758ab73137df260"
-      ]
+      ],
+      "seed_expansion": "not checked"
     },
     {
       "name": "name-index key",

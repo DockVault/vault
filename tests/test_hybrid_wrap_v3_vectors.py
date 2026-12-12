@@ -112,8 +112,6 @@ def _outcome(call, *, second: bool) -> tuple:
         ref.open_wrap(kind, expected, blob, ctx, key, second=second, **kw)
     except ref.Refused as refused:
         return refused.answer, refused.step
-    except ref.NotVersion3 as other:
-        return "route", other.route
     return ("opened",)
 
 
@@ -226,7 +224,10 @@ def test_every_key_comes_from_its_name():
 
 @pytest.mark.parametrize("case", _cases(), ids=lambda c: c["name"])
 def test_every_case_names_its_wrap_as_the_reference_does(case):
-    assert set(case) - {"records", "classical_key"} == CASE_FIELDS
+    assert set(case) - {"records", "classical_key", "seed_expansion"} == CASE_FIELDS
+    # The seed record of a team private-key list is not expanded here, and the case says so (section 15).
+    assert case.get("seed_expansion") == ("not checked" if case["kind"] == "teampriv" else None)
+    assert ("classical_key" in case) == (case["kind"] == "teampriv")
     wrap = ref.WRAPS[case["kind"]]
     assert (int(case["suite"], 16), case["purpose"], case["label"]) == (wrap.suite_id, wrap.purpose, wrap.label)
     assert case["recipient_key"] in _keys()
@@ -307,7 +308,12 @@ def test_the_vectors_cover_what_the_document_promises():
     links = [_bytes(c["plaintext"]) for c in cases if c["kind"] == "linktoken"]
     assert any(not t.isascii() for t in links) and min(len(t) for t in links) == 1
     lists = {tuple(r["key_suite_id"] for r in c["records"]) for c in cases if c["kind"] == "teampriv"}
-    assert lists == {("0x0101", "0x0102"), ("0x0102",), ("0x0101", "0x0102", "0x0106")}
+    assert lists == {("0x0101", "0x0102"), ("0x0101", "0x0102", "0x0106")}
+    for case in cases:
+        for record in case.get("records", ()):
+            if record["key_suite_id"] == "0x0101":
+                secret = _bytes(record["secret"])
+                assert len(secret) == ref.CLASSICAL_PKCS8_BYTES and ref.classical_key(secret)
     assert min(len(_bytes(c["plaintext"])) for c in cases if c["kind"] == "teampriv") == ref.MIN_KEY_LIST
     # A team data-key wrap binds both axes: its epoch, and the team generation as its recipient's generation.
     (team,) = [c for c in cases if c["kind"] == "team"]
@@ -324,12 +330,60 @@ def test_ids_in_another_case_are_lowered_before_they_are_encoded():
     assert ref.open_wrap("direct", 0x0204, _bytes(case["wrap"]), upper, key) == _bytes(case["plaintext"])
 
 
-def test_a_team_private_key_list_opens_whether_or_not_the_vault_lists_a_classical_key():
-    case = _case("team private key, with the classical key")
-    assert _open(case, classical_public_key=None) == _bytes(case["plaintext"])
+def test_a_team_private_key_list_is_always_checked_against_the_classical_component():
+    """Every generation with a hybrid team key has its classical key (section 3.2): a call site served no classical
+    component refuses before opening, and a list is always held to that component's pair."""
+    for name in ("team private key, with the classical key",
+                 "team private key, with a key type this reader does not implement"):
+        case = _case(name)
+        for second in (False, True):
+            with pytest.raises(ref.Refused) as refused:
+                _open(case, classical_public_key=None, second=second)
+            assert (refused.value.answer, refused.value.step) == (ref.WRAP_INVALID, "context")
+            with pytest.raises(ref.Refused) as refused:
+                _open(case, classical_public_key=_classical("not the team"), second=second)
+            assert (refused.value.answer, refused.value.step) == (ref.WRAP_FAILED, "plaintext")
     later = _case("team private key, with a key type this reader does not implement")
     records = ref.parse_records(_open(later), later["context"]["epoch"])
     assert [r.key_suite_id for r in records] == [0x0101, 0x0102, 0x0106]
+
+
+def test_the_classical_record_has_one_encoding_and_its_pair_comes_from_the_scalar():
+    scalar = ref.named_p384_scalar("team classical")
+    key = ref.p384_private(scalar)
+    canonical = ref.p384_pkcs8(scalar)
+    assert len(canonical) == ref.CLASSICAL_PKCS8_BYTES and ref.classical_key(canonical)
+    sec1 = key.private_bytes(serialization.Encoding.DER, serialization.PrivateFormat.TraditionalOpenSSL,
+                             serialization.NoEncryption())
+    # The library loads the SEC1 form; the reference does not take it.
+    assert serialization.load_der_private_key(sec1, None)
+    with pytest.raises(ValueError, match="one PKCS#8 form"):
+        ref.classical_key(sec1)
+    assert ref.classical_point(key) == ref.p384_point(key.public_key()) == _classical("team classical")
+
+    class EmbeddedPointOfAnother:
+        """A key whose public point is not its scalar's, as a library that trusted an embedded point would load."""
+
+        def private_numbers(self):
+            return key.private_numbers()
+
+        def public_key(self):
+            return ref.p384_private(ref.named_p384_scalar("not the team")).public_key()
+
+    assert ref.classical_point(EmbeddedPointOfAnother()) == _classical("team classical")
+
+
+def test_the_reference_reads_what_this_build_implements_from_the_registry():
+    """Step 3: a suite this build implements that is no version-3 suite of the kind is never WRAP_UNSUPPORTED;
+    section 8: a skipped record's id is unlisted or a key's."""
+    implemented = {int(s.id, 16) for s in REGISTRY.suites if s.status != "reserved"}
+    for suite_id, (kind, status) in ref.registry_suites().items():
+        assert ref.implemented_elsewhere(suite_id) == (suite_id in implemented and suite_id not in ref.BY_SUITE)
+        assert ref.skippable_key_type(suite_id) == (kind == "key"), f"0x{suite_id:04x}"
+    assert len(ref.registry_suites()) == len(REGISTRY.suites)
+    assert ref.implemented_elsewhere(0x0203) and not ref.implemented_elsewhere(0x0204)
+    assert not ref.implemented_elsewhere(0x0205) and ref.skippable_key_type(0x01f0)
+    assert not ref.skippable_key_type(0x0000) and not ref.skippable_key_type(0xFFFF)
 
 
 # --------------------------------------------------------------------------------------------------------------
@@ -404,7 +458,10 @@ def test_the_writer_refuses_what_the_format_does_not_allow():
         ("linktoken", _ctx(_case("note link token")), b""),
         ("linktoken", _ctx(_case("note link token")), b"x" * (ref.MAX_VARIABLE_PLAINTEXT + 1)),
         ("linktoken", _ctx(_case("note link token")), b"\xff"),
-        ("teampriv", _ctx(_case("team private key, the hybrid seed alone")), b"\x00" * 42),
+        ("teampriv", _ctx(_case("team private key, with the classical key")), b"\x00" * 42),
+        ("teampriv", _ctx(_case("team private key, with the classical key")),
+         ref.encode_records([ref.KeyRecord(0x0102, 3, b"s" * 32)])),
+        ("linktoken", _ctx(_case("note link token")), ref.UTF8_BOM + b"x"),
         ("direct", _ctx(_case("direct"), recipient_key_suite=ref.KEY_SUITE_P384), good),
         ("direct", _ctx(_case("direct"), recipient_type="team"), good),
         ("direct", _ctx(_case("direct"), subject_type="note-link"), good),
@@ -448,15 +505,18 @@ def test_the_size_bounds_hold_at_both_ends():
     assert ref.open_wrap("linktoken", 0x0242, top, link, owner) == b"t" * ref.MAX_VARIABLE_PLAINTEXT
     refused = _outcome(("linktoken", 0x0242, top + b"\x00", link, owner, {}), second=False)
     assert refused == (ref.WRAP_INVALID, "header-and-length")
-    member, team_priv = _keys()["member"], _ctx(_case("team private key, the hybrid seed alone"))
-    seed = _bytes(_case("team private key, the hybrid seed alone")["records"][0]["secret"])
+    case = _case("team private key, with the classical key")
+    member, team_priv = _keys()["member"], _ctx(case)
+    held = {int(r["key_suite_id"], 16): _bytes(r["secret"]) for r in case["records"]}
     rest = ref.MAX_VARIABLE_PLAINTEXT - ref.MIN_KEY_LIST - 2 * ref.RECORD_HEAD_BYTES - ref.MAX_SECRET
-    largest = ref.encode_records([ref.KeyRecord(0x0102, 3, seed), ref.KeyRecord(0x0105, 3, b"a" * rest),
+    largest = ref.encode_records([ref.KeyRecord(0x0101, 3, held[0x0101]), ref.KeyRecord(0x0102, 3, held[0x0102]),
+                                  ref.KeyRecord(0x0105, 3, b"a" * rest),
                                   ref.KeyRecord(0x0106, 3, b"b" * ref.MAX_SECRET)])
-    assert len(largest) == ref.MAX_VARIABLE_PLAINTEXT == 6503
+    assert len(largest) == ref.MAX_VARIABLE_PLAINTEXT == 6503 and ref.MIN_KEY_LIST == 237
     blob = ref.seal("teampriv", member.public_key, team_priv, largest)
     assert len(blob) == ref.WRAP_CEILING
-    assert ref.open_wrap("teampriv", 0x0223, blob, team_priv, member) == largest
+    assert ref.open_wrap("teampriv", 0x0223, blob, team_priv, member,
+                         classical_public_key=_classical("team classical")) == largest
     with pytest.raises(ValueError):
         ref.seal("teampriv", member.public_key, team_priv, largest + b"\x00")
     for case in _cases():
@@ -472,8 +532,8 @@ def _fields_of(blob: bytes) -> dict:
     one = ref.HEADER_BYTES + ref.MLKEM1024_CT_BYTES
     sealed = ref.HEADER_BYTES + ref.ENC_BYTES
     return {
-        "magic": (range(4), ("route", ref.NOT_THE_FAMILY)),
-        "version": (range(4, 5), ("route", ref.VERSION_2)),
+        "magic": (range(4), (ref.WRAP_INVALID, "version")),
+        "version": (range(4, 5), (ref.WRAP_INVALID, "version")),
         "purpose": (range(5, 6), (ref.WRAP_INVALID, "purpose")),
         "suite": (range(6, 8), (ref.WRAP_INVALID, "suite")),
         "ML-KEM ciphertext": (range(8, one), (ref.WRAP_FAILED, "open")),
@@ -579,8 +639,7 @@ def _refusal_call(refusal: dict) -> tuple:
 
 @pytest.mark.parametrize("refusal", _refusals(), ids=lambda r: r["name"])
 def test_every_refusal_vector_answers_as_given(refusal):
-    want = ("route", refusal["route"]) if "route" in refusal else (refusal["answer"], refusal["step"])
-    assert ("route" in refusal) != ("answer" in refusal)
+    want = (refusal["answer"], refusal["step"])
     call = _refusal_call(refusal)
     assert _outcome(call, second=False) == want
     assert _outcome(call, second=True) == want
@@ -599,11 +658,11 @@ def test_every_wrap_of_a_refusal_is_a_seal_of_its_plaintext(refusal):
     assert refusal["step"] == "plaintext"
 
 
-def test_the_refusal_vectors_reach_every_step_every_answer_and_every_route():
+def test_the_refusal_vectors_reach_every_step_and_every_answer():
     refusals = _refusals()
-    assert {r["step"] for r in refusals if "step" in r} == set(ref.STEPS)
-    assert {r["answer"] for r in refusals if "answer" in r} == set(ref.ANSWERS)
-    assert {r["route"] for r in refusals if "route" in r} == {ref.NOT_THE_FAMILY, ref.VERSION_2}
+    assert all("route" not in r and {"answer", "step"} <= set(r) for r in refusals)
+    assert {r["step"] for r in refusals} == set(ref.STEPS)
+    assert {r["answer"] for r in refusals} == set(ref.ANSWERS)
     assert len({r["name"] for r in refusals}) == len(refusals)
     assert {r["case"] for r in refusals} <= {c["name"] for c in _cases()}
 
