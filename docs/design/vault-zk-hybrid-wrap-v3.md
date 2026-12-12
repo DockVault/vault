@@ -396,11 +396,17 @@ The rules for the list:
 **The classical record has one encoding.** It is the DER PKCS#8 `PrivateKeyInfo` (RFC 5958) of version
 0 with the algorithm `id-ecPublicKey` and the named curve `secp384r1`, holding an `ECPrivateKey` (RFC
 5915) of version 1 with the 48-byte private key, no `parameters` field and the `publicKey` field: 185
-bytes, the form pyca's PKCS#8 export and WebCrypto's `exportKey('pkcs8')` both give. The reader imports
-the key, encodes it again in that form and compares the bytes: any other encoding (a SEC1
-`ECPrivateKey` on its own, PKCS#8 without the public key or with explicit curve parameters) is
-malformed. The pair it checks is computed from the private scalar, never taken from the embedded public
-key.
+bytes. The reader imports the key, encodes it again in that form and compares the bytes: any other
+encoding (a SEC1 `ECPrivateKey` on its own, PKCS#8 without the public key or with explicit curve
+parameters) is malformed, whatever the writer's library exported. The pair it checks is computed from
+the private scalar, never taken from the embedded public key.
+
+The form is checked when the record is read; the reader does not rely on what an exporter gives. What
+was checked: pyca's PKCS#8 export gives this form, and so does `exportKey('pkcs8')` for a P-384 key that
+WebCrypto generated, in Node 22.23.4 and in Chromium 151 (25 ECDH and 25 ECDSA keys in each). For a key
+imported from PKCS#8 without the public key, Chromium exports this form and Node exports the key as it
+was imported, 80 bytes, which the reader refuses. Firefox and Safari were not run. So a writer encodes
+the record in this form itself, or checks its export against it, before it seals.
 
 With both records the list is 237 bytes at least and the wrap 1,926 bytes at least. The classical
 record is there so that a member who holds the hybrid team key also holds the generation's classical

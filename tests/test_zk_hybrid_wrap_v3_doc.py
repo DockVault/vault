@@ -291,3 +291,16 @@ def test_the_team_key_list_bounds_hold_the_hybrid_and_the_classical_record():
     assert "exactly one record of `dv-key-p384` (`0x0101`)" in flat
     assert "the `publicKey` field: 185 bytes" in flat
     assert f"the list is {plain_low} bytes at least" in flat
+
+
+def test_the_classical_form_is_checked_at_read_and_says_which_exporters_were_run():
+    """The reader requires the one PKCS#8 form whatever an exporter gives, and the document claims no exporter it
+    did not run: Node and Chromium were, and Node keeps a key imported without its public key as it came."""
+    flat = _flat(_section("## 8. Plaintexts"))
+    assert "is malformed, whatever the writer's library exported" in flat
+    assert "The form is checked when the record is read; the reader does not rely on what an exporter gives." in flat
+    assert "in Node 22.23.4 and in Chromium 151" in flat
+    assert "Node exports the key as it was imported, 80 bytes, which the reader refuses" in flat
+    assert "Firefox and Safari were not run." in flat
+    assert "a writer encodes the record in this form itself, or checks its export against it, before it seals" in flat
+    assert "both give" not in flat
