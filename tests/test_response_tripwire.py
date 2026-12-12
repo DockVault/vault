@@ -616,6 +616,11 @@ def test_the_fault_alert_is_a_warning_of_its_own_that_names_the_stage_and_the_er
     assert (alert.event_type, alert.severity) == (rt.FAULT_EVENT, "warning")
     assert alert.details["stage"] == "read" and alert.details["error"] == "MemoryError"
     assert "unread" in alert.message
+    # Each of its details is classified as what it holds: a fixed stage name, an error's type and a count.
+    from app.core import audit_privacy as ap
+    assert {key: ap.kind_of(key) for key in alert.details} == {
+        "detector": ap.IDENTIFIER, "stage": ap.IDENTIFIER, "error": ap.ERROR, "faults": ap.COUNT}
+    assert isinstance(alert.details["faults"], int) and alert.details["stage"] in rt._STAGE_WORDS
 
 
 # --------------------------------------------------------------------------- the switch
