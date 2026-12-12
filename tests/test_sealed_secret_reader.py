@@ -227,7 +227,9 @@ def test_every_refusal_vector_answers_as_the_document_says(monkeypatch, reader, 
     (held,) = REFUSALS["held_key_versions"].values()
     _hold(monkeypatch, held)
     text, purpose = _text(case), SecretPurpose(case["purpose"])
-    if case["outcome"] == "other":
+    # This build carries no retirement marker (section 11.1 of the document): no purpose is retired, so a vector
+    # read under a marker is answered as if none were, by the older steps.
+    if case["outcome"] == "other" or "retired" in case:
         assert not security.is_sealed_secret(text)
         try:
             expected = Fernet(held.encode()).decrypt(text.encode("ascii")).decode("utf-8")

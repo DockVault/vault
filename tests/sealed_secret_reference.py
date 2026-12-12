@@ -73,6 +73,8 @@ STEPS = (
     "text",
 )
 UNSUPPORTED_STEPS = ("format-version", "key-version")
+# 8, step 3 and 11.1: a value that is not of this family, for a purpose whose older readings are retired.
+RETIRED_STEP = "retired"
 
 # Only ASCII digits: Python's \d would also match the digits of other scripts.
 _FAMILY = re.compile(r"dvss([0-9]+):")
@@ -197,6 +199,20 @@ def classify(value) -> str:
     """Whether a stored value is of this family (so the reader reads it as this format, whatever happens) or
     something else (a Fernet token, or a legacy plaintext value, which the reader leaves to the older steps)."""
     return THIS_FORMAT if isinstance(value, str) and _FAMILY.match(value) else OTHER
+
+
+def older_reading(purpose: str, value, retired=()) -> None:
+    """Step 3 of the reading order, for a value that is not of this family: raises Invalid at the step
+    ``retired`` when ``purpose`` is among the ``retired`` purposes of the deployment's marker (section 11.1), and
+    otherwise returns, leaving the value to the older steps (a Fernet token, then legacy plaintext). An empty
+    value is answered by step 1 and never reaches this step; a value of this family is read by ``open_sealed``."""
+    _purpose(purpose)
+    for name in retired:
+        _purpose(name)
+    if not isinstance(value, str) or not value or classify(value) != OTHER:
+        raise ValueError("step 3 reads only a non-empty value that is not of this format")
+    if purpose in retired:
+        raise Invalid(RETIRED_STEP, "the older readings of this purpose are retired")
 
 
 def open_sealed(keys: dict, purpose: str, value: str) -> str:

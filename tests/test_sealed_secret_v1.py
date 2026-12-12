@@ -246,9 +246,23 @@ def test_the_reference_refuses_to_write_what_the_format_does_not_allow():
 def test_every_refusal_vector_answers_as_given(case):
     held = _held(_refusals())
     text = _text(case)
+    if "retired" in case:
+        # Read by a reader whose retirement marker holds these purposes (section 11.1).
+        assert ref.classify(text) == ref.OTHER and case["retired"] == sorted(set(case["retired"]))
+        if case["outcome"] == "other":
+            assert "step" not in case and case["purpose"] not in case["retired"]
+            assert ref.older_reading(case["purpose"], text, case["retired"]) is None
+            return
+        with pytest.raises(ref.Invalid) as refused:
+            ref.older_reading(case["purpose"], text, case["retired"])
+        assert case["outcome"] == "invalid" and refused.value.step == case["step"] == ref.RETIRED_STEP
+        # The same value is left to the older steps when no purpose is retired.
+        assert ref.older_reading(case["purpose"], text) is None
+        return
     if case["outcome"] == "other":
         assert ref.classify(text) == ref.OTHER
         assert "step" not in case
+        assert text and ref.older_reading(case["purpose"], text) is None
         return
     assert ref.classify(text) == ref.THIS_FORMAT
     expected = ref.Unsupported if case["outcome"] == "unsupported" else ref.Invalid
@@ -261,7 +275,12 @@ def test_every_refusal_vector_answers_as_given(case):
 
 def test_the_refusal_vectors_reach_every_step_and_every_answer():
     cases = _refusals()["cases"]
-    assert {c["step"] for c in cases if "step" in c} == set(ref.STEPS)
+    assert {c["step"] for c in cases if "step" in c} == {*ref.STEPS, ref.RETIRED_STEP}
+    retired = [c for c in cases if "retired" in c]
+    assert {(c["outcome"], ref.classify(_text(c))) for c in retired} == {("invalid", ref.OTHER), ("other", ref.OTHER)}
+    by_name = {c["name"]: _text(c) for c in cases}
+    refused = {_text(c) for c in retired if c["outcome"] == "invalid"}
+    assert refused == {by_name["a Fernet token under the same deployment key"], by_name["legacy plaintext"]}
     assert {c["outcome"] for c in cases} == {"unsupported", "invalid", "other"}
     assert [int(v) for v in _refusals()["held_key_versions"]] == [1]
 
@@ -272,6 +291,20 @@ def test_a_value_held_under_another_key_version_opens_once_that_key_is_held():
     (case,) = [c for c in _cases() if c.get("sealed") == refused["text"]]
     keys = {**_held(_refusals()), case["key_version"]: case["deployment_key"]}
     assert ref.open_sealed(keys, case["purpose"], refused["text"]) == case["plaintext"]
+
+
+def test_a_retired_purpose_still_opens_its_values_of_this_format():
+    """Retiring a purpose's older readings touches only values that are not of this family: step 3 is never asked
+    for a value of this format, and that value opens as before."""
+    case = _cases()[0]
+    keys = {case["key_version"]: case["deployment_key"]}
+    with pytest.raises(ValueError):
+        ref.older_reading(case["purpose"], case["sealed"], [case["purpose"]])
+    with pytest.raises(ValueError):
+        ref.older_reading(case["purpose"], "", [case["purpose"]])
+    with pytest.raises(ValueError):
+        ref.older_reading(case["purpose"], "legacy", ["smtp-password"])
+    assert ref.open_sealed(keys, case["purpose"], case["sealed"]) == case["plaintext"]
 
 
 def test_a_changed_byte_anywhere_in_the_body_does_not_open():
@@ -400,6 +433,9 @@ def test_the_documents_reading_steps_are_the_references_in_order():
     assert [s for s, answer in steps if answer == "unsupported"] == list(ref.UNSUPPORTED_STEPS)
     assert "begins with the four characters `dvss`, then one or more ASCII digits, then a colon" in \
         " ".join(reading.split())
+    third = re.search(r"^3\. \*\*Retired older readings\.\*\* (.*?)^4\. ", reading, re.M | re.S).group(1)
+    assert f"**invalid**, with the step `{ref.RETIRED_STEP}`" in " ".join(third.split())
+    assert re.search(r"^4\. \*\*A Fernet token\*\*", reading, re.M)
 
 
 def test_the_documents_purposes_are_the_references():
