@@ -3,7 +3,7 @@
 The card lists the three decoys and never shows a value: neither the page nor any answer the browser receives holds
 one, in any encoding the response filter looks for. Rotating the database's decoy asks for confirmation, then for the
 password, and the card then shows the new epoch with the earlier ones still looked for. A rotation that would make a
-fifth epoch looked for is refused after the password, and the card says why and stays as it was.
+fifth epoch looked for is refused before the password is asked for, and the card says why and stays as it was.
 
 The rotations change the stack's decoy for its grace period (90 days): on a stack whose decoy is already looked for at
 four epochs only the refusal can be shown, so the test needs a stack where it is not.
@@ -49,12 +49,15 @@ def _cells(page: Page):
     return row, epoch, armed
 
 
-def _rotate(page: Page, password: str):
+def _rotate(page: Page, password):
+    """Rotate the database's decoy; ``password`` None: the server refuses before it asks for the password."""
     row = page.locator("#decoys-list tbody tr").filter(has_text=ROW)
     row.locator("button", has_text="Rotate").click()
     expect(page.locator("#confirm-modal")).to_have_class(re.compile(r"\bactive\b"), timeout=10000)
     expect(page.locator("#confirm-modal-message")).to_contain_text("Start epoch")
     page.click("#confirm-modal-confirm-btn")
+    if password is None:
+        return
     # The server asks for the password before it rotates anything.
     expect(page.locator("#stepup-modal.active")).to_be_visible(timeout=10000)
     expect(page.locator("#stepup-modal-body")).to_contain_text("assword")
@@ -102,10 +105,12 @@ def test_the_decoys_card_lists_rotates_after_the_password_and_refuses_a_fifth_ep
         expect(row.locator("td").nth(2)).to_have_text(str(epoch), timeout=15000)
     expect(row.locator("td").nth(3)).to_have_text(", ".join(str(e) for e in range(epoch, epoch - MOST, -1)))
 
-    # The next would make a fifth epoch looked for: refused after the password, saying when the oldest ends.
-    _rotate(page, password)
+    # The next would make a fifth epoch looked for: refused before the password is asked for, saying when the
+    # oldest ends.
+    _rotate(page, None)
     refusal = page.locator("#toast-container .toast-error").filter(has_text=f"already looked for at {MOST} epochs")
     expect(refusal).to_have_count(1, timeout=15000)
+    expect(page.locator("#stepup-modal.active")).to_have_count(0)
     expect(refusal).to_contain_text(f"epoch {epoch - MOST + 1}")
     expect(refusal).to_contain_text("can be rotated again after that")
     expect(row.locator("td").nth(2)).to_have_text(str(epoch))
