@@ -609,6 +609,20 @@ def test_every_table_the_data_inventory_lists_has_an_erase_handler_or_a_reason()
     assert tables - set(pe.COVERAGE) == set()
 
 
+def test_detections_marked_expected_are_not_said_to_be_erased_beyond_the_makers_account():
+    """An entry goes with its maker's account; another person's id or address in its match, or their name in its
+    reason, waits for the pruner. Both the coverage and the inventory's row say so, with the bound the code has."""
+    from app.core import tripwire_expected as te
+    bound = te.MAX_DAYS + te.PRUNE_AFTER_DAYS
+    what = pe.COVERAGE["tripwire_expected"]
+    assert what != pe.DELETED and f"at most {bound} days after it was made" in what
+    row = next(line for line in (ROOT / "docs" / "data-inventory.md").read_text(encoding="utf-8").splitlines()
+               if line.startswith("| `tripwire_expected`"))
+    erase = row.rstrip(" |").rsplit("|", 1)[1]
+    assert "deleted with the account of the administrator who made it" in erase
+    assert "does not change it" in erase and f"at most {bound} days after it was made" in erase
+
+
 def test_the_data_inventory_describes_the_built_in_erase():
     text_ = (ROOT / "docs" / "data-inventory.md").read_text(encoding="utf-8")
     section = text_[text_.index("## Erasing a person"):text_.index("## Retention settings")]
