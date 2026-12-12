@@ -24,6 +24,7 @@ import importlib.util
 import inspect
 import logging
 import os
+import stat
 import textwrap
 import time
 from contextlib import contextmanager
@@ -383,6 +384,43 @@ def test_a_link_in_the_files_place_is_never_written_through(tmp_path, monkeypatc
     assert os.path.islink(link) and outside.read_bytes() == FROZEN_FILE
     assert D.file_status(tmp_path / "volume") == D.ABSENT
     assert FROZEN["storage-file"] not in capsys.readouterr().err
+
+
+def test_a_pipe_put_in_the_files_place_after_it_was_looked_at_never_holds_the_start(tmp_path, monkeypatch, capsys):
+    """Between the look at the name and its opening, a regular file can be swapped for a pipe: the open does not wait
+    for a writer (the start would hang), and what was opened is read only when it is the file looked at."""
+    if not hasattr(os, "mkfifo"):
+        pytest.skip("no named pipes here")
+    import threading
+    monkeypatch.setenv("ENCRYPTION_KEY", SECRET)
+    path = tmp_path / D.FILE_NAME
+    os.mkfifo(path)
+    real_lstat = os.lstat
+    size = len(FROZEN_FILE)
+
+    def as_it_was(name, *args, **kwargs):
+        # What the look found before the swap: a regular file of the decoy's size.
+        if str(name) == str(path):
+            looked = real_lstat(name)
+            return os.stat_result((stat.S_IFREG | 0o600, looked.st_ino, looked.st_dev, 1, 0, 0, size, 0, 0, 0))
+        return real_lstat(name, *args, **kwargs)
+
+    monkeypatch.setattr(EP.os, "lstat", as_it_was)
+    done = threading.Event()
+    worker = threading.Thread(target=lambda: (EP._plant_decoy_file(str(tmp_path)), done.set()), daemon=True)
+    worker.start()
+    try:
+        assert done.wait(10), "the start waited on a pipe"
+    finally:
+        if not done.is_set():
+            # Let the stuck open go, so no thread is left behind.
+            fd = os.open(path, os.O_WRONLY | os.O_NONBLOCK)
+            os.close(fd)
+            worker.join(10)
+    monkeypatch.setattr(EP.os, "lstat", real_lstat)
+    assert stat.S_ISFIFO(os.lstat(path).st_mode)                # left as it is
+    err = capsys.readouterr().err
+    assert "name is taken by something else" in err and FROZEN["storage-file"] not in err
 
 
 def test_a_write_that_fails_leaves_no_temporary_file_and_no_value_in_the_error_output(tmp_path, monkeypatch, capsys):

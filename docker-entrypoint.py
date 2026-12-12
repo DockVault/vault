@@ -147,8 +147,15 @@ def _plant_decoy_file(directory, owner=None):
                 sys.stderr.write("[entrypoint] the decoy file's name is taken by something else; left as it is\n")
                 return
             if st.st_size == len(data):
-                fd = os.open(path, os.O_RDONLY | _NO_LINK_BINARY)
+                # Opened without waiting (a pipe put in its place since the look above would hold the start), and
+                # read only when it is still the regular file looked at.
+                fd = os.open(path, os.O_RDONLY | _NO_LINK_BINARY | getattr(os, "O_NONBLOCK", 0))
                 try:
+                    now = os.fstat(fd)
+                    if not stat.S_ISREG(now.st_mode) or (now.st_dev, now.st_ino) != (st.st_dev, st.st_ino):
+                        sys.stderr.write("[entrypoint] the decoy file's name is taken by something else; left as it "
+                                         "is\n")
+                        return
                     same = os.read(fd, len(data) + 1) == data
                 finally:
                     os.close(fd)
