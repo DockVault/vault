@@ -76,11 +76,11 @@ group above it can give browsers the classical group.
 prints an `HTTPS key exchange:` line. Inside the container, a client on the image's own OpenSSL with its default
 groups (`X25519MLKEM768` first, classical groups too, as browsers ask) connects to the vault's own HTTPS port and
 reads the group the vault chooses, so this host's OpenSSL plays no part. The line is green only when that group is
-`X25519MLKEM768`; otherwise it names the classical group the vault chose and what can cause it: an image whose
-OpenSSL is older than 3.5, or something given to the deployment that narrows the groups, such as an OpenSSL
-configuration file. It checks the vault, never the proxy: where the vault serves plain HTTP behind a proxy, the line
-says so, and that the proxy decides. To check the address people use (the proxy's), run OpenSSL 3.5 or later from
-any machine:
+a post-quantum hybrid group, `X25519MLKEM768` by default; otherwise it names the classical group the vault chose
+and what can cause it: an image whose OpenSSL is older than 3.5, or something given to the deployment that narrows
+the groups, such as an OpenSSL configuration file. It checks the vault, never the proxy: where the vault serves
+plain HTTP behind a proxy, the line says so, and that the proxy decides. To check the address people use (the
+proxy's), run OpenSSL 3.5 or later from any machine:
 
 ```bash
 openssl s_client -connect vault.example.com:443 -groups X25519MLKEM768 </dev/null

@@ -1163,8 +1163,8 @@ To check:
 - `python dockvault.py status` asks the running web container which group a default client negotiates, and
   prints it on its `HTTPS key exchange:` line. The client is the image's own OpenSSL with its default groups
   (`X25519MLKEM768` first, as current browsers offer it), so this host's OpenSSL plays no part. The line is
-  green when the vault chooses X25519MLKEM768, the hybrid. Where the vault serves plain HTTP behind a proxy,
-  the line says so: the proxy decides, and the next check is the one for it.
+  green when the vault chooses a post-quantum hybrid group, X25519MLKEM768 by default. Where the vault serves
+  plain HTTP behind a proxy, the line says so: the proxy decides, and the next check is the one for it.
 - From any machine with OpenSSL 3.5 or later, against the vault or the proxy in front of it:
 
   ```bash

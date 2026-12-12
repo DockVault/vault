@@ -526,9 +526,20 @@ def test_the_guide_and_the_readme_describe_the_line_status_prints():
                                                                  client_openssl="OpenSSL 3.3.2"))
     for answer in answers:
         assert dv.describe_web_tls(answer)[0][0].startswith("HTTPS key exchange: "), answer
-    # Green only when the vault chooses the hybrid; otherwise the classical group and what can cause it.
-    assert "The line is green only when that group is `X25519MLKEM768`" in section
+    # Green only when the vault chooses a hybrid group, and any of the probe's hybrid groups counts, not only the
+    # default one; otherwise the classical group and what can cause it.
+    assert "The line is green only when that group is a post-quantum hybrid group, `X25519MLKEM768` by default" \
+        in section
+    assert "green when the vault chooses a post-quantum hybrid group, X25519MLKEM768 by default" in readme
     assert [dv.describe_web_tls(a)[0][1] == "green" for a in answers] == [False] * 4 + [True, False, False]
+    from app.core import tls_probe
+    hybrids = sorted(tls_probe.GROUP_NAMES[g] for g in tls_probe.HYBRID_GROUPS)
+    assert "SecP384r1MLKEM1024" in hybrids and "X25519MLKEM768" in hybrids, hybrids
+    for name in hybrids:
+        assert dv.describe_web_tls(dict(hybrid, group=name))[0][1] == "green", name
+    for text in (section, readme):
+        assert "green only when that group is `X25519MLKEM768`" not in text
+        assert "green when the vault chooses X25519MLKEM768," not in text
     assert "an image whose OpenSSL is older than 3.5, or something given to the deployment that narrows the groups" \
         in section
     classical = " ".join(t for t, _c in dv.describe_web_tls(dict(hybrid, group="x25519", hybrid=False)))
