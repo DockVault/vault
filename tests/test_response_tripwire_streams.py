@@ -19,8 +19,10 @@ import asyncio
 import base64
 import contextvars
 import hashlib
+import io
 import json
 import re
+import sys
 import threading
 import time
 import uuid
@@ -963,7 +965,7 @@ BOUND = 0.1
 # How long the slow alert path takes to send one detection.
 SLOW = 5.0
 SEEN = contextvars.ContextVar("seen_by_the_report", default=None)
-IN_STREAM = rt.IN_STREAM
+IN_STREAM, IN_FRAME = rt.IN_STREAM, rt.IN_FRAME
 
 
 @pytest.fixture
@@ -1086,6 +1088,21 @@ def test_the_report_carries_the_requests_context_to_the_reporting_thread(reporti
     assert [seen for _thread, seen in reporting.sent_on] == ["the request"] and SEEN.get() is None
 
 
+def _filter_lines(text):
+    """The filter's own lines on the error output, as records."""
+    out = []
+    for line in text.splitlines():
+        if line.startswith(tripwire.LINE_PREFIX):
+            record = json.loads(line[len(tripwire.LINE_PREFIX):])
+            if record.get("output") == "response_filter":
+                out.append(record)
+    return out
+
+
+def _hit(decoy_id, event):
+    return rt.Detection(HIT, tripwire.CRITICAL, {"decoy_id": decoy_id, "event": event})
+
+
 def test_a_full_queue_drops_the_report_as_a_fault_and_never_waits(reporting, state, monkeypatch, capsys):
     reporter = rt._Reporter(size=2)
     monkeypatch.setattr(rt, "REPORTER", reporter)
@@ -1100,6 +1117,101 @@ def test_a_full_queue_drops_the_report_as_a_fault_and_never_waits(reporting, sta
     assert '"failed": "Full"' in capsys.readouterr().err
     reporting.gate.set()
     assert reporter.wait(2 * SLOW) and len(state.made) == 3
+
+
+# The decoy's value at an epoch of its own, so a line's epoch is the one found, not a default.
+EPOCH = 3
+AT_EPOCH = tripwire_canary.token("database-row", EPOCH, tripwire_canary.decoy_key(SECRET))
+
+
+def _at_epoch():
+    key = tripwire_canary.decoy_key(SECRET)
+    return rt.Scanner({"database-row": tripwire_canary.Matcher(tripwire_canary.needles("database-row", EPOCH, key))})
+
+
+def _lines_when_out(app_messages, scope):
+    """Run ``app_messages`` through the filter (the decoy at EPOCH), the error output captured: (the filter's lines
+    when the message holding the value reached the client, which must be one; the lines when the filter returned;
+    the whole error output)."""
+    err, found = io.StringIO(), _at_epoch()
+    seen = []
+
+    async def app(scope, receive, send):
+        for message in app_messages:
+            if message == ("in",):
+                await receive()
+                continue
+            await send(message)
+
+    async def send(message):
+        data = message.get("body") or message.get("bytes") or (message.get("text") or message.get("reason") or "")
+        if found.find([data.encode() if isinstance(data, str) else bytes(data)]):
+            seen.append(_filter_lines(err.getvalue()))
+
+    incoming = [{"type": "http.request", "body": b"", "more_body": False}] if scope["type"] == "http" else (
+        [{"type": "websocket.connect"}])
+
+    async def receive():
+        return incoming.pop(0) if incoming else {"type": "websocket.disconnect", "code": 1000}
+
+    real = sys.stderr
+    sys.stderr = err
+    try:
+        run_coroutine(rt.ResponseTripwireMiddleware(app, scanner=_at_epoch)(scope, receive, send))
+    finally:
+        sys.stderr = real
+    assert len(seen) == 1
+    return seen[0], _filter_lines(err.getvalue()), err.getvalue()
+
+
+def test_a_hits_line_is_written_before_its_piece_goes_on_and_never_holds_the_value(reporting, state):
+    """Each hit is written as one line on the error output before the piece, frame or close that held it goes on (a
+    held response's, once it has gone out), while its report still waits on the reporting thread: the detector, the
+    route's template, the decoy's id, the epoch and the encoding of the value found, and where; never the value, in
+    any of the encodings it is looked for in."""
+    value = AT_EPOCH.encode()
+    http = dict(HTTP_SCOPE, route=SimpleNamespace(path="/activity/export"))
+    held = dict(HTTP_SCOPE, path="/notes/n", route=SimpleNamespace(path="/notes/{note_id}"))
+    socket = dict(SOCKET_SCOPE, route=SimpleNamespace(path="/ws/monitor"))
+    in_base64 = base64.b64encode(b"z" + value).decode()
+    cases = (
+        ("a stream's piece", _stream_messages([b"a,b\n", b"x," + value + b"\n"]), http, IN_STREAM,
+         "/activity/export", "raw", True),
+        ("a bytes frame in hex", [ACCEPT, _bytes(b"<" + value.hex().encode() + b">"), CLOSE], socket, IN_FRAME,
+         "/ws/monitor", "hex", True),
+        ("a close's reason in base64", [ACCEPT, {"type": "websocket.close", "code": 1008, "reason": in_base64}],
+         socket, IN_FRAME, "/ws/monitor", next(iter(_at_epoch().find([in_base64.encode()]).values())), True),
+        ("a held response in upper case", _held(json.dumps({"v": AT_EPOCH.upper()}).encode()), held,
+         rt.IN_RESPONSE, "/notes/{note_id}", "upper", False),
+    )
+    names = {name for name, _encode in tripwire_canary.ENCODINGS}
+    for name, messages, scope, event, route, encoding, before in cases:
+        when_out, after, text = _lines_when_out(messages, scope)
+        line = {"detector": HIT, "output": "response_filter", "stage": "found", "decoy_id": "database-row",
+                "epoch": EPOCH, "encoding": encoding, "event": event, "route": route}
+        assert encoding in names, name
+        # Written before it went on (a held response is told once it has gone out), and once.
+        assert when_out == ([line] if before else []), name
+        assert after == [line], name
+        # Nothing but those fields, and the value in none of its encodings.
+        assert _at_epoch().find([text.encode()]) == {} and AT_EPOCH not in text and AT_EPOCH.upper() not in text, name
+        assert _scanner().find([text.encode()]) == {}, name
+    # Every report still waited on the reporting thread while its line was written.
+    assert state.made == []
+    reporting.gate.set()
+    assert reporting.reporter.wait(2 * SLOW) and [found for found in state.made] == [
+        (HIT, "database-row", IN_STREAM), (HIT, "database-row", IN_FRAME), (HIT, "database-row", IN_FRAME),
+        (HIT, "database-row", rt.IN_RESPONSE)]
+
+
+def test_a_line_is_written_for_hits_only_and_a_found_without_an_epoch_leaves_it_out(state, monkeypatch):
+    err = io.StringIO()
+    monkeypatch.setattr(sys, "stderr", err)
+    presented = rt.Detection(PRESENTED, tripwire.WARNING, {"decoy_id": "database-row", "event": "request.query"})
+    rt.write_found([presented, _hit("env-variable", IN_STREAM)], {"env-variable": "not-an-encoding"})
+    assert _filter_lines(err.getvalue()) == [
+        {"detector": HIT, "output": "response_filter", "stage": "found", "decoy_id": "env-variable",
+         "event": IN_STREAM}]
 
 
 def test_the_reporting_thread_is_started_again_once_it_is_gone(reporting, state):

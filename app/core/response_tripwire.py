@@ -47,8 +47,12 @@ is sent out (emit, app/core/tripwire.py, and each fault's alert) by a thread of 
 the database, Redis or mail. The detections of a held response are queued after it has gone out. A decoy found in a
 piece read as it passes, or in a frame, is queued at once, before that piece or frame goes on: a stream may stop at any
 piece (the client gone, the application failing) and a socket may stay open for hours, and what went out before is a
-leak whether or not the rest follows. A report still waiting when the process stops is lost. Each decoy is told once a
-response, and once a socket for each detector.
+leak whether or not the rest follows. Each decoy is told once a response, and once a socket for each detector.
+
+Before a report is queued, each detection of response_hit in it is written as one line on the error output
+(write_found): the detector, the route's template, the decoy's id, the epoch and the encoding of the value found, and
+where it was found; never the value. A report that cannot be queued, or still waiting when the process stops, is lost
+to the audit log, the alert and the email, but its hits are in the error output, written before it was queued.
 
 The filter never fails a request because of its own fault: a fault (reading the modes, deriving the decoys, reading
 a response or a request, sending a detection) lets the response go out unchanged, is counted in FAULTS by its stage,
@@ -85,7 +89,7 @@ import time
 from collections import Counter
 from typing import Callable, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
-from app.core import tripwire
+from app.core import tripwire, tripwire_canary
 
 KiB = 1024
 MiB = 1024 * KiB
@@ -181,6 +185,15 @@ def exemption_for(method: str, path: str) -> Optional[Exemption]:
 
 # --------------------------------------------------------------------------- the decoys looked for
 
+class Found(dict):
+    """decoy id -> the encoding it was found in, as a read answers it; ``epochs``: decoy id -> the epoch of the value
+    found. Never the value."""
+
+    def __init__(self):
+        super().__init__()
+        self.epochs: Dict[str, int] = {}
+
+
 class Stream:
     """One body (or one socket's frames) read a piece at a time, in order. Each decoy's matcher keeps the end of what
     it read before (its tail), so a value cut between two pieces is found in the piece where it ends; a decoy found is
@@ -195,10 +208,10 @@ class Stream:
     def __repr__(self) -> str:
         return f"Stream({len(self._matchers)} decoys, {len(self.found)} found)"
 
-    def read(self, pieces: Sequence) -> Dict[str, str]:
-        """decoy id -> the encoding it was found in, for each decoy first found in ``pieces``, the next parts of the
-        body in order."""
-        new: Dict[str, str] = {}
+    def read(self, pieces: Sequence) -> Found:
+        """decoy id -> the encoding it was found in (and its epoch, Found), for each decoy first found in ``pieces``,
+        the next parts of the body in order."""
+        new = Found()
         with self._lock:
             for piece in pieces:
                 for decoy_id, matcher in self._matchers:
@@ -208,6 +221,7 @@ class Stream:
                     hit = matcher.scan(piece, tail)
                     if hit is not None:
                         self.found[decoy_id] = new[decoy_id] = hit.encoding
+                        new.epochs[decoy_id] = hit.epoch
                     else:
                         self._tails[decoy_id] = matcher.carry(piece, tail)
         return new
@@ -226,9 +240,9 @@ class Scanner:
         """A body to read a piece at a time (Stream)."""
         return Stream(self._matchers)
 
-    def find(self, pieces: Sequence) -> Dict[str, str]:
-        """decoy id -> the encoding it was first found in, for every decoy found in ``pieces``, the parts of one body
-        in order (a value cut between two parts is found)."""
+    def find(self, pieces: Sequence) -> Found:
+        """decoy id -> the encoding it was first found in (and its epoch, Found), for every decoy found in ``pieces``,
+        the parts of one body in order (a value cut between two parts is found)."""
         return self.stream().read(pieces)
 
 
@@ -329,14 +343,18 @@ def _alert_due(stage: str) -> bool:
         return True
 
 
-def _fault_line(stage: str, error: str) -> None:
+def _line(record: Mapping[str, object]) -> None:
+    """One ``[tripwire]`` line of the filter's own on the error output. Never raises."""
     try:
-        sys.stderr.write(tripwire.LINE_PREFIX + json.dumps(
-            {"detector": RESPONSE_HIT_ID, "output": "response_filter", "stage": stage, "failed": error},
-            sort_keys=True) + "\n")
+        sys.stderr.write(tripwire.LINE_PREFIX + json.dumps(dict(record, output="response_filter"), sort_keys=True)
+                         + "\n")
         sys.stderr.flush()
     except Exception:  # noqa: BLE001 - the error output itself may be gone
         pass
+
+
+def _fault_line(stage: str, error: str) -> None:
+    _line({"detector": RESPONSE_HIT_ID, "stage": stage, "failed": error})
 
 
 def raise_fault_alert(stage: str, error: str) -> None:
@@ -437,6 +455,37 @@ def detections(found_in_response: Mapping[str, str], presented: Mapping[str, str
     return out
 
 
+_ENCODING_NAMES = frozenset(name for name, _encode in tripwire_canary.ENCODINGS)
+
+
+def write_found(made: Sequence[Detection], found: Mapping[str, str]) -> None:
+    """Write one line on the error output for each detection of response_hit in ``made``, before its report is queued
+    (and so before the piece or frame that held it goes on): the detector, the route's template, the decoy's id, the
+    epoch and the encoding of the value found (``found``, a Found), and where it was found. Never the value, and
+    nothing else of the request or the response: a report that cannot be queued, or still waiting when the process
+    stops, is still in this log. Never raises."""
+    epochs = getattr(found, "epochs", {})
+    for detection in made:
+        try:
+            if detection.detector != RESPONSE_HIT_ID:
+                continue
+            evidence = detection.evidence
+            decoy_id = evidence.get("decoy_id")
+            record: Dict[str, object] = {"detector": RESPONSE_HIT_ID, "stage": "found", "decoy_id": decoy_id,
+                                         "event": evidence.get("event")}
+            epoch = epochs.get(decoy_id)
+            if isinstance(epoch, int) and not isinstance(epoch, bool):
+                record["epoch"] = epoch
+            encoding = found.get(decoy_id)
+            if encoding in _ENCODING_NAMES:
+                record["encoding"] = encoding
+            if evidence.get("route") is not None:
+                record["route"] = evidence["route"]
+            _line(record)
+        except Exception:  # noqa: BLE001 - the line never fails the request; its report still goes
+            pass
+
+
 def report(found: Sequence[Detection], faults: Sequence[Tuple[str, str]]) -> None:
     """Send each detection out (tripwire.emit), and raise the alert of each fault. Never raises: a detection that
     cannot be sent is a fault of its own (the others are still sent), and so is an alert that cannot be raised."""
@@ -462,7 +511,8 @@ class _Reporter:
     alerts. Nothing that goes out waits for it: put adds a report to its queue, with the request's context (the
     audit row takes the request's method, route and browser from it), and returns, so a slow or failing database, Redis
     or mail server never holds a response, a piece of a stream or a frame. The thread is started at the first report,
-    and again when it is gone. A report still waiting when the process stops is lost."""
+    and again when it is gone. A report still waiting when the process stops is lost, but its hits are in the error
+    output (write_found)."""
 
     def __init__(self, size: int = REPORTS_WAITING):
         self._queue: queue.Queue = queue.Queue(maxsize=size)
@@ -774,6 +824,7 @@ class _Cycle(_Reading):
                               address=_client_address(), hit_event=IN_STREAM)
         except Exception as exc:  # noqa: BLE001
             _note_fault("report", exc, self.faults)
+        write_found(made, new)
         queue_report(made, [])
 
     async def release(self) -> None:
@@ -810,6 +861,7 @@ class _Cycle(_Reading):
                               address=_client_address() if (found_in_response or presented) else None)
         except Exception as exc:  # noqa: BLE001
             _note_fault("report", exc, self.faults)
+        write_found(made, found_in_response)
         await self.report(made)
 
     async def report(self, made: Sequence[Detection]) -> None:
@@ -926,6 +978,7 @@ class _Socket(_Reading):
                 self.told.update((d.detector, d.evidence.get("decoy_id")) for d in made)
         except Exception as exc:  # noqa: BLE001
             _note_fault("report", exc, self.faults)
+        write_found(made, hits)
         faults, self.faults = self.faults, []
         queue_report(made, faults)
 
