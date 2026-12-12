@@ -177,6 +177,7 @@ def _bad_hpke_label(d): w = _hpke_ready(d); w["label"] = "MLKEM1024-P384-DIRECT"
 def _bad_hpke_no_params(d): _hpke_ready(d)["params"] = {}
 def _bad_hpke_version(d): _hpke_ready(d, version=2)
 def _bad_hpke_purpose(d): _hpke_ready(d, purpose=4)
+def _bad_hpke_purpose_of_another_kind(d): _hpke_ready(d, "dv-wrap-team-mlkem1024-p384-v3", purpose=1)
 def _bad_hpke_no_purpose(d): del _hpke_ready(d)["params"]["purpose"]
 def _bad_hpke_info_label_grammar(d): _hpke_ready(d, info_label="dv_w3_direct")
 def _bad_hpke_info_label_long(d): _hpke_ready(d, info_label="dv-w3-direct-xyz")
@@ -268,6 +269,8 @@ BROKEN = {
     "hpke_no_params": (_bad_hpke_no_params, "a body of hpke has params.version 3"),
     "hpke_version": (_bad_hpke_version, "a body of hpke has params.version 3"),
     "hpke_purpose": (_bad_hpke_purpose, "params.purpose is not the purpose of wrap-direct"),
+    "hpke_purpose_of_another_kind": (_bad_hpke_purpose_of_another_kind,
+                                     "params.purpose is not the purpose of wrap-team"),
     "hpke_no_purpose": (_bad_hpke_no_purpose, "params.purpose is not the purpose of wrap-direct"),
     "hpke_info_label_grammar": (_bad_hpke_info_label_grammar, "params.info_label is lowercase ASCII letters"),
     "hpke_info_label_long": (_bad_hpke_info_label_long, "hyphens, 1 to 15 bytes"),
