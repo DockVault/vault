@@ -112,7 +112,8 @@ application start. `known_answers.py` holds the values, each with its source:
   curve that must be refused;
 - HKDF-SHA256: RFC 5869, Test Case 1;
 - HMAC-SHA256: RFC 4231, Test Case 2;
-- AES-256-GCM: Test Case 14 of the GCM specification, plus a flipped tag that must be refused;
+- AES-256-GCM: Test Cases 14 and 16 of the GCM specification (16 binds associated data), plus a flipped tag
+  and changed associated data that must each be refused;
 - the kem-dem wrap: the frozen version-2 direct wrap of `tests/fixtures/crypto/direct-wrap-v2/`, opened
   from its stored form, then a fresh seal that must open, and a flipped tag and other `info` that must
   not.
@@ -302,10 +303,13 @@ random source stays the crypto module's own gate, and there is no hook to pass o
 
 **Self-tests.** A family checks itself the first time it is used, against published answers:
 NIST CAVP P-384 COUNT = 0 (the public point of the scalar, the shared secret, the PKCS#8 and SPKI round
-trips, a point off the curve refused), RFC 5869 Test Case 1 (as bytes and as a key), RFC 7914's
-PBKDF2-HMAC-SHA256 vector (as bytes and as a key), RFC 4231 Test Case 2, GCM Test Case 14 (sealed,
-opened, a changed tag refused as an authentication failure), RFC 3394 section 4.6 (wrapped, unwrapped,
-a changed wrap refused) and SHA-256 of "abc". These are the cases of the vector files of section 5,
+trips, a point off the curve refused), RFC 5869 Test Case 1 (as bytes and as a key), RFC 7914 section 11's
+two PBKDF2-HMAC-SHA256 vectors (the first, c = 1, as bytes and as a key; the second, c = 80,000, as bytes, so a
+platform that ignores the iteration count is caught), RFC 4231 Test Case 2, GCM Test Cases 14 and 16 (sealed,
+opened, a changed tag refused as an authentication failure; 16 with associated data, and refused when that
+data is changed), RFC 3394 section 4.6 (wrapped, unwrapped, a changed wrap refused) and SHA-256 of "abc". The
+80,000 iterations run once a page, the first time the family is used: tens of milliseconds, where unlocking an
+envelope runs 600,000 or more. These are the cases of the vector files of section 5,
 and a test holds `KNOWN_ANSWERS` to them. The checks generate no key and draw no randomness. A
 family that answers any of them wrongly, or throws, is dropped for the life of the page: every use of
 it fails with `CRYPTO_UNAVAILABLE @ provider.selfTest`, and nothing falls back to anything. A page with
