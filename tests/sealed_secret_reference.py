@@ -230,8 +230,10 @@ def classify(value) -> str:
 def older_reading(purpose: str, value, retired=()) -> None:
     """Step 3 of the reading order, for a value that is not of this family: raises Invalid at the step
     ``retired`` when ``purpose`` is among the ``retired`` purposes of the deployment's marker (section 11.1), and
-    otherwise returns, leaving the value to the older steps (a Fernet token, then legacy plaintext). An empty
-    value is answered by step 1 and never reaches this step; a value of this family is read by ``open_sealed``."""
+    otherwise returns, leaving the value to the older steps (a Fernet token, then legacy plaintext). ``retired``
+    is the marker as the reader takes it: the file on the keys volume, with any purpose its database copy adds
+    (where the two disagree, the retired side). An empty value is answered by step 1 and never reaches this step;
+    a value of this family is read by ``open_sealed``."""
     _purpose(purpose)
     for name in retired:
         _purpose(name)

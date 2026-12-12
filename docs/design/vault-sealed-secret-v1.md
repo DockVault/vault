@@ -407,9 +407,19 @@ The older readings of a purpose are steps 4 and 5 of section 8: a Fernet token, 
 binding protects a place only once its reader refuses both. Retiring them is a per-purpose marker of the
 deployment:
 
-- **Where it is kept.** A row of the settings table, `sealed_secret_retired`, that holds the purposes whose
-  older readings are retired, as a sorted list of purpose names with no repeat. It is in the same database as
-  the values, so a restored backup brings back the marker that was true for its values.
+- **What it is.** `sealed_secret_retired`, with one entry per purpose whose older readings are retired: a
+  sorted list of purpose names with no repeat.
+- **Where it is kept.** With the key material, never only in the database: a file on the keys volume
+  (`/app/keys`, where the audit chain's head record is kept too), written by the re-seal job and read by the
+  server at start. Purpose binding guards against someone who can write to the database without the key; such
+  a person could delete a database row and bring back the Fernet reading, but cannot reach the keys volume.
+- **The database copy.** The database may hold a copy of the list, for display only. If the two disagree, the
+  reader takes the retired side: a purpose that either one lists is retired, so a copy that lists less, or is
+  missing, retires nothing less.
+- **Restoring a backup.** A backup holds the keys volume and the database of the same moment, and a restore
+  puts both back, so the marker that was true for those values comes back with them. A database restored from
+  before a purpose was stamped, beside a keys volume that lists it, holds older values that the reader refuses
+  for that purpose: restore the keys volume of the same backup, or enter those values again.
 - **Who stamps it.** Only the job that walks the places of section 2 (section 10), and only after it has sealed
   again in this format every stored value of that purpose, in every place the purpose names (for the mail
   relay password: the earlier mail settings too, or it clears them). A purpose with a store that it cannot
@@ -493,10 +503,10 @@ sealed                           dvss1:k1:AAECAwQFBgcICQoL56ICC-6JAxXw0F11DdusAd
   refusal, the step of section 8 that refuses it. Among them: every step's refusal, each part of the body
   changed, another purpose, another row of the same purpose, a value sealed without its row, a body
   relabelled to another key version, a seal of nothing, a Fernet token under the same deployment key, and
-  legacy plaintext. A vector with a `retired` list is read by a reader whose
-  retirement marker (section 11.1) holds those purposes: a Fernet token or legacy plaintext for a retired
-  purpose answers `invalid` at the step `retired`, and the same token where only another purpose is retired
-  answers `other`.
+  legacy plaintext. A vector with a `retired` list is read by a reader whose retirement marker (section 11.1:
+  the file on the keys volume, with any purpose its database copy adds) holds those purposes: a Fernet token
+  or legacy plaintext for a retired purpose answers `invalid` at the step `retired`, and the same token where
+  only another purpose is retired answers `other`.
 
 A reader in the server must answer every vector as given. The one exception until the marker ships: a build
 that carries no retirement marker answers a vector with a `retired` list as `other`, as if no purpose were

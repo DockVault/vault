@@ -515,6 +515,20 @@ def test_the_documents_reading_steps_are_the_references_in_order():
     assert re.search(r"^4\. \*\*A Fernet token\*\*", reading, re.M)
 
 
+def test_the_retirement_marker_is_kept_with_the_key_not_only_in_the_database():
+    # Purpose binding guards against a writer to the database without the key: a marker that lived only in the
+    # database could be deleted by that writer to bring the Fernet reading back.
+    marker = " ".join(_section("### 11.1 Retiring the older readings of a purpose").split())
+    assert "`sealed_secret_retired`, with one entry per purpose" in marker
+    assert "never only in the database: a file on the keys volume" in marker
+    assert "written by the re-seal job and read by the server at start" in marker
+    assert "may hold a copy of the list, for display only" in marker
+    assert "If the two disagree, the reader takes the retired side" in marker
+    assert "settings table" not in marker and "settings row" not in marker
+    vectors_text = " ".join(_section("## 14. Vectors").split())
+    assert "the file on the keys volume, with any purpose its database copy adds" in vectors_text
+
+
 def test_the_documents_purposes_are_the_references():
     purposes = re.findall(r"^### 2\.\d+ `([^`]+)`$", _section("## 2. Purposes and callers"), re.M)
     assert purposes == list(ref.PURPOSES)
