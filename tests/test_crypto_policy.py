@@ -383,6 +383,41 @@ def test_the_env_example_says_they_take_effect_with_the_post_quantum_writer():
     assert "none of them changes what the vault writes" in section
 
 
+def test_a_value_below_the_floor_starts_with_a_warning_as_the_env_example_says(env, monkeypatch):
+    """.env.example said a work factor below the floor, or a suite list leaving out a suite the vault writes, is
+    refused; in this release each starts, with a warning, and is refused only once the policy takes effect."""
+    example = (ROOT / ".env.example").read_text(encoding="utf-8")
+    section = example[example.index("# Crypto policy."):example.index("# CRYPTO_PROFILE=")]
+    said_there = " ".join(line.lstrip("#").strip() for line in section.splitlines())
+    assert ("A lower value is warned about at the start in this release, and refused once the policy takes effect"
+            in said_there)
+    assert ("one that leaves one out is warned about at the start in this release, and refused once the policy "
+            "takes effect" in said_there)
+    for promise in ("A list must keep every suite", "never below the registry's floor"):
+        assert promise not in said_there
+    assert "warned about in this release" in reg.spec_for(cp.ENVELOPE_KDF_COST).help
+
+    def no_database():
+        raise RuntimeError("no database in this test")
+
+    for key, value, why in ((cp.ENVELOPE_KDF_COST, 599999, "must be at least 600000"),
+                            (cp.ALLOWED_SUITES, ALL_ALLOWED.replace("dv-jwt-hs256,", ""), "leaves out dv-jwt-hs256")):
+        monkeypatch.setattr(cp, "IN_EFFECT", False)
+        setattr(env, key, reg._from_env(reg.spec_for(key), value))
+        said = []
+        monkeypatch.setattr(reg, "_say", said.append)
+        monkeypatch.setattr(reg, "_refresher", None)
+        thread = reg.start(session_factory=no_database, load_now=False)        # it starts...
+        reg.stop()
+        thread.join(10)
+        assert [s for s in said if s.startswith("Warning: ") and why in s], said     # ...and warns
+        monkeypatch.setattr(cp, "IN_EFFECT", True)
+        monkeypatch.setattr(reg, "_refresher", None)
+        with pytest.raises(reg.SettingsContractError, match=key.upper()):
+            reg.start(session_factory=no_database, load_now=False)
+        setattr(env, key, reg.spec_for(key).default)
+
+
 def _status(monkeypatch, tmp_path, dv, env):
     printed = []
     monkeypatch.setattr("builtins.print", lambda *a, **k: printed.append(" ".join(str(x) for x in a)))

@@ -252,7 +252,10 @@ every time, plus the second factor when one is enrolled). `.env` alone sets the 
 registry's floor cannot rank. Each rule reads the registry: a suite list
 names suites of the registry that may be written (or `default`, every `preferred` and `allowed` suite),
 a wrap setting names a level of `wrap_order`, and the work factor is at least the `iterations` of the
-preferred `envelope-kdf` suite. A value that breaks a rule stops the start, naming the `.env` line. The
+preferred `envelope-kdf` suite. A value that breaks a rule stops the start, naming the `.env` line, with one
+exception while nothing reads the policy: a value that is well formed but only stops matching this build's registry
+(a list that leaves out a suite the vault writes or names one it may not write, a wrap level holding such a suite, a
+work factor below the floor) is warned about at the start, and refused once the policy takes effect. The
 defaults are what the vault writes today, and the values that would change a writer (a re-wrap job,
 post-quantum wraps for new vaults, a second key type, the post-quantum switch) are refused until the
 code that does it ships. In this release nothing reads the policy to choose what to write: it is

@@ -328,7 +328,8 @@ _spec(REQUIRED_KEY_SUITES, "list", [DEFAULT], "Key types every member holds", va
       help=f"{DEFAULT}: the registry's preferred key types. {_LATER}")
 _spec(ENVELOPE_KDF_COST, "int", 600000, "Work factor of a new key envelope", maximum=KDF_COST_MAX,
       validate=kdf_cost_problem, unit="iterations",
-      help=f"Never below the registry's floor for a new envelope. {_RAISE} {_LATER}")
+      help=f"Not below the registry's floor for a new envelope: a lower value is warned about in this release, "
+           f"and refused once the policy takes effect. {_RAISE} {_LATER}")
 _spec(PQ_EXPERIMENTAL, "enum", OFF, "Experimental post-quantum wraps", choices=PQ_EXPERIMENTAL_CHOICES,
       validate=pq_experimental_problem,
       help=f"allow lets a vault opt in. Refused until the release that can write them. {_LATER}")

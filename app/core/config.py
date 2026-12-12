@@ -658,7 +658,9 @@ class Settings(BaseSettings):
     # CRYPTO_REQUIRED_KEY_SUITES: "default" (the registry's own choice) or a comma list of suite names of
     # docs/crypto-suites.json. CRYPTO_PREFERRED_WRAP_SUITE and CRYPTO_MIN_WRAP_SUITE: a level of the registry's
     # ordered list of wrap levels (wrap_order), the floor never above the preferred one. CRYPTO_REWRAP: off.
-    # CRYPTO_ENVELOPE_KDF_COST: the work factor of a new version-2 key envelope, never below the registry's floor.
+    # CRYPTO_ENVELOPE_KDF_COST: the work factor of a new version-2 key envelope, not below the registry's floor (a
+    # lower value, like a suite list that leaves out a suite the vault writes, is warned about at the start in this
+    # release and refused once the policy takes effect).
     # CRYPTO_PQ_EXPERIMENTAL: off or allow. CRYPTO_PQ_VAULT_OPT_IN: owners-and-admins or admins-only.
     # CRYPTO_PROFILE: default or cnsa2.
     crypto_allowed_suites: str = Field(default="default")
