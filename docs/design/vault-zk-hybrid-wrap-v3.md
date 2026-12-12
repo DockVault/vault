@@ -33,6 +33,16 @@ with P-384, so that opening it needs both halves broken. It is additive:
   Retiring the version-2 wraps of a vault is a separate decision with its own data marker, and nothing
   here takes it.
 
+**Against a stored copy, a dual-wrapped vault gains nothing.** The threat above is a copy kept now and
+opened later. A dual-wrapped vault keeps the same data key wrapped to P-384 alone: its direct wraps,
+its team data-key wrap (`vaults.team_key`), its version-2 team private-key wraps and the version-2
+`token_enc` copies. A copy of such a vault opens every file through P-384 alone, whatever version-3 wraps
+sit beside them. Version 3 starts to protect stored data only when both (a) the vault's version-2 wraps
+are retired and (b) the data key is rotated, with the files encrypted again under the new key or the
+earlier epochs accepted as exposed. Even then, a copy taken before keeps the version-2 wraps of every
+epoch up to then, and the files they open. `.github/SECURITY.md` ("A copy taken today stays classical")
+tells operators the same. A dual-wrapped vault is never described as protected against stored copies.
+
 In scope: the hybrid key type; the records that hold hybrid keys and version-3 wraps; the version-3
 header; the HPKE `info` and the context it binds; the five wraps (direct data key, team data key, team
 private key, name-index key, link token); their sizes; what a reader answers for each failure under the
@@ -353,7 +363,10 @@ stored wrap ambiguous. If neither body fits, no writer ships.
 - **Direct, team and name-index wraps** carry a 32-byte AES-256 key. Any other length after opening is
   malformed.
 - **Link-token wraps** carry the link's token as UTF-8 text, 1 to 6,503 bytes. Text that is not valid
-  UTF-8 is malformed.
+  UTF-8, or that begins with the byte-order mark (`EF BB BF`), is malformed. The check is made on the
+  bytes: a JavaScript reader decodes with `TextDecoder('utf-8', {fatal: true, ignoreBOM: true})`, where
+  `fatal` refuses an encoded surrogate as Python does and `ignoreBOM` keeps a mark from being dropped
+  silently.
 - **Team private-key wraps** carry a list of key records, so that the team's keys of one generation
   travel together and a later key type is one more record:
 
@@ -370,14 +383,28 @@ The rules for the list:
 - every record's `generation` is the wrap's epoch, the team generation;
 - exactly one record of `dv-key-mlkem1024-p384-cg` (`0x0102`): a 32-byte seed. Expanded, it must give
   the public key of the vault's hybrid `wrap` component of that generation;
-- at most one record of `dv-key-p384` (`0x0101`): the PKCS#8 P-384 private key of the classical `wrap`
-  component of that generation. When the vault lists one for that generation, the record is required
-  and its key must be that component's pair. It is imported non-extractable, for key agreement only;
+- exactly one record of `dv-key-p384` (`0x0101`): the private key of the classical `wrap` component of
+  that generation, in the one PKCS#8 form below. Every generation that has a hybrid team key has that
+  classical key (section 3.2), so the reader always checks the record against the vault's classical
+  `wrap` component of the wrap's generation; a call site that is served no such component answers
+  `WRAP_INVALID` at step 6 and opens nothing. The key is imported non-extractable, for key agreement
+  only;
 - a record of a key type this build does not implement is skipped, its length checked and nothing else.
+  Its id must be one the registry does not list, or lists as a `key`: the ids 0x0000 and 0xffff, and the id of a
+  suite of another kind (a wrap, for example) are malformed.
 
-With the classical record (a PKCS#8 key is about 185 bytes) the list is about 237 bytes and the wrap
-about 1,926 bytes. The classical record is there so that a member who holds the hybrid team key also
-holds the generation's classical key, which stays the vault's key-proof verifier.
+**The classical record has one encoding.** It is the DER PKCS#8 `PrivateKeyInfo` (RFC 5958) of version
+0 with the algorithm `id-ecPublicKey` and the named curve `secp384r1`, holding an `ECPrivateKey` (RFC
+5915) of version 1 with the 48-byte private key, no `parameters` field and the `publicKey` field: 185
+bytes, the form pyca's PKCS#8 export and WebCrypto's `exportKey('pkcs8')` both give. The reader imports
+the key, encodes it again in that form and compares the bytes: any other encoding (a SEC1
+`ECPrivateKey` on its own, PKCS#8 without the public key or with explicit curve parameters) is
+malformed. The pair it checks is computed from the private scalar, never taken from the embedded public
+key.
+
+With both records the list is 237 bytes at least and the wrap 1,926 bytes at least. The classical
+record is there so that a member who holds the hybrid team key also holds the generation's classical
+key, which stays the vault's key-proof verifier.
 
 ## 9. Sizes
 
@@ -388,7 +415,7 @@ below are checked before anything is opened; the whole wrap is never above 8,192
 |---|---|---|
 | `0x0204` | 32 | 1,721 |
 | `0x0213` | 32 | 1,721 |
-| `0x0223` | 42 to 6,503 | 1,731 to 8,192 |
+| `0x0223` | 237 to 6,503 | 1,926 to 8,192 |
 | `0x0232` | 32 | 1,721 |
 | `0x0242` | 1 to 6,503 | 1,690 to 8,192 |
 
@@ -416,6 +443,11 @@ The server, when it stores a version-3 wrap:
 - takes the vault row lock and refuses, with 409, an epoch that is not the current value of its kind.
   It never stores a wrap under an epoch other than the one the writer bound;
 - stores a suite only if its own registry lists the suite as one it reads;
+- never replaces an active row of another recipient (the same kind, subject, recipient, component,
+  epoch and suite): only that recipient replaces their own. Otherwise the recipient could no longer open
+  what was there, and what they uploaded next would be readable to whoever chose the key. The server
+  keeps the row that is there and changes nothing, as the version-2 store path does for
+  `vault_member_keys` today;
 - never writes a version-3 wrap into a version-2 column, and its version-2 store paths refuse a header
   whose version is not 2.
 
@@ -430,23 +462,31 @@ header, and the server does not read it yet; the release that ships the reader a
 The reader is called with the wrap, the suite the stored row names, and the values of the context it
 expects. It reads in this order; the first failure decides the answer:
 
-1. **The family and the version.** Shorter than 8 bytes, or not the magic: not a member of the family,
-   answered as each call site answers today (a data-key wrap of exactly 40 bytes is the legacy wrap).
-   Version 2: the version-2 reader, unchanged. A version above 3: `WRAP_UNSUPPORTED`, at any length. A
-   version below 2: `WRAP_INVALID`.
+1. **The family and the version.** A version-3 call site knows the whole header before it reads a byte:
+   the magic, version 3, its purpose and the suite the stored row names. It compares the wire with
+   those eight bytes first. Shorter than 8 bytes, or not the magic: `WRAP_INVALID`. A version above 3:
+   `WRAP_UNSUPPORTED`, at any length. Any other version, 2 included: `WRAP_INVALID`. A version-3 call
+   site never hands bytes to the version-2 reader or to the legacy reader: a version-2 wrap, or a 40-byte
+   data-key wrap, in a `key_wraps` row is a P-384-only seal in a row that promised a hybrid one, and
+   taking it would strip the post-quantum half without a word. Routing by the version byte, and by the
+   40-byte length, stays where a version-2 column is read, as it is today.
 2. **The purpose.** Not the purpose of the call site: `WRAP_INVALID`.
-3. **The suite.** Not the suite the stored row names, or a suite this build knows that is of another kind
-   or below a floor the reader has pinned: `WRAP_INVALID`. An id this build does not implement for this
-   kind (not in its registry, or reserved in it): `WRAP_UNSUPPORTED`. A suite this build implements but
-   did not expect is never `WRAP_UNSUPPORTED`, because updating cannot help.
+3. **The suite.** Not the suite the stored row names, or a suite this build implements that is not a
+   version-3 suite of this kind (a version-2 suite included), or below a floor the reader has pinned:
+   `WRAP_INVALID`. An id this build does not implement at all (not in its registry, or reserved in it):
+   `WRAP_UNSUPPORTED`. A suite this build implements but did not expect is never `WRAP_UNSUPPORTED`,
+   because updating cannot help.
 4. **The rest of the header and the length.** The eight bytes are not the rebuilt header, or the length is
    outside the suite's bounds: `WRAP_INVALID`. For the team private-key wrap, step 1 decodes the first
    bytes alone, as the amendment requires, and the 8,192-byte ceiling is checked on the encoded length
    before the rest is decoded, as version 2 does.
 5. **The KEM output.** The one-time P-384 point is not 97 bytes beginning with `0x04`, is not on the
    curve, or is the point at infinity: `WRAP_INVALID`.
-6. **The context.** An id that is not a UUID, a generation or epoch outside its range, or a missing value:
-   `WRAP_INVALID`, never encoded.
+6. **The context.** An id that is not a UUID, a generation or epoch outside its range, a value of the
+   wrong shape for this wrap (the table of section 5.2: a vault's subject or a link's, a member or the
+   team, the hybrid key type), or a missing value: `WRAP_INVALID`, never encoded. For the team
+   private-key wrap, a missing value includes the vault's classical `wrap` component of the wrap's
+   generation (section 8).
 7. **Opening.** The seal does not open, whichever half or byte is at fault: `WRAP_FAILED`. Never
    `AUTH_FAILED`: the person typed no secret for this.
 8. **The plaintext.** A data key that is not 32 bytes, a token that is not UTF-8, or a key list that
@@ -456,6 +496,14 @@ expects. It reads in this order; the first failure decides the answer:
 
 Before any of this, a person's own seed that does not give their stored public key is `KEY_MISMATCH`
 (section 2).
+
+**The same epoch's version-2 key.** A dual-wrapped vault holds a version-2 wrap of the same data key
+beside each version-3 wrap. Where the call site holds both for one kind, subject, recipient and epoch,
+the key the version-3 wrap opens to must equal the key the version-2 wrap opens to, and must pass the
+vault's key check (registry kind `key-check`, `dv-keycheck-dek-v1`) where the vault has one. A
+difference is `WRAP_FAILED`, and the reader prefers neither key: it uses no key of that epoch, and the
+page asks an owner to share the vault again. Otherwise a member who replaced another's version-3 row
+(section 10 refuses it) would choose the key that member uploads under.
 
 | Answer | When | What the page says |
 |---|---|---|
@@ -483,6 +531,18 @@ reader of a suite, in the same change that moves it out of `reserved`, sets `bod
 to the version (3), the purpose, the label as `info_label`, and the size: `length` for a fixed size, or
 `min_length` and `max_length`. A version-3 suite has no registry `label`: a `key_wraps` row names its
 suite by id, and no `wrapping_algorithm` column holds a version-3 wrap.
+
+Both registry loaders, the server's (`app/core/crypto_suites.py`) and the browser's
+(`static/js/crypto_suites.js`), refuse a registry that breaks these rules, so that no suite leaves
+`reserved` without them:
+
+- a `wrap-*` suite in use that names a `key_suite` has a `body`;
+- a suite whose `body` is `hpke` is of a kind with a version-3 form (`wrap-direct`, `wrap-team`,
+  `wrap-teampriv`, `wrap-index`, `wrap-linktoken`) and has no registry `label`. Its `params` hold
+  `version` 3, `purpose` the purpose of its kind (section 4), `info_label`, and either `length` or both
+  `min_length` and `max_length`: whole numbers from 1 to 8,192, the least not above the most;
+- every `info_label` keeps section 5.1: lowercase ASCII letters, digits and hyphens, 1 to 15 bytes; none
+  is another's or a prefix of another's, and none is a registry name or label.
 
 There is no registry suite yet for the proof that a submitted hybrid key is held (`0x0702` is the P-384
 proof only); its design adds one.
@@ -533,13 +593,17 @@ data marker, and why nothing in this document retires anything.
   key can seal one. This is as in version 2.
 - **Leaving out the version-3 wrap.** While a vault is dual-wrapped, a server can serve only the
   version-2 wrap. A client that does not know the vault has version-3 wraps cannot tell.
+- **A stored copy of a dual-wrapped vault** (section 1). The version-2 wraps of the same data key open
+  every file through P-384 alone. Against a copy, version 3 protects nothing until the vault's version-2
+  wraps are retired and the data key is rotated; a copy taken before then keeps what it holds.
 - **The browser holding the seed as bytes** (section 2).
 - **The classical team key** in the team private-key list is a P-384 key; someone who can break P-384
   derives it from its public key anyway, so carrying it adds nothing to what they can reach.
 
-What it gives: without the recipient's seed, a wrap opens only for someone who breaks both ML-KEM-1024
-and P-384; and a wrap cannot be moved to another vault, link, recipient, recipient key, epoch or
-construction without failing to open.
+What it gives: without the recipient's seed, a version-3 wrap opens only for someone who breaks both
+ML-KEM-1024 and P-384 (which says nothing of the version-2 wraps of the same key beside it); and a
+wrap cannot be moved to another vault, link, recipient, recipient key, epoch or construction without
+failing to open.
 
 ## 15. What is not settled
 
@@ -557,7 +621,25 @@ in both directions, and they agreed byte for byte. Still open, and each must pas
 - **arm64, phones and the desktop app:** not yet run;
 - **the server's own handling of a submitted key:** the server's library seals and opens with the hybrid
   KEM but has no public way to build a hybrid public key from its bytes or from a seed. The server's
-  checks of section 2 and the proof of possession need one; until it exists they cannot ship.
+  checks of section 2 and the proof of possession need one; until it exists they cannot ship;
+- **the seed expansion of a team private-key list:** the reference holds a key as its two expanded
+  halves, so the seed record of the frozen team private-key vectors expands to no key in them, and those
+  vectors say "seed expansion not checked". The check of section 8 (the seed gives the hybrid `wrap`
+  component of its generation) is not pinned until they are made again from a real 32-byte team seed,
+  with a refusal vector for a seed that gives another key.
+
+These ship with the version-3 writer, and the suites stay reserved until they do:
+
+- **the store's description of `key_wraps`:** `app/core/crypto_stores.py` describes a store whose suite
+  is told by a registry label or by a header; a `key_wraps` row names its suite by an id column. The
+  writer adds a third way, by suite id, rather than overloading the label;
+- **the statuses of a dual-written kind:** `wrap-direct` is a single-writer kind and the loader allows
+  one `preferred` suite per such kind, so `0x0203` and `0x0204` cannot both be `preferred` while a vault
+  is dual-wrapped. The status of each is decided before the writer ships;
+- **the version-2 store paths' header check** (section 10): today only the link-token store checks the
+  header's version; the direct, team and team private-key store paths do not. The writer adds the
+  check to each, and bounds every version-3 field of the API on its decoded length (8,192 bytes, 10,924
+  base64 characters).
 
 Body A is chosen on the evidence above; body B (section 7) stays the fallback, under new suite ids, if a
 vector or a library forces it.

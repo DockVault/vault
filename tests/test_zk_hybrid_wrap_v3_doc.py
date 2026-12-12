@@ -277,13 +277,17 @@ def test_the_sizes_are_header_kem_output_ciphertext_and_tag():
     assert f"A 32-byte key then gives {body_b:,} bytes." in flat
 
 
-def test_the_team_key_list_bounds_hold_the_hybrid_record():
-    record = 2 + 4 + 4 + 32
+def test_the_team_key_list_bounds_hold_the_hybrid_and_the_classical_record():
+    hybrid = 2 + 4 + 4 + 32
+    classical = 2 + 4 + 4 + 185
     (plain_low, plain_high), _wrap = _size_rows()["0x0223"]
-    assert plain_low == record
+    assert plain_low == hybrid + classical
     link_low = _size_rows()["0x0242"][0][0]
     assert link_low == 1 and _size_rows()["0x0242"][0][1] == plain_high
     flat = _flat(_section("## 8. Plaintexts"))
     assert "carry the link's token as UTF-8 text, 1 to 6,503 bytes" in flat
     assert "record = key_suite_id (2, big-endian) || generation (4, big-endian) || secret_length (4, big-endian)" \
         in flat
+    assert "exactly one record of `dv-key-p384` (`0x0101`)" in flat
+    assert "the `publicKey` field: 185 bytes" in flat
+    assert f"the list is {plain_low} bytes at least" in flat
