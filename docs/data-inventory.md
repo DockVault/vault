@@ -355,7 +355,8 @@ credentials no part of the vault opens, with no personal data (see
   the process knows that level). The response filter writes a line of its own for each decoy it finds in a
   response, before the detection is queued and before the piece or frame that held it goes on: the detector,
   the route's template, the decoy's id, the epoch and the encoding of the value found, and where it was found;
-  never the value and no client address.
+  never the value and no client address. When its queue of detections waiting to be recorded is full, it writes
+  a line for each one it drops, with the count dropped so far.
   The shipped compose files rotate it (**new in 0.34.0**): Docker's `json-file` driver keeps at
   most `DOCKER_LOG_MAX_FILE` files (5) of `DOCKER_LOG_MAX_SIZE` (10m) per container, so the oldest lines go
   as new ones arrive. A deployment that updates only by pulling images keeps the compose files it was set

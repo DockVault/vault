@@ -430,7 +430,7 @@ def state(monkeypatch):
     # Reports are sent on the caller's thread, so a test reads them once the request ends; the reporting thread is
     # tested on its own, below.
     monkeypatch.setattr(rt, "queue_report", rt.report)
-    for name in ("FAULTS", "UNREAD", "STREAMED"):
+    for name in ("FAULTS", "UNREAD", "STREAMED", "DROPPED"):
         monkeypatch.setattr(rt, name, Counter())
     monkeypatch.setattr(rt, "_last_alert", {})
     monkeypatch.setattr(settings, "response_tripwire", "on", raising=False)
@@ -1103,20 +1103,41 @@ def _hit(decoy_id, event):
     return rt.Detection(HIT, tripwire.CRITICAL, {"decoy_id": decoy_id, "event": event})
 
 
-def test_a_full_queue_drops_the_report_as_a_fault_and_never_waits(reporting, state, monkeypatch, capsys):
+def test_a_full_queue_drops_the_new_report_counts_it_and_never_waits(reporting, state, monkeypatch):
+    """With REPORTS_WAITING reports waiting, a new report is dropped at once (the ones waiting are kept and sent), each
+    drop is counted in DROPPED and written with the count so far, and a hit in the report dropped is still on the error
+    output, written before the report was queued."""
+    err = io.StringIO()
+    monkeypatch.setattr(sys, "stderr", err)
     reporter = rt._Reporter(size=2)
     monkeypatch.setattr(rt, "REPORTER", reporter)
-    detection = rt.Detection(HIT, tripwire.CRITICAL, {"decoy_id": "database-row", "event": IN_STREAM})
-    rt.queue_report([detection], [])
+    rt.queue_report([_hit("database-row", IN_STREAM)], [])
     assert reporting.entered.wait(SLOW)          # the thread holds the first; two more wait in the queue
-    rt.queue_report([detection], [])
-    rt.queue_report([detection], [])
+    rt.queue_report([_hit("env-variable", IN_STREAM)], [])
+    rt.queue_report([_hit("storage-file", IN_STREAM)], [])
+    assert rt.DROPPED == Counter() and _filter_lines(err.getvalue()) == []
+
+    # A piece of a stream holding a decoy, while the queue is full: it goes out at once, its report is dropped, and
+    # its hit is written first.
+    scope = dict(HTTP_SCOPE, route=SimpleNamespace(path="/activity/export"))
+    took, returned = _timed(_stream_messages([b"a,b\n", ROW.encode() + b"\n"]), scope)
+    assert len(took) == 1 and took[0] < BOUND and returned < BOUND, (took, returned)
     start = time.monotonic()
-    rt.queue_report([detection], [])
-    assert time.monotonic() - start < BOUND and rt.FAULTS == Counter({"report": 1})
-    assert '"failed": "Full"' in capsys.readouterr().err
+    rt.queue_report([_hit("env-variable", IN_FRAME), _hit("storage-file", IN_FRAME)], [])
+    assert time.monotonic() - start < BOUND
+    assert rt.DROPPED == Counter({"reports": 2, "detections": 3}) and rt.FAULTS == Counter({"report": 2})
+    lines = _filter_lines(err.getvalue())
+    assert lines == [
+        {"detector": HIT, "output": "response_filter", "stage": "found", "decoy_id": "database-row", "epoch": 1,
+         "encoding": "raw", "event": IN_STREAM, "route": "/activity/export"},
+        {"detector": HIT, "output": "response_filter", "stage": "report", "failed": "Full", "dropped": 1,
+         "dropped_detections": 1},
+        {"detector": HIT, "output": "response_filter", "stage": "report", "failed": "Full", "dropped": 2,
+         "dropped_detections": 3}]
     reporting.gate.set()
-    assert reporter.wait(2 * SLOW) and len(state.made) == 3
+    # The three that were waiting are sent, in order; the two new ones are not.
+    assert reporter.wait(2 * SLOW) and state.made == [
+        (HIT, "database-row", IN_STREAM), (HIT, "env-variable", IN_STREAM), (HIT, "storage-file", IN_STREAM)]
 
 
 # The decoy's value at an epoch of its own, so a line's epoch is the one found, not a default.

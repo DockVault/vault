@@ -51,8 +51,11 @@ leak whether or not the rest follows. Each decoy is told once a response, and on
 
 Before a report is queued, each detection of response_hit in it is written as one line on the error output
 (write_found): the detector, the route's template, the decoy's id, the epoch and the encoding of the value found, and
-where it was found; never the value. A report that cannot be queued, or still waiting when the process stops, is lost
-to the audit log, the alert and the email, but its hits are in the error output, written before it was queued.
+where it was found; never the value. The queue holds REPORTS_WAITING reports. When it is full, a new report is
+dropped, never waited for: the reports already waiting are kept, the drop is counted in DROPPED (and as a fault of
+"report"), and a line on the error output gives the count of reports dropped so far. A report dropped, or still
+waiting when the process stops, is lost to the audit log, the alert and the email, but its hits are in the error
+output, written before it was queued.
 
 The filter never fails a request because of its own fault: a fault (reading the modes, deriving the decoys, reading
 a response or a request, sending a detection) lets the response go out unchanged, is counted in FAULTS by its stage,
@@ -322,6 +325,8 @@ _counts_lock = threading.Lock()
 FAULTS: Counter = Counter()
 UNREAD: Counter = Counter()
 STREAMED: Counter = Counter()
+# Reports dropped because REPORTS_WAITING were waiting already: "reports", and the "detections" they held.
+DROPPED: Counter = Counter()
 _STAGE_WORDS = {"start": "deciding what to read", "derive": "deriving the decoys' values",
                 "read": "reading a response", "release": "letting a held response out",
                 "request": "reading a request", "report": "sending a detection"}
@@ -462,8 +467,8 @@ def write_found(made: Sequence[Detection], found: Mapping[str, str]) -> None:
     """Write one line on the error output for each detection of response_hit in ``made``, before its report is queued
     (and so before the piece or frame that held it goes on): the detector, the route's template, the decoy's id, the
     epoch and the encoding of the value found (``found``, a Found), and where it was found. Never the value, and
-    nothing else of the request or the response: a report that cannot be queued, or still waiting when the process
-    stops, is still in this log. Never raises."""
+    nothing else of the request or the response: a report dropped (REPORTS_WAITING) or still waiting when the process
+    stops is still in this log. Never raises."""
     epochs = getattr(found, "epochs", {})
     for detection in made:
         try:
@@ -563,14 +568,32 @@ REPORTER = _Reporter()
 
 def queue_report(made: Sequence[Detection], faults: Sequence[Tuple[str, str]]) -> None:
     """Give a report to the reporting thread (REPORTER) and return at once: nothing the filter lets out waits on the
-    database, Redis or mail. Never raises: a report that cannot be queued (REPORTS_WAITING are waiting, or the thread
-    cannot be started) is a fault of "report", counted and written on the error output."""
+    database, Redis or mail. Never raises, and never waits: when REPORTS_WAITING reports are waiting already, this new
+    one is dropped (the reports waiting are kept), counted in DROPPED and as a fault of "report", and a line on the
+    error output says so with the count of reports dropped so far; a report that cannot be queued otherwise (the
+    thread cannot be started) is a fault of "report", counted and written on the error output."""
     if not made and not faults:
         return
     try:
         REPORTER.put(made, faults)
+    except queue.Full:
+        _dropped(made)
     except Exception as exc:  # noqa: BLE001 - a report never fails the request it was made in
         _note_fault("report", exc, [])
+
+
+def _dropped(made: Sequence[Detection]) -> None:
+    """Count a report dropped, and write its line: the totals of reports and detections dropped. Never raises."""
+    try:
+        with _counts_lock:
+            FAULTS["report"] += 1
+            DROPPED["reports"] += 1
+            DROPPED["detections"] += len(made)
+            reports, held = DROPPED["reports"], DROPPED["detections"]
+        _line({"detector": RESPONSE_HIT_ID, "stage": "report", "failed": "Full", "dropped": reports,
+               "dropped_detections": held})
+    except Exception:  # noqa: BLE001 - counting a drop never becomes a fault the request sees
+        pass
 
 
 async def _off_loop(fn: Callable, *args):
