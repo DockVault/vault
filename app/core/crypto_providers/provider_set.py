@@ -6,9 +6,9 @@ implemented is refused from then on (``UnsupportedSuite``): it fails closed, it 
 something else. For each suite the first provider left that implements it is the primary; the next
 one, if there is one, is the shadow.
 
-With a shadow, ``cross_check`` decides how often it checks the primary: "always", "sample" (one
-operation in ``sample_every``) or "off". A check runs the same operation on both and needs the same
-answer, or a refusal from both:
+With a shadow, ``cross_check`` decides how often it checks the primary: "always", "sample" (each
+operation with a chance of one in ``sample_every``, drawn at random) or "off". A check runs the same
+operation on both and needs the same answer, or the same kind of refusal from both:
 
   * decapsulating, opening a wrap or a ciphertext, deriving a key, computing a MAC, reading or
     writing a key: both run, and the answers must be equal;
@@ -31,8 +31,8 @@ it to, has a status under which this build writes nothing (``READ_ONLY_STATUSES`
 from __future__ import annotations
 
 import collections
-import itertools
 import logging
+import secrets
 from typing import Callable, Optional
 
 from app.core.crypto_providers.interfaces import ProviderMismatch, UnsupportedSuite
@@ -62,7 +62,9 @@ class ProviderSet:
         self.sample_every = sample_every
         self.on_mismatch = on_mismatch or _log_mismatch
         self.mismatches = collections.Counter()
-        self._operations = itertools.count(1)
+        # Which sampled operation is checked is drawn from the operating system's random source, so a caller
+        # that counts operations cannot place one between two checks. A test may replace it.
+        self._draw = secrets.randbelow
         dropped, self._families = [], {}
         for family, providers in zip(FAMILIES, (kem, wrap, kdf, mac, aead)):
             kept = []
@@ -135,7 +137,7 @@ class ProviderSet:
             return True
         if self.cross_check == "off":
             return False
-        return next(self._operations) % self.sample_every == 0
+        return self._draw(self.sample_every) == 0
 
     def _mismatch(self, operation: str, name: str, primary, shadow):
         self.mismatches[(operation, name)] += 1
@@ -161,7 +163,7 @@ class ProviderSet:
             second = run(shadow)
         except Exception as exc:  # noqa: BLE001
             second_error = exc
-        if first_error is not None and second_error is not None:
+        if first_error is not None and second_error is not None and type(first_error) is type(second_error):
             raise first_error
         if first_error is None and second_error is None and first == second:
             return first

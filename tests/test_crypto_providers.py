@@ -643,6 +643,30 @@ def test_both_refusing_is_agreement_and_one_refusing_is_a_mismatch():
     assert recorder.events[0]["operation"] == "encapsulate"
 
 
+def test_two_refusals_of_different_kinds_are_a_disagreement():
+    """The shadow refuses a ciphertext as a key that is not a key, where the primary says it does not open."""
+    providers, recorder = _shadowed()
+    aead = providers.aead_for(DIRECT_V2)
+
+    def not_a_key(*a, **k):
+        raise interfaces.NotAKey("refused")
+    _shadow(aead).open = not_a_key
+    with pytest.raises(interfaces.ProviderMismatch):
+        aead.open(bytes(32), bytes(12), bytes(20), b"")
+    assert [e["operation"] for e in recorder.events] == ["open"]
+    # The same refusal from both is still agreement, and the primary's refusal is the answer.
+    _shadow(aead).open = PycaAead().open
+    with pytest.raises(interfaces.OpenFailed):
+        aead.open(bytes(32), bytes(12), bytes(20), b"")
+    assert len(recorder.events) == 1
+
+
+def test_the_operation_a_sample_checks_is_drawn_from_the_operating_systems_random_source():
+    import secrets
+    providers, _ = _shadowed(cross_check="sample", sample_every=5)
+    assert providers._draw is secrets.randbelow
+
+
 def _flipping(method):
     return lambda shadow: _corrupt(shadow, method, _flip)
 
@@ -723,6 +747,13 @@ def test_a_wrap_is_checked_on_open_and_on_a_seal_to_ones_own_key():
 
 def test_sample_checks_one_operation_in_n_and_off_checks_none():
     providers, recorder = _shadowed(cross_check="sample", sample_every=3)
+    asked = []
+    draws = iter([2, 1, 0, 1])
+
+    def draw(n):
+        asked.append(n)
+        return next(draws)
+    providers._draw = draw
     mac = providers.mac_for(REG.by_name("dv-proof-registration-v1"))
     _corrupt(_shadow(mac), "compute", _flip)
     mac.compute(b"key", b"1")
@@ -730,7 +761,7 @@ def test_sample_checks_one_operation_in_n_and_off_checks_none():
     with pytest.raises(interfaces.ProviderMismatch):
         mac.compute(b"key", b"3")
     mac.compute(b"key", b"4")
-    assert len(recorder.events) == 1
+    assert len(recorder.events) == 1 and asked == [3, 3, 3, 3]
     providers, recorder = _shadowed(cross_check="off")
     mac = providers.mac_for(REG.by_name("dv-proof-registration-v1"))
     _corrupt(_shadow(mac), "compute", _flip)
