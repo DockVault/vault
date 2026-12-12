@@ -10,7 +10,7 @@
     "revision_sha256": null,
     "date_read": "2026-12-08"
   },
-  "cases_sha256": "9851473a89cdc6938fe45ef1f85c5b8f15b39b323e60ca091360aeb3f31bc53b",
+  "cases_sha256": "7493ffcf1bb6793d9d9c2b278be08a61256f55c2125098a209c515df5c9b9a5d",
   "cases": [
     {
       "id": "section 11, the first PBKDF2-HMAC-SHA256 vector",
@@ -21,6 +21,17 @@
       "dk": [
         "55ac046e56e3089fec1691c22544b605f94185216dde0465e68b9d57c20dacbc",
         "49ca9cccf179b645991664b39d77ef317c71b845b1e30bd509112041d3a19783"
+      ]
+    },
+    {
+      "id": "section 11, the second PBKDF2-HMAC-SHA256 vector",
+      "password": "50617373776f7264",
+      "salt": "4e61436c",
+      "iterations": 80000,
+      "length": 64,
+      "dk": [
+        "4ddcd8f60b98be21830cee5ef22701f9641a4418d04c0414aeff08876b34ab56",
+        "a1d425a1225833549adb841b51c9b3176a272bdebba1d078478f62b397f33c8d"
       ]
     }
   ]

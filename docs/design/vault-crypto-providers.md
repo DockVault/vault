@@ -347,7 +347,7 @@ that answer a question rather than read an input keep their answers when crypto 
 
 **Tests.** `tests/test_crypto_providers_js.py`, through `tests/js/crypto_providers.js`: every known
 answer recomputed in Python, and equal to the server's copy where both hold one; every family passes
-on Node's WebCrypto, making no key and drawing nothing; seventeen wrong platforms, each a Proxy that
+on Node's WebCrypto, making no key and drawing nothing; twenty wrong platforms, each a Proxy that
 changes one answer of the real one, each losing its family and no other; a page without crypto; every
 use against the registry, and the table of uses that cannot be changed; a reserved suite, a doubled or
 missing component and no registry; the keys that come back; the methods each family must offer; the

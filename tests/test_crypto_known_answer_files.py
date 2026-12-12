@@ -45,15 +45,17 @@ KEY_WRAP = "aes-256-key-wrap-rfc3394.json"
 PBKDF2 = "pbkdf2-hmac-sha256-rfc7914.json"
 SHA256 = "sha-256-fips-180-2.json"
 
-# Each file, with what it is for and the case the providers embed.
+# Each file, with what it is for and its cases, in order; the providers embed every one.
+GCM_AAD = "Test Case 16"
+PBKDF2_ITERATED = "section 11, the second PBKDF2-HMAC-SHA256 vector"
 FILES = {
-    ECDH: ("kem", "ECDH P-384", "[P-384] COUNT = 0"),
-    HKDF: ("kdf", "HKDF-SHA256", "A.1, Test Case 1"),
-    HMAC: ("mac", "HMAC-SHA256", "4.3, Test Case 2"),
-    GCM: ("aead", "AES-256-GCM", "Test Case 14"),
-    KEY_WRAP: ("key-wrap", "AES-256 key wrap", "4.6, wrap 256 bits of key data with a 256-bit key"),
-    PBKDF2: ("kdf", "PBKDF2-HMAC-SHA256", "section 11, the first PBKDF2-HMAC-SHA256 vector"),
-    SHA256: ("hash", "SHA-256", "B.1"),
+    ECDH: ("kem", "ECDH P-384", ("[P-384] COUNT = 0",)),
+    HKDF: ("kdf", "HKDF-SHA256", ("A.1, Test Case 1",)),
+    HMAC: ("mac", "HMAC-SHA256", ("4.3, Test Case 2",)),
+    GCM: ("aead", "AES-256-GCM", ("Test Case 14", GCM_AAD)),
+    KEY_WRAP: ("key-wrap", "AES-256 key wrap", ("4.6, wrap 256 bits of key data with a 256-bit key",)),
+    PBKDF2: ("kdf", "PBKDF2-HMAC-SHA256", ("section 11, the first PBKDF2-HMAC-SHA256 vector", PBKDF2_ITERATED)),
+    SHA256: ("hash", "SHA-256", ("B.1",)),
 }
 
 # Sets read without the hash of their source document, or without a URL for it. Their answers were
@@ -88,6 +90,11 @@ SERVER = {
     "AES_256_GCM_NONCE": (GCM, lambda c: _b(c, "iv")),
     "AES_256_GCM_PLAINTEXT": (GCM, lambda c: _b(c, "plaintext")),
     "AES_256_GCM_SEALED": (GCM, lambda c: _b(c, "ciphertext", "tag")),
+    "AES_256_GCM_AAD_KEY": (GCM, GCM_AAD, lambda c: _b(c, "key")),
+    "AES_256_GCM_AAD_NONCE": (GCM, GCM_AAD, lambda c: _b(c, "iv")),
+    "AES_256_GCM_AAD_AAD": (GCM, GCM_AAD, lambda c: _b(c, "aad")),
+    "AES_256_GCM_AAD_PLAINTEXT": (GCM, GCM_AAD, lambda c: _b(c, "plaintext")),
+    "AES_256_GCM_AAD_SEALED": (GCM, GCM_AAD, lambda c: _b(c, "ciphertext", "tag")),
 }
 
 # The server's own answer, held to the frozen direct wrap by tests/test_crypto_providers.py.
@@ -108,6 +115,10 @@ BROWSER = {
     ("pbkdf2Sha256", "salt"): (PBKDF2, lambda c: _text(c, "salt")),
     ("pbkdf2Sha256", "iterations"): (PBKDF2, lambda c: c["iterations"]),
     ("pbkdf2Sha256", "dk"): (PBKDF2, lambda c: c["dk"]),
+    ("pbkdf2Sha256Iterated", "password"): (PBKDF2, PBKDF2_ITERATED, lambda c: _text(c, "password")),
+    ("pbkdf2Sha256Iterated", "salt"): (PBKDF2, PBKDF2_ITERATED, lambda c: _text(c, "salt")),
+    ("pbkdf2Sha256Iterated", "iterations"): (PBKDF2, PBKDF2_ITERATED, lambda c: c["iterations"]),
+    ("pbkdf2Sha256Iterated", "dk"): (PBKDF2, PBKDF2_ITERATED, lambda c: c["dk"]),
     ("hmacSha256", "key"): (HMAC, lambda c: _text(c, "key")),
     ("hmacSha256", "message"): (HMAC, lambda c: _text(c, "data")),
     ("hmacSha256", "tag"): (HMAC, lambda c: c["tag"]),
@@ -115,6 +126,11 @@ BROWSER = {
     ("aes256Gcm", "nonce"): (GCM, lambda c: c["iv"]),
     ("aes256Gcm", "plaintext"): (GCM, lambda c: c["plaintext"]),
     ("aes256Gcm", "sealed"): (GCM, lambda c: c["ciphertext"] + c["tag"]),
+    ("aes256GcmAad", "key"): (GCM, GCM_AAD, lambda c: c["key"]),
+    ("aes256GcmAad", "nonce"): (GCM, GCM_AAD, lambda c: c["iv"]),
+    ("aes256GcmAad", "aad"): (GCM, GCM_AAD, lambda c: c["aad"]),
+    ("aes256GcmAad", "plaintext"): (GCM, GCM_AAD, lambda c: c["plaintext"]),
+    ("aes256GcmAad", "sealed"): (GCM, GCM_AAD, lambda c: c["ciphertext"] + c["tag"]),
     ("aes256KeyWrap", "kek"): (KEY_WRAP, lambda c: c["kek"]),
     ("aes256KeyWrap", "keyData"): (KEY_WRAP, lambda c: c["key_data"]),
     ("aes256KeyWrap", "wrapped"): (KEY_WRAP, lambda c: c["ciphertext"]),
@@ -139,11 +155,18 @@ def browser_answers() -> dict:
     return json.loads(completed.stdout)
 
 
-def _case(files: dict, name: str) -> dict:
-    wanted = FILES[name][2]
+def _case(files: dict, name: str, wanted: str = None) -> dict:
+    wanted = FILES[name][2][0] if wanted is None else wanted
     found = [c for c in files[name]["cases"] if c["id"] == wanted]
     assert len(found) == 1, f"{name} has no single case {wanted!r}"
     return found[0]
+
+
+def _entry(entry) -> tuple:
+    """(file, case id, value) of an entry: an entry without a case id is for its file's first case."""
+    if len(entry) == 2:
+        return entry[0], FILES[entry[0]][2][0], entry[1]
+    return entry
 
 
 def test_the_manifest_pins_every_file_and_the_directory_holds_no_other():
@@ -204,8 +227,9 @@ def test_every_answer_the_server_providers_embed_is_listed():
 
 def test_the_server_providers_embed_the_files_answers(files):
     embedded = _server_answers()
-    for name, (file_name, value) in SERVER.items():
-        assert embedded[name] == value(_case(files, file_name)), f"{name} is not the case of {file_name}"
+    for name, entry in SERVER.items():
+        file_name, case_id, value = _entry(entry)
+        assert embedded[name] == value(_case(files, file_name, case_id)), f"{name} is not the case of {file_name}"
 
 
 def test_every_answer_the_browser_providers_embed_is_listed(browser_answers):
@@ -214,8 +238,9 @@ def test_every_answer_the_browser_providers_embed_is_listed(browser_answers):
 
 
 def test_the_browser_providers_embed_the_files_answers(browser_answers, files):
-    for (group, field), (file_name, value) in BROWSER.items():
-        expected = value(_case(files, file_name))
+    for (group, field), entry in BROWSER.items():
+        file_name, case_id, value = _entry(entry)
+        expected = value(_case(files, file_name, case_id))
         assert browser_answers[group][field] == expected, f"{group}.{field} is not the case of {file_name}"
         assert type(browser_answers[group][field]) is type(expected), f"{group}.{field}"
 
@@ -223,15 +248,15 @@ def test_the_browser_providers_embed_the_files_answers(browser_answers, files):
 def test_a_stated_output_length_is_the_length_of_the_output(files):
     """The lengths the self-tests pass as arguments, not as values, are held to the files this way."""
     assert _case(files, HKDF)["length"] == len(server.HKDF_SHA256_OKM) == len(_b(_case(files, HKDF), "okm"))
-    assert _case(files, PBKDF2)["length"] == len(_b(_case(files, PBKDF2), "dk")) == 64
+    for case_id in FILES[PBKDF2][2]:
+        assert _case(files, PBKDF2, case_id)["length"] == len(_b(_case(files, PBKDF2, case_id), "dk")) == 64
 
 
 def test_every_case_is_embedded_by_a_provider(files):
-    embedded = {file_name for file_name, _ in SERVER.values()}
-    embedded |= {file_name for file_name, _ in BROWSER.values()}
-    assert embedded == set(FILES)
+    embedded = {_entry(entry)[:2] for entry in (*SERVER.values(), *BROWSER.values())}
+    assert embedded == {(name, case_id) for name, (_, _, ids) in FILES.items() for case_id in ids}
     for name, value in files.items():
-        assert [c["id"] for c in value["cases"]] == [FILES[name][2]], name
+        assert [c["id"] for c in value["cases"]] == list(FILES[name][2]), name
 
 
 # --- The loader refuses a broken file -------------------------------------------------------------------

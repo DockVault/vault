@@ -137,6 +137,8 @@ SELF_TEST_BREAKERS = {
     "aead-seal": lambda: _corrupt(PycaAead(), "seal", _flip),
     "aead-open": lambda: _corrupt(PycaAead(), "open", _flip),
     "aead-open-any-tag": lambda: _lenient_aead(),
+    "aead-ignores-aad": lambda: _aead_ignoring_aad(seal=True, open_=True),
+    "aead-opens-under-any-aad": lambda: _aead_ignoring_aad(seal=False, open_=True),
     "wrap-open": lambda: _corrupt(KemDemWrap(PycaKem(), PycaKdf(), PycaAead()), "open", _flip),
     "wrap-seal": lambda: _wrap_sealing_another_plaintext(),
     "wrap-any-tag": lambda: _wrap_opening_any_last_tag_byte(),
@@ -157,6 +159,25 @@ def _lenient_aead():
     changed tag shows it."""
     aead = PycaAead()
     aead.open = lambda alg, key, nonce, ciphertext, aad: bytes(len(ciphertext) - 16)
+    return aead
+
+
+def _aead_ignoring_aad(*, seal: bool, open_: bool):
+    """An AEAD that binds no associated data: when sealing, when opening, or both. Test Case 14 has none, so
+    only Test Case 16 and the changed associated data show it."""
+    aead = PycaAead()
+    sealed, opened = aead.seal, aead.open
+    if seal:
+        aead.seal = lambda alg, key, nonce, plaintext, aad: sealed(alg, key, nonce, plaintext, b"")
+    if open_ and seal:
+        aead.open = lambda alg, key, nonce, ciphertext, aad: opened(alg, key, nonce, ciphertext, b"")
+    elif open_:
+        def open_any(alg, key, nonce, ciphertext, aad):
+            try:
+                return opened(alg, key, nonce, ciphertext, aad)
+            except interfaces.OpenFailed:
+                return opened(alg, key, nonce, ciphertext, kat.AES_256_GCM_AAD_AAD)
+        aead.open = open_any
     return aead
 
 

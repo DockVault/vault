@@ -155,6 +155,19 @@ const LIES = {
         family: 'key-wrap',
         change: { unwrapKey: (f, ...args) => f(...args).catch(() => real.importKey(
             'raw', hex(K.aes256KeyWrap.keyData), { name: 'AES-GCM' }, true, ['encrypt', 'decrypt'])) } },
+    'AES-GCM binds no associated data': {
+        family: 'aead',
+        change: {
+            encrypt: (f, p, key, data) => f(Object.assign({}, p, { additionalData: undefined }), key, data),
+            decrypt: (f, p, key, data) => f(Object.assign({}, p, { additionalData: undefined }), key, data),
+        } },
+    'AES-GCM opens under other associated data': {
+        family: 'aead',
+        change: { decrypt: (f, p, key, data) => f(p, key, data).catch(
+            () => f(Object.assign({}, p, { additionalData: hex(K.aes256GcmAad.aad) }), key, data)) } },
+    'PBKDF2 runs one iteration': {
+        family: 'kdf',
+        change: { deriveBits: changeWhen('PBKDF2', { iterations: 1 }) } },
     'HKDF is not there': {
         family: 'kdf', change: { importKey: missing('HKDF') } },
     'AES key wrap is not there': {

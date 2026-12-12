@@ -151,6 +151,9 @@ def test_the_self_tests_make_no_key_and_draw_no_randomness(seen):
     "AES key wrap opens a changed wrap",
     "HKDF is not there",
     "AES key wrap is not there",
+    "AES-GCM binds no associated data",
+    "AES-GCM opens under other associated data",
+    "PBKDF2 runs one iteration",
 ])
 def test_a_platform_that_answers_wrongly_loses_that_family_and_only_that_one(seen, lie):
     result = seen["lies"][lie]
@@ -163,7 +166,7 @@ def test_a_platform_that_answers_wrongly_loses_that_family_and_only_that_one(see
 
 def test_every_family_has_a_wrong_answer_its_self_test_catches(seen):
     assert {result["family"] for result in seen["lies"].values()} == set(FAMILIES)
-    assert len(seen["lies"]) == 17
+    assert len(seen["lies"]) == 20
 
 
 def test_without_platform_crypto_the_page_gets_the_accessors_error_and_nothing_is_dropped(seen):

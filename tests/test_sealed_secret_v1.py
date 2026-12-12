@@ -231,10 +231,12 @@ def test_the_reference_derivation_is_rfc_5869_and_the_librarys():
 
 
 def test_the_cipher_is_aes_256_gcm_by_its_published_answer():
-    (case,) = kat.load_all()["aes-256-gcm-mcgrew-viega.json"]["cases"]
-    sealed = AESGCM(bytes.fromhex(case["key"])).encrypt(
-        bytes.fromhex(case["iv"]), bytes.fromhex(case["plaintext"]), bytes.fromhex(case["aad"]) or None)
-    assert sealed.hex() == case["ciphertext"] + case["tag"]
+    cases = kat.load_all()["aes-256-gcm-mcgrew-viega.json"]["cases"]
+    assert any(case["aad"] for case in cases), "a published case with associated data"
+    for case in cases:
+        sealed = AESGCM(bytes.fromhex(case["key"])).encrypt(
+            bytes.fromhex(case["iv"]), bytes.fromhex(case["plaintext"]), bytes.fromhex(case["aad"]) or None)
+        assert sealed.hex() == case["ciphertext"] + case["tag"]
 
 
 def test_the_reference_refuses_to_write_what_the_format_does_not_allow():

@@ -147,6 +147,15 @@ const CryptoProviders = (() => {
             dk: '55ac046e56e3089fec1691c22544b605f94185216dde0465e68b9d57c20dacbc'
                 + '49ca9cccf179b645991664b39d77ef317c71b845b1e30bd509112041d3a19783',
         }),
+        // RFC 7914, section 11, the second PBKDF2-HMAC-SHA256 vector (P "Password", S "NaCl", c = 80000,
+        // dkLen 64): more than one iteration, so a platform that ignores the count is caught.
+        pbkdf2Sha256Iterated: Object.freeze({
+            password: 'Password',
+            salt: 'NaCl',
+            iterations: 80000,
+            dk: '4ddcd8f60b98be21830cee5ef22701f9641a4418d04c0414aeff08876b34ab56'
+                + 'a1d425a1225833549adb841b51c9b3176a272bdebba1d078478f62b397f33c8d',
+        }),
         // RFC 4231, section 4.3 (Test Case 2).
         hmacSha256: Object.freeze({
             key: 'Jefe',
@@ -159,6 +168,17 @@ const CryptoProviders = (() => {
             nonce: '00'.repeat(12),
             plaintext: '00'.repeat(16),
             sealed: 'cea7403d4d606b6e074ec5d3baf39d18' + 'd0d1c8a799996bf0265b98b5d48ab919',
+        }),
+        // The same source, Test Case 16: with associated data.
+        aes256GcmAad: Object.freeze({
+            key: 'feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308',
+            nonce: 'cafebabefacedbaddecaf888',
+            aad: 'feedfacedeadbeeffeedfacedeadbeefabaddad2',
+            plaintext: 'd9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a72'
+                + '1c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39',
+            sealed: '522dc1f099567d07f47f37a32a84427d643a8cdcbfe5c0c97598a2bd2555d1aa'
+                + '8cb08e48590dbb3da7b08b1056828838c5f61e6393ba7a0abcc9f662'
+                + '76fc6ece0f4e1768cddf8853bb2d551b',
         }),
         // RFC 3394, section 4.6 (wrap 256 bits of key data with a 256-bit key).
         aes256KeyWrap: Object.freeze({
@@ -306,6 +326,10 @@ const CryptoProviders = (() => {
                     'AES-256-GCM', true, ['encrypt', 'decrypt']);
                 expect(same(await subtle().exportKey('raw', pbkdf2Key), hex(p.dk).subarray(0, 32)),
                     'PBKDF2-HMAC-SHA256 to a key');
+                const q = KNOWN_ANSWERS.pbkdf2Sha256Iterated;
+                expect(same(await kdf.derive('PBKDF2-HMAC-SHA256', ascii(q.password),
+                    { salt: ascii(q.salt), iterations: q.iterations }, 64), hex(q.dk)),
+                'PBKDF2-HMAC-SHA256 over many iterations');
             },
         };
 
@@ -365,6 +389,21 @@ const CryptoProviders = (() => {
                     refused = error && error.name === 'OperationError';
                 }
                 expect(refused, 'AES-256-GCM with a flipped tag');
+                const d = KNOWN_ANSWERS.aes256GcmAad;
+                const aadKey = await aead.importRaw('AES-256-GCM', hex(d.key), false, ['encrypt', 'decrypt']);
+                expect(same(await aead.seal('AES-256-GCM', aadKey, hex(d.nonce), hex(d.plaintext), hex(d.aad)),
+                    hex(d.sealed)), 'AES-256-GCM seal with associated data');
+                expect(same(await aead.open('AES-256-GCM', aadKey, hex(d.nonce), hex(d.sealed), hex(d.aad)),
+                    hex(d.plaintext)), 'AES-256-GCM open with associated data');
+                const otherAad = hex(d.aad);
+                otherAad[otherAad.length - 1] ^= 0x01;
+                let aadRefused = false;
+                try {
+                    await aead.open('AES-256-GCM', aadKey, hex(d.nonce), hex(d.sealed), otherAad);
+                } catch (error) {
+                    aadRefused = error && error.name === 'OperationError';
+                }
+                expect(aadRefused, 'AES-256-GCM under changed associated data');
             },
         };
 
