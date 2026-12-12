@@ -460,6 +460,8 @@ def _check_info_labels(suites) -> None:
     for info_label, name in held:
         if info_label in taken:
             raise RegistryError(f"suite {_q(name)}: the info_label {_q(info_label)} is a registry name or label")
+
+
 def _parse_wrap_order(data, suites) -> Tuple[WrapLevel, ...]:
     """The ordered list of wrap levels, lowest first. Each names wraps to a key, and each wrap is in one level
     at most."""

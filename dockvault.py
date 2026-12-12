@@ -12967,6 +12967,7 @@ def build_parser():
                     help="inventory (the default): stored keys by suite and kind, and the crypto providers in use")
     cr.add_argument("--json", dest="json", action="store_true",
                     help="the inventory as JSON, with its schema_version, instead of text")
+
     tw = parsers["tripwire"]
     tw.add_argument("tripwire_action", nargs="?", choices=("test",),
                     help="test: fire each detector once with a test-only decoy and report what became of each output")
