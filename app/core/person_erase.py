@@ -709,6 +709,16 @@ COVERAGE: Dict[str, str] = {
     "chat_conversations": "a group's name, sealed at rest; no person's name. Deleted when its last member leaves",
     "chat_members": DELETED, "chat_messages": DELETED, "chat_message_hides": DELETED,
     "chat_attachments": DELETED, "shared_items": DELETED, "chat_calls": DELETED,
+    # Secure rooms (app/core/rooms.py): a person's place in a room goes with the account. A room holds its name sealed
+    # at rest; its list and its invitations hold domains and addresses, no name, and go with the room (an erased room
+    # keeps only its name, dates and admins). The ids of who made, added or used something are cleared with the
+    # account.
+    "rooms": "a room's name, sealed at rest, and the id of who made it, cleared with the account; no person's name",
+    "room_members": DELETED,
+    "room_allow_entries": "the domains and addresses a room lets in, and the id of who added each, cleared with the "
+                          "account; no name. Deleted with the room, or when it is erased",
+    "room_invitations": "the address an invitation is for, and the ids of who made and used it, cleared with the "
+                        "account; no name. Deleted with the room, or when it is erased",
     # A person's main vault (app/core/default_vault.py): the link and the fixed folders go with the vault.
     "default_vaults": DELETED, "system_folders": "folder ids of a vault; no person's name",
     "groups": "group names and descriptions an administrator writes; no deleted person's name is kept there",
