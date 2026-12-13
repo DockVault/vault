@@ -21,6 +21,7 @@ import ctypes
 import sys
 import threading
 import traceback
+import warnings
 
 DEFAULT_TIMEOUT = 60.0
 
@@ -28,13 +29,15 @@ DEFAULT_TIMEOUT = 60.0
 CANCEL_GRACE = 5.0
 STOP_GRACE = 2.0
 
-# Making an event loop takes milliseconds. On Windows it can wait forever: the loop's self-pipe is a
-# socket.socketpair(), which Windows lacks, so the standard library makes one from a loopback TCP connection
-# (socket._fallback_socketpair): a non-blocking connect to a listener of its own, then accept() with no
-# timeout. A connect that fails after it returned (Windows reports some connect errors late) never reaches the
-# listener, and accept() waits in C, where nothing can stop it. So the loop is made before the body's clock
-# starts, within MAKE_GRACE seconds; a thread still making one is left (a daemon, waiting on its own sockets)
-# and the loop is made in a fresh thread, up to MAKE_ATTEMPTS times.
+# Making an event loop takes milliseconds. On Windows there is a way for it to wait forever: the loop's
+# self-pipe is a socket.socketpair(), which Windows lacks, so the standard library makes one from a loopback
+# TCP connection (socket._fallback_socketpair): a non-blocking connect to a listener of its own, then accept()
+# with no timeout. A connect that fails after it returned (Windows reports some connect errors late) never
+# reaches the listener, and accept() waits in C, where nothing can stop it. Whether that is what stopped the
+# Windows lane in CI is not confirmed; the error an overdue thread gives now says where it waits, so the next
+# one will tell. So the loop is made before the body's clock starts, within MAKE_GRACE seconds; a thread still
+# making one is left (a daemon, waiting on its own sockets) and the loop is made in a fresh thread, up to
+# MAKE_ATTEMPTS times. Each attempt given up is reported as a warning that says where it waits.
 MAKE_GRACE = 10.0
 MAKE_ATTEMPTS = 3
 
@@ -160,6 +163,11 @@ def _thread_with_a_loop(name, run):
             if made.is_set():
                 return last
             current[0] = 0                              # given up: if it makes its loop later, it closes it
+        # Said even when a later attempt makes its loop: the run then passes, and this is the only trace of
+        # the lost seconds and the thread left waiting, and of where it waits.
+        warnings.warn(f"making an event loop: attempt {attempt} of {MAKE_ATTEMPTS} did not finish within "
+                      f"{MAKE_GRACE} s and was given up (its daemon thread is left); it waits here:\n{_where(last)}",
+                      RuntimeWarning, stacklevel=3)
     raise TimeoutError(f"no event loop could be made in {MAKE_ATTEMPTS} attempts of {MAKE_GRACE} s each "
                        f"(on Windows, the loop's self-pipe waits in accept()); the last attempt waits here:\n"
                        f"{_where(last)}")

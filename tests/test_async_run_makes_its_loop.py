@@ -5,8 +5,9 @@ On Windows an event loop's self-pipe is the standard library's stand-in for sock
 connect to a loopback listener of its own, then accept() with no timeout. A connect that never reaches that
 listener leaves accept() waiting in C, where nothing can stop it. A request of the route walk failed the Windows
 lane after 30 s with "its thread could not be stopped" and nothing else, the error this wait gives (a body blocked in
-C on its loop's thread gives it too; the error now says where the thread waits, which tells the two apart). Here the stand-in is used on every system, and
-its connect is sent to a listener the test owns, so its own listener never sees it, as on Windows.
+C on its loop's thread gives it too; the error now says where the thread waits, which tells the two apart). Here the
+stand-in is used on every system, and its connect is sent to a listener the test owns, so its own listener never sees
+it, as on Windows.
 
 A thread that waits past its timeout also says where it waits, so the next hang names its line."""
 import asyncio
@@ -135,7 +136,9 @@ def test_when_no_loop_can_be_made_the_error_says_where_and_the_body_never_runs(m
     assert _ends_and_is_collected(waiting)
 
 
-def test_a_loop_made_after_its_attempt_was_given_up_is_closed_without_running_the_body(monkeypatch):
+def test_a_loop_made_after_its_attempt_was_given_up_is_closed(monkeypatch):
+    # What this pins is that the late loop is closed. That the late attempt does not run the body is pinned by
+    # the next test: a coroutine run a second time fails in the left thread, unseen, so it cannot show it here.
     monkeypatch.setattr(_async_run, "MAKE_GRACE", 0.3, raising=False)
     real = asyncio.new_event_loop
     late = []
@@ -152,11 +155,37 @@ def test_a_loop_made_after_its_attempt_was_given_up_is_closed_without_running_th
     async def body():
         ran.append(True)
         return 7
-    assert run_coroutine(body(), timeout=5) == 7
+    with pytest.warns(RuntimeWarning):
+        assert run_coroutine(body(), timeout=5) == 7
     end = time.monotonic() + 5
     while not late[0].is_closed() and time.monotonic() < end:
         time.sleep(0.05)
     assert late[0].is_closed() and ran == [True]
+
+
+def test_an_attempt_given_up_before_one_that_made_its_loop_is_reported_with_where_it_waits(monkeypatch):
+    # The run passes on the second attempt, so the first one's lost seconds and the thread it left would
+    # otherwise leave no trace: a transient in CI would pass with its cause unknown.
+    monkeypatch.setattr(_async_run, "MAKE_GRACE", 0.3, raising=False)
+    real = asyncio.new_event_loop
+    late = []
+
+    def slow_first():
+        loop = real()
+        if not late:
+            late.append(loop)
+            time.sleep(1.0)
+        return loop
+    monkeypatch.setattr(asyncio, "new_event_loop", slow_first)
+
+    async def body():
+        return 7
+    with pytest.warns(RuntimeWarning) as said:
+        assert run_coroutine(body(), timeout=5) == 7
+    texts = [str(w.message) for w in said]
+    assert len(texts) == 1, texts
+    assert texts[0].startswith("making an event loop: attempt 1 of "), texts
+    assert "slow_first" in texts[0] and "time.sleep(1.0)" in texts[0], texts   # where it waits
 
 
 def test_a_function_whose_loop_came_too_late_is_called_once(monkeypatch):
