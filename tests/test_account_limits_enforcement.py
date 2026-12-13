@@ -395,7 +395,7 @@ def test_the_owners_file_size_applies_to_a_members_bytes_and_the_members_own_doe
     # A member is told no number of the owner's.
     assert (refused.kind, refused.cap, str(refused)) == ("file_size", 8 * KIB, al.FILE_TOO_LARGE_FOR_VAULT)
     assert al.FILE_TOO_LARGE_FOR_VAULT == "This file is larger than this vault takes."
-    _own(people.w, people.owen, file_size_limit_bytes=None)          # the deployment's 100 MB
+    _own(people.w, people.owen, file_size_limit_bytes=None)          # the deployment's MAX_FILE_SIZE_MB (100 MB here)
     _own(people.w, people.mia, file_size_limit_bytes=KIB)            # the member's own is not the vault's
     _store(people.w, people.vault, people.mia, 9 * KIB)
 
@@ -778,6 +778,32 @@ def test_the_routes_early_file_size_is_the_owners_raised_or_lowered(people, monk
             send(who, three)
         assert (refused.value.status_code, refused.value.detail) == (413, said)
     assert (len(_rows(people.w, "files")), len(_rows(people.w, "chunked_upload_sessions"))) == before
+
+
+def test_under_the_personal_profile_exactly_1_gib_fits_an_empty_1_gib_vault_and_one_byte_more_does_not(people,
+                                                                                                        monkeypatch):
+    """The personal profile's defaults (1 GB in total, no file size of its own): at the start of an upload, a file of
+    exactly 1 GiB (the vault reads GB as GiB) opens a session into owen's empty vault of 1 GiB, and one byte more is
+    refused there; in a vault made larger, one byte over 1 GiB is refused by owen's own 1 GB. Offline: only the
+    checks run, no 1 GiB is sent (the free space of this machine's disk is not the subject)."""
+    from app.core import deployment_profile as P
+    monkeypatch.setattr(settings, "deployment_profile", P.PERSONAL)
+    monkeypatch.setattr(settings, "admin_surface", "on_demand")
+    monkeypatch.setattr(settings, "max_file_size_mb", 10240)
+    monkeypatch.setattr(api, "_enforce_free_space", lambda size: None)
+    _settings(people.w, default_user_quota=50, max_file_size=100)    # saved before: the profile's values win
+    assert GIB == 1_073_741_824
+    opened = _resumable_start(people.w, people.owen, people.vault, GIB, "exactly.bin")
+    assert opened and [s["total_size"] for s in _rows(people.w, "chunked_upload_sessions",
+                                                      vault_id=people.vault)] == [GIB]
+    with pytest.raises(api.HTTPException) as refused:
+        _resumable_start(people.w, people.owen, people.vault, GIB + 1, "over.bin")
+    assert (refused.value.status_code, refused.value.detail) == (413, "File would exceed the vault size limit")
+    _sized(people.w, people.vault, limit=2 * GIB)
+    with pytest.raises(api.HTTPException) as refused:
+        _resumable_start(people.w, people.owen, people.vault, GIB + 1, "over-own.bin")
+    assert refused.value.status_code == 413 and "limit" in refused.value.detail
+    assert refused.value.detail != "File would exceed the vault size limit", "owen's own storage, not the vault's"
 
 
 def test_a_file_size_raised_above_the_deployments_holds_at_the_finish_and_at_an_sftp_open(people):
