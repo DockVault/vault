@@ -320,7 +320,7 @@ def test_the_rehash_writes_nothing_for_a_hash_it_leaves(monkeypatch):
 # shape. A web sign-in's row; each step below names only what differs from it.
 SIGNED_IN = ["signed-in", str(ACCOUNT), 43]
 ROW = {
-    "created_at": "2026-01-02 03:04:05", "created_by": None, "email": "alice@example.test",
+    "admin_run_id": None, "created_at": "2026-01-02 03:04:05", "created_by": None, "email": "alice@example.test",
     "email_confirmed_at": None, "email_confirmed_for": None, "failed_login_attempts": 0, "file_size_limit_bytes": None,
     "findable_by": None, "had_a_password_at": None, "id": str(ACCOUNT), "is_active": True, "is_locked": False,
     "last_login": True, "locked_until": None, "passkey_required_since": None, "passkey_requirement_cleared_at": None,
