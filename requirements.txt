@@ -73,4 +73,4 @@ Pygments==2.21.0
 # TOTP enrollment QR. Rendered SERVER-SIDE as an inline SVG (the SvgPathImage factory uses only the
 # stdlib xml module — no Pillow, no compiler), so the browser needs no QR library and the alpine image
 # stays wheel-only. The otpauth secret is also returned for manual entry; the SVG is the convenience.
-qrcode==7.4.2
+qrcode==8.2
