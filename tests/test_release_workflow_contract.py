@@ -1068,25 +1068,63 @@ def test_the_matrix_notes_drop_the_sentence_that_sends_the_reader_to_this_page(t
 
 def test_an_empty_or_unreadable_notes_file_gives_the_matrix_notes(tmp_path, capsys):
     """A notes file with nothing in it, or not in UTF-8 (saved as UTF-16), is passed over for the matrix's notes,
-    with a warning for the second: the release is published either way, after its image. A UTF-8 file's byte-order
-    mark is not part of the text."""
+    with a warning on the run's page for each: the release is published either way, after its image. A UTF-8
+    file's byte-order mark is not part of the text."""
     history = _History(tmp_path / "repo")
     history.commit("0.7.0")
     _with_notes_file(history, "0.8.0", " \n\n")
     history.commit("0.8.0")
+    capsys.readouterr()
     assert _body(history, "0.8.0") == ("release 0.8.0\n", "matrix")
+    warned = capsys.readouterr().out
+    assert warned.startswith("::warning::docs/release-notes/0.8.0.md at ") and "is empty" in warned, warned
     folder = history.path / "docs" / "release-notes"
     (folder / "0.9.0.md").write_bytes(_FULL.encode("utf-16"))
     _git(history.path, "add", "docs/release-notes/0.9.0.md")
     history.commit("0.9.0")
     capsys.readouterr()
     assert _body(history, "0.9.0") == ("release 0.9.0\n", "matrix")
-    warned = capsys.readouterr().err
-    assert "docs/release-notes/0.9.0.md" in warned and "not UTF-8" in warned, warned
+    warned = capsys.readouterr().out
+    assert warned.startswith("::warning::docs/release-notes/0.9.0.md at ") and "not UTF-8" in warned, warned
     (folder / "0.10.0.md").write_bytes(b"\xef\xbb\xbf" + _FULL.encode("utf-8"))
     _git(history.path, "add", "docs/release-notes/0.10.0.md")
     history.commit("0.10.0")
     assert _body(history, "0.10.0") == (_FULL, "file")
+
+
+# The releases before the notes files: their matrix notes say the page has the full notes, and the page
+# was written by hand. From 0.39.0 the page is written from the release commit, so the sentence needs the file.
+_NOTES_FILES_FROM = (0, 39, 0)
+
+
+def test_a_release_whose_matrix_notes_point_at_its_page_carries_its_notes_file():
+    """A matrix entry that ends "The release page on GitHub has the full notes." promises a page with more than
+    the matrix says; from 0.39.0 that page is the notes file, so the release commit must carry it (in UTF-8,
+    not empty), or the page would say only what the matrix says and send the reader nowhere."""
+    matrix = json.loads((_ROOT / "docs" / "upgrade-matrix.json").read_text(encoding="utf-8"))
+    owed = [v for v, entry in matrix["versions"].items()
+            if _vkey(v) >= _NOTES_FILES_FROM and _NOTES.SELF_REFERENCE.strip() in (entry.get("notes") or "")]
+    for version in owed:
+        notes = _ROOT / _NOTES.NOTES_DIR / f"{version}.md"
+        assert notes.is_file(), (f"{version}'s matrix notes point at its page, but {notes.name} is not in "
+                                 f"{_NOTES.NOTES_DIR}")
+        assert notes.read_bytes().decode("utf-8-sig").strip(), f"{notes} is empty"
+
+
+def test_the_notes_file_rule_holds_for_a_release_from_0_39_on(tmp_path, monkeypatch):
+    """The rule above, on a made-up matrix: a 0.39.0 entry pointing at its page without its file fails it, one
+    with its file passes, and an older entry pointing at its page is left alone."""
+    root = tmp_path / "repo"
+    (root / "docs").mkdir(parents=True)
+    matrix = {"versions": {"0.38.1": {"notes": "Older." + _NOTES.SELF_REFERENCE},
+                           "0.39.0": {"notes": "Newer." + _NOTES.SELF_REFERENCE}}}
+    (root / "docs" / "upgrade-matrix.json").write_text(json.dumps(matrix), encoding="utf-8")
+    monkeypatch.setitem(globals(), "_ROOT", root)
+    with pytest.raises(AssertionError, match="0.39.0's matrix notes point at its page"):
+        test_a_release_whose_matrix_notes_point_at_its_page_carries_its_notes_file()
+    (root / _NOTES.NOTES_DIR).mkdir(parents=True)
+    (root / _NOTES.NOTES_DIR / "0.39.0.md").write_text("## 0.39.0\n", encoding="utf-8")
+    test_a_release_whose_matrix_notes_point_at_its_page_carries_its_notes_file()
 
 
 def test_a_maintenance_release_keeps_its_first_line_before_the_text(tmp_path):

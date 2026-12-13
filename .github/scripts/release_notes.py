@@ -5,7 +5,8 @@ commits; for a release cut as one commit, or rebuilt with one dependency moved, 
 nothing, and every release's text was replaced by hand. The text is now the release's own:
 
 - `docs/release-notes/<version>.md` at the tagged commit, when the release commit carries one (a
-  file, not empty, in UTF-8): the full notes, as written;
+  file, not empty, in UTF-8; an empty one or one in another encoding is passed over with a warning on the
+  run's page): the full notes, as written;
 - otherwise the upgrade matrix's `notes` for the version, at the same commit, without the sentence
   that sends the reader to this page for the full notes.
 
@@ -21,7 +22,6 @@ import argparse
 import json
 import re
 import subprocess
-import sys
 from pathlib import Path
 
 
@@ -55,9 +55,9 @@ def _at_commit(repository: Path, sha: str, path: str) -> str | None:
     try:
         return shown.stdout.decode("utf-8-sig")
     except UnicodeDecodeError:
-        # Not UTF-8 (a file saved as UTF-16, say): passed over with a warning rather than failing the
-        # release after its image is published.
-        print(f"warning: {path} at {sha} is not UTF-8; it is not used", file=sys.stderr)
+        # Not UTF-8 (a file saved as UTF-16, say): passed over with a warning on the run's page rather than
+        # failing the release after its image is published.
+        print(f"::warning::{path} at {sha} is not UTF-8, so the release page does not use it")
         return None
 
 
@@ -75,6 +75,8 @@ def release_body(repository: Path, *, sha: str, version: str, preamble: str = ""
         raise ReleaseNotesError(f"not a repository: {repository_slug!r}")
 
     middle, source = _at_commit(repository, sha, f"{NOTES_DIR}/{version}.md"), "file"
+    if middle is not None and not middle.strip():
+        print(f"::warning::{NOTES_DIR}/{version}.md at {sha} is empty, so the release page does not use it")
     if middle is None or not middle.strip():
         source = "none"
         matrix = _at_commit(repository, sha, MATRIX)
