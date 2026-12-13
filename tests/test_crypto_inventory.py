@@ -266,7 +266,8 @@ def test_the_answers_shape_is_pinned():
     assert set(p) == {"self_test", "cross_check", "in_use", "dropped", "libraries"}
     assert p["self_test"] == "passed" and p["dropped"] == [] and p["in_use"]
     assert all(set(x) == {"family", "name", "library", "version"} for x in p["in_use"])
-    assert [lib["name"] for lib in p["libraries"]] == ["cryptography", "OpenSSL"]
+    assert [(lib["name"], lib.get("linked_by")) for lib in p["libraries"]] == [
+        ("cryptography", None), ("OpenSSL", "cryptography"), ("OpenSSL", "python-ssl")]
     assert all(lib["version"] for lib in p["libraries"])
     late = inv.answer([], p, unavailable=inv.READ_LATE.format(seconds=1))
     assert (late["kinds"], late["stores"], late["unknown"]) == (None, None, None) and late["counts_unavailable"]
@@ -288,6 +289,28 @@ def test_a_provider_dropped_for_a_failed_self_test_is_shown():
     lines = [text for text, _ in dv.crypto_inventory_lines(inv.answer([], report))]
     assert "    dropped, not used: kdf failing-kdf (RuntimeError)" in lines
     assert "  Crypto providers: a provider failed its self-test" in lines
+
+
+def test_both_openssls_are_said_and_told_apart():
+    """The cryptography package carries its own OpenSSL, and Python's ssl module (the web server's TLS) links the
+    system's: the inventory says both, each with what links it, and the host tool labels each. An older image's
+    answer, with one OpenSSL and no linked_by, is printed without a label. OpenSSL's version text, which starts with
+    its name, is not preceded by the name a second time."""
+    import ssl
+    from cryptography.hazmat.backends.openssl.backend import backend
+    libs = inv.libraries()
+    assert {"name": "OpenSSL", "version": backend.openssl_version_text(), "linked_by": "cryptography"} in libs
+    assert {"name": "OpenSSL", "version": ssl.OPENSSL_VERSION, "linked_by": "python-ssl"} in libs
+    report = dict(inv.providers(), libraries=[{"name": "cryptography", "version": "51.0.1"},
+                                              {"name": "OpenSSL", "version": "OpenSSL 3.6.1", "linked_by": "cryptography"},
+                                              {"name": "OpenSSL", "version": "OpenSSL 3.5.4", "linked_by": "python-ssl"}])
+    lines = [text for text, _ in dv.crypto_inventory_lines(inv.answer([], report))]
+    assert ("  Libraries: cryptography 51.0.1, OpenSSL 3.6.1 (in the cryptography package), "
+            "OpenSSL 3.5.4 (the system's, used by Python's ssl)") in lines, lines
+    older = dict(report, libraries=[{"name": "cryptography", "version": "51.0.1"},
+                                    {"name": "OpenSSL", "version": "OpenSSL 3.6.1"}])
+    lines = [text for text, _ in dv.crypto_inventory_lines(inv.answer([], older))]
+    assert "  Libraries: cryptography 51.0.1, OpenSSL 3.6.1" in lines, lines
 
 
 def test_nothing_stored_reaches_the_answer(database):

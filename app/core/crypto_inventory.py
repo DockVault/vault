@@ -225,8 +225,16 @@ def providers(provider_set=None) -> dict:
             "in_use": in_use, "dropped": dropped, "libraries": libraries()}
 
 
+# Which OpenSSL an entry of ``libraries`` is: the one built into the cryptography package (its wheel carries its
+# own, which the crypto providers use), or the system's, which Python's ssl module links (the web server's TLS).
+IN_CRYPTOGRAPHY = "cryptography"
+IN_PYTHON_SSL = "python-ssl"
+
+
 def libraries() -> list:
-    """The crypto libraries this build links, with their versions (None where one cannot be read)."""
+    """The crypto libraries this build links, with their versions (None where one cannot be read). There are two
+    OpenSSLs, each said with ``linked_by``: the cryptography package's own and the system's, which Python's ssl
+    module (and so the web server's TLS) uses. Their versions differ."""
     found = []
     try:
         import cryptography
@@ -235,9 +243,14 @@ def libraries() -> list:
         found.append({"name": "cryptography", "version": None})
     try:
         from cryptography.hazmat.backends.openssl.backend import backend
-        found.append({"name": "OpenSSL", "version": backend.openssl_version_text()})
+        found.append({"name": "OpenSSL", "version": backend.openssl_version_text(), "linked_by": IN_CRYPTOGRAPHY})
     except Exception:  # noqa: BLE001
-        found.append({"name": "OpenSSL", "version": None})
+        found.append({"name": "OpenSSL", "version": None, "linked_by": IN_CRYPTOGRAPHY})
+    try:
+        import ssl
+        found.append({"name": "OpenSSL", "version": ssl.OPENSSL_VERSION, "linked_by": IN_PYTHON_SSL})
+    except Exception:  # noqa: BLE001
+        found.append({"name": "OpenSSL", "version": None, "linked_by": IN_PYTHON_SSL})
     return found
 
 
