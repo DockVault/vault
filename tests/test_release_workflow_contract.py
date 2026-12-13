@@ -235,7 +235,12 @@ def test_publication_needs_the_suite_and_the_configuration_scenarios():
     publication for all of them -- as long as none can be skipped on a tag (a skipped job counts as a
     pass) and neither kind runs only after the other has passed (a scenario must not quietly depend
     on the suite's leftovers). The job that joins the shards' reports with the offline lane's is held
-    to the same: its only condition is one that always runs it."""
+    to the same: its only condition is one that always runs it.
+
+    One job is skipped on a tag on purpose: the scan of the images the setup files pin. It judges
+    images built elsewhere by a database that changes every day, so on a tag it could fail a re-run
+    of a release whose commit did not change; a release is checked by its candidate's run instead
+    (tests/test_pinned_images_scan.py holds the rest)."""
     import yaml
 
     release = yaml.safe_load(_WORKFLOW)["jobs"]
@@ -253,10 +258,11 @@ def test_publication_needs_the_suite_and_the_configuration_scenarios():
     assert "needs" not in jobs["integration"]
     assert jobs["scenarios"]["needs"] == "preflight"
     assert set(jobs["suite-report"]["needs"]) >= {"preflight", "integration"}
-    # Nothing a release's call would skip: the only conditions are ones a tag satisfies, and the
-    # report job's, which runs it always.
+    # Nothing a release's call would skip but the pinned images' scan: the other conditions are ones a
+    # tag satisfies, and the report job's, which runs it always.
     assert {name: job["if"] for name, job in jobs.items() if "if" in job} == {
         "image-scan": "github.event_name != 'pull_request'",
+        "pinned-images": "github.event_name != 'pull_request' && !startsWith(github.ref, 'refs/tags/')",
         "fast": "github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')",
         "proxy-matrix": "github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')",
         "suite-report": "${{ always() }}",

@@ -53,6 +53,35 @@ decided (remediated, or reviewed into the VEX below) before the release's adviso
 a pull request the image-scan workflow blocks only on findings that have a fix, the ones a
 dependency bump can resolve.
 
+The database and cache images the setup files pin are built upstream, so the scan of the vault's
+image never sees them. `.github/workflows/pinned-images-scan.yml` scans every image a file under
+`deploy/` pins by digest (the vault's own image line is left to the scan above) with the same Grype
+version, on `linux/amd64` and `linux/arm64`. It fails on every Critical finding and on every High
+finding that has a fixed version, since a newer build of the same image can carry the fix; a High
+finding with no fixed version is reported and passes. `security/pinned-images-allowlist.json` lets
+findings in one image pass for at most 90 days, each entry with its reason. An entry names either one
+finding (`id`), or one package inside one file of the image (`package` and `path`, together), for the
+Go standard library built into one binary, which is one package with many findings. That second kind
+covers a finding of the package only when every file Grype names for it (`artifact.locations[].path`
+in its report) is that path, so the same library in another binary, or a finding Grype names no file
+for, still fails. An ended entry fails the check until it is removed or renewed after a new review,
+and an entry dated after the day of the check is refused. Every High and Critical finding is listed in
+the job summary, with any finding not scored yet that has a fixed version, and a scan that cannot be
+made fails the job with the reason. Grype runs with an empty configuration file of the check's own, so
+no grype configuration on the machine can make it drop a finding. It runs on a manual Tests run on a
+release candidate, on every push to `main` or a `release/X.Y` branch, on a pull request that changes
+those files, and weekly. A release's own call of the Tests workflow skips it on purpose: the result
+depends on the day's vulnerability database and on the entries' end dates, not on the commit, so on a
+tag a re-run of an unchanged release could fail after its number is spent. The release is checked by
+its candidate's run instead.
+
+Check a pinned image locally with the Grype version the workflow pins, not a newer one: a newer
+Grype reports far fewer findings in the Go standard library built into a binary. Grype 0.121.2
+matches that library by its CPE only when `match.golang.always-use-cpe-for-stdlib` is set, and it
+drops a finding of the Go vulnerability database when the binary does not contain the affected
+functions. For the gosu binary of the database image (Go 1.24.6), the pinned Grype reports 6 Critical
+and 81 High findings, and Grype 0.121.2, with its defaults, reports none.
+
 A manual Tests run on a release candidate, and the release's own call, also run the Fast workflow's
 lanes: Python on Windows and Ubuntu with only the test lock installed. Every other lane layers the
 production lock on top, so a test that imports a package only the production lock carries passes

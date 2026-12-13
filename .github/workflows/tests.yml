@@ -41,6 +41,16 @@ jobs:
       release_policy: true
     permissions:
       contents: read
+  # The images the setup files pin (the database and the cache), scanned with the same scanner, in
+  # parallel with the suites, on a candidate's manual run and on every push to main or a line. The one
+  # job a release's call skips, on purpose: it judges images built elsewhere by a database that changes
+  # every day, so on a tag it could fail a re-run of a release whose commit did not change, after the
+  # number is spent. A release is checked by its candidate's run; pinned-images-scan.yml says more.
+  pinned-images:
+    if: github.event_name != 'pull_request' && !startsWith(github.ref, 'refs/tags/')
+    uses: ./.github/workflows/pinned-images-scan.yml
+    permissions:
+      contents: read
   # The Fast workflow's lanes -- Windows and Ubuntu, installing ONLY the test lock -- on this exact
   # commit, when Tests is run by hand on a release candidate or runs inside a release (a tag). They are
   # the only lanes without the production lock, so a test that imports something only that lock carries

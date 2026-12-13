@@ -1,0 +1,75 @@
+name: Pinned images scan
+
+# Scans every image the setup files pin (deploy/*.yml: the database and the cache) with the scanner
+# the release scan uses, on linux/amd64 and linux/arm64, and fails on every Critical finding and on
+# every High one that has a fixed version, unless security/pinned-images-allowlist.json allows it
+# for a while. Every High and Critical finding is listed in the job summary. Those images are built
+# upstream and only pinned here, so the release scan, which scans the vault's own image, never sees
+# them: without this check a pin can stay on an old build for months while upstream ships fixes.
+#
+# Where it runs, and where not:
+# - the Tests workflow calls it on a release candidate's manual run and on every push to main or to
+#   a release/X.Y line, in parallel with the suites, so a stale pin is decided before a release;
+# - a pull request that changes a setup file, the allow-list or the check itself runs it here, so a
+#   proposed new digest arrives with its findings;
+# - weekly, on main, so a fix that upstream ships between releases is seen within a week;
+# - NOT in a release. The scan judges images built elsewhere by a vulnerability database that
+#   changes every day, and the allow-list's entries end on fixed days. On a tag, a re-run of the
+#   release run of an unchanged commit could then fail, and a pushed tag cannot be moved: the number
+#   would be spent. A release is checked by its candidate's run, minutes to hours before the tag, and
+#   the release publishes only the vault's image, which its own scan covers.
+#
+# A scan that cannot be made (registry or database unreachable after two more tries, a report that
+# is not the scan asked for) fails the job with the reason; it is never a pass.
+
+on:
+  pull_request:
+    # main and each maintenance line release/X.Y: both publish.
+    branches: ["main", "release/[0-9]+.[0-9]+"]
+    paths:
+      - "deploy/**"
+      - "security/pinned-images-allowlist.json"
+      - ".github/scripts/pinned_images.py"
+      - ".github/workflows/pinned-images-scan.yml"
+  schedule:
+    - cron: "45 5 * * 1"    # weekly, Monday, after the maintenance lines' image scan at 05:00
+  workflow_dispatch: {}
+  workflow_call: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  # Prefixed: called from another workflow, github.workflow is the CALLER's name, and an unprefixed
+  # group could collide with (and cancel) a group the caller itself uses.
+  group: pinned-images-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  scan:
+    name: Scan the images the setup files pin
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The same action commit and grype version as the vault's image scan (image-scan-pr.yml), so
+      # both judge by the same scanner.
+      - name: Install the scanner
+        id: grype
+        uses: anchore/scan-action/download-grype@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          grype-version: v0.112.0
+
+      - name: Scan every pinned image (amd64 and arm64)
+        env:
+          GRYPE: ${{ steps.grype.outputs.cmd }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/pinned_images.py \
+            --grype "$GRYPE" \
+            --allowlist security/pinned-images-allowlist.json \
+            --summary "$GITHUB_STEP_SUMMARY" \
+            deploy/*.yml

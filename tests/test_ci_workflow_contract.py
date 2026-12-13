@@ -652,6 +652,7 @@ def _fires(branches: list[str], branch: str) -> bool:
     ("codeql.yml", "push"),
     ("codeql.yml", "pull_request"),
     ("image-scan-pr.yml", "pull_request"),
+    ("pinned-images-scan.yml", "pull_request"),
 ])
 def test_ci_gates_maintenance_lines_and_leaves_candidates_to_a_manual_run(workflow, event):
     branches = _branch_filter(workflow, event)

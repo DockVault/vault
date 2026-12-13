@@ -1,0 +1,20 @@
+{
+  "about": "Findings in the images the setup files pin (deploy/*.yml) that .github/scripts/pinned_images.py lets pass for a while. The check fails on every Critical finding, and on every High one that has a fixed version, in those images. An entry names an image (its repository, as the pin names it) and either one finding (id), or one package inside one file of the image (package and path, together: for example the Go standard library built into one binary, which is one package with many findings). A package-and-path entry covers a finding of that package only when every file the scanner names for it is that path; the same package in another file, or a finding the scanner names no file for, still fails. Each entry says why it may pass, the day it was added and the day it ends, at most 90 days later. An entry covers its findings on every platform through the day it ends. An ended entry fails the check, used or not, until it is removed, or renewed after the findings are reviewed again. Keep the list short: when a build with the fix exists, move the pin instead.",
+  "entries": [
+    {
+      "image": "redis",
+      "id": "CVE-2026-140044",
+      "reason": "Fixed in busybox 1.37.0-r31 of Alpine 3.23, but the newest redis:8-alpine build (Redis 8.12.2 on Alpine 3.23.8, built 2026-12-08) still carries 1.37.0-r30, so there is no build to move to yet. The finding is about BusyBox httpd started by the OpenRC service of busybox-extras; this image has neither OpenRC nor busybox-extras, its BusyBox has no httpd applet, the container runs redis-server only, and its port is not published. Move the pin when a build carries the fix.",
+      "added": "2026-12-13",
+      "expires": "2027-01-12"
+    },
+    {
+      "image": "postgres",
+      "package": "stdlib",
+      "path": "/usr/local/bin/gosu",
+      "reason": "gosu (1.20, built with Go 1.24.6) is the helper the image's entrypoint runs once at start, as root, only to drop to the postgres user and exec PostgreSQL. It takes only a user name and a command from the entrypoint, reads only the image's own passwd and group files, serves nothing on a network and parses no untrusted input. The Go standard library it was built with carries these findings, and no postgres:15-alpine build carries a gosu built with a newer Go yet; the July build pinned before (gosu 1.19, Go 1.24.6) carried the same. Review again when a build with a newer gosu exists, or when this entry ends.",
+      "added": "2026-12-13",
+      "expires": "2027-03-12"
+    }
+  ]
+}
