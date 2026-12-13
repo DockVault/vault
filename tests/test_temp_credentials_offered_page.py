@@ -126,8 +126,8 @@ def test_every_way_in_carries_the_check():
     assert "if (!(await tempCredsOfferedKnown())) return true;" in _function("loadDashboardCounts")
     quick = ACTIONS[ACTIONS.index("may('TEMP_CREDS_MANAGE')"):ACTIONS.index("label: 'New temporary credential'")]
     assert "await tempCredsOfferedKnown()" in quick and "if (offered) {" in quick
-    # A sidebar item clicked while hidden (a script, a restored view) opens the sentence, not the dashboard.
-    click = APP[APP.index("if (section !== 'dashboard' && navItemHidden(item)) {"):][:300]
+    # A sidebar item clicked while hidden (a script, a restored view) opens the sentence, not the home page (navHome).
+    click = APP[APP.index("if (section !== navHome() && navItemHidden(item)) {"):][:300]
     assert "if (section === 'temp-creds' && tempCredsNotOffered()) { openTempCredsNotOffered(); return; }" in click
 
 
