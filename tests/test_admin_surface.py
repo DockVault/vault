@@ -341,6 +341,65 @@ def test_on_the_user_surface_the_administration_is_taken_off_even_after_requests
     assert set(paths) == {"/users/me", "/ecc/keys/public"}
 
 
+def _shared_paths_app():
+    """The two shapes of the table where an administration route and a user route take one path by two methods: the
+    invitation (GET for the user, DELETE for the administration, named differently), at the top; the temporary
+    credentials (GET and POST), through a router included with a prefix."""
+    from fastapi import APIRouter
+    app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)     # as the app outside development
+
+    @app.get("/invites/{token}")
+    def invitation(token: str):
+        return {"route": "invitation"}
+
+    @app.delete("/invites/{invite_id}")
+    def revoke(invite_id: str):
+        return {"route": "revoked"}
+
+    users = APIRouter()
+
+    @users.get("/users/{user_id}/temp-credentials")
+    def credentials(user_id: str):
+        return {"route": "credentials"}
+
+    @users.post("/users/{user_id}/temp-credentials")
+    def mint(user_id: str):
+        return {"route": "minted"}
+
+    app.include_router(users, prefix="/api/user-management")
+    return app
+
+
+def test_an_administration_route_that_shares_a_path_with_a_user_route_answers_404_not_405(mode):
+    """On the user surface the administration's method on a path the user surface serves by another answers what a
+    path that does not exist answers, not 405 with the methods the path takes. The user's method still answers, and
+    a method neither takes still answers 405 (it names no administration route)."""
+    app = _shared_paths_app()
+    credentials = "/api/user-management/users/u1/temp-credentials"
+    mode("on_demand")
+    assert surfaces.drop_unserved_routes(app) == 2
+    nothing = _call(app, "GET", "/no-such-path")
+    assert _call(app, "DELETE", "/invites/abc") == nothing
+    assert _call(app, "POST", credentials) == nothing
+    assert _call(app, "GET", "/invites/abc") == (200, '{"route":"invitation"}')
+    assert _call(app, "GET", credentials) == (200, '{"route":"credentials"}')
+    assert _call(app, "PUT", "/invites/abc")[0] == 405
+    assert _call(app, "PATCH", credentials)[0] == 405
+    assert _call(app, "DELETE", credentials)[0] == 405     # a method that went, but on another path
+    # Dropped again (a second call): still 404, and the user's method still served.
+    surfaces.drop_unserved_routes(app)
+    assert _call(app, "DELETE", "/invites/abc") == nothing
+    assert _call(app, "GET", "/invites/abc")[0] == 200
+
+
+def test_on_a_combined_surface_both_methods_are_served(mode):
+    app = _shared_paths_app()
+    mode("combined")
+    assert surfaces.drop_unserved_routes(app) == 0
+    assert _call(app, "DELETE", "/invites/abc") == (200, '{"route":"revoked"}')
+    assert _call(app, "POST", "/api/user-management/users/u1/temp-credentials") == (200, '{"route":"minted"}')
+
+
 @pytest.mark.parametrize("declared", [None, surfaces.ADMIN])
 def test_a_surface_that_serves_every_route_takes_none_off(mode, declared):
     for value in ("combined", "on_demand"):
@@ -459,7 +518,11 @@ from app.core import audit_chain_erase
 # A path that does not exist must answer 404 here: anything else (a host check that read a stray .env, say) would
 # make every comparison below say nothing.
 assert nothing[0] == 404, nothing
-print(json.dumps({"surface": surfaces.current_surface(), "served": served, "answers": answers,
+kept = {}
+for key in ("GET /invites/{token}", "GET /api/user-management/users/{user_id}/temp-credentials"):
+    method, path = key.split(" ", 1)
+    kept[key] = list(_call(app, method, path.replace("{token}", "sample").replace("{user_id}", str(uuid.uuid4()))))
+print(json.dumps({"surface": surfaces.current_surface(), "served": served, "answers": answers, "kept": kept,
                   "nothing": list(nothing), "documented": documented, "shared": sorted(shared),
                   "templates": sorted(audit_chain_erase.route_templates())}))
 '''
@@ -493,19 +556,20 @@ def test_it_serves_every_route_of_the_table_but_the_administrations(user_surface
 
 def test_every_administration_route_answers_as_a_path_that_does_not_exist(user_surface):
     """Generated from the table: each administration route, by its method, answers what a path that does not exist
-    answers. The exceptions are paths the user surface serves by another method: they answer 405, as a path that
-    exists does for a method it does not take (which says nothing of the administration)."""
+    answers, also where the user surface serves the same path by another method (not 405 with the methods it takes):
+    every administration route answers 404, with no exception for the operator to list."""
     admin = [key for key, cls in surfaces.ROUTES.items() if cls == surfaces.ADMIN]
     assert len(admin) > 150 and set(user_surface["answers"]) == set(admin)
-    shared = set(user_surface["shared"])
     for key, (status, body) in user_surface["answers"].items():
-        if key in shared:
-            assert status == 405, key
-        else:
-            assert [status, body] == user_surface["nothing"], key
-    # The paths both an administration route and a served route take (a new one shows here, to be looked at).
-    assert sorted(shared) == ["DELETE /invites/{invite_id}",
-                              "POST /api/user-management/users/{user_id}/temp-credentials"]
+        assert [status, body] == user_surface["nothing"], key
+    # The paths both an administration route and a served route take (a new one shows here, to be looked at); the
+    # served route of each still answers, by its own method.
+    assert sorted(user_surface["shared"]) == ["DELETE /invites/{invite_id}",
+                                              "POST /api/user-management/users/{user_id}/temp-credentials"]
+    for key, (status, body) in user_surface["kept"].items():
+        assert [status, body] != user_surface["nothing"], key
+    assert sorted(user_surface["kept"]) == ["GET /api/user-management/users/{user_id}/temp-credentials",
+                                            "GET /invites/{token}"]
     assert user_surface["nothing"][0] == 404
 
 

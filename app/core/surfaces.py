@@ -633,16 +633,22 @@ def drop_unserved_routes(app) -> int:
     went. Call it once every route is registered, before the first request; on a surface that serves every route it
     changes nothing.
 
-    A route with methods of more than one class goes when any of them is the administration's. What this walk cannot
-    look inside stops the start instead of being served whole: a mounted application other than a static directory,
-    a route with no path (a host route), a router's low-priority routes. The paths registered before anything went
-    stay readable (registered_templates)."""
+    A route with methods of more than one class goes when any of them is the administration's. Where a route that went
+    shares its path with one that stays (the user's GET of a path whose DELETE is the administration's), the router
+    would answer the route's method with 405 and the methods the path takes: the kept routes are told not to count
+    such a request as theirs (_not_for_dropped), so it answers 404 too, and a method neither took still answers 405.
+    What this walk cannot look inside stops the start instead of being served whole: a mounted application other than
+    a static directory, a route with no path (a host route), a router's low-priority routes. The paths registered
+    before anything went stay readable (registered_templates)."""
     surface = current_surface()
     if surface in (ADMIN, COMBINED):
         return 0
     if getattr(app, "_templates_before_surface", None) is None:
         app._templates_before_surface = registered_templates(app)
-    removed = _drop_from(app.router, "", surface)
+    dropped: list = []
+    removed = _drop_from(app.router, "", surface, dropped)
+    if dropped:
+        _keep_out(app.router, tuple(dropped))
     app.openapi_schema = None
     return removed
 
@@ -656,8 +662,10 @@ def registered_templates(app) -> frozenset:
     return frozenset(getattr(r, "path", None) for r in getattr(app, "routes", []) if getattr(r, "path", None))
 
 
-def _drop_from(router, prefix: str, surface: str) -> int:
-    from starlette.routing import Mount
+def _drop_from(router, prefix: str, surface: str, dropped: list) -> int:
+    """Take off ``router`` (and the routers included in it) the routes ``surface`` does not serve; each one's path, as
+    the router matches it, and its methods go into ``dropped``."""
+    from starlette.routing import Mount, compile_path
     from starlette.staticfiles import StaticFiles
 
     if getattr(router, "_low_priority_routes", None):
@@ -667,7 +675,7 @@ def _drop_from(router, prefix: str, surface: str) -> int:
         included = getattr(route, "original_router", None)
         if included is not None:
             context = getattr(route, "include_context", None)
-            removed += _drop_from(included, prefix + (getattr(context, "prefix", "") or ""), surface)
+            removed += _drop_from(included, prefix + (getattr(context, "prefix", "") or ""), surface, dropped)
             kept.append(route)
             continue
         if isinstance(route, Mount):
@@ -680,6 +688,7 @@ def _drop_from(router, prefix: str, surface: str) -> int:
             raise RuntimeError(f"a {type(route).__name__} under {prefix or '/'} has no path the surfaces can classify")
         if not all(serves(surface, ROUTES.get(key)) for key in route_keys(route, prefix + path)):
             removed += 1
+            dropped.append((compile_path(prefix + path)[0], frozenset(getattr(route, "methods", None) or ())))
             continue
         kept.append(route)
     if len(kept) != len(router.routes):
@@ -688,6 +697,40 @@ def _drop_from(router, prefix: str, surface: str) -> int:
         if callable(changed):
             changed()
     return removed
+
+
+def _keep_out(router, dropped: tuple) -> None:
+    """Wrap ``matches`` of every route left on ``router`` (and the routers included in it) that answers by method, so
+    a request a route that went would have taken is not matched by it (_not_for_dropped)."""
+    from starlette.routing import Mount
+    for route in router.routes:
+        included = getattr(route, "original_router", None)
+        if included is not None:
+            _keep_out(included, dropped)
+            continue
+        if isinstance(route, Mount) or not getattr(route, "methods", None):
+            continue
+        if not getattr(route.matches, "_keeps_out", None):
+            route.matches = _not_for_dropped(route.matches, dropped)
+
+
+def _not_for_dropped(matches, dropped: tuple):
+    """``matches`` that does not count as the route's a request of a method the route does not take (Starlette's
+    partial match, which answers 405) on a path a route that went takes by that method: the router then answers it
+    as a path that does not exist."""
+    from starlette._utils import get_route_path
+    from starlette.routing import Match
+
+    def kept_out(scope):
+        found = matches(scope)
+        if found[0] != Match.PARTIAL:
+            return found
+        path, method = get_route_path(scope), scope.get("method")
+        if any(method in methods and pattern.match(path) for pattern, methods in dropped):
+            return Match.NONE, {}
+        return found
+    kept_out._keeps_out = True
+    return kept_out
 
 
 # The audience a token carries: the surface that minted it, "user" or "admin". A combined surface mints a token
