@@ -119,9 +119,9 @@
         sel.addEventListener('change', () => {
             state.vaultsOpen = sel.value === 'default' ? 'default' : 'all';
             try { localStorage.setItem('vaultsOpen', state.vaultsOpen); } catch (_) { /* storage blocked */ }
-            apiRequest('/users/me/preferences', {
-                method: 'PUT', body: JSON.stringify({ vaults_open: state.vaultsOpen }), silent: true,
-            }).catch(() => { /* the local copy keeps this browser's choice */ });
+            // Saved with every other preference, in the order they were made (app.js, saveUserPreference); the
+            // local copy keeps this browser's choice if the save fails.
+            if (window.saveUserPreference) window.saveUserPreference({ vaults_open: state.vaultsOpen });
             if (state.vaultsOpen === 'default') {
                 main().then((out) => {
                     if (out && !out.available) showToast(out.detail || 'You have no main vault, so Vaults keeps opening the list.', 'info');
