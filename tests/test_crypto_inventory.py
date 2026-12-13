@@ -11,6 +11,7 @@ without the action is told apart from a deployment that does not answer.
 import base64
 import json
 import os
+import re
 import time
 import types
 import uuid
@@ -353,8 +354,13 @@ def test_on_postgresql_every_statement_runs_under_the_statement_timeout_and_noth
     db = _Recorder()
     assert inv.read(db) == []
     first, *rest = db.sent
-    # Set for the read's own transaction only (is_local true), so a pooled connection keeps no timeout after it.
+    # Set for the read's own transaction only (is_local true), so a pooled connection keeps no timeout after it,
+    # and read-only for that transaction alone too: both in the one statement sent before anything is read.
     assert "set_config('statement_timeout', :ms, true)" in first[0] and first[1] == {"ms": str(inv.STATEMENT_MS)}
+    assert "set_config('transaction_read_only', 'on', true)" in first[0], first[0]
+    assert re.findall(r"set_config\(([^)]*)\)", first[0]) == ["'statement_timeout', :ms, true",
+                                                               "'transaction_read_only', 'on', true"], first[0]
+    assert not any("set_config" in text for text, _ in rest), rest
     assert rest and rest[-1] == ("ROLLBACK", None)
     assert all(text.lstrip().upper().startswith("SELECT") for text, _ in rest[:-1])
 

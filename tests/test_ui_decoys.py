@@ -113,13 +113,19 @@ def test_the_decoys_card_lists_rotates_after_the_password_and_refuses_a_fifth_ep
         pytest.skip(f"the database decoy is already looked for at {MOST} epochs on this stack")
 
     # Each rotation asks for the password, and the card then shows its new epoch with the earlier ones.
-    _free_the_step_ups((admin.user or {}).get("id"))
-    for _ in range(MOST - len(armed)):
+    admin_id = (admin.user or {}).get("id")
+    _free_the_step_ups(admin_id)
+    rotations = MOST - len(armed)
+    for _ in range(rotations):
         _rotate(page, password)
         epoch += 1
         expect(page.locator("#toast-container .toast-success").filter(
             has_text=f"The decoy is now at epoch {epoch}")).to_have_count(1, timeout=15000)
         expect(row.locator("td").nth(2)).to_have_text(str(epoch), timeout=15000)
+    # The windows emptied above are the ones the rotations charged: they now hold the rotations' step-ups and
+    # nothing else. Had the account's id reached the test in a form the limiter's keys do not use, nothing would
+    # have been emptied (and found empty) above, and this says so here rather than later as "Too many attempts".
+    assert len(step_up_entries(admin_id)) == rotations, step_up_entries(admin_id)
     expect(row.locator("td").nth(3)).to_have_text(", ".join(str(e) for e in range(epoch, epoch - MOST, -1)))
 
     # The next would make a fifth epoch looked for: refused before the password is asked for, saying when the
