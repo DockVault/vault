@@ -143,7 +143,7 @@ def create_room(body: NewRoom, request: Request, current_user: User = Depends(ge
     return _view(db, current_user, room.id)
 
 
-@router.get("/rooms/administration")
+@router.get("/admin/rooms")
 def rooms_administration(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """Every room, for the vault's administrators: name, state, dates, admins and how many are in it; nothing that
     was written or kept in one."""

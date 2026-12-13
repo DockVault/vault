@@ -857,7 +857,7 @@
         table.append(thead, tbody);
         root.replaceChildren(head, note, table);
         let rooms = [];
-        try { rooms = (await api('/rooms/administration')).rooms || []; } catch (e) { fail(e, 'The rooms could not be read'); return; }
+        try { rooms = (await api('/admin/rooms')).rooms || []; } catch (e) { fail(e, 'The rooms could not be read'); return; }
         if (!rooms.length) { tbody.appendChild(el('tr')).appendChild(el('td', 'text-secondary', 'No rooms yet.')); return; }
         rooms.forEach((room) => {
             const tr = el('tr');
