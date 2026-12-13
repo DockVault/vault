@@ -68,10 +68,11 @@ Who holds which key:
   environment `web-files-signing`, which only runs on release tags (`v*`); the publication job is the
   only job that names that environment, so no other job, and no run of a branch, is given the key (it
   gets an empty one, and the signer refuses). It was made in memory and never shown.
-- **Key B** is the owner's, kept offline, for revoking or replacing key A. When it is made, its entry
-  goes beside A's in `security/web-files-keys.json` and in the extension's keys, and an extension
-  version carrying it is published before any list is signed with B alone: an extension that does not
-  carry B shows "Cannot check" for such a list (not "Changed").
+- **Key B** is the owner's backup key, kept offline by the owner and used only to replace or revoke
+  key A. It is listed second in `security/web-files-keys.json`, and the extension carries it from its
+  first version (0.1.0), so a list signed with B alone verifies there. An extension version that did
+  not carry B would show "Cannot check" for such a list (not "Changed"); a new backup key must likewise
+  be built into a published extension version before anything is signed with it alone.
 
 To make a key: `openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 -out key.pem`; its
 entry for the file is `{"keyid": "<hex SHA-256 of the DER public key>", "spki": "<that DER, base64>",

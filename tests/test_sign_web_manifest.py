@@ -79,6 +79,16 @@ def test_a_key_of_another_curve_is_refused(listed):
         signer.sign(listed, pem, {trusted["keyid"]})
 
 
+def test_any_key_the_extension_trusts_signs_so_a_list_signed_by_b_alone_verifies(listed):
+    """Throwaway keys stand in for A and B (never the real ones): with both trusted, a list signed by B alone is signed
+    under B's id and verifies against B's public key, as the extension verifies it."""
+    _pem_a, _private_a, trusted_a = _key()
+    pem_b, private_b, trusted_b = _key()
+    entry = signer.sign(listed, pem_b, {trusted_a["keyid"], trusted_b["keyid"]})
+    assert entry["keyid"] == trusted_b["keyid"] != trusted_a["keyid"]
+    _verify(private_b, entry)
+
+
 def test_a_key_the_extension_does_not_trust_is_refused(listed):
     pem, _private, trusted = _key()
     with pytest.raises(signer.Refused, match=f"the signing key {trusted['keyid']} is not one the extension trusts"):
@@ -123,18 +133,19 @@ def test_the_command_writes_the_signature_file_or_nothing(listed, tmp_path):
 
 
 # Release key A: kept in the release workflow's environment (web-files-signing, release tags only), it signs every
-# release's list. Key B, the owner's offline key for revoking or replacing it, is listed beside it when it is made.
+# release's list. Backup key B: kept offline by the owner, used only to replace or revoke key A.
 KEY_A = "1434e9b470fd5c16b851721e78a05174aa2b19d16f63c5bb2cc6ed716353ab4a"
+KEY_B = "5f6363c39100024b7317c85588c36ac73d80a764d0eaaf1bf36868f5c6996c33"
 
 
-def test_the_shipped_trusted_keys_are_release_key_a_and_each_a_p384_key():
-    """The keys the extension trusts, the same list its build carries: each id the hash of its SPKI, each an ECDSA
-    P-384 key, and release key A among them."""
+def test_the_shipped_trusted_keys_are_release_key_a_then_backup_key_b_each_a_p384_key():
+    """The keys the extension trusts, the same list its build carries: release key A, then backup key B, each id the
+    hash of its SPKI, each an ECDSA P-384 key."""
     from cryptography.hazmat.primitives.serialization import load_der_public_key
     keys = json.loads((ROOT / "security" / "web-files-keys.json").read_text(encoding="utf-8"))
     assert isinstance(keys, list) and 1 <= len(keys) <= 2
     assert signer.trusted_ids(ROOT / "security" / "web-files-keys.json") == {k["keyid"] for k in keys}
-    assert KEY_A in {k["keyid"] for k in keys}
+    assert [k["keyid"] for k in keys] == [KEY_A, KEY_B]
     for key in keys:
         public = load_der_public_key(base64.b64decode(key["spki"]))
         assert isinstance(public, ec.EllipticCurvePublicKey) and public.curve.name == "secp384r1", key["keyid"]
