@@ -1,7 +1,7 @@
 """The Activity page's integrity strip holds the room of its line while its status is read (static/js/audit-integrity.js,
 hold), so the list below does not move down when the status arrives, and takes it away again when the status cannot
 be read. An auditor, who reads Activity but not the status, is not shown the line, and an answer that arrives
-after a sign-out or a newer read is not drawn. Run under Node on the shipped script; tests/test_ui_activity_integrity_strip.py measures it in a browser,
+after a sign-out or a newer read is not drawn, nor is a refusal that arrives after a newer read began. Run under Node on the shipped script; tests/test_ui_activity_integrity_strip.py measures it in a browser,
 in both skins."""
 import json
 import os
@@ -61,6 +61,18 @@ const seen = {};
     await tick();
     seen.overtaken = look();
     window.resetActivity();
+    // An older read refused after a newer one started does not take the strip away: the newer one draws it.
+    await window.initActivity();
+    const first = answer;
+    await window.initActivity();
+    const second = answer;
+    first.reject(new Error('refused'));
+    await tick(); await tick();
+    seen.olderRefused = look();
+    second.resolve({ head: 'dvchain1:4:ab', sealed_through: null, failures: [], warnings: [], stopped: null });
+    await tick();
+    seen.newerDrawn = look();
+    window.resetActivity();
     // An auditor reads Activity, but the status is an administrator's: nothing is asked and no line is shown.
     global.currentUser = { role: 'user' };
     let before = asked;
@@ -93,4 +105,9 @@ def test_the_strip_holds_its_line_while_read_and_goes_when_the_status_cannot_be_
     gone = {"hidden": True, "state": None, "busy": None, "text": "", "hold": []}
     assert seen["failed"] == gone and seen["reset"] == gone and seen["afterReset"] == gone, seen
     assert seen["overtaken"] == held, seen
+    # The refusal of a read a newer one overtook is dropped: the strip keeps its line, and the newer answer is drawn.
+    assert seen["olderRefused"] == held, seen
+    newer = seen["newerDrawn"]
+    assert (newer["hidden"], newer["state"], newer["busy"], newer["hold"]) == (False, "clean", None, []), newer
+    assert newer["text"].startswith("The audit log is sealed"), newer
     assert seen["auditor"] == dict(gone, asked=False) and seen["blocked"] == dict(gone, asked=False), seen
