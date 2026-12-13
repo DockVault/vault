@@ -541,7 +541,7 @@ def test_the_cache_table_names_the_heartbeat_key_and_its_lifetime():
     text = (ROOT / "docs" / "data-inventory.md").read_text(encoding="utf-8")
     cache = text.split("\n## Cache (Redis)\n", 1)[1].split("\n## ", 1)[0]
     (row,) = [line for line in cache.splitlines() if line.startswith(f"| `{hb.PREFIX}<")]
-    assert "**New in 0.38.0**" in row
+    assert "**New in 0.38.1**" in row
     assert f"| {hb.TTL_SECONDS // 60} minutes after its last write; each process writes it every hour. |" in row
     assert hb.BEAT_SECONDS == 3600 and hb.TTL_SECONDS % 60 == 0
-    assert tripwire.HEARTBEAT_MISSING in text.split("\n## What 0.38.0 added\n", 1)[1]
+    assert tripwire.HEARTBEAT_MISSING in text.split("\n## What 0.38.1 added\n", 1)[1]

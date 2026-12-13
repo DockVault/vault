@@ -291,7 +291,7 @@ whole before it lets it out; a larger one, or one with no declared length, is re
 
 ### What it costs
 
-Measured on 0.38.0's image (Alpine 3.24.3, one web process) on a test server with 8 virtual CPUs:
+Measured on the 0.38 line's image (Alpine 3.24.3, one web process) on a test server with 8 virtual CPUs:
 
 Time to the last byte, in ms, median / p95:
 
