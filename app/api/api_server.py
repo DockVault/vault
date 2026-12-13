@@ -15924,27 +15924,11 @@ async def delete_user(
         raise _kept_by_a_case(db, current_user, user, [case_id for case_id, _n in kept.cases()],
                               lambda named: hold_refusals.owned_vault_text(kept, name, named=named))
 
-    # The person's main vault goes with their account (it cannot be deleted on its own, app/core/default_vault.py),
-    # unless a legal hold or an open case keeps it: asked here, before any vault row is locked, as the host's
-    # delete-person asks it.
+    # The person's main vault goes with their account (it cannot be deleted on its own, app/core/default_vault.py). A
+    # legal hold or an open case that keeps it refused above, as for any vault the person owns.
     from app.core import default_vault
-    from app.core.host_accounts import IN_A_CASE, _case_name, case_in_the_way
     main = default_vault.find(db, user.id)
     main_id = main.vault_id if main is not None else None
-    if main_id is not None:
-        keeping = hold_refusals.vault_keeping(db, main_id)
-        if keeping is not None:
-            hold_refusals.record(db, current_user, hold_refusals.VAULT, keeping, vault_id=main_id)
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=hold_refusals.vault_text(keeping))
-        # Only a case that covers the main vault refuses here: one about the person alone does not stop this
-        # deletion, with or without a main vault (as before main vaults).
-        in_the_way = case_in_the_way(db, user.id, [main_id])
-        if (in_the_way is not None and in_the_way[0] == IN_A_CASE
-                and case_in_the_way(db, user.id, []) is None):
-            db.rollback()
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT,
-                                detail=IN_A_CASE.format(name=user.username, case=_case_name(in_the_way[1]),
-                                                        status=in_the_way[1].status))
 
     # Their zero-knowledge key rows go with the account, so the vaults whose current key they were given
     # record, before the delete and in its transaction, that they owe a rotation. This locks those vault
