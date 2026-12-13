@@ -4238,9 +4238,11 @@ def crypto_inventory_lines(answer):
             lines.append(("    dropped, not used: %s %s (%s)" % (name(d.get("family")), name(d.get("name")),
                                                                   name(d.get("error"))), "red"))
     libraries = [lib for lib in providers.get("libraries") or [] if isinstance(lib, dict)]
-    # Which OpenSSL an entry is, when the answer says (linked_by): the cryptography package's own, or the system's
-    # that Python's ssl module links. An older image's answer says neither, and its one OpenSSL is the package's.
-    linked_by = {"cryptography": " (in the cryptography package)", "python-ssl": " (the system's, used by Python's ssl)"}
+    # Which OpenSSL an entry is, when the answer says (linked_by): the cryptography package's own, the system's
+    # that Python's ssl module links, or the one bundled with the database driver's libpq. An older image's answer
+    # says none of them, and its one OpenSSL is the package's.
+    linked_by = {"cryptography": " (in the cryptography package)", "python-ssl": " (the system's, used by Python's ssl)",
+                 "libpq": " (bundled with the database driver's libpq)"}
 
     def library(lib):
         named, version = name(lib.get("name")), name(lib.get("version"))
