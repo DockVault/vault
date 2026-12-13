@@ -97,7 +97,11 @@ _RUN = textwrap.dedent('''
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
     from app.core import calls, chat
+    from app.core import chat_settings as cs
     from app.core import models as m
+    # Calls are off until an administrator turns them on: on here, as an administrator would have.
+    _value = cs.value
+    cs.value = lambda key: True if key == cs.CALLS else _value(key)
     action, me, arg, go = sys.argv[1], uuid.UUID(sys.argv[2]), sys.argv[3], sys.argv[4]
     def hold():
         if go == "-":
