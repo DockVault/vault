@@ -33,6 +33,12 @@ A task definition (:class:`ClientTask`):
 - ``says``, ``why`` and ``meanwhile``: what the person reads on the standard view, each one plain line: what
   DockVault is doing, why, and what works meanwhile. The app says something general for one left empty.
 
+**Whose vault it is.** A unit in a vault is its owner's and its direct members' (``vault_members``): access through a
+group (``vault_group_access``) does not make a person a member of the vault for client tasks, whatever the group's
+permission or the person's role in it. Their unit in a vault they reach only through a group is not listed, not run,
+and not started for them by an administrator (:func:`_my_vault_ids`). An administrator starts a person's unit only
+where they may change that person's account (app/core/account_authority.py).
+
 Progress is kept per unit in ``client_task_progress`` (app/core/models.py, ClientTaskProgress): display and resume
 data only. A client's report of "done" never decides access; ``derive_done`` does.
 
@@ -51,7 +57,9 @@ starts the task (:func:`start_unit`). The person's app lists its units (:func:`m
   ``derive_done``: when the stored data says otherwise the report is set aside, the audit log records
   ``client_task_progress_mismatch`` with counts only, and the unit counts a failure (code
   :data:`MISMATCH_CODE`), so a handler that keeps reporting a "done" the data does not bear out never holds the
-  person for ever.
+  person for ever. A ``derive_done`` that raises (a bug, a table it reads gone) is logged with the task's key and
+  sets the report aside the same way, with the code :data:`DONE_CHECK_FAILED_CODE`: never an error that rolls the
+  report back, and it counts toward the failures in a row.
 - A failure counts on the row; a "running" or "waiting" report that moves the items forward, or a verified "done",
   sets the count back. The items done never go down: a smaller count is kept at the larger one.
   At ``MAX_FAILURES_IN_A_ROW`` a blocking task goes on in the background for that unit (``mode``), once, with
@@ -72,6 +80,7 @@ The catalog is empty in this release: nothing yet changes stored data in the bro
 from __future__ import annotations
 
 import json
+import logging
 import re
 import secrets
 from dataclasses import dataclass, field
@@ -79,6 +88,8 @@ from datetime import datetime, timedelta
 from typing import Callable, Dict, FrozenSet, Iterable, List, Optional, Tuple
 
 from app.core.paths import PROJECT_ROOT
+
+_log = logging.getLogger(__name__)
 
 CONSENT = "consent"
 ADMIN = "admin"
@@ -342,6 +353,8 @@ NEEDS_CODE_PREFIX = "needs."
 UNMEETABLE_BY_PERSON = (UNLOCKED_KEY,)
 # The failure's code when an app reports "done" and the stored data does not bear it out.
 MISMATCH_CODE = "done.not-borne-out"
+# The code of a "done" set aside because the task's own done check failed (raised): a failure like a mismatch.
+DONE_CHECK_FAILED_CODE = "done.check-failed"
 # What an app may report. "skipped" and "cancelled" are the server's and an administrator's to set.
 REPORTED_STATES = ("running", "waiting", "failed", "done")
 FINISHED = ("done", "skipped", "cancelled")
@@ -654,14 +667,22 @@ def report(db, user, row, *, lease: str, state: str, cursor=None, items_done=Non
     db.refresh(row)
     answer = {"mismatch": False, "dropped_to_background": False, "cannot_meet": cannot_meet}
     if state == "done":
-        if task.derive_done(db, user_id=row.user_id, vault_id=row.vault_id):
+        try:
+            borne_out = bool(task.derive_done(db, user_id=row.user_id, vault_id=row.vault_id))
+            set_aside = MISMATCH_CODE
+        except Exception:  # noqa: BLE001 -- a check that cannot answer never counts a unit done, nor answers 500
+            # As the administrators' overview does (client_task_admin.derived_state).
+            _log.exception("The done check of %s version %s failed: the report of done is set aside", task.key,
+                           task.version)
+            borne_out, set_aside = False, DONE_CHECK_FAILED_CODE
+        if borne_out:
             row.state, row.completed_at, row.attempts, row.last_error_code = "done", when, 0, None
             row.lease_holder = row.lease_until = None
             _audit(db, user, "client_task_completed", row, task, count=row.items_done, total=row.items_total)
         else:
             # The stored data says the unit is not done: the report is set aside and counts as a failure, so the
             # drop to the background after three in a row applies to it as to any other.
-            row.state, row.last_error_code = "failed", MISMATCH_CODE
+            row.state, row.last_error_code = "failed", set_aside
             row.attempts = (row.attempts or 0) + 1
             row.lease_holder = row.lease_until = None
             _audit(db, user, "client_task_progress_mismatch", row, task, status="failure", count=row.items_done,

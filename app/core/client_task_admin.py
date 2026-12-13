@@ -286,7 +286,9 @@ def _check_units_given(units) -> list:
 
 def start(db, actor, *, key, version, units, mode=None, now=None) -> dict:
     """Start an ``admin`` task for the units given (each ``{"user_id", "vault_id"}`` as its scope needs): a unit
-    that has a row already keeps it as it is. Answers the units started and those already there."""
+    that has a row already keeps it as it is. Answers the units started and those already there. A person's unit
+    only where ``actor`` may change that person's account (account_authority.refusal); one refused unit starts none."""
+    from app.core import account_authority
     task = _task(key, version)
     if task.trigger != ct.ADMIN:
         raise Refused(409, "not_admin_task", "Only a task meant to be started by an administrator can be started here.")
@@ -305,6 +307,11 @@ def start(db, actor, *, key, version, units, mode=None, now=None) -> dict:
             person = db.get(m.User, user_id)
             if person is None or not person.is_active:
                 raise Refused(404, "no_person", "One of the people chosen is not an active account.")
+            # Whose account a caller may change (app/core/account_authority.py): an interactive administrator,
+            # anyone's; should anyone else ever reach this, never an administrator nor a role above their own.
+            why = account_authority.refusal(actor, person)
+            if why is not None:
+                raise Refused(403, "not_yours", account_authority.DETAILS[why])
         if vault_id is not None:
             vault = db.get(m.Vault, vault_id)
             if vault is None or not vault.is_active:

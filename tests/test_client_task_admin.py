@@ -474,6 +474,34 @@ def test_an_administrator_starts_a_unit_only_for_an_active_person_in_the_vault_c
     assert status == 200 and len(data["started"]) == 1
 
 
+def test_a_unit_is_started_for_a_person_only_where_the_starter_may_change_their_account(world, tasks):
+    """The rule of whose account a caller may change (app/core/account_authority.py) holds at a task's start too: an
+    interactive administrator starts one for anyone, and a caller who does not administer (should anyone but an
+    interactive administrator ever reach the start) never for an administrator nor someone whose role is above
+    theirs, with nothing started and nothing audited."""
+    made, _done = tasks
+    boss = _person(world, "boss", role=m.RoleEnum.ADMIN)
+    ada = _person(world, "ada", role=m.RoleEnum.ADMIN)
+    mia, ext = _person(world, "mia"), _person(world, "ext", role=m.RoleEnum.EXTERNAL)
+    key = {"key": "test.admin", "version": 1}
+
+    def start(actor, *targets):
+        with world.factory() as s:
+            answer = cta.start(s, s.get(m.User, actor), units=[{"user_id": str(t)} for t in targets], **key)
+            s.commit()
+            return answer
+    for target, why in ((ada, "Only an administrator can change an administrator's account."),
+                        (mia, "You cannot change the account of someone whose role is above yours.")):
+        with pytest.raises(cta.Refused) as refused:
+            start(ext if target == mia else mia, target)
+        assert (refused.value.status, refused.value.code, refused.value.detail) == (403, "not_yours", why)
+    with pytest.raises(cta.Refused):
+        start(mia, ext, ada)                                     # one refused unit: none of them is started
+    assert _units(world) == {} and _audit(world, "client_task_started") == []
+    assert len(start(mia, ext)["started"]) == 1                  # a role not above the caller's
+    assert len(start(boss, ada, mia)["started"]) == 2            # an administrator: anyone
+
+
 def test_the_mode_of_units_not_finished_changes_within_what_the_task_allows(world, page, tasks):
     made, _done = tasks
     carol, dan = _person(world, "carol"), _person(world, "dan")

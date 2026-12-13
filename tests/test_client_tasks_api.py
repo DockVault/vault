@@ -201,6 +201,40 @@ def test_only_the_owner_and_the_managers_run_a_vaults_unit(world, catalog, clock
     assert _row(world, pid)["lease_holder"] is not None
 
 
+def test_only_direct_members_count_access_through_a_group_does_not(world, catalog, clock, monkeypatch):
+    """A person who reaches a vault only through a group (vault_group_access, even with write access and as the
+    group's manager) is not a member of it for client tasks: their unit in the vault is neither listed nor run, an
+    administrator cannot start one for them there, and the vault's own unit is not theirs to run. Made a direct
+    member, the same person lists and runs their unit."""
+    from app.core import client_task_admin as cta
+    tasks, _ = catalog
+    owner, gus = _person(world, "owner"), _person(world, "gus")
+    vault = _vault(world, owner, "v")
+    group = _insert(world, "groups", name="Team")
+    _insert(world, "user_groups", user_id=gus, group_id=group, group_role="manager")
+    _insert(world, "vault_group_access", vault_id=vault, group_id=group, permission="write")
+    with world.factory() as s:
+        assert {v for (v,) in s.execute(ct._my_vault_ids(gus))} == set()
+        assert {v for (v,) in s.execute(ct._my_vault_ids(gus, managed=True))} == set()
+    mine = _start(world, tasks["in-vault"], user_id=gus, vault_id=vault)
+    vaults = _start(world, tasks["vault"], vault_id=vault)
+    assert _mine(world, gus) == []
+    for pid, generation in ((mine, None), (vaults, 1)):
+        with pytest.raises(HTTPException) as refused:
+            _lease(world, gus, pid, generation=generation)
+        assert refused.value.status_code == 404
+    admin_task = dataclasses.replace(tasks["in-vault"], key="test.admin-in-vault", trigger=ct.ADMIN)
+    monkeypatch.setattr(ct, "CATALOG", ct.CATALOG + (admin_task,))
+    with world.factory() as s:
+        with pytest.raises(cta.Refused) as refused:
+            cta.start(s, None, key="test.admin-in-vault", version=1,
+                      units=[{"user_id": str(gus), "vault_id": str(vault)}])
+        assert (refused.value.status, refused.value.code) == (400, "not_member")
+    _member(world, vault, gus, write_permission=True)
+    assert [t["id"] for t in _mine(world, gus)] == [str(mine)]
+    assert _lease(world, gus, mine)[0] == 200
+
+
 def test_a_vault_task_may_narrow_who_runs_its_unit_and_a_rule_that_fails_lets_no_one(world, catalog, clock,
                                                                                     monkeypatch):
     tasks, _ = catalog
@@ -382,6 +416,33 @@ def test_a_done_the_stored_data_does_not_bear_out_is_set_aside_and_recorded_with
     row = _row(world, pid)
     assert row["state"] == "done" and row["completed_at"] == T0 and row["lease_holder"] is None
     assert len(_audit(world, "client_task_completed")) == 1
+
+
+def test_a_done_check_that_fails_is_a_mismatch_not_an_error_and_counts_toward_the_background(world, catalog,
+                                                                                               clock, caplog,
+                                                                                               monkeypatch):
+    """The task's own done check raising (a bug, a table it reads gone): the report is set aside as a failure with its
+    own code, logged once with the task's key, never a 500 that rolls the report back; three in a row move a blocking
+    task to the background, as three set-aside "done"s do."""
+    tasks, stored = catalog
+
+    def broken(db, user_id=None, vault_id=None):
+        raise RuntimeError("the done check could not read its rows")
+    task = dataclasses.replace(tasks["user"], derive_done=broken)
+    monkeypatch.setattr(ct, "CATALOG", tuple(task if t is tasks["user"] else t for t in ct.CATALOG))
+    ada = _person(world, "ada")
+    pid = _start(world, task, user_id=ada)
+    for attempt in (1, 2, 3):
+        lease = _lease(world, ada, pid)[1]["lease"]
+        with caplog.at_level("ERROR", logger=ct.__name__):
+            status, answer = _report(world, ada, pid, lease, "done", items_done=attempt)
+        assert status == 200 and answer["mismatch"] is True and answer["task"]["state"] == "failed", answer
+        row = _row(world, pid)
+        assert (row["attempts"], row["last_error_code"]) == (attempt, ct.DONE_CHECK_FAILED_CODE)
+    assert answer["dropped_to_background"] is True and _row(world, pid)["mode"] == ct.BACKGROUND
+    assert len(_audit(world, "client_task_progress_mismatch")) == 3 and not _audit(world, "client_task_completed")
+    logged = [r for r in caplog.records if "test.mine" in r.getMessage()]
+    assert len(logged) == 3 and all("could not read its rows" not in r.getMessage() for r in logged)
 
 
 def test_an_app_reports_only_its_own_states_and_well_formed_values(world, catalog, clock):

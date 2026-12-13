@@ -910,7 +910,7 @@ Changes to stored data made in the browser:
 - The audit log knows the actions such a change will record, each with the change's key and version, counts and
   ids: `client_task_started`, `client_task_mode_changed`, `client_task_deadline_set` and `client_task_cancelled`
   (an administrator's), `client_task_progress_mismatch` (an app reported a change done that the stored data says is
-  not), `client_task_dropped_to_background` and `client_task_completed`, and `client_task_exported` (an
+  not, or that the server's check could not confirm), `client_task_dropped_to_background` and `client_task_completed`, and `client_task_exported` (an
   administrator exported the Client tasks page: the number of rows only). Only `client_task_exported` is
   written in this release, at each export of that page; the others wait for the first change of this kind.
 - The Client tasks page under Activity shows administrators these rows with each person's name and each vault's
