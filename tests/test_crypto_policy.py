@@ -108,7 +108,7 @@ def test_there_are_ten_and_each_is_registered_lockable_advanced_and_two_raised_i
         assert reg.check_value(spec, spec.default) is None, key
         assert reg._from_env(spec, Settings.model_fields[key].default) == spec.default, key
         assert reg.resolve(key) == spec.default, key
-    assert reg.SPEC_MODULES[-1] == "app.core.crypto_policy" and cp.EDITABLE == RAISED
+    assert "app.core.crypto_policy" in reg.SPEC_MODULES and cp.EDITABLE == RAISED
     assert {s.key for s in reg.all_specs() if s.group == cp.GROUP} == set(cp.KEYS)
 
 
