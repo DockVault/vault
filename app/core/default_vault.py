@@ -128,13 +128,17 @@ def refusal_for_vault_delete(db, vault_id) -> Optional[str]:
     return VAULT_REFUSAL if is_default_vault(db, vault_id) else None
 
 
+# The class of the advisory lock that is a person's turn at making their default vault (app/core/one_at_a_time.py).
+TURN_LOCK = 0x6476
+
+
 def _turn(db, user_id) -> None:
     """The person's turn at making their default vault, held until the transaction ends (PostgreSQL), so two first
     needs at once make one vault."""
     from sqlalchemy import text
     if db.get_bind().dialect.name == "postgresql":
         from app.core import settings_store
-        db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"default_vault:{user_id}"})
+        db.execute(text("SELECT pg_advisory_xact_lock(:c, hashtext(:k))"), {"c": TURN_LOCK, "k": str(user_id)})
         # What this transaction read of the settings before the wait is read again after it (as every turn does).
         settings_store.forget(db)
 
