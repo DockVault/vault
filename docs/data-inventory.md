@@ -1065,7 +1065,7 @@ Chats and each person's main vault:
   of change, the message's number): never its text, which the page then reads under the person's own
   authorization.
 - `chat_calls` (see [Access and collaboration](#access-and-collaboration)): audio and video calls between two
-  people, and showing a screen in them. The record of a call is who called whom, when, how long and how it ended;
+  people, and showing a screen in them (experimental: off until an administrator turns them on). The record of a call is who called whom, when, how long and how it ended;
   the sound, the picture and the screen go between the two browsers, encrypted, never through the server, and are
   never recorded. The socket carries each call's setup messages (the browsers' session descriptions and network
   candidates, which hold the network addresses each browser can be reached at) to the other side's tab only. An

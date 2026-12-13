@@ -24,6 +24,31 @@ TAB_B = "liveTabBBBBBBBBB"
 SDP = "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n"
 
 
+def put_chat_setting(admin, key, value):
+    """Change a setting of Settings, Chat: each change asks for the administrator's password again
+    (admin.chat.write)."""
+    step = admin.post("/auth/second-factor/step-up", json={
+        "action": "admin.chat.write", "method": "password", "code": admin._credentials[1]})
+    assert step.status_code == 200, step.text
+    return admin.put(f"/settings/managed/{key}", json={"value": value},
+                     headers={"X-Second-Factor": step.json()["receipt"]})
+
+
+@pytest.fixture(scope="module", autouse=True)
+def calls_on(admin):
+    """Calls are experimental, off until an administrator turns them on: on for these tests, then back to the
+    deployment's value. Each web process reads a changed setting within its refresh interval, so wait until the
+    answers say so."""
+    r = put_chat_setting(admin, "chat_calls_enabled", True)
+    assert r.status_code == 200, r.text
+    end = time.monotonic() + 30
+    while sum(admin.get("/chat/calls/config").json().get("available") is True for _ in range(4)) < 4:
+        assert time.monotonic() < end, "calls were not turned on"
+        time.sleep(0.5)
+    yield
+    put_chat_setting(admin, "chat_calls_enabled", None)
+
+
 def _call(c, cid, kind="audio", device=TAB_A):
     return c.post(f"/chat/conversations/{cid}/calls", json={"kind": kind, "device": device})
 

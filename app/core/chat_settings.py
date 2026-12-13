@@ -16,7 +16,8 @@
 - ``chat_max_message_length``: the longest message, in characters.
 - ``chat_attachments_enabled``, ``chat_max_files_per_message``: sending files from Standard vaults.
 - ``chat_calls_enabled``, ``chat_call_video``, ``chat_call_screen_share``: audio and video calls between two people
-  (app/core/calls.py), video in them, and showing one's screen. ``chat_call_relay_only``: every call goes through
+  (app/core/calls.py), video in them, and showing one's screen. Calls are experimental: off until an administrator
+  turns them on, on a new deployment and after an upgrade alike. ``chat_call_relay_only``: every call goes through
   the call relay, so neither side learns the other's network address (needs the relay, CALL_TURN_URLS).
 - ``chat_retention_days``: messages (and the record of calls) are deleted this many days after they were written (0: kept). A shorter value
   deletes sooner, so it waits the deployment's reduction delay and the job acts on the audit chain's honoured value,
@@ -86,10 +87,10 @@ _spec(RETENTION_DAYS, "int", 0, "Delete messages after",
       "Messages are deleted this long after they were written. No limit keeps them. Files already delivered to "
       "someone's Shared folder are theirs and stay.", minimum=1, maximum=3650, unlimited=0,
       reduction=registry.LOWER, unit="days")
-_spec(CALLS, "bool", True, "Calls",
-      "Whether people may call each other from a conversation between two people. The sound and picture go "
-      "straight between the two browsers, encrypted, and never through this server; only who called whom, when "
-      "and for how long is kept.")
+_spec(CALLS, "bool", False, "Calls (experimental)",
+      "Whether people may call each other from a conversation between two people. Experimental, so off until an "
+      "administrator turns it on. The sound and picture go straight between the two browsers, encrypted, and never "
+      "through this server; only who called whom, when and for how long is kept.")
 _spec(CALL_VIDEO, "bool", True, "Video in calls",
       "Whether calls may carry the camera's picture. Off: audio calls only.")
 _spec(CALL_SCREEN, "bool", True, "Showing a screen in calls",

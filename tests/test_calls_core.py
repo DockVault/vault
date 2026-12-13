@@ -94,6 +94,15 @@ def _call_lines(w, who, cid):
             if x["kind"] == "system" and x["system"] and x["system"]["event"] == "call"]
 
 
+def test_calls_are_experimental_and_off_until_an_administrator_turns_them_on():
+    from app.core import settings_registry as reg
+    reg.all_specs()
+    spec = reg.spec_for(cs.CALLS)
+    assert spec.default is False and spec.label == "Calls (experimental)" and spec.page == cs.PAGE
+    assert "Experimental, so off until an administrator turns it on." in spec.help
+    assert spec.step_up == cs.STEP_UP
+
+
 @pytest.fixture
 def phone(room):
     w = room

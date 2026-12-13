@@ -20,6 +20,7 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from conftest import ApiClient, BASE_URL, unique
+from test_api_calls import calls_on  # noqa: F401 -- calls are off until an administrator turns them on
 
 pytestmark = pytest.mark.ui
 
