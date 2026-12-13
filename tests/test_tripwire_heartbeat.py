@@ -207,6 +207,72 @@ def test_a_missing_heartbeat_degrades_health_and_raises_one_alert(beat_env, monk
     assert len(beat_env.alerts) == 2
 
 
+def _at(t):
+    from datetime import datetime, timezone
+    return datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def test_health_names_no_reason_and_the_administrators_status_names_it_and_since_when(beat_env, monkeypatch):
+    """/health is unauthenticated: it says degraded and nothing of why. The signed-in administrators' status says
+    which server's heartbeat is missing, when it was last found and since when it is missing."""
+    r, clock = beat_env.redis, beat_env.clock
+    assert hb.beat(hb.WEB, hb.INSTANCE, redis=r)
+    assert _health(monkeypatch, r) == ALL_WELL
+    seen = clock()
+    assert hb.status("disabled", redis=r) == [{"server": "web", "state": "fresh", "last_seen": _at(seen),
+                                               "missing_since": None}]
+    clock.advance(hb.TTL_SECONDS + 1)
+    assert _health(monkeypatch, r) == ALL_WELL
+    assert hb.status("disabled", redis=r)[0]["state"] == "waiting"
+    clock.advance(hb.GRACE_SECONDS)
+    missing = clock()
+    body = _health(monkeypatch, r)
+    assert body == _degraded(ALL_WELL)
+    assert sorted(json.loads(body)) == ["database", "redis", "schema", "sftp", "status", "storage"]
+    assert not any(word in body for word in ("detection", "heartbeat", "web", "missing", "since"))
+    clock.advance(600)
+    assert hb.status("disabled", redis=r) == [{"server": "web", "state": "missing", "last_seen": _at(seen),
+                                               "missing_since": _at(missing)}]
+    # Asking the status is a reading like /health's: still one alert.
+    assert beat_env.alerts == [("heartbeat", "warning", {"event": "web_heartbeat_missing"})]
+    # Found again: fresh, and nothing missing.
+    assert hb.beat(hb.WEB, hb.INSTANCE, redis=r)
+    assert hb.status("disabled", redis=r) == [{"server": "web", "state": "fresh", "last_seen": _at(clock()),
+                                               "missing_since": None}]
+
+
+def test_the_status_says_unknown_when_redis_cannot_be_read_and_nothing_where_nothing_is_read(beat_env, monkeypatch):
+    r = beat_env.redis
+    assert hb.beat(hb.WEB, hb.INSTANCE, redis=r)
+    assert hb.status("disabled", redis=r)[0]["state"] == "fresh"
+    r.down = True
+    assert hb.status("disabled", redis=r) == [{"server": "web", "state": "unknown", "last_seen": _at(beat_env.clock()),
+                                               "missing_since": None}]
+    assert hb.status("disabled", redis=None)[0]["state"] == "unknown"
+    # A process that does not beat as the web server reads nothing, and says so.
+    monkeypatch.setattr(hb, "_web_beater", None)
+    assert hb.status("disabled", redis=r) == []
+
+
+def test_the_status_route_is_for_an_interactive_administrator_and_says_whether_this_process_reads(beat_env,
+                                                                                                monkeypatch):
+    import inspect
+    from app.api import tripwire_router as routes
+    from app.api.user_management_api import require_interactive_admin
+    route = next(rt for rt in routes.router.routes if getattr(rt, "path", "") == "/detection/status")
+    assert route.methods == {"GET"}
+    assert inspect.signature(routes.detection_status).parameters["current_user"].default.dependency is \
+        require_interactive_admin
+    import app.core.health as H
+    monkeypatch.setattr(H, "check_sftp_status", lambda: "disabled")
+    monkeypatch.setattr(hb, "status", lambda sftp, **kw: [{"server": "web", "state": "missing"}] if sftp == "disabled"
+                        else None)
+    assert routes.detection_status(current_user=None) == {"watched": True,
+                                                         "heartbeats": [{"server": "web", "state": "missing"}]}
+    monkeypatch.setattr(hb, "_web_beater", None)
+    assert routes.detection_status(current_user=None)["watched"] is False
+
+
 def test_the_sftp_servers_heartbeat_missing_beside_the_web_server_degrades_health_naming_it(beat_env, monkeypatch):
     r, clock = beat_env.redis, beat_env.clock
     for _ in range(2):

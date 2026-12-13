@@ -15,6 +15,10 @@ raises one alert, through the one way a detection goes out (app/core/tripwire.py
 each time a heartbeat goes missing, never once for each request; it is raised again only after the heartbeat was
 found again.
 
+/health answers anyone, so it says only ``degraded``, never why. The reason (which server's heartbeat is missing, when
+this process last found it and since when it is missing) is the signed-in administrators' (``status``, behind
+GET /detection/status, which the dashboard's System Status card reads).
+
 When Redis is down nothing is read or written (the rate limiter's breaker is open, or /health's own probe failed):
 /health is degraded for Redis already, as before, and a reading that could not be made counts for nothing, so the
 wait starts over once Redis answers. Nothing here raises to its caller.
@@ -30,6 +34,7 @@ import re
 import threading
 import time
 import uuid
+from datetime import datetime, timezone
 from typing import Callable, Dict, List, Optional, Tuple
 
 from app.core import tripwire
@@ -51,6 +56,8 @@ GRACE_SECONDS = TTL_SECONDS
 
 # What a reading finds for each heartbeat: there; absent, but not for long enough to say so; missing.
 FRESH, WAITING, MISSING = "fresh", "waiting", "missing"
+# What the administrators' status says of a heartbeat when Redis could not be read.
+UNKNOWN = "unknown"
 
 # This process's instance (the web server's, and an SFTP server's started on its own).
 INSTANCE = uuid.uuid4().hex
@@ -139,17 +146,21 @@ def _alert(role: str) -> None:
 
 class Watch:
     """This process's reading of the heartbeats: since when each was found absent, and which were found missing and
-    alerted, so a heartbeat that stays missing is alerted once."""
+    alerted, so a heartbeat that stays missing is alerted once. For the administrators' status, also when each was
+    last found and since when it is missing, on the wall clock."""
 
     def __init__(self, grace: float = GRACE_SECONDS):
         self.grace = grace
         self._lock = threading.Lock()
         self._absent_since: Dict[Tuple[str, str], float] = {}
         self._alerted: set = set()
+        self._seen_at: Dict[Tuple[str, str], float] = {}
+        self._missing_at: Dict[Tuple[str, str], float] = {}
 
     def observe(self, found: Dict[Tuple[str, str], bool], now: Optional[float] = None) -> Dict[Tuple[str, str], str]:
         """What each heartbeat of ``found`` (pair -> in Redis) is now: FRESH, WAITING or MISSING. A heartbeat found
         MISSING for the first time since it was last found alerts (``_alert``)."""
+        wall = time.time()
         now = time.monotonic() if now is None else now
         states: Dict[Tuple[str, str], str] = {}
         newly_missing: List[str] = []
@@ -157,10 +168,13 @@ class Watch:
             for pair in list(self._absent_since):
                 if pair not in found:
                     del self._absent_since[pair]
+                    self._missing_at.pop(pair, None)
             for pair, present in found.items():
                 if present:
                     self._absent_since.pop(pair, None)
+                    self._missing_at.pop(pair, None)
                     self._alerted.discard(pair)
+                    self._seen_at[pair] = wall
                     states[pair] = FRESH
                     continue
                 since = self._absent_since.setdefault(pair, now)
@@ -168,6 +182,7 @@ class Watch:
                     states[pair] = WAITING
                     continue
                 states[pair] = MISSING
+                self._missing_at.setdefault(pair, wall)
                 if pair not in self._alerted:
                     self._alerted.add(pair)
                     newly_missing.append(pair[0])
@@ -180,6 +195,12 @@ class Watch:
         every key meanwhile). A heartbeat already alerted is not alerted again until it was found again."""
         with self._lock:
             self._absent_since.clear()
+            self._missing_at.clear()
+
+    def times(self, pair: Tuple[str, str]) -> Tuple[Optional[float], Optional[float]]:
+        """(when ``pair`` was last found, since when it is missing), on the wall clock, or None for each not known."""
+        with self._lock:
+            return self._seen_at.get(pair), self._missing_at.get(pair)
 
 
 WATCH = Watch()
@@ -216,6 +237,22 @@ def expected(sftp_status: str, environ=None) -> List[Tuple[str, str]]:
 _SERVER_CLIENT = object()
 
 
+def _reading(pairs: List[Tuple[str, str]], redis, now: Optional[float]) -> Optional[Dict[Tuple[str, str], str]]:
+    """What a reading of ``pairs`` finds for each (``Watch.observe``), or None when it cannot be made."""
+    r = redis
+    if r is _SERVER_CLIENT:
+        r = None if _breaker_open() else _main_client()
+    if r is None:
+        WATCH.unreadable()
+        return None
+    try:
+        found = read(pairs, r)
+    except Exception:  # noqa: BLE001 - Redis did not answer: nothing is known
+        WATCH.unreadable()
+        return None
+    return WATCH.observe(found, now)
+
+
 def watch(sftp_status: str, *, redis=_SERVER_CLIENT, now: Optional[float] = None) -> bool:
     """Read the heartbeats this process answers for: whether one is missing now. ``redis``: the client to read with
     (/health passes its probe's own short-timeout client, None when it has none); by default the server's client,
@@ -225,20 +262,38 @@ def watch(sftp_status: str, *, redis=_SERVER_CLIENT, now: Optional[float] = None
         pairs = expected(sftp_status)
         if not pairs:
             return False
-        r = redis
-        if r is _SERVER_CLIENT:
-            r = None if _breaker_open() else _main_client()
-        if r is None:
-            WATCH.unreadable()
-            return False
-        try:
-            found = read(pairs, r)
-        except Exception:  # noqa: BLE001 - Redis did not answer: nothing is known
-            WATCH.unreadable()
-            return False
-        return MISSING in WATCH.observe(found, now).values()
+        states = _reading(pairs, redis, now)
+        return states is not None and MISSING in states.values()
     except Exception:  # noqa: BLE001 - a reading never fails what asked for it
         return False
+
+
+def _utc(t: Optional[float]) -> Optional[str]:
+    if t is None:
+        return None
+    return datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def status(sftp_status: str, *, redis=_SERVER_CLIENT, now: Optional[float] = None) -> List[dict]:
+    """What the signed-in administrators' status shows of the heartbeats this process answers for, which /health
+    keeps to itself (it says only ``degraded``): for each, the server (``web`` or ``sftp``, never an instance's id),
+    what a reading finds now (FRESH, WAITING, MISSING, or UNKNOWN when Redis could not be read), when this process
+    last found it and since when it is missing (UTC times, or None when not known). A reading as watch makes, so a
+    heartbeat it finds missing first alerts once, as there. Empty for a process that reads no heartbeat. Never
+    raises."""
+    try:
+        pairs = expected(sftp_status)
+        if not pairs:
+            return []
+        states = _reading(pairs, redis, now) or {}
+        out = []
+        for pair in pairs:
+            seen, missing = WATCH.times(pair)
+            out.append({"server": pair[0], "state": states.get(pair, UNKNOWN), "last_seen": _utc(seen),
+                        "missing_since": _utc(missing)})
+        return out
+    except Exception:  # noqa: BLE001 - the status never fails what asked for it
+        return []
 
 
 # --------------------------------------------------------------------------- the beat

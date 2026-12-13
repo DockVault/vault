@@ -127,6 +127,20 @@ def remove_expected(entry_id: uuid.UUID, request: Request, current_user: User = 
     return {"status": "removed", "id": str(entry_id)}
 
 
+# --------------------------------------------------------------------------- whether detection runs
+
+@router.get("/detection/status")
+def detection_status(current_user: User = Depends(require_interactive_admin)):
+    """Whether each server process this one answers for still runs its detection (its heartbeat,
+    app/core/tripwire_heartbeat.py), and since when one is missing: the reason the unauthenticated /health keeps to
+    itself when it says ``degraded``. ``watched`` is false in a process that reads no heartbeat (the administration
+    on demand)."""
+    from app.core import tripwire_heartbeat
+    from app.core.health import check_sftp_status
+    return {"watched": tripwire_heartbeat.beating(),
+            "heartbeats": tripwire_heartbeat.status(check_sftp_status())}
+
+
 # --------------------------------------------------------------------------- the decoys
 
 # The audit action of a rotation (app/core/audit_catalog.py, "security"): the decoy's id and its new epoch.

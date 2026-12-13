@@ -494,6 +494,8 @@ ROUTES = {
     # The decoys (app/api/tripwire_router.py): read and rotated by an administrator.
     "GET /detection/decoys": ADMIN,
     "POST /detection/decoys/{decoy_id}/rotate": ADMIN,
+    # Whether detection runs (app/api/tripwire_router.py): the reason /health keeps to itself, for an administrator.
+    "GET /detection/status": ADMIN,
     "GET /client-tasks/mine": USER,
     "POST /client-tasks/{progress_id}/lease": USER,
     "POST /client-tasks/{progress_id}/progress": USER,

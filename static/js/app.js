@@ -4846,6 +4846,47 @@ async function updateSystemStatus() {
             if (el) { el.textContent = 'Unknown'; el.className = 'badge badge-secondary'; }
         });
     }
+    await updateDetectionStatus();
+}
+
+// Whether leak detection still runs, and why not. /health says only "degraded" (it is unauthenticated); the
+// reason, which server's detection heartbeat is missing and since when, is for the signed-in administrator.
+async function updateDetectionStatus() {
+    const badge = document.getElementById('status-detection');
+    const reason = document.getElementById('status-detection-reason');
+    if (!badge || !reason) return;
+    const show = (text, cls, why) => {
+        badge.textContent = text;
+        badge.className = 'badge ' + cls;
+        reason.textContent = why || '';
+        reason.hidden = !why;
+    };
+    let answer;
+    try {
+        answer = await apiRequest('/detection/status', { silent: true });
+    } catch (e) {
+        show('Unknown', 'badge-secondary', '');
+        return;
+    }
+    const beats = (answer && Array.isArray(answer.heartbeats)) ? answer.heartbeats : [];
+    if (!answer || !answer.watched) {
+        show('Not read here', 'badge-secondary', 'Leak detection is watched by the web server, not by this administration process.');
+        return;
+    }
+    const names = { web: 'web server', sftp: 'SFTP server' };
+    const missing = beats.filter(b => b.state === 'missing');
+    if (missing.length) {
+        show('Not running', 'badge-warning', missing.map(b => {
+            const name = names[b.server] || 'server';
+            const since = formatServerTime(b.missing_since, 'a while');
+            const seen = b.last_seen ? 'last seen ' + formatServerTime(b.last_seen) : 'not seen since this server started';
+            return `The ${name}'s detection heartbeat has been missing since ${since} (${seen}).`;
+        }).join(' '));
+    } else if (beats.some(b => b.state === 'unknown')) {
+        show('Unknown', 'badge-secondary', 'The cache (Redis) could not be read, so it is not known whether detection runs.');
+    } else {
+        show('Running', 'badge-success', '');
+    }
 }
 
 // Format bytes to human readable
