@@ -7,7 +7,8 @@ notice the process to know: the key is gone. A write that fails is tried again R
 
 The web server's /health reads the heartbeats it answers for (``watch``): its own, and the SFTP server's when that
 runs in the same container (the combined launcher, run_combined.py, gives both the same start id, so the web server
-can name the SFTP server's key). A key found absent, on every reading, for GRACE_SECONDS while Redis answered is a
+can name the SFTP server's key) or, in the split layout, in a container of its own (that server writes under the fixed
+SPLIT_INSTANCE, and the web container reads it when its compose file sets SPLIT_ENV). A key found absent, on every reading, for GRACE_SECONDS while Redis answered is a
 heartbeat missing. That wait is longer than any live process takes to write its key again, so neither a process
 that is still starting nor a Redis that restarted and lost every key (the shipped compose files keep Redis in memory
 only) reads as a missing heartbeat. A missing heartbeat makes /health report ``degraded`` (its shape unchanged), and
@@ -59,9 +60,15 @@ FRESH, WAITING, MISSING = "fresh", "waiting", "missing"
 # What the administrators' status says of a heartbeat when Redis could not be read.
 UNKNOWN = "unknown"
 
-# This process's instance (the web server's, and an SFTP server's started on its own).
+# This process's instance (the web server's).
 INSTANCE = uuid.uuid4().hex
 _INSTANCE_FORM = re.compile(r"[0-9a-f]{8,64}")
+# An SFTP server not started by the combined launcher (the split profile's own container) writes under this fixed
+# instance, the same across its restarts; the web container reads it when its compose file sets SPLIT_ENV to SPLIT.
+# Set by the compose file, never an operator's setting: a layout whose SFTP container is missing is then degraded.
+SPLIT_ENV = "DOCKVAULT_SFTP_CONTAINER"
+SPLIT = "split"
+SPLIT_INSTANCE = SPLIT
 
 # The detector whose detection a missing heartbeat is: no mode, it watches the others.
 DETECTOR = tripwire.register(tripwire.Detector(
@@ -74,15 +81,27 @@ def key(role: str, instance: str) -> str:
     return f"{PREFIX}{role}:{instance}"
 
 
+def _launched_sftp(environ=None) -> Optional[str]:
+    """The instance of the SFTP server the combined launcher starts, made from the launcher's start id
+    (app/core/admin_on_demand.py, BOOT_ENV), which the web server beside it holds too; None without a start id."""
+    boot = str((os.environ if environ is None else environ).get(BOOT_ENV) or "").strip().lower()
+    if _INSTANCE_FORM.fullmatch(boot):
+        return hashlib.sha256(f"{PREFIX}{SFTP}:{boot}".encode("ascii")).hexdigest()[:32]
+    return None
+
+
+def split_layout(environ=None) -> bool:
+    """Whether this container's compose file says its SFTP server runs in a container of its own (SPLIT_ENV)."""
+    return str((os.environ if environ is None else environ).get(SPLIT_ENV) or "").strip().lower() == SPLIT
+
+
 def instance_for(role: str, environ=None) -> str:
     """The instance a process of ``role`` writes its key under. The SFTP server started by the combined launcher uses
-    one made from the launcher's start id (app/core/admin_on_demand.py, BOOT_ENV), which the web server beside it
-    holds too, so both name the same key; never the start id itself, which the administration's records keep. Any
-    other process, its own INSTANCE."""
+    one made from the launcher's start id, so it and the web server beside it name the same key; never the start id
+    itself, which the administration's records keep. Any other SFTP server, the fixed SPLIT_INSTANCE (the split
+    profile's container, which the web container reads when marked). The web server, its own INSTANCE."""
     if role == SFTP:
-        boot = str((os.environ if environ is None else environ).get(BOOT_ENV) or "").strip().lower()
-        if _INSTANCE_FORM.fullmatch(boot):
-            return hashlib.sha256(f"{PREFIX}{SFTP}:{boot}".encode("ascii")).hexdigest()[:32]
+        return _launched_sftp(environ) or SPLIT_INSTANCE
     return INSTANCE
 
 
@@ -221,15 +240,19 @@ def beating() -> bool:
 
 def expected(sftp_status: str, environ=None) -> List[Tuple[str, str]]:
     """The heartbeats this process answers for: none unless it beats as the web server; then its own, and the SFTP
-    server's when the SFTP server runs in this container (``sftp_status`` is what app/core/health.py reports for it:
-    not ``disabled``, and not ``external``, another container's)."""
+    server's: the one in this container when it runs here (``sftp_status`` is what app/core/health.py reports for it:
+    not ``disabled``, and not ``external``, another container's) and the combined launcher started it; else, when
+    this container's compose file says the SFTP server runs in a container of its own (split_layout), that one's,
+    whatever RUN_SFTP says, since the profile starts that container either way."""
     if not beating():
         return []
     pairs = [(WEB, INSTANCE)]
     if sftp_status not in ("disabled", "external"):
-        sftp = instance_for(SFTP, environ)
-        if sftp != INSTANCE:
+        sftp = _launched_sftp(environ)
+        if sftp is not None:
             pairs.append((SFTP, sftp))
+    elif split_layout(environ):
+        pairs.append((SFTP, SPLIT_INSTANCE))
     return pairs
 
 

@@ -950,12 +950,16 @@ Detection:
   and when it expires, never the reason. The same text is the notice in the app. It cannot be switched off.
 - Each server process of the vault, the web server and the SFTP server, writes a heartbeat to the cache every hour
   (`tripwire:heartbeat:<role>:<process>`, see [Cache](#cache-redis)). When the web server finds its own, or the SFTP
-  server's in the same container, missing for longer than one lives, `/health` reports `degraded` and one detection
+  server's (in the same container, or in a container of its own in the split layout, whose compose files set
+  `DOCKVAULT_SFTP_CONTAINER=split` on the web container), missing for longer than one lives, `/health` reports
+  `degraded` and one detection
   goes out as above, from the detector `heartbeat`: the audit log records it as `tripwire_heartbeat_missing`
   (security), naming the process as an event (`web_heartbeat_missing` or `sftp_heartbeat_missing`) and nothing else.
   `/health`, which answers anyone, says only `degraded`. Which server's heartbeat is missing, when the web server
   last found it and since when it is missing are shown only to a signed-in administrator, on the dashboard's System
-  Status card (`GET /detection/status`), read from the web server's memory and not stored.
+  Status card (`GET /detection/status`), read from the web server's memory and not stored. The administration served
+  on demand, on a port of its own, runs in a process that reads no heartbeat: its card says "Not read here", and the
+  web server's own card shows them.
 - `tripwire_expected` (see [Audit and security records](#audit-and-security-records)): detections an administrator
   marked expected. Adding and removing one asks the second factor that guards a change of a detector's mode, and is
   recorded as `tripwire_expected_added` or `tripwire_expected_removed` (security): the administrator, the detector,
