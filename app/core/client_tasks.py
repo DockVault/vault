@@ -27,6 +27,11 @@ A task definition (:class:`ClientTask`):
 - ``step_up``: the step-up a person needs to start or force it, or None (app/core/second_factor_actions.py).
 - ``derive_done``: whether a unit is done, read by the server from the rows it stores, never from what a client
   reports: ``derive_done(db, user_id=..., vault_id=...)``.
+- ``keeps_old_until_done``: where an item not yet changed opens ``old-way`` or ``read-only`` (:data:`KEEPS_OLD_FORM`),
+  the server's own check that an item's old form is kept until its new one is stored, ``keeps_old_until_done(db,
+  unit)``. The rule "data stays readable if a task fails half way" is the server's, per task: each of the task's
+  routes that drops an old form asks :func:`refuse_unless_old_form_kept` first, and a definition without the check
+  fails the contract, so no such task ships without it. A task whose items ``wait`` needs none.
 - ``may_run``: of a ``vault`` task, who may run its unit, ``may_run(db, user, vault_id)``, within the vault's owner
   and managers (members with the manage permission); unset, all of them. A member who may only read, write or
   delete never runs a vault's unit: it is shared, and its turn and its cursor are the next runner's.
@@ -109,6 +114,8 @@ OLD_WAY = "old-way"
 WAIT = "wait"
 READ_ONLY = "read-only"
 ACCESS_BEFORE_DONE = (OLD_WAY, WAIT, READ_ONLY)
+# Where an item not yet changed still opens, so its old form must stay until its new one is stored (keeps_old_until_done).
+KEEPS_OLD_FORM = (OLD_WAY, READ_ONLY)
 
 # What a task may wait for by name. Two more forms take a value: "capability:<name>", a capability the client
 # says it has, and "client-version:<x.y.z>", the least version of the app.
@@ -164,6 +171,7 @@ class ClientTask:
     why: str = ""
     meanwhile: str = ""
     may_run: Optional[Callable] = None
+    keeps_old_until_done: Optional[Callable] = None
 
     @property
     def ident(self) -> Tuple[str, int]:
@@ -293,6 +301,10 @@ def definition_problems(task: ClientTask) -> List[str]:
         problems.append(f"{name}: an administrator starts it, so it needs a step-up")
     if not callable(task.derive_done):
         problems.append(f"{name}: derive_done is not callable")
+    if task.access_before_done in KEEPS_OLD_FORM and not callable(task.keeps_old_until_done):
+        problems.append(f"{name}: its items open {task.access_before_done.replace('-', ' ')} before it is done, so it "
+                        "names keeps_old_until_done, the server's check that an item's old form is kept until its "
+                        "new one is stored")
     for field_name in ("says", "why", "meanwhile"):
         value = getattr(task, field_name)
         if not isinstance(value, str) or len(value) > MAX_TEXT_LENGTH or value != " ".join(value.split()):
@@ -420,6 +432,23 @@ def start_unit(db, task: ClientTask, *, user_id=None, vault_id=None, actor_id=No
         db.add(row)
         db.flush()
     return row
+
+
+def refuse_unless_old_form_kept(db, task: ClientTask, unit) -> None:
+    """What a task's own step route asks before it drops an item's old form, where the task's items open before it
+    is done (KEEPS_OLD_FORM): the task's ``keeps_old_until_done(db, unit)``. Anything but True (False, another
+    answer, a check that raises) refuses (409 ``old_form_needed``) with nothing changed, so a handler that misbehaves
+    cannot leave an item readable in neither form. A task whose items wait meanwhile is not asked."""
+    if task.access_before_done not in KEEPS_OLD_FORM:
+        return
+    try:
+        kept = task.keeps_old_until_done(db, unit) is True
+    except Exception:  # noqa: BLE001 -- a check that cannot answer never lets an old form go
+        _log.exception("The old-form check of %s version %s failed: the step is refused", task.key, task.version)
+        kept = False
+    if not kept:
+        raise Refused(409, "old_form_needed", "This step would drop data its newer form does not hold yet: nothing "
+                                              "was changed.")
 
 
 def _my_vault_ids(user_id, *, managed=False):

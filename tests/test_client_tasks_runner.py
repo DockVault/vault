@@ -519,7 +519,8 @@ def test_the_routes_a_handler_declares_are_the_routes_of_its_tasks_steps(monkeyp
                          needs=(), access_before_done=ct.OLD_WAY,
                          steps=(ct.TaskStep("write", ("PUT /test/items/{n}", "GET /test/items/{n}")),
                                 ct.TaskStep("remove", ("DELETE /test/old/{n}",))),
-                         audit=(), derive_done=lambda db, user_id=None, vault_id=None: False)
+                         audit=(), derive_done=lambda db, user_id=None, vault_id=None: False,
+                         keeps_old_until_done=lambda db, unit: True)
     assert ct.step_routes(task) == frozenset(ROUTES)
     same = {("test.items", 1): frozenset(ROUTES)}
     assert ct.contract_problems([task], routes=same) == []

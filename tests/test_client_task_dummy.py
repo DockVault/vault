@@ -90,11 +90,48 @@ function seen(ClientTaskViews, runner) {
 """ % {"routes": json.dumps(ROUTES)}
 
 
-def _dummy(key, stored, mode=ct.BLOCKING, needs=()):
+class Kept:
+    """The dummy's server-side check that an item's old form is kept until its new one is stored: the test says."""
+
+    def __init__(self):
+        self.kept, self.calls = True, []
+
+    def __call__(self, db, unit):
+        self.calls.append(unit.id)
+        if isinstance(self.kept, Exception):
+            raise self.kept
+        return self.kept
+
+
+KEPT = Kept()
+
+
+def _dummy(key, stored, mode=ct.BLOCKING, needs=(), kept=KEPT):
     return ct.ClientTask(key=key, version=1, trigger=ct.PRODUCT, mode=mode, scope=ct.SCOPE_USER, needs=needs,
                          access_before_done=ct.OLD_WAY, steps=(ct.TaskStep("move", tuple(ROUTES)),),
-                         audit=("client_task_completed",), derive_done=stored,
+                         audit=("client_task_completed",), derive_done=stored, keeps_old_until_done=kept,
                          says="DockVault moves four test items to their newer form.")
+
+
+def test_the_dummys_routes_drop_an_old_form_only_while_the_servers_check_says_it_is_kept(world, clock):
+    """What a task's own step route asks before it drops an item's old form (refuse_unless_old_form_kept): the
+    task's check, on the unit; anything but a yes (no, or a check that fails) refuses with nothing changed, so a
+    handler that misbehaves cannot make the data unreadable. A task whose items wait is not asked."""
+    kept = Kept()
+    task = _dummy("test.dummy", Stored(), kept=kept)
+    ada = _person(world, "ada")
+    pid = _start(world, task, user_id=ada)
+    with world.factory() as db:
+        unit = db.get(m.ClientTaskProgress, pid)
+        assert ct.refuse_unless_old_form_kept(db, task, unit) is None
+        for answer in (False, None, "yes", RuntimeError("the check could not read its rows")):
+            kept.kept = answer
+            with pytest.raises(ct.Refused) as refused:
+                ct.refuse_unless_old_form_kept(db, task, unit)
+            assert (refused.value.status, refused.value.code) == (409, "old_form_needed"), answer
+        assert kept.calls == [pid] * 5
+        waits = ct.ClientTask(**{**task.__dict__, "access_before_done": ct.WAIT, "keeps_old_until_done": None})
+        assert ct.refuse_unless_old_form_kept(db, waits, unit) is None
 
 
 @pytest.fixture

@@ -40,13 +40,17 @@ def _done(db, user_id=None, vault_id=None):
     return False
 
 
+def _kept(db, unit):
+    return True
+
+
 def _task(**changes):
     """A test-only task, well defined."""
     task = ct.ClientTask(key="test.only", version=1, trigger=ct.PRODUCT, mode=ct.BACKGROUND, scope=ct.SCOPE_USER,
                          needs=(ct.UNLOCKED_KEY, "capability:wrap-v3", "client-version:0.38.0"),
                          access_before_done=ct.OLD_WAY,
                          steps=(ct.TaskStep("add", ("POST /client-tasks/{key}/steps",)),),
-                         audit=("client_task_completed",), derive_done=_done)
+                         audit=("client_task_completed",), derive_done=_done, keeps_old_until_done=_kept)
     return dataclasses.replace(task, **changes)
 
 
@@ -136,6 +140,21 @@ def test_a_definition_out_of_its_set_fails_the_contract(changes, said):
     assert ct.definition_problems(_task()) == []
     problems = ct.contract_problems([_task(**changes)], handlers=frozenset({("test.only", 1)}))
     assert any(said in p for p in problems), problems
+
+
+@pytest.mark.parametrize("access", [ct.OLD_WAY, ct.READ_ONLY])
+def test_a_task_whose_items_open_before_it_is_done_names_the_servers_check_that_the_old_form_stays(access):
+    """Data stays readable if a task fails half way: where an item not yet changed opens the old way or read only,
+    the definition names the server's own check that an item's old form is kept until its new one is stored, which
+    the task's routes ask before they drop one (refuse_unless_old_form_kept). Without one the start refuses the
+    catalog; a task whose items wait (locked meanwhile) needs none."""
+    assert ct.definition_problems(_task(access_before_done=access)) == []
+    for missing in (None, "not callable"):
+        problems = ct.definition_problems(_task(access_before_done=access, keeps_old_until_done=missing))
+        assert problems == [f"'test.only' version 1: its items open {access.replace('-', ' ')} before it is done, "
+                            "so it names keeps_old_until_done, the server's check that an item's old form is kept "
+                            "until its new one is stored"], problems
+    assert ct.definition_problems(_task(access_before_done=ct.WAIT, keeps_old_until_done=None)) == []
 
 
 def test_what_a_definition_may_be():
