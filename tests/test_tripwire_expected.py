@@ -276,6 +276,71 @@ def test_an_alert_gives_its_detector_and_the_fields_named(db_factory, monkeypatc
     s.close()
 
 
+def test_the_open_alerts_are_the_detections_not_resolved_newest_first_capped_with_the_rest_counted(
+        db_factory, monkeypatch):
+    """The Decoys card's list: a detection's alerts not resolved, newest first, at most the cap, and how many more; a
+    resolved one, a self-test's and another kind of alert left out. Each with the fields an entry may match, the
+    client address as the list shows one. Mutations: resolved alerts kept; the self-test's kept; oldest first; the
+    rest not counted: each caught."""
+    monkeypatch.setitem(tripwire.DETECTORS, DETECTOR.id, DETECTOR)
+    s = db_factory()
+    base = datetime(2026, 12, 1, 8, 0, 0)
+    made = []
+    try:
+        for n in range(4):
+            a = SecurityAlert(id=uuid.uuid4(), event_type="tripwire_" + DETECTOR.id, severity="warning", message="m",
+                              ip_address=ADDRESS, timestamp=base + timedelta(minutes=n),
+                              details={"detector": DETECTOR.id, "decoy_id": f"d{n}", "route": "/r", "count": 3})
+            s.add(a)
+            made.append(str(a.id))
+        for event_type, resolved in (("tripwire_" + DETECTOR.id, True), (tripwire.SELF_TEST_EVENT + DETECTOR.id, False),
+                                     ("brute_force", False)):
+            s.add(SecurityAlert(id=uuid.uuid4(), event_type=event_type, severity="warning", message="m",
+                                timestamp=base + timedelta(hours=1), resolved=resolved,
+                                details={"detector": DETECTOR.id, "decoy_id": "other"}))
+        s.commit()
+        out = expected.open_alerts(s, cap=3)
+        assert [a["id"] for a in out["alerts"]] == made[::-1][:3] and out["more"] == 1 and out["cap"] == 3
+        first = out["alerts"][0]
+        assert first["detector"] == DETECTOR.id and first["label"] == DETECTOR.label
+        assert first["fields"] == expected._match_shown({"decoy_id": "d3", "route": "/r", "client_ip": ADDRESS})
+        everything = expected.open_alerts(s)
+        assert len(everything["alerts"]) == 4 and everything["more"] == 0 and everything["cap"] == expected.ALERTS_SHOWN
+    finally:
+        s.close()
+
+
+def test_an_alert_no_detection_raised_offers_no_field_to_match(db_factory, monkeypatch):
+    """An alert named after a detector whose details name another: nothing to mark it expected with, as
+    match_from_alert refuses it."""
+    monkeypatch.setitem(tripwire.DETECTORS, DETECTOR.id, DETECTOR)
+    s = db_factory()
+    try:
+        s.add(SecurityAlert(id=uuid.uuid4(), event_type="tripwire_" + DETECTOR.id, severity="warning", message="m",
+                            details={"detector": "someone_else", "decoy_id": "d"}))
+        s.commit()
+        (only,) = expected.open_alerts(s)["alerts"]
+        assert only["fields"] == {}
+    finally:
+        s.close()
+
+
+def test_the_alerts_route_is_an_administrators_and_the_list_offers_the_detectors(db, monkeypatch):
+    import inspect
+    from app.api import tripwire_router as routes
+    from app.api.user_management_api import require_interactive_admin
+    from app.core.surfaces import ADMIN, ROUTES
+    route = next(r for r in routes.router.routes if getattr(r, "path", "") == "/detection/alerts")
+    assert route.methods == {"GET"} and ROUTES["GET /detection/alerts"] == ADMIN
+    assert inspect.signature(routes.list_detection_alerts).parameters["current_user"].default.dependency is \
+        require_interactive_admin
+    assert routes.list_detection_alerts(current_user=None, db=db) == {"alerts": [], "more": 0,
+                                                                      "cap": expected.ALERTS_SHOWN}
+    listed = routes.list_expected(current_user=None, db=db)
+    assert {"id": DETECTOR.id, "label": DETECTOR.label} in listed["detectors"]
+    assert [d["id"] for d in listed["detectors"]] == sorted(d["id"] for d in listed["detectors"])
+
+
 # --------------------------------------------------------------------------- the routes
 
 @pytest.fixture

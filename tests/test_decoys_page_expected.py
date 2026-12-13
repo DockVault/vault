@@ -46,7 +46,8 @@ def _drawn(expected):
     id, its heading, its rows (the head first, each a list of its texts) and its text."""
     node = shutil.which("node")
     assert node, "Node is required: the page's own code must not be skipped"
-    body = (PAGE + "".join(_fn(name) for name in ("el", "byId", "when", "matchText", "renderExpected"))
+    body = (PAGE + "".join(_fn(name) for name in ("el", "byId", "when", "matchText", "canWrite", "renderWriting",
+                                                             "renderExpected"))
             + f"const S = {{ expected: {json.dumps(expected)} }};\n"
             + "const list = node('div');\nrenderExpected(list);\nconst box = list.next;\n"
             + "console.log(JSON.stringify({id: box.id, heading: text(box.children[0]), rows: rows(box, []), "
@@ -93,4 +94,6 @@ def test_no_entry_in_force_or_a_list_that_cannot_be_read_is_said(expected, said)
 def test_the_card_reads_the_list_and_draws_it_below_the_decoys():
     assert "apiRequest('/detection/expected', { silent: true })" in JS
     render = _fn("render")
-    assert render.index("box.appendChild(renderTable(S.page))") < render.index("renderExpected(box)")
+    # Below the decoys, and below the detections' alerts when those are shown.
+    assert render.index("box.appendChild(renderTable(S.page))") < render.index("renderAlerts(box)") \
+        < render.index("renderExpected(alerts || box)")

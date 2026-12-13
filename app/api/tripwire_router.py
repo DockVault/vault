@@ -6,6 +6,8 @@ decoys (app/core/tripwire_decoys.py): what each is, and rotating one.
                                              and the fields of it to match; a reason; and how many days (90 unless
                                              fewer are given)
     DELETE /detection/expected/{entry_id}    remove an entry
+    GET    /detection/alerts                 the detections' alerts not resolved, newest first, at most 20, with the
+                                             fields each recorded that an entry may match, and how many more
     GET    /detection/decoys                 whether the response filter runs, what its detectors do, and each decoy:
                                              its id, what it is, whether it is in place, its epoch, the epochs it is
                                              armed at and the last detection that named it; never a value
@@ -70,7 +72,17 @@ def _address(request: Request) -> Optional[str]:
 def list_expected(current_user: User = Depends(require_activity_viewer), db: Session = Depends(get_db)):
     limit_statements(db)
     return {"entries": expected.listing(db), "default_days": expected.DEFAULT_DAYS,
-            "max_days": expected.MAX_DAYS, "fields": list(expected.MATCH_FIELDS)}
+            "max_days": expected.MAX_DAYS, "fields": list(expected.MATCH_FIELDS),
+            "detectors": expected.detector_choices()}
+
+
+@router.get("/detection/alerts")
+def list_detection_alerts(current_user: User = Depends(require_interactive_admin), db: Session = Depends(get_db)):
+    """The detections' alerts not resolved, newest first, at most ALERTS_SHOWN, and how many more: the Decoys card's
+    list, from which one is marked expected (POST /detection/expected with its id and the fields to match). For an
+    interactive administrator, as GET /api/security/alerts and the adding are."""
+    limit_statements(db)
+    return expected.open_alerts(db)
 
 
 def _precheck(body: ExpectedIn) -> None:

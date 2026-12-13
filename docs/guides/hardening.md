@@ -418,4 +418,13 @@ name who or what they are about: a decoy's, an account's or a vault's id, or a c
 `user_id`, `vault_id`, `client_ip`); a route, a method or a status counts only beside one of them. **Adding an entry
 is told to every administrator, in the app and by email, as a change of a detector's mode is**, with who added it,
 what it matches and when it expires; removing one, or its running out, is recorded in the audit log only. The Decoys
-card (Settings, Activity and records) lists the entries in force.
+card (Settings, Activity and records) lists the entries in force, each with Remove, and adds one:
+- From an alert. "Recent detections" lists the detections' alerts not resolved, the 20 newest first ("and N more"
+  below when there are more; resolve some to see the rest). "Mark expected" on one opens the form with a box for
+  each field the alert recorded, all ticked: untick those a later detection may differ in, give the reason and how
+  many days (at most 90). The match takes the values the alert recorded. A detection is marked expected from this
+  list only, not from its row on the Activity page.
+- By hand. "Mark a detection expected" takes a detector, its fields with their values, the reason and the days.
+
+Each asks your password, as a rotation does. The list and these controls show only where the vault lets you add and
+remove an entry: to an administrator, in their own session.

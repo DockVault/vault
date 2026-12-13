@@ -491,6 +491,8 @@ ROUTES = {
     "GET /detection/expected": ADMIN,
     "POST /detection/expected": ADMIN,
     "DELETE /detection/expected/{entry_id}": ADMIN,
+    # The detections' alerts not resolved, for marking one expected on the Decoys card.
+    "GET /detection/alerts": ADMIN,
     # The decoys (app/api/tripwire_router.py): read and rotated by an administrator.
     "GET /detection/decoys": ADMIN,
     "POST /detection/decoys/{decoy_id}/rotate": ADMIN,

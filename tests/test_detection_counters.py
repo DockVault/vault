@@ -202,4 +202,4 @@ def test_a_key_the_card_does_not_know_is_shown_as_it_came_and_text_only():
 def test_the_card_reads_the_counters_and_draws_them_last():
     assert "apiRequest('/detection/counters', { silent: true })" in JS
     render = _fn("render")
-    assert render.index("renderExpected(box)") < render.index("renderCounters(")
+    assert render.index("renderExpected(alerts || box)") < render.index("renderCounters(")

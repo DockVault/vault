@@ -322,6 +322,49 @@ def listing(db, now: Optional[datetime] = None) -> List[dict]:
     return out
 
 
+# The open detections' alerts the Decoys card lists, at most, newest first.
+ALERTS_SHOWN = 20
+
+
+def alert_fields(alert) -> Dict[str, Any]:
+    """The fields a detection's alert recorded that an entry may match (match_from_alert's values), or none for an alert
+    no detection raised."""
+    details = alert.details if isinstance(alert.details, Mapping) else {}
+    detector_id = details.get("detector")
+    if not isinstance(detector_id, str) or alert.event_type != "tripwire_" + detector_id:
+        return {}
+    found = {key: (alert.ip_address if key == "client_ip" else details.get(key)) for key in MATCH_FIELDS}
+    return {key: value for key, value in found.items() if value is not None}
+
+
+def open_alerts(db, cap: int = ALERTS_SHOWN) -> dict:
+    """The detections' alerts not resolved, newest first, at most ``cap`` (a self-test's left out): each with its
+    detector and the fields it recorded that an entry may match, shown as the list shows a match; and how many more
+    there are."""
+    from sqlalchemy import not_
+    from app.core.models import SecurityAlert as A
+    query = db.query(A).filter(A.event_type.like("tripwire\\_%", escape="\\"),
+                               not_(A.event_type.like(tripwire.SELF_TEST_EVENT.replace("_", "\\_") + "%",
+                                                      escape="\\")),
+                               A.resolved.is_(False))
+    total = query.count()
+    rows = query.order_by(A.timestamp.desc(), A.id).limit(cap).all()
+    detectors = tripwire.load_detectors()
+    out = []
+    for alert in rows:
+        detector_id = (alert.details or {}).get("detector") if isinstance(alert.details, Mapping) else None
+        detector = detectors.get(detector_id) if isinstance(detector_id, str) else None
+        out.append({"id": str(alert.id), "detector": detector_id if isinstance(detector_id, str) else None,
+                    "label": detector.label if detector is not None else None, "severity": alert.severity,
+                    "at": _iso(alert.timestamp), "fields": _match_shown(alert_fields(alert))})
+    return {"alerts": out, "more": max(total - len(out), 0), "cap": cap}
+
+
+def detector_choices() -> List[dict]:
+    """The detectors an entry may name, by id with their labels, for the form that adds one."""
+    return [{"id": d.id, "label": d.label} for d in sorted(tripwire.load_detectors().values(), key=lambda d: d.id)]
+
+
 def pruned_conditions(model, now: datetime) -> list:
     """The entries the pruner deletes: expired PRUNE_AFTER_DAYS ago."""
     return [model.expires_at < now - timedelta(days=PRUNE_AFTER_DAYS)]

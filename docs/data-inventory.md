@@ -969,7 +969,10 @@ Detection:
   long it lasts and when it expires; never the reason's text. Adding one is also told to every active
   administrator, in the app and by email ("What the detectors do"). Administrators and an auditor whose right is in
   force can list them, with the reason and the maker's username; the Decoys card shows administrators those in
-  force, with the maker's username and when each expires. A detection that matches one is recorded as
+  force, with the maker's username and when each expires, and adds and removes them. To mark one from an alert, the
+  card lists the detections' alerts not resolved (`GET /detection/alerts`: the 20 newest, each with its detector,
+  when, and the fields it recorded that an entry may match, a client address under the recording level for IP
+  addresses; and how many more), read from `security_alerts` and not stored again. A detection that matches one is recorded as
   `tripwire_expected` (security, by the server), with the fields above and the entry's id, and raises no alert and
   no email.
 - Once a week the pruner records a summary of the detectors as `tripwire_digest` (security, by the server): the
