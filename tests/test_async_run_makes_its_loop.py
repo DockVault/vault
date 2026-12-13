@@ -3,16 +3,18 @@ hang the run (tests/_async_run.py, _thread_with_a_loop).
 
 On Windows an event loop's self-pipe is the standard library's stand-in for socket.socketpair(): a non-blocking
 connect to a loopback listener of its own, then accept() with no timeout. A connect that never reaches that
-listener leaves accept() waiting in C, where nothing can stop it; a request of the route walk once waited there 30 s
-and failed the Windows lane with "its thread could not be stopped". Here the stand-in is used on every system, and
+listener leaves accept() waiting in C, where nothing can stop it. A request of the route walk failed the Windows
+lane after 30 s with "its thread could not be stopped" and nothing else, the error this wait gives (a body blocked in
+C on its loop's thread gives it too; the error now says where the thread waits, which tells the two apart). Here the stand-in is used on every system, and
 its connect is sent to a listener the test owns, so its own listener never sees it, as on Windows.
 
 A thread that waits past its timeout also says where it waits, so the next hang names its line."""
+import asyncio
 import gc
+import inspect
 import socket
 import threading
 import time
-import warnings
 
 import pytest
 
@@ -74,6 +76,18 @@ def _ends(threads, within=10.0):
     return not any(t.is_alive() for t in threads)
 
 
+# Once released, a given-up attempt's socketpair refuses its peer and the half-made loop's __del__ complains in
+# CPython (no _ssock): collected here, inside the test, so the warning never lands in a later one.
+_HALF_MADE_LOOP = pytest.mark.filterwarnings("ignore::pytest.PytestUnraisableExceptionWarning")
+
+
+def _ends_and_is_collected(threads):
+    ended = _ends(threads)
+    gc.collect()
+    return ended
+
+
+@_HALF_MADE_LOOP
 def test_a_loop_whose_self_pipe_never_connects_is_made_again_and_the_body_runs_once(monkeypatch):
     monkeypatch.setattr(_async_run, "MAKE_GRACE", 1.0, raising=False)
     before = set(_stuck_threads())
@@ -92,9 +106,10 @@ def test_a_loop_whose_self_pipe_never_connects_is_made_again_and_the_body_runs_o
         assert len(waiting) == 1, waiting                 # the first attempt, still in accept()
     finally:
         lost.release()
-    assert _ends(waiting), "the given-up attempt ends once its accept() returns"
+    assert _ends_and_is_collected(waiting), "the given-up attempt ends once its accept() returns"
 
 
+@_HALF_MADE_LOOP
 def test_when_no_loop_can_be_made_the_error_says_where_and_the_body_never_runs(monkeypatch):
     monkeypatch.setattr(_async_run, "MAKE_GRACE", 0.5, raising=False)
     monkeypatch.setattr(_async_run, "MAKE_ATTEMPTS", 2, raising=False)
@@ -104,26 +119,23 @@ def test_when_no_loop_can_be_made_the_error_says_where_and_the_body_never_runs(m
 
     async def body():
         ran.append(True)
+    never = body()
     try:
-        with warnings.catch_warnings(record=True) as seen:
-            warnings.simplefilter("always")
-            with pytest.raises(TimeoutError) as refused:
-                run_coroutine(body(), timeout=5)
-            gc.collect()
+        with pytest.raises(TimeoutError) as refused:
+            run_coroutine(never, timeout=5)
         said = str(refused.value)
         assert said.startswith("no event loop could be made in 2 attempts of 0.5 s each"), said
         assert "_fallback_socketpair" in said and "accept" in said, said
         assert not ran
-        assert not [w for w in seen if "never awaited" in str(w.message)], [str(w.message) for w in seen]
+        assert inspect.getcoroutinestate(never) == "CORO_CLOSED"    # closed, so never "never awaited"
         waiting = [t for t in _stuck_threads() if t not in before]
         assert len(waiting) == 2, waiting
     finally:
         lost.release()
-    assert _ends(waiting)
+    assert _ends_and_is_collected(waiting)
 
 
 def test_a_loop_made_after_its_attempt_was_given_up_is_closed_without_running_the_body(monkeypatch):
-    import asyncio
     monkeypatch.setattr(_async_run, "MAKE_GRACE", 0.3, raising=False)
     real = asyncio.new_event_loop
     late = []
@@ -145,6 +157,70 @@ def test_a_loop_made_after_its_attempt_was_given_up_is_closed_without_running_th
     while not late[0].is_closed() and time.monotonic() < end:
         time.sleep(0.05)
     assert late[0].is_closed() and ran == [True]
+
+
+def test_a_function_whose_loop_came_too_late_is_called_once(monkeypatch):
+    # A coroutine can only run once, so this is the rule's real test: a plain function given to
+    # call_with_a_running_loop_in_a_worker would run twice if a given-up attempt went on to call it.
+    monkeypatch.setattr(_async_run, "MAKE_GRACE", 0.3, raising=False)
+    real = asyncio.new_event_loop
+    late = []
+
+    def slow_first():
+        loop = real()
+        if not late:
+            late.append(loop)
+            time.sleep(1.0)
+        return loop
+    monkeypatch.setattr(asyncio, "new_event_loop", slow_first)
+    calls = []
+    assert _async_run.call_with_a_running_loop_in_a_worker(lambda: calls.append(1) or "done", timeout=5) == "done"
+    end = time.monotonic() + 5
+    while not late[0].is_closed() and time.monotonic() < end:
+        time.sleep(0.05)
+    time.sleep(0.2)                                        # past the late attempt's close, where a call would be
+    assert late[0].is_closed() and calls == [1], calls
+
+
+def test_a_loop_made_after_the_last_attempt_was_given_up_calls_nothing(monkeypatch):
+    monkeypatch.setattr(_async_run, "MAKE_GRACE", 0.3, raising=False)
+    monkeypatch.setattr(_async_run, "MAKE_ATTEMPTS", 1, raising=False)
+    real = asyncio.new_event_loop
+    late = []
+
+    def slow():
+        time.sleep(1.0)
+        loop = real()
+        late.append(loop)
+        return loop
+    monkeypatch.setattr(asyncio, "new_event_loop", slow)
+    calls = []
+    with pytest.raises(TimeoutError, match="no event loop could be made in 1 attempts"):
+        _async_run.call_with_a_running_loop_in_a_worker(lambda: calls.append(1), timeout=5)
+    end = time.monotonic() + 5
+    while not (late and late[0].is_closed()) and time.monotonic() < end:
+        time.sleep(0.05)
+    time.sleep(0.2)
+    assert late and late[0].is_closed() and calls == [], calls
+
+
+def test_a_loop_that_cannot_be_made_gives_its_own_error_at_once(monkeypatch):
+    monkeypatch.setattr(_async_run, "MAKE_GRACE", 5.0, raising=False)
+
+    def refuse():
+        raise OSError("no sockets left")
+    monkeypatch.setattr(asyncio, "new_event_loop", refuse)
+
+    async def body():
+        return 1
+    coro = body()
+    started = time.monotonic()
+    with pytest.raises(OSError, match="no sockets left"):
+        run_coroutine(coro, timeout=5)
+    assert time.monotonic() - started < 2, "the error comes back, not a wait for the grace and a retry"
+    assert inspect.getcoroutinestate(coro) == "CORO_CLOSED"
+    with pytest.raises(OSError, match="no sockets left"):
+        _async_run.call_with_a_running_loop_in_a_worker(lambda: 1, timeout=5)
 
 
 def test_a_body_stuck_on_its_loops_thread_says_where_it_waits(monkeypatch):

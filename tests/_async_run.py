@@ -196,7 +196,7 @@ def run_coroutine(coro, timeout=DEFAULT_TIMEOUT):
 
     try:
         t = _thread_with_a_loop("test-coroutine", go)
-    except TimeoutError:
+    except BaseException:
         coro.close()                                    # never started: no "never awaited" warning later
         raise
     t.join(timeout)
