@@ -410,6 +410,30 @@ def test_unmarking_asks_the_detection_step_up_and_writes_its_audit_row(db):
     assert refused.status_code == 404
 
 
+def test_a_refusal_after_the_form_is_checked_leaves_the_second_factor_unspent(db, monkeypatch):
+    """An alert that no detection raised, a detector with no room for another entry and an id that names no entry
+    are refused before the second factor is asked: refused without one, and a receipt given with the refused request
+    is still good for the next."""
+    ada = _admin(db)
+    by_alert = dict(detector=None, match=None, alert_id=uuid.uuid4(), fields=["decoy_id"])
+    assert _refused(_post, db, ada, _request(), **by_alert).status_code == 400
+    receipt = _receipt(db, ada)
+    assert _refused(_post, db, ada, _request(receipt), **by_alert).status_code == 400
+    _post(db, ada, _request(receipt))
+    (entry,) = db.query(TripwireExpected).all()
+
+    monkeypatch.setattr(expected, "MAX_LIVE_PER_DETECTOR", 1)
+    assert _refused(_post, db, ada, _request()).status_code == 400
+    receipt = _receipt(db, ada)
+    assert _refused(_post, db, ada, _request(receipt)).status_code == 400
+
+    unknown = uuid.uuid4()
+    assert _refused(_delete, db, ada, unknown, _request(method="DELETE")).status_code == 404
+    assert _refused(_delete, db, ada, unknown, _request(receipt, method="DELETE")).status_code == 404
+    assert _delete(db, ada, entry.id, _request(receipt, method="DELETE"))["status"] == "removed"
+    assert db.query(TripwireExpected).count() == 0
+
+
 @pytest.fixture
 def told(db, monkeypatch):
     """Every notice and email the administrators are sent, through the same calls a change of a detector's mode

@@ -194,8 +194,7 @@ def add(db, *, detector_id, match, reason, days=None, actor, address: Optional[s
     why = check_reason(reason)
     lasts = days_or_default(days)
     now = now or utcnow()
-    if _live_count(db, detector.id, now) >= MAX_LIVE_PER_DETECTOR:
-        raise Refused(f"a detector has at most {MAX_LIVE_PER_DETECTOR} entries that have not expired")
+    check_room(db, detector.id, now)
     entry = TripwireExpected(id=uuid.uuid4(), detector=detector.id, match=kept, reason=why, created_by=actor.id,
                              created_at=now, expires_at=now + timedelta(days=lasts))
     db.add(entry)
@@ -239,6 +238,20 @@ def announce_added(entry, by: Optional[str]) -> None:
                       f"({type(exc).__name__})")
         return
     setting_changes.announce_detection(NOTICE_TITLE, body, by)
+
+
+def check_room(db, detector_id, now: Optional[datetime] = None) -> None:
+    """Refused for a detector that is not registered, or that has as many entries not yet expired as it may: asked
+    before the second factor is spent on an entry, and again as the entry is added."""
+    detector = check_detector(detector_id)
+    if _live_count(db, detector.id, now or utcnow()) >= MAX_LIVE_PER_DETECTOR:
+        raise Refused(f"a detector has at most {MAX_LIVE_PER_DETECTOR} entries that have not expired")
+
+
+def exists(db, entry_id) -> bool:
+    """Whether an entry has that id, expired or not: asked before the second factor is spent on removing it."""
+    from app.core.models import TripwireExpected
+    return db.get(TripwireExpected, entry_id) is not None
 
 
 def remove(db, entry_id, *, actor, address: Optional[str] = None, now: Optional[datetime] = None) -> bool:

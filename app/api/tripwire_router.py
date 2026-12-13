@@ -72,7 +72,7 @@ def list_expected(current_user: User = Depends(require_activity_viewer), db: Ses
 
 
 def _precheck(body: ExpectedIn) -> None:
-    """What can be refused before the second factor is spent on it."""
+    """What the form alone can refuse, before the second factor is spent on it."""
     expected.check_reason(body.reason)
     expected.days_or_default(body.days)
     if body.alert_id is None:
@@ -88,15 +88,18 @@ def add_expected(body: ExpectedIn, request: Request, current_user: User = Depend
     limit_statements(db)
     try:
         _precheck(body)
+        # What the database can refuse, read before the second factor is spent on it too: the alert's fields, and
+        # room for another entry. add asks the room again.
+        if body.alert_id is not None:
+            detector_id, match = expected.match_from_alert(db, body.alert_id, body.fields)
+        else:
+            detector_id, match = body.detector, body.match
+        expected.check_room(db, detector_id)
     except expected.Refused as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     _step_up(db, current_user, request)       # may commit (a receipt is used once)
     limit_statements(db)
     try:
-        if body.alert_id is not None:
-            detector_id, match = expected.match_from_alert(db, body.alert_id, body.fields)
-        else:
-            detector_id, match = body.detector, body.match
         entry = expected.add(db, detector_id=detector_id, match=match, reason=body.reason, days=body.days,
                              actor=current_user, address=_address(request))
         db.commit()
@@ -113,6 +116,8 @@ def add_expected(body: ExpectedIn, request: Request, current_user: User = Depend
 def remove_expected(entry_id: uuid.UUID, request: Request, current_user: User = Depends(require_interactive_admin),
                     db: Session = Depends(get_db)):
     limit_statements(db)
+    if not expected.exists(db, entry_id):     # before the second factor is spent on it; remove asks again
+        raise HTTPException(status_code=404, detail="No entry has that id.")
     _step_up(db, current_user, request)       # may commit (a receipt is used once)
     limit_statements(db)
     if not expected.remove(db, entry_id, actor=current_user, address=_address(request)):
