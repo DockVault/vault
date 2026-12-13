@@ -365,12 +365,16 @@ def _cors_policy(configured: str, environment: str):
     """The origins a browser may call the API from, and whether it may send credentials with the call.
 
     The operator's CORS_ALLOW_ORIGINS (comma-separated) is the allow-list, and the origins in it may send credentials,
-    as before. With none set, a development build lets the localhost dev origin in without credentials, and any
+    as before. A "*" among them lets every origin in, and then none sends credentials: with credentials allowed, the
+    CORS layer answers a wildcard by echoing whichever origin asked, so any page on the web could call the API with
+    the browser's credentials. With none set, a development build lets the localhost dev origin in without credentials, and any
     other build lets no origin in. No origin may send credentials unless the operator named it: a page served
     at http://localhost:3000 on the machine of whoever opens a development build is not one the operator chose.
     The API's own sign-in is a bearer token in a header, which needs no credentials mode, so the dev origin still
     works."""
     named = [o.strip() for o in (configured or "").split(",") if o.strip()]
+    if "*" in named:
+        return ["*"], False
     if named:
         return named, True
     if environment == "development":

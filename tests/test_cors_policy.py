@@ -1,6 +1,6 @@
 """Which origins a browser may call the API from, and which may send credentials (app/api/api_server.py,
 _cors_policy). No origin may send credentials unless the operator named it in CORS_ALLOW_ORIGINS: a development
-build's localhost dev origin is let in without them."""
+build's localhost dev origin is let in without them, and so is every origin a "*" lets in."""
 import pytest
 from starlette.middleware.cors import CORSMiddleware
 
@@ -19,6 +19,9 @@ pytestmark = pytest.mark.unit
     (" https://a.example.com , https://b.example.com ,", "development",
      ["https://a.example.com", "https://b.example.com"], True),
     ("http://localhost:3000", "development", ["http://localhost:3000"], True),
+    ("*", "production", ["*"], False),
+    (" * ", "development", ["*"], False),
+    ("https://ui.example.com, *", "production", ["*"], False),
     ("", "development", ["http://localhost:3000"], False),
     ("  ", "development", ["http://localhost:3000"], False),
     ("", "production", [], False),
@@ -64,6 +67,19 @@ def test_an_origin_the_operator_named_still_sends_credentials():
     assert status == 200 and headers["access-control-allow-credentials"] == "true", headers
     status, headers = _preflight(*api._cors_policy("https://ui.example.com", "production"), "http://localhost:3000")
     assert status == 400 and "access-control-allow-origin" not in headers, headers
+
+
+def test_every_origin_let_in_by_a_wildcard_is_let_in_without_credentials():
+    """CORS_ALLOW_ORIGINS=* lets any page call the API, and so never with the browser's credentials: the answer is
+    the wildcard itself, with no credentials header, not the asking origin echoed back with credentials allowed."""
+    for configured in ("*", "https://ui.example.com,*"):
+        status, headers = _preflight(*api._cors_policy(configured, "production"), "https://anywhere.example.net")
+        assert status == 200 and headers["access-control-allow-origin"] == "*", headers
+        assert "access-control-allow-credentials" not in headers, headers
+    # The same layer with credentials allowed, as before: the asking origin is echoed, credentials and all.
+    status, headers = _preflight(["*"], True, "https://anywhere.example.net")
+    assert headers["access-control-allow-origin"] == "https://anywhere.example.net", headers
+    assert headers["access-control-allow-credentials"] == "true", headers
 
 
 def test_the_api_adds_its_cors_layer_by_the_policy():
