@@ -56,8 +56,10 @@ starts the task (:func:`start_unit`). The person's app lists its units (:func:`m
   or the caller
   renews its own. The server makes the lease's id; it is a bearer of the turn, so no answer but the taking one gives
   it out. A lease runs ``LEASE_SECONDS`` and is renewed by taking it again with its id.
-- A step on a vault carries the vault's team generation (``vaults.team_key_version``, the team keypair's epoch), in
-  the same statement: an app that started on an older generation is refused even while it holds the lease.
+- A step on a vault carries the vault's team generation (``vaults.team_key_version``, the team keypair's epoch) and
+  its key epoch (``vaults.dek_version``, the data key's, which a member's removal moves), both checked in the same
+  statement: an app that started on an older generation or epoch is refused even while it holds the lease, and a
+  step that carries no key epoch is refused as an old one, never taken as a match.
 - A report is written only while its lease holds, in the same statement. A report of "done" is checked with
   ``derive_done``: when the stored data says otherwise the report is set aside, the audit log records
   ``client_task_progress_mismatch`` with counts only, and the unit counts a failure (code
@@ -491,13 +493,14 @@ def runnable_by(db, user, row) -> bool:
                                                           row.vault_id)
 
 
-def _current_generation(db, vault_id) -> Optional[int]:
+def _current_fence(db, vault_id) -> Optional[Tuple[int, int]]:
+    """The vault's (team generation, data-key epoch): ``vaults.team_key_version`` and ``vaults.dek_version``."""
     m = _models()
-    found = db.query(m.Vault.team_key_version).filter(m.Vault.id == vault_id).first()
-    return (found[0] or 1) if found is not None else None
+    found = db.query(m.Vault.team_key_version, m.Vault.dek_version).filter(m.Vault.id == vault_id).first()
+    return ((found[0] or 1), (found[1] or 1)) if found is not None else None
 
 
-def describe(task: ClientTask, row, *, generation=None, now=None) -> dict:
+def describe(task: ClientTask, row, *, generation=None, key_epoch=None, now=None) -> dict:
     """What the person's app reads of one unit. Never the lease's id."""
     when = _now(now)
     return {
@@ -509,6 +512,7 @@ def describe(task: ClientTask, row, *, generation=None, now=None) -> dict:
                      if task.deadline else None),
         "vault_id": str(row.vault_id) if row.vault_id else None,
         "generation": generation,
+        "key_epoch": key_epoch,
         "state": row.state, "cursor": row.cursor, "items_done": row.items_done, "items_total": row.items_total,
         "attempts": row.attempts, "last_error_code": row.last_error_code,
         "leased": bool(row.lease_holder and row.lease_until and row.lease_until > when),
@@ -539,8 +543,8 @@ def mine(db, user, *, now=None) -> List[dict]:
             continue
         if row.state in FINISHED and (row.completed_at or row.updated_at or when) < when - SHOWN_FINISHED_FOR:
             continue
-        generation = _current_generation(db, row.vault_id) if is_vault_unit(row) else None
-        out.append(describe(task, row, generation=generation, now=when))
+        generation, key_epoch = _current_fence(db, row.vault_id) if is_vault_unit(row) else (None, None)
+        out.append(describe(task, row, generation=generation, key_epoch=key_epoch, now=when))
     return out
 
 
@@ -551,19 +555,29 @@ def _task_of(row) -> ClientTask:
     return task
 
 
-def _generation_of(row, generation):
-    """The generation a vault unit's step must carry, checked for its form; None for any other unit."""
+def _whole_from_one(value) -> bool:
+    return not isinstance(value, bool) and isinstance(value, int) and value >= 1
+
+
+def _fence_of(db, row, generation, key_epoch):
+    """The (team generation, key epoch) a vault unit's step must carry, checked for its form; None for any other unit.
+    A step with no key epoch (or one not a whole number from 1) is refused as one on an old epoch, with the vault's
+    current values: it never matches."""
     if not is_vault_unit(row):
         return None
-    if isinstance(generation, bool) or not isinstance(generation, int) or generation < 1:
+    if not _whole_from_one(generation):
         raise Refused(400, "generation_required", "A step on a vault carries the vault's team generation.")
-    return generation
+    if not _whole_from_one(key_epoch):
+        current = _current_fence(db, row.vault_id) or (None, None)
+        raise Refused(409, "generation_old", "The vault's keys changed since this step began: start again from the "
+                                             "list.", generation=current[0], key_epoch=current[1])
+    return generation, key_epoch
 
 
-def _conditions(row, generation, now, *, lease=None, renewing=None):
+def _conditions(row, fence, now, *, lease=None, renewing=None):
     """The compare-and-swap's conditions: the row, not finished, the lease (held by ``lease`` and running; still the
-    one ``renewing`` names, run out or not, as nobody took it meanwhile; or else free), and for a vault the generation
-    the step carries, all in the one statement."""
+    one ``renewing`` names, run out or not, as nobody took it meanwhile; or else free), and for a vault the team
+    generation and the key epoch the step carries (``fence``), all in the one statement."""
     from sqlalchemy import and_, or_, select
     m = _models()
     P = m.ClientTaskProgress
@@ -574,48 +588,51 @@ def _conditions(row, generation, now, *, lease=None, renewing=None):
         conds.append(P.lease_holder == renewing)
     else:
         conds.append(or_(P.lease_holder.is_(None), P.lease_until.is_(None), P.lease_until <= now))
-    if generation is not None:
-        current = select(m.Vault.team_key_version).where(m.Vault.id == P.vault_id).scalar_subquery()
-        conds.append(current == generation)
+    if fence is not None:
+        team = select(m.Vault.team_key_version).where(m.Vault.id == P.vault_id).scalar_subquery()
+        epoch = select(m.Vault.dek_version).where(m.Vault.id == P.vault_id).scalar_subquery()
+        conds.extend([team == fence[0], epoch == fence[1]])
     return conds
 
 
-def _why_not(db, row, generation, now, lost: bool):
+def _why_not(db, row, fence, now, lost: bool):
     """Why a compare-and-swap changed nothing, read from the row as it now stands."""
     db.expire(row)
     db.refresh(row)
     if row.state in FINISHED:
         return Refused(409, "finished", "This task is finished for you.", state=row.state)
-    if generation is not None:
-        current = _current_generation(db, row.vault_id)
-        if current != generation:
-            return Refused(409, "generation_old" if (current or 0) > generation else "generation_unknown",
+    if fence is not None:
+        current = _current_fence(db, row.vault_id) or (0, 0)
+        if current != tuple(fence):
+            # Newer than the vault's on either axis is one this server never gave; otherwise the step is behind.
+            ahead = fence[0] > current[0] or fence[1] > current[1]
+            return Refused(409, "generation_unknown" if ahead else "generation_old",
                            "The vault's keys changed since this step began: start again from the list.",
-                           generation=current)
+                           generation=current[0] or None, key_epoch=current[1] or None)
     if lost:
         return Refused(409, "lease_lost", "This app no longer holds the task's turn: take it again.")
     return Refused(409, "lease_held", "Another app is running this task.", lease_until=_iso(row.lease_until))
 
 
-def take_lease(db, row, *, lease: Optional[str] = None, generation=None, now=None):
+def take_lease(db, row, *, lease: Optional[str] = None, generation=None, key_epoch=None, now=None):
     """Take the unit's lease, or renew ``lease``: (the lease's id, until when). Refused when another app holds it, when
     ``lease`` is not the one the unit holds (an id the server did not give it, or one another app's taking replaced),
-    when the unit is finished, and for a vault when the step's generation is not the vault's."""
+    when the unit is finished, and for a vault when the step's generation or key epoch is not the vault's."""
     from sqlalchemy import update
     m = _models()
     _task_of(row)
-    generation = _generation_of(row, generation)
+    fence = _fence_of(db, row, generation, key_epoch)
     if lease is not None and not (isinstance(lease, str) and _LEASE_ID.match(lease)):
         raise Refused(400, "lease_invalid", "That is not a lease this server gave.")
     when = _now(now)
     until = when + timedelta(seconds=LEASE_SECONDS)
     new = lease or secrets.token_urlsafe(24)
     done = db.execute(update(m.ClientTaskProgress)
-                      .where(*_conditions(row, generation, when, renewing=lease))
+                      .where(*_conditions(row, fence, when, renewing=lease))
                       .values(lease_holder=new, lease_until=until, updated_at=when)
                       .execution_options(synchronize_session=False))
     if done.rowcount != 1:
-        raise _why_not(db, row, generation, when, lost=lease is not None)
+        raise _why_not(db, row, fence, when, lost=lease is not None)
     db.expire(row)
     return new, until
 
@@ -642,7 +659,7 @@ def _whole(value, name, *, allow_none=True):
 
 
 def report(db, user, row, *, lease: str, state: str, cursor=None, items_done=None, items_total=None,
-           error_code=None, client_version=None, generation=None, now=None) -> dict:
+           error_code=None, client_version=None, generation=None, key_epoch=None, now=None) -> dict:
     """Write what ``user``'s app reports of the unit while its lease holds. Answers the unit as it now stands, with
     ``mismatch`` when a "done" was set aside and ``dropped_to_background`` when a blocking task went on in the
     background (the caller raises the administrators' alert once the change is committed)."""
@@ -652,7 +669,7 @@ def report(db, user, row, *, lease: str, state: str, cursor=None, items_done=Non
     task = _task_of(row)
     if state not in REPORTED_STATES:
         raise Refused(400, "invalid", f"An app reports one of {', '.join(REPORTED_STATES)}.")
-    generation = _generation_of(row, generation)
+    fence = _fence_of(db, row, generation, key_epoch)
     if not (isinstance(lease, str) and _LEASE_ID.match(lease)):
         raise Refused(409, "lease_lost", "This app no longer holds the task's turn: take it again.")
     items_done = _whole(items_done, "items_done")
@@ -688,10 +705,10 @@ def report(db, user, row, *, lease: str, state: str, cursor=None, items_done=Non
         values["state"] = state
         if cannot_meet:
             values.update(last_error_code=error_code, lease_holder=None, lease_until=None)
-    done = db.execute(update(P).where(*_conditions(row, generation, when, lease=lease)).values(**values)
+    done = db.execute(update(P).where(*_conditions(row, fence, when, lease=lease)).values(**values)
                       .execution_options(synchronize_session=False))
     if done.rowcount != 1:
-        raise _why_not(db, row, generation, when, lost=True)
+        raise _why_not(db, row, fence, when, lost=True)
     db.expire(row)
     db.refresh(row)
     answer = {"mismatch": False, "dropped_to_background": False, "cannot_meet": cannot_meet}
@@ -729,8 +746,8 @@ def report(db, user, row, *, lease: str, state: str, cursor=None, items_done=Non
                reason=error_code)
     row.updated_at = when
     db.flush()
-    generation_now = _current_generation(db, row.vault_id) if is_vault_unit(row) else None
-    answer["task"] = describe(task, row, generation=generation_now, now=when)
+    generation_now, epoch_now = _current_fence(db, row.vault_id) if is_vault_unit(row) else (None, None)
+    answer["task"] = describe(task, row, generation=generation_now, key_epoch=epoch_now, now=when)
     return answer
 
 

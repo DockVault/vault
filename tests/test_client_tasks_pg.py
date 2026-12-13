@@ -5,8 +5,8 @@ container (docker): what SQLite cannot show.
     seen waiting for the row's lock, then the first commits, and the second's compare-and-swap, which PostgreSQL
     checks again on the row as the first left it, changes nothing: it is refused. A lease read, judged free and then
     written by the row's id alone would give the lease to both. For a person's unit, and for a vault's, whose
-    statement also compares the vault's team generation;
-  * a step on a vault that started on an older team generation is refused by the same statement;
+    statement also compares the vault's team generation and key epoch;
+  * a step on a vault that started on an older team generation or key epoch is refused by the same statement;
   * one row per unit of each scope: the three partial unique indexes, as PostgreSQL builds them.
 
 tests/test_client_tasks_api.py covers the rest offline.
@@ -137,18 +137,19 @@ def test_two_apps_taking_one_lease_at_once_give_it_to_one(db, scope):
     engine, factory = db
     user_id, vault_id = _people_and_vault(factory)
     pid = _unit(factory, scope, user_id, vault_id)
-    generation = 1 if scope == ct.SCOPE_VAULT else None
+    generation = key_epoch = 1 if scope == ct.SCOPE_VAULT else None
     first = factory()
     second = factory()
     outcome = {}
     try:
-        lease, _ = ct.take_lease(first, first.get(m.ClientTaskProgress, pid), generation=generation)
+        lease, _ = ct.take_lease(first, first.get(m.ClientTaskProgress, pid), generation=generation,
+                                 key_epoch=key_epoch)
         second_pid = second.execute(text("SELECT pg_backend_pid()")).scalar()
         row = second.get(m.ClientTaskProgress, pid)
 
         def take():
             try:
-                outcome["lease"] = ct.take_lease(second, row, generation=generation)[0]
+                outcome["lease"] = ct.take_lease(second, row, generation=generation, key_epoch=key_epoch)[0]
                 second.commit()
             except ct.Refused as refused:
                 outcome["refused"] = refused.code
@@ -176,7 +177,7 @@ def test_a_vault_step_on_an_older_generation_is_refused_by_the_same_statement(db
     user_id, vault_id = _people_and_vault(factory)
     pid = _unit(factory, ct.SCOPE_VAULT, user_id, vault_id)
     with factory() as s:
-        lease, _ = ct.take_lease(s, s.get(m.ClientTaskProgress, pid), generation=1)
+        lease, _ = ct.take_lease(s, s.get(m.ClientTaskProgress, pid), generation=1, key_epoch=1)
         s.commit()
     with engine.begin() as c:
         c.execute(text("UPDATE vaults SET team_key_version = 2 WHERE id = :id"), {"id": vault_id})
@@ -184,15 +185,28 @@ def test_a_vault_step_on_an_older_generation_is_refused_by_the_same_statement(db
         user = s.get(m.User, user_id)
         with pytest.raises(ct.Refused) as refused:
             ct.report(s, user, s.get(m.ClientTaskProgress, pid), lease=lease, state="running", items_done=1,
-                      generation=1)
+                      generation=1, key_epoch=1)
         assert (refused.value.code, refused.value.extra["generation"]) == ("generation_old", 2)
         s.rollback()
         with pytest.raises(ct.Refused) as refused:
-            ct.take_lease(s, s.get(m.ClientTaskProgress, pid), lease=lease, generation=1)
+            ct.take_lease(s, s.get(m.ClientTaskProgress, pid), lease=lease, generation=1, key_epoch=1)
         assert refused.value.code == "generation_old"
         s.rollback()
         assert ct.report(s, user, s.get(m.ClientTaskProgress, pid), lease=lease, state="running", items_done=1,
-                         generation=2)["task"]["items_done"] == 1
+                         generation=2, key_epoch=1)["task"]["items_done"] == 1
+        s.commit()
+    # The data key re-keyed (a member removed): the same statement refuses the epoch the step began on.
+    with engine.begin() as c:
+        c.execute(text("UPDATE vaults SET dek_version = 2 WHERE id = :id"), {"id": vault_id})
+    with factory() as s:
+        user = s.get(m.User, user_id)
+        with pytest.raises(ct.Refused) as refused:
+            ct.report(s, user, s.get(m.ClientTaskProgress, pid), lease=lease, state="running", items_done=2,
+                      generation=2, key_epoch=1)
+        assert (refused.value.code, refused.value.extra["key_epoch"]) == ("generation_old", 2)
+        s.rollback()
+        assert ct.report(s, user, s.get(m.ClientTaskProgress, pid), lease=lease, state="running", items_done=2,
+                         generation=2, key_epoch=2)["task"]["items_done"] == 2
 
 
 def test_one_row_per_unit_of_each_scope(db):

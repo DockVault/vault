@@ -33,7 +33,8 @@
  *   names and forms, not a proof: a handler must still send only what its step needs, and never key material under
  *   another name;
  * - stops quietly, with nothing reported, when the lease is lost or held by another app (409 lease_lost or
- *   lease_held), and when the vault's team generation moved on (409 generation_old): the next sign-in takes it again;
+ *   lease_held), and when the vault's keys moved on (409 generation_old: its team generation or its key epoch, which
+ *   every step on a vault carries back as listed): the next sign-in takes it again;
  * - reports "done" when the handler returns; the server decides whether it is, and a "done" it does not bear out
  *   counts as a failure there, like any other.
  *
@@ -314,12 +315,18 @@ const ClientTasks = (() => {
             notify();
         }
 
+        // What a step on a vault carries back as the list gave it: the vault's team generation and key epoch (the
+        // server refuses a step that carries no epoch, as one on an old one). Nothing for a person's own unit.
+        function fenceOf(task) {
+            if (task.scope !== 'vault') return {};
+            return { generation: task.generation, key_epoch: task.key_epoch };
+        }
+
         async function runTask(env, task, handler, view) {
-            const generation = task.scope === 'vault' ? task.generation : undefined;
+            const fence = fenceOf(task);
             const leasePath = `/client-tasks/${encodeURIComponent(task.id)}/lease`;
             const progressPath = `/client-tasks/${encodeURIComponent(task.id)}/progress`;
-            const leaseBody = { lease: null };
-            if (generation !== undefined) leaseBody.generation = generation;
+            const leaseBody = Object.assign({ lease: null }, fence);
             let stopped = null;
 
             const taken = await env.request('POST', leasePath, leaseBody);
@@ -342,8 +349,7 @@ const ClientTasks = (() => {
                 if (stopped) stop(stopped);
                 if (!env.live()) stop('stopped');
                 if (now() - takenAt < leaseSeconds * 500) return;
-                const body = { lease: leaseId };
-                if (generation !== undefined) body.generation = generation;
+                const body = Object.assign({ lease: leaseId }, fence);
                 const renewed = await env.request('POST', leasePath, body);
                 if (!renewed || renewed.status !== 200) stop(stopStatus(renewed));
                 takenAt = now();
@@ -354,7 +360,7 @@ const ClientTasks = (() => {
                 for (const [name, value] of Object.entries(fields)) {
                     if (value !== undefined) body[name] = value;
                 }
-                if (generation !== undefined) body.generation = generation;
+                Object.assign(body, fence);
                 const answer = await env.request('POST', progressPath, body);
                 if (!answer || answer.status !== 200 || !answer.data) stop(stopStatus(answer));
                 return answer.data;
@@ -401,6 +407,7 @@ const ClientTasks = (() => {
             const ctx = Object.freeze({
                 task: Object.freeze({ id: task.id, key: task.key, version: task.version, scope: task.scope,
                     vaultId: task.vault_id || null, generation: task.generation == null ? null : task.generation,
+                    keyEpoch: task.key_epoch == null ? null : task.key_epoch,
                     itemsDone: task.items_done || 0, itemsTotal: task.items_total == null ? null : task.items_total }),
                 cursor: task.cursor == null ? null : task.cursor,
                 call, item, progress,
@@ -550,14 +557,13 @@ const ClientTasks = (() => {
         async function tellCannotMeet(env, view) {
             const task = listedById[view.id];
             if (!task) return;
-            const generation = task.scope === 'vault' ? task.generation : undefined;
+            const fence = fenceOf(task);
             const base = `/client-tasks/${encodeURIComponent(view.id)}`;
-            const leaseBody = { lease: null };
-            if (generation !== undefined) leaseBody.generation = generation;
+            const leaseBody = Object.assign({ lease: null }, fence);
             const taken = await env.request('POST', `${base}/lease`, leaseBody);
             if (!taken || taken.status !== 200 || !taken.data || typeof taken.data.lease !== 'string') return;
-            const body = { lease: taken.data.lease, state: 'waiting', error_code: `needs.${view.waitingFor}` };
-            if (generation !== undefined) body.generation = generation;
+            const body = Object.assign({ lease: taken.data.lease, state: 'waiting',
+                error_code: `needs.${view.waitingFor}` }, fence);
             const answer = await env.request('POST', `${base}/progress`, body);
             const t = answer && answer.status === 200 && answer.data && answer.data.task;
             if (t && views.includes(view)) {

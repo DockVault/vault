@@ -97,13 +97,23 @@ def _body(answer):
     return answer.status_code, json.loads(answer.body)
 
 
-def _lease(w, uid, pid, lease=None, generation=None, temp=False):
+# A step that carries a generation carries the vault's key epoch too: 1 (a new vault's) unless the test says, and
+# key_epoch=None sends none.
+_EPOCH = object()
+
+
+def _lease(w, uid, pid, lease=None, generation=None, temp=False, key_epoch=_EPOCH):
+    if key_epoch is _EPOCH:
+        key_epoch = 1 if generation is not None else None
     with w.factory() as s:
-        return _body(routes.take_client_task_lease(pid, routes.LeaseRequest(lease=lease, generation=generation),
-                                                   current_user=_user(s, uid, temp), db=s))
+        return _body(routes.take_client_task_lease(
+            pid, routes.LeaseRequest(lease=lease, generation=generation, key_epoch=key_epoch),
+            current_user=_user(s, uid, temp), db=s))
 
 
 def _report(w, uid, pid, lease, state, temp=False, **more):
+    if "generation" in more and "key_epoch" not in more:
+        more["key_epoch"] = 1
     with w.factory() as s:
         return _body(routes.report_client_task_progress(
             pid, routes.ProgressReport(lease=lease, state=state, **more), current_user=_user(s, uid, temp), db=s))
@@ -378,6 +388,42 @@ def test_a_vault_step_on_an_older_team_generation_is_refused_even_while_it_holds
     assert _report(world, ada, pid, current["lease"], "running", items_done=4, generation=2)[0] == 200
     assert _row(world, pid)["items_done"] == 4
     assert _mine(world, ada)[0]["generation"] == 2
+
+
+def test_a_vault_step_on_an_older_key_epoch_is_refused_and_one_without_an_epoch_never_matches(world, catalog,
+                                                                                                clock):
+    """The fence holds the vault's data-key epoch (vaults.dek_version, which a member's removal moves) beside its team
+    generation, in the same statement: a step that began before a re-key is refused even while it holds the lease,
+    and a step that carries no epoch is refused as an old one, never taken as a match. The answer carries both."""
+    tasks, _ = catalog
+    ada = _person(world, "ada")
+    vault = _vault(world, ada, "a")
+    pid = _start(world, tasks["vault"], vault_id=vault)
+    [listed] = _mine(world, ada)
+    assert (listed["generation"], listed["key_epoch"]) == (1, 1)
+    status, none = _lease(world, ada, pid, generation=1, key_epoch=None)
+    assert (status, none["code"], none["generation"], none["key_epoch"]) == (409, "generation_old", 1, 1)
+    assert _row(world, pid)["lease_holder"] is None
+    lease = _lease(world, ada, pid, generation=1, key_epoch=1)[1]["lease"]
+    status, none = _report(world, ada, pid, lease, "running", items_done=2, generation=1, key_epoch=None)
+    assert (status, none["code"]) == (409, "generation_old") and _row(world, pid)["items_done"] == 0
+    with world.engine.begin() as c:
+        vaults = world.md.tables["vaults"]
+        c.execute(vaults.update().where(vaults.c.id == vault).values(dek_version=2))
+    status, old = _report(world, ada, pid, lease, "running", items_done=4, generation=1, key_epoch=1)
+    assert (status, old["code"], old["generation"], old["key_epoch"]) == (409, "generation_old", 1, 2)
+    assert _row(world, pid)["items_done"] == 0
+    status, ahead = _lease(world, ada, pid, lease=lease, generation=1, key_epoch=3)
+    assert (status, ahead["code"]) == (409, "generation_unknown")
+    status, current = _lease(world, ada, pid, lease=lease, generation=1, key_epoch=2)
+    assert status == 200
+    assert _report(world, ada, pid, current["lease"], "running", items_done=4, generation=1, key_epoch=2)[0] == 200
+    assert _row(world, pid)["items_done"] == 4
+    assert _mine(world, ada)[0]["key_epoch"] == 2
+    # A person's own unit carries neither.
+    mine = _start(world, tasks["user"], user_id=ada)
+    assert _lease(world, ada, mine)[0] == 200
+    assert [t["key_epoch"] for t in _mine(world, ada) if t["id"] == str(mine)] == [None]
 
 
 def test_a_finished_unit_gives_no_lease(world, catalog, clock):
