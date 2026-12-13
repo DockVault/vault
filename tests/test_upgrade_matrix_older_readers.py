@@ -92,6 +92,16 @@ def shipped(tmp_path_factory):
     return load
 
 
+def _published_releases() -> list[str]:
+    """The releases the host tools of 0.30.0 to 0.32.x list from, newest first. They read GitHub's releases, not
+    the git tags, in the order GitHub made them: the matrix's releases by (released, version), newest first,
+    without a release that was tagged but never published (declared "Not published."), which has no GitHub
+    release. Read from the committed matrix, so a tag pushed for a release does not change it."""
+    versions = json.loads(_MATRIX.read_bytes())["versions"]
+    published = [v for v, entry in versions.items() if not entry["notes"].startswith("Not published.")]
+    return ["v" + v for v in sorted(published, key=lambda v: (versions[v]["released"], _vkey(v)), reverse=True)]
+
+
 def _released_tags() -> list[str]:
     """Every release tag, newest first, as the host tools list them."""
     done = subprocess.run(["git", "-C", str(_ROOT), "tag", "-l", "v*"],
@@ -215,16 +225,23 @@ def test_an_older_host_tool_on_an_older_running_release_misreads_only_its_own_fi
     brought back goes unnamed either. A target below the boundary, asked for by name, carries short
     references too, so the tool can leave out findings it really brings back; that case is not
     checked here. From the boundary on, nothing changes.
+
+    The cost lasts only while a release the tool lists shares a finding with a running release below
+    the boundary: what it misreads is exactly such a shared finding. The tool lists GitHub's releases
+    (see _published_releases); with 0.38.1 its 15 still reach 0.33.8 and 0.33.7, which share some.
+    Each later release moves the 15 up; once no listed release shares a finding, nothing is misread,
+    and the test then checks that nothing is.
     """
     tool = shipped(tool_tag, "dockvault.py")
     local = json.loads(_at(tool_tag, "docs/upgrade-matrix.json"))
-    tags = _released_tags()
+    tags = _published_releases()
     listed = [t for t in tags if not tool.is_eol(local, t)][:_LISTED]
     merged = {name: tool.merge_lifecycle_matrix(local, main, tags[0])[0]
               for name, main in forms.items()}
     boundary = _vkey(_UM.ID_ONLY_REFERENCES_BELOW)
     assert all(_vkey(target) >= boundary for target in listed), "a listed target below the boundary"
     said_brought_back = 0
+    shared = False
 
     for current in forms["full"]["versions"]:
         if not tool._declares_version(merged["short"], current):
@@ -242,8 +259,13 @@ def test_an_older_host_tool_on_an_older_running_release_misreads_only_its_own_fi
             if not tool.version_vulnerabilities(merged["full"], target):
                 assert not short_back, (current, target)
             said_brought_back += len(short_back - full_back)
+            shared = shared or any((v.get("title"), v.get("fixed_in")) in has
+                                   for v in tool.version_vulnerabilities(merged["full"], target))
 
-    assert said_brought_back, "no move below the boundary misreads anything; restate this cost"
+    if shared:
+        assert said_brought_back, "no move below the boundary misreads anything; restate this cost"
+    else:
+        assert not said_brought_back, "a move is misread although no listed release shares a finding"
 
 
 @pytest.mark.parametrize("app_tag", _IN_APP_TITLE_READERS)
