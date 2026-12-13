@@ -56,7 +56,7 @@ SIGNED_KEY_BUNDLES = False
 IN_EFFECT = False
 
 GROUP = "crypto_policy"
-SINCE = "0.38.0"
+SINCE = "0.38.1"
 # The fixed step-up a change of any of these settings asks for (second_factor_actions.FIXED_STEP_UP_ACTIONS).
 STEP_UP = "admin.crypto_policy.write"
 

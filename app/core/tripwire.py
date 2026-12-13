@@ -703,7 +703,7 @@ BLOCK_REFUSED = ("block is not available in this release: a detector is off, or 
 # step-up a change of one asks for (app/core/second_factor_actions.py); the release they arrived in.
 MODE_GROUP = "tripwire"
 MODE_STEP_UP = "admin.detection.write"
-MODE_SINCE = "0.38.0"
+MODE_SINCE = "0.38.1"
 # The audit action a refused change of a mode to block writes (app/core/audit_catalog.py, "security").
 MODE_REFUSED_ACTION = "tripwire_mode_refused"
 

@@ -103,13 +103,25 @@ def test_there_are_ten_and_each_is_registered_lockable_advanced_and_two_raised_i
         assert (spec.env, spec.editable, spec.floor, spec.lockable, spec.group) == (key, editable, floor, True,
                                                                                    cp.GROUP), key
         assert spec.step_up == cp.STEP_UP == "admin.crypto_policy.write", key
-        assert (spec.level, spec.page, spec.since) == (reg.ADVANCED, reg.MANAGED_PAGE, "0.38.0"), key
+        assert (spec.level, spec.page, spec.since) == (reg.ADVANCED, reg.MANAGED_PAGE, "0.38.1"), key
         assert spec.label and spec.help, key
         assert reg.check_value(spec, spec.default) is None, key
         assert reg._from_env(spec, Settings.model_fields[key].default) == spec.default, key
         assert reg.resolve(key) == spec.default, key
     assert reg.SPEC_MODULES[-1] == "app.core.crypto_policy" and cp.EDITABLE == RAISED
     assert {s.key for s in reg.all_specs() if s.group == cp.GROUP} == set(cp.KEYS)
+
+
+def test_the_policy_and_the_detectors_arrived_in_the_first_published_release_and_show_as_new_after_0_37(env):
+    # 0.38.0 was tagged but not published (docs/upgrade-matrix.json), so the Settings pages say New in 0.38.1. An
+    # administrator coming from 0.37.0 still sees both marked new, on 0.38.1 and on the 0.39 line after it.
+    from app.core import tripwire
+
+    assert cp.SINCE == tripwire.MODE_SINCE == "0.38.1"
+    for current in ("0.38.1", "0.39.0"):
+        assert reg.is_new(cp.SINCE, current, "0.37.0") and reg.is_new(tripwire.MODE_SINCE, current, "0.37.0")
+        assert reg.is_new(cp.SINCE, current, None)
+    assert not reg.is_new(cp.SINCE, "0.40.0", "0.38.1")
 
 
 def test_the_defaults_are_the_suites_the_vault_writes_today(env):
