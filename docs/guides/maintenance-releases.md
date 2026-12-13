@@ -52,6 +52,19 @@ the version the tag holds now and refuses to move it backwards.
 
 ## For maintainers: releasing
 
+### The list of web files and its key
+
+Every release attaches `dockvault-vX.Y.Z-webfiles.json`, the vault's web files with their SHA-384
+hashes, built from each platform's image, and its signature `dockvault-vX.Y.Z-webfiles.json.sig`. The
+DockVault Verify browser extension checks a vault's pages against it. The release signs it with the
+repository secret `WEB_FILES_SIGNING_KEY`, an ECDSA P-384 private key in PEM, and only with a key
+whose public part is in `security/web-files-keys.json` (the same list the extension's build carries).
+Without the secret, with a key of another kind, or with a key that file does not list, the release
+stops before it logs in to the registry: nothing is published, and no release goes out with an
+unsigned list. To make a key: `openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 -out
+key.pem`; its entry for the file is `{"keyid": "<hex SHA-256 of the DER public key>", "spki": "<that
+DER, base64>", "note": "..."}` (`openssl pkey -in key.pem -pubout -outform DER` gives the DER).
+
 ### What the release gate accepts
 
 The release workflow runs `.github/scripts/release_gate.py` on the tagged commit, again just before
@@ -131,8 +144,9 @@ Check, without logging in to the registry:
 - `:vX.Y.Z`, `:vX.Y` and, for the highest release, `:latest` resolve to the digest the workflow
   scanned, and the image's version label and `VERSION` name the release;
 - the release assets are attached: an SPDX SBOM for each platform, `upgrade.json`, which equals the
-  matrix of the tagged commit, and a VEX document only when the release holds a reviewed exception
-  (see [supply-chain controls](../supply-chain-controls.md));
+  matrix of the tagged commit, a VEX document only when the release holds a reviewed exception
+  (see [supply-chain controls](../supply-chain-controls.md)), and the list of web files with its
+  signature, which the release text names;
 - GitHub's "latest release" is the highest version;
 - `main`'s matrix declares every released tag, including this one;
 - the upgrades page of the documentation site lists the new release, its edges and its advisories.

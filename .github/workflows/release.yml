@@ -269,6 +269,55 @@ jobs:
           severity-cutoff: high
           vex: dockvault-${{ steps.publish_gate.outputs.tag }}-arm64.openvex.json
 
+      # The list of web files the browser extension checks a vault's pages against: built from each
+      # platform's own image (not from the checkout), the two compared, and signed, all before
+      # authentication, so a release whose list cannot be built or signed stops before anything is
+      # published. It names the staged index, which is what reaches GHCR: the copy below proves the
+      # published digest equals it.
+      - name: Build the list of web files from each platform's image
+        id: web_files
+        shell: bash
+        env:
+          IMAGE: ${{ steps.publish_gate.outputs.image }}
+          TAG: ${{ steps.publish_gate.outputs.tag }}
+          VERSION: ${{ steps.publish_gate.outputs.version }}
+          SOURCE_REVISION: ${{ needs.validate.outputs.sha }}
+        run: |
+          set -euo pipefail
+          index="$(docker buildx imagetools inspect "${STAGING_IMAGE}:${TAG}" --format '{{json .Manifest.Digest}}' | tr -d '"')"
+          case "$index" in sha256:*) ;; *) echo "::error::cannot read the staged index's digest"; exit 1;; esac
+          named=()
+          for platform in amd64 arm64; do
+            digest="$(docker buildx imagetools inspect "${STAGING_IMAGE}:${TAG}" \
+              --format "{{range .Manifest.Manifests}}{{if eq .Platform.Architecture \"${platform}\"}}{{.Digest}}{{end}}{{end}}")"
+            test -n "$digest" || { echo "::error::the staged index has no ${platform} manifest"; exit 1; }
+            named+=(--platform "linux/${platform}=${digest}")
+          done
+          for platform in amd64 arm64; do
+            work="$RUNNER_TEMP/web-files-${platform}"
+            rm -rf "$work"
+            mkdir -p "$work"
+            container="$(docker create "${IMAGE}:${TAG}-${platform}")"
+            docker cp "${container}:/app/static" "$work/static"
+            docker rm "$container" >/dev/null
+            python3 .github/scripts/web_manifest.py "$work/static" --version "$VERSION" \
+              --source-revision "$SOURCE_REVISION" --image-repository "$IMAGE" --index-digest "$index" \
+              "${named[@]}" --output "$work/list.json"
+          done
+          cmp -s "$RUNNER_TEMP/web-files-amd64/list.json" "$RUNNER_TEMP/web-files-arm64/list.json" \
+            || { echo "::error::the amd64 and arm64 images hold different web files"; exit 1; }
+          cp "$RUNNER_TEMP/web-files-amd64/list.json" "dockvault-${TAG}-webfiles.json"
+          echo "list=dockvault-${TAG}-webfiles.json" >> "$GITHUB_OUTPUT"
+
+      # The key is the secret WEB_FILES_SIGNING_KEY, given to this step only. The signer refuses a key
+      # that is not set, not P-384, or not one the extension trusts (security/web-files-keys.json),
+      # and checks the signature it made: a release never publishes an unsigned list.
+      - name: Sign the list of web files
+        env:
+          LIST: ${{ steps.web_files.outputs.list }}
+          WEB_FILES_SIGNING_KEY: ${{ secrets.WEB_FILES_SIGNING_KEY }}
+        run: python3 .github/scripts/sign_web_manifest.py "$LIST" --output "${LIST}.sig"
+
       - name: Refresh release refs immediately before authentication
         run: |
           git fetch --force --no-tags --prune origin \
@@ -444,6 +493,11 @@ jobs:
           push-to-registry: true
           create-storage-record: false
 
+      - name: Attest the list of web files
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ steps.web_files.outputs.list }}
+
       # Published as an asset so an operator, or the site, can read what it takes to reach this
       # version without cloning the repository. Copied verbatim from the file the gate has already
       # validated: a regenerated or reformatted copy could disagree with what it claims to describe.
@@ -465,10 +519,15 @@ jobs:
           generate_release_notes: true
           make_latest: ${{ steps.auth_gate.outputs.make_latest }}
           previous_tag: ${{ steps.auth_gate.outputs.previous_tag }}
-          body: ${{ steps.auth_gate.outputs.notes_preamble }}
+          body: |
+            ${{ steps.auth_gate.outputs.notes_preamble }}
+
+            The web files this release serves are listed with their SHA-384 hashes in `${{ steps.web_files.outputs.list }}`, signed in `${{ steps.web_files.outputs.list }}.sig`. The DockVault Verify browser extension checks a vault's pages against that list.
           fail_on_unmatched_files: true
           files: |
             dockvault-${{ steps.publish_gate.outputs.tag }}-amd64.spdx.json
             dockvault-${{ steps.publish_gate.outputs.tag }}-arm64.spdx.json
             ${{ steps.release_vex.outputs.asset }}
             upgrade.json
+            ${{ steps.web_files.outputs.list }}
+            ${{ steps.web_files.outputs.list }}.sig

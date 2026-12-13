@@ -967,7 +967,8 @@ def test_github_is_told_which_release_is_latest_and_what_to_compare_against():
     assert "generate_release_notes: true" in release
     assert "make_latest: ${{ steps.auth_gate.outputs.make_latest }}" in release
     assert "previous_tag: ${{ steps.auth_gate.outputs.previous_tag }}" in release
-    assert "body: ${{ steps.auth_gate.outputs.notes_preamble }}" in release
+    # The maintenance preamble first; then the line naming the list of web files (tests/test_release_web_files.py).
+    assert "body: |\n            ${{ steps.auth_gate.outputs.notes_preamble }}\n" in release
 
 
 # The publish step's moving-tag checks are shell, and a pin on their text cannot tell a working
@@ -1313,6 +1314,8 @@ def test_the_release_attaches_exactly_the_files_it_lists():
         "dockvault-${{ steps.publish_gate.outputs.tag }}-arm64.spdx.json",
         "${{ steps.release_vex.outputs.asset }}",
         "upgrade.json",
+        "${{ steps.web_files.outputs.list }}",
+        "${{ steps.web_files.outputs.list }}.sig",
     ]
     names = [s.get("name") for s in steps]
     assert names.index("Bind release VEX to the published registry digest") < names.index(
