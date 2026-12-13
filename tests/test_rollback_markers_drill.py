@@ -76,6 +76,8 @@ OLDER = f"ghcr.io/dockvault/vault:v{TARGET}"
 # The notes seeded in step 6: a condition of going back whose check finds what was made.
 NOTES = ("zero-knowledge-extra-not-known", "invitations-with-a-drawn-username")
 ESCAPE = "ALLOW_START_ON_NEWER_DATA"
+# The rows 0.37.0 introduced: this walk makes and undoes each. A row a later release adds is not made here.
+KEYS = tuple(key for key in rbm.KEYS if rbm.BY_KEY[key].introduced == rbm.INTRODUCED)
 _SEP = "\x1f"
 
 
@@ -447,7 +449,7 @@ def _refusal_names(key, reason, undo):
 
 def test_every_row_refuses_going_back_and_each_undo_clears_it(drill, tmp_path, monkeypatch):
     monkeypatch.setattr(recording_marker, "running_version", lambda: rbm.INTRODUCED)
-    expected = {key: [rbm.INTRODUCED, *rbm.texts(key)] for key in rbm.KEYS}
+    expected = {key: [rbm.INTRODUCED, *rbm.texts(key)] for key in KEYS}
     started = time.monotonic()
     marks = []
     holding = set()
@@ -461,7 +463,7 @@ def test_every_row_refuses_going_back_and_each_undo_clears_it(drill, tmp_path, m
         and cleared its own, and left every other as it was."""
         holding.update(add)
         holding.difference_update(drop)
-        found = {key for key in drill.rows()[0] if key in rbm.KEYS}
+        found = {key for key in drill.rows()[0] if key in KEYS}
         assert found == holding, f"{where}: rows {sorted(found)}, expected {sorted(holding)}"
 
     # --- 1. The state behind every row, each row checked as its state is made ---
@@ -523,9 +525,9 @@ def test_every_row_refuses_going_back_and_each_undo_clears_it(drill, tmp_path, m
 
     # --- 2. Every row is there, once, with the code's reason and undo ---
     found, seen = drill.rows()
-    assert sorted(found) == sorted(rbm.KEYS), f"rows: {sorted(found)}"
+    assert sorted(found) == sorted(KEYS), f"rows: {sorted(found)}"
     assert all(count == 1 for count in seen.values()), seen
-    for key in rbm.KEYS:
+    for key in KEYS:
         assert found[key] == expected[key], f"{key}: {found[key]}"
 
     # --- 3. dockvault.py's going-back check names every row, each with its undo, and refuses ---
@@ -533,7 +535,7 @@ def test_every_row_refuses_going_back_and_each_undo_clears_it(drill, tmp_path, m
     assert asked and asked[0][:3] == ("exec", "-T", "vault"), asked
     assert refused, f"the check did not refuse: {said[-2000:]}"
     assert f"0.37.0 has changed this deployment's data in a way v{TARGET} cannot read" in said, said[-3000:]
-    for key in rbm.KEYS:
+    for key in KEYS:
         reason, undo = expected[key][1:]
         assert (f"- {_flat(reason)} (needs 0.37.0 or later) undo it first, with 0.37.0 running: {_flat(undo)}"
                 in said), f"{key} not named with its undo: {said[-3000:]}"
@@ -546,14 +548,14 @@ def test_every_row_refuses_going_back_and_each_undo_clears_it(drill, tmp_path, m
     flat_logs = _flat(logs)
     assert code != 0, f"{TARGET} exited with 0:\n{logs[-3000:]}"
     assert "will not start" in flat_logs and drill.health() is None
-    for key in rbm.KEYS:
+    for key in KEYS:
         assert _refusal_names(key, *expected[key][1:]).search(flat_logs), f"{key} not named with its undo"
     mark(f"{TARGET} refused to start (exit {code})")
     drill.set_env(**{ESCAPE: "true"})
     drill.start(OLDER, f"{TARGET} with {ESCAPE}=true")
     escaped = _flat(drill.logs())
     assert f"{ESCAPE} is set, so DockVault" in escaped
-    assert all(f"Needs DockVault 0.37.0 or later ({key})" in escaped for key in rbm.KEYS)
+    assert all(f"Needs DockVault 0.37.0 or later ({key})" in escaped for key in KEYS)
     me = drill.admin().get("/users/me")
     assert me.status_code == 200 and me.json()["username"] == "admin", me.text
     drill.stop()

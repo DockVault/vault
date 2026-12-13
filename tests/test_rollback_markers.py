@@ -581,7 +581,7 @@ def test_a_row_noted_before_the_transaction_began_is_kept_with_what_it_notes_lat
         rbm.mark(db, rbm.PRIVACY)
         db.execute(text("UPDATE users SET findable_by = 'nobody'"))
     db.execute(update(m.User).values(role=m.RoleEnum.ADMIN))
-    assert rbm._noted(db) == {rbm.PRIVACY, rbm.CREDENTIALS}
+    assert rbm._noted(db) == {rbm.PRIVACY, rbm.CREDENTIALS, rbm.RUN_ADMINISTRATORS}
     db.commit()
     assert rbm.PRIVACY in _rows(make)
 
@@ -598,6 +598,173 @@ def test_an_invitations_expiry_ends_the_row_at_the_pruners_pass(make, monkeypatc
     assert rbm.INVITATIONS not in _rows(make)
 
 
+# --------------------------------------------------------------------------- temporary administrators
+
+RUN = "0123456789abcdef0123456789abcdef"
+
+
+def _run_administrator(db, *, active=True, role=m.RoleEnum.ADMIN):
+    """An account made for a run of the administration on demand, as the host makes one."""
+    user = m.User(id=uuid.uuid4(), username="run-admin-" + uuid.uuid4().hex[:20], password_hash="x", role=role,
+                  is_active=active, admin_run_id=RUN)
+    db.add(user)
+    db.flush()
+    return user
+
+
+@pytest.mark.parametrize("how", ["object", "statement"])
+@pytest.mark.parametrize("active,role", [(True, m.RoleEnum.ADMIN), (True, m.RoleEnum.USER),
+                                         (False, m.RoleEnum.ADMIN)])
+def test_the_row_asks_for_0_39_0_while_an_account_is_left(make, monkeypatch, how, active, role):
+    """An account made for a run that is active, or holds the administrator role, keeps the row from the commit that
+    makes it (an object added, or an INSERT the session runs), asking for the release that introduced it and naming
+    it; 0.38.1's start refuses on it, 0.39.0's does not; the account deleted, the row goes. An ordinary account keeps
+    no row, and the run's id given to an existing account by a statement brings the row. Mutations: the row
+    introduced with the others, a new account with a run's id not moving it, or the active term dropped from the
+    question: caught."""
+    from sqlalchemy import delete, insert, update
+    monkeypatch.setattr(recording_marker, "running_version", lambda: "0.39.0")
+    db = make()
+    ann = _person(db, "ann")
+    db.commit()
+    assert rbm.RUN_ADMINISTRATORS not in _rows(make)
+    if how == "object":
+        left = _run_administrator(db, active=active, role=role).id
+    else:
+        left = uuid.uuid4()
+        db.execute(insert(m.User).values(id=left, username="run-admin-" + uuid.uuid4().hex[:20], password_hash="x",
+                                         role=role, is_active=active, admin_run_id=RUN))
+        assert rbm.RUN_ADMINISTRATORS in rbm._noted(db)
+    db.commit()
+    rows = _rows(make)
+    assert rows[rbm.RUN_ADMINISTRATORS][0] == "0.39.0"
+    assert rows[rbm.RUN_ADMINISTRATORS][1:] == rbm.texts(rbm.RUN_ADMINISTRATORS)
+    reason, undo = rows[rbm.RUN_ADMINISTRATORS][1:]
+    assert "Temporary administrators made for a run of the administration on demand" in reason
+    assert "A release before 0.39.0 does not know them" in reason
+    assert "start DockVault 0.39.0 or later" in undo and "ALLOW_START_ON_NEWER_DATA=true" in undo
+    with pytest.raises(dr.NewerDataRefusal) as refused:
+        dr.check(db.connection(), "0.38.1", allow=False)
+    assert f"({rbm.RUN_ADMINISTRATORS}): {reason}" in str(refused.value)
+    assert {r.key for r in dr.unmet(dr.read_requirements(db.connection()), "0.39.0")} == set()
+    if how == "object":
+        db.delete(db.get(m.User, left))
+    else:
+        db.execute(delete(m.User).where(m.User.id == left))
+    db.commit()
+    assert rbm.RUN_ADMINISTRATORS not in _rows(make)
+    db.execute(update(m.User).where(m.User.id == ann.id).values(admin_run_id=RUN))
+    assert rbm._noted(db) == {rbm.RUN_ADMINISTRATORS}
+    db.commit()
+    assert rbm.RUN_ADMINISTRATORS in _rows(make)
+
+
+def test_a_kept_account_does_not_hold_the_row(make, monkeypatch):
+    """An account of a closed run the deletion could not reach is kept as a user, inactive and locked: an earlier
+    release lets it sign in nowhere either, so the row clears. Made active again by hand, or given the administrator
+    role again, it holds the row again. Mutations: dropping is_active or role from the changes users move, or the
+    role term from the question: caught."""
+    monkeypatch.setattr(recording_marker, "running_version", lambda: "0.39.0")
+    db = make()
+    kept = _run_administrator(db)
+    db.commit()
+    assert rbm.RUN_ADMINISTRATORS in _rows(make)
+    kept.is_active = False
+    db.commit()
+    assert rbm.RUN_ADMINISTRATORS in _rows(make), "still an administrator"
+    kept.role = m.RoleEnum.USER
+    kept.is_locked = True
+    db.commit()
+    assert rbm.RUN_ADMINISTRATORS not in _rows(make)
+    kept.is_active = True
+    db.commit()
+    assert rbm.RUN_ADMINISTRATORS in _rows(make), "made active again by hand"
+    kept.is_active = False
+    db.commit()
+    assert rbm.RUN_ADMINISTRATORS not in _rows(make)
+    kept.role = m.RoleEnum.ADMIN
+    db.commit()
+    assert rbm.RUN_ADMINISTRATORS in _rows(make), "an administrator again"
+
+
+def test_a_database_without_the_column_holds_no_run_row(make, monkeypatch):
+    """A database whose users table has no admin_run_id yet (a session that brings the rows in line before the start's
+    ALTER added it): the question answers no, and raises nothing; the row is not written. Once the column is there
+    the question is asked of it. Mutation: the column's check dropped from the question: caught."""
+    monkeypatch.setattr(recording_marker, "running_version", lambda: "0.39.0")
+    db = make()
+    for index in [r[0] for r in db.execute(text(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'users' "
+            "AND sql LIKE '%admin_run_id%'")).fetchall()]:
+        db.execute(text(f'DROP INDEX "{index}"'))
+    db.execute(text("ALTER TABLE users DROP COLUMN admin_run_id"))
+    db.commit()
+    db = make()
+    assert rbm.sync(db, rbm.RUN_ADMINISTRATORS) is False
+    db.commit()
+    assert rbm.RUN_ADMINISTRATORS not in _rows(make)
+    db.execute(text("ALTER TABLE users ADD COLUMN admin_run_id VARCHAR(32)"))
+    db.execute(text("INSERT INTO users (id, username, password_hash, role, is_active, admin_run_id) VALUES "
+                    "(:id, :name, 'x', 'ADMIN', 1, :run)"),
+               {"id": uuid.uuid4().hex, "name": "run-admin-" + uuid.uuid4().hex[:20], "run": RUN})
+    assert rbm.sync(db, rbm.RUN_ADMINISTRATORS) is True
+    db.commit()
+    assert rbm.RUN_ADMINISTRATORS in _rows(make)
+
+
+def test_downgrade_blockers_names_it(make, monkeypatch):
+    """dockvault.py update's check, going back to 0.38.1, names the row with the version it asks for, its reason and
+    its undo, and no row that 0.38.1 reads; going back to 0.39.0 it names nothing of it; when the rows could not be
+    brought in line it names it from the state, with the same version. Mutation: the host's answer asking every row
+    named from the state for the first rows' version: caught."""
+    from app.core import compliance_marker, host_compliance
+    monkeypatch.setattr(recording_marker, "running_version", lambda: "0.39.0")
+    monkeypatch.setattr(compliance_marker, "sync", lambda db, **kw: False)
+    db = make()
+    _credential(db, _person(db, "ada", m.RoleEnum.ADMIN))
+    _run_administrator(db)
+    db.commit()
+    answer = {"ok": True, "target": "0.38.1", "blockers": host_compliance.downgrade_blockers(make(), "0.38.1")}
+    listed = {b["key"]: b for b in _dockvault().parse_downgrade_blockers(answer)}
+    assert rbm.CREDENTIALS not in listed, "0.38.1 reads it"
+    assert listed[rbm.RUN_ADMINISTRATORS]["requires_at_least"] == "0.39.0"
+    assert (listed[rbm.RUN_ADMINISTRATORS]["reason"], listed[rbm.RUN_ADMINISTRATORS]["undo"]) == rbm.texts(
+        rbm.RUN_ADMINISTRATORS)
+    assert rbm.RUN_ADMINISTRATORS not in {b["key"] for b in host_compliance.downgrade_blockers(make(), "0.39.0")}
+    db.execute(text("DELETE FROM data_requirements"))     # as a commit that could not write the row leaves it
+    db.commit()
+
+    def broken(db, **kw):
+        raise RuntimeError("cannot write")
+    monkeypatch.setattr(rbm, "sync_all", broken)
+    named = {b["key"]: b for b in host_compliance.downgrade_blockers(make(), "0.38.1")}
+    assert named[rbm.RUN_ADMINISTRATORS]["requires_at_least"] == "0.39.0"
+    assert rbm.CREDENTIALS not in named
+
+
+def test_the_other_rows_still_ask_for_0_37_0(make, monkeypatch):
+    """Built as 0.39.0, every row but the temporary administrators' asks for the release that introduced it, 0.37.0,
+    and says so, so 0.37.0 and 0.38.1 still start on their state; the new row alone asks for 0.39.0. Mutation:
+    required_version answering one version for every row, or texts naming it: caught."""
+    monkeypatch.setattr(recording_marker, "running_version", lambda: "0.39.0")
+    db = _all_rows_written(make, monkeypatch)
+    rows = _rows(make)
+    assert set(rbm.KEYS) <= set(rows)
+    for key in rbm.KEYS:
+        asked = "0.39.0" if key == rbm.RUN_ADMINISTRATORS else "0.37.0"
+        assert rbm.BY_KEY[key].introduced == asked, key
+        assert rbm.required_version(key) == asked, key
+        assert rows[key][0] == asked, key
+        assert rows[key][1:] == rbm.texts(key), key
+        assert f"release before {asked} " in rows[key][1], key
+    for target in ("0.37.0", "0.38.1"):
+        unmet = {r.key for r in dr.unmet(dr.read_requirements(db.connection()), target)}
+        assert unmet & set(rbm.KEYS) == {rbm.RUN_ADMINISTRATORS}, target
+    monkeypatch.setattr(recording_marker, "running_version", lambda: "0.38.1")
+    assert rbm.required_version(rbm.RUN_ADMINISTRATORS) == "0.38.1", "a build before the release starts on its data"
+    assert rbm.required_version(rbm.CREDENTIALS) == "0.37.0"
+
+
 # --------------------------------------------------------------------------- the reader and the host tool
 
 def _all_rows_written(make, monkeypatch):
@@ -611,6 +778,7 @@ def _all_rows_written(make, monkeypatch):
     eve.public_links_entitled = False
     _link(db, eve, "note_public_links")
     _invitation(db, {"vault_limit": 2})
+    _run_administrator(db)
     db.commit()
     monkeypatch.setattr(settings, "share_with_contacts_only", True)
     monkeypatch.setattr(settings, "admin_allowed_networks", "gateway")
@@ -859,10 +1027,10 @@ def test_the_listener_sees_each_change_that_moves_a_row(make):
     ada.email = "a@example.org"
     assert rbm.changed_rows(db) == set()
     ada.role = m.RoleEnum.USER
-    assert rbm.changed_rows(db) == {rbm.CREDENTIALS}
+    assert rbm.changed_rows(db) == {rbm.CREDENTIALS, rbm.RUN_ADMINISTRATORS}
     db.rollback()
     db.delete(ada)
-    assert rbm.changed_rows(db) == {rbm.CREDENTIALS, rbm.PRIVACY, rbm.LINKS}
+    assert rbm.changed_rows(db) == {rbm.CREDENTIALS, rbm.PRIVACY, rbm.LINKS, rbm.RUN_ADMINISTRATORS}
     db.rollback()
     settings_store.write(db, "global", {"directory_discovery": "off"})
     db.add(m.SystemSetting(key="something_else", value={}))

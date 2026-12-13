@@ -127,7 +127,9 @@ def test_the_rows_listed_are_every_row_the_vault_keeps_and_the_text_names_each_o
     """Mutation: a row missing from ROW_KEYS, or its words from the text: caught here and by the pin in
     test_release_conditions.py."""
     from app.core import rollback_markers
-    assert rc.ROW_KEYS == rollback_markers.KEYS
+    # The rows 0.37.0 introduced: a row a later release adds is that release's condition.
+    assert rc.ROW_KEYS == tuple(key for key in rollback_markers.KEYS
+                                if rollback_markers.BY_KEY[key].introduced == rc.INTO)
     assert rollback_markers.INTRODUCED == rc.INTO
     for key in rc.ROW_KEYS:
         assert rc.DETECT["older-releases-refuse-0-37-data"].count(f"'{key}'") == 1, key
