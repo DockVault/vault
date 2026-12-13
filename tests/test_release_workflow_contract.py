@@ -1398,7 +1398,10 @@ def test_the_finished_release_check_runs_before_authentication_on_this_releases_
     steps = yaml.safe_load(_WORKFLOW)["jobs"]["publish"]["steps"]
     names = [s.get("name") for s in steps]
     (step,) = [s for s in steps if s.get("id") == "not_published"]
-    assert names.index(step["name"]) == names.index("Revalidate immediately before authentication") + 1
+    # Between the gate's last run and the login: only the page's text, written before any image is out, so a
+    # script that fails never leaves an image with no release; then this check, the last step before the login.
+    assert names.index("Revalidate immediately before authentication") + 1 == names.index("Write the release text")
+    assert names.index("Write the release text") + 1 == names.index(step["name"])
     assert names.index(step["name"]) + 1 == names.index("Log in to GHCR")
     assert step["env"]["TAG"] == "${{ steps.publish_gate.outputs.tag }}"
     assert step["env"]["GH_TOKEN"] == "${{ github.token }}"

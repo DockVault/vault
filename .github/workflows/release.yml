@@ -289,6 +289,28 @@ jobs:
             --repository-owner "$REPOSITORY_OWNER" \
             --github-output "$GITHUB_OUTPUT"
 
+      # The page's text is the release's own, read from the tagged commit's tree, never a branch's:
+      # docs/release-notes/<version>.md when the release commit carries one, else the upgrade matrix's
+      # notes for the version. A maintenance release's first line comes before it, and a link
+      # comparing with the previous release after it. GitHub's generated notes (the commits since
+      # the previous tag) are not used. Nothing here refuses a release. It runs before the login: a
+      # script that fails stops the run before any image is published, never after, with an image
+      # out and no release page.
+      - name: Write the release text
+        env:
+          RELEASE_SHA: ${{ needs.validate.outputs.sha }}
+          RELEASE_VERSION: ${{ steps.auth_gate.outputs.version }}
+          NOTES_PREAMBLE: ${{ steps.auth_gate.outputs.notes_preamble }}
+          PREVIOUS_TAG: ${{ steps.auth_gate.outputs.previous_tag }}
+        run: |
+          python3 .github/scripts/release_notes.py \
+            --sha "$RELEASE_SHA" \
+            --version "$RELEASE_VERSION" \
+            --preamble "$NOTES_PREAMBLE" \
+            --previous-tag "$PREVIOUS_TAG" \
+            --repository-slug "$GITHUB_REPOSITORY" \
+            --out "$RUNNER_TEMP/release-body.md"
+
       # A version is published once. The gate accepts a release with a newer one already tagged on
       # top of it (the older of two releases cut the same day is checked again that way), and a
       # re-run after a partial failure; a re-run of a finished release would copy this run's new
@@ -449,26 +471,6 @@ jobs:
       # validated: a regenerated or reformatted copy could disagree with what it claims to describe.
       - name: Stage the upgrade matrix as a release asset
         run: cp docs/upgrade-matrix.json upgrade.json
-
-      # The page's text is the release's own, read from the tagged commit's tree, never a branch's:
-      # docs/release-notes/<version>.md when the release commit carries one, else the upgrade matrix's
-      # notes for the version. A maintenance release's first line comes before it, and a link
-      # comparing with the previous release after it. GitHub's generated notes (the commits since
-      # the previous tag) are not used. Nothing here refuses a release.
-      - name: Write the release text
-        env:
-          RELEASE_SHA: ${{ needs.validate.outputs.sha }}
-          RELEASE_VERSION: ${{ steps.auth_gate.outputs.version }}
-          NOTES_PREAMBLE: ${{ steps.auth_gate.outputs.notes_preamble }}
-          PREVIOUS_TAG: ${{ steps.auth_gate.outputs.previous_tag }}
-        run: |
-          python3 .github/scripts/release_notes.py \
-            --sha "$RELEASE_SHA" \
-            --version "$RELEASE_VERSION" \
-            --preamble "$NOTES_PREAMBLE" \
-            --previous-tag "$PREVIOUS_TAG" \
-            --repository-slug "$GITHUB_REPOSITORY" \
-            --out "$RUNNER_TEMP/release-body.md"
 
       # "Latest" is stated, not left to GitHub: by default it marks the newest PUBLISHED release as
       # latest, which a maintenance release of an older line would take from the highest version.
