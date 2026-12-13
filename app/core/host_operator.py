@@ -87,7 +87,9 @@ a place as ``invite`` does, and is refused (``full``) when there is none. ``dele
 account and everything it alone owns, its vaults and their files among them, and answers the counts of what went
 (``vaults``, ``files``, ``bytes``) and ``dirs_left``, the vaults' directories it could not remove (the pruner removes
 them later, an hour after the deletion, unless a legal hold keeps them); it is refused while a legal hold or an open
-compliance case covers the person or a vault of theirs.
+compliance case covers the person or a vault of theirs. Such a refusal says ``instead``: ``suspend`` when ``suspend``
+would turn the account off (it is active, and not the last administrator who can act), as the web app offers to
+disable the account instead; the account then signs in no more and stays for the case.
 
 ``set-limits`` sets a person's own limits (app/core/account_limits.py): ``--storage-gb`` (what they may allocate to
 vaults, and, with the setting storage_counts_stored_bytes on, what the vaults they own may store), ``--vaults`` (how
