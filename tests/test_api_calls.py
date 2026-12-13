@@ -36,17 +36,20 @@ def put_chat_setting(admin, key, value):
 
 @pytest.fixture(scope="module", autouse=True)
 def calls_on(admin):
-    """Calls are experimental, off until an administrator turns them on: on for these tests, then back to the
-    deployment's value. Each web process reads a changed setting within its refresh interval, so wait until the
-    answers say so."""
-    r = put_chat_setting(admin, "chat_calls_enabled", True)
+    """Calls are experimental, off until an administrator turns them on: on for these tests, then put back as they
+    were. Each web process reads a changed setting within its refresh interval, so wait until the answers say so."""
+    key = "chat_calls_enabled"
+    body = admin.get("/settings/managed").json()
+    rows = body if isinstance(body, list) else body.get("settings", [])
+    before = next(row.get("stored") for row in rows if row.get("key") == key)
+    r = put_chat_setting(admin, key, True)
     assert r.status_code == 200, r.text
     end = time.monotonic() + 30
     while sum(admin.get("/chat/calls/config").json().get("available") is True for _ in range(4)) < 4:
         assert time.monotonic() < end, "calls were not turned on"
         time.sleep(0.5)
     yield
-    put_chat_setting(admin, "chat_calls_enabled", None)
+    put_chat_setting(admin, key, before)
 
 
 def _call(c, cid, kind="audio", device=TAB_A):
