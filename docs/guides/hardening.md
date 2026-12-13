@@ -289,6 +289,13 @@ values before it goes out (`app/core/response_tripwire.py` says exactly what it 
 by default (`RESPONSE_TRIPWIRE`), and `RESPONSE_TRIPWIRE_MAX_BODY_MB` (4 by default) is the largest answer it holds
 whole before it lets it out; a larger one, or one with no declared length, is read piece by piece as it goes out.
 
+It does not read a stored file's own bytes: a download, a preview and a rendered preview, a public link's download, a
+file shown in a compliance case and its rendered preview, and a compliance case's export (an archive of the case's
+files, fetched once by the auditor who prepared it). Each is decrypted with that file's own key as it is read, so a
+path that reached anything else would fail rather than print it. A copy of `.env` or of a database dump that someone
+keeps in a vault is theirs to download, and the filter does not report it as a leak each time it goes out. Every other
+answer is read, and so are those routes' refusals and errors.
+
 ### What it costs
 
 Measured on 0.38.0's image (Alpine 3.24.3, one web process) on a test server with 8 virtual CPUs:

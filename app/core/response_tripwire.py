@@ -13,8 +13,8 @@ What it reads:
   its body are held until the body is whole, the body is read once, and every message then goes out as it came, in
   the same order, the same objects. A body of more than ON_LOOP_BYTES is read in a worker thread, not on the event
   loop.
-- A response that is not held, read as it passes: one that declares no length (a stream: the Activity page's export,
-  a case's export), one that declares more than the cap, and one whose application sends more than the cap (what was
+- A response that is not held, read as it passes: one that declares no length (a stream, such as the Activity page's
+  export), one that declares more than the cap, and one whose application sends more than the cap (what was
   held is read, then the rest as it comes). Each piece is read after the end of the pieces before it (each decoy's
   tail, the longest of its needles less one byte), so a value cut between two pieces is found, and then goes on as it
   came. A piece of more than ON_LOOP_BYTES is read in a worker thread. Each is counted in STREAMED by why.
@@ -151,6 +151,12 @@ _RENDERED = ("the bytes of a stored file, as text rendered and sanitised for the
              "render it (at most 2 MiB). A decoy's value a person keeps in a file of their own (a copy of .env, "
              "a dump) was said when the file was uploaded; read here, every render of that file would tell every "
              "administrator, as critical and by email, that a decoy leaked")
+_EXPORTED = ("the bytes of a stored file, for each file the export carries, opened as the case file's content is (so "
+             "decrypted with its own key, or not at all), written uncompressed into an archive beside a manifest of "
+             "fixed fields of those files and of the case, which reads no setting, no environment variable and none "
+             "of the places the decoys are kept. It is fetched once, by the auditor who prepared it under the "
+             "compliance step-up. Read, a decoy's value a person keeps in a file of their own would tell every "
+             "administrator, as critical and by email, that a decoy leaked")
 EXEMPT: Tuple[Exemption, ...] = (
     Exemption(_READ, "/vaults/{vault_id}/files/{file_id}/download", "A download: " + _FILE_BYTES + "."),
     Exemption(_READ, "/vaults/{vault_id}/files/{file_id}/preview", "A preview: " + _FILE_BYTES + "."),
@@ -160,6 +166,8 @@ EXEMPT: Tuple[Exemption, ...] = (
     Exemption(_READ, "/vaults/{vault_id}/files/{file_id}/preview-render", "A rendered preview: " + _RENDERED + "."),
     Exemption(_READ, "/compliance/cases/{case_id}/files/{file_id}/preview-render",
               "A rendered preview of a file in a compliance case: " + _RENDERED + "."),
+    Exemption(_READ, "/compliance/cases/{case_id}/exports/{export_id}",
+              "A compliance case's export: " + _EXPORTED + "."),
 )
 # The least an exemption's reason says.
 REASON_MIN = 60

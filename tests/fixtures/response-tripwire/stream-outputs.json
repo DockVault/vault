@@ -169,74 +169,6 @@
   ],
   "raised": null
  },
- "a-case-export-holds-a-decoy-in-base64-in-three-pieces": {
-  "messages": [
-   [
-    "in",
-    {
-     "body": "",
-     "body_length": 0,
-     "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-     "more_body": false,
-     "type": "http.request"
-    }
-   ],
-   [
-    "out",
-    {
-     "headers": [
-      [
-       "636f6e74656e742d74797065",
-       "6170706c69636174696f6e2f7a6970"
-      ]
-     ],
-     "status": 200,
-     "type": "http.response.start"
-    }
-   ],
-   [
-    "out",
-    {
-     "body": "55457344424756684d5467794e574d305a",
-     "body_length": 17,
-     "body_sha256": "1d4dcb5e255602abaf2f21a89f952099b66160d6345cb17696d6d25026795a30",
-     "more_body": true,
-     "type": "http.response.body"
-    }
-   ],
-   [
-    "out",
-    {
-     "body": "6d4a6c597a45774f475a685a6d566a4e6a",
-     "body_length": 17,
-     "body_sha256": "9d3c2af29faaea79a55b527779808687c3899c04db01bb3fbfca2c7cc6d2803b",
-     "more_body": true,
-     "type": "http.response.body"
-    }
-   ],
-   [
-    "out",
-    {
-     "body": "4d324d5455335a44526c4d4745344141413d",
-     "body_length": 18,
-     "body_sha256": "669c6eaa6144fb2775d32a20cdae1fcacc481c3d3dab505e1102d47e074f72f8",
-     "more_body": true,
-     "type": "http.response.body"
-    }
-   ],
-   [
-    "out",
-    {
-     "body": "",
-     "body_length": 0,
-     "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-     "more_body": false,
-     "type": "http.response.body"
-    }
-   ]
-  ],
-  "raised": null
- },
  "a-client-frame-presents-a-decoy-and-it-is-echoed": {
   "messages": [
    [
@@ -580,6 +512,74 @@
      "body": "227d0a",
      "body_length": 3,
      "body_sha256": "709019e51e9f27b1ea488ede78241cdc3676186d65840f4e54305998d6226d3a",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "",
+     "body_length": 0,
+     "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+     "more_body": false,
+     "type": "http.response.body"
+    }
+   ]
+  ],
+  "raised": null
+ },
+ "a-stream-holds-a-decoy-in-base64-in-three-pieces": {
+  "messages": [
+   [
+    "in",
+    {
+     "body": "",
+     "body_length": 0,
+     "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+     "more_body": false,
+     "type": "http.request"
+    }
+   ],
+   [
+    "out",
+    {
+     "headers": [
+      [
+       "636f6e74656e742d74797065",
+       "6170706c69636174696f6e2f7a6970"
+      ]
+     ],
+     "status": 200,
+     "type": "http.response.start"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "55457344424756684d5467794e574d305a",
+     "body_length": 17,
+     "body_sha256": "1d4dcb5e255602abaf2f21a89f952099b66160d6345cb17696d6d25026795a30",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "6d4a6c597a45774f475a685a6d566a4e6a",
+     "body_length": 17,
+     "body_sha256": "9d3c2af29faaea79a55b527779808687c3899c04db01bb3fbfca2c7cc6d2803b",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "4d324d5455335a44526c4d4745344141413d",
+     "body_length": 18,
+     "body_sha256": "669c6eaa6144fb2775d32a20cdae1fcacc481c3d3dab505e1102d47e074f72f8",
      "more_body": true,
      "type": "http.response.body"
     }
@@ -1061,6 +1061,74 @@
      "body": "3763343665373633613561623238343662313763636462363232336430373364",
      "body_length": 32,
      "body_sha256": "5029b511c3efc83ddebe21bc1f1b0303907322afbfd29e07f2b42af65def0da1",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "",
+     "body_length": 0,
+     "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+     "more_body": false,
+     "type": "http.response.body"
+    }
+   ]
+  ],
+  "raised": null
+ },
+ "an-exempt-case-export-streamed": {
+  "messages": [
+   [
+    "in",
+    {
+     "body": "",
+     "body_length": 0,
+     "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+     "more_body": false,
+     "type": "http.request"
+    }
+   ],
+   [
+    "out",
+    {
+     "headers": [
+      [
+       "636f6e74656e742d74797065",
+       "6170706c69636174696f6e2f7a6970"
+      ]
+     ],
+     "status": 200,
+     "type": "http.response.start"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "55457344424756684d5467794e574d305a",
+     "body_length": 17,
+     "body_sha256": "1d4dcb5e255602abaf2f21a89f952099b66160d6345cb17696d6d25026795a30",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "6d4a6c597a45774f475a685a6d566a4e6a",
+     "body_length": 17,
+     "body_sha256": "9d3c2af29faaea79a55b527779808687c3899c04db01bb3fbfca2c7cc6d2803b",
+     "more_body": true,
+     "type": "http.response.body"
+    }
+   ],
+   [
+    "out",
+    {
+     "body": "4d324d5455335a44526c4d4745344141413d",
+     "body_length": 18,
+     "body_sha256": "669c6eaa6144fb2775d32a20cdae1fcacc481c3d3dab505e1102d47e074f72f8",
      "more_body": true,
      "type": "http.response.body"
     }

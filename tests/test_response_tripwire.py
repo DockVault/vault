@@ -154,6 +154,15 @@ def a_service(get=scanner):
     def case_render(case_id: str, file_id: str):
         return {"html": "<pre>" + ROW + "</pre>", "kind": "code"}
 
+    @app.get("/compliance/cases/{case_id}/exports/{export_id}")
+    def case_export(case_id: str, export_id: str):
+        # A case's export streams its files' bytes uncompressed: a stored copy of a dump goes out as it is kept.
+        return StreamingResponse(iter([b"PK\x03\x04", ROW.encode(), b"PK\x05\x06"]), media_type="application/zip")
+
+    @app.post("/compliance/cases/{case_id}/exports")
+    def prepare_export(case_id: str):
+        return {"id": "an-export", "note": ROW}
+
     app.include_router(router)
     app.add_middleware(rt.ResponseTripwireMiddleware, scanner=get)
     return app
@@ -221,6 +230,7 @@ SERVED_BY = {
                                                           "render_preview_document_within_limit"),
     "/compliance/cases/{case_id}/files/{file_id}/preview-render": ("case_file_preview",
                                                                    "render_preview_document_within_limit("),
+    "/compliance/cases/{case_id}/exports/{export_id}": ("fetch_case_export", "case_export.ExportStream("),
 }
 # Each exemption's neighbour: a route of the same thing that answers in words, which is read.
 NEIGHBOUR = {
@@ -231,8 +241,9 @@ NEIGHBOUR = {
     "/vaults/{vault_id}/files/{file_id}/preview-render": ("GET", "/vaults/{vault_id}/files/{file_id}/info"),
     "/compliance/cases/{case_id}/files/{file_id}/preview-render": ("GET",
                                                                    "/compliance/cases/{case_id}/files/{file_id}"),
+    "/compliance/cases/{case_id}/exports/{export_id}": ("POST", "/compliance/cases/{case_id}/exports"),
 }
-VALUES = {"vault_id": VAULT, "file_id": FILE_ID, "case_id": CASE, "token": "a-link-token"}
+VALUES = {"vault_id": VAULT, "file_id": FILE_ID, "case_id": CASE, "token": "a-link-token", "export_id": "an-export"}
 
 
 def _served():
@@ -260,6 +271,10 @@ def test_every_exemption_names_a_served_route_that_answers_with_a_stored_files_b
             assert marker in inspect.getsource(inspect.unwrap(route.endpoint)), entry.template
     from app.api import api_server
     assert "vault_service.open_download_stream(" in inspect.getsource(api_server._serve_file)
+    # The export opens each file as the case file's content does: decrypted with its own key, or not at all.
+    from app.core import case_export
+    assert "._open_stored_file(" in inspect.getsource(case_export._open_stored)
+    assert "_open_stored(" in inspect.getsource(case_export.ExportStream)
 
 
 def test_every_exemption_has_a_served_neighbour_that_is_read():
@@ -293,6 +308,17 @@ def test_rendering_a_stored_file_that_holds_a_decoy_raises_no_alert(state):
         status, _h, data, _s = asgi(app, "GET", path)
         assert status == 200 and ROW in json.loads(data)["html"]
     assert state.made == [] and rt.UNREAD == Counter({"exempt": 2})
+
+
+def test_a_case_export_that_holds_a_stored_copy_of_a_decoy_raises_no_alert(state):
+    # An auditor exports a case whose files include a copy of a dump: the archive carries it uncompressed, as the
+    # case file's content does. Read, it told every administrator that a decoy leaked. Preparing it is read.
+    app = a_service()
+    status, _h, data, _s = asgi(app, "GET", f"/compliance/cases/{CASE}/exports/an-export")
+    assert status == 200 and ROW.encode() in data
+    assert state.made == [] and rt.UNREAD == Counter({"exempt": 1})
+    asgi(app, "POST", f"/compliance/cases/{CASE}/exports")
+    assert found(state) == {(HIT, "database-row", "response.body")}
 
 
 def test_an_exempt_routes_refusal_is_read(state):
