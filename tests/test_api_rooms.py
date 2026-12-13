@@ -361,9 +361,10 @@ def test_a_room_vault_takes_no_password_and_a_rooms_only_admin_stays_one_of_the_
 
 
 def _put_setting(admin, key, value):
-    """Change a managed setting: each change asks for the administrator's password again (admin.retention.write)."""
+    """Change a setting of Settings, Chat: each change asks for the administrator's password again
+    (admin.chat.write)."""
     step = admin.post("/auth/second-factor/step-up", json={
-        "action": "admin.retention.write", "method": "password", "code": admin._credentials[1]})
+        "action": "admin.chat.write", "method": "password", "code": admin._credentials[1]})
     assert step.status_code == 200, step.text
     return admin.put(f"/settings/managed/{key}", json={"value": value},
                      headers={"X-Second-Factor": step.json()["receipt"]})

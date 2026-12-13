@@ -72,7 +72,7 @@ STEP_UP_ACTION = registry.MANAGED_STEP_UP
 # by a route; a setting that names any other key is never written here. A test holds this list to exactly the keys
 # those settings name: the Records page's key, the detection modes' own (app/core/tripwire.py, MODE_STEP_UP),
 # the crypto policy's (app/core/crypto_policy.py, STEP_UP), whose settings sit on the same page under a step-up of
-# their own, and the Chat page's (app/core/chat_settings.py, STEP_UP).
+# their own, and the Chat page's (app/core/chat_settings.py and app/core/room_settings.py, STEP_UP).
 STEP_UPS = (registry.MANAGED_STEP_UP, "admin.detection.write", "admin.crypto_policy.write", "admin.chat.write")
 _GUARDS = {key: fixed_step_up.guard(key) for key in STEP_UPS}
 

@@ -25,7 +25,9 @@ from app.core import settings_registry as registry
 
 GROUP = "rooms"
 PAGE = "chat"
-SINCE = "0.38.0"
+SINCE = "0.39.0"
+# A change of any of them asks the administrator's password again, as the chat's own settings on the same page do.
+STEP_UP = "admin.chat.write"
 
 ENABLED = "rooms_enabled"
 CREATORS = "rooms_creators"
@@ -48,7 +50,8 @@ FRESH_INSTALL = {EXTERNALS_ONLY: True, EXTERNAL_TEMP: False, EXTERNAL_SFTP: Fals
 
 def _spec(key, kind, default, label, help_, *, level=registry.ESSENTIAL, **extra):
     registry.register(registry.SettingSpec(key=key, kind=kind, default=default, group=GROUP, page=PAGE,
-                                           since=SINCE, level=level, label=label, help=help_, **extra))
+                                           since=SINCE, level=level, label=label, help=help_, step_up=STEP_UP,
+                                           **extra))
 
 
 _spec(ENABLED, "bool", True, "Secure rooms",
