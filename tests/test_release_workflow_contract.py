@@ -694,6 +694,24 @@ def test_a_release_whose_matrix_declares_every_release_passes(tmp_path):
     assert metadata.previous_tag == "v0.2.0"
 
 
+def test_the_changelog_link_never_compares_with_a_release_that_was_not_published(tmp_path):
+    """A release tagged whose run failed is in the matrix with notes that begin "Not published"; the page of
+    the release after it compares with the last one people could install, not with the tag that never
+    shipped."""
+    history = _History(tmp_path / "unpublished")
+    history.commit("0.1.0")
+    history.commit("0.1.1")
+    declared = {**history.released, "0.1.2": "2026-01-03"}
+    matrix = _matrix(declared)
+    matrix["versions"]["0.1.1"]["notes"] = "Not published: its release run stopped at a test."
+    matrix["versions"]["0.1.1"]["support"] = {"eol": True, "secure": True}
+    history.commit("0.1.2", matrix=matrix)
+    history.push()
+
+    assert history.gate("0.1.2").previous_tag == "v0.1.0"
+    assert history.gate("0.1.1").previous_tag == "v0.1.0"         # its own page, had it run, as before
+
+
 def test_main_one_matrix_only_commit_past_the_last_tag_is_accepted(tmp_path):
     """After a release on an older line, main gets a commit that only syncs the matrix. The gate
     checks ancestry, not that main's tip is tagged, so both lines still publish and re-run."""

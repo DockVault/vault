@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import json
 import re
 import subprocess
 from dataclasses import dataclass
@@ -210,6 +211,7 @@ def validate_release(
         raise ReleaseGateError("checkout, tag, and event do not resolve to one immutable commit")
 
     tags, created = _release_tags(repository)
+    matrix_path = upgrade_matrix or repository / "docs" / "upgrade-matrix.json"
     placement, queued = _place_release(
         repository,
         version=version,
@@ -217,6 +219,7 @@ def validate_release(
         tags=tags,
         main_ref=main_ref,
         line_ref_prefix=line_ref_prefix,
+        unpublished=_unpublished(matrix_path),
     )
 
     # The releases this one's matrix cannot know: tagged on top of it, or tagged after it. The gate
@@ -234,7 +237,7 @@ def validate_release(
     later = queued | {v for v, when in created.items() if when is not None and when > tagged_at}
 
     waiver, data = _check_upgrade_matrix(
-        upgrade_matrix or repository / "docs" / "upgrade-matrix.json",
+        matrix_path,
         version,
         set(tags),
         later=frozenset(later),
@@ -263,6 +266,7 @@ def _place_release(
     tags: dict[str, str],
     main_ref: str,
     line_ref_prefix: str,
+    unpublished: frozenset[str] = frozenset(),
 ) -> tuple[dict, frozenset[str]]:
     """Decide where this release comes from and what it may move. Raises when it may not ship.
 
@@ -333,7 +337,10 @@ def _place_release(
     if not any(_version_key(v)[:2] == minor for v in higher):
         floating.append(f"v{line}")
 
-    below = sorted((v for v in tags if _version_key(v) < _version_key(version)),
+    # The release the page's changelog link compares with: the newest below this one in its history that
+    # was published. A tag whose release never shipped (its matrix notes begin "Not published") is passed
+    # over, so the link never sends a reader to a release they could not have installed.
+    below = sorted((v for v in tags if _version_key(v) < _version_key(version) and v not in unpublished),
                    key=_version_key, reverse=True)
     previous = next((v for v in below if _is_ancestor(repository, tags[v], head)), None)
 
@@ -351,6 +358,22 @@ def _place_release(
         "notes_preamble": preamble,
     }
     return placement, frozenset(in_scope)
+
+
+UNPUBLISHED_PREFIX = "Not published"
+
+
+def _unpublished(path: Path) -> frozenset[str]:
+    """The versions the upgrade matrix says were tagged but never published (their notes begin "Not
+    published"). Read without validating: the matrix is validated after placement, and refused there if it
+    is broken, so a file that cannot be read here gives an empty set rather than a second error."""
+    try:
+        versions = json.loads(path.read_text(encoding="utf-8")).get("versions") or {}
+    except (OSError, ValueError, AttributeError):
+        return frozenset()
+    return frozenset(v for v, entry in versions.items()
+                     if isinstance(entry, dict) and isinstance(entry.get("notes"), str)
+                     and entry["notes"].startswith(UNPUBLISHED_PREFIX))
 
 
 def line_support_warning(data: dict, version: str, today: datetime.date) -> str | None:
