@@ -12269,7 +12269,7 @@ class DockVault:
                 stderr = getattr(r, "stderr", "")
                 self._tripwire_lines = tripwire_lines(stderr if isinstance(stderr, str) else "")
                 return answer
-        self._fail("the detection tool did not answer. Is the deployment running, on 0.38.0 or later? "
+        self._fail("the detection tool did not answer. Is the deployment running, on 0.38.1 or later? "
                    "(python dockvault.py status)")
 
     # --- the administration from the host -------------------------------------------------------------------------

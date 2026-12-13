@@ -193,7 +193,7 @@ def test_no_answer_from_either_layout_stops_with_status_1(app, monkeypatch, caps
     monkeypatch.setattr(app, "_run_dc", lambda *argv, **kw: _Proc(1, "", "No module named app.core.host_tripwire"))
     with pytest.raises(SystemExit) as stopped:
         app._run_tripwire_tool("test")
-    assert stopped.value.code == 1 and "0.38.0 or later" in capsys.readouterr().out
+    assert stopped.value.code == 1 and "0.38.1 or later" in capsys.readouterr().out
 
 
 def test_the_data_inventory_says_what_the_command_prints_and_records():
