@@ -915,7 +915,9 @@ Changes to stored data made in the browser:
   written in this release, at each export of that page; the others wait for the first change of this kind.
 - The Client tasks page under Activity shows administrators these rows with each person's name and each vault's
   name, and exports them as CSV (no position the app reads, no lease and no message: a failure is shown by its
-  code). Reading, exporting and every change there need the administrator's password each time.
+  code). Reading, exporting and every change there need the administrator's password each time. The server checks
+  each unit's state from the rows it stores within 5 seconds in all; a unit it did not reach in time is shown as its
+  app reported it (a reported "done" as pending), and the page says how many.
 
 Detection:
 

@@ -307,6 +307,13 @@ const ClientTaskAdmin = (() => {
         return section;
     }
 
+    // The line that says how many units' done checks the server did not reach within its time budget; null for none.
+    function uncheckedLine(n) {
+        if (!Number.isInteger(n) || n <= 0) return null;
+        return n === 1 ? '1 unit was not checked in time: its state is as its app reported it.'
+            : `${n} units were not checked in time: their state is as their apps reported it.`;
+    }
+
     function render() {
         const box = root();
         if (!box || !data) return;
@@ -319,6 +326,8 @@ const ClientTaskAdmin = (() => {
             box.appendChild(el('p', 'ct-admin-truncated', `More than ${data.max_units} units: this page and the export `
                 + `cover the first ${data.max_units}.`));
         }
+        const unchecked = uncheckedLine(data.unchecked);
+        if (unchecked) box.appendChild(el('p', 'ct-admin-unchecked', unchecked));
         for (const task of data.tasks) box.appendChild(taskBlock(task));
         if (data.unknown_units) {
             box.appendChild(el('p', 'text-sm text-secondary',

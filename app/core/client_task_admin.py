@@ -32,6 +32,7 @@ from __future__ import annotations
 import csv
 import io
 import logging
+import time
 from collections import Counter
 from datetime import datetime, timedelta
 from typing import Dict, Iterable, List, Optional
@@ -55,6 +56,9 @@ MAX_UNITS_PER_ACTION = 500
 # The most units the page reads at once, each checked against the stored data: beyond it, the page and the export
 # cover the first ones and say so.
 MAX_OVERVIEW_UNITS = 5000
+# The time the overview's done checks take in all, at most: a unit not checked by then keeps the state its app reported
+# (a reported "done" counted as pending, as when a check fails), and the page says how many.
+MAX_DONE_CHECK_SECONDS = 5.0
 
 CSV_COLUMNS = ("task", "version", "scope", "person", "vault", "state", "reported_state", "mode", "items_done",
                "items_total", "attempts", "last_error_code", "started", "updated", "finished")
@@ -103,24 +107,39 @@ def _names(db, rows) -> tuple:
     return people, vaults
 
 
-def _units(db) -> tuple:
+def _not_checked(row) -> str:
+    """A unit's state when its done check was not asked: as its app reported it, a "done" counted as pending."""
+    return "pending" if row.state == "done" else row.state
+
+
+def _units(db, clock=None) -> tuple:
     """(units of known tasks as (task, row, derived state), the number of units of tasks this server does not know,
-    people by id, vaults by id, whether there were more than MAX_OVERVIEW_UNITS)."""
+    people by id, vaults by id, whether there were more than MAX_OVERVIEW_UNITS, how many units were not checked
+    within MAX_DONE_CHECK_SECONDS). ``clock``: seconds that only go forward (time.monotonic)."""
+    clock = clock or time.monotonic
     m = _models()
     P = m.ClientTaskProgress
     rows = (db.query(P).order_by(P.task_key, P.task_version, P.created_at, P.id).limit(MAX_OVERVIEW_UNITS + 1)
             .all())
     truncated = len(rows) > MAX_OVERVIEW_UNITS
     rows = rows[:MAX_OVERVIEW_UNITS]
-    known, unknown = [], 0
+    known, unknown, unchecked = [], 0, 0
+    until = clock() + MAX_DONE_CHECK_SECONDS
     for row in rows:
         task = ct.task_for(row.task_key, row.task_version)
         if task is None:
             unknown += 1
             continue
-        known.append((task, row, derived_state(db, task, row)))
+        if clock() < until:
+            known.append((task, row, derived_state(db, task, row)))
+        else:
+            known.append((task, row, _not_checked(row)))
+            unchecked += 1
+    if unchecked:
+        logger.warning("The client tasks overview checked no more units after %g s: %d were not checked",
+                       MAX_DONE_CHECK_SECONDS, unchecked)
     people, vaults = _names(db, [row for _t, row, _s in known])
-    return known, unknown, people, vaults, truncated
+    return known, unknown, people, vaults, truncated, unchecked
 
 
 def _zero() -> Dict[str, int]:
@@ -152,11 +171,11 @@ def inactive_days_of(value) -> int:
     return value
 
 
-def overview(db, *, inactive_days: Optional[int] = None, now=None) -> dict:
-    """Everything the page shows, in one answer."""
+def overview(db, *, inactive_days: Optional[int] = None, now=None, clock=None) -> dict:
+    """Everything the page shows, in one answer. ``clock`` is the done checks' time budget's (time.monotonic)."""
     days = inactive_days_of(inactive_days)
     when = _now(now)
-    known, unknown, people, vaults, truncated = _units(db)
+    known, unknown, people, vaults, truncated, unchecked = _units(db, clock)
     tasks: Dict[tuple, dict] = {}
     for task in ct.CATALOG:
         tasks[task.ident] = {
@@ -220,7 +239,7 @@ def overview(db, *, inactive_days: Optional[int] = None, now=None) -> dict:
         "by_person": sorted(by_person.values(), key=lambda p: (p["username"] or "", p["user_id"])),
         "inactive": {"days": days, "people": inactive},
         "cannot_run": cannot_run,
-        "truncated": truncated, "max_units": MAX_OVERVIEW_UNITS,
+        "truncated": truncated, "max_units": MAX_OVERVIEW_UNITS, "unchecked": unchecked,
         "states": list(STATES),
     }
 
