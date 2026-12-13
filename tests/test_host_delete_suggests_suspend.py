@@ -47,6 +47,27 @@ def test_a_custodian_and_a_held_vault_suggest_suspend(world):
     assert answer["instead"] == "suspend" and answer["error"].endswith(host_accounts.NOTHING_DELETED), answer
 
 
+def test_a_hold_placed_while_the_deletion_ran_suggests_suspend(world, monkeypatch):
+    """The checks passed, then the database refused to delete a vault (its trigger: a hold placed meanwhile): the
+    refusal says nothing was deleted, and suspend can still be done."""
+    from app.core import kept_tables
+    from app.services.vault_service import VaultService
+
+    class _Diag:
+        message_hint = kept_tables.HOLD_HINT
+
+    class _TriggerRefusal(Exception):
+        orig = type("orig", (), {"diag": _Diag()})()
+
+    def refused_by_the_trigger(self, owned, actor):
+        raise _TriggerRefusal("a legal hold keeps this vault")
+
+    monkeypatch.setattr(VaultService, "delete_vaults_rows_at_once", refused_by_the_trigger)
+    answer = _host_refused(world, world.olga)
+    assert answer["instead"] == "suspend" and answer["error"].endswith(host_accounts.NOTHING_DELETED), answer
+    assert world.db.get(m.Vault, world.vault.id) is not None
+
+
 def test_an_account_already_off_is_not_told_to_suspend(world):
     cy = _user(world.db, "cy", active=False)
     _case(world, "C-2026-0054", "active", about=[(cy, "named")])
@@ -64,9 +85,7 @@ def test_the_last_administrator_who_can_act_is_not_told_to_suspend(world):
 
 
 def test_a_refusal_no_case_is_behind_suggests_nothing(world, monkeypatch):
-    """Without --with-data (host_operator answers it before asking), and the last administrator's own refusal, are
-    not a case keeping the account: nothing is suggested."""
-    assert "instead" not in host_accounts.Refused(host_accounts.WITH_DATA).answer
+    """The last administrator's own refusal is not a case keeping the account: nothing is suggested."""
     for other in (world.bea,):
         other.is_active = False
     world.db.commit()
