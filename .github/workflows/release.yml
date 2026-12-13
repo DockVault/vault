@@ -451,7 +451,7 @@ jobs:
         run: cp docs/upgrade-matrix.json upgrade.json
 
       # The page's text is the release's own, read from the tagged commit's tree, never a branch's:
-      # docs/release-notes/X.Y.Z.md when the release commit carries one, else the upgrade matrix's
+      # docs/release-notes/<version>.md when the release commit carries one, else the upgrade matrix's
       # notes for the version. A maintenance release's first line comes before it, and a link
       # comparing with the previous release after it. GitHub's generated notes (the commits since
       # the previous tag) are not used. Nothing here refuses a release.

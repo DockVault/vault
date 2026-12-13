@@ -1035,6 +1035,42 @@ def test_without_a_notes_file_the_text_is_the_matrix_notes_at_the_tagged_commit(
     assert first == "release 0.7.0\n"
 
 
+def test_the_matrix_notes_drop_the_sentence_that_sends_the_reader_to_this_page(tmp_path):
+    """The matrix's notes end with "The release page on GitHub has the full notes." when the page holds more; as
+    the page's own text that sentence would point at itself."""
+    history = _History(tmp_path / "repo")
+    history.commit("0.7.0")
+    matrix = _matrix({**history.released, "0.8.0": "2026-01-02"})
+    matrix["versions"]["0.8.0"]["notes"] = ("Security release. Upgrade from 0.7.0."
+                                            " The release page on GitHub has the full notes.")
+    history.commit("0.8.0", matrix=matrix)
+    body, source = _body(history, "0.8.0")
+    assert (body, source) == ("Security release. Upgrade from 0.7.0.\n", "matrix")
+
+
+def test_an_empty_or_unreadable_notes_file_gives_the_matrix_notes(tmp_path, capsys):
+    """A notes file with nothing in it, or not in UTF-8 (saved as UTF-16), is passed over for the matrix's notes,
+    with a warning for the second: the release is published either way, after its image. A UTF-8 file's byte-order
+    mark is not part of the text."""
+    history = _History(tmp_path / "repo")
+    history.commit("0.7.0")
+    _with_notes_file(history, "0.8.0", " \n\n")
+    history.commit("0.8.0")
+    assert _body(history, "0.8.0") == ("release 0.8.0\n", "matrix")
+    folder = history.path / "docs" / "release-notes"
+    (folder / "0.9.0.md").write_bytes(_FULL.encode("utf-16"))
+    _git(history.path, "add", "docs/release-notes/0.9.0.md")
+    history.commit("0.9.0")
+    capsys.readouterr()
+    assert _body(history, "0.9.0") == ("release 0.9.0\n", "matrix")
+    warned = capsys.readouterr().err
+    assert "docs/release-notes/0.9.0.md" in warned and "not UTF-8" in warned, warned
+    (folder / "0.10.0.md").write_bytes(b"\xef\xbb\xbf" + _FULL.encode("utf-8"))
+    _git(history.path, "add", "docs/release-notes/0.10.0.md")
+    history.commit("0.10.0")
+    assert _body(history, "0.10.0") == (_FULL, "file")
+
+
 def test_a_maintenance_release_keeps_its_first_line_before_the_text(tmp_path):
     history = _History(tmp_path / "repo")
     history.commit("0.1.0")

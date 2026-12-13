@@ -4,12 +4,13 @@ GitHub's generated notes compare the tag with the one before it and list its pul
 commits; for a release cut as one commit, or rebuilt with one dependency moved, that list said almost
 nothing, and every release's text was replaced by hand. The text is now the release's own:
 
-- `docs/release-notes/X.Y.Z.md` at the tagged commit, when the release commit carries one (a file,
-  not empty): the full notes, as written;
-- otherwise the upgrade matrix's `notes` for the version, at the same commit.
+- `docs/release-notes/<version>.md` at the tagged commit, when the release commit carries one (a
+  file, not empty, in UTF-8): the full notes, as written;
+- otherwise the upgrade matrix's `notes` for the version, at the same commit, without the sentence
+  that sends the reader to this page for the full notes.
 
-Both are read from the tagged commit's tree (`git show <sha>:<path>`), never from a branch or the
-working tree, so the page says what the tag holds. A maintenance release's first line (the gate's
+Both are read from the tagged commit's tree (`git cat-file blob <sha>:<path>`), never from a branch
+or the working tree, so the page says what the tag holds. A maintenance release's first line (the gate's
 preamble) comes first, and a link comparing with the previous release last. A release with neither
 file nor notes is still published, with the first line and the link: this never refuses a release.
 """
@@ -20,6 +21,7 @@ import argparse
 import json
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 
@@ -28,6 +30,8 @@ _TAG_RE = re.compile(r"v(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", re.ASCII)
 _SHA_RE = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", re.ASCII)
 _SLUG_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}", re.ASCII)
 NOTES_DIR = "docs/release-notes"
+# The matrix's notes end with this when the release page holds more; on that page it would point at itself.
+SELF_REFERENCE = " The release page on GitHub has the full notes."
 MATRIX = "docs/upgrade-matrix.json"
 
 
@@ -48,7 +52,13 @@ def _at_commit(repository: Path, sha: str, path: str) -> str | None:
         return None
     shown = subprocess.run(["git", "cat-file", "blob", spec], cwd=repository, capture_output=True,
                            timeout=30, check=True)
-    return shown.stdout.decode("utf-8")
+    try:
+        return shown.stdout.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        # Not UTF-8 (a file saved as UTF-16, say): passed over with a warning rather than failing the
+        # release after its image is published.
+        print(f"warning: {path} at {sha} is not UTF-8; it is not used", file=sys.stderr)
+        return None
 
 
 def release_body(repository: Path, *, sha: str, version: str, preamble: str = "",
@@ -72,7 +82,7 @@ def release_body(repository: Path, *, sha: str, version: str, preamble: str = ""
             entry = json.loads(matrix).get("versions", {}).get(version) or {}
             notes = entry.get("notes") if isinstance(entry, dict) else None
             if isinstance(notes, str) and notes.strip():
-                middle, source = notes, "matrix"
+                middle, source = notes.replace(SELF_REFERENCE, ""), "matrix"
     parts = [preamble.strip()] if preamble.strip() else []
     if source != "none":
         parts.append(middle.strip())
