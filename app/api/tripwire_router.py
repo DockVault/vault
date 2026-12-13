@@ -12,6 +12,8 @@ decoys (app/core/tripwire_decoys.py): what each is, and rotating one.
     POST   /detection/decoys/{decoy_id}/rotate
                                              start a decoy's next epoch (the database's row: the others are put in
                                              place by the host); the epoch before stays armed for the grace period
+    GET    /detection/counters               what the leak detector counted since the web server started: what went
+                                             wrong, and what is not read by design
 
 The list is for an administrator or a live auditor, in their own interactive session (an auditor's read is recorded).
 Adding and removing an entry is for an interactive administrator who proves a second factor for
@@ -125,6 +127,27 @@ def remove_expected(entry_id: uuid.UUID, request: Request, current_user: User = 
         raise HTTPException(status_code=404, detail="No entry has that id.")
     db.commit()
     return {"status": "removed", "id": str(entry_id)}
+
+
+# --------------------------------------------------------------------------- what the detector counted
+
+@router.get("/detection/counters")
+def detection_counters(current_user: User = Depends(require_interactive_admin)):
+    """What the leak detector counted in this process since it started, for the Decoys card: what went wrong (fields
+    of a detection refused, outputs that failed, detections that named no detector, the response filter's faults and
+    the reports it dropped, readings of the decoys' epochs that failed) and what is not read by design (responses not
+    read, and read as they passed, by why). The web server is one process, so its counts are the whole web server's;
+    a process that is not the web server (the administration on demand) counts only what passed through it, and
+    answers ``watched`` false with no count rather than a part shown as the whole. The SFTP server keeps its own."""
+    from app.core import response_tripwire, tripwire_heartbeat
+    if not tripwire_heartbeat.beating():
+        return {"watched": False, "went_wrong": {}, "not_read": {}}
+    detections, responses = tripwire.counts(), response_tripwire.counts()
+    return {"watched": True,
+            "went_wrong": {"refused": detections["refused"], "failures": detections["failures"],
+                           "unknown": detections["unknown"], "faults": responses["faults"],
+                           "dropped": responses["dropped"], "refresh_failures": dict(decoys.REFRESH_FAILURES)},
+            "not_read": {"unread": responses["unread"], "streamed": responses["streamed"]}}
 
 
 # --------------------------------------------------------------------------- whether detection runs

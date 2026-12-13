@@ -296,6 +296,13 @@ path that reached anything else would fail rather than print it. A copy of `.env
 keeps in a vault is theirs to download, and the filter does not report it as a leak each time it goes out. Every other
 answer is read, and so are those routes' refusals and errors.
 
+The Decoys card (Settings, Activity and records) shows what the detector counted since the web server last started:
+what went wrong (fields of a detection refused, outputs that failed, the filter's faults, reports dropped while too
+many waited, readings of the decoys that failed) and what is not read by design (the exempt answers above, compressed
+answers, and those read as they passed rather than held). The counts are kept in memory and start again at each
+restart. The web server is a single process, so they are the whole web server's; the SFTP server keeps its own, which
+the card does not show, and the administration served on demand shows none ("Not read here").
+
 ### What it costs
 
 Measured on 0.38.0's image (Alpine 3.24.3, one web process) on a test server with 8 virtual CPUs:

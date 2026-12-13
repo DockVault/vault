@@ -352,6 +352,13 @@ _STAGE_WORDS = {"start": "deciding what to read", "derive": "deriving the decoys
 _last_alert: Dict[str, float] = {}
 
 
+def counts() -> Dict[str, Dict[str, int]]:
+    """A copy of this process's counts, taken under their lock: what went wrong (faults by stage, reports dropped) and
+    what is not read by design (responses not read, and read as they passed, by why)."""
+    with _counts_lock:
+        return {"faults": dict(FAULTS), "dropped": dict(DROPPED), "unread": dict(UNREAD), "streamed": dict(STREAMED)}
+
+
 def _count(counter: Counter, key: str) -> None:
     with _counts_lock:
         counter[key] += 1

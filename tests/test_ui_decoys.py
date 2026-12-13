@@ -44,6 +44,11 @@ def _open(page: Page):
     show_advanced(page, "records")
     expect(page.locator("#decoys-card")).to_be_visible()
     expect(page.locator("#decoys-list tbody tr")).to_have_count(len(DECOY_IDS), timeout=15000)
+    # What the detector counted since the web server started, below the decoys: both groups, read at the web address.
+    counters = page.locator("#decoys-counters")
+    expect(counters).to_contain_text("Since this server started")
+    expect(counters).to_contain_text("What went wrong")
+    expect(counters).to_contain_text("Not read, by design")
 
 
 def _cells(page: Page):

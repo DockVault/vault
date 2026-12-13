@@ -9,13 +9,15 @@
  * the vault puts in place itself can be rotated: a new epoch, with the one before still looked for during the grace
  * period. The server asks for the password every time (apiRequest prompts for it). Below the decoys, the detections
  * marked expected that are in force (GET /detection/expected): what each matches, who added it and when it expires.
+ * Last, what the leak detector counted since the web server started (GET /detection/counters): what went wrong, and
+ * what is not read by design.
  *
  * Uses app.js's helpers (apiRequest, showToast, showConfirm). Builds the card with createElement and textContent.
  */
 (function () {
     'use strict';
 
-    const S = { page: null, busy: false, expected: [] };
+    const S = { page: null, busy: false, expected: [], counters: null };
 
     const STATUS = {
         'not read': 'Written by setup; nothing reads it',
@@ -26,6 +28,29 @@
         'no key': 'No ENCRYPTION_KEY to derive it from',
     };
     const DETECTORS = { response_hit: 'A decoy in a response', decoy_presented: 'A decoy sent in a request' };
+    // What each count is (GET /detection/counters), and the words for the keys it is counted under.
+    const COUNTED = {
+        refused: 'Detection fields refused',
+        failures: 'Detection outputs that failed',
+        unknown: 'Detections that named no detector',
+        faults: 'Faults of the response filter',
+        dropped: 'Reports dropped while too many waited',
+        refresh_failures: 'Readings of the decoys that failed',
+        unread: 'Responses not read',
+        streamed: 'Responses read as they passed, not held',
+    };
+    const COUNTED_KEYS = {
+        failures: { stderr: 'the error output', audit_row: 'the audit log', alert: 'the security alert',
+            signal: 'the live signal', email: 'the email' },
+        faults: { start: 'deciding what to read', derive: "deriving the decoys' values", read: 'reading a response',
+            release: 'letting a held response out', request: 'reading a request', report: 'sending a detection' },
+        dropped: { reports: 'reports', detections: 'detections they held' },
+        unread: { exempt: "exempt (a file's bytes, a rendered preview, an export)", encoded: 'compressed',
+            other: 'something sent after the body', unfinished: 'ended before its body was whole',
+            fault: 'a fault of the filter' },
+        streamed: { stream: 'no length given', over_cap: 'larger than the filter holds',
+            overflow: 'grew past what the filter holds' },
+    };
 
     function el(tag, cls, text) {
         const node = document.createElement(tag);
@@ -112,6 +137,7 @@
             + `looked for at ${S.page.max_armed} epochs at most, so a rotation past that waits for the oldest `
             + 'to end.'));
         renderExpected(box);
+        renderCounters(byId('decoys-expected') || box);
     }
 
     function matchText(match) {
@@ -164,6 +190,51 @@
         box.appendChild(table);
     }
 
+    function counterLine(name, counts) {
+        const words = COUNTED_KEYS[name] || {};
+        const parts = Object.keys(counts).map((k) => `${words[k] || k} ${counts[k]}`);
+        return `${COUNTED[name] || name}: ${parts.join(', ')}`;
+    }
+
+    // What the leak detector counted since the web server started (GET /detection/counters), in a box of its own after
+    // the detections marked expected: what went wrong, and what is not read by design. A process that is not the web
+    // server (the administration on demand) has no count of the web server's to show.
+    function renderCounters(after) {
+        let box = byId('decoys-counters');
+        if (!box) {
+            box = el('div', 'mt-md');
+            box.id = 'decoys-counters';
+            after.after(box);
+        }
+        box.replaceChildren();
+        box.appendChild(el('h4', null, 'Since this server started'));
+        const c = S.counters;
+        if (!c) {
+            box.appendChild(el('p', 'text-secondary', 'The counters could not be read.'));
+            return;
+        }
+        if (!c.watched) {
+            box.appendChild(el('p', 'text-secondary', "Not read here: these are the web server's counts. Open this "
+                + "page at the vault's web address to see them."));
+            return;
+        }
+        [['went_wrong', 'What went wrong', 'Nothing went wrong.'],
+            ['not_read', 'Not read, by design', 'Every response was read whole.']].forEach(([key, title, none]) => {
+            box.appendChild(el('h5', null, title));
+            const group = c[key] || {};
+            const shown = Object.keys(group).filter((name) => Object.keys(group[name] || {}).length);
+            if (!shown.length) {
+                box.appendChild(el('p', 'text-secondary', none));
+                return;
+            }
+            const list = el('ul');
+            shown.forEach((name) => list.appendChild(el('li', null, counterLine(name, group[name]))));
+            box.appendChild(list);
+        });
+        box.appendChild(el('p', 'text-secondary',
+            'Counts of this web server since it last started; the SFTP server keeps its own.'));
+    }
+
     async function rotateDecoy(d) {
         if (S.busy) return;
         const ok = await showConfirm(
@@ -199,6 +270,11 @@
             S.expected = (await apiRequest('/detection/expected', { silent: true })).entries || [];
         } catch (e) {
             S.expected = null;
+        }
+        try {
+            S.counters = await apiRequest('/detection/counters', { silent: true });
+        } catch (e) {
+            S.counters = null;
         }
         render();
     }

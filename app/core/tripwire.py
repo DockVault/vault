@@ -133,6 +133,12 @@ FAILURES: Counter = Counter()
 UNKNOWN: Counter = Counter()
 
 
+def counts() -> Dict[str, Dict[str, int]]:
+    """A copy of this process's counts, taken under their lock: fields refused, outputs failed, unknown detectors."""
+    with _counts_lock:
+        return {"refused": dict(REFUSED), "failures": dict(FAILURES), "unknown": dict(UNKNOWN)}
+
+
 def register(detector: Detector) -> Detector:
     """Make a detector known to emit. A detector registered again replaces the one before (a module imported
     again)."""
