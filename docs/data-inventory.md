@@ -5,7 +5,7 @@ is erased. It is written for the operator of a deployment (in GDPR terms, the co
 a record of processing activities (Art. 30) or a privacy notice (Art. 13 and 14). It describes
 version 0.39.1. An entry marked **New in** a release (0.33.0 to 0.39.1) is what that release started
 storing, and one marked **Changed in** a release is what it changed; each release's list is repeated at
-the end, under a heading such as "What 0.38.1 added".
+the end, under a heading such as "What 0.39.0 added".
 
 DockVault is software you run. Nothing described here leaves your deployment unless you configure it
 to: email goes through the SMTP server you set, the optional update check sends no personal data
