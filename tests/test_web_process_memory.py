@@ -110,9 +110,19 @@ def test_a_web_process_that_ends_is_said(tmp_path):
 
 def test_no_made_up_pid_is_one_a_system_gives():
     """The made-up process table's pids can never be the loop's own, which it leaves out."""
-    import re
+    import ast
     from pathlib import Path
-    text = Path(__file__).read_text(encoding="utf-8")
-    made = re.findall(r"^ +_process\(proc, ([^,]+),", text, re.M)          # the calls, not the definition
-    assert made and all(m.startswith("FAKE + ") for m in made), made
+    tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
+    pids = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "_process":
+            given = [k.value for k in node.keywords if k.arg == "pid"]
+            assert len(node.args) >= 2 or given, ast.unparse(node)       # every call gives a pid
+            pids.append(node.args[1] if len(node.args) >= 2 else given[0])
+
+    def made_up(pid):   # FAKE + <a whole number>, nothing else
+        return (isinstance(pid, ast.BinOp) and isinstance(pid.op, ast.Add)
+                and isinstance(pid.left, ast.Name) and pid.left.id == "FAKE"
+                and isinstance(pid.right, ast.Constant) and type(pid.right.value) is int)
+    assert pids and all(made_up(p) for p in pids), [ast.unparse(p) for p in pids if not made_up(p)]
     assert FAKE > 2 ** 32
