@@ -17,7 +17,8 @@ Licensed under **AGPL-3.0** — self-host it freely.
   text are sealed too. A vault password decides who may open a vault; it does not change how its files are
   encrypted.
 - **Zero-knowledge vaults** (optional) — files are encrypted in the browser, so the server
-  stores ciphertext it cannot decrypt.
+  stores ciphertext it cannot decrypt. The encrypting code is sent by the server; what that means, and how to
+  check it, is in the [hardening guide](docs/guides/hardening.md#what-zero-knowledge-covers-and-what-it-does-not).
 - **Temporary, scoped credentials** — hand out time-limited, least-privilege access to a
   vault or path.
 - **Organizational groups**, role-based access, and an audit log.

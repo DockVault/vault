@@ -16,8 +16,38 @@ recorded and who is told. It cannot protect against whoever runs the server:
   revocation or a record; an edit can change any row, and nothing in the app can show who made it.
 - **The host, its network, its disks and its backups are the operator's.** Disk encryption, patching, SSH access,
   firewalling and backup custody are outside the app.
+- **Zero-knowledge rests on the code the server sends.** See the next section.
 
 Treat `.env` and the backups as the most sensitive things you hold.
+
+### What zero-knowledge covers, and what it does not
+
+A zero-knowledge vault's key is made and kept in your browser, unlocked by your passphrase. Files, their names and
+notes are encrypted in the browser before they leave it, and the server stores only what it cannot decrypt. So a
+copy of the server's disks, database or backups, or a person who reads them, cannot read a zero-knowledge vault,
+and neither can the operator through the app.
+
+It does not cover the code that does the encrypting. Each time you open the vault in a browser, the server sends
+the web code (the pages and their scripts) that asks for your passphrase and encrypts and decrypts your files. A
+server that has been changed, by an attacker or by whoever runs it, or anything placed between you and it, could
+send code that keeps a copy of your passphrase or of the files you open. Your browser cannot tell, on its own,
+that the code it received is not what DockVault released.
+
+Two things help you check:
+
+- **The DockVault Verify browser extension** (Firefox first) compares every page and script a vault you add to it
+  sends with the list of web files DockVault signs for each release, and warns you as soon as anything differs; in
+  Firefox it also holds back a changed file so it does not run. It checks only the addresses you add. It says "Cannot check" when it has no
+  signed list for the release the server runs, which is not a verdict either way.
+- **The pages carry their scripts' hashes.** Every script and stylesheet a page loads from the vault itself has a
+  Subresource Integrity hash, so the browser refuses one whose bytes are not those the page names; the extension
+  checks that the page itself, with those hashes, is the release's.
+
+The other way is the **DockVault desktop app** (in preview): it carries its own web code, installed on your
+computer, instead of taking it from the server each time you open a vault.
+
+Zero-knowledge also does not hide structure: how many vaults, files and folders there are, each file's size (to
+within a fixed overhead) and when it changed stay visible to whoever holds the disks.
 
 ## The checklist
 
