@@ -118,7 +118,12 @@
         box.hidden = false;
     }
 
+    // Each read of the status is numbered; an answer that arrives after a newer read, or after the strip was taken
+    // away (a sign-out, a page that is not this person's), is dropped rather than drawn.
+    let reading = 0;
+
     function clear(box) {
+        reading += 1;
         box.replaceChildren();
         box.removeAttribute('aria-busy');
         box.removeAttribute('data-state');
@@ -129,13 +134,15 @@
         const box = document.getElementById('act-integrity');
         if (!box || typeof apiRequest !== 'function') return;
         hold(box);
+        const mine = ++reading;
         let status;
         try {
             status = await apiRequest('/activity/integrity', { silent: true });
         } catch (err) {
-            clear(box);
+            if (mine === reading) clear(box);
             return;
         }
+        if (mine !== reading) return;
         box.removeAttribute('aria-busy');
         render(box, status);
     }
@@ -146,8 +153,11 @@
             const out = await init.apply(this, arguments);
             const section = document.getElementById('activity-section');
             // A page that is not this person's (a temporary credential, someone who is not an administrator) asks
-            // nothing, the strip's status included.
-            if (section && section.classList.contains('active') && !section.classList.contains('is-blocked')) load();
+            // nothing, the strip's status included. Nor does an auditor's: the status is an administrator's
+            // (app/api/audit_integrity_router.py), so the strip would show its loading line and go again.
+            const user = typeof currentUser !== 'undefined' ? currentUser : null;
+            if (section && section.classList.contains('active') && !section.classList.contains('is-blocked')
+                && user && user.role === 'admin') load();
             else {
                 const box = document.getElementById('act-integrity');
                 if (box) clear(box);

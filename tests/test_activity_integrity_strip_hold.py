@@ -1,6 +1,7 @@
 """The Activity page's integrity strip holds the room of its line while its status is read (static/js/audit-integrity.js,
 hold), so the list below does not move down when the status arrives, and takes it away again when the status cannot
-be read. Run under Node on the shipped script; tests/test_ui_activity_integrity_strip.py measures it in a browser,
+be read. An auditor, who reads Activity but not the status, is not shown the line, and an answer that arrives
+after a sign-out or a newer read is not drawn. Run under Node on the shipped script; tests/test_ui_activity_integrity_strip.py measures it in a browser,
 in both skins."""
 import json
 import os
@@ -21,8 +22,9 @@ const { document } = dom.install();
 const section = document.createElement('section'); section.id = 'activity-section';
 section.classList.add('active'); document.body.appendChild(section);
 const box = document.createElement('div'); box.id = 'act-integrity'; box.hidden = true; section.appendChild(box);
-let answer;
-global.apiRequest = (path) => new Promise((resolve, reject) => { answer = { path, resolve, reject }; });
+let answer, asked = 0;
+global.currentUser = { role: 'admin' };
+global.apiRequest = (path) => new Promise((resolve, reject) => { asked += 1; answer = { path, resolve, reject }; });
 window.initActivity = async () => 'listed';
 window.resetActivity = () => 'reset';
 require('./static/js/audit-integrity.js');
@@ -44,10 +46,31 @@ const seen = {};
     await window.initActivity();
     window.resetActivity();
     seen.reset = look();
-    section.classList.add('is-blocked');
-    answer = null;
+    // An answer that arrives after a sign-out is not drawn on the page that follows.
     await window.initActivity();
-    seen.blocked = Object.assign(look(), { asked: answer !== null });
+    const late = answer;
+    window.resetActivity();
+    late.resolve({ head: 'dvchain1:2:cd', failures: [], warnings: [], stopped: null });
+    await tick();
+    seen.afterReset = look();
+    // Nor one that a newer read overtook: the strip waits for the newer one.
+    await window.initActivity();
+    const older = answer;
+    await window.initActivity();
+    older.resolve({ head: 'dvchain1:3:ef', failures: [], warnings: [], stopped: null });
+    await tick();
+    seen.overtaken = look();
+    window.resetActivity();
+    // An auditor reads Activity, but the status is an administrator's: nothing is asked and no line is shown.
+    global.currentUser = { role: 'user' };
+    let before = asked;
+    await window.initActivity();
+    seen.auditor = Object.assign(look(), { asked: asked !== before });
+    global.currentUser = { role: 'admin' };
+    section.classList.add('is-blocked');
+    before = asked;
+    await window.initActivity();
+    seen.blocked = Object.assign(look(), { asked: asked !== before });
     console.log(JSON.stringify(seen));
 })().catch((e) => { console.error(e); process.exit(1); });
 """
@@ -68,5 +91,6 @@ def test_the_strip_holds_its_line_while_read_and_goes_when_the_status_cannot_be_
     assert (drawn["hidden"], drawn["state"], drawn["busy"], drawn["hold"]) == (False, "clean", None, []), drawn
     assert drawn["text"].startswith("The audit log is sealed"), drawn
     gone = {"hidden": True, "state": None, "busy": None, "text": "", "hold": []}
-    assert seen["failed"] == gone and seen["reset"] == gone, seen
-    assert seen["blocked"] == dict(gone, asked=False), seen
+    assert seen["failed"] == gone and seen["reset"] == gone and seen["afterReset"] == gone, seen
+    assert seen["overtaken"] == held, seen
+    assert seen["auditor"] == dict(gone, asked=False) and seen["blocked"] == dict(gone, asked=False), seen
