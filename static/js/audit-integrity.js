@@ -102,14 +102,42 @@
         box.hidden = false;
     }
 
+    // While the status is read, the strip holds the room of its one line (the words, and a Copy button's height
+    // kept invisible), so the list below it does not move down when the status arrives. A status that cannot be
+    // read takes the strip away again.
+    function hold(box) {
+        box.replaceChildren();
+        box.dataset.state = 'loading';
+        box.setAttribute('aria-busy', 'true');
+        const line = el('div', 'act-integrity-line');
+        line.appendChild(el('span', 'text-secondary', 'Reading the audit log’s integrity…'));
+        const room = el('span', 'btn btn-outline btn-sm act-integrity-hold', 'Copy');
+        room.setAttribute('aria-hidden', 'true');
+        line.appendChild(room);
+        box.appendChild(line);
+        box.hidden = false;
+    }
+
+    function clear(box) {
+        box.replaceChildren();
+        box.removeAttribute('aria-busy');
+        box.removeAttribute('data-state');
+        box.hidden = true;
+    }
+
     async function load() {
         const box = document.getElementById('act-integrity');
         if (!box || typeof apiRequest !== 'function') return;
+        hold(box);
+        let status;
         try {
-            render(box, await apiRequest('/activity/integrity', { silent: true }));
+            status = await apiRequest('/activity/integrity', { silent: true });
         } catch (err) {
-            box.hidden = true;
+            clear(box);
+            return;
         }
+        box.removeAttribute('aria-busy');
+        render(box, status);
     }
 
     const init = window.initActivity;
@@ -122,7 +150,7 @@
             if (section && section.classList.contains('active') && !section.classList.contains('is-blocked')) load();
             else {
                 const box = document.getElementById('act-integrity');
-                if (box) { box.replaceChildren(); box.hidden = true; }
+                if (box) clear(box);
             }
             return out;
         };
@@ -131,7 +159,7 @@
     if (typeof reset === 'function') {
         window.resetActivity = function () {
             const box = document.getElementById('act-integrity');
-            if (box) { box.replaceChildren(); box.hidden = true; }
+            if (box) clear(box);
             return reset.apply(this, arguments);
         };
     }

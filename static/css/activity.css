@@ -104,6 +104,8 @@
 .act-integrity-more > summary { cursor: pointer; }
 .act-integrity-more[open] { flex-basis: 100%; }
 .act-integrity-full { overflow-wrap: anywhere; word-break: break-all; }
+/* While the status is read: the room of a Copy button, not shown, so the held line is as tall as the drawn one. */
+.act-integrity-hold { visibility: hidden; pointer-events: none; }
 .act-integrity-failure { color: var(--danger, #c0392b); }
 .act-integrity-warning { color: var(--warning, #d68910); }
 /* What the list and the band say of archived days (static/js/activity-archive.js). */
