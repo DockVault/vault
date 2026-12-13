@@ -961,13 +961,148 @@ def test_the_moving_tags_come_from_the_gate_just_before_authentication():
     assert r"^(latest|v[0-9]+\.[0-9]+)$" in push
 
 
-def test_github_is_told_which_release_is_latest_and_what_to_compare_against():
-    release = _step_text(_job("publish"), "Create GitHub Release")
+def test_github_is_told_which_release_is_latest_and_given_the_releases_own_text():
+    publish = _job("publish")
+    release = _step_text(publish, "Create GitHub Release")
+    text = _step_text(publish, "Write the release text")
 
-    assert "generate_release_notes: true" in release
     assert "make_latest: ${{ steps.auth_gate.outputs.make_latest }}" in release
-    assert "previous_tag: ${{ steps.auth_gate.outputs.previous_tag }}" in release
-    assert "body: ${{ steps.auth_gate.outputs.notes_preamble }}" in release
+    # The text written from the tagged commit, not GitHub's generated list of commits.
+    assert "generate_release_notes: false" in release and "generate_release_notes: true" not in release
+    assert "body_path: ${{ runner.temp }}/release-body.md" in release
+    assert "body:" not in release and "previous_tag:" not in release
+    assert publish.index("- name: Write the release text") < publish.index("- name: Create GitHub Release")
+    assert publish.index("id: auth_gate") < publish.index("- name: Write the release text")
+    # From the gate's last run (the version, the first line, the comparison base) and the validated commit.
+    for line in ("RELEASE_SHA: ${{ needs.validate.outputs.sha }}",
+                 "RELEASE_VERSION: ${{ steps.auth_gate.outputs.version }}",
+                 "NOTES_PREAMBLE: ${{ steps.auth_gate.outputs.notes_preamble }}",
+                 "PREVIOUS_TAG: ${{ steps.auth_gate.outputs.previous_tag }}",
+                 "python3 .github/scripts/release_notes.py", '--sha "$RELEASE_SHA"',
+                 '--version "$RELEASE_VERSION"', '--preamble "$NOTES_PREAMBLE"',
+                 '--previous-tag "$PREVIOUS_TAG"', '--repository-slug "$GITHUB_REPOSITORY"',
+                 '--out "$RUNNER_TEMP/release-body.md"'):
+        assert line in text, line
+    # The values reach the script through the environment, never pasted into the shell.
+    assert "${{" not in text.split("run: |", 1)[1]
+
+
+# --------------------------------------------------------------------------- the release's text
+
+_NOTES_SPEC = importlib.util.spec_from_file_location(
+    "release_notes", _ROOT / ".github" / "scripts" / "release_notes.py")
+_NOTES = importlib.util.module_from_spec(_NOTES_SPEC)
+_NOTES_SPEC.loader.exec_module(_NOTES)
+_FULL = "## DockVault vault 0.8.0\n\n**Upgrade from 0.7.0.** The full notes, as written.\n"
+
+
+def _with_notes_file(history: _History, version: str, text: str) -> None:
+    """Add docs/release-notes/<version>.md to the release commit about to be made (left staged)."""
+    folder = history.path / "docs" / "release-notes"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"{version}.md").write_text(text, encoding="utf-8", newline="\n")
+    _git(history.path, "add", f"docs/release-notes/{version}.md")
+
+
+def _body(history: _History, version: str, **kwargs):
+    sha = _git(history.path, "rev-parse", f"v{version}^{{commit}}")
+    return _NOTES.release_body(history.path, sha=sha, version=version, repository_slug="DockVault/vault",
+                               **kwargs)
+
+
+def test_the_release_text_is_the_notes_file_at_the_tagged_commit(tmp_path):
+    history = _History(tmp_path / "repo")
+    history.commit("0.7.0")
+    _with_notes_file(history, "0.8.0", _FULL)
+    history.commit("0.8.0")
+    body, source = _body(history, "0.8.0", previous_tag="v0.7.0")
+    assert source == "file"
+    assert body == (_FULL.strip() + "\n\n**Full changelog**: "
+                    "https://github.com/DockVault/vault/compare/v0.7.0...v0.8.0\n")
+    assert "release 0.8.0" not in body          # the matrix's notes are not added beside the file
+
+
+def test_without_a_notes_file_the_text_is_the_matrix_notes_at_the_tagged_commit(tmp_path):
+    history = _History(tmp_path / "repo")
+    history.commit("0.7.0")
+    history.commit("0.8.0")
+    body, source = _body(history, "0.8.0", previous_tag="v0.7.0")
+    assert source == "matrix"
+    assert body == ("release 0.8.0\n\n**Full changelog**: "
+                    "https://github.com/DockVault/vault/compare/v0.7.0...v0.8.0\n")
+    # A first release has nothing to compare with: no link.
+    first, _ = _body(history, "0.7.0")
+    assert first == "release 0.7.0\n"
+
+
+def test_a_maintenance_release_keeps_its_first_line_before_the_text(tmp_path):
+    history = _History(tmp_path / "repo")
+    history.commit("0.1.0")
+    history.commit("0.2.0")
+    history.branch_line("0.1", "0.1.0")
+    _git(history.path, "checkout", "-q", "release/0.1")
+    _with_notes_file(history, "0.1.1", "The fix, in full.\n")
+    history.commit("0.1.1", branch="release/0.1")
+    history.push()
+    metadata = history.gate("0.1.1")
+    assert metadata.notes_preamble.startswith("Maintenance release of the 0.1 line.")
+    body, source = _body(history, "0.1.1", preamble=metadata.notes_preamble, previous_tag=metadata.previous_tag)
+    assert source == "file"
+    assert body == (metadata.notes_preamble + "\n\nThe fix, in full.\n\n**Full changelog**: "
+                    f"https://github.com/DockVault/vault/compare/{metadata.previous_tag}...v0.1.1\n")
+
+
+def test_the_text_is_read_from_the_tagged_tree_never_from_a_branch_or_the_working_tree(tmp_path):
+    history = _History(tmp_path / "repo")
+    history.commit("0.7.0")
+    history.commit("0.8.0")
+    # After the tag, main gains a notes file for 0.8.0 and the working tree another: neither is the tag's.
+    _with_notes_file(history, "0.8.0", "Written after the tag, on main.\n")
+    _git(history.path, "commit", "-q", "-m", "notes after the tag")
+    (history.path / "docs" / "release-notes" / "0.8.0.md").write_text("Only in the working tree.\n",
+                                                                      encoding="utf-8")
+    body, source = _body(history, "0.8.0")
+    assert (body, source) == ("release 0.8.0\n", "matrix")
+    # A directory where the file would be is not a file.
+    history.commit("0.9.0", tag=False)
+    _git(history.path, "rm", "-q", "-r", "-f", "docs/release-notes")
+    (history.path / "docs" / "release-notes" / "0.9.0.md").mkdir(parents=True)
+    (history.path / "docs" / "release-notes" / "0.9.0.md" / "x").write_text("x", encoding="utf-8")
+    _git(history.path, "add", "docs/release-notes")
+    _git(history.path, "commit", "-q", "-m", "a directory")
+    history.tag("0.9.0")
+    assert _body(history, "0.9.0")[1] == "matrix"
+
+
+def test_a_release_with_no_text_anywhere_is_still_published_with_what_there_is(tmp_path):
+    history = _History(tmp_path / "repo")
+    history.commit("0.7.0")
+    matrix = _matrix({"0.7.0": "2026-01-01", "0.8.0": "2026-01-02"})
+    del matrix["versions"]["0.8.0"]["notes"]
+    history.commit("0.8.0", matrix=matrix)
+    assert _body(history, "0.8.0", previous_tag="v0.7.0") == (
+        "**Full changelog**: https://github.com/DockVault/vault/compare/v0.7.0...v0.8.0\n", "none")
+    assert _body(history, "0.8.0") == ("DockVault vault 0.8.0.\n", "none")
+
+
+@pytest.mark.parametrize("bad", [{"sha": "HEAD"}, {"version": "0.8"}, {"previous_tag": "main"},
+                                 {"repository_slug": "a/b;c"}])
+def test_the_script_takes_only_well_formed_values(tmp_path, bad):
+    args = {"sha": "0" * 40, "version": "0.8.0", "previous_tag": "", "repository_slug": "DockVault/vault", **bad}
+    with pytest.raises(_NOTES.ReleaseNotesError):
+        _NOTES.release_body(tmp_path, **args)
+
+
+def test_the_script_writes_the_text_where_the_workflow_reads_it(tmp_path):
+    history = _History(tmp_path / "repo")
+    history.commit("0.7.0")
+    history.commit("0.8.0")
+    sha = _git(history.path, "rev-parse", "v0.8.0^{commit}")
+    out = tmp_path / "release-body.md"
+    assert _NOTES.main(["--repository", str(history.path), "--sha", sha, "--version", "0.8.0",
+                        "--previous-tag", "v0.7.0", "--repository-slug", "DockVault/vault",
+                        "--out", str(out)]) == 0
+    assert out.read_bytes().startswith(b"release 0.8.0\n\n**Full changelog**: ")
 
 
 # The publish step's moving-tag checks are shell, and a pin on their text cannot tell a working
