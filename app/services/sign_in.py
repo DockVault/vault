@@ -88,6 +88,22 @@ def provider_busy() -> HTTPException:
                          headers={"Retry-After": str(sign_in_lockout.BUSY_RETRY_SECONDS)})
 EXPIRED = "This login attempt has expired; start again."
 
+# What the administration on demand answers an account that cannot give it its password and a code of the vault's
+# own (app/core/admin_run.py code_always_asked; finish).
+ADMINISTRATION_NO_PASSWORD = (
+    "The administration asks for your password and a code from your authenticator app, and this account has no "
+    "password of its own. Set one at the web address first, then sign in here.")
+ADMINISTRATION_PASSKEY_ONLY = (
+    "The administration asks for a code from your authenticator app. This account's only second factor is a passkey, "
+    "which works only at the web address. Add an authenticator app under Your account there, then sign in here.")
+ADMINISTRATION_PASSKEY_ROLE = (
+    "Your role must hold a passkey, and one can be made only at the web address. Make it there, then sign in here.")
+ADMINISTRATION_OTHER_FACTOR = (
+    "The administration asks for a code from an authenticator app, and this account's second factor is of another "
+    "kind. The server's operator can reset it on the host (reset-second-factor); then sign in here and set up an "
+    "authenticator app.")
+ADMINISTRATION_PASSKEY_SET_UP = "A passkey is added at the web address; set up an authenticator app here."
+
 # The order of the locks.
 #
 # A sign-in, and a change to how an account signs in, take these in this order, and never one of them after one
@@ -210,7 +226,7 @@ class ProviderOnly(HTTPException):
 def second_factor_due(user, methods: Iterable[str], *, factor_in_effect: bool, enrollment_pending: bool,
                       passwordless_allowed: bool = False, user_verified: bool = False,
                       provider_mfa_trusted: bool = False, provider_id: Optional[str] = None,
-                      is_temporary: bool = False) -> str:
+                      is_temporary: bool = False, codes_only: bool = False) -> str:
     """What follows the proofs in ``methods``: DONE, STAGE_PASSWORD, STAGE_SECOND_FACTOR or ENROLL.
 
     ``factor_in_effect`` and ``enrollment_pending`` are the account's second-factor state as the password
@@ -231,6 +247,12 @@ def second_factor_due(user, methods: Iterable[str], *, factor_in_effect: bool, e
       provider MFA: done;
     * the password alone: the vault's rule, as today: nothing when no factor is in effect, enrollment
       when one is required but not set up, else the second factor.
+
+    With ``codes_only`` (the administration on demand: app/core/admin_run.py code_always_asked), after the temporary
+    credential's row and the first proof's: no password among the proofs, the password, for every account; the
+    password and a code of the vault's own (an authenticator's or a recovery code), done; otherwise enrollment when
+    ``enrollment_pending``, else the second factor. A passkey and a provider's trusted MFA count for nothing there,
+    and ``factor_in_effect`` is not read: the code is always asked.
     """
     methods = set(methods)
     if is_temporary:
@@ -239,6 +261,12 @@ def second_factor_due(user, methods: Iterable[str], *, factor_in_effect: bool, e
     has_passkey = bool(methods & PASSKEYS)
     if not (has_password or has_passkey or provider_id):
         raise NoFirstProof("a sign-in needs a first proof: the password, a passkey or an identity provider")
+    if codes_only:
+        if not has_password:
+            return STAGE_PASSWORD
+        if methods & CODES:
+            return DONE
+        return ENROLL if enrollment_pending else STAGE_SECOND_FACTOR
     if not has_password:
         if holds_admin_role(user):
             return STAGE_PASSWORD
@@ -959,12 +987,21 @@ def finish(db, result: SignInResult):
             # (it serves after the provider's sign-in, as the authenticator's code does: refuse_without_the_provider).
             enrollment_methods.append("passkey")
             passkey_required = False
+        from app.core import admin_run
+        codes_only = admin_run.code_always_asked()
+        if codes_only:
+            # The administration on demand: the password and a code of the vault's own, whatever the settings said
+            # above. An account that holds no authenticator sets one up after its password; one that cannot give
+            # both is refused here, told what to do.
+            in_effect, own_factor_first, passkey_required = True, True, None
+            enrollment_pending = administration_owes_a_set_up(db, user, passkey)
+            enrollment_methods = list(ENROLLMENT_METHODS)
         # An account with no factor sets its first one up on the proof Your account asks for the same act. Where the
         # sign-in came through a provider and the account has a password it can type, that password comes first: the
         # authenticator's enrollment asks for it, and after the round trip to the provider the page holds none to
         # send. An account with no password it can type goes on: the provider's sign-in is its proof
-        # (provider_proves_an_enrollment).
-        password_first = enrollment_pending and password_owed_before_an_enrollment(
+        # (provider_proves_an_enrollment). On the administration the table asks for the password first itself.
+        password_first = not codes_only and enrollment_pending and password_owed_before_an_enrollment(
             user, result.methods, result.provider_id)
         try:
             stage = second_factor_due(user, result.methods, factor_in_effect=bool(in_effect),
@@ -972,7 +1009,7 @@ def finish(db, result: SignInResult):
                                       passwordless_allowed=result.passwordless_allowed,
                                       user_verified=result.user_verified,
                                       provider_mfa_trusted=result.provider_mfa_trusted and not own_factor_first,
-                                      provider_id=result.provider_id)
+                                      provider_id=result.provider_id, codes_only=codes_only)
         except NoFirstProof:
             raise HTTPException(status_code=401, detail="This sign-in cannot be completed; start again.")
         if passkey.overdue and stage == DONE and not (set(result.methods) & PASSKEYS):
@@ -1007,6 +1044,27 @@ def finish(db, result: SignInResult):
         return begin_pending(db, result, STAGE_SECOND_FACTOR, enrollment_required=True,
                              enrollment_methods=enrollment_methods, passkey_required=passkey_required)
     return begin_pending(db, result, stage)
+
+
+def administration_owes_a_set_up(db, user, passkey) -> bool:
+    """On the administration on demand, whether ``user`` sets an authenticator up at this sign-in (it holds none), once
+    it is known it can give the password and a code there. Refused (403), with what to do, when it cannot: it has no
+    password it can type; its only second factor is a passkey, which serves only at the web address (setting an
+    authenticator up after the password alone would ask less than its passkey does there); its role must hold a
+    passkey and its time to make one is over (one is made only at the web address); its second factor is of another
+    kind than an authenticator app (its set-up is refused while it stands: the host's reset-second-factor clears it).
+    ``passkey`` is the account's passkey requirement as finish read it."""
+    from app.core.active_factors import active_factors
+    if not has_a_password_it_can_type(user):
+        raise HTTPException(status_code=403, detail=ADMINISTRATION_NO_PASSWORD)
+    factors = active_factors(db, user.id)
+    if not factors.code and factors.passkeys > 0:
+        raise HTTPException(status_code=403, detail=ADMINISTRATION_PASSKEY_ONLY)
+    if passkey.overdue:
+        raise HTTPException(status_code=403, detail=ADMINISTRATION_PASSKEY_ROLE)
+    if factors.code and factors.code_method != TOTP:
+        raise HTTPException(status_code=403, detail=ADMINISTRATION_OTHER_FACTOR)
+    return not factors.code
 
 
 def holds_a_factor(db, user) -> bool:
@@ -1069,6 +1127,20 @@ def refuse_enrollment_before_the_accounts_factor(db, user, pending) -> None:
         raise HTTPException(status_code=401, detail="Confirm your second factor first; start the sign-in again.")
     if password_owed_before_an_enrollment(user, methods, provider_of(pending)):
         raise HTTPException(status_code=401, detail="Enter your password first; start the sign-in again.")
+
+
+def refuse_a_passkey_at_the_administrations_hold(pending) -> None:
+    """On the administration on demand a held sign-in sets up an authenticator app, never a passkey: the code is
+    asked there whatever the account holds, so a key stored at the hold would not finish the sign-in, and would
+    stay. The account would then hold a passkey alone, which the administration refuses, until its owner added an
+    authenticator at the web address. Refused (409) before anything is stored or counted, and the hold stands for
+    the authenticator. A session there is the account's own, given with a code: a passkey it adds stands beside that
+    code, as at the web address."""
+    if pending is None:
+        return
+    from app.core import admin_run
+    if admin_run.code_always_asked():
+        raise HTTPException(status_code=409, detail=ADMINISTRATION_PASSKEY_SET_UP)
 
 
 def refuse_unless_the_account_may_sign_in(db, user, client_ip: Optional[str]) -> None:

@@ -207,6 +207,14 @@ def signs_in_managers_only() -> bool:
     return binds_tokens()
 
 
+def code_always_asked() -> bool:
+    """On the administration on demand, every account that may sign in gives its password and then a code of the
+    vault's own (an authenticator app's, or a recovery code), whatever the sign-in settings say: the login switch,
+    the policy, a provider's trusted MFA. A passkey does not stand in for the code there. The rule is the code's: no
+    setting turns it off (app/services/sign_in.py finish and second_factor_due)."""
+    return signs_in_managers_only()
+
+
 def may_sign_in(db, user) -> bool:
     """Whether ``user`` may sign in here: anywhere but the administration on demand, yes; there, an administrator, the
     holder of a management grant (to view or to manage users) by their standing, an auditor whose right is in force

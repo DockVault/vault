@@ -578,10 +578,12 @@ class ApiClient:
 
     def administration(self):
         """This client at the administration's address: signed in there with its own credentials on the first
-        request that needs it, or not signed in, carrying the token it carries, if it has no credentials. None when
-        the administration refuses its sign-in (a person who administers nothing) or asks for a second factor
-        (the client holds none): its requests then stay at the web address, which answers them as it answers
-        anyone there."""
+        request that needs it, or not signed in, carrying the token it carries, if it has no credentials. The
+        administration asks every sign-in for the password and a code: an account that holds an authenticator gives
+        one of its recovery codes, and one that holds none sets one up there (_AdministrationClient.sign_in). None
+        when the administration refuses its sign-in (a person who administers nothing) or asks for a code the
+        client cannot give (an authenticator whose codes it does not hold): its requests then stay at the web
+        address, which answers them as it answers anyone there."""
         if self._administration is None:
             side = _AdministrationClient(self, renew_before_expiry=self._renew_before_expiry)
             held = self._second_factor
@@ -2198,8 +2200,12 @@ class _AdministrationClient(ApiClient):
 
     def sign_in(self, username, password, recovery_codes=None) -> bool:
         """Sign in here as ``username``; where a second factor is asked for, with the next of ``recovery_codes``
-        (spent; replaced first when few are left: ApiClient.a_code_of_the_suites_own). False when the sign-in is
-        refused (401 or 403), or a second factor is asked for and there is no code to give."""
+        (spent; replaced first when few are left: ApiClient.a_code_of_the_suites_own). An account that holds no
+        authenticator is asked to set one up after its password: it does, as its owner would, and finishes the
+        sign-in with it; signed in, it turns that authenticator off again (_turn_the_set_up_off), so the account
+        holds none at the web address, as before, nor at its next sign-in here, which sets one up again. False
+        when the sign-in is refused (401 or 403), or a second factor is asked for and there is no code to give, or
+        a step of the set-up is refused."""
         def asked():
             return self.session.post(f"{self.base_url}/auth/login", json={"username": username, "password": password},
                                      timeout=15)
@@ -2215,7 +2221,13 @@ class _AdministrationClient(ApiClient):
             return False
         r.raise_for_status()
         body = r.json()
-        if body.get("second_factor_required"):
+        set_up = None
+        if body.get("second_factor_required") and body.get("enrollment_required"):
+            set_up = self._set_up_at_the_held_sign_in(password, body)
+            if set_up is None:
+                return False
+            body, set_up = set_up
+        elif body.get("second_factor_required"):
             if not recovery_codes:
                 return False
             r = self.session.post(f"{self.base_url}/auth/second-factor/verify", timeout=15,
@@ -2229,7 +2241,50 @@ class _AdministrationClient(ApiClient):
         self._credentials = (username, password)
         self._run_signed_in = _ADMINISTRATION_RUNS["opened"]
         self.session.headers.update({"Authorization": f"Bearer {self.token}"})
+        if set_up is not None:
+            self._turn_the_set_up_off(username, password, set_up)
         return True
+
+    def _set_up_at_the_held_sign_in(self, password, held):
+        """The authenticator's set-up the administration asks of an account that holds none, at the sign-in
+        ``held`` (its answer to the password): the set-up's three requests, as the page sends them. The answer that
+        finishes the sign-in and the set-up's recovery codes, or None when a step is refused."""
+        from _sf_helpers import totp
+        bearer = {"Authorization": f"Bearer {held['pre_auth_token']}"}
+        started = self.session.post(f"{self.base_url}/users/me/second-factor/totp/enroll", headers=bearer,
+                                    json={"current_password": password}, timeout=15)
+        if started.status_code != 200:
+            return None
+        confirmed = self.session.post(f"{self.base_url}/users/me/second-factor/totp/confirm", headers=bearer,
+                                      json={"code": totp(started.json()["secret"])}, timeout=15)
+        if confirmed.status_code != 200:
+            return None
+        done = self.session.post(f"{self.base_url}/users/me/second-factor/recovery/acknowledge", headers=bearer,
+                                 timeout=15)
+        if done.status_code != 200 or not done.json().get("access_token"):
+            return None
+        return done.json(), list(confirmed.json().get("recovery_codes") or [])
+
+    def _turn_the_set_up_off(self, username, password, codes):
+        """Turn off the authenticator this sign-in set up (its step-up answered with one of its ``codes``), so the
+        account holds none again, as before the sign-in: the web address then signs it in with its password alone,
+        as the tests expect, and the next run finds it as this one did. The session made here stands: its sign-in
+        gave a code. Where it cannot be turned off, the account keeps it, and its owner holds its codes for its
+        next sign-in here."""
+        if self.user is None:
+            me = self.session.get(f"{self.base_url}/users/me", timeout=15)
+            self.user = me.json() if me.status_code == 200 else None
+        user_id = (self.user or {}).get("id")
+        before = step_up_entries(user_id)
+        step = self.session.post(f"{self.base_url}/auth/second-factor/step-up", timeout=15, json={
+            "action": "account.second_factor", "method": "recovery", "code": codes.pop(0)})
+        if step.status_code == 200:
+            give_back_a_step_up(user_id, before)
+            off = self.session.delete(f"{self.base_url}/users/me/second-factor", timeout=15,
+                                      headers={"X-Second-Factor": step.json().get("receipt") or ""})
+            if off.status_code == 200:
+                return
+        self.owner._second_factor = (username, password, codes)
 
     def create_user(self, *args, **kwargs):
         return self.owner.create_user(*args, **kwargs)

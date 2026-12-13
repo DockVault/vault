@@ -333,7 +333,24 @@ class Stack:
             return None, repr(exc)
 
     def sign_in(self, port, extra=None):
+        """A token for the first administrator at the administration's ``port``. The password alone signs no one in
+        there: the sign-in is held, with no token, for the set-up of an authenticator app (the administrator holds
+        none on this stack), which finishes it, as the page does. Every request carries ``extra``."""
+        from _sf_helpers import totp
         status, body = self.ask(port, "POST", "/auth/login", {"username": "admin", "password": self.admin_password},
+                                extra=extra)
+        assert status == 200, (status, body)
+        held = json.loads(body)
+        assert held["access_token"] is None and held["second_factor_required"] is True, held
+        assert held["enrollment_required"] is True and held["enrollment_methods"] == ["totp"], held
+        pending = held["pre_auth_token"]
+        status, body = self.ask(port, "POST", "/users/me/second-factor/totp/enroll",
+                                {"current_password": self.admin_password}, token=pending, extra=extra)
+        assert status == 200, (status, body)
+        status, body = self.ask(port, "POST", "/users/me/second-factor/totp/confirm",
+                                {"code": totp(json.loads(body)["secret"])}, token=pending, extra=extra)
+        assert status == 200, (status, body)
+        status, body = self.ask(port, "POST", "/users/me/second-factor/recovery/acknowledge", token=pending,
                                 extra=extra)
         assert status == 200, (status, body)
         return json.loads(body)["access_token"]
@@ -626,7 +643,8 @@ def test_a_stop_lets_a_request_in_flight_finish(off):
                 raise
     head, _, rest = reply.partition(b"\r\n\r\n")
     assert head.startswith(b"HTTP/1.1 200"), reply[:300]
-    assert b"access_token" in rest, rest[:300]
+    # The sign-in's answer, held for its second step: the password alone signs no one in there.
+    assert b'"second_factor_required":true' in rest and b'"access_token":null' in rest, rest[:300]
     said = [line for line in out.decode("utf-8", "replace").splitlines() if line.startswith("{")]
     assert stopper.returncode == 0 and said and json.loads(said[-1]).get("ok") is True, (out[-300:], err[-300:])
     stack.wait_off()

@@ -9498,7 +9498,13 @@ def _login_second_factor_in_effect(db, user) -> bool:
     One exception: after an administrator reset the account's second factor, the next sign-in takes
     the user through setting it up again whatever the switch or the policy says. They sign in with their
     own password and enroll a factor of their own; nobody else chose it. The same holds for an account whose
-    only factor can no longer be used (_second_factor_to_set_up_again)."""
+    only factor can no longer be used (_second_factor_to_set_up_again).
+
+    On the administration on demand the factor is always presented, and the switch is never read there
+    (app/core/admin_run.py code_always_asked)."""
+    from app.core import admin_run
+    if admin_run.code_always_asked():
+        return True
     if _second_factor_to_set_up_again(db, user):
         return True
     login_otp, _ = _sf_action_toggles(db, "login")
@@ -9509,8 +9515,12 @@ def _login_second_factor_in_effect(db, user) -> bool:
 
 def _sf_login_methods(db, user) -> list:
     """The second factors the sign-in's second step offers: the account's code and a recovery code in its
-    place, and a passkey when the account holds one."""
+    place, and a passkey when the account holds one. On the administration on demand, an authenticator's code and
+    a recovery code, always, and nothing else (app/core/admin_run.py code_always_asked)."""
+    from app.core import admin_run
     from app.core.active_factors import active_factors
+    if admin_run.code_always_asked():
+        return [sign_in.TOTP, sign_in.RECOVERY]
     factors = active_factors(db, user.id)
     methods = [factors.code_method, "recovery"] if factors.code else []
     if factors.passkeys > 0:
@@ -13443,6 +13453,7 @@ async def passkey_register_options(
     from app.services import webauthn_service as ws
     current_user, pending = principal
     _passkey_refuse_temp(current_user)
+    sign_in.refuse_a_passkey_at_the_administrations_hold(pending)
     if not _passkeys_enabled(db):
         raise HTTPException(status_code=409, detail="Passkeys are turned off on this deployment.")
     user = db.query(User).filter(User.id == current_user.id).first()
@@ -13515,6 +13526,7 @@ async def passkey_register_verify(
     from app.services import webauthn_service as ws
     current_user, pending = principal
     _passkey_refuse_temp(current_user)
+    sign_in.refuse_a_passkey_at_the_administrations_hold(pending)
     if not _passkeys_enabled(db):
         raise HTTPException(status_code=409, detail="Passkeys are turned off on this deployment.")
     user = db.query(User).filter(User.id == current_user.id).first()
@@ -30035,7 +30047,8 @@ def _renewal_terms(db, user, old: dict, now: datetime = None):
     at sign-in is refused when its token shows none (in amr, or by mfa_at: two kinds of factor were present,
     as when an identity provider's own second factor is trusted). The new token's life is the session
     timeout, cut at the limit. Raises HTTPException(403) with the sentence to show when the renewal is refused; nothing
-    has changed by then."""
+    has changed by then. On the administration on demand only a code of the vault's own shows the factor (an
+    authenticator's or a recovery code in amr): a passkey, or mfa_at, does not count there."""
     now = now or datetime.now(timezone.utc)
     try:
         auth_time = int(old.get("auth_time") or old.get("iat"))
@@ -30045,12 +30058,16 @@ def _renewal_terms(db, user, old: dict, now: datetime = None):
     if now >= limit_end - timedelta(seconds=5):
         raise HTTPException(status_code=403, detail=(
             "You have been signed in for as long as this vault allows at a stretch; sign in again."))
-    shown = _amr_has_second_factor(old.get("amr")) or bool(old.get("mfa_at"))
+    from app.core import admin_run
+    if admin_run.code_always_asked():
+        amr = old.get("amr")
+        shown = isinstance(amr, (list, tuple)) and any(str(m) in sign_in.CODES for m in amr)
+    else:
+        shown = _amr_has_second_factor(old.get("amr")) or bool(old.get("mfa_at"))
     if _login_second_factor_in_effect(db, user) and not shown:
         raise HTTPException(status_code=403, detail="Signing in now needs your second factor; sign in again.")
     timeout = timedelta(minutes=_setting_int(db, "session_timeout", settings.jwt_access_token_expire_minutes))
     # On the administration on demand a renewal ends no later than the run (app/core/admin_run.py).
-    from app.core import admin_run
     return auth_time, admin_run.cap(min(now + timeout, limit_end))
 
 
