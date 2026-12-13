@@ -283,6 +283,8 @@ _IDENTIFIER_KEYS = (
     "since", "until",
     # a fault of the response filter (app/core/response_tripwire.py): the fixed name of the stage it failed at
     "stage",
+    # an account deleted with its main vault: the vault row is marked as the main vault, and the account it went with
+    "main_vault", "with_account",
 )
 
 DETAIL_KEYS: Dict[str, str] = {key: IDENTIFIER for key in _IDENTIFIER_KEYS}

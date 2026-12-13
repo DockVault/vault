@@ -356,7 +356,7 @@ def send_message(conversation_id: uuid.UUID, body: NewMessage, request: Request,
     if posted.made:
         if body.files:
             _audit(db, request, current_user, "chat_files_sent", resource_id=conv.id,
-                   details={"files": len(body.files), "recipients": len(_others(db, conv.id, current_user.id))})
+                   details={"count": len(body.files), "recipients": len(_others(db, conv.id, current_user.id))})
         chat.nudge(_members(db, conv.id), conv.id, "message", seq=msg.seq, actor=current_user.id,
                    message_id=msg.id)
         if posted.pending:
