@@ -160,7 +160,7 @@
 
     function readInput(row, field) {
         if (row.kind === 'bool') return field.checked;
-        if (row.kind === 'enum') return (row.choices || []).includes(field.value) ? field.value : undefined;
+        if (row.kind === 'enum') return field.value;
         const text = field.value.trim();
         if (!/^\d+$/.test(text)) return undefined;
         return parseInt(text, 10);
