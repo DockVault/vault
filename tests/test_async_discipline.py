@@ -142,11 +142,14 @@ def test_the_helper_lives_on_its_own_thread_and_never_reads_the_main_threads_slo
     src = HELPER.read_text(encoding="utf-8")
     assert src.count("_set_running_loop(") == 2
     worker = src[src.index("def call_with_a_running_loop_in_a_worker("):]
-    inner = worker[worker.index("    def go():"):worker.index("    t = threading.Thread(")]
+    inner = worker[worker.index("    def go(loop):"):worker.index("    t = _thread_with_a_loop(")]
     assert inner.count("_set_running_loop(") == 2, "the slot may be set only inside the worker thread"
     # Every thread the helper starts is a daemon: a coroutine that outlives its timeout must not
-    # keep the interpreter alive at exit. Counted against the constructions, not merely present.
-    assert src.count("threading.Thread(") == 2 and src.count("daemon=True") == 2
+    # keep the interpreter alive at exit. Counted against the constructions, not merely present: the
+    # one place a thread is made (_thread_with_a_loop), which both entry points use.
+    assert src.count("threading.Thread(") == 1 and src.count("daemon=True") == 1
+    assert src.count("_thread_with_a_loop(") == 3     # its definition and the two entry points'
+    assert src.count("new_event_loop(") == 1, "a loop is made in one place, inside the started thread"
 
 
 def test_the_helper_works_while_a_loop_is_running_in_the_calling_thread():
