@@ -29,7 +29,7 @@ ROOT = Path(__file__).resolve().parent.parent
 APP_JS = ROOT / "static" / "js" / "app.js"
 # Your account's two-factor section, as shipped; a name that is not in app.js is left out (and its test fails on what
 # the page does, not on a missing name).
-_SHIPPED = ("_el", "_sfError", "_sfQrLarger", "renderAccount2FA", "account2FASetup", "_account2FAPasskeys",
+_SHIPPED = ("_el", "_sfError", "_sfQrLargerPutAway", "_sfQrLarger", "renderAccount2FA", "account2FASetup", "_account2FAPasskeys",
             "account2FADisable", "renderEnrollmentWizard")
 
 
@@ -374,6 +374,49 @@ out(seen);
     assert got["closedByPress"] is True and got["closedByClose"] is True, got
     # Put away, it holds no key any more: Escape reaches the dialog under it again.
     assert got["afterAll"] == {"prevented": False, "stopped": False}, got
+
+
+def test_a_sign_out_puts_the_larger_qr_code_away_and_its_keys_with_it():
+    """A sign-out (logout calls _sfQrLargerPutAway) takes the larger code off the page and lets go of Escape and Tab,
+    without moving the focus to a code that is going too. And a larger code taken off the page some other way, say
+    with the page it was opened over, lets go of the keys at the next one: it no longer catches them."""
+    got = page_node(QR_STEP + r"""
+replies = [[200, Object.assign({}, ENROLL, { qr_svg: SVG })]];
+const box = document.createElement('div'); body.replaceChildren(box);
+renderEnrollmentWizard(box, { token: authToken, password: 'pw', onComplete: () => {} });
+await settle();
+const qr = box.querySelector('#sf-enroll-qr');
+const seen = {};
+qr.click();
+seen.open = large() !== null && (document.listeners.keydown || []).length === 1;
+const before = document.activeElement;
+_sfQrLargerPutAway();
+seen.gone = large() === null;
+seen.keysLeft = (document.listeners.keydown || []).length;
+seen.focusKept = document.activeElement === before;
+seen.afterSignOut = keydown('Escape');
+qr.click();
+large().remove();
+seen.removedElsewhere = keydown('Tab');
+seen.keysLeftAfter = (document.listeners.keydown || []).length;
+_sfQrLargerPutAway();
+qr.click();
+qr.click();
+seen.oneAtATime = document.querySelectorAll('#sf-qr-large').length;
+seen.oneHandler = (document.listeners.keydown || []).length;
+out(seen);
+""")
+    assert got["open"] is True and got["gone"] is True and got["keysLeft"] == 0, got
+    assert got["focusKept"] is True, got
+    assert got["afterSignOut"] == {"prevented": False, "stopped": False}, got
+    assert got["removedElsewhere"] == {"prevented": False, "stopped": False} and got["keysLeftAfter"] == 0, got
+    assert got["oneAtATime"] == 1 and got["oneHandler"] == 1, got
+
+
+def test_logout_puts_the_larger_qr_code_away():
+    """logout is not run here: that it calls _sfQrLargerPutAway is read from its source."""
+    js = APP_JS.read_text(encoding="utf-8")
+    assert "_sfQrLargerPutAway();" in _function(js, "logout"), "logout no longer puts the larger QR code away"
 
 
 def test_a_set_up_without_a_qr_code_draws_no_button_and_the_session_warning_keeps_its_keys():
