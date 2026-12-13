@@ -404,7 +404,9 @@ def test_a_file_that_is_not_json_is_refused(tmp_path):
 
 
 @pytest.mark.parametrize("raw, words", [
-    (b"[" * 100000, "nests too deeply to be read"),
+    # One interpreter's JSON reader runs out of depth here (RecursionError); another, with a deeper stack, reads
+    # to the end and finds the input unclosed. Either way the file is refused as a registry error.
+    (b"[" * 100000, "nests too deeply to be read|the registry is not JSON"),
     (b'{"schema_version": ' + b"9" * 5000 + b"}", "has a value that cannot be read"),
 ], ids=["deep-nesting", "long-number"])
 def test_json_the_reader_cannot_turn_into_values_is_refused_as_a_registry_error(tmp_path, raw, words):
@@ -413,6 +415,16 @@ def test_json_the_reader_cannot_turn_into_values_is_refused_as_a_registry_error(
     assert len(raw) < crypto_suites.MAX_FILE_BYTES
     with pytest.raises(RegistryError, match=words):
         load_registry(_write(tmp_path, raw))
+
+
+def test_a_json_reader_that_runs_out_of_depth_is_refused_as_too_deep(tmp_path, monkeypatch):
+    """Whether the JSON reader gives up on deep nesting with a RecursionError depends on the interpreter and its
+    stack, so the registry reader's answer to one is pinned here, whatever this interpreter does."""
+    def out_of_depth(*args, **kwargs):
+        raise RecursionError("maximum recursion depth exceeded")
+    monkeypatch.setattr(crypto_suites.json, "loads", out_of_depth)
+    with pytest.raises(RegistryError, match="nests too deeply to be read"):
+        load_registry(_write(tmp_path, b"[]"))
 
 
 def test_an_oversized_file_is_refused_before_it_is_parsed(tmp_path):
