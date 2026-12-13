@@ -146,7 +146,7 @@ def test_the_app_asks_at_each_sign_in_and_unlock_and_loads_the_script_without_in
     unlock = app.index("try { zkAfterUnlock(); }")
     assert app.index("clientTasksAt('unlock');", unlock) - unlock < 120
     index = INDEX.read_text(encoding="utf-8")
-    tags = re.findall(r'<script src="/static/js/(client_tasks|app)\.js\?v=\d{8}[a-z]"></script>', index)
+    tags = re.findall(r'<script src="/static/js/(client_tasks|app)\.js\?v=\d{8}[a-z]" integrity="sha384-[A-Za-z0-9+/]+={0,2}"></script>', index)
     assert tags == ["client_tasks", "app"]
     assert "ClientTasks" not in "".join(re.findall(r"<script(?![^>]*\bsrc=)[^>]*>(.*?)</script>", index, re.S))
 

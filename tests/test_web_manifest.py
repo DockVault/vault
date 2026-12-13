@@ -69,6 +69,9 @@ _EXPECTED = """{
     ],
     "script-src": [
       "'self'"
+    ],
+    "worker-src": [
+      "'self'"
     ]
   },
   "files": {

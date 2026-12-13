@@ -618,6 +618,9 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
             csp_directives = [
                 "default-src 'self'",  # Only load resources from same origin
                 "script-src 'self'",  # Self-hosted scripts only (vendored under /static/js); NO inline scripts, no external CDN
+                # Workers only from the vault's own files: the one it starts is the download sink's service worker
+                # (/download-sw.js); none from a blob, a data address or another site (tests/test_csp_workers.py).
+                "worker-src 'self'",
                 "style-src 'self' 'unsafe-inline'",  # Allow inline styles
                 "img-src 'self' data: blob:",  # Allow images from same origin, data URIs, blob
                 "media-src 'self' blob:",  # Audio/video previews from in-memory blobs

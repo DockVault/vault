@@ -53,9 +53,9 @@ def _scripts(html: str):
 @pytest.mark.parametrize("name", PAGES)
 def test_each_page_loads_the_theme_script_then_the_tokens_then_the_shared_stylesheet(name):
     head = _head(_page(name))
-    theme = re.search(r'<script src="/static/js/public-theme\.js\?v=\d{8}[a-z]"></script>', head)
-    tokens = re.search(r'<link rel="stylesheet" href="/static/css/tokens\.css\?v=\d{8}[a-z]">', head)
-    shared = re.search(r'<link rel="stylesheet" href="/static/css/public-page\.css\?v=\d{8}[a-z]">', head)
+    theme = re.search(r'<script src="/static/js/public-theme\.js\?v=\d{8}[a-z]" integrity="sha384-[A-Za-z0-9+/]+={0,2}"></script>', head)
+    tokens = re.search(r'<link rel="stylesheet" href="/static/css/tokens\.css\?v=\d{8}[a-z]" integrity="sha384-[A-Za-z0-9+/]+={0,2}">', head)
+    shared = re.search(r'<link rel="stylesheet" href="/static/css/public-page\.css\?v=\d{8}[a-z]" integrity="sha384-[A-Za-z0-9+/]+={0,2}">', head)
     assert theme and tokens and shared, name
     # The theme is set before anything paints: in <head>, neither deferred nor async, ahead of the stylesheets.
     assert theme.start() < tokens.start() < shared.start(), name

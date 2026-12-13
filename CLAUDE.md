@@ -25,6 +25,11 @@ ships inside the built image (`Dockerfile` does `COPY . .`, filtered only by
   untracked; `.env.example` is the only template.
 - All web assets are self-hosted under `static/` — no CDN references
   (`tests/test_static_selfhosted_assets.py` guards this).
+- **Changed a script or stylesheet under `static/`, added a `<script>` or stylesheet tag to a page, or merged
+  a branch that did? Run `python scripts/sri.py` and commit what it changes.** Every page loads its own
+  scripts and stylesheets with an `integrity` hash, which goes stale with every edit; `tests/test_sri.py`
+  fails, naming the page and the file, until it is written again. In a merge conflict on an `integrity`
+  value, take either side and run the tool. It leaves the `?v=` cache-busters as they are.
 - **No AI attribution in commits (owner, 2026-07-04).** Never add
   `Co-Authored-By: Claude`, "Generated with Claude Code", or any Claude/AI
   co-author or generated-by trailer to commit messages or PR bodies.

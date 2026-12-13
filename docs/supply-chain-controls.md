@@ -24,6 +24,12 @@ proof of a hosted setting.
   the SBOM to that digest. The live refs of `main`, every `release/X.Y` branch and every version
   tag are force-fetched and the gate is run again immediately before registry authentication; a
   release whose GitHub Release already exists is not published again.
+- The web pages carry their own code's hashes. Every script and stylesheet a page loads from the
+  vault's own `/static/` has a Subresource Integrity attribute (`integrity="sha384-..."`), so the
+  browser runs or applies it only when its bytes match, and the pages' Content-Security-Policy says
+  workers come from the vault's own files only (`worker-src 'self'`; the one worker is the download
+  sink's service worker). `scripts/sri.py` writes the hashes; `tests/test_sri.py` fails while one is
+  stale or missing, and `tests/test_csp_workers.py` lists every worker the app starts.
 - Release OCI metadata includes the public source URL, semantic version, tested revision, and
   `AGPL-3.0-only` license identifier.
 - Dependabot covers the production and test Python manifests, the Dockerfile, both Compose

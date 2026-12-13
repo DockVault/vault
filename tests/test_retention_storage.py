@@ -341,7 +341,7 @@ def test_the_page_has_the_screen_and_builds_it_with_text_only():
                    'id="retention-storage"'):
         assert marker in tab, marker
     assert tab.index('id="retention-card"') < tab.index('id="recording-levels-card"')
-    assert re.search(r'<script src="/static/js/settings-retention\.js\?v=\d+[a-z]"></script>', html)
+    assert re.search(r'<script src="/static/js/settings-retention\.js\?v=\d+[a-z]" integrity="sha384-[A-Za-z0-9+/]+={0,2}"></script>', html)
     js = (ROOT / "static" / "js" / "settings-retention.js").read_text(encoding="utf-8")
     assert "innerHTML" not in js and "insertAdjacentHTML" not in js
     for route in ("'/settings/managed'", "'/settings/managed/storage'", "/settings/managed/audit/preview?",

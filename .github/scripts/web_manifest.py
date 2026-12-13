@@ -71,13 +71,14 @@ KINDS = {
 }
 
 # The directives the app sends on every page (app/api/api_server.py, the security headers), each at least this
-# strict. worker-src is not here yet: the app does not send it, and without it workers fall back to script-src.
+# strict.
 CSP_REQUIRED = {
     "base-uri": ["'self'"],
     "form-action": ["'none'"],
     "frame-ancestors": ["'none'"],
     "object-src": ["'self'", "blob:"],
     "script-src": ["'self'"],
+    "worker-src": ["'self'"],
 }
 
 _DIGEST_RE = re.compile(r"sha256:[0-9a-f]{64}\Z")

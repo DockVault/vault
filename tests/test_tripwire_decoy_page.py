@@ -568,7 +568,7 @@ SCRIPT = ROOT / "static" / "js" / "settings-decoys.js"
 def test_the_records_page_draws_the_decoys_and_asks_before_a_rotation():
     script = SCRIPT.read_text(encoding="utf-8")
     html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
-    assert re.search(r'<script src="/static/js/settings-decoys\.js\?v=\w+"></script>', html)
+    assert re.search(r'<script src="/static/js/settings-decoys\.js\?v=\w+" integrity="sha384-[A-Za-z0-9+/]+={0,2}"></script>', html)
     records = html[html.index('id="settings-tab-records"'):]
     records = records[:records.find('class="settings-tab-content"', len('id="settings-tab-records" class=""'))]
     assert 'id="decoys-card"' in records and 'id="decoys-list"' in records

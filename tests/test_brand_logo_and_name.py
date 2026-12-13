@@ -413,7 +413,7 @@ def test_brand_js_writes_no_markup_and_guards_its_storage():
 def test_every_page_loads_the_same_brand_js():
     versions = {}
     for page in ("index.html", "upload-link.html", "public-link.html", "note-link.html", "recording.html"):
-        found = re.findall(r'<script src="/static/js/brand\.js\?v=(\d{8}[a-z])"></script>', _read(STATIC / page))
+        found = re.findall(r'<script src="/static/js/brand\.js\?v=(\d{8}[a-z])" integrity="sha384-[A-Za-z0-9+/]+={0,2}"></script>', _read(STATIC / page))
         assert len(found) == 1, page
         versions[page] = found[0]
     assert versions["index.html"] == "20261126a"

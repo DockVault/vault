@@ -408,6 +408,6 @@ def test_the_client_names_a_use_at_every_call_and_every_use_is_named(seen):
 
 def test_the_page_loads_the_registry_and_the_providers_before_the_crypto_module():
     index = INDEX.read_text(encoding="utf-8")
-    tags = re.findall(r'<script src="/static/js/(crypto_suites|crypto_providers|ecc_crypto)\.js\?v=\d{8}[a-z]">'
-                      r"</script>", index)
+    tags = re.findall(r'<script src="/static/js/(crypto_suites|crypto_providers|ecc_crypto)\.js\?v=\d{8}[a-z]"'
+                      r' integrity="sha384-[A-Za-z0-9+/]+={0,2}"></script>', index)
     assert tags == ["crypto_suites", "crypto_providers", "ecc_crypto"]
