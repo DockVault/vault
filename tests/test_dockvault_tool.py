@@ -18,6 +18,8 @@ from pathlib import Path
 
 import pytest
 
+import conftest
+
 pytestmark = pytest.mark.unit
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -1802,6 +1804,112 @@ def test_a_unit_test_asks_no_docker_about_the_deployments_containers(tmp_path, m
 def test_a_test_marked_docker_asks_the_real_docker():
     """The "nothing runs" answers are for unit tests: one marked docker drives a real engine and keeps its answers."""
     assert {name: getattr(dv, name) for name in _ASKS_DOCKER_ABOUT_THE_DEPLOYMENT} == _ASKS_DOCKER_ABOUT_THE_DEPLOYMENT
+    assert dv.subprocess is subprocess
+    assert dv.volume_exists.__defaults__ == (subprocess.run,)
+
+
+_REAL_POPEN = subprocess.Popen
+
+
+class _Started:
+    """What subprocess.run gets back from the stand-in Popen below for a docker command it did not start."""
+
+    def __init__(self, args, out, returncode, text):
+        self.args, self.returncode, self.pid = list(args), returncode, 0
+        self._out, self._err = (out, "") if text else (out.encode(), b"")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def communicate(self, input=None, timeout=None):
+        return self._out, self._err
+
+    def poll(self):
+        return self.returncode
+
+    def wait(self, timeout=None):
+        return self.returncode
+
+    def kill(self):
+        pass
+
+
+def _docker_of_a_host_where_the_vault_runs(monkeypatch):
+    """The docker binary of a host where the vault's web container runs 0.37.0, below subprocess.run: a docker
+    command that would be started is listed (and returned) instead, and answered as that host answers; every other
+    command is started as usual. On every platform, and whatever the host this runs on has or runs."""
+    started = []
+
+    def popen(args, *a, **kwargs):
+        if not conftest.is_docker_command(args):
+            return _REAL_POPEN(args, *a, **kwargs)
+        started.append(list(args))
+        text = bool(kwargs.get("text") or kwargs.get("universal_newlines") or kwargs.get("encoding"))
+        if list(args[1:2]) == ["exec"] and args[-1] == "/app/VERSION":
+            return _Started(args, "0.37.0\n", 0, text)
+        return _Started(args, "", 1, text)
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    return started
+
+
+def test_the_stand_in_for_the_hosts_docker_sees_every_docker_command_that_would_start(monkeypatch):
+    """The instrument of the test below, checked: a docker command run through the process's subprocess.run, or
+    through a function of the tool's given that run, reaches it and gets the running vault's answer."""
+    started = _docker_of_a_host_where_the_vault_runs(monkeypatch)
+    asked = ["docker", "exec", "vault", *dv.FILE_READ, "/app/VERSION"]
+    answer = subprocess.run(asked, capture_output=True, text=True, timeout=30)
+    assert (answer.returncode, answer.stdout) == (0, "0.37.0\n")
+    assert dv.volume_exists("dockvault-vault_vault_pg_data", run=subprocess.run) is False
+    assert started == [asked, ["docker", "volume", "inspect", "dockvault-vault_vault_pg_data"]]
+
+
+def test_no_update_path_in_a_unit_test_reaches_the_hosts_docker(tmp_path, monkeypatch, capsys):
+    """While a vault ran on the host, five update and setup re-run tests failed: the tool asked that vault which
+    version the deployment runs, and a newer one refused each change as a step back. Every docker command the tool
+    runs in a unit test is now answered by conftest.py as a host where none of the vault exists; here the host's
+    docker is one where the vault runs 0.37.0, and the update paths go on as if nothing ran, without starting it."""
+    started = _docker_of_a_host_where_the_vault_runs(monkeypatch)
+    monkeypatch.setattr(dv, "docker_available", lambda: (True, ""))
+    monkeypatch.setattr(dv, "fetch_release_tags", lambda *a, **k: [])
+
+    # What runs: nothing, as far as the tool can tell, so the highest of what it can read.
+    rerun = tmp_path / "rerun"
+    rerun.mkdir()
+    (rerun / "VERSION").write_text("0.15.0\n", encoding="utf-8")
+    (rerun / ".env").write_text("DOCKVAULT_IMAGE=ghcr.io/dockvault/vault:v0.14.0\n", encoding="utf-8")
+    tool = dv.DockVault(dv.Palette(False), root=str(rerun))
+    assert tool._running_version() == ("0.15.0", "this checkout's VERSION file (nothing is running to ask)")
+    # A setup re-run that builds this checkout goes on, and repoints .env to the local build.
+    tool._resolve_rerun_image_source(str(rerun / ".env"), argparse.Namespace(image_source="build"), interactive=False)
+    assert dv.parse_env((rerun / ".env").read_text(encoding="utf-8"))["DOCKVAULT_IMAGE"] == dv.LOCAL_IMAGE
+
+    # An update by pull goes on: 0.9.0 to 0.10.0, which against the host's 0.37.0 would be a refused step back.
+    pull = tmp_path / "pull"
+    pull.mkdir()
+    (pull / "VERSION").write_text("0.9.0\n", encoding="utf-8")
+    (pull / ".env").write_text("COMPOSE_PROFILES=combined\nDOCKVAULT_IMAGE=%s\n" % dv.LOCAL_IMAGE, encoding="utf-8")
+    tool = dv.DockVault(dv.Palette(False), root=str(pull))
+    monkeypatch.setattr(tool, "_run_dc", lambda *a, **k: argparse.Namespace(returncode=0, stdout="", stderr=""))
+    monkeypatch.setattr(tool, "_recreate_stack", lambda build: True)
+    monkeypatch.setattr(tool, "_start_secure_stack", lambda *a, **k: True)
+    monkeypatch.setattr(tool, "_wait_secure_healthy", lambda *a, **k: True)
+    monkeypatch.setattr(tool, "_do_backup", lambda env, args: None)
+    tool.update(argparse.Namespace(tag="v0.10.0", source=False, yes=True, non_interactive=True))
+    assert dv.parse_env((pull / ".env").read_text(encoding="utf-8"))["DOCKVAULT_IMAGE"] == "%s:v0.10.0" % dv.GHCR_IMAGE
+    assert "current version : 0.9.0" in " ".join(capsys.readouterr().out.split())
+
+    # And a function of the tool's that bound subprocess.run as its default when the tool was loaded.
+    assert dv.volume_exists("dockvault-vault_vault_pg_data") is False
+
+    assert started == [], "a unit test started the host's docker: %r" % started
+    # dockvault.py alone is given its own subprocess; the test process's is left as it is.
+    assert dv.subprocess is not subprocess and subprocess.run is conftest._HOST_SUBPROCESS_RUN
+    assert [f.__qualname__ for f in conftest.functions_of(dv)
+            if any(d is conftest._HOST_SUBPROCESS_RUN for d in (f.__defaults__ or ()))
+            or any(d is conftest._HOST_SUBPROCESS_RUN for d in (f.__kwdefaults__ or {}).values())] == []
 
 
 @pytest.mark.skipif(os.name == "nt", reason="the stand-in docker is a shell script")

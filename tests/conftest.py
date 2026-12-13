@@ -3497,6 +3497,16 @@ def _settings_as_the_run_started():
 # running and pauses it. So each unit test (not one marked docker) gets "nothing runs" from them: the
 # answer of a host where no such container is. A test that passes its own `run=` (its own Docker) is
 # answered by it, and one that sets its own stand-in replaces this one.
+#
+# Those named questions are not the only ones. The update and a setup re-run ask the web container which
+# version it runs (`docker exec vault ... /app/VERSION`, then `docker cp` from a stopped one), and other
+# paths ask for networks, images and compose state: on a host where a vault runs, that vault answered, and a
+# newer one refused every update under test as a step back. So no docker command dockvault.py runs in a
+# unit test reaches the host's Docker: the module gets a subprocess of its own (_HostToolSubprocess) whose
+# run answers every docker command as a host where none of the vault exists, and the `run=subprocess.run`
+# defaults its functions bound when it was loaded are given the same answer. Every other command runs as
+# before. A test that sets dv.subprocess.run, or passes its own `run=`, is answered by its own; one that
+# replaced subprocess.run itself is too, as it was when dockvault.py's subprocess was the process's.
 _NOTHING_RUNS = {
     "container_running": False,
     "container_paused": None,
@@ -3504,6 +3514,70 @@ _NOTHING_RUNS = {
     "admin_bootstrap_done": None,
     "read_key_canary": None,
 }
+
+
+# subprocess.run as the test process started with it: what the host's Docker would be reached through.
+_HOST_SUBPROCESS_RUN = subprocess.run
+
+
+def is_docker_command(cmd) -> bool:
+    """Whether ``cmd`` (as given to subprocess.run) starts the docker command."""
+    return (isinstance(cmd, (list, tuple)) and bool(cmd)
+            and os.path.basename(str(cmd[0])).lower() in ("docker", "docker.exe"))
+
+
+def _no_vault_here(cmd, kwargs):
+    """What Docker answers on a host where none of the vault exists: no such container, network or image."""
+    text = bool(kwargs.get("text") or kwargs.get("universal_newlines") or kwargs.get("encoding"))
+    said = "Error response from daemon: No such object"
+    return subprocess.CompletedProcess(list(cmd), 1, "" if text else b"", said if text else said.encode())
+
+
+class _HostToolSubprocess:
+    """The subprocess module as a unit test's dockvault.py sees it: ``run`` answers every docker command with
+    _no_vault_here; every other command, and every other name, is the real module's, looked up when it is used."""
+
+    def run(self, cmd, *args, **kwargs):
+        current = subprocess.run
+        if current is _HOST_SUBPROCESS_RUN and is_docker_command(cmd):
+            return _no_vault_here(cmd, kwargs)
+        return current(cmd, *args, **kwargs)
+
+    def bound_default(self, cmd, *args, **kwargs):
+        """For a `run=subprocess.run` default: docker is answered as above, and every other command runs on the
+        subprocess.run the default was bound to, as it did before."""
+        if is_docker_command(cmd):
+            return _no_vault_here(cmd, kwargs)
+        return _HOST_SUBPROCESS_RUN(cmd, *args, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(subprocess, name)
+
+
+def functions_of(module):
+    """Every function dockvault.py defines at its top level or in its classes (methods, static and class methods),
+    and nothing it imported."""
+    import types
+    found = []
+    for value in vars(module).values():
+        candidates = [value]
+        if isinstance(value, type) and value.__module__ == module.__name__:
+            candidates = [getattr(member, "__func__", member) for member in vars(value).values()]
+        found.extend(c for c in candidates
+                     if isinstance(c, types.FunctionType) and c.__globals__ is vars(module))
+    return found
+
+
+def _no_host_docker_for(module, monkeypatch):
+    tools = _HostToolSubprocess()
+    monkeypatch.setattr(module, "subprocess", tools)
+    for function in functions_of(module):
+        if function.__defaults__ and any(d is _HOST_SUBPROCESS_RUN for d in function.__defaults__):
+            monkeypatch.setattr(function, "__defaults__", tuple(
+                tools.bound_default if d is _HOST_SUBPROCESS_RUN else d for d in function.__defaults__))
+        if function.__kwdefaults__ and any(d is _HOST_SUBPROCESS_RUN for d in function.__kwdefaults__.values()):
+            monkeypatch.setattr(function, "__kwdefaults__", {
+                k: tools.bound_default if d is _HOST_SUBPROCESS_RUN else d for k, d in function.__kwdefaults__.items()})
 
 
 def _nothing_runs(real, answer):
@@ -3524,6 +3598,7 @@ def _host_tool_unit_tests_see_no_running_deployment(_settings_as_the_run_started
             continue
         if os.path.basename(getattr(module, "__file__", None) or "") != "dockvault.py":
             continue
+        _no_host_docker_for(module, monkeypatch)
         for name, answer in _NOTHING_RUNS.items():
             monkeypatch.setattr(module, name, _nothing_runs(getattr(module, name), answer))
 
