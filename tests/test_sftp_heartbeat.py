@@ -502,10 +502,9 @@ mod._sweep_sftp_tmp = lambda: None
 mod.listen_for_terminations = lambda: None
 mod.signal.signal = lambda signum, handler: handlers.setdefault(signum, handler)
 # The deployment's settings, given as a deployment gives them, in the environment, and on the settings object too. This
-# process has not started its runtime: the first thread of the server's that opens the database (the sign-in
-# stand-ins, counted in the background) starts it, and that installs the settings again from the environment. Set on
-# the object alone, the watchdog's 0 went back to its default if that happened before the server read it, and the
-# watchdog was started.
+# process has not started its runtime: the server starts it before it reads a setting, and that installs the settings
+# from the environment. Set on the object alone, the watchdog's 0 would go back to its default and the watchdog would
+# be started.
 for name, value in (("sftp_host", "127.0.0.1"), ("sftp_port", port), ("sftp_host_key_path", host_key),
                     ("sftp_write_progress_timeout_seconds", 0)):       # the watchdog is OFF
     os.environ[name.upper()] = str(value)
@@ -572,6 +571,71 @@ def test_a_server_with_the_watchdog_switched_off_stays_healthy(tmp_path):
     assert out["still_beating"] and out["fresh"], out
     # ...and the container's own check, on the file that server left behind, agrees.
     assert _run_the_check("deploy/docker-compose.yml", hb) == 0
+
+
+class _StopBeforeListening(Exception):
+    """Raised where the server would decide how connections agree their keys: just after it decided whether to
+    start the watchdog, and before it opens a socket."""
+
+
+def _start_until_the_watchdog_is_decided(monkeypatch, live, database_first):
+    """Run start_sftp_server() in this process, up to the point after the watchdog decision, in a process whose
+    runtime is not started, with SFTP_WRITE_PROGRESS_TIMEOUT_SECONDS=0 set on the settings object alone and not in
+    the environment (where the default, 120, holds). Whether the watchdog was started is returned.
+
+    ``database_first``: whether a background thread of the server's reaches the database, and so starts the
+    runtime, before the server reads the watchdog's setting. Here that thread is the sign-in stand-ins' count, run
+    on the spot instead of on its thread; nothing else is started."""
+    from app.core import audit_privacy, config, request_context, settings_registry, sftp_versions, stand_in_hashes
+    from app.sftp import kex_policy
+
+    def the_count(*a, **k):
+        if database_first:
+            config.initialize_runtime(interactive=False)   # what opening the database does in a fresh process
+
+    def stop_here(*a, **k):
+        raise _StopBeforeListening()
+
+    monkeypatch.delenv("SFTP_WRITE_PROGRESS_TIMEOUT_SECONDS", raising=False)
+    monkeypatch.setattr(config, "_runtime_initialized", False)      # put back by conftest.py at the end
+    monkeypatch.setattr(mod.settings, "sftp_write_progress_timeout_seconds", 0)
+    monkeypatch.setattr(request_context, "set_process_default_channel", lambda *a, **k: None)
+    monkeypatch.setattr(mod, "server_host_key", lambda path: None)
+    monkeypatch.setattr(mod, "safe_event", lambda *a, **k: None)
+    monkeypatch.setattr(mod, "_sweep_sftp_tmp", lambda: None)
+    monkeypatch.setattr(mod, "listen_for_terminations", lambda: None)
+    monkeypatch.setattr(settings_registry, "start", lambda *a, **k: None)
+    monkeypatch.setattr(audit_privacy, "start", lambda *a, **k: None)
+    monkeypatch.setattr(sftp_versions.Recorder, "start", lambda self, *a, **k: None)
+    monkeypatch.setattr(stand_in_hashes, "prepare_in_background", the_count)
+    monkeypatch.setattr(mod.tripwire_heartbeat, "start_sftp", lambda *a, **k: None)
+    monkeypatch.setattr(mod._write_progress, "run", lambda *a, **k: None)
+    monkeypatch.setattr(kex_policy, "disabled_kex", stop_here)
+    with pytest.raises(_StopBeforeListening):
+        mod.start_sftp_server()
+    return "write-progress" in live._turned
+
+
+def test_the_server_starts_on_the_same_settings_whichever_of_its_threads_reaches_the_database_first(monkeypatch,
+                                                                                                    live):
+    # The runtime installs the settings from the environment once per process, when it is started, and the first
+    # code that opens the database starts it. A server whose runtime was not started had its own background
+    # threads (the sign-in stand-ins counted, the panel's settings and recording levels loaded, its version
+    # recorded) start it: whenever one of them got there first, the settings were put back under the server while
+    # it read them, and whether the watchdog ran depended on which thread was quicker. The server now starts its
+    # runtime itself before it reads a setting or starts a thread, so the order of its threads changes nothing:
+    # here the environment's 120 holds either way.
+    #
+    # (mutation: drop the runtime start at the top of start_sftp_server -> the thread that reaches the database
+    #  first decides, and the two starts below disagree.)
+    with monkeypatch.context() as m:
+        started_when_the_thread_was_first = _start_until_the_watchdog_is_decided(m, live, database_first=True)
+    live._turned.clear()
+    with monkeypatch.context() as m:
+        started_when_the_server_was_first = _start_until_the_watchdog_is_decided(m, live, database_first=False)
+    assert started_when_the_thread_was_first == started_when_the_server_was_first, (
+        "the watchdog ran or not depending on whether a background thread reached the database first")
+    assert started_when_the_server_was_first, "the start did not read its settings from the started runtime"
 
 
 def test_the_watchdog_loop_says_it_is_turning(monkeypatch, live):
