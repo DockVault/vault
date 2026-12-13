@@ -884,7 +884,9 @@ How people find each other, and contacts:
   the viewer's contact, and with `directory_search_scope` same_department one outside the viewer's departments who is
   not their contact. Their row keeps the account id, the level, and when and by whom they were added; who added a row
   is named by the same rule, the vault's owner always, and so is who granted a department the vault's access in its
-  group access. An administrator acting as one sees every name and address.
+  group access. The vault's file list (who last changed each file, and who is uploading a file still on its way) and
+  a file's details (who created it and who last changed it) name people by the same rule, keeping the account id. An
+  administrator acting as one sees every name and address.
   Granting a vault's access answers the level and the id sent, never the person's username.
 - Notifications (see [`notifications`](#audit-and-security-records)): that someone wants to add the person as a
   contact, and that someone accepted their request, each naming only that someone's username. Emails (see

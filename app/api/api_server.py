@@ -25027,14 +25027,12 @@ async def list_vault_files(
         # its uploader when it was never renamed (creation is then the last change). Resolved to a
         # username in ONE query. Shown ONLY to a NON-scoped principal -- a scoped temp credential or a
         # share recipient must not learn the org member identities behind the files (an info leak the
-        # raw listing would otherwise add on top of the names/sizes it already returns).
+        # raw listing would otherwise add on top of the names/sizes it already returns) -- and only where
+        # the member list names that person (_names_found); the id stays, for the chip's colour.
         _show_actor = _member_grade_principal(current_user, vault_id)
         _actor_names = {}
         if _show_actor:
-            _actor_ids = {(f.modified_by or f.uploaded_by) for f in files if (f.modified_by or f.uploaded_by)}
-            if _actor_ids:
-                for _uid, _uname in db.query(User.id, User.username).filter(User.id.in_(_actor_ids)).all():
-                    _actor_names[_uid] = _uname
+            _actor_names = _names_found(db, current_user, vault, {(f.modified_by or f.uploaded_by) for f in files})
 
         # Build response
         items = []
@@ -25133,10 +25131,8 @@ async def list_vault_files(
                             _m_uuids.append(uuid.UUID(_mid))
                         except (ValueError, TypeError):
                             pass
-                    if _m_uuids:
-                        for _uid, _uname in db.query(User.id, User.username).filter(
-                                User.id.in_(_m_uuids)).all():
-                            _m_names[str(_uid)] = _uname
+                    _m_names = {str(_uid): _uname
+                                for _uid, _uname in _names_found(db, current_user, vault, _m_uuids).items()}
                 _now_iso = datetime.utcnow().isoformat()
                 for _r in _marker_rows:
                     # The viewer's OWN browser upload is in their upload tray already; listing it as a
@@ -25191,6 +25187,21 @@ async def list_vault_files(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to list files"
         ) from e
+
+
+def _names_found(db: Session, viewer, vault, ids) -> dict:
+    """The usernames of the accounts ``ids`` that ``viewer`` may read beside a vault's files, by the member list's rule
+    (contacts.names_shown): not one whom the viewer could add by account id and could not find under the directory's
+    search scope, the vault's owner always. {account id: username}; an id held back is left out, and the caller keeps
+    showing the id, as the member list does."""
+    wanted = {i for i in ids if i}
+    if not wanted:
+        return {}
+    named = contacts.names_shown(db, viewer, list(wanted), contacts.policy(db), scope=_directory_search_scope(db))
+    if named is not None:
+        named.add(str(vault.owner_id))
+    return {uid: uname for uid, uname in db.query(User.id, User.username).filter(User.id.in_(wanted)).all()
+            if named is None or str(uid) in named}
 
 
 def _member_grade_principal(user, vault_id) -> bool:
@@ -28744,16 +28755,12 @@ async def get_file_info(
         is_zk = _is_zk_vault(vault)
 
         # Names only for a genuine member (same rule as the listing column) -- a scoped temp
-        # credential OR a share recipient must not learn org-member identities. The last modifier is
-        # the renamer if the file was ever renamed, else the uploader.
+        # credential OR a share recipient must not learn org-member identities -- and only where the
+        # member list names that person (_names_found). The last modifier is the renamer if the file
+        # was ever renamed, else the uploader.
         show_actor = _member_grade_principal(current_user, vault_id)
         last_modifier_id = file.modified_by or file.uploaded_by
-        names = {}
-        if show_actor:
-            wanted = {i for i in (file.uploaded_by, last_modifier_id) if i}
-            if wanted:
-                for uid, uname in db.query(User.id, User.username).filter(User.id.in_(wanted)).all():
-                    names[uid] = uname
+        names = _names_found(db, current_user, vault, (file.uploaded_by, last_modifier_id)) if show_actor else {}
 
         # The stored checksum is a genuine plaintext SHA-256 ONLY for Standard vaults; for ZK it is
         # over ciphertext. Reveal it only to a principal who could DOWNLOAD the file (and could thus
