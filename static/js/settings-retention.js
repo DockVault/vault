@@ -200,7 +200,9 @@
             }
             return item;
         }
-        const canEdit = row.editable === 'admin' && !row.locked;
+        // unavailable: why this release refuses every new value of a setting the panel may change (the server's
+        // words); it is then shown read-only with that reason, not as a field whose every save fails.
+        const canEdit = row.editable === 'admin' && !row.locked && !row.unavailable;
         if (canEdit) {
             const line = el('div', 'retention-edit');
             const field = input(row);
@@ -247,6 +249,8 @@
             if (row.locked) {
                 why = `Set by your provider and locked (SETTINGS_LOCKED_KEYS). Whoever runs the vault changes it: ` +
                     `${envLine(row)} in .env, then restart the vault (python dockvault.py restart).`;
+            } else if (row.unavailable) {
+                why = row.unavailable;
             } else if (row.editable === 'env_only') {
                 why = `Set in .env: ${envLine(row)}. Change it there, then restart the vault (python dockvault.py restart).`;
             } else {

@@ -245,6 +245,14 @@ def require_pq_problem(value) -> Optional[str]:
     return None
 
 
+def require_pq_unavailable() -> Optional[str]:
+    """Why the panel cannot turn on REQUIRE_PQ_FOR_NEW_VAULTS now (every true is refused), or None once it can."""
+    if pq_level_usable():
+        return None
+    return ("It cannot be turned on in this release: no post-quantum wrap level is usable yet, so no new vault "
+            "could be made.")
+
+
 def rewrap_problem(value) -> Optional[str]:
     if value != OFF:
         return f"{REWRAP} can only be {OFF}: this release has no re-wrap job"
@@ -321,7 +329,7 @@ _spec(PREFERRED_WRAP_SUITE, "str", DEFAULT_WRAP_LEVEL, "Wrap level new wraps use
 _spec(MIN_WRAP_SUITE, "str", DEFAULT_WRAP_LEVEL, "Lowest wrap level for a new wrap", validate=min_level_problem,
       help=f"Never above the preferred level. {_LATER}")
 _spec(REQUIRE_PQ_FOR_NEW_VAULTS, "bool", False, "New vaults need post-quantum wraps", validate=require_pq_problem,
-      help=f"Refused while no post-quantum wrap level is usable. {_RAISE} {_LATER}")
+      unavailable=require_pq_unavailable, help=f"Refused while no post-quantum wrap level is usable. {_RAISE} {_LATER}")
 _spec(REWRAP, "enum", OFF, "Re-wrap existing keys", choices=REWRAP_CHOICES, validate=rewrap_problem,
       help=f"Only off in this release. {_LATER}")
 _spec(REQUIRED_KEY_SUITES, "list", [DEFAULT], "Key types every member holds", validate=key_suites_problem,

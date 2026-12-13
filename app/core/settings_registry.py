@@ -207,6 +207,10 @@ class SettingSpec:
     # The fixed step-up (second_factor_actions.FIXED_STEP_UP_ACTIONS) the route that writes it asks for before a
     # change: MANAGED_STEP_UP for the settings of the managed page.
     step_up: str = ""
+    # Why an administrator cannot change it from the panel now, in plain words, or None: a setting the panel may
+    # change, whose every new value this release refuses (its validate), is shown read-only with this instead of a
+    # field that only fails. Asked at each describe(), so the field comes back once a release can take a value.
+    unavailable: Optional[Callable[[], Optional[str]]] = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -729,6 +733,7 @@ def describe(keys: Optional[Iterable[str]] = None) -> list[dict]:
             "env": spec.env.upper() if spec.env and spec.editable != FIXED else None,
             "floor_env": spec.floor.upper() if isinstance(spec.floor, str) else None,
             "ceiling_env": spec.ceiling.upper() if isinstance(spec.ceiling, str) else None,
+            "unavailable": spec.unavailable() if spec.unavailable is not None else None,
         })
     return rows
 
