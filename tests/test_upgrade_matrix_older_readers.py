@@ -228,7 +228,7 @@ def test_an_older_host_tool_on_an_older_running_release_misreads_only_its_own_fi
 
     The cost lasts only while a release the tool lists shares a finding with a running release below
     the boundary: what it misreads is exactly such a shared finding. The tool lists GitHub's releases
-    (see _published_releases); with 0.38.1 its 15 still reach 0.33.8 and 0.33.7, which share some.
+    (see _published_releases); with 0.38.2 its 15 still reach 0.33.8, which shares some.
     Each later release moves the 15 up; once no listed release shares a finding, nothing is misread,
     and the test then checks that nothing is.
     """

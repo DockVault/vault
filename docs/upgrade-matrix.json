@@ -4904,6 +4904,14 @@
     "eol": false,
     "secure": true
    }
+  },
+  "0.38.2": {
+   "released": "2026-12-14",
+   "notes": "A maintenance release of the 0.38 line; it publishes no advisory. The setup files pin newer builds of the database and cache images, of the same major versions: PostgreSQL 15.20 on Alpine 3.25.0 (was 15.18 on Alpine 3.24.1) and Redis 8.12.2 on Alpine 3.23.8 (was 8.10.0 on Alpine 3.23.5). The builds they replace, from July, lacked fixes in Alpine's OpenSSL, zlib, musl, libxml2, libxslt, Kerberos and util-linux packages and in PostgreSQL itself. The setup publishes neither port. A minor PostgreSQL release keeps the data as it is, and the cache keeps nothing on disk. The new images reach an install when its checkout is moved to v0.38.2 before python dockvault.py update. A new check scans every image the setup files pin, for amd64 and arm64, on release candidates, on main and weekly; it fails on a Critical finding, or a High one that has a fixed version, unless a reviewed entry with an end date allows it. Two such entries. One is CVE-2026-140044 in the Redis build's BusyBox, fixed in Alpine but in no Redis build yet, about a BusyBox web server the image does not have. The other covers the Go standard library of gosu in the database image, in which the release scan's scanner reports 6 Critical and 81 High findings, as in the July build, whose gosu was built with the same Go 1.24.6. The entrypoint runs gosu once at start, as root, only to drop to the postgres user; it serves nothing on a network and parses no untrusted input. The vault's own code is that of 0.38.1. Schema unchanged: going back to 0.38.1 needs no restore.",
+   "support": {
+    "eol": false,
+    "secure": true
+   }
   }
  },
  "edges": [
@@ -5772,6 +5780,19 @@
    "kind": "direct",
    "reversible": true,
    "requires_backup": false
+  },
+  {
+   "from": "0.38.1",
+   "to": "0.38.2",
+   "kind": "direct",
+   "reversible": true,
+   "requires_backup": false,
+   "conditions": [
+    {
+     "id": "new-images-need-the-new-checkout",
+     "summary": "The database and cache images change only when this checkout is at v0.38.2. If it is not, stop here: run git fetch --tags && git checkout v0.38.2, then run the update again. An update with --source checks out v0.38.2 itself."
+    }
+   ]
   }
  ],
  "waivers": [
