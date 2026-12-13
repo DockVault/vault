@@ -1217,7 +1217,7 @@ def change_vault(db, me, room_id, vault_id, *, name=None, read_only=None):
     if read_only is not None and is_external(me):
         raise RoomError(403, "Only this vault's own people decide what people from outside may download.")
     title = clean_name(name) if name is not None else None
-    vault = db.query(Vault).filter(Vault.id == vault.id).with_for_update().first()
+    vault = db.query(Vault).populate_existing().filter(Vault.id == vault.id).with_for_update().first()
     if title is not None:
         from app.services.vault_service import _seal_vault_name
         _seal_vault_name(vault, title)
