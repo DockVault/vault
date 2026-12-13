@@ -361,21 +361,30 @@ app.add_middleware(ResponseTripwireMiddleware)
 from app.core.websocket_guard import WebSocketGuardMiddleware  # noqa: E402
 app.add_middleware(WebSocketGuardMiddleware)
 
+def _cors_policy(configured: str, environment: str):
+    """The origins a browser may call the API from, and whether it may send credentials with the call.
+
+    The operator's CORS_ALLOW_ORIGINS (comma-separated) is the allow-list, and the origins in it may send credentials,
+    as before. With none set, a development build lets the localhost dev origin in without credentials, and any
+    other build lets no origin in. No origin may send credentials unless the operator named it: a page served
+    at http://localhost:3000 on the machine of whoever opens a development build is not one the operator chose.
+    The API's own sign-in is a bearer token in a header, which needs no credentials mode, so the dev origin still
+    works."""
+    named = [o.strip() for o in (configured or "").split(",") if o.strip()]
+    if named:
+        return named, True
+    if environment == "development":
+        return ["http://localhost:3000"], False
+    return [], False
+
+
 # Add CORS middleware. Bearer-token auth (no cookies anywhere) already makes credentialed
-# cross-origin theft impossible, but don't bake a dev origin into a production image: read the
-# allow-list from CORS_ALLOW_ORIGINS (comma-separated) and fall back to the localhost dev origin
-# only in a development build (empty allow-list otherwise -> no cross-origin browser access).
-_cors_env = os.getenv('CORS_ALLOW_ORIGINS', '').strip()
-if _cors_env:
-    _cors_origins = [o.strip() for o in _cors_env.split(',') if o.strip()]
-elif settings.environment == 'development':
-    _cors_origins = ["http://localhost:3000"]
-else:
-    _cors_origins = []
+# cross-origin theft impossible, but don't bake a dev origin into a production image (_cors_policy above).
+_cors_origins, _cors_credentials = _cors_policy(os.getenv('CORS_ALLOW_ORIGINS', ''), settings.environment)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_origins,
-    allow_credentials=True,
+    allow_credentials=_cors_credentials,
     allow_methods=["*"],
     allow_headers=["*"],
 )
