@@ -182,6 +182,11 @@ def name_problem(name) -> Optional[str]:
         return ("This name is one the server writes for itself (the host's operator, the server, the steps compliance "
                 "access takes on its own), not a person's: its rows cannot be erased by name, those of an account an "
                 "older release let take it included.")
+    from app.core import run_admins
+    if run_admins.looks_like_one(name):
+        # Exactly the drawn form, as typed: a name that only starts with the prefix is a person's (an earlier release
+        # let accounts take it) and is erased as anyone's (app/core/run_admins.py).
+        return "Names of temporary administrators are kept: they say who acted during a run of the administration."
     return None
 
 

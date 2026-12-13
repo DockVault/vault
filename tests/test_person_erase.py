@@ -119,6 +119,22 @@ def test_the_service_every_account_is_made_through_refuses_them_too(env):
         assert db.query(User).count() == 0
 
 
+def test_the_erase_refuses_names_of_temporary_administrators(env):
+    """A temporary administrator's name says who acted during a run of the administration on demand: no erase by name
+    reaches its rows. Only the drawn form is kept, exactly as typed: a name that only starts with the prefix, or the
+    drawn form in capitals, is a name an earlier release let a person take, and is erased as anyone's."""
+    drawn = "run-admin-" + "0123456789abcdef0123"
+    assert "Names of temporary administrators are kept" in pe.name_problem(drawn)
+    env.run_until_sealed()
+    with pytest.raises(pe.Refused, match="Names of temporary administrators are kept"):
+        env.ask(drawn)
+    with env.session() as db:
+        assert db.query(EraseRequest).count() == 0
+    for name in ("run-admin-sales", drawn.upper()):
+        assert pe.name_problem(name) is None
+        assert env.ask(name)["status"] == pe.PENDING
+
+
 def test_the_first_administrator_cannot_be_named_like_the_server(env, monkeypatch):
     from app.core import admin_bootstrap
     monkeypatch.setattr(admin_bootstrap.settings, "admin_username", "System")

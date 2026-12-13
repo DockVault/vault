@@ -739,6 +739,8 @@ def admin_username_problem(name):
         return "must not contain control or invisible characters"
     if unicodedata.normalize("NFKC", n).casefold().startswith("erased-"):
         return "must not start with 'erased-' (kept for erased records)"
+    if unicodedata.normalize("NFKC", n).casefold().startswith("run-admin-"):
+        return "must not start with 'run-admin-' (kept for temporary administrators)"
     if server_name_form(n) in {server_name_form(s) for s in SERVER_WRITTEN_NAMES}:
         return "is a name the vault writes into its records for itself"
     return None

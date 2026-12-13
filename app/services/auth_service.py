@@ -469,6 +469,7 @@ class AuthService:
         created_by: Optional[uuid.UUID] = None,
         before_commit=None,
         takes_a_place: bool = True,
+        admin_run_id: Optional[str] = None,
     ) -> User:
         """
         Create a new user account.
@@ -481,6 +482,10 @@ class AuthService:
         under the places' turn and held to the commit (app/api/api_server.py _enforce_user_cap); refused,
         nothing is written. Only the first administrator, made at the start from the configuration, is
         made without one.
+
+        ``admin_run_id``: the run of the administration on demand the account is made for, a temporary
+        administrator (app/core/run_admins.py), whose username must then be of the drawn form. Without it, a
+        username that starts with that form's prefix, in any case or width, is refused.
 
         Args:
             username: Unique username
@@ -507,11 +512,20 @@ class AuthService:
         # Every path that makes an account comes here (the first administrator from ADMIN_USERNAME included), so
         # the names kept for erased records and for the server's own rows are refused here too, whatever the
         # route's own checks were.
+        from app.core import run_admins
         from app.core.person_erase import is_reserved_name, is_server_name
         if is_reserved_name(username):
             raise ValueError(f"Username '{username}' starts with 'erased-', which is kept for erased records")
         if is_server_name(username):
             raise ValueError(f"Username '{username}' is a name the server writes into the records for itself")
+        if admin_run_id is None and run_admins.has_prefix(username):
+            raise ValueError(f"Username '{username}' starts with '{run_admins.PREFIX}', which is kept for temporary "
+                             "administrators")
+        if admin_run_id is not None:
+            if not run_admins.is_run_id(admin_run_id):
+                raise ValueError("A temporary administrator is made for a run: its id is 32 hexadecimal characters")
+            if not run_admins.looks_like_one(username):
+                raise ValueError(f"Username '{username}' is not a temporary administrator's: such a name is drawn")
 
         # In any case: "Bob" is not made beside "bob" (app/core/username_identity.py).
         from app.core.username_identity import exists_words, username_holder
@@ -545,7 +559,8 @@ class AuthService:
             email=normalized_email,
             password_hash=password_hash,
             role=role,
-            created_by=created_by
+            created_by=created_by,
+            admin_run_id=admin_run_id,
         )
         if created_by is not None:
             # An administrator made the account and wrote its address: confirmed by the vault's own word.

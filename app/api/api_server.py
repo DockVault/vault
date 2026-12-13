@@ -1040,14 +1040,19 @@ def _validate_new_username(v):
     NOT applied to LoginRequest, where an email is a legitimate identifier in email/either mode.
     Rejects a name that starts with "erased-", in any case: a per-person erase writes such placeholders into
     the audit log (app/core/person_erase.py), and an account named like one would read as their owner.
+    Rejects a name that starts with "run-admin-", in any case or width: the host draws such names for temporary
+    administrators (app/core/run_admins.py), and makes those accounts through AuthService.create_user alone.
     Rejects a name the server writes into the records for itself ("system", "server configuration", ...), in any
     case and spacing (person_erase.is_server_name): the server's own rows would read as the account's, and once
     the account is gone its records could not be erased."""
     import unicodedata
+    from app.core import run_admins
     from app.core.person_erase import is_reserved_name, is_server_name
     v = _reject_markup_chars(v, 'username')
     if v is not None and is_reserved_name(v):
         raise ValueError("usernames that start with 'erased-' are kept for erased records")
+    if v is not None and run_admins.has_prefix(v):
+        raise ValueError(run_admins.KEPT)
     if v is not None and is_server_name(v):
         raise ValueError("this username is a name the server writes into the records for itself")
     if v is not None and '@' in v:
@@ -6264,9 +6269,11 @@ def _invitation_inviter_can_act(db: Session, inv, *, lock: bool = False) -> bool
 
 def _username_kept(name) -> bool:
     """Whether ``name`` is kept from accounts: an erase's placeholder form, or a name the server writes for itself
-    (app/core/person_erase.py). An invitation made for such a name by an older release cannot be accepted."""
+    (app/core/person_erase.py), or a temporary administrator's drawn name, exactly as the host draws it
+    (app/core/run_admins.py). An invitation made for such a name by an older release cannot be accepted."""
+    from app.core import run_admins
     from app.core.person_erase import is_reserved_name, is_server_name
-    return is_reserved_name(name) or is_server_name(name)
+    return is_reserved_name(name) or is_server_name(name) or run_admins.looks_like_one(name)
 
 
 def _audit_accept_failure(db: Session, prefix: str, ip: str, reason: str) -> None:
@@ -31794,6 +31801,10 @@ END $$;""",
             # deployment's defaults; app/core/contacts.py). Nullable, for the same reason.
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS findable_by VARCHAR(16)",
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS reachable_by VARCHAR(16)",
+            # The run a temporary administrator was made for (app/core/run_admins.py), and the index its readers
+            # use. Nullable, so an earlier release writes its rows without naming it.
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS admin_run_id VARCHAR(32)",
+            "CREATE INDEX IF NOT EXISTS ix_users_admin_run_id ON users (admin_run_id) WHERE admin_run_id IS NOT NULL",
             # Email becomes optional. This ALTER is what makes an UPGRADED install match a fresh
             # one: create_all() only ever creates tables, so without this line the model would say
             # nullable while every existing deployment kept NOT NULL -- and creating an email-less
