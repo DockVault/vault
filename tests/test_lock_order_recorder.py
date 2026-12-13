@@ -253,3 +253,108 @@ def test_a_stopping_rows_turn_is_read_and_is_the_last_of_all():
     for after in ((ACCOUNT_ROW, A), (SESSIONS_TURN, A), (PLACES_TURN, "1"), (ZERO_KNOWLEDGE_TURN, "1"),
                   (CHANGE_ROW, "c"), (PROVIDER_ROW, "p"), (SIGN_IN_TURN, A)):
         assert _taken((ROW_TURN, "1"), after)[-1] == [(ROW_TURN, "1")], after
+
+
+class _Stop(Exception):
+    pass
+
+
+def _sent_by(*calls):
+    """The statements ``calls`` send on a session, each as PostgreSQL's driver is given it: the first statement of
+    each call, which is not run."""
+    from sqlalchemy.dialects.postgresql import psycopg2
+    from sqlalchemy.orm import Session
+
+    class Sent(Session):
+        def __init__(self):
+            super().__init__()
+            self.sent = []
+
+        def execute(self, statement, params=None, **kw):
+            compiled = statement.compile(dialect=psycopg2.dialect())
+            self.sent.append((str(compiled), dict(compiled.params)))
+            raise _Stop
+
+    db = Sent()
+    for call in calls:
+        try:
+            call(db)
+        except _Stop:
+            pass
+    return db.sent
+
+
+def _written_by_settings_store(key):
+    """The UPDATE settings_store.write sends for the existing row ``key``, as PostgreSQL's driver is given it, and its
+    parameters: taken from the write's own flush on a throwaway SQLite database and compiled for PostgreSQL, so a
+    change to the statement the write makes reaches the test that reads it."""
+    from sqlalchemy import event
+    from sqlalchemy.dialects.postgresql import psycopg2
+    from _kept_db import kept_database
+    from app.core import settings_store
+    from app.core.models import SystemSetting
+    sent = []
+
+    def seen(conn, clause, multiparams, params, options):
+        if getattr(clause, "is_dml", False) and getattr(getattr(clause, "table", None), "name", "") == "system_settings":
+            sent.append((clause, multiparams, params))
+    with kept_database() as (factory, engine):
+        db = factory()
+        try:
+            db.add(SystemSetting(key=key, value={"run": "a"}, version=1))
+            db.commit()
+            event.listen(engine, "before_execute", seen)
+            try:
+                settings_store.write(db, key, {"run": "r"})
+            finally:
+                event.remove(engine, "before_execute", seen)
+        finally:
+            db.rollback()
+            db.close()
+    ((clause, multiparams, params),) = sent
+    given = multiparams[0] if isinstance(multiparams, (list, tuple)) and multiparams else multiparams
+    values = {**dict(given or {}), **dict(params or {})}
+    compiled = clause.compile(dialect=psycopg2.dialect(), column_keys=list(values))
+    return str(compiled), {**compiled.params, **values}
+
+
+def test_the_run_record_comes_after_a_provider_and_before_a_turn():
+    """The record of the administration on demand's run, read under a lock as app/core/admin_run.py reads it or
+    written as settings_store writes it, is read as the run's record; a plain read of it, and the global settings row
+    under its lock or written, are not watched. It may come after a provider's row and before an account's turn, its
+    row, a change row, the deployment's turns and a row's turn; a provider's row or a sign-in turn after it is out of
+    order, and so is the record after any of those. Mutations: the record placed after the turn at sessions, or a
+    sign-in turn after it let through: caught."""
+    from sqlalchemy import select
+    from _lock_order_recorder import ROW_TURN, RUN_RECORD
+    from _bare_api_env import set_bare_api_env
+    set_bare_api_env()
+    from app.core import admin_run, settings_store
+    from app.core.models import SystemSetting
+    assert rec.RUN_KEY == admin_run.RUN_KEY
+
+    def plain_read(db):
+        db.execute(select(SystemSetting).where(SystemSetting.key == admin_run.RUN_KEY))
+    (locked, params), (global_locked, global_params), (plain, plain_params) = _sent_by(
+        admin_run._held, lambda db: settings_store._read_row(db, lock=True), plain_read)
+    assert "FOR UPDATE" in locked and "FOR UPDATE" in global_locked and admin_run.RUN_KEY in plain_params.values()
+    record = (RUN_RECORD, admin_run.RUN_KEY)
+    assert locks_of(locked, params) == [record]
+    assert locks_of(global_locked, global_params) == []
+    assert locks_of(plain, plain_params) == []
+    update, written = _written_by_settings_store(admin_run.RUN_KEY)
+    assert update.lstrip().upper().startswith("UPDATE SYSTEM_SETTINGS"), update
+    assert locks_of(update, written) == [record]
+    assert locks_of(update, {k: ("global" if v == admin_run.RUN_KEY else v) for k, v in written.items()}) == []
+    assert locks_of("INSERT INTO system_settings (key, value) VALUES (%(key)s, %(value)s)",
+                    {"key": admin_run.RUN_KEY, "value": "{}"}) == []
+    in_order = [[(PROVIDER_ROW, "p"), record, (SESSIONS_TURN, A), (ACCOUNT_ROW, A), (CHANGE_ROW, "c"),
+                 (PLACES_TURN, "1"), (ROW_TURN, "10")],
+                [record, record], [record, (ZERO_KNOWLEDGE_TURN, "1")], [(SIGN_IN_TURN, A), record]]
+    for shape in in_order:
+        assert _taken(*shape) == [[] for _ in shape], shape
+    for before in ((SESSIONS_TURN, A), (ACCOUNT_ROW, A), (ACCOUNT_ROW, ANY), (CHANGE_ROW, "c"), (PLACES_TURN, "1"),
+                   (ZERO_KNOWLEDGE_TURN, "1"), (ROW_TURN, "1")):
+        assert _taken(before, record)[-1] == [before], before
+    for after in ((PROVIDER_ROW, "p"), (SIGN_IN_TURN, A)):
+        assert _taken(record, after)[-1] == [record], after

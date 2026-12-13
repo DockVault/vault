@@ -111,6 +111,11 @@ ADMINISTRATION_PASSKEY_SET_UP = "A passkey is added at the web address; set up a
 #
 #   1. the account's turn at signing in (app/core/sign_in_lockout.py take_turn; the password door alone);
 #   2. a provider's row (sso_providers), read under a lock or written;
+#   2a. the record of the administration on demand's run (system_settings admin_surface_run, app/core/admin_run.py
+#       _held), taken by whatever opens, keeps alive, closes or sweeps a run, by the listing of a run's accounts,
+#       and by the host's making of an account for a run, which inserts the new account under it. Nothing that
+#       holds it takes an existing account's turn or row: each account is switched off or removed in a
+#       transaction of its own, after the record is let go, one account per transaction;
 #   3. the account's turn at its sessions (take_sessions_turn there; api_server._sessions_turn);
 #   4. the account's row (users), read under a lock or written;
 #   5. a row of credential_changes or of auditor_grants, read under a lock or written (an account that loses
