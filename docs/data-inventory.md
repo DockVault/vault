@@ -933,8 +933,9 @@ Detection:
   written by the server with no account acting: the detector (`detector`, `severity`) and the fields above, the
   client address in its column under the recording level for IP addresses.
 - `security_alerts`: an alert per detection, its event type `tripwire_` and the detector's id, with the client
-  address in its column and the same fields in its details. A repeat from the same address within five minutes
-  is counted on the alert already open. Resolved, it is kept as any other alert.
+  address in its column and the same fields in its details. A repeat of the same decoy from the same address
+  within five minutes is counted on the alert already open; another decoy is an alert of its own. Resolved, it is
+  kept as any other alert.
 - Emails (see [Email](#email)): "Security detection", to every active administrator, for a new alert: the
   detector, how severe, what it usually means, and a decoy's id, the method, the route, the status, the event and
   the count it saw. Its wording is fixed and it cannot be switched off.

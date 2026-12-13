@@ -9,7 +9,7 @@ An alert is written to the container log and sent on the live broadcast (the web
 not delivered anywhere else: there is no email or webhook delivery of alerts.
 """
 from datetime import datetime, timedelta, timezone
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Tuple
 from collections import defaultdict, deque
 import time
 import logging
@@ -23,6 +23,10 @@ from app.core.models import AuditLog, User, SecurityAlert, SecurityRecord
 from app.core.security_records import ADDRESS_TOKEN, LOGIN, NAME_TOKEN, render_message
 from app.core.database import redis_client
 from app.core.config import settings
+
+# How many open alerts of one key a repeat with ``fold_on`` is compared with. Past it a repeat opens an alert of its
+# own: the safe side, more alerts rather than one hidden inside another.
+_FOLD_CANDIDATES = 50
 
 logger = logging.getLogger(__name__)
 
@@ -503,6 +507,7 @@ class SecurityMonitor:
         ip_address: Optional[str] = None,
         details: Optional[Dict[str, Any]] = None,
         broadcast: bool = True,
+        fold_on: Tuple[str, ...] = (),
     ):
         """
         Raise a security alert.
@@ -516,6 +521,8 @@ class SecurityMonitor:
             ip_address: IP address involved (optional)
             details: Additional details dictionary
             broadcast: Publish the alert to Redis for live dashboards
+            fold_on: Keys of ``details`` a repeat must also share to be counted on an open alert (a key the
+                details lack must be absent from the open alert's too)
         """
         # Dedup / cooldown: within the cooldown window, collapse a repeat of the SAME
         # (event_type, username, ip_address) into the existing alert -- bump a repeat counter instead
@@ -537,7 +544,15 @@ class SecurityMonitor:
                 SecurityAlert.resolved == False,          # never fold repeats into an already-resolved
                                                           # alert -> a renewed attack raises a fresh one
                 SecurityAlert.timestamp >= since,
-            ).order_by(SecurityAlert.timestamp.desc()).first()
+            ).order_by(SecurityAlert.timestamp.desc())
+            if fold_on:
+                # Compared here, not in SQL: the details are JSON, read the same way on every database. The
+                # candidates are the open alerts of one key within the cool-down, so a handful.
+                wanted = {key: (details or {}).get(key) for key in fold_on}
+                existing = next((a for a in existing.limit(_FOLD_CANDIDATES).all()
+                                 if all(dict(a.details or {}).get(k) == v for k, v in wanted.items())), None)
+            else:
+                existing = existing.first()
         except Exception:
             self.db.rollback()
             existing = None
