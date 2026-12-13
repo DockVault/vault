@@ -220,7 +220,8 @@ def test_the_security_policy_states_the_lines_the_tags_and_the_support_rule():
     flat = " ".join(policy.split())        # what a reader sees, however the lines are wrapped
     # The table is the upgrade matrix's `lines`, newest first: the newest line is the latest, each line before it
     # has one row with the last day the matrix gives it, and nothing else is in it.
-    lines = json.loads(_public("docs/upgrade-matrix.json"))["lines"]
+    matrix = json.loads(_public("docs/upgrade-matrix.json"))
+    lines = matrix["lines"]
     newest = max(lines, key=_line_key)
     older = sorted((line for line in lines if line != newest), key=_line_key, reverse=True)
     table = policy[policy.index("| Release line | Supported |"):].split("\n\n", 1)[0].splitlines()
@@ -228,11 +229,18 @@ def test_the_security_policy_states_the_lines_the_tags_and_the_support_rule():
     # shipped, and its row says so; the lines 0.36.0 followed keep the day it gave them.
     ordered = sorted(lines, key=_line_key)
 
+    def first_shipped(line):
+        # A line ships with its first published release: one tagged but never published (0.38.0, whose release run
+        # stopped) is declared "Not published." in the matrix, and the next patch number shipped the line.
+        return min((version for version, entry in matrix["versions"].items()
+                    if version.startswith(line + ".") and not entry["notes"].startswith("Not published.")),
+                   key=_line_key)
+
     def row(line):
         until = lines[line]["security_fixes_until"]
         following = ordered[ordered.index(line) + 1]
         if _line_key(following) >= (0, 37):
-            return f"| {line}.x | No. Ended on {until}, when {following}.0 shipped. |"
+            return f"| {line}.x | No. Ended on {until}, when {first_shipped(following)} shipped. |"
         return f"| {line}.x | Yes, until {until} |"
     assert table == (["| Release line | Supported |", "|---|---|", f"| {newest}.x, the latest line | Yes |"]
                      + [row(line) for line in older]

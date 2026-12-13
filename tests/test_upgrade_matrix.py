@@ -1103,12 +1103,15 @@ def test_a_line_whose_six_months_ended_sooner_than_the_30_days_keeps_them():
 def test_the_first_release_of_each_line_from_0_36_on_says_until_when_the_lines_before_it_are_supported():
     """Its note names the day the `lines` map gives the line before it: SUPPORT_DAYS after its release, or, from
     NEWEST_ONLY_FROM on, its release day itself; and never the six months the lines before 0.36 were given. A matrix
-    that declares no line from 0.36 on has none."""
+    that declares no line from 0.36 on has none. The first release of a line is its first published one: a release
+    tagged but never published (0.38.0) is declared "Not published." and the next patch number ships the line."""
     import datetime
 
     data = um.load_matrix(MATRIX_PATH)
     first: dict[str, str] = {}
     for version in data["versions"]:
+        if data["versions"][version]["notes"].startswith("Not published."):
+            continue
         line = um._line(version)
         if um._sort_key(line + ".0") >= um._sort_key(um.ONE_LINE_FROM + ".0"):
             first[line] = min(first.get(line, version), version, key=um._sort_key)
