@@ -1983,10 +1983,10 @@ def _user_for_token(token, db) -> User:
             )
 
     if is_temporary and session_token:
-        # A personal deployment offers no temporary credential (app/core/deployment_profile.py): a session one opened
-        # before the switch is refused as an ended one, on its next request.
+        # A deployment that offers no temporary credential (app/core/deployment_profile.py, the personal profile):
+        # a session one opened before the switch is refused as an ended one, on its next request.
         from app.core import deployment_profile as _profile_now
-        if _profile_now.sftp_closed():
+        if not _profile_now.temporary_credentials_offered():
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Session has been terminated. Please login again.",
@@ -9956,10 +9956,10 @@ async def login(
             from app.core import admin_run as _admin_run
             if _admin_run.signs_in_managers_only():
                 raise InvalidCredentialsError("Invalid username or password")
-            # Nor does a deployment that offers no SFTP, whose temporary credentials sign in nowhere
+            # Nor does a deployment that offers no temporary credential, whose ones made before sign in nowhere
             # (app/core/deployment_profile.py).
             from app.core import deployment_profile as _profile_now
-            if _profile_now.sftp_closed():
+            if not _profile_now.temporary_credentials_offered():
                 raise InvalidCredentialsError("Invalid username or password")
             # Authenticate as temporary credential
             user, session_token = await run_offloaded(
@@ -11587,9 +11587,9 @@ def _ws_handshake_check(session_token, is_temporary, user_id):
             # shorter than the token's life is refused past deactivate_at even while its
             # session row is still nominally active. None of this denylists the token, so the
             # handshake must re-derive it here rather than trust signature+exp alone.
-            # A personal deployment offers no temporary credential (app/core/deployment_profile.py).
+            # A deployment that offers no temporary credential (app/core/deployment_profile.py).
             from app.core import deployment_profile as _ws_profile
-            if _ws_profile.sftp_closed():
+            if not _ws_profile.temporary_credentials_offered():
                 raise ValueError("Session terminated")
             from app.core.models import TemporaryCredential as _WsTC
             from datetime import timedelta as _wstd

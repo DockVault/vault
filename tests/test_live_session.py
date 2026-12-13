@@ -251,9 +251,32 @@ def _(db):
     return _regular(db, _account(db)), True
 
 
-# The cases that switch the deployment's profile: one setting for every socket of the deployment, so they are asked
-# together on their own (test_on_a_deployment_now_personal_the_one_check_ends_every_temporary_session_together).
-SET_THE_PROFILE = {name for name in CASES if name.endswith("on a deployment now personal")}
+@case("temporary credential, on a standard deployment whose decision offers none")
+def _(db):
+    # Every check of a temporary credential's session asks the one decision, temporary_credentials_offered
+    # (app/core/deployment_profile.py), not whether SFTP is closed: a standard deployment whose decision says no ends
+    # the session too.
+    from app.core import deployment_profile
+    claims = _temporary(db, _account(db))[0]
+    db.monkeypatch.setattr(settings, "deployment_profile", "standard")
+    db.monkeypatch.setattr(deployment_profile, "temporary_credentials_offered", lambda settings=None: False)
+    assert not deployment_profile.sftp_closed()
+    return claims, False
+
+
+@case("regular session, on a standard deployment whose decision offers none")
+def _(db):
+    from app.core import deployment_profile
+    db.monkeypatch.setattr(settings, "deployment_profile", "standard")
+    db.monkeypatch.setattr(deployment_profile, "temporary_credentials_offered", lambda settings=None: False)
+    return _regular(db, _account(db)), True
+
+
+# The cases that switch the deployment's profile, or its decision: one setting for every socket of the deployment, so
+# they are asked together on their own
+# (test_on_a_deployment_now_personal_the_one_check_ends_every_temporary_session_together).
+SET_THE_PROFILE = {name for name in CASES
+                   if name.endswith(("on a deployment now personal", "whose decision offers none"))}
 
 
 @pytest.mark.parametrize("name", sorted(CASES))
