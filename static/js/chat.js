@@ -635,7 +635,7 @@
             this.input.addEventListener('keydown', (e) => {
                 if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
                     e.preventDefault();
-                    this.submit();
+                    this.sendNow();
                 } else if (e.key === 'Escape' && (this.editing || this.replyTo)) {
                     e.preventDefault();
                     this.cancelMode();
@@ -646,7 +646,7 @@
                 }
             });
             this.sendBtn = button('chat-send', null, 'chevron-right', 'Send');
-            this.sendBtn.addEventListener('click', () => this.submit());
+            this.sendBtn.addEventListener('click', () => this.sendNow());
             row.append(this.attach, this.input, this.sendBtn);
             this.counter = el('div', 'chat-counter');
             box.append(this.banner, this.chips, row, this.counter);
@@ -1030,7 +1030,7 @@
             this.input.focus();
         }
 
-        async submit() {
+        async sendNow() {
             if (!this.id) return;
             const text = this.input.value.trim();
             if (this.editing) {
