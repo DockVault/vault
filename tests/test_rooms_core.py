@@ -908,6 +908,9 @@ def test_who_may_make_change_and_delete_a_rooms_vaults(deal):
         from app.services.vault_service import VaultService
         with pytest.raises(PermissionDeniedError):
             VaultService(db, PermissionService(db)).delete_vault(vid, _me(db, w.ada))
+        with pytest.raises(PermissionDeniedError):
+            VaultService(db, PermissionService(db)).delete_vault_rows(vid, _me(db, w.ada))
+        assert db.get(m.Vault, vid) is not None
         R.delete_vault(db, _me(db, w.ada), w.rid, vid)
         assert db.get(m.Vault, vid) is None
         general_files, _ = R.channel_vault(db, _me(db, w.ada), w.rid, w.general)
@@ -2144,7 +2147,7 @@ def test_the_vaults_own_delete_route_never_deletes_a_room_vault(monkeypatch):
     route = src[src.index("async def delete_vault("):]
     route = route[:route.index("\n@app.")]
     assert route.index("if not _is_vault_owner_or_admin(vault, current_user):") < route.index(
-        "vault_service.delete_vault(vault_id, current_user)")
+        "vault_service.delete_vault_rows(vault_id, current_user)")
     # A room vault is refused with its own words, before anything else is asked of it (a legal hold's record).
     refusal = route.index('detail="A secure room\'s vault is deleted from its room."')
     assert route.index('if getattr(vault, "room_id", None) is not None:') < refusal < route.index(

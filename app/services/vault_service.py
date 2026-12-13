@@ -1187,7 +1187,7 @@ class VaultService:
             return file_expiry.clear_vault_deadlines(self.db, vault.id)
         return 0
     
-    def delete_vault(self, vault_id: uuid.UUID, user: User, *, for_room: bool = False):
+    def delete_vault(self, vault_id: uuid.UUID, user: User):
         """
         Delete a vault and all its contents: its rows (delete_vault_rows), then its directory through the
         gate (_destroy_vault_dir). The delete route does the two apart, so that the directory's removal
@@ -1215,10 +1215,10 @@ class VaultService:
         # covers an admin who is a member. Fails closed.
         from app.core.admin_power import acts_as_admin
         if getattr(vault, 'room_id', None) is not None:
-            # A secure room's vault is deleted by its room (app/core/rooms.py), which asked who may.
-            if not for_room:
-                from app.core.authorization import PermissionDeniedError
-                raise PermissionDeniedError("A secure room's vault is deleted from its room.")
+            # A secure room's vault is deleted by its room (app/core/rooms.py), which asks who may and deletes it
+            # with delete_vaults_rows_at_once: never here, for anyone.
+            from app.core.authorization import PermissionDeniedError
+            raise PermissionDeniedError("A secure room's vault is deleted from its room.")
         elif vault.owner_id != user.id and not acts_as_admin(user):
             from app.core.authorization import PermissionDeniedError
             raise PermissionDeniedError("Only the vault owner or an admin can delete this vault")
