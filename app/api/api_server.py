@@ -23582,9 +23582,6 @@ async def delete_vault(
     (app/core/default_vault.py).
     """
     from app.core import default_vault as _default_vault
-    _main = _default_vault.refusal_for_vault_delete(db, vault_id)
-    if _main:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_main)
     permission_service = PermissionService(db)
     vault_service = VaultService(db, permission_service)
     audit_logger = AuditLogger(db)
@@ -23596,6 +23593,10 @@ async def delete_vault(
 
     # Get vault first to check permissions and validate password
     try:
+        # Inside the route's error handling, so a failure of the read answers the route's own text.
+        _main = _default_vault.refusal_for_vault_delete(db, vault_id)
+        if _main:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_main)
         # require_password=True because we're deleting (destructive operation)
         vault = vault_service.get_vault(vault_id, current_user, effective_vault_password, require_password=True)
         # None for a zero-knowledge vault without a label: its real name is sealed in the browser and
