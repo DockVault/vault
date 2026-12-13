@@ -23,6 +23,17 @@ MUTATING = {"post", "put", "patch", "delete"}
 
 # (file, "METHOD path") -> why the route writes no audit row.
 NOT_RECORDED = {
+    ("app/api/chat_router.py", "PATCH /chat/conversations/{conversation_id}"):
+        "a group's name (message content, which never enters the audit log; the conversation shows who renamed it) "
+        "or the caller's own mute",
+    ("app/api/chat_router.py", "PATCH /chat/messages/{message_id}"):
+        "an edit of the caller's own message: content, which never enters the audit log; the message shows it was edited",
+    ("app/api/chat_router.py", "POST /chat/conversations/{conversation_id}/clear"):
+        "hides the conversation's past from the caller only; nobody else's view or data changes",
+    ("app/api/chat_router.py", "POST /chat/conversations/{conversation_id}/read"):
+        "the caller's own read position",
+    ("app/api/chat_router.py", "POST /chat/conversations/{conversation_id}/typing"):
+        "a passing typing signal; nothing is stored",
     ("app/api/activity_search_router.py", "POST /activity/events/search"):
         "a read of the Events list, posted so what was typed stays out of the request line",
     ("app/api/activity_search_router.py", "POST /activity/summary/search"):

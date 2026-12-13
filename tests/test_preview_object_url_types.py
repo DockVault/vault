@@ -145,6 +145,7 @@ class El {
   get src() { return this._src; }
   setAttribute(k, v) { this.attrs[k] = v; } append(...c) { this.children.push(...c); }
   appendChild(c) { this.children.push(c); } replaceChildren(...c) { this.children = c; }
+  remove() {}
 }
 const bodyEl = new El('div'), downloadEl = new El('button');
 global.document = { getElementById: (id) => id === 'file-preview-body' ? bodyEl

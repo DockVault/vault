@@ -162,6 +162,9 @@ OBJECT_ADDRESSES = {
         "new Blob([blob], { type: _previewBlobType('image', type, ext) })",
         "new Blob([blob], {\n                type: isPdf ? 'application/pdf' : _previewBlobType(tag, type, ext) })",
     ],
+    "chat.js": [
+        "new Blob([blob], { type: 'application/octet-stream' })",
+    ],
     "compliance.js": [
         "new Blob([blob], { type: viewerBlobType('image', type) })",
         "new Blob([blob], { type: 'application/pdf' })",
