@@ -32256,16 +32256,38 @@ END $$;""",
                        ALTER TABLE rooms ADD CONSTRAINT ck_room_state CHECK (state IN ('active', 'closed', 'erased'));
                    END IF;
                END $$;""",
-            "ALTER TABLE chat_conversations ADD COLUMN IF NOT EXISTS room_id UUID REFERENCES rooms(id) ON DELETE CASCADE",
+            # The column, then its foreign key in a guarded statement of its own, under the name a fresh install's
+            # create_all gives it (so a re-run is a no-op and the two schemas match). Every build that added the
+            # column added it with this key, so no row names a room that is gone.
+            "ALTER TABLE chat_conversations ADD COLUMN IF NOT EXISTS room_id UUID",
+            """DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chat_conversations_room_id_fkey'
+                 AND conrelid = 'chat_conversations'::regclass) THEN
+    ALTER TABLE chat_conversations ADD CONSTRAINT chat_conversations_room_id_fkey
+      FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE;
+  END IF;
+END $$;""",
             "ALTER TABLE chat_conversations ADD COLUMN IF NOT EXISTS channel VARCHAR(16)",
             "ALTER TABLE chat_conversations ADD COLUMN IF NOT EXISTS internal_only BOOLEAN",
             "CREATE INDEX IF NOT EXISTS ix_chat_conversations_room_id ON chat_conversations (room_id)",
             "ALTER TABLE chat_members ADD COLUMN IF NOT EXISTS by_role BOOLEAN",
             # A secure room's vaults (app/core/rooms.py): no owner, the room's id, the channel's for a channel's vault.
             # The owner stays required for every other vault: the check constraint, added once.
-            "ALTER TABLE vaults ADD COLUMN IF NOT EXISTS room_id UUID REFERENCES rooms(id) ON DELETE RESTRICT",
-            "ALTER TABLE vaults ADD COLUMN IF NOT EXISTS channel_id UUID "
-            "REFERENCES chat_conversations(id) ON DELETE RESTRICT",
+            # Each foreign key in a guarded statement of its own, as for the channels' room_id above.
+            "ALTER TABLE vaults ADD COLUMN IF NOT EXISTS room_id UUID",
+            "ALTER TABLE vaults ADD COLUMN IF NOT EXISTS channel_id UUID",
+            """DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'vaults_room_id_fkey'
+                 AND conrelid = 'vaults'::regclass) THEN
+    ALTER TABLE vaults ADD CONSTRAINT vaults_room_id_fkey
+      FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE RESTRICT;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'vaults_channel_id_fkey'
+                 AND conrelid = 'vaults'::regclass) THEN
+    ALTER TABLE vaults ADD CONSTRAINT vaults_channel_id_fkey
+      FOREIGN KEY (channel_id) REFERENCES chat_conversations(id) ON DELETE RESTRICT;
+  END IF;
+END $$;""",
             "ALTER TABLE vaults ADD COLUMN IF NOT EXISTS room_read_only BOOLEAN",
             "CREATE INDEX IF NOT EXISTS ix_vaults_room_id ON vaults (room_id)",
             "CREATE UNIQUE INDEX IF NOT EXISTS uq_vault_channel ON vaults (channel_id)",
