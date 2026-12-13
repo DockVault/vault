@@ -317,10 +317,12 @@ def test_the_rehash_writes_nothing_for_a_hash_it_leaves(monkeypatch):
 
 # Read from the code unchanged, before a hash was ever written again, with every shape above stored: the answers,
 # the account's row, its sessions, its audit rows and its counts after each attempt. They were the same for every
-# shape. A web sign-in's row; each step below names only what differs from it.
+# shape. A web sign-in's row; each step below names only what differs from it. A column added since is in it with the
+# value a new account holds, which a sign-in leaves as it is.
 SIGNED_IN = ["signed-in", str(ACCOUNT), 43]
 ROW = {
-    "admin_run_id": None, "created_at": "2026-01-02 03:04:05", "created_by": None, "email": "alice@example.test",
+    "admin_run_id": None, "chat_show_online": None,
+    "created_at": "2026-01-02 03:04:05", "created_by": None, "email": "alice@example.test",
     "email_confirmed_at": None, "email_confirmed_for": None, "failed_login_attempts": 0, "file_size_limit_bytes": None,
     "findable_by": None, "had_a_password_at": None, "id": str(ACCOUNT), "is_active": True, "is_locked": False,
     "last_login": True, "locked_until": None, "passkey_required_since": None, "passkey_requirement_cleared_at": None,
