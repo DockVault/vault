@@ -417,7 +417,8 @@ def test_a_hold_is_refused_while_an_sftp_server_of_another_version_runs(admin, a
         if r.status_code != 201:
             break
         cases.append(r.json()["id"])
-        psql(f"UPDATE legal_hold_vaults SET released_at = now() WHERE case_id = '{r.json()['id']}'")
+        # Released more than 30 days back, so this test's own release does not stop ada placing the next hold.
+        psql(f"UPDATE legal_hold_vaults SET released_at = now() - interval '31 days' WHERE case_id = '{r.json()['id']}'")
     assert r.status_code == 409 and r.json()["detail"]["reason"] == "sftp_version", r.text
     assert "has reported its version" in r.json()["detail"]["text"]
     # This stack's own SFTP server reports this version, so once it has, the hold is placed.

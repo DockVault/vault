@@ -227,7 +227,9 @@ def test_a_render_process_left_alone_ends_itself_after_its_own_limit(monkeypatch
     try:
         process.stdin.write(json.dumps({"text": SLOW, "filename": "slow.md", "kind": None}).encode("ascii"))
         process.stdin.close()
-        assert process.wait(timeout=2.0 + MARGIN) != 0
+        # The process starts its own clock after its imports, which take seconds on a busy runner; the slow
+        # render takes minutes, so a longer wait still tells a process that ended itself from one that finished.
+        assert process.wait(timeout=2.0 + MARGIN + 8.0) != 0
         assert not _still_running(process)
     finally:
         _stop_left_over([process])
