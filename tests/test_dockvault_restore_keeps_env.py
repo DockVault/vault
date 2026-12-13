@@ -21,6 +21,7 @@ import argparse
 import importlib.util
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -638,7 +639,10 @@ def test_the_note_on_a_running_set_mentions_its_env_only_when_one_was_kept(tmp_p
 
 # --------------------------------------------------------------------------- with real Docker
 
-_PG_IMAGE = ("postgres:15-alpine@sha256:3d0f7584ed7d04e27fa050d6683a74746608faf21f202be78460d679cc56461f")
+# The database image the shipped setup pins, read from it, so that this test opens a set with the server a host
+# runs and cannot keep an older pin of its own.
+_PG_IMAGE = re.search(r"^\s+image: (postgres:\S+@sha256:[0-9a-f]{64})$",
+                      (ROOT / "deploy" / "docker-compose.secure.yml").read_text(encoding="utf-8"), re.M).group(1)
 
 
 def _run(*args, timeout=180):

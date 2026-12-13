@@ -35,11 +35,11 @@ _PYTHON_DIGEST = (
 )
 _POSTGRES_DIGEST = (
     "postgres:15-alpine@"
-    "sha256:3d0f7584ed7d04e27fa050d6683a74746608faf21f202be78460d679cc56461f"
+    "sha256:d8b7ec839863b06e7767043b78fe457abac4a467d515669f33db72fa6a232f0d"
 )
 _REDIS_DIGEST = (
     "redis:8-alpine@"
-    "sha256:978f0e01593e65eed801f2402944efcd936d43b5027e4908a7897baf88ed6241"
+    "sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2"
 )
 
 

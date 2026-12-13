@@ -55,7 +55,7 @@ services:
     # makes 18 refuse to start. Beyond the mount, every existing vault_pg_data volume holds 15
     # data files that 18 cannot read without a pg_upgrade — so a major bump is a migration with a
     # documented upgrade path in dockvault.py, not a digest change. 15 is supported to Nov 2027.
-    image: postgres:15-alpine@sha256:3d0f7584ed7d04e27fa050d6683a74746608faf21f202be78460d679cc56461f
+    image: postgres:15-alpine@sha256:d8b7ec839863b06e7767043b78fe457abac4a467d515669f33db72fa6a232f0d
     container_name: vault-db
     # Leak-ONLY backstop for a forgotten commit/rollback: Postgres aborts a session left
     # idle-in-transaction longer than this, releasing its locks. Set high (10 min) ON PURPOSE --
@@ -91,7 +91,7 @@ services:
     logging: *logging
 
   vault-redis:
-    image: redis:8-alpine@sha256:978f0e01593e65eed801f2402944efcd936d43b5027e4908a7897baf88ed6241
+    image: redis:8-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
     container_name: vault-redis
     environment:
       # Optional Redis AUTH — set REDIS_PASSWORD in .env to require it on the shared cache. Empty
