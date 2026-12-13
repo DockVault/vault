@@ -18,7 +18,8 @@ A change that deletes data sooner waits before it applies, and any administrator
 (app/core/setting_changes.py); every administrator is told of every change. Changing a value asks for the fixed
 step-up the setting names (SettingSpec.step_up: ``admin.retention.write`` for each setting of the Records page but
 the detection modes, which name ``admin.detection.write``, and the crypto policy's, which name
-``admin.crypto_policy.write``), the password every time plus any second factor the account has enrolled,
+``admin.crypto_policy.write``; ``admin.chat.write`` for each setting of the Chat page), the password every time plus
+any second factor the account has enrolled,
 which no setting of the step-up matrix weakens. A refused change is answered 400 with the reason; a module
 that keeps a record of the refusals of its own settings is handed it first
 (setting_changes.REFUSAL_RECORDERS: a detection mode asked to block, app/core/tripwire.py).
@@ -70,9 +71,9 @@ STEP_UP_ACTION = registry.MANAGED_STEP_UP
 # (_step_up). A guard for each is made here, as this module is imported, so that the boot contract sees each guarded
 # by a route; a setting that names any other key is never written here. A test holds this list to exactly the keys
 # those settings name: the Records page's key, the detection modes' own (app/core/tripwire.py, MODE_STEP_UP),
-# and the crypto policy's (app/core/crypto_policy.py, STEP_UP), whose settings sit on the same page under a
-# step-up of their own.
-STEP_UPS = (registry.MANAGED_STEP_UP, "admin.detection.write", "admin.crypto_policy.write")
+# the crypto policy's (app/core/crypto_policy.py, STEP_UP), whose settings sit on the same page under a step-up of
+# their own, and the Chat page's (app/core/chat_settings.py, STEP_UP).
+STEP_UPS = (registry.MANAGED_STEP_UP, "admin.detection.write", "admin.crypto_policy.write", "admin.chat.write")
 _GUARDS = {key: fixed_step_up.guard(key) for key in STEP_UPS}
 
 

@@ -106,6 +106,10 @@ FIXED_STEP_UP_ACTIONS: dict = {
     # browsers, changing its mode, ending the wait for a person's yes, cancelling it, and reading or exporting who
     # has which change. The password every time plus any second factor the account has enrolled.
     "admin.client_task.force": ("Start, change or cancel an update in people's browsers", "password_always"),
+    # The settings on Settings, Chat (app/core/chat_settings.py), raised through app/api/managed_settings_router.py:
+    # who may message whom and what the chat keeps, so a step-up of their own that the matrix cannot switch off. The
+    # password every time plus any second factor the account has enrolled, as for how long records are kept.
+    "admin.chat.write": ("Change the chat settings", "password_always"),
 }
 
 # The steps of compliance access (app/api/compliance_router.py), each under the compliance policy: the password

@@ -35,6 +35,9 @@ SHIPPED = {"records": "admin.retention.write", "signin": "admin.auth_policy.writ
 ADDED = {"records": {"admin.detection.write": "tripwire", "admin.crypto_policy.write": "crypto_policy"}}
 # Groups whose settings name a step-up of their own, whatever the step-up of the page they are on, and its key.
 OWN_STEP_UP_GROUPS = {group: key for keys in ADDED.values() for key, group in keys.items()}
+# Pages added since, each with a key of its own that every setting of it names: the Chat page
+# (app/core/chat_settings.py).
+NEW_PAGES = {"chat": "admin.chat.write"}
 # The route of each page that has one of its own.
 OWN_ROUTES = {"signin": sign_in_settings_router, "security": admin_access_router}
 # A second fixed step-up, of the same policy, for a throwaway setting of the managed page.
@@ -55,7 +58,9 @@ def test_each_page_names_the_step_up_a_change_of_it_asked_for_before():
     found = {}
     for spec in reg.all_specs():
         found.setdefault(spec.page, set()).add(spec.step_up)
-    assert found == {page: {key} | set(ADDED.get(page, {})) for page, key in SHIPPED.items()}
+    expected = {page: {key} | set(ADDED.get(page, {})) for page, key in SHIPPED.items()}
+    expected.update({page: {key} for page, key in NEW_PAGES.items()})
+    assert found == expected
     assert reg.MANAGED_STEP_UP == SHIPPED[reg.MANAGED_PAGE] == routes.STEP_UP_ACTION
     # Each added key is named by its group's settings and no other: every other setting's step-up is unchanged.
     added = {key: group for keys in ADDED.values() for key, group in keys.items()}
@@ -73,6 +78,20 @@ def test_a_group_with_a_step_up_of_its_own_names_it_for_every_setting_of_it_and_
         assert {spec.page for spec in specs} == {reg.MANAGED_PAGE}, group
         assert key != reg.MANAGED_STEP_UP and key in routes.STEP_UPS and key in fixed_step_up.GUARDED
         assert acts.fixed_policy(key) == pol.POLICY_PASSWORD_ALWAYS and key not in acts.ACTION_KEYS
+
+
+def test_a_page_added_since_names_a_step_up_of_its_own_for_every_setting_of_it_and_the_route_guards_it():
+    for page, key in NEW_PAGES.items():
+        assert page not in SHIPPED and page not in routes.OWN_ROUTE_PAGES
+        specs = [spec for spec in reg.all_specs() if spec.page == page]
+        assert specs, page
+        assert {spec.step_up for spec in specs} == {key}, page
+        assert key not in SHIPPED.values() and key not in OWN_STEP_UP_GROUPS.values()
+        assert key in routes.STEP_UPS and key in fixed_step_up.GUARDED
+        assert acts.fixed_policy(key) == pol.POLICY_PASSWORD_ALWAYS and key not in acts.ACTION_KEYS
+        # Added at the end, after every key of 0.38.0.
+        listed = [k for k in acts.FIXED_STEP_UP_ACTIONS if k not in acts.COMPLIANCE_STEP_UPS]
+        assert listed.index(key) > listed.index("admin.client_task.force")
 
 
 # --------------------------------------------------------------------------- the managed route

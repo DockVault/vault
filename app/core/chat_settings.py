@@ -27,6 +27,8 @@ from app.core import settings_registry as registry
 GROUP = "chat"
 PAGE = "chat"
 SINCE = "0.38.0"
+# The fixed step-up a change of any setting on the Chat page asks for (second_factor_actions.FIXED_STEP_UP_ACTIONS).
+STEP_UP = "admin.chat.write"
 
 ENABLED = "chat_enabled"
 REACH = "chat_reach"
@@ -54,7 +56,8 @@ KEYS = (ENABLED, REACH, GROUPS, MAX_GROUP, ALLOW_EDIT, EDIT_WINDOW, ALLOW_DELETE
 
 def _spec(key, kind, default, label, help_, *, level=registry.ESSENTIAL, **extra):
     registry.register(registry.SettingSpec(key=key, kind=kind, default=default, group=GROUP, page=PAGE,
-                                           since=SINCE, level=level, label=label, help=help_, **extra))
+                                           since=SINCE, level=level, label=label, help=help_, step_up=STEP_UP,
+                                           **extra))
 
 
 _spec(ENABLED, "bool", True, "Chat",

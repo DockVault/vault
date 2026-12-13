@@ -221,7 +221,10 @@ def test_the_routes_are_the_administrations_and_the_step_up_is_fixed_last_and_gu
     assert list(surfaces.ROUTES)[-len(ALL_ROUTES):] == ALL_ROUTES
     assert {surfaces.ROUTES[r] for r in ALL_ROUTES} == {surfaces.ADMIN}
     fixed = [k for k, (_n, policy) in acts.FIXED_STEP_UP_ACTIONS.items() if policy != "compliance"]
-    assert fixed[-1] == STEP_UP and acts.fixed_policy(STEP_UP) == "password_always"
+    # Added at the end: after every key of 0.38.0 before it, whose last was the crypto policy (keys added since may
+    # follow it).
+    assert fixed.index(STEP_UP) == fixed.index("admin.crypto_policy.write") + 1
+    assert acts.fixed_policy(STEP_UP) == "password_always"
     assert STEP_UP in fixed_step_up.GUARDED and fixed_step_up.contract_problems() == []
 
 
