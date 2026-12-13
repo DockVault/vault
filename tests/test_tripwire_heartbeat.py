@@ -514,8 +514,9 @@ def test_each_server_process_starts_its_heartbeat_and_stops_it():
     sftp = body("app/sftp/sftp_server.py", "start_sftp_server")
     assert "heartbeat_beater = tripwire_heartbeat.start_sftp()" in sftp
     assert sftp.index("start_sftp()") < sftp.index("while not _stop.is_set()") < sftp.index("heartbeat_beater.stop()")
-    # Imported with the SFTP server's module, not at its start: an import there delays the reads of the settings that
-    # follow, while the background work started just before may start the runtime and put the settings back.
+    # Imported with the SFTP server's module, beside its other imports, not inside its start. It was moved out when an
+    # import there could let a background thread put the settings back while they were read; the start now starts the
+    # runtime before any thread, so that cannot happen, and this only keeps the import with the others.
     assert "tripwire_heartbeat\n" not in sftp and "import tripwire_heartbeat" not in sftp
     tree = ast.parse((ROOT / "app/sftp/sftp_server.py").read_text(encoding="utf-8"))
     assert any(isinstance(node, ast.ImportFrom) and node.module == "app.core"
