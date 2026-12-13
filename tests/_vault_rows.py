@@ -91,11 +91,29 @@ def unlike(one: dict, other: dict) -> dict:
             for name in sorted(set(one) | set(other)) if one.get(name) != other.get(name)}
 
 
+def cleared_tables(md) -> set:
+    """The naming tables whose every reference to TARGETS or to a naming table is ON DELETE SET NULL: their rows stay
+    when the vault goes, with those references cleared (a chat attachment stays in its message, shown as no longer
+    available)."""
+    naming = naming_tables(md)
+    reached = {*TARGETS, *naming}
+    return {t.name for t in md.sorted_tables if t.name in naming
+            and all(fk.ondelete == "SET NULL" for fk in t.foreign_keys if fk.column.table.name in reached)}
+
+
 def not_reached(md, before: dict, after: dict) -> list:
     """The tables of TARGETS and naming_tables where the deletion took no row, or took every row (the other vault's
-    too): empty when it reached every table and left the other vault's rows."""
-    return [name for name in (*TARGETS, *naming_tables(md))
-            if not (0 < len(after[name]) < len(before[name]))]
+    too): empty when it reached every table and left the other vault's rows. In a table of cleared_tables every row
+    stays: there the deletion must have changed some rows (the references it cleared) and left the others as they
+    were (the other vault's)."""
+    cleared = cleared_tables(md)
+
+    def reached(name):
+        if name in cleared:
+            unchanged = len(set(after[name]) & set(before[name]))
+            return len(after[name]) == len(before[name]) and 0 < unchanged < len(before[name])
+        return 0 < len(after[name]) < len(before[name])
+    return [name for name in (*TARGETS, *naming_tables(md)) if not reached(name)]
 
 
 def _load(db, vault_id):
