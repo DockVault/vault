@@ -267,6 +267,32 @@ def remove(db, entry_id, *, actor, address: Optional[str] = None, now: Optional[
     return True
 
 
+def drop_for_account(db, account_id, *, actor, address: Optional[str] = None) -> int:
+    """Delete every entry whose match names the account ``account_id`` (its ``user_id``), each with its audit row in
+    ``db``'s transaction (the caller commits); how many. Called as the account is deleted: once it is gone nothing
+    links the id to the person, so an erase of their name, which comes after the deletion, could not find them.
+    The entry's reason, in an administrator's words, may name the person too; it goes with the entry here, and an
+    entry keyed to no account keeps it until the pruner deletes the entry."""
+    from app.core.models import TripwireExpected
+    try:
+        wanted = uuid.UUID(str(account_id))
+    except (TypeError, ValueError):
+        return 0
+
+    def names_it(match) -> bool:
+        if not isinstance(match, Mapping):
+            return False
+        try:
+            return uuid.UUID(str(match.get("user_id"))) == wanted
+        except (TypeError, ValueError):
+            return False
+    # Compared here, not in SQL: the match is JSON, read the same way on every database. The table is small: at
+    # most MAX_LIVE_PER_DETECTOR live entries a detector, and expired ones until the pruner.
+    ids = [entry_id for entry_id, match in db.query(TripwireExpected.id, TripwireExpected.match).all()
+           if names_it(match)]
+    return sum(1 for entry_id in ids if remove(db, entry_id, actor=actor, address=address))
+
+
 def _match_shown(match) -> dict:
     """An entry's match as the list shows it: a client address at the recording level for addresses, as the notice
     of the entry and the audit log show it; every other field as stored. The stored match, which detections are

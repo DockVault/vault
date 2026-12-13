@@ -609,18 +609,22 @@ def test_every_table_the_data_inventory_lists_has_an_erase_handler_or_a_reason()
     assert tables - set(pe.COVERAGE) == set()
 
 
-def test_detections_marked_expected_are_not_said_to_be_erased_beyond_the_makers_account():
-    """An entry goes with its maker's account; another person's id or address in its match, or their name in its
-    reason, waits for the pruner. Both the coverage and the inventory's row say so, with the bound the code has."""
+def test_detections_marked_expected_are_not_said_to_be_erased_beyond_what_goes_with_an_account():
+    """An entry goes with its maker's account and with the account its match names; an address in its match, or a
+    person's name in its reason (which an erase does not rewrite), waits for the pruner. Both the coverage and the
+    inventory's row say so, with the bound the code has, and the row tells the administrator what to do first."""
     from app.core import tripwire_expected as te
     bound = te.MAX_DAYS + te.PRUNE_AFTER_DAYS
     what = pe.COVERAGE["tripwire_expected"]
     assert what != pe.DELETED and f"at most {bound} days after it was made" in what
+    assert "and with the account its match names" in what and "an erase does not rewrite" in what
     row = next(line for line in (ROOT / "docs" / "data-inventory.md").read_text(encoding="utf-8").splitlines()
                if line.startswith("| `tripwire_expected`"))
     erase = row.rstrip(" |").rsplit("|", 1)[1]
     assert "deleted with the account of the administrator who made it" in erase
+    assert "and with the account its match names" in erase and "which an erase does not rewrite" in erase
     assert "does not change it" in erase and f"at most {bound} days after it was made" in erase
+    assert "remove an entry whose reason names the person" in erase
 
 
 def test_the_data_inventory_describes_the_built_in_erase():

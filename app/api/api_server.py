@@ -8304,7 +8304,8 @@ def _account_lost_standing(db, user, *, actor, because) -> _LostStanding:
     withdrawn and their pending administrator invitations revoked (_withdraw_requests_of), and the SSH
     keys an administrator added to other people's accounts are reported (_report_keys_added_by), and an
     auditor right they hold is suspended (ended, when the account is deleted) and the auditor rights they
-    proposed are withdrawn (app/core/auditor_rights.py, after_lost_standing; told after the commit).
+    proposed are withdrawn (app/core/auditor_rights.py, after_lost_standing; told after the commit), and, when the
+    account is deleted, the detections marked expected for it are deleted with their audit rows.
     Returns what _announce_lost_standing tells after the commit."""
     from app.core import auditor_rights
     # The account's own row first, then the rows that go with its standing (the order of the locks,
@@ -8317,6 +8318,11 @@ def _account_lost_standing(db, user, *, actor, because) -> _LostStanding:
     withdrawn = _withdraw_requests_of(db, user, actor=actor, because=because)
     keys = _report_keys_added_by(db, user, actor=actor, because=because)
     auditor_rights.after_lost_standing(db, user, actor=actor, because=because)
+    if because == "deleted" and actor is not None:
+        # Detections marked expected for this account go with it: once it is gone, nothing links its id to the
+        # person (app/core/tripwire_expected.py, drop_for_account).
+        from app.core import tripwire_expected
+        tripwire_expected.drop_for_account(db, user.id, actor=actor)
     return _LostStanding(withdrawn, keys)
 
 

@@ -81,6 +81,9 @@ CLASSIFIED = {
     ("app/core/admin_on_demand.py", "Supervisor._drop_if_old"): (["os.unlink"], NOT_CONTENT),
     ("app/core/admin_on_demand.py", "Supervisor._handle"): (["os.unlink"], NOT_CONTENT),
     ("app/core/admin_on_demand.py", "Supervisor._is_a_request_file"): (["os.rmdir", "os.unlink"], NOT_CONTENT),
+    # A detection marked expected that names a deleted account: the module's own remove() deletes its database row
+    # and writes its audit row; no file.
+    ("app/core/tripwire_expected.py", "drop_for_account"): (["remove"], NOT_CONTENT),
 }
 
 DESTRUCTIVE = {"unlink", "rmtree", "secure_delete", "rmdir", "removedirs"}

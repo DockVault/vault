@@ -434,6 +434,53 @@ def test_a_refusal_after_the_form_is_checked_leaves_the_second_factor_unspent(db
     assert db.query(TripwireExpected).count() == 0
 
 
+def test_an_entry_keyed_to_an_account_goes_when_the_account_is_deleted_and_stays_when_it_only_loses_standing(
+        db, monkeypatch):
+    """An entry whose match names an account's id is deleted with that account, by whoever deletes it, with its
+    audit row: once the account is gone nothing links the id to the person, and an erase of their name comes after
+    the deletion. Demoted, deactivated or locked, the account still exists, and so does the entry. An entry of
+    another account, or keyed to no account, stays."""
+    from app.core import auditor_rights
+    ada, bob, eve = _admin(db), _admin(db, "bob", RoleEnum.USER), _admin(db, "eve", RoleEnum.USER)
+    for user_id in (bob.id, eve.id):
+        _post(db, ada, _request(_receipt(db, ada)), match={"user_id": str(user_id)})
+    _post(db, ada, _request(_receipt(db, ada)), match={"decoy_id": "env-decoy", "client_ip": ADDRESS})
+    monkeypatch.setattr(api, "_withdraw_requests_of", lambda *a, **k: [])
+    monkeypatch.setattr(api, "_report_keys_added_by", lambda *a, **k: None)
+    monkeypatch.setattr(auditor_rights, "after_lost_standing", lambda *a, **k: None)
+
+    for because in ("demoted", "deactivated", "locked"):
+        api._account_lost_standing(db, bob, actor=ada, because=because)
+        db.commit()
+        assert db.query(TripwireExpected).count() == 3, because
+    api._account_lost_standing(db, bob, actor=ada, because="deleted")
+    db.commit()
+    left = [entry.match for entry in db.query(TripwireExpected).all()]
+    assert sorted(map(str, left)) == sorted(map(str, [{"user_id": str(eve.id)},
+                                                       {"decoy_id": "env-decoy", "client_ip": ADDRESS}]))
+    (row,) = db.query(AuditLog).filter(AuditLog.action == expected.REMOVED).all()
+    assert (row.user_id, row.username, row.details["user_id"]) == (ada.id, "ada", str(bob.id))
+    # The host's operator deletes an account too: no account id of its own, its name.
+    from app.core.host_accounts import HOST
+    api._account_lost_standing(db, eve, actor=HOST, because="deleted")
+    db.commit()
+    assert [entry.match for entry in db.query(TripwireExpected).all()] == [{"decoy_id": "env-decoy",
+                                                                            "client_ip": ADDRESS}]
+
+
+def test_dropping_an_accounts_entries_compares_the_id_not_its_spelling(db):
+    """A row written another way (by hand, or by an earlier build) may spell the id in capitals: still the account."""
+    ada, bob = _admin(db), _admin(db, "bob", RoleEnum.USER)
+    db.add(TripwireExpected(id=uuid.uuid4(), detector=DETECTOR.id, match={"user_id": str(bob.id).upper()},
+                            reason="r", created_by=ada.id, created_at=datetime.utcnow(),
+                            expires_at=datetime.utcnow() + timedelta(days=1)))
+    db.commit()
+    assert expected.drop_for_account(db, uuid.UUID(str(bob.id)), actor=ada) == 1
+    db.commit()
+    assert expected.drop_for_account(db, bob.id, actor=ada) == 0
+    assert expected.drop_for_account(db, None, actor=ada) == 0
+
+
 @pytest.fixture
 def told(db, monkeypatch):
     """Every notice and email the administrators are sent, through the same calls a change of a detector's mode
