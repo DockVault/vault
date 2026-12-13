@@ -275,7 +275,14 @@ def test_the_registry_decides_and_a_reserved_suite_resolves_to_nothing(seen):
 
 
 def _key(type_, extractable, algorithm, usages):
-    return {"type": type_, "extractable": extractable, "algorithm": algorithm, "usages": usages}
+    return {"type": type_, "extractable": extractable, "algorithm": algorithm, "usages": sorted(usages)}
+
+
+def _usages_sorted(keys):
+    """The order of a key's usages is the platform's: one Node keeps the order they were asked in, another sorts
+    them. Which usages a key has is what the provider decides, so the keys are compared with their usages sorted."""
+    return {name: {**key, "usages": sorted(key["usages"])} if isinstance(key, dict) and "usages" in key else key
+            for name, key in keys.items()}
 
 
 def test_every_use_of_aes_gcm_takes_a_twelve_byte_nonce_and_no_other(seen):
@@ -293,7 +300,7 @@ def test_every_use_of_aes_gcm_takes_a_twelve_byte_nonce_and_no_other(seen):
     gcm = {"name": "AES-GCM", "length": 256}
     ecdh = {"name": "ECDH", "namedCurve": "P-384"}
     hmac_ = {"name": "HMAC", "length": 256, "hash": "SHA-256"}
-    k = seen["keys"]
+    k = _usages_sorted(seen["keys"])
     assert k["aead_import_secret"] == _key("secret", False, gcm, ["decrypt"])
     assert k["aead_import_two"] == _key("secret", True, gcm, ["encrypt", "decrypt"])
     assert k["aead_import_two_reversed"] == _key("secret", True, gcm, ["decrypt", "encrypt"])
