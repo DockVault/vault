@@ -19,6 +19,9 @@
    "security_fixes_until": "2026-12-07"
   },
   "0.37": {
+   "security_fixes_until": "2026-12-13"
+  },
+  "0.38": {
    "security_fixes_until": null
   }
  },
@@ -4885,6 +4888,14 @@
     "eol": false,
     "secure": true
    }
+  },
+  "0.38.0": {
+   "released": "2026-12-13",
+   "notes": "The first release of the 0.38 line: the post-quantum foundation (a crypto suite registry, crypto providers that test themselves at every start, readers for the next stored formats, and a status check that the vault's own HTTPS agrees a post-quantum key exchange), decoys and leak detection for administrators, the crypto policy and the crypto inventory (reported only), sign-in fixes, and temporary credentials hidden where a deployment offers none. It publishes no advisory. Until 1.0, only the newest release is supported: 0.37.x is supported until 2026-12-13, the day this release ships, and 0.35.x, 0.34.x and 0.33.x until 2026-12-27 (.github/SECURITY.md). Upgrade from 0.37.0 (an older release goes through it). SFTP sessions now follow ADMIN_ALLOWED_NETWORKS and ADMIN_ALLOWED_HOSTS: from outside them, or wherever ADMIN_ALLOWED_HOSTS is set, an administrator works over SFTP as a plain user. Schema: three new tables, added at the first start; going back to 0.37.0 needs no restore and no step first. The release page on GitHub has the full notes.",
+   "support": {
+    "eol": false,
+    "secure": true
+   }
   }
  },
  "edges": [
@@ -5732,6 +5743,13 @@
      "detect": "SELECT count(*) FROM account_invitations WHERE username_drawn AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > (now() AT TIME ZONE 'utc')"
     }
    ]
+  },
+  {
+   "from": "0.37.0",
+   "to": "0.38.0",
+   "kind": "direct",
+   "reversible": true,
+   "requires_backup": false
   }
  ],
  "waivers": [
