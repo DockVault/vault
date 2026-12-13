@@ -56,14 +56,26 @@ the version the tag holds now and refuses to move it backwards.
 
 Every release attaches `dockvault-vX.Y.Z-webfiles.json`, the vault's web files with their SHA-384
 hashes, built from each platform's image, and its signature `dockvault-vX.Y.Z-webfiles.json.sig`. The
-DockVault Verify browser extension checks a vault's pages against it. The release signs it with the
-repository secret `WEB_FILES_SIGNING_KEY`, an ECDSA P-384 private key in PEM, and only with a key
-whose public part is in `security/web-files-keys.json` (the same list the extension's build carries).
-Without the secret, with a key of another kind, or with a key that file does not list, the release
-stops before it logs in to the registry: nothing is published, and no release goes out with an
-unsigned list. To make a key: `openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 -out
-key.pem`; its entry for the file is `{"keyid": "<hex SHA-256 of the DER public key>", "spki": "<that
-DER, base64>", "note": "..."}` (`openssl pkey -in key.pem -pubout -outform DER` gives the DER).
+DockVault Verify browser extension checks a vault's pages against it. The release signs it with
+`WEB_FILES_SIGNING_KEY`, an ECDSA P-384 private key in PEM, and only with a key whose public part is
+in `security/web-files-keys.json` (the same list the extension's build carries). Without the key,
+with a key of another kind, or with a key that file does not list, the release stops before it logs
+in to the registry: nothing is published, and no release goes out with an unsigned list.
+
+Who holds which key:
+
+- **Key A** signs every release, with no step by anyone. It is a secret of the repository's GitHub
+  environment `web-files-signing`, which only runs on release tags (`v*`); the publication job is the
+  only job that names that environment, so no other job, and no run of a branch, is given the key (it
+  gets an empty one, and the signer refuses). It was made in memory and never shown.
+- **Key B** is the owner's, kept offline, for revoking or replacing key A. When it is made, its entry
+  goes beside A's in `security/web-files-keys.json` and in the extension's keys, and an extension
+  version carrying it is published before any list is signed with B alone: an extension that does not
+  carry B shows "Cannot check" for such a list (not "Changed").
+
+To make a key: `openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 -out key.pem`; its
+entry for the file is `{"keyid": "<hex SHA-256 of the DER public key>", "spki": "<that DER, base64>",
+"note": "..."}` (`openssl pkey -in key.pem -pubout -outform DER` gives the DER).
 
 ### What the release gate accepts
 

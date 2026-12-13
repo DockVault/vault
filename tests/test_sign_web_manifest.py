@@ -122,8 +122,20 @@ def test_the_command_writes_the_signature_file_or_nothing(listed, tmp_path):
     assert not out.exists()
 
 
-def test_the_shipped_trusted_keys_are_well_formed():
-    """The keys the extension trusts, the same list its build carries: each id the hash of its SPKI."""
+# Release key A: kept in the release workflow's environment (web-files-signing, release tags only), it signs every
+# release's list. Key B, the owner's offline key for revoking or replacing it, is listed beside it when it is made.
+KEY_A = "1434e9b470fd5c16b851721e78a05174aa2b19d16f63c5bb2cc6ed716353ab4a"
+
+
+def test_the_shipped_trusted_keys_are_release_key_a_and_each_a_p384_key():
+    """The keys the extension trusts, the same list its build carries: each id the hash of its SPKI, each an ECDSA
+    P-384 key, and release key A among them."""
+    from cryptography.hazmat.primitives.serialization import load_der_public_key
     keys = json.loads((ROOT / "security" / "web-files-keys.json").read_text(encoding="utf-8"))
-    assert isinstance(keys, list)
+    assert isinstance(keys, list) and 1 <= len(keys) <= 2
     assert signer.trusted_ids(ROOT / "security" / "web-files-keys.json") == {k["keyid"] for k in keys}
+    assert KEY_A in {k["keyid"] for k in keys}
+    for key in keys:
+        public = load_der_public_key(base64.b64decode(key["spki"]))
+        assert isinstance(public, ec.EllipticCurvePublicKey) and public.curve.name == "secp384r1", key["keyid"]
+        assert key["note"].strip(), key["keyid"]

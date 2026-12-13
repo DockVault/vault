@@ -88,6 +88,10 @@ jobs:
     if: ${{ success() }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    # The list of web files is signed here with WEB_FILES_SIGNING_KEY, a secret of this environment, which GitHub
+    # gives only to this job and only on a release tag (v*). Any other job, or a run outside it, is given an empty
+    # key, which the signer refuses, so a release never publishes an unsigned list.
+    environment: web-files-signing
     permissions:
       contents: write
       packages: write
@@ -309,9 +313,10 @@ jobs:
           cp "$RUNNER_TEMP/web-files-amd64/list.json" "dockvault-${TAG}-webfiles.json"
           echo "list=dockvault-${TAG}-webfiles.json" >> "$GITHUB_OUTPUT"
 
-      # The key is the secret WEB_FILES_SIGNING_KEY, given to this step only. The signer refuses a key
-      # that is not set, not P-384, or not one the extension trusts (security/web-files-keys.json),
-      # and checks the signature it made: a release never publishes an unsigned list.
+      # The key is the secret WEB_FILES_SIGNING_KEY of the environment web-files-signing (the job's),
+      # given to this step only. The signer refuses a key that is not set, not P-384, or not one the
+      # extension trusts (security/web-files-keys.json), and checks the signature it made: a release
+      # never publishes an unsigned list.
       - name: Sign the list of web files
         env:
           LIST: ${{ steps.web_files.outputs.list }}

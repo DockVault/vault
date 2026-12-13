@@ -1,1 +1,7 @@
-[]
+[
+  {
+    "keyid": "1434e9b470fd5c16b851721e78a05174aa2b19d16f63c5bb2cc6ed716353ab4a",
+    "note": "Release key A: signs every release list from the GitHub environment web-files-signing (release tags only). Created 2026-12-14.",
+    "spki": "MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEmImFM9nfl9t1Byw36rTGd5b0zYotuFq83S+WuXFQ9c0KeYK+5N275M5ks5kD3w53paH08eFnw1NbQC1fcgLzG1O7f4s5AZF0yK5KraQ1fTNtlqYNaUXXRJKBb2sCa3qx"
+  }
+]

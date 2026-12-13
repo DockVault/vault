@@ -50,6 +50,16 @@ def test_the_list_is_built_and_signed_after_the_scans_and_before_authentication(
     assert order == sorted(order)
 
 
+def test_the_publication_job_alone_runs_in_the_signing_environment():
+    """The key is a secret of the environment web-files-signing, which GitHub gives only to a job that names it and
+    only on a release tag: the publication job, where the list is signed, and no other job. A job outside it is given
+    an empty key, and the signer then refuses (test_the_signing_step_signs_with_the_secret_and_refuses_without_it)."""
+    jobs = yaml.safe_load(_WORKFLOW)["jobs"]
+    assert jobs["publish"]["environment"] == "web-files-signing"
+    assert {name for name, job in jobs.items() if "environment" in job} == {"publish"}
+    assert any(s.get("name") == "Sign the list of web files" for s in jobs["publish"]["steps"])
+
+
 def test_only_the_signing_step_is_given_the_key():
     sign = _step("Sign the list of web files")
     assert sign["env"]["WEB_FILES_SIGNING_KEY"] == "${{ secrets.WEB_FILES_SIGNING_KEY }}"

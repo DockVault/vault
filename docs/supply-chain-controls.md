@@ -33,9 +33,10 @@ proof of a hosted setting.
 - A release lists its web files. Before it authenticates to the registry it builds
   `dockvault-vX.Y.Z-webfiles.json` (every file under `/static/` with its SHA-384, each page's scripts and
   stylesheets, and the Content-Security-Policy the pages must carry) from each platform's own image, not
-  from the checkout, refuses the release if the two platforms differ, and signs it with the secret
-  `WEB_FILES_SIGNING_KEY` (ECDSA P-384, SHA-384), refusing a key `security/web-files-keys.json` does not
-  list. It attests the list, attaches it with its signature, and names both in the release text.
+  from the checkout, refuses the release if the two platforms differ, and signs it with
+  `WEB_FILES_SIGNING_KEY` (ECDSA P-384, SHA-384), a secret of the GitHub environment `web-files-signing`
+  that only the publication job names and only release tags may use, refusing a key
+  `security/web-files-keys.json` does not list. It attests the list, attaches it with its signature, and names both in the release text.
   `.github/scripts/web_manifest.py` builds it and `.github/scripts/sign_web_manifest.py` signs it.
 - Release OCI metadata includes the public source URL, semantic version, tested revision, and
   `AGPL-3.0-only` license identifier.
