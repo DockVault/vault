@@ -283,6 +283,47 @@ def test_a_second_opening_gets_a_fresh_account(linked, capsys):
     assert _rows(w, "users", username=second)[0]["is_active"] is False
 
 
+_KEPT = ("users", "active_sessions", "log_pull_tokens", "password_reset_tokens", "credential_changes",
+         "account_invitations", "audit_logs")
+
+
+def _as_it_is(w):
+    """Every row the switch-off could change or add, and what the world was told."""
+    return ({table: sorted(map(repr, _rows(w, table))) for table in _KEPT},
+            list(w.closed), list(w.told), list(w.notified))
+
+
+def test_the_switch_off_leaves_anyone_else_alone(linked, capsys):
+    """The switch-off takes only an active temporary administrator: a person, a standing administrator and a temporary
+    administrator switched off already are left as they are whatever the caller asks, named by the host or not, while
+    a run is open and once it is closed. Nothing is changed and no row is written."""
+    w = linked
+    root = _person(w, "root", role=m.RoleEnum.ADMIN)
+    ann = _person(w, "ann")
+    earlier = _by_hand(w, uuid.uuid4().hex, active=False)
+    for uid in (root, ann, earlier):
+        _session(w, uid, "user")
+    _token(w, root)
+    _a_held_change(w, root, "root", ann)
+    _an_administrators_invitation(w, root)
+    _serve_the_administration(w)
+
+    def none_of_them():
+        before = _as_it_is(w)
+        for uid in (ann, root, earlier):
+            for current in (False, True):
+                with w.factory() as db:
+                    assert run_admins.switch_off(db, api, uid, current=current) is None, (uid, current)
+        assert _as_it_is(w) == before
+    none_of_them()
+    _close(w)
+    none_of_them()
+    with w.factory() as db:
+        assert run_admins.switch_off_left(db, api) == {"switched_off": 0, "switched_off_unsettled": 0,
+                                                       "still_active": 0}
+    assert [r["is_active"] for r in sorted(_rows(w, "users"), key=lambda r: r["username"])] == [True, True, False]
+
+
 # --------------------------------------------------------------------------- a switch-off that fails
 
 def _refused():
