@@ -32797,8 +32797,10 @@ async def _on_demand_administration_lifespan(app: FastAPI):
     at the web process's next poll. It makes the checks every process makes for itself, and keeps the settings and the
     recording levels fresh as every process does. Then, before its port is bound, it opens its run's record in one
     transaction with the "started" row and the end of every earlier session of the admin surface; if that fails, it
-    never serves. As it stops it closes the record with its reason, in one transaction with the end of its sessions and
-    the matching row (app/core/admin_run.py), then waits a few seconds for a notices' pass under way."""
+    never serves. Once it is open its heartbeat starts, and then an earlier run's temporary administrators still active
+    are switched off (app/core/run_admins.py). As it stops it closes the record with its reason, in one transaction
+    with the end of its sessions and the matching row (app/core/admin_run.py), then switches off the run's temporary
+    administrators, then waits a few seconds for a notices' pass under way."""
     from app.core import admin_run, one_at_a_time
     run = admin_run.current()
     if run is None:
@@ -32841,11 +32843,13 @@ async def _on_demand_administration_lifespan(app: FastAPI):
     ended = await asyncio.to_thread(admin_run.open_unless_stopped, run, port=settings.admin_api_port)
     print(f"[OK] The administration on demand opened until {run.until.strftime('%Y-%m-%dT%H:%M:%SZ')}: "
           f"{ended} earlier session(s) ended")
-    # After that commit, an earlier run's temporary administrators still active are switched off. Never raises.
-    await asyncio.to_thread(_switch_off_temporary_administrators_left)
-    # The heartbeat: a beat that finds the record closed stops the process (app/core/admin_run.py, beat_forever).
+    # The heartbeat: a beat that finds the record closed stops the process (app/core/admin_run.py, beat_forever). It
+    # starts first, so the switch-off below, however long it takes, never leaves the record without a beat long enough
+    # for a cleanup to take it for a stopped run's and close it.
     beat_task = asyncio.create_task(admin_run.beat_forever(run))
     try:
+        # After that commit, an earlier run's temporary administrators still active are switched off. Never raises.
+        await asyncio.to_thread(_switch_off_temporary_administrators_left)
         yield
     finally:
         beat_task.cancel()

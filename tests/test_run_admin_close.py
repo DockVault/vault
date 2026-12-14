@@ -613,18 +613,30 @@ def _statement_index(statements, text):
     return [i for i, stmt in enumerate(statements) if text in ast.unparse(stmt)]
 
 
+def _yielding(statements):
+    return next(i for i, stmt in enumerate(statements) if any(isinstance(n, ast.Yield) for n in ast.walk(stmt)))
+
+
 def test_the_closers_switch_off_after_their_commits():
     """The administration's process switches off what is left once its run's record is open (an earlier run's
     accounts) and once it has closed it, in a statement of its own after the close; the session cleanup after its
-    check of a stale record, in a try of its own, where the administration is served on demand."""
+    check of a stale record, in a try of its own, where the administration is served on demand. At the opening, its
+    heartbeat starts first: however long that switch-off takes, the record never goes without a beat long enough for
+    a cleanup to take it for a stopped run's, and the end of the try that serves stops the beat whatever happens."""
     import inspect
     import textwrap
     body = ast.parse(textwrap.dedent(inspect.getsource(api._on_demand_administration_lifespan))).body[0].body
-    serving = next(i for i, stmt in enumerate(body) if any(isinstance(n, ast.Yield) for n in ast.walk(stmt)))
+    serving = _yielding(body)
     opened = _statement_index(body, "admin_run.open_unless_stopped")
-    after_open = [i for i in _statement_index(body, "_switch_off_temporary_administrators_left") if i < serving]
-    assert len(opened) == 1 and len(after_open) == 1 and opened[0] < after_open[0] < serving
+    beat = _statement_index(body, "admin_run.beat_forever")
+    assert len(opened) == 1 and len(beat) == 1 and opened[0] < beat[0] < serving
+    assert _statement_index(body[:serving], "_switch_off_temporary_administrators_left") == []
+    tried = body[serving].body
+    after_open = [i for i in _statement_index(tried, "_switch_off_temporary_administrators_left")
+                  if i < _yielding(tried)]
+    assert len(after_open) == 1
     finalbody = body[serving].finalbody
+    assert "beat_task.cancel()" in ast.unparse(finalbody[0])
     closes = _statement_index(finalbody, "admin_run.close_now")
     after_close = _statement_index(finalbody, "_switch_off_temporary_administrators_left")
     assert len(closes) == 1 and len(after_close) == 1 and closes[0] < after_close[0]
