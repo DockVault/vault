@@ -19,6 +19,7 @@ from _bare_api_env import set_bare_api_env
 set_bare_api_env()
 
 from test_host_accounts import _accept, _accepting, _audit, _invite, _rows, world  # noqa: E402,F401
+from test_contacts import town  # noqa: E402,F401
 
 from app.api import api_server as api  # noqa: E402
 from app.core import models as m  # noqa: E402
@@ -198,3 +199,34 @@ def test_an_earlier_invitation_for_a_drawn_name_is_refused_through_a_provider(mo
     inv.username = "run-admin-sales"
     status, out = h.start(p, invitation=token)
     assert status == 200 and "authorization_url" in out, out
+
+
+# --------------------------------------------------------------------------- no person finds one
+
+def test_no_one_finds_a_temporary_administrator(town):
+    """The people search, the exact lookup and a person's contact suggestions all read one condition: an account
+    made for a run is in none of them, whoever it lets find it and whoever it is a contact of."""
+    from test_contacts import _befriend, _lookup, _names, _own, _policy, _search
+    from test_host_accounts import _person, _vault
+    w = town
+    drawn = _drawn()
+    temporary = _person(w, drawn, role=m.RoleEnum.ADMIN)
+    _own(w, temporary, findable_by="anyone")
+    _befriend(w, w.bob, temporary)
+    _vault(w, w.bob, "Bob's")
+
+    def found():
+        _policy(w, directory_discovery="prefix")
+        search = _names(_search(w, w.bob, "run-admin"))
+        lookup = _names(_lookup(w, w.bob, drawn))
+        _policy(w, directory_discovery="exact_username")
+        exact = _names(_search(w, w.bob, drawn))
+        suggested = _names(_search(w, w.bob, "run"))
+        return {"search": search, "lookup": lookup, "exact": exact, "suggested": suggested}
+    # The control: the same account, made for no run, is found each way.
+    assert found() == {"search": [drawn], "lookup": [drawn], "exact": [drawn], "suggested": [drawn]}
+    _own(w, temporary, admin_run_id=uuid.uuid4().hex)
+    assert found() == {"search": [], "lookup": [], "exact": [], "suggested": []}
+    # A person is found as before.
+    _policy(w, directory_discovery="prefix")
+    assert _names(_search(w, w.bob, "ad")) == ["Ada", "ada"]
