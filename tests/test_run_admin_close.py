@@ -500,6 +500,61 @@ def test_an_account_another_closer_switched_off_meanwhile_is_left_to_it(linked, 
     assert _failed_rows(w) == []
 
 
+def test_a_refused_switch_off_says_nothing_of_anyone_else(linked, capsys, monkeypatch):
+    """The database refuses every turn at the sessions of a person, a standing administrator and a temporary
+    administrator switched off already: a switch-off asked of any of them, named by the host or not, while a run is
+    open and once it is closed, writes no row saying a temporary administrator is still active, and changes
+    nothing."""
+    w = linked
+    root = _person(w, "root", role=m.RoleEnum.ADMIN)
+    ann = _person(w, "ann")
+    earlier = _by_hand(w, uuid.uuid4().hex, active=False)
+    _serve_the_administration(w)
+    real, turns = api._sessions_turn, []
+
+    def refuse(db, user_id):
+        if user_id not in (ann, root, earlier):
+            return real(db, user_id)
+        turns.append(user_id)
+        raise _refused()
+    monkeypatch.setattr(api, "_sessions_turn", refuse)
+
+    def none_of_them():
+        before = _as_it_is(w)
+        for uid in (ann, root, earlier):
+            for current in (False, True):
+                with w.factory() as db:
+                    assert run_admins.switch_off(db, api, uid, current=current) is None, (uid, current)
+        assert _as_it_is(w) == before
+    none_of_them()
+    _close(w)
+    none_of_them()
+    assert len(turns) == 2 * 2 * 2 * 3, "the switch-off in full and its least, refused each time"
+    assert _failed_rows(w) == []
+
+
+def test_an_account_of_the_open_run_named_by_the_host_is_still_switched_off_when_refused(linked, capsys, monkeypatch):
+    """Named by the host, an account of the open run whose switch-off in full the database refuses gets the least that
+    ends its way in; one whose least is refused too gets the row that says it is still active."""
+    w = linked
+    _person(w, "root", role=m.RoleEnum.ADMIN)
+    first, _token_ = _made(capsys)
+    second, _token_ = _made(capsys)
+    a, b = _id(w, first), _id(w, second)
+    _serve_the_administration(w)
+    _fails(monkeypatch, "_account_lost_standing", a, 1)
+    _fails(monkeypatch, "_sessions_turn", b, 2)
+    with w.factory() as db:
+        assert run_admins.switch_off(db, api, a, current=True) == run_admins.UNSETTLED
+    with w.factory() as db:
+        assert run_admins.switch_off(db, api, b, current=True) == run_admins.STILL_ACTIVE
+    assert [_rows(w, "users", id=uid)[0]["is_active"] for uid in (a, b)] == [False, True]
+    assert sorted(_failed_rows(w), key=lambda r: r[4]["outcome"]) == [
+        (None, None, "failure", str(b), {"run_id": w.run, "target_username": second, "outcome": "still_active"}),
+        (None, None, "failure", str(a), {"run_id": w.run, "target_username": first,
+                                         "outcome": "switched_off_unsettled"})]
+
+
 # --------------------------------------------------------------------------- where it runs
 
 def test_the_web_start_switches_its_accounts_off_after_its_close(linked, capsys, monkeypatch):

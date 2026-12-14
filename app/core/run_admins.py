@@ -386,7 +386,9 @@ def _switch_off_in_full(db, api, user_id, *, current: bool):
 
 
 def _left(db, user, *, current: bool) -> bool:
-    """Whether ``user``, read under its turn, is still a temporary administrator to switch off."""
+    """Whether ``user``, read again (under its turn, but for the warning row of _say_still_active), is still a
+    temporary administrator to switch off: active, and of a run that is not open unless the host names it
+    (``current``). Never a person's account, or a standing administrator's."""
     return (user is not None and is_one(user) and bool(user.is_active)
             and (current or user.admin_run_id != open_run_id(db)))
 
@@ -418,13 +420,14 @@ def _switch_off_at_least(db, api, user_id, *, current: bool):
     return UNSETTLED
 
 
-def _say_still_active(db, user_id):
+def _say_still_active(db, user_id, *, current: bool):
     """Once the least failed too: only the warning row, saying the account is still active, read and written
-    without a lock. Best effort. Returns STILL_ACTIVE, or None when the account is gone or inactive by now."""
+    without a lock. Best effort. Returns STILL_ACTIVE, or None when, read again, it is no temporary administrator left
+    to switch off (_left: gone, inactive by now, someone else's account, or of the open run and not named)."""
     from app.core.models import User
     try:
         user = db.query(User).filter(User.id == user_id).populate_existing().first()
-        if user is None or not user.is_active:
+        if not _left(db, user, current=current):
             db.rollback()
             return None
         _failed_row(db, user.id, user.username, user.admin_run_id, STILL_ACTIVE)
@@ -461,7 +464,7 @@ def switch_off(db, api, user_id, *, current: bool = False):
         except Exception as again:  # noqa: BLE001 -- recorded below; the next pass tries again
             _rollback(db)
             print(f"⚠ A temporary administrator could not be switched off ({type(again).__name__})")
-        return _say_still_active(db, user_id)
+        return _say_still_active(db, user_id, current=current)
     if lost is None:
         return None
     try:
