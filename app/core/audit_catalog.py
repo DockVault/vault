@@ -412,6 +412,10 @@ ACTIONS: Tuple[AuditAction, ...] = (
     # administration_changed), counted at its removal.
     AuditAction("run_administrator_removed", "administration", "Temporary administrator removed", "notice",
                 automatic=True),
+    # The server's operator found the account's one-time link used by someone else and removed it
+    # (admin-account remove --link-taken): the account and its run.
+    AuditAction("run_administrator_link_taken", "security", "A temporary administrator's link was used by someone else",
+                "warning"),
     # At the first start that runs another DEPLOYMENT_PROFILE (app/core/deployment_profile.py): the row's details
     # give the old profile and the new.
     AuditAction("deployment_profile_changed", "administration", "Deployment profile changed", "warning",

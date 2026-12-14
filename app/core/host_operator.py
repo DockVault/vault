@@ -73,8 +73,12 @@ that ends with the run. ``list`` answers each account (``username``, ``run_id``,
 administrators made to other accounts, and ``administration_changed``, the changes they made to the administration and
 its security, such as settings, providers, mail, tags, a detection marked expected or an alert resolved, never an
 export, a test, a send or a refusal); it only reads, and answers while the vault is still starting, when ``make`` and
-``remove`` are refused. ``remove`` with ``--username`` asks for the name again with ``--confirm-username``;
-``--link-taken`` goes with ``--username`` only.
+``remove`` are refused. ``remove`` with ``--username`` asks for the name again with ``--confirm-username``, and removes
+that account, of the open run or not: switched off, then deleted (or, when a legal hold or a compliance case keeps it,
+demoted, switched off and locked instead); ``--link-taken``, with ``--username`` only, records that its link was used by
+someone else. Without a name it removes only the accounts of runs that are not the open one, and says how many of the
+open run's were left (``kept_current``). It answers ``removed``, ``disabled``, ``left_over`` and ``kept_current``. The
+server removes the accounts of a closed run on its own, too (the sweeper).
 
 ``status`` is the deployment at a glance, for a managing operator's tooling: which surface the web address serves
 (``surface``: ``user`` on demand, ``combined`` otherwise), the image's ``version``, its ``profile`` (``standard`` or ``personal``,
@@ -928,10 +932,6 @@ def _changes(args) -> bool:
     return args.action in WRITING_ACTIONS and (args.action, args.what) != ("admin-account", "list")
 
 
-# What admin-account remove answers until it removes.
-REMOVE_NOT_YET = "admin-account remove is not available yet. Nothing was removed."
-
-
 def _admin_account(db, api, args):
     """admin-account make, remove or list (app/core/run_admins.py): the temporary administrators of the
     administration on demand."""
@@ -943,7 +943,11 @@ def _admin_account(db, api, args):
             problem = confirmation_problem(args.username, args.confirm_username)
             if problem:
                 return _refuse(problem)
-        return _refuse(REMOVE_NOT_YET)
+        try:
+            removed = run_admins.remove(db, api, username=args.username, link_taken=bool(args.link_taken))
+        except run_admins.Refused as refused:
+            return _refuse(refused.message)
+        return _answer({"ok": True, **removed})
     try:
         made = run_admins.make(db, api, operator_ref=args.operator)
     except run_admins.Refused as refused:

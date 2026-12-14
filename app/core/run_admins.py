@@ -562,8 +562,14 @@ LEFT_KEPT = "kept"
 NOT_REMOVED = "not_removed"
 REMOVALS = (DELETED, DISABLED, LEFT_KEPT, NOT_REMOVED)
 
+# Why an account was removed, in its removed row: its run's close (admin_run.REASONS), or the host's.
+REMOVED_BY_OPERATOR = "removed_by_operator"
+LINK_TAKEN = "link_taken"
 # Why a deletion was refused, when the refusal named none.
 REFUSED = "refused"
+
+NOT_ONE = "{name} is not a temporary administrator. Nothing was removed."
+KEPT_CURRENT = "{n} account(s) of the running administration were left: name each to remove it (--username)."
 
 
 def _close_reason(db, run_id, made_at):
@@ -703,3 +709,54 @@ def sweep(db, api) -> dict:
             done[outcome] += 1
     return done
 
+
+def remove(db, api, *, username=None, link_taken: bool = False) -> dict:
+    """The host's ``admin-account remove``. Named (``username``), that one account, of the open run or not: switched
+    off, then removed, as the host operator's; ``link_taken`` records first that its link was used by someone else, and
+    is the removed row's reason. With no name, the accounts of every run that is not the open one (the clean-up, which
+    never ends a session of the open run), and how many of the open run were left. One account per transaction.
+    Refused (Refused) for a name that is no temporary administrator. What the database refuses is raised (the host
+    answers busy). Returns the answer's counts: ``removed``, ``disabled``, ``left_over`` (the accounts of no open run
+    still in the database) and ``kept_current``, with ``message`` when that is above 0."""
+    from app.core.models import User
+    done = {DELETED: 0, DISABLED: 0}
+    kept_current = 0
+    if username is not None:
+        user = db.query(User).filter(User.username == username).first()
+        if user is None or not is_one(user):
+            db.rollback()
+            raise Refused(NOT_ONE.format(name=username))
+        user_id = user.id
+        if link_taken:
+            _link_taken_row(db, user)
+            db.commit()
+        db.rollback()
+        switch_off(db, api, user_id, current=True)
+        reason = LINK_TAKEN if link_taken else REMOVED_BY_OPERATOR
+        outcome = _remove_one(db, api, user_id, reason=reason, by_operator=True, current=True)
+        if outcome in done:
+            done[outcome] += 1
+    else:
+        ids, kept_current = _listed(db, active_only=False)
+        for user_id in ids:
+            switch_off(db, api, user_id)
+            outcome = _remove_one(db, api, user_id, reason=REMOVED_BY_OPERATOR, by_operator=True)
+            if outcome in done:
+                done[outcome] += 1
+    answer = {"removed": done[DELETED], "disabled": done[DISABLED], "left_over": counts(db)["left_over"],
+              "kept_current": kept_current}
+    db.rollback()
+    if kept_current:
+        answer["message"] = KEPT_CURRENT.format(n=kept_current)
+    return answer
+
+
+def _link_taken_row(db, user) -> None:
+    """The row saying the account's link was used by someone else, as the host operator's, in the caller's
+    transaction."""
+    from app.core.credential_changes import HOST_OPERATOR
+    from app.services.audit_logger import AuditLogger
+    db.add(AuditLogger(db).build_row(action="run_administrator_link_taken", status="success", user=None,
+                                     username=HOST_OPERATOR, resource_type="user", resource_id=str(user.id),
+                                     details={"run_id": user.admin_run_id, "target_username": user.username,
+                                              "by": "host operator"}))

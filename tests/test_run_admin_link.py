@@ -362,6 +362,35 @@ def test_list_says_whether_the_link_was_used(linked, capsys):
     assert by_name == {used: True, waiting: False, refused: False}
 
 
+def test_a_link_taken_by_someone_else_is_removed_and_recorded(linked, capsys):
+    """The operator finds the link used when they come to use it (list says link_used: someone else set the
+    password): ``remove --link-taken`` removes the account, whoever holds it now, its session ended, and records it
+    twice: the account's removed row with ``link_taken`` as its reason, and a row of its own for the link taken, as
+    the host operator's. Its link is gone with it."""
+    w = linked
+    _person(w, "root", role=m.RoleEnum.ADMIN)
+    name, token = _made(capsys)
+    _serve_the_administration(w)
+    assert _use(w, token) == (200, {"ok": True})                    # someone else, before the operator
+    uid = _account(w, name)["id"]
+    taken = {a["username"]: a["link_used"] for a in _host(capsys, "admin-account", "list")[0]["accounts"]}
+    assert taken == {name: True}
+    answer, code, _err = _host(capsys, "admin-account", "remove", "--username", name, "--confirm-username", name,
+                               "--link-taken")
+    assert (code, answer) == (0, {"ok": True, "removed": 1, "disabled": 0, "left_over": 0, "kept_current": 0})
+    assert _rows(w, "users", username=name) == [] and _link_of(w, uid) == []
+    (row,) = _rows(w, "audit_logs", action="run_administrator_link_taken")
+    assert (row["username"], row["user_id"], row["status"], row["resource_type"], row["resource_id"]) == (
+        "operator@host", None, "success", "user", str(uid))
+    assert row["details"] == {"run_id": w.run, "target_username": name, "by": "host operator"}
+    (removed,) = _rows(w, "audit_logs", action="run_administrator_removed")
+    assert (removed["details"]["outcome"], removed["details"]["reason"]) == ("deleted", "link_taken")
+    assert row["timestamp"] <= removed["timestamp"]
+    # Without a name there is no account to say it of: refused before anything is read.
+    answer, code, _err = _host(capsys, "admin-account", "remove", "--link-taken")
+    assert (code, answer) == (2, {"ok": False, "error": "--link-taken goes with --username only. Nothing was done."})
+
+
 # --------------------------------------------------------------------------- the page (static/js/app.js), run as shipped
 #
 # The reset section of app.js (from _RESET_GENERIC_ERROR to the end of _resetDone) runs under Node against a small
