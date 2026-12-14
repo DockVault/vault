@@ -73,3 +73,44 @@ def counts(db) -> dict:
     every = db.query(func.count(User.id)).filter(User.admin_run_id.isnot(None)).scalar() or 0
     current = (db.query(func.count(User.id)).filter(User.admin_run_id == run).scalar() or 0) if run else 0
     return {"current": int(current), "left_over": int(every) - int(current)}
+
+
+def _iso(when) -> str:
+    return when.strftime("%Y-%m-%dT%H:%M:%SZ") if when is not None else None
+
+
+def listing(db) -> dict:
+    """What the host's ``admin-account list`` answers: ``run_id``, the open run's (or None); ``accounts``, every
+    temporary administrator, oldest first, each with ``username``, ``run_id``, ``current`` (of the open run),
+    ``active``, ``link_used`` (no link of its own left to use, and a password somebody chose: the operator's, or
+    someone else's), ``set_up`` (its code set up) and ``made_at``; ``left_over``, how many are of no open run (removed
+    by the close and the sweeper); ``last_run``, the counts the last closed run recorded of what its accounts changed
+    (``accounts_changed``, ``administration_changed``), or None while a run is open or none recorded them. It only
+    reads, and reads no account on a database without the column."""
+    from app.core import admin_run, password_origin
+    from app.core.models import PasswordResetToken, SecondFactorEnrollment, User
+    value = admin_run.recorded(db)
+    run = value.get("run") if admin_run.is_open(value) else None
+    counted = value.get("changes_to_others") if isinstance(value, dict) and run is None else None
+    last_run = ({"accounts_changed": int(counted.get("accounts_changed") or 0),
+                 "administration_changed": int(counted.get("administration_changed") or 0)}
+                if isinstance(counted, dict) else None)
+    accounts = []
+    if column_present(db):
+        users = (db.query(User).filter(User.admin_run_id.isnot(None))
+                 .order_by(User.created_at, User.username).all())
+        ids = [u.id for u in users]
+        waiting, set_up = set(), set()
+        if ids:
+            waiting = {uid for (uid,) in db.query(PasswordResetToken.user_id).filter(
+                PasswordResetToken.user_id.in_(ids), PasswordResetToken.consumed_at.is_(None)).distinct()}
+            set_up = {uid for (uid,) in db.query(SecondFactorEnrollment.user_id).filter(
+                SecondFactorEnrollment.user_id.in_(ids), SecondFactorEnrollment.method == "totp",
+                SecondFactorEnrollment.status == "active")}
+        for user in users:
+            accounts.append({"username": user.username, "run_id": user.admin_run_id,
+                             "current": run is not None and user.admin_run_id == run, "active": bool(user.is_active),
+                             "link_used": user.id not in waiting and not password_origin.nobody_knows(user),
+                             "set_up": user.id in set_up, "made_at": _iso(user.created_at)})
+    return {"run_id": run, "left_over": sum(1 for a in accounts if not a["current"]), "last_run": last_run,
+            "accounts": accounts}

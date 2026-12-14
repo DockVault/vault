@@ -22,6 +22,9 @@ network::
     python -m app.core.host_operator admin-surface start --minutes 30
     python -m app.core.host_operator admin-surface stop
     python -m app.core.host_operator admin-surface status
+    python -m app.core.host_operator admin-account make [--operator REF]
+    python -m app.core.host_operator admin-account remove [--username NAME --confirm-username NAME [--link-taken]]
+    python -m app.core.host_operator admin-account list
     python -m app.core.host_operator status
     python -m app.core.host_operator invite --email ada@example.com --ttl-hours 72 [--username ada]
                                             [--entitlements storage-gb=25,vaults=10,file-size-mb=500,
@@ -60,6 +63,15 @@ ADMIN_API_PORT for N minutes (at most ADMIN_ON_DEMAND_MAX_MINUTES; a start while
 so the caller asks ``status`` after it, and is refused when the process exited before it served. Its start, its stop and
 its end are each recorded in Activity, the first two as ``operator@host``. These three answer before the web app is
 loaded, and so within a short alarm.
+
+``admin-account make``, ``admin-account remove`` and ``admin-account list`` are the temporary administrators of the
+administration on demand (app/core/run_admins.py): an account made for the open run, for the person who works in it,
+that ends with the run. ``list`` answers each account (``username``, ``run_id``, ``current``: of the open run,
+``active``, ``link_used``: no link left to use and a password somebody chose, ``set_up``: its code set up,
+``made_at``), ``run_id`` (the open run's, or null), ``left_over`` (accounts of earlier runs not yet removed) and
+``last_run`` (the counts the last closed run recorded, or null); it only reads, and answers while the vault is still
+starting, when ``make`` and ``remove`` are refused. ``remove`` with ``--username`` asks for the name again with
+``--confirm-username``; ``--link-taken`` goes with ``--username`` only.
 
 ``status`` is the deployment at a glance, for a managing operator's tooling: which surface the web address serves
 (``surface``: ``user`` on demand, ``combined`` otherwise), the image's ``version``, its ``profile`` (``standard`` or ``personal``,
@@ -157,7 +169,7 @@ import uuid
 ACTIONS = ("lookup", "list", "reset-password", "reset-second-factor", "approve", "user-managers",
            "regranted-defaults", "unlock", "zk-status", "downgrade-blockers", "release-key-hold",
            "clear-passkey-requirement", "restore-passkey-requirement", "passkey-addresses",
-           "admin-access", "clear-admin-access", "admin-surface", "status",
+           "admin-access", "clear-admin-access", "admin-surface", "admin-account", "status",
            "invite", "revoke-invite", "suspend", "reactivate", "delete-person", "set-limits", "limits",
            "set-entitlements", "crypto-inventory")
 
@@ -167,10 +179,19 @@ ONE_ACTIONS_OPTIONS = (("--email", "email", "invite"), ("--ttl-hours", "ttl_hour
                        ("--with-data", "with_data", "delete-person"), ("--storage-gb", "storage_gb", "set-limits"),
                        ("--vaults", "vaults", "set-limits"), ("--file-size-mb", "file_size_mb", "set-limits"),
                        ("--zero-knowledge", "zero_knowledge", "set-entitlements"),
-                       ("--public-links", "public_links", "set-entitlements"))
+                       ("--public-links", "public_links", "set-entitlements"),
+                       ("--operator", "operator", "admin-account"), ("--link-taken", "link_taken", "admin-account"))
 
 # What admin-surface does: run the administration on demand, stop it, or say whether it runs.
 ADMIN_SURFACE_ACTIONS = ("start", "stop", "status")
+# What admin-account does: make a temporary administrator for the open run of the administration on demand, remove
+# one, or list them (app/core/run_admins.py).
+ADMIN_ACCOUNT_ACTIONS = ("make", "remove", "list")
+# admin-account's options, each with its own word: (the option, its argparse name, the word). --username and
+# --confirm-username go with many actions, so admin-account checks them here.
+ADMIN_ACCOUNT_OPTIONS = (("--operator", "operator", "make"), ("--username", "username", "remove"),
+                         ("--confirm-username", "confirm_username", "remove"), ("--link-taken", "link_taken", "remove"))
+ADMIN_ACCOUNT_WHAT = "Name what to do: admin-account make, remove or list. Nothing was done."
 # The actions answered before the web app is loaded (app/core/admin_on_demand.py): they must answer within a short
 # alarm, and loading the web app alone takes seconds.
 BEFORE_THE_APP = ("admin-surface", "status", "crypto-inventory")
@@ -178,11 +199,11 @@ BEFORE_THE_APP = ("admin-surface", "status", "crypto-inventory")
 # schema is marked ready for this version (app/core/one_at_a_time.py), the first start of a new release may not have
 # added what they write yet, and each is refused (STILL_STARTING, exit 2) before it reads or writes anything. The
 # actions that only read answer whenever they can (downgrade-blockers brings the compliance records' marker in line
-# first, and answers when it cannot).
+# first, and answers when it cannot). admin-account is one action: its make and remove wait, its list only reads.
 WRITING_ACTIONS = ("reset-password", "reset-second-factor", "approve", "unlock", "release-key-hold",
                    "clear-passkey-requirement", "restore-passkey-requirement", "clear-admin-access",
                    "invite", "revoke-invite", "suspend", "reactivate", "delete-person", "set-limits",
-                   "set-entitlements")
+                   "set-entitlements", "admin-account")
 READING_ACTIONS = ("lookup", "list", "user-managers", "regranted-defaults", "zk-status", "downgrade-blockers",
                    "passkey-addresses", "admin-access", "limits")
 STILL_STARTING = "The vault is still starting, so nothing was changed: run it again once the vault answers."
@@ -241,8 +262,8 @@ class _Parser(argparse.ArgumentParser):
 def build_parser():
     p = _Parser(prog="python -m app.core.host_operator")
     p.add_argument("action", choices=ACTIONS)
-    p.add_argument("what", nargs="?", choices=ADMIN_SURFACE_ACTIONS,
-                   help="admin-surface: start, stop or status")
+    p.add_argument("what", nargs="?", choices=ADMIN_SURFACE_ACTIONS + ADMIN_ACCOUNT_ACTIONS,
+                   help="admin-surface: start, stop or status; admin-account: make, remove or list")
     p.add_argument("--minutes", type=int, help="admin-surface start: for how long, in minutes")
     p.add_argument("--username", help="the account to act on")
     p.add_argument("--confirm-username", dest="confirm_username",
@@ -272,6 +293,11 @@ def build_parser():
     p.add_argument("--public-links", dest="public_links",
                    help="set-entitlements: whether the account may publish note, file and upload links: on, off or "
                         "default")
+    p.add_argument("--operator",
+                   help="admin-account make: an id for the operator the account is made for (never a name), kept in "
+                        "the account's audit row")
+    p.add_argument("--link-taken", dest="link_taken", action="store_true",
+                   help="admin-account remove --username: the account's link was used by someone else")
     return p
 
 
@@ -658,14 +684,26 @@ def _parse(argv):
     except SystemExit as done:              # --help, said on standard error
         code = done.code if isinstance(done.code, int) else 2
         return None, (({"ok": True} if code == 0 else {"ok": False, "error": "The arguments do not read."}), code)
-    if args.what is not None and args.action != "admin-surface":
-        return None, ({"ok": False, "error": f"{args.what} goes with admin-surface only. Nothing was done."}, 2)
+    if args.what is not None:
+        takes = "admin-surface" if args.what in ADMIN_SURFACE_ACTIONS else "admin-account"
+        if args.action != takes:
+            return None, ({"ok": False, "error": f"{args.what} goes with {takes} only. Nothing was done."}, 2)
+    if args.action == "admin-account" and args.what is None:
+        return None, ({"ok": False, "error": ADMIN_ACCOUNT_WHAT}, 2)
     if args.minutes is not None and (args.action, args.what) != ("admin-surface", "start"):
         return None, ({"ok": False, "error": "--minutes goes with admin-surface start only. Nothing was done."}, 2)
     for option, name, action in ONE_ACTIONS_OPTIONS:
         given = getattr(args, name)
         if given is not None and given is not False and args.action != action:
             return None, ({"ok": False, "error": f"{option} goes with {action} only. Nothing was done."}, 2)
+    if args.action == "admin-account":
+        for option, name, what in ADMIN_ACCOUNT_OPTIONS:
+            given = getattr(args, name)
+            if given is not None and given is not False and args.what != what:
+                return None, ({"ok": False,
+                               "error": f"{option} goes with admin-account {what} only. Nothing was done."}, 2)
+        if args.link_taken and args.username is None:
+            return None, ({"ok": False, "error": "--link-taken goes with --username only. Nothing was done."}, 2)
     return args, None
 
 
@@ -881,6 +919,32 @@ def schema_ready(db) -> bool:
     return one_at_a_time.ready_for(running_version(), engine=db.get_bind())
 
 
+def _changes(args) -> bool:
+    """Whether ``args`` asks for a change, which waits for the vault's start: a writing action, but admin-account's
+    list, which only reads."""
+    return args.action in WRITING_ACTIONS and (args.action, args.what) != ("admin-account", "list")
+
+
+# What admin-account remove answers until it removes.
+REMOVE_NOT_YET = "admin-account remove is not available yet. Nothing was removed."
+MAKE_NOT_YET = "admin-account make is not available yet. Nothing was made."
+
+
+def _admin_account(db, api, args):
+    """admin-account make, remove or list (app/core/run_admins.py): the temporary administrators of the
+    administration on demand."""
+    from app.core import run_admins
+    if args.what == "list":
+        return _answer({"ok": True, **run_admins.listing(db)})
+    if args.what == "remove":
+        if args.username is not None:
+            problem = confirmation_problem(args.username, args.confirm_username)
+            if problem:
+                return _refuse(problem)
+        return _refuse(REMOVE_NOT_YET)
+    return _refuse(MAKE_NOT_YET)
+
+
 def _run(args, api) -> int:
     # The rows this tool writes are the deployment's own: they follow the recording levels in force.
     from app.core import audit_privacy
@@ -890,8 +954,11 @@ def _run(args, api) -> int:
     from app.services.audit_logger import AuditLogger
 
     with get_db_context() as db:
-        if args.action in WRITING_ACTIONS and not schema_ready(db):
+        if _changes(args) and not schema_ready(db):
             return _answer({"ok": False, "starting": True, "error": STILL_STARTING}, 2)
+
+        if args.action == "admin-account":
+            return _admin_account(db, api, args)
 
         if args.action == "list":
             rows = cc.open_requests(db)

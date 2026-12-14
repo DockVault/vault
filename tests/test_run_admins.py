@@ -9,6 +9,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
+import sqlalchemy as sa
 
 from _bare_api_env import set_bare_api_env
 
@@ -17,7 +18,7 @@ set_bare_api_env()
 from test_host_accounts import _host, _insert, _invite, _named, _person, _rows, world  # noqa: E402,F401
 
 from app.api import api_server as api  # noqa: E402
-from app.core import admin_run, host_accounts, last_admin, surfaces  # noqa: E402
+from app.core import admin_run, host_accounts, host_operator, last_admin, surfaces  # noqa: E402
 from app.core import models as m  # noqa: E402
 from app.core.config import settings  # noqa: E402
 
@@ -121,7 +122,6 @@ def test_status_counts_temporary_administrators_apart(running, capsys, monkeypat
     """status's people are the deployment's people: the accounts of the open run and those left over from earlier
     runs are counted apart. status is answered before the app, and may be asked before the first start of this
     release adds the column: then it counts as the release before did."""
-    import sqlalchemy as sa
     from app.core import rollback_markers
     monkeypatch.setattr(rollback_markers, "_COLUMNS_FOUND", {})
     w = running
@@ -187,3 +187,125 @@ def test_a_reset_token_is_added_in_the_callers_transaction(running, monkeypatch)
                                     made_by_other=False) is None
         db.commit()
     assert _rows(w, "password_reset_tokens", user_id=uid) == [row]
+
+
+# --------------------------------------------------------------------------- the host action's arguments
+
+def _made(w):
+    """The temporary administrators, their links and their rows: what a refusal must leave as it was."""
+    return ([r for r in _rows(w, "users") if r["admin_run_id"]], _rows(w, "password_reset_tokens"),
+            _rows(w, "audit_logs", action="run_administrator_created"))
+
+
+NAME = "run-admin-0123456789abcdef0123"
+# Each word and option goes with its action, and admin-account's options with its own word: refused otherwise,
+# before anything is read or written.
+PAIRS = [
+    (["admin-account"], "Name what to do: admin-account make, remove or list. Nothing was done."),
+    (["admin-account", "start"], "start goes with admin-surface only. Nothing was done."),
+    (["admin-account", "status"], "status goes with admin-surface only. Nothing was done."),
+    (["admin-surface", "make"], "make goes with admin-account only. Nothing was done."),
+    (["lookup", "list", "--username", "ann"], "list goes with admin-account only. Nothing was done."),
+    (["invite", "--operator", "op-1"], "--operator goes with admin-account only. Nothing was done."),
+    (["suspend", "--link-taken", "--username", "ann", "--confirm-username", "ann"],
+     "--link-taken goes with admin-account only. Nothing was done."),
+    (["admin-account", "list", "--operator", "op-1"], "--operator goes with admin-account make only. Nothing was done."),
+    (["admin-account", "remove", "--operator", "op-1"],
+     "--operator goes with admin-account make only. Nothing was done."),
+    (["admin-account", "make", "--username", NAME],
+     "--username goes with admin-account remove only. Nothing was done."),
+    (["admin-account", "list", "--confirm-username", NAME],
+     "--confirm-username goes with admin-account remove only. Nothing was done."),
+    (["admin-account", "make", "--link-taken"], "--link-taken goes with admin-account remove only. Nothing was done."),
+    (["admin-account", "remove", "--link-taken"], "--link-taken goes with --username only. Nothing was done."),
+    (["admin-account", "make", "--minutes", "5"], "--minutes goes with admin-surface start only. Nothing was done."),
+    (["admin-account", "make", "--email", "ann@example.com"], "--email goes with invite only. Nothing was done."),
+]
+
+
+def test_the_host_action_arguments_pair(running, capsys):
+    w = running
+    run = _record(w)
+    _by_hand(w, run, NAME)
+    before = _made(w)
+    for argv, error in PAIRS:
+        answer, code, _err = _host(capsys, *argv)
+        assert (code, answer) == (2, {"ok": False, "error": error}), argv
+    # remove names an account only with its name typed again, as every host action that changes one account.
+    for typed in ([], ["--confirm-username", NAME.upper()], ["--confirm-username", "run-admin-x"]):
+        answer, code, _err = _host(capsys, "admin-account", "remove", "--username", NAME, *typed)
+        assert code == 2 and answer["error"] == "The username typed again does not match. Nothing was changed.", typed
+    assert _made(w) == before
+    # The words each read.
+    for argv in (["admin-account", "list"], ["admin-surface", "status"]):
+        args, refused = host_operator._parse(argv)
+        assert refused is None and args.what == argv[1]
+
+
+# --------------------------------------------------------------------------- list
+
+def _link(w, user_id, *, used=False):
+    now = datetime.utcnow()
+    _insert(w, "password_reset_tokens", user_id=user_id, token_prefix=uuid.uuid4().hex[:8],
+            token_hash=uuid.uuid4().hex, expires_at=now + timedelta(minutes=10), created_at=now,
+            consumed_at=now if used else None, made_by_other=False)
+
+
+def _nobody_knows(w, user_id):
+    from app.core import password_origin
+    with w.factory() as db:
+        password_origin.mark_nobody_knows(db.get(m.User, user_id))
+        db.commit()
+
+
+def _made_at(w, user_id, when):
+    t = w.md.tables["users"]
+    with w.engine.begin() as c:
+        c.execute(t.update().where(t.c.id == user_id).values(created_at=when))
+
+
+def test_list_names_each_temporary_administrator_and_its_state(running, capsys):
+    """Each account of every run, oldest first: whether it is of the open run, active, whether its link was used
+    (no link left to use and a password somebody chose) and whether it set up its code; how many are left over from
+    earlier runs; and the counts the last closed run recorded. It only reads: it answers while the vault is still
+    starting, when make and remove are refused."""
+    from app.core import one_at_a_time
+    w = running
+    run, earlier = _record(w), uuid.uuid4().hex
+    t0 = datetime(2026, 12, 20, 10, 0, 5)
+    waiting = _by_hand(w, run, "run-admin-" + "a" * 20)            # its link not used yet
+    _nobody_knows(w, waiting)
+    _link(w, waiting)
+    used = _by_hand(w, run, "run-admin-" + "b" * 20)               # its link used, a password chosen, a code set up
+    _link(w, used, used=True)
+    _insert(w, "second_factor_enrollments", user_id=used, method="totp", secret_enc="x", status="active",
+            last_used_step=0, created_at=t0)
+    left = _by_hand(w, earlier, "run-admin-" + "c" * 20, active=False)   # an earlier run's, switched off
+    _nobody_knows(w, left)
+    _person(w, "ann")
+    for uid, minutes in ((left, 0), (waiting, 1), (used, 2)):
+        _made_at(w, uid, t0 + timedelta(minutes=minutes))
+    answer, code, _err = _host(capsys, "admin-account", "list")
+    assert code == 0, answer
+    assert answer == {"ok": True, "run_id": run, "left_over": 1, "last_run": None, "accounts": [
+        {"username": "run-admin-" + "c" * 20, "run_id": earlier, "current": False, "active": False,
+         "link_used": False, "set_up": False, "made_at": "2026-12-20T10:00:05Z"},
+        {"username": "run-admin-" + "a" * 20, "run_id": run, "current": True, "active": True,
+         "link_used": False, "set_up": False, "made_at": "2026-12-20T10:01:05Z"},
+        {"username": "run-admin-" + "b" * 20, "run_id": run, "current": True, "active": True,
+         "link_used": True, "set_up": True, "made_at": "2026-12-20T10:02:05Z"}]}
+    # The run closed, with the counts its close recorded: every account is left over.
+    _record(w, run=run, closed=True, changes_to_others={"accounts_changed": 2, "administration_changed": 0})
+    answer, code, _err = _host(capsys, "admin-account", "list")
+    assert code == 0 and answer["run_id"] is None and answer["left_over"] == 3
+    assert answer["last_run"] == {"accounts_changed": 2, "administration_changed": 0}
+    assert [a["current"] for a in answer["accounts"]] == [False, False, False]
+    # Before the vault's start is done: list answers, make and remove are refused and write nothing.
+    with w.engine.begin() as c:
+        c.execute(sa.text("DELETE FROM system_settings WHERE key = :k"), {"k": one_at_a_time.MARK_KEY})
+    before = _made(w)
+    assert _host(capsys, "admin-account", "list")[1] == 0
+    for argv in (["make"], ["remove"], ["remove", "--username", NAME, "--confirm-username", NAME]):
+        answer, code, _err = _host(capsys, "admin-account", *argv)
+        assert (code, answer) == (2, {"ok": False, "starting": True, "error": host_operator.STILL_STARTING}), argv
+    assert _made(w) == before
