@@ -113,3 +113,43 @@ def test_a_temporary_administrator_is_never_the_last_able_one(running, capsys, a
     _person(w, "second", role=m.RoleEnum.ADMIN)
     answer, code, _err = _host(capsys, action, *_named("root", *extra))
     assert code == 0, answer
+
+
+# --------------------------------------------------------------------------- status
+
+def test_status_counts_temporary_administrators_apart(running, capsys, monkeypatch):
+    """status's people are the deployment's people: the accounts of the open run and those left over from earlier
+    runs are counted apart. status is answered before the app, and may be asked before the first start of this
+    release adds the column: then it counts as the release before did."""
+    import sqlalchemy as sa
+    from app.core import rollback_markers
+    monkeypatch.setattr(rollback_markers, "_COLUMNS_FOUND", {})
+    w = running
+    _person(w, "root", role=m.RoleEnum.ADMIN)
+    _person(w, "ann")
+    _person(w, "off", active=False)
+    run = _record(w)
+    _by_hand(w, run)
+    _by_hand(w, run)
+    _by_hand(w, uuid.uuid4().hex)                        # left over from an earlier run, still active
+    _by_hand(w, uuid.uuid4().hex, active=False)          # left over, switched off
+
+    def counted():
+        answer, code, _err = _host(capsys, "status")
+        assert code == 0, answer
+        return answer["people"], answer["temporary_administrators"]
+    assert counted() == ({"total": 3, "active": 2, "suspended": 1, "invited_pending": 0},
+                         {"current": 2, "left_over": 2})
+    with w.factory() as db:
+        assert host_accounts.status_counts(db)["temporary_administrators"] == {"current": 2, "left_over": 2}
+    # The run closed: its accounts are left over until they are removed.
+    _record(w, run=run, closed=True)
+    assert counted()[1] == {"current": 0, "left_over": 4}
+    # A database without the column: every account is a person, as before, and none is counted apart. (The column is
+    # dropped here by hand: a database never loses it, so what was found is forgotten for this test.)
+    with w.engine.begin() as c:
+        c.execute(sa.text("DROP INDEX IF EXISTS ix_users_admin_run_id"))
+        c.execute(sa.text("ALTER TABLE users DROP COLUMN admin_run_id"))
+    rollback_markers._COLUMNS_FOUND.clear()
+    assert counted() == ({"total": 7, "active": 5, "suspended": 2, "invited_pending": 0},
+                         {"current": 0, "left_over": 0})

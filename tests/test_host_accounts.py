@@ -190,7 +190,8 @@ def test_status_answers_the_surface_version_profile_and_the_databases_counts(wor
     assert answer == {"ok": True, "surface": "combined", "version": data_requirements.running_version() or None,
                       "profile": "standard",
                       "people": {"total": 3, "active": 2, "suspended": 1, "invited_pending": 2},
-                      "storage": {"used_bytes": 345, "limit_bytes": 2 * 1024 ** 3}, "vaults": 2}
+                      "storage": {"used_bytes": 345, "limit_bytes": 2 * 1024 ** 3}, "vaults": 2,
+                      "temporary_administrators": {"current": 0, "left_over": 0}}
 
 
 def test_status_without_a_storage_limit_says_null(world, monkeypatch):
@@ -207,7 +208,7 @@ def test_status_counts_that_fail_or_come_late_leave_the_rest_of_the_answer(monke
             raise RuntimeError("no database here")
     monkeypatch.setattr(database, "SessionLocal", Refusing())
     failed = host_accounts.counts_from_the_database(seconds=2)
-    assert failed == {"people": None, "storage": None, "vaults": None,
+    assert failed == {"people": None, "storage": None, "vaults": None, "temporary_administrators": None,
                       "counts_unavailable": host_accounts.COUNTS_FAILED}
     import threading
     stop = threading.Event()

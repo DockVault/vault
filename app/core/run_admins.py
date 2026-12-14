@@ -46,3 +46,30 @@ def is_run_id(value) -> bool:
 def is_one(user) -> bool:
     """Whether ``user`` is a temporary administrator: an account made for a run (users.admin_run_id set)."""
     return getattr(user, "admin_run_id", None) is not None
+
+
+def column_present(db) -> bool:
+    """Whether ``db``'s users table has the column that marks a temporary administrator. What answers before the app
+    (the host's status) may run before the first start of the release that adds it; remembered once found."""
+    from app.core.rollback_markers import _has_column
+    return _has_column(db, "users", "admin_run_id")
+
+
+def open_run_id(db):
+    """The id of the run the record shows open, or None: read without a lock (admin_run.recorded)."""
+    from app.core import admin_run
+    value = admin_run.recorded(db)
+    return value.get("run") if admin_run.is_open(value) else None
+
+
+def counts(db) -> dict:
+    """``{"current": n, "left_over": k}``: the temporary administrators of the open run, and those of every other
+    run, still in the database (active or not) until they are removed. Both 0 on a database without the column."""
+    from sqlalchemy import func
+    from app.core.models import User
+    if not column_present(db):
+        return {"current": 0, "left_over": 0}
+    run = open_run_id(db)
+    every = db.query(func.count(User.id)).filter(User.admin_run_id.isnot(None)).scalar() or 0
+    current = (db.query(func.count(User.id)).filter(User.admin_run_id == run).scalar() or 0) if run else 0
+    return {"current": int(current), "left_over": int(every) - int(current)}

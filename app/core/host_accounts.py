@@ -768,20 +768,28 @@ def status_counts(db, now: Optional[datetime] = None) -> dict:
     """What status says of the deployment from the database's own totals, counts only (never a walk over files):
     ``people`` (``total`` accounts, ``active``, ``suspended``, and ``invited_pending``: invitations not yet used),
     ``storage`` (``used_bytes``, what the deployment's storage limit counts; ``limit_bytes``, that limit or None),
-    and ``vaults`` (the active vaults)."""
+    ``vaults`` (the active vaults), and ``temporary_administrators`` (``current``: those of the open run of the
+    administration on demand; ``left_over``: those of earlier runs not yet removed, app/core/run_admins.py), who are
+    no people and are left out of ``people``. On a database the first start of this release has not brought up to
+    date yet (status is answered before the app), none is counted apart and every account is a person, as before."""
     from sqlalchemy import func
+    from app.core import run_admins
     from app.core.models import AccountInvitation, User, Vault
     from app.services import vault_service
     now = now or datetime.utcnow()
-    total = db.query(func.count(User.id)).scalar() or 0
-    active = db.query(func.count(User.id)).filter(User.is_active == True).scalar() or 0  # noqa: E712
+    people = db.query(func.count(User.id))
+    if run_admins.column_present(db):
+        people = people.filter(User.admin_run_id.is_(None))
+    total = people.scalar() or 0
+    active = people.filter(User.is_active == True).scalar() or 0  # noqa: E712
     pending = _pending(db.query(func.count(AccountInvitation.id)), now).scalar() or 0
     vaults = db.query(func.count(Vault.id)).filter(Vault.is_active == True).scalar() or 0  # noqa: E712
     return {"people": {"total": int(total), "active": int(active), "suspended": int(total) - int(active),
                        "invited_pending": int(pending)},
             "storage": {"used_bytes": int(vault_service.deployment_storage_used(db)),
                         "limit_bytes": vault_service.deployment_storage_limit_bytes(db)},
-            "vaults": int(vaults)}
+            "vaults": int(vaults),
+            "temporary_administrators": run_admins.counts(db)}
 
 
 COUNTS_FAILED = ("The database could not be read, so people, storage and vaults are not given; the rest of the "
@@ -801,7 +809,8 @@ def counts_from_the_database(seconds: float = COUNTS_SECONDS) -> dict:
     import traceback
 
     def unavailable(why):
-        return {"people": None, "storage": None, "vaults": None, "counts_unavailable": why}
+        return {"people": None, "storage": None, "vaults": None, "temporary_administrators": None,
+                "counts_unavailable": why}
     try:
         from app.core import database
         database.initialize_consumers()
