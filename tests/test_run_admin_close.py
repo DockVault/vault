@@ -95,6 +95,15 @@ def test_the_close_counts_changes_by_kind(linked, capsys):
                                   "opening_accounts": 2, "by": "host operator"}
     answer, code, _err = _host(capsys, "admin-account", "list")
     assert code == 0 and answer["last_run"] == {"accounts_changed": 2, "administration_changed": 1}, answer
+    # Deleted by the sweeper, they are counted all the same, by their names: each removed row counts what its account
+    # changed, and the run's counts are what the close recorded.
+    _sweep(w)
+    assert _rows(w, "users", username=first) == [] and _rows(w, "users", username=second) == []
+    removed = {r["details"]["target_username"]: r["details"] for r in _removed_rows(w)}
+    assert [(removed[name]["accounts_changed"], removed[name]["administration_changed"]) for name in (first, second)] \
+        == [(1, 1), (1, 0)], removed
+    with w.factory() as db:
+        assert run_admins.changes_to_others(db, w.run) == {"accounts_changed": 2, "administration_changed": 1}
 
 
 def test_a_run_with_no_account_closes_as_before(linked):
