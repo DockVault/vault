@@ -15,10 +15,12 @@ from _bare_api_env import set_bare_api_env
 set_bare_api_env()
 
 from test_host_accounts import _host, _insert, _person, _rows, world  # noqa: E402,F401
-from test_run_admin_link import _made, _serve_the_administration, linked  # noqa: E402,F401
-from test_run_admins import _by_hand, running  # noqa: E402,F401
+from test_run_admin_doors import _held_for_the_code, _sign_in  # noqa: E402
+from test_run_admin_link import UNKNOWN, _made, _serve_the_administration, _use, linked  # noqa: E402,F401
+from test_run_admins import _by_hand, _record, running  # noqa: E402,F401
 
-from app.core import admin_run  # noqa: E402
+from app.api import api_server as api  # noqa: E402
+from app.core import admin_run, run_admins  # noqa: E402
 from app.core import models as m  # noqa: E402
 
 pytestmark = pytest.mark.unit
@@ -97,3 +99,184 @@ def test_a_run_with_no_account_closes_as_before(linked):
         0, {"accounts_changed": 0, "administration_changed": 0})
     (ended,) = _rows(w, "audit_logs", action=admin_run.ENDED)
     assert ended["details"] == {"run_id": w.run, "reason": "time_up", "terminated_count": 0, "opening_accounts": 0}
+
+
+# --------------------------------------------------------------------------- each account, after the close
+
+def _switch_off_left(w):
+    """What a closer runs after its commit: each account of a run that is no longer open switched off."""
+    with w.factory() as db:
+        return run_admins.switch_off_left(db, api)
+
+
+def _session(w, user_id, surface):
+    from app.core.session_hash_utils import hash_session_token
+    return _insert(w, "active_sessions", session_token=hash_session_token(uuid.uuid4().hex), user_id=user_id,
+                   ip_address="203.0.113.9", is_active=True, revoked=False, surface=surface)
+
+
+def _live(w, user_id):
+    """The sessions of ``user_id``: (surface, ended, revoked) of each."""
+    return sorted((r["surface"], not r["is_active"], r["revoked"])
+                  for r in _rows(w, "active_sessions", user_id=user_id))
+
+
+def test_no_sessions_are_left_over(linked, capsys):
+    """Once its run is closed, a temporary administrator holds nothing that goes on: the close ends the
+    administration's sessions, and the switch-off after it every other session of the account, durably and with the
+    signal that ends a live connection, the sign-ins held for a further step, an authenticator it began to set up,
+    and every link not used yet, so a link that reaches a process still serving the run finds nothing to use. A
+    person's sessions are left as they are."""
+    w = linked
+    _person(w, "root", role=m.RoleEnum.ADMIN)
+    person = _person(w, "ann")
+    first, token = _made(capsys)
+    second, waiting = _made(capsys)
+    _serve_the_administration(w)
+    assert _use(w, token) == (200, {"ok": True})
+    _held_for_the_code(_sign_in(w, first))
+    a, b = _id(w, first), _id(w, second)
+    at_the_administration, elsewhere = _session(w, a, "admin"), _session(w, a, "user")
+    persons = _session(w, person, "user")
+    _insert(w, "second_factor_enrollments", user_id=a, method="totp", secret_enc="x", status="unconfirmed",
+            last_used_step=0, created_at=datetime.utcnow())
+    _insert(w, "second_factor_recovery_codes", user_id=a, code_prefix="abcd", code_hash="x",
+            created_at=datetime.utcnow())
+    assert len(_rows(w, "password_reset_tokens", user_id=b, consumed_at=None)) == 1
+    _close(w)
+    # The close worked on no account: the administration's session ended, nothing else.
+    assert _live(w, a) == [("admin", True, True), ("user", False, False)]
+    assert [r["is_active"] for r in _rows(w, "users") if r["admin_run_id"]] == [True, True]
+    ended_before = _rows(w, "users", id=a)[0]["sessions_ended"]
+    assert _switch_off_left(w) == {"switched_off": 2, "switched_off_unsettled": 0, "still_active": 0}
+    for uid in (a, b):
+        (row,) = _rows(w, "users", id=uid)
+        assert row["is_active"] is False and row["admin_run_id"] == w.run
+    assert _live(w, a) == [("admin", True, True), ("user", True, True)]
+    assert _rows(w, "users", id=a)[0]["sessions_ended"] == ended_before + 1
+    assert [r["consumed_at"] is not None for r in _rows(w, "pending_logins", user_id=a)] == [True]
+    assert _rows(w, "second_factor_enrollments", user_id=a) == []
+    assert _rows(w, "second_factor_recovery_codes", user_id=a) == []
+    assert _rows(w, "password_reset_tokens", user_id=b) == []
+    assert _rows(w, "password_reset_tokens", user_id=a)[0]["consumed_at"] is not None, "a used link stays as it was"
+    closed = [message["session_id"] for message in w.closed]
+    assert closed.count(str(at_the_administration)) == 1 and closed.count(str(elsewhere)) == 1
+    assert str(persons) not in closed and _live(w, person) == [("user", False, False)]
+    # A process that still serves the run (it has not learned of the close yet) finds no link to use.
+    assert admin_run.current().id == w.run and not admin_run._record_closed
+    assert _use(w, waiting) == (404, UNKNOWN)
+    assert _rows(w, "audit_logs", action="password_reset_link_refused") == []
+    # Switched off once: a second pass finds nothing to do.
+    assert _switch_off_left(w) == {"switched_off": 0, "switched_off_unsettled": 0, "still_active": 0}
+
+
+def _an_administrators_invitation(w, by):
+    return _insert(w, "account_invitations", username="newadmin", role="admin", token_prefix=uuid.uuid4().hex[:12],
+                   token_hash=uuid.uuid4().hex, expires_at=datetime.utcnow() + timedelta(days=3),
+                   created_at=datetime.utcnow(), created_by=by)
+
+
+def _a_held_change(w, by, name, target):
+    now = datetime.utcnow()
+    return _insert(w, "credential_changes", target_user_id=target, kind="password", status="held",
+                   requested_by_id=by, requested_by_name=name, requested_at=now, expires_at=now + timedelta(days=7),
+                   summary="New password")
+
+
+def test_the_close_runs_the_accounts_loss_of_standing(linked, capsys, monkeypatch):
+    """The switch-off is a loss of standing, as any deactivation: an invitation it made that would make an
+    administrator is revoked and a request it asked for is withdrawn, as the server's operator's. Its people are told
+    after the switch-off's own commit, and the close itself tells nothing and changes none of it."""
+    w = linked
+    _person(w, "root", role=m.RoleEnum.ADMIN)
+    person = _person(w, "ann", email="ann@example.com")
+    name, token = _made(capsys)
+    _serve_the_administration(w)
+    assert _use(w, token) == (200, {"ok": True})
+    uid = _id(w, name)
+    invitation = _an_administrators_invitation(w, uid)
+    change = _a_held_change(w, uid, name, person)
+    told = []
+    real = api._announce_lost_standing
+
+    def announce(db, lost, request=None):
+        # What was committed when the people are told, read through another connection.
+        told.append({"active": _rows(w, "users", id=uid)[0]["is_active"],
+                     "change": _rows(w, "credential_changes", id=change)[0]["status"]})
+        return real(db, lost, request)
+    monkeypatch.setattr(api, "_announce_lost_standing", announce)
+    w.notified.clear()
+    _close(w)
+    assert told == [] and w.notified == []
+    assert _rows(w, "account_invitations", id=invitation)[0]["revoked_at"] is None
+    assert _rows(w, "credential_changes", id=change)[0]["status"] == "held"
+    _switch_off_left(w)
+    assert told == [{"active": False, "change": "withdrawn"}]
+    assert _rows(w, "account_invitations", id=invitation)[0]["revoked_at"] is not None
+    (revoked,) = _rows(w, "audit_logs", action="account_invitation_revoked")
+    assert (revoked["username"], revoked["details"]["revoked_because"]) == (None, "deactivated")
+    (withdrawn,) = _rows(w, "credential_changes", id=change)
+    assert (withdrawn["status"], withdrawn["decided_by_name"]) == ("withdrawn", "operator@host")
+    assert [t[:2] for t in w.told if t[0] == "ann"] == [("ann", "A requested change to your account was withdrawn")]
+
+
+def _token(w, by, *, disabled=False):
+    return _insert(w, "log_pull_tokens", name="pull-" + uuid.uuid4().hex[:6], token_prefix=uuid.uuid4().hex[:8],
+                   token_hash=uuid.uuid4().hex, scope=["web"], disabled=disabled, created_at=datetime.utcnow(),
+                   created_by=by)
+
+
+def test_the_close_disables_its_log_tokens(linked, capsys):
+    """A log-pull token a temporary administrator made (written by hand: none can be made by one) is disabled with
+    its switch-off, recorded as the server's, one row each: deleting the account would leave it in force. One already
+    disabled is left as it is, and another administrator's token stays in force."""
+    w = linked
+    root = _person(w, "root", role=m.RoleEnum.ADMIN)
+    name, _token_ = _made(capsys)
+    uid = _id(w, name)
+    its, spent, roots = _token(w, uid), _token(w, uid, disabled=True), _token(w, root)
+    _serve_the_administration(w)
+    _close(w)
+    assert _rows(w, "log_pull_tokens", id=its)[0]["disabled"] is False
+    _switch_off_left(w)
+    assert [_rows(w, "log_pull_tokens", id=t)[0]["disabled"] for t in (its, spent, roots)] == [True, True, False]
+    (row,) = _rows(w, "audit_logs", action="log_token_disabled")
+    (mine,) = _rows(w, "log_pull_tokens", id=its)
+    assert (row["username"], row["user_id"], row["status"]) == (None, None, "success")
+    assert row["details"] == {"name": mine["name"], "token_prefix": mine["token_prefix"]}
+
+
+def test_a_second_opening_gets_a_fresh_account(linked, capsys):
+    """The next run's opening closes a record left open; the accounts of that run are switched off after it, and the
+    next run is given an account of its own, with a name of its own: none is carried over. The switch-off never takes
+    an account of the open run, unless the host names it."""
+    w = linked
+    _person(w, "root", role=m.RoleEnum.ADMIN)
+    first, _token_ = _made(capsys)
+    _serve_the_administration(w)
+    later = admin_run.Run(id=uuid.uuid4().hex, until=admin_run.current().until, boot="c" * 32, run_dir="/nowhere")
+    with w.factory() as db:
+        admin_run.open_run(db, later, port=8081)
+    (ended,) = _rows(w, "audit_logs", action=admin_run.ENDED)
+    assert ended["details"]["run_id"] == w.run and ended["details"]["opening_accounts"] == 1
+    assert _switch_off_left(w)["switched_off"] == 1
+    second, _token_ = _made(capsys)
+    assert second != first
+    rows = {r["username"]: r for r in _rows(w, "users") if r["admin_run_id"]}
+    assert (rows[first]["admin_run_id"], rows[first]["is_active"]) == (w.run, False)
+    assert (rows[second]["admin_run_id"], rows[second]["is_active"]) == (later.id, True)
+    assert _switch_off_left(w)["switched_off"] == 0
+    assert _rows(w, "users", username=second)[0]["is_active"] is True
+    with w.factory() as db:
+        assert run_admins.left_over_ids(db) == []
+    # Named once it is switched off already, there is nothing left to do.
+    before = (_rows(w, "users", username=first), len(_rows(w, "audit_logs")))
+    with w.factory() as db:
+        assert run_admins.switch_off(db, api, _id(w, first), current=True) is None
+    assert (_rows(w, "users", username=first), len(_rows(w, "audit_logs"))) == before
+    with w.factory() as db:
+        assert run_admins.switch_off(db, api, _id(w, second)) is None
+    assert _rows(w, "users", username=second)[0]["is_active"] is True
+    with w.factory() as db:
+        assert run_admins.switch_off(db, api, _id(w, second), current=True) == run_admins.SWITCHED_OFF
+    assert _rows(w, "users", username=second)[0]["is_active"] is False

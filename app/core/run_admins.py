@@ -313,3 +313,105 @@ def make(db, api, *, operator_ref=None, now=None) -> dict:
     return {"username": user.username, "path": f"/#reset={made['token']}",
             "token_expires_at": ends.strftime("%Y-%m-%dT%H:%M:%SZ"), "run_id": run_id,
             "run_until": value.get("until"), "told": int(told or 0)}
+
+
+# --- switched off once its run is closed (app/core/admin_run.py, the closers) -----------------------------------------
+
+# What a switch-off came to (switch_off).
+SWITCHED_OFF = "switched_off"
+UNSETTLED = "switched_off_unsettled"
+STILL_ACTIVE = "still_active"
+OUTCOMES = (SWITCHED_OFF, UNSETTLED, STILL_ACTIVE)
+
+
+def left_over_ids(db) -> list:
+    """The ids of the active temporary administrators of every run that is not the open one, in id order: what the
+    closers switch off after their commit. The run's record is held only to read which run is open (an account the
+    host is making for it is inserted under the record), then let go: this writes nothing and locks no account.
+    Ends its transaction."""
+    from app.core import admin_run
+    from app.core.models import User
+    try:
+        if not column_present(db):
+            return []
+        _row, value = admin_run._held(db)
+        open_run = value.get("run") if admin_run.is_open(value) else None
+        listed = db.query(User.id).filter(User.admin_run_id.isnot(None), User.is_active.is_(True))
+        if open_run is not None:
+            listed = listed.filter(User.admin_run_id != open_run)
+        return [uid for (uid,) in listed.order_by(User.id).all()]
+    finally:
+        db.rollback()
+
+
+def _end_what_it_holds(db, api, user) -> None:
+    """In the caller's transaction, under the account's turn: every session of ``user`` on every surface, durably;
+    its sign-ins under way; its links not used yet (so a link that reaches a process still serving its run finds no
+    row to claim); and its log-pull tokens, disabled, one row each as the server's (deleting the account would leave
+    them in force: their maker is only set to none)."""
+    from app.core.models import LogPullToken, PasswordResetToken
+    from app.core.table_presence import has_table
+    from app.services import sign_in
+    from app.services.audit_logger import AuditLogger
+    api._revoke_sessions(db, user_id=user.id, actor_username="system", durable=True)
+    sign_in.spend_sign_ins_under_way(db, user.id)
+    db.query(PasswordResetToken).filter(PasswordResetToken.user_id == user.id,
+                                        PasswordResetToken.consumed_at.is_(None)).delete(synchronize_session=False)
+    if not has_table(db, LogPullToken.__tablename__):
+        return
+    for token in (db.query(LogPullToken).filter(LogPullToken.created_by == user.id, LogPullToken.disabled.is_(False))
+                  .order_by(LogPullToken.created_at).all()):
+        token.disabled = True
+        db.add(AuditLogger(db).build_row(action="log_token_disabled", status="success", user=None,
+                                         details={"name": token.name, "token_prefix": token.token_prefix}))
+
+
+def _switch_off_in_full(db, api, user_id, *, current: bool):
+    """One account switched off, in its own transaction: its turn at its sessions, then the account read again under
+    it, then its loss of standing (which locks its row, then the rows of its requests and auditor right), then the
+    account itself and what it holds. Commits, and returns what its loss of standing tells after the commit; None,
+    with nothing written, when the account is gone, already inactive, no temporary administrator, or of the run the
+    record shows open (another closer, or the host, came first) and not named by the host (``current``)."""
+    from app.core.models import User
+    api._sessions_turn(db, user_id)
+    user = db.query(User).filter(User.id == user_id).populate_existing().first()
+    if (user is None or not is_one(user) or not user.is_active
+            or (not current and user.admin_run_id == open_run_id(db))):
+        db.rollback()
+        return None
+    lost = api._account_lost_standing(db, user, actor=None, because="deactivated")
+    user.is_active = False
+    _end_what_it_holds(db, api, user)
+    db.commit()
+    return lost
+
+
+def switch_off(db, api, user_id, *, current: bool = False):
+    """Switch off the temporary administrator ``user_id`` once its run is no longer open (or, ``current``, when the
+    host names one of the open run), in a transaction of its own, and tell what its loss of standing did after that
+    commit. Returns SWITCHED_OFF, or None when there was nothing to do. Never raises: a switch-off that fails is
+    rolled back and returns STILL_ACTIVE, and the next pass tries again."""
+    try:
+        lost = _switch_off_in_full(db, api, user_id, current=current)
+    except Exception:  # noqa: BLE001 -- a lock wait that ran out, the database: the next pass tries again
+        db.rollback()
+        return STILL_ACTIVE
+    if lost is None:
+        return None
+    try:
+        api._announce_lost_standing(db, lost)
+    except Exception as e:  # noqa: BLE001 -- told after the commit, best effort
+        print(f"⚠ What a temporary administrator's switch-off did was not told ({type(e).__name__})")
+    return SWITCHED_OFF
+
+
+def switch_off_left(db, api) -> dict:
+    """Switch off, one at a time, each active temporary administrator of a run that is not the open one
+    (left_over_ids): what a closer runs after its commit. Nothing is held across two accounts. Returns how many came
+    to each outcome."""
+    done = {outcome: 0 for outcome in OUTCOMES}
+    for user_id in left_over_ids(db):
+        outcome = switch_off(db, api, user_id)
+        if outcome in done:
+            done[outcome] += 1
+    return done
