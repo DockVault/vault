@@ -54,8 +54,9 @@ def test_the_close_counts_changes_by_kind(linked, capsys):
     (a row of the Accounts kind about it) and the administration (a row of the Administration kind: settings,
     providers and the rest). Only what they did, and only what was done: a row about their own account, a refused
     change, a sign-in, a row about an invitation, another account's change, another run's account's, and a row from
-    before they were made are not counted. The stopped row says how many accounts there were; the host's list gives
-    the counts."""
+    before they were made are not counted. An account switched off before the close is counted with the others, and
+    their rows by their names, which outlive the accounts. The stopped row says how many accounts there were; the
+    host's list gives the counts."""
     w = linked
     _person(w, "root", role=m.RoleEnum.ADMIN)
     ann = _person(w, "ann")
@@ -77,6 +78,12 @@ def test_the_close_counts_changes_by_kind(linked, capsys):
     _wrote(w, "root", "settings_updated")
     _wrote(w, elsewhere_name, "settings_updated")                                   # another run's account
     _wrote(w, first, "settings_updated", at=datetime.utcnow() - timedelta(days=1))  # before it was made
+    # Counted all the same: an account of the run switched off before the close, and rows whose link to their account
+    # is gone, as the account's deletion leaves them (by their names).
+    users, audit = w.md.tables["users"], w.md.tables["audit_logs"]
+    with w.engine.begin() as c:
+        c.execute(users.update().where(users.c.username == second).values(is_active=False))
+        c.execute(audit.update().where(audit.c.username.in_([first, second])).values(user_id=None))
     _close(w)
     (setting,) = _rows(w, "system_settings", key=admin_run.RUN_KEY)
     record = setting["value"]
