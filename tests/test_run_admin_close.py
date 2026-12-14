@@ -5,6 +5,7 @@ database holding every table, the accounts made by the host command itself (admi
 The record's close does no account's work: it ends the administration's sessions, counts the run's accounts and
 what they changed, and writes the record and its row. Each account of a run that is no longer open is then switched
 off in a transaction of its own, after that commit."""
+import ast
 import uuid
 from datetime import datetime, timedelta
 
@@ -400,3 +401,88 @@ def test_when_the_minimum_fails_too_the_sweep_tries_again(linked, capsys, monkey
     with w.factory() as db:
         assert run_admins.switch_off(db, api, b) == run_admins.STILL_ACTIVE
     assert _rows(w, "users", id=b)[0]["is_active"] is True and len(_failed_rows(w)) == 1
+
+
+# --------------------------------------------------------------------------- where it runs
+
+def test_the_web_start_switches_its_accounts_off_after_its_close(linked, capsys, monkeypatch):
+    """At the web process's start, a run left open by an earlier start is closed in a transaction of its own; its
+    accounts are switched off after that commit, each in a transaction of its own: by then the record reads closed to
+    any other connection."""
+    from app.core import admin_on_demand
+    w = linked
+    _person(w, "root", role=m.RoleEnum.ADMIN)
+    name, _token_ = _made(capsys)
+    uid = _id(w, name)
+    monkeypatch.setenv(admin_on_demand.BOOT_ENV, "c" * 32)
+    seen = []
+    real = run_admins.switch_off_left
+
+    def switch_off_left(db, api_):
+        seen.append(_rows(w, "system_settings", key=admin_run.RUN_KEY)[0]["value"]["closed_at"])
+        return real(db, api_)
+    monkeypatch.setattr(run_admins, "switch_off_left", switch_off_left)
+    capsys.readouterr()
+    api._close_an_administration_left_open()
+    out = capsys.readouterr().out
+    assert len(seen) == 1 and seen[0], "after the close's commit"
+    assert _rows(w, "users", id=uid)[0]["is_active"] is False
+    assert [r["details"]["opening_accounts"] for r in _rows(w, "audit_logs", action=admin_run.ENDED)] == [1]
+    assert "1 temporary administrator(s) of a closed run switched off" in out, out
+    # A start with nothing left open still switches off what an earlier pass left active.
+    left = _by_hand(w, uuid.uuid4().hex)
+    api._close_an_administration_left_open()
+    assert len(seen) == 2 and _rows(w, "users", id=left)[0]["is_active"] is False
+
+
+def test_the_switch_off_after_a_close_never_stops_its_caller(linked, capsys, monkeypatch):
+    """The closers' switch-off works in a session of its own and never raises: a database it cannot reach is said in
+    one line, and what the database refused is said with its count."""
+    from app.core import database
+    w = linked
+    left = _by_hand(w, uuid.uuid4().hex)
+    monkeypatch.setattr(api, "_sessions_turn", lambda db, user_id: (_ for _ in ()).throw(_refused()))
+    capsys.readouterr()
+    api._switch_off_temporary_administrators_left()
+    out = capsys.readouterr().out
+    assert "1 temporary administrator(s) of a closed run could not be switched off; the next pass tries again" in out
+    assert _rows(w, "users", id=left)[0]["is_active"] is True
+    monkeypatch.undo()
+
+    def unreachable():
+        raise _refused()
+    monkeypatch.setattr(database, "get_db_context", unreachable)
+    api._switch_off_temporary_administrators_left()
+    assert "The temporary administrators of a closed run were not switched off (OperationalError)" in (
+        capsys.readouterr().out)
+
+
+def _statement_index(statements, text):
+    return [i for i, stmt in enumerate(statements) if text in ast.unparse(stmt)]
+
+
+def test_the_closers_switch_off_after_their_commits():
+    """The administration's process switches off what is left once its run's record is open (an earlier run's
+    accounts) and once it has closed it, in a statement of its own after the close; the session cleanup after its
+    check of a stale record, in a try of its own, where the administration is served on demand."""
+    import inspect
+    import textwrap
+    body = ast.parse(textwrap.dedent(inspect.getsource(api._on_demand_administration_lifespan))).body[0].body
+    serving = next(i for i, stmt in enumerate(body) if any(isinstance(n, ast.Yield) for n in ast.walk(stmt)))
+    opened = _statement_index(body, "admin_run.open_unless_stopped")
+    after_open = [i for i in _statement_index(body, "_switch_off_temporary_administrators_left") if i < serving]
+    assert len(opened) == 1 and len(after_open) == 1 and opened[0] < after_open[0] < serving
+    finalbody = body[serving].finalbody
+    closes = _statement_index(finalbody, "admin_run.close_now")
+    after_close = _statement_index(finalbody, "_switch_off_temporary_administrators_left")
+    assert len(closes) == 1 and len(after_close) == 1 and closes[0] < after_close[0]
+    cleanup = ast.parse(textwrap.dedent(inspect.getsource(api.cleanup_expired_sessions)))
+    tries = [n for n in ast.walk(cleanup) if isinstance(n, ast.Try)]
+    stale = [t for t in tries if "admin_run.close_if_stale(db)" in ast.unparse(t)
+             and "_switch_off_temporary_administrators_left" not in ast.unparse(t)]
+    switch = [t for t in tries if "_switch_off_temporary_administrators_left" in ast.unparse(t)
+              and "admin_run.close_if_stale" not in ast.unparse(t)]
+    assert len(stale) == 1 and len(switch) == 1 and stale[0].lineno < switch[0].lineno
+    assert "admin_run.on_demand()" in ast.unparse(switch[0])
+    start = inspect.getsource(api._close_an_administration_left_open)
+    assert start.index("admin_run.close_left_open") < start.index("_switch_off_temporary_administrators_left")

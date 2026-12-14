@@ -30988,6 +30988,14 @@ async def cleanup_expired_sessions():
                 except Exception as e:
                     db.rollback()
                     print(f"⚠ the administration's record could not be checked: {type(e).__name__}")
+                # After that check's commit, the temporary administrators of a run no longer open, in a session and a
+                # thread of their own (one account per transaction). Never raises.
+                try:
+                    from app.core import admin_run
+                    if admin_run.on_demand():
+                        await asyncio.to_thread(_switch_off_temporary_administrators_left)
+                except Exception as e:
+                    print(f"⚠ the temporary administrators of a closed run were not checked: {type(e).__name__}")
 
                 # Backstop for the connection-close slot release: a SIGKILLed sync connection leaves
                 # its credential's slot unreleased. Release the slots of credentials past their
@@ -32395,6 +32403,32 @@ def _close_an_administration_left_open():
             print(f"[OK] The administration on demand left open by an earlier start was closed ({reason})")
     except Exception as e:  # noqa: BLE001
         print(f"⚠ A run of the administration left open by an earlier start was not closed ({type(e).__name__})")
+    # After that commit: the accounts of that run, and of any run an earlier pass left them active for.
+    _switch_off_temporary_administrators_left()
+
+
+def _switch_off_temporary_administrators_left():
+    """After a closer's commit (the web process's start, the session cleanup, the administration's process as it
+    opens its run and as it closes it): each active temporary administrator of a run that is no longer open switched
+    off, one account per transaction, in a session of its own (app/core/run_admins.py switch_off_left). Never raises:
+    what was not done is said, and the next pass tries again."""
+    import sys
+    try:
+        from app.core import run_admins
+        from app.core.database import get_db_context
+        with get_db_context() as db:
+            done = run_admins.switch_off_left(db, sys.modules[__name__])
+    except Exception as e:  # noqa: BLE001 -- the next pass tries again
+        print(f"⚠ The temporary administrators of a closed run were not switched off ({type(e).__name__})")
+        return
+    if done[run_admins.SWITCHED_OFF]:
+        print(f"[OK] {done[run_admins.SWITCHED_OFF]} temporary administrator(s) of a closed run switched off")
+    if done[run_admins.UNSETTLED]:
+        print(f"⚠ {done[run_admins.UNSETTLED]} temporary administrator(s) of a closed run switched off, what they "
+              "asked for left to their deletion")
+    if done[run_admins.STILL_ACTIVE]:
+        print(f"⚠ {done[run_admins.STILL_ACTIVE]} temporary administrator(s) of a closed run could not be switched "
+              "off; the next pass tries again")
 
 
 def _confirm_invited_addresses():
@@ -32807,6 +32841,8 @@ async def _on_demand_administration_lifespan(app: FastAPI):
     ended = await asyncio.to_thread(admin_run.open_unless_stopped, run, port=settings.admin_api_port)
     print(f"[OK] The administration on demand opened until {run.until.strftime('%Y-%m-%dT%H:%M:%SZ')}: "
           f"{ended} earlier session(s) ended")
+    # After that commit, an earlier run's temporary administrators still active are switched off. Never raises.
+    await asyncio.to_thread(_switch_off_temporary_administrators_left)
     # The heartbeat: a beat that finds the record closed stops the process (app/core/admin_run.py, beat_forever).
     beat_task = asyncio.create_task(admin_run.beat_forever(run))
     try:
@@ -32823,6 +32859,8 @@ async def _on_demand_administration_lifespan(app: FastAPI):
                   "The administration's record was already closed")
         except Exception as e:  # noqa: BLE001 -- its tokens end with the run; the backstops close the record
             print(f"⚠ The administration's record was not closed ({type(e).__name__})")
+        # After the close's commit, the run's temporary administrators, each in a transaction of its own. Never raises.
+        await asyncio.to_thread(_switch_off_temporary_administrators_left)
         # A pass sending owners' notices: a few seconds to finish, so a stop seldom sends a message twice.
         if not await asyncio.to_thread(owner_notices.stop_serving_wakes):
             print("⚠ A pass sending owners' notices was still running at the stop; the web process sends what is left")
