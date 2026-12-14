@@ -326,9 +326,13 @@ OUTCOMES = (SWITCHED_OFF, UNSETTLED, STILL_ACTIVE)
 
 def left_over_ids(db) -> list:
     """The ids of the active temporary administrators of every run that is not the open one, in id order: what the
-    closers switch off after their commit. The run's record is held only to read which run is open (an account the
-    host is making for it is inserted under the record), then let go: this writes nothing and locks no account.
-    Ends its transaction."""
+    closers switch off after their commit. It writes nothing and locks no account, and ends its transaction.
+
+    The run's record is held across its two reads, which run is open and which accounts are left, then let go. A run
+    is opened, and an account made for it, under the record, and a run's id is never used again: so every account
+    listed is of a run that will not be open again. The switch-off would be right without the hold, as it reads the
+    open run again for each account (_left); the hold keeps the accounts of a run opened between the two reads out of
+    the list, so the pass never waits at their turns (a sign-in under way holds one) only to leave them alone."""
     from app.core import admin_run
     from app.core.models import User
     try:
