@@ -135,7 +135,8 @@ def test_a_temporary_administrator_is_never_the_last_able_one(running, capsys, a
 def test_status_counts_temporary_administrators_apart(running, capsys, monkeypatch):
     """status's people are the deployment's people: the accounts of the open run and those left over from earlier
     runs are counted apart. status is answered before the app, and may be asked before the first start of this
-    release adds the column: then it counts as the release before did."""
+    release adds the column: then it counts as the release before did. admin-account list, answered before the start
+    too, then lists no account."""
     from app.core import rollback_markers
     monkeypatch.setattr(rollback_markers, "_COLUMNS_FOUND", {})
     w = running
@@ -167,6 +168,12 @@ def test_status_counts_temporary_administrators_apart(running, capsys, monkeypat
     rollback_markers._COLUMNS_FOUND.clear()
     assert counted() == ({"total": 7, "active": 5, "suspended": 2, "invited_pending": 0},
                          {"current": 0, "left_over": 0})
+    # admin-account list answers there too, before the vault's start is done for this release: it lists no account.
+    from app.core import one_at_a_time
+    with w.engine.begin() as c:
+        c.execute(sa.text("DELETE FROM system_settings WHERE key = :k"), {"k": one_at_a_time.MARK_KEY})
+    answer, code, _err = _host(capsys, "admin-account", "list")
+    assert (code, answer) == (0, {"ok": True, "run_id": None, "left_over": 0, "last_run": None, "accounts": []})
 
 
 # --------------------------------------------------------------------------- the one-time link's row
