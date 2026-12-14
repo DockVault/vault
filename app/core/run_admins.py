@@ -124,15 +124,43 @@ NO_CHANGES = {"accounts_changed": 0, "administration_changed": 0}
 # of the processes that write the rows.
 _CLOCKS = timedelta(minutes=10)
 
+# The kinds of the audit catalogue (app/core/audit_catalog.py) whose rows administration_changed counts, and the
+# actions of those kinds it does not count: what changes nothing for anyone else. tests/test_run_admin_close.py fails
+# when an action of either kind is in neither list there, so a new one is counted or named here on purpose.
+CHANGE_KINDS = ("administration", "security")
+CHANGES_NOTHING = frozenset((
+    # Exports, tests and sends: something read out or sent, nothing changed.
+    "audit_exported", "client_task_exported", "sso_provider_tested", "test_email_sent", "email_action_test_sent",
+    "email_profile_test_sent", "email_template_sent", "tripwire_self_test", "tripwire_digest",
+    # Refusals: what was asked and not done, whatever status its row was written with.
+    "access_denied", "account_change_refused_role", "admin_access_refused_outside", "admin_access_denied",
+    "device_access_denied", "endpoint_permission_denied", "id_scope_denied", "mail_relay_change_refused",
+    "password_reset_link_refused", "vault_cap_denied", "vault_scope_denied", "vault_self_access_refused",
+    "tripwire_mode_refused", "client_task_progress_mismatch",
+    # What a check or a detector found, and what the server did about it on its own.
+    "audit_integrity_failed", "audit_rows_sealed_late", "tripwire_response_hit", "tripwire_decoy_presented",
+    "tripwire_heartbeat_missing", "tripwire_expected", "device_secret_reuse_revoke", "device_secret_reuse_suspend",
+))
+
+
+def administration_changes() -> list:
+    """Every stored name (each spelling) of the actions administration_changed counts: those of the Administration
+    and the Security kinds (CHANGE_KINDS) but the ones that change nothing for anyone else (CHANGES_NOTHING)."""
+    from app.core import audit_catalog
+    return [name for entry in audit_catalog.ACTIONS
+            if entry.category in CHANGE_KINDS and entry.name not in CHANGES_NOTHING
+            for name in (entry.name,) + entry.aliases]
+
 
 def changes_to_others(db, run_id, user_id=None) -> dict:
     """What the accounts of the run ``run_id`` (only ``user_id``, when given) changed, counted from the audit rows they
     wrote, by their names, which outlive them: ``accounts_changed``, the changes made to another account (a row of the
     Accounts kind about an account not its writer's own), and ``administration_changed``, the changes made to the
-    administration (a row of the Administration kind: settings, providers and the rest). Only what was done: a row
-    that records a refusal or a failure is not counted. The rows the close and the switch-off write are the server's
-    or the server's operator's, never an account's of the run, so they are not counted either. Plain reads, which lock
-    nothing."""
+    administration and its security (a row of the Administration or the Security kind: settings, providers, mail, tags,
+    a detection marked expected, an alert resolved and the rest), never an export, a test, a send, a refusal or what a
+    detector found (CHANGES_NOTHING). Only what was done: a row that records a refusal or a failure is not counted. The
+    rows the close and the switch-off write are the server's or the server's operator's, never an account's of the run,
+    so they are not counted either. Plain reads, which lock nothing."""
     from sqlalchemy import and_, func, or_
     from app.core import audit_catalog
     from app.core.models import AuditLog, User
@@ -154,8 +182,7 @@ def changes_to_others(db, run_id, user_id=None) -> dict:
                           for uid, name, _at in accounts))
     accounts_changed = theirs.filter(AuditLog.action.in_(audit_catalog.stored_names(["accounts"])),
                                      AuditLog.resource_type == "user", about_another).scalar()
-    administration_changed = theirs.filter(
-        AuditLog.action.in_(audit_catalog.stored_names(["administration"]))).scalar()
+    administration_changed = theirs.filter(AuditLog.action.in_(administration_changes())).scalar()
     return {"accounts_changed": int(accounts_changed or 0), "administration_changed": int(administration_changed or 0)}
 
 
@@ -169,8 +196,8 @@ def listing(db) -> dict:
     ``active``, ``link_used`` (no link of its own left to use, and a password somebody chose: the operator's, or
     someone else's), ``set_up`` (its code set up) and ``made_at``; ``left_over``, how many are of no open run (removed
     by the close and the sweeper); ``last_run``, the counts the last closed run recorded of what its accounts changed
-    (``accounts_changed``, ``administration_changed``), or None while a run is open or none recorded them. It only
-    reads, and reads no account on a database without the column."""
+    (``accounts_changed``, ``administration_changed``: what each counts is said at changes_to_others), or None while a
+    run is open or none recorded them. It only reads, and reads no account on a database without the column."""
     from app.core import admin_run, password_origin
     from app.core.models import PasswordResetToken, SecondFactorEnrollment, User
     value = admin_run.recorded(db)

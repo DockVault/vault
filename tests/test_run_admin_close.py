@@ -109,6 +109,68 @@ def test_a_run_with_no_account_closes_as_before(linked):
     assert ended["details"] == {"run_id": w.run, "reason": "time_up", "terminated_count": 0, "opening_accounts": 0}
 
 
+def test_the_administration_count_is_of_changes(linked, capsys):
+    """What a run's accounts changed in the administration counts the changes of the Security kind too (a detection
+    marked expected, an alert resolved, a decoy rotated), and none of what changes nothing for anyone else: an export,
+    a test, a send, or a refusal, even one recorded as done."""
+    w = linked
+    _person(w, "root", role=m.RoleEnum.ADMIN)
+    first, _token_ = _made(capsys)
+    _serve_the_administration(w)
+    for action in ("settings_updated", "tripwire_expected_added", "tripwire_expected_removed",
+                   "security_alert_resolved", "tripwire_decoy_rotated"):
+        _wrote(w, first, action)
+    for action in ("audit_exported", "client_task_exported", "sso_provider_tested", "test_email_sent",
+                   "email_action_test_sent", "email_profile_test_sent", "email_template_sent", "access_denied",
+                   "tripwire_mode_refused", "client_task_progress_mismatch"):
+        _wrote(w, first, action)
+    _close(w)
+    record = _rows(w, "system_settings", key=admin_run.RUN_KEY)[0]["value"]
+    assert record["changes_to_others"] == {"accounts_changed": 0, "administration_changed": 5}
+
+
+# Every action of the Administration and the Security kinds that the close counts as a change to the administration.
+# The server's own rows and the host's are here too: they change something, and no account of a run writes one.
+COUNTED = {
+    "administration": (
+        "admin_surface_ended", "admin_surface_started", "admin_surface_stopped", "audit_archive_restored",
+        "audit_chain_key_changed", "audit_chain_restored", "audit_integrity_acknowledged", "audit_privacy_changed",
+        "audit_removal_acknowledged", "audit_seals_accepted", "audit_seals_discarded", "audit_values_removal_cancelled",
+        "audit_values_removal_requested", "audit_values_removed", "brand_asset_reset", "brand_asset_uploaded",
+        "client_task_cancelled", "client_task_deadline_set", "client_task_mode_changed", "client_task_started",
+        "deployment_profile_changed", "email_action_updated", "email_profile_created", "email_profile_deleted",
+        "email_profile_updated", "email_resource_deleted", "email_resource_uploaded", "email_template_created",
+        "email_template_deleted", "email_template_updated", "get_started_updated", "log_settings_updated",
+        "log_token_disabled", "log_token_generated", "note_link_tag_created", "note_link_tag_deactivated",
+        "note_link_tag_updated", "person_erase_cancelled", "person_erase_requested", "person_erased",
+        "receiver_tag_created", "receiver_tag_deactivated", "receiver_tag_updated", "retention_pruned",
+        "run_administrator_created", "run_administrator_switch_off_failed", "setting_change_applied",
+        "setting_change_cancelled", "setting_change_requested", "setting_change_scheduled", "setting_changed",
+        "settings_updated", "share_tag_created", "share_tag_deactivated", "share_tag_updated",
+        "sso_group_mapping_added", "sso_group_mapping_changed", "sso_group_mapping_removed", "sso_provider_created",
+        "sso_provider_deleted", "sso_provider_updated", "update_settings_updated"),
+    "security": ("security_alert_resolved", "tripwire_decoy_rotated", "tripwire_expected_added",
+                 "tripwire_expected_removed"),
+}
+
+
+def test_every_action_of_the_two_kinds_is_counted_or_named_as_no_change():
+    """Each action of the Administration and the Security kinds is either counted as a change to the administration
+    (COUNTED here) or named in run_admins.CHANGES_NOTHING, never both: an action added to either kind fails here
+    until it is put in one of the two. The count reads every stored spelling of the counted ones."""
+    from app.core import audit_catalog
+    kinds = run_admins.CHANGE_KINDS
+    assert sorted(kinds) == sorted(COUNTED)
+    entries = [a for a in audit_catalog.ACTIONS if a.category in kinds]
+    named = set(run_admins.CHANGES_NOTHING)
+    assert named <= {a.name for a in entries}, sorted(named - {a.name for a in entries})
+    for kind in kinds:
+        assert sorted(a.name for a in entries if a.category == kind and a.name not in named) == sorted(COUNTED[kind])
+    counted = {a.name for a in entries if a.name not in named}
+    assert sorted(run_admins.administration_changes()) == sorted(
+        n for a in entries if a.name in counted for n in (a.name,) + a.aliases)
+
+
 # --------------------------------------------------------------------------- each account, after the close
 
 def _switch_off_left(w):
