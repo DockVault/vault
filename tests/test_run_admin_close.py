@@ -451,6 +451,55 @@ def test_when_the_minimum_fails_too_the_sweep_tries_again(linked, capsys, monkey
     assert _rows(w, "users", id=b)[0]["is_active"] is True and len(_failed_rows(w)) == 1
 
 
+def _switched_off_meanwhile(monkeypatch, w, user_id, *, refused):
+    """``api._sessions_turn`` for ``user_id``'s switch-off: its first turn is refused by the database; at its second,
+    another closer switches the account off in full, in a session of its own, and commits; then that turn is refused
+    too (``refused`` 2) or taken (``refused`` 1)."""
+    real, calls, other = api._sessions_turn, [0], [False]
+
+    def turn(db, uid):
+        if uid != user_id or other[0]:
+            return real(db, uid)
+        calls[0] += 1
+        if calls[0] == 2:
+            other[0] = True
+            try:
+                with w.factory() as elsewhere:
+                    assert run_admins.switch_off(elsewhere, api, user_id) == run_admins.SWITCHED_OFF
+            finally:
+                other[0] = False
+        if calls[0] <= refused:
+            raise _refused()
+        return real(db, uid)
+    monkeypatch.setattr(api, "_sessions_turn", turn)
+    return calls
+
+
+@pytest.mark.parametrize("refused", [1, 2], ids=["before_the_least", "before_the_row"])
+def test_an_account_another_closer_switched_off_meanwhile_is_left_to_it(linked, capsys, monkeypatch, refused):
+    """The database refuses an account's switch-off in full, and another closer switches the account off before the
+    least of it runs (or, when the least is refused too, before the row that would say it is still active): the
+    account is read again and left as that closer left it. Nothing is switched off twice, no warning row is written
+    and the pass counts nothing."""
+    w = linked
+    _person(w, "root", role=m.RoleEnum.ADMIN)
+    first, _token_ = _made(capsys)
+    a = _id(w, first)
+    _serve_the_administration(w)
+    _session(w, a, "user")
+    _token(w, a)
+    _close(w)
+    ended_before = _rows(w, "users", id=a)[0]["sessions_ended"]
+    calls = _switched_off_meanwhile(monkeypatch, w, a, refused=refused)
+    assert _switch_off_left(w) == {"switched_off": 0, "switched_off_unsettled": 0, "still_active": 0}
+    assert calls == [2]
+    (row,) = _rows(w, "users", id=a)
+    assert row["is_active"] is False and row["sessions_ended"] == ended_before + 1
+    assert _live(w, a) == [("user", True, True)]
+    assert len(_rows(w, "audit_logs", action="log_token_disabled")) == 1
+    assert _failed_rows(w) == []
+
+
 # --------------------------------------------------------------------------- where it runs
 
 def test_the_web_start_switches_its_accounts_off_after_its_close(linked, capsys, monkeypatch):
