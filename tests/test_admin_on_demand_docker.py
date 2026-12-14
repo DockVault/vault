@@ -16,6 +16,8 @@ loopback (deploy/docker-compose.admin-on-demand.yml), the vault serving the admi
   * a request from another container on the stack's network is answered as a path that does not exist, with its
     Activity row;
   * `docker restart` while it runs closes its record: status says it does not run;
+  * a temporary administrator made for a run is gone after the run's time is up, and after a close cut short (its
+    process killed), the session cleanup's sweeper and the web start's each remove it, with its row;
   * with an encrypted credential store its process fails at once, in words that name the store;
   * the host command, run as the container's user under a 7 s alarm, answers before the alarm.
 
@@ -63,6 +65,11 @@ APP_UID = "10001"
 # How long a start may take to serve, and a stop to end the process (the launcher's graces are 15 s and 10 s).
 SERVE_WITHIN = 90
 OFF_WITHIN = 60
+# The session cleanup passes every 300 s (app/api/api_server.py cleanup_expired_sessions), and closes a record whose
+# heartbeat stopped more than 120 s before (app/core/admin_run.py STALE_SECONDS): its sweeper's work is seen within one
+# pass, or two when the first came too early for the heartbeat, with a margin.
+SWEPT_WITHIN = 300 + 60
+STALE_AND_SWEPT_WITHIN = 120 + 300 + 60
 
 
 def _candidate_image():
@@ -747,6 +754,85 @@ def test_docker_restart_while_it_runs_closes_its_record(off):
     ended = [row["details"] for row in stack.rows("admin_surface_ended") if row["details"].get("run_id") == run_id]
     assert ended and ended[-1]["reason"] == "exited", ended
     assert stack.serving_file() is None
+
+
+def _make_account(stack):
+    """A temporary administrator made for the open run by the host: (its name, its run)."""
+    answer, code = stack.host("admin-account", "make")
+    assert code == 0 and answer.get("ok") and answer["username"].startswith("run-admin-"), answer
+    return answer["username"], answer["run_id"]
+
+
+def _account(stack, name):
+    """The account named ``name`` as the database holds it ({"active", "run", "role"}), or None when it is gone. The
+    name is one the vault drew (run-admin- and hex), never a caller's text."""
+    assert name.startswith("run-admin-") and name[len("run-admin-"):].isalnum(), name
+    out = stack.psql("SELECT json_build_object('active', is_active, 'run', admin_run_id, 'role', role) FROM users "
+                     f"WHERE username = '{name}'")
+    return json.loads(out) if out else None
+
+
+def _removed(stack, name):
+    """The details of the removed rows of the account named ``name``, oldest first."""
+    return [row["details"] for row in stack.rows("run_administrator_removed")
+            if row["details"].get("target_username") == name]
+
+
+@pytest.mark.timeout(900, method="signal", func_only=True)
+def test_the_account_is_gone_after_the_timer(off):
+    """The run's time runs out: its process switches the account off as it closes, and the session cleanup's sweeper
+    deletes it within its next pass, with its row."""
+    stack = off
+    stack.start(minutes=1)
+    name, run_id = _make_account(stack)
+    assert _account(stack, name) == {"active": True, "run": run_id, "role": "ADMIN"}
+    stack.wait_off(timeout=60 + OFF_WITHIN)
+    record = stack.until("the record was not closed", lambda: (lambda r: r if r and r["closed_at"] else None)(
+        stack.record()), timeout=OFF_WITHIN)
+    assert record["run"] == run_id and record["reason"] == "time_up", record
+    # Switched off by the administration's own process as it closed (or deleted already, when a pass came first).
+    assert _account(stack, name) in (None, {"active": False, "run": run_id, "role": "ADMIN"})
+    stack.until("the account was still there", lambda: _account(stack, name) is None, timeout=SWEPT_WITHIN)
+    assert _removed(stack, name) == [{"run_id": run_id, "target_username": name, "outcome": "deleted",
+                                      "reason": "time_up", "accounts_changed": 0, "administration_changed": 0}]
+
+
+@pytest.mark.timeout(900, method="signal", func_only=True)
+@pytest.mark.parametrize("finisher", ["session_cleanup", "web_start"])
+def test_a_close_cut_short_is_finished_by_the_sweeper(off, finisher):
+    """The administration's process is killed (SIGKILL): it closes nothing and switches nothing off, so its record is
+    left open and its account active. The session cleanup closes the record once its heartbeat is stale and its
+    sweeper removes the account; a restart's web start closes it at once and its sweep removes the account before
+    the vault serves."""
+    stack = off
+    stack.start()
+    name, run_id = _make_account(stack)
+    pids = stack.admin_ports()["pids"]
+    assert pids, "the administration's process was not found"
+    killed = stack.inside("kill", "-KILL", *[str(pid) for pid in pids], user="0", timeout=30)
+    assert killed.returncode == 0, killed.stderr[-400:]
+    stack.until("the administration's process was still there", lambda: stack.admin_ports()["pids"] == [],
+                timeout=OFF_WITHIN)
+    stack.wait_off()
+    # Cut short: the record still open, the account still active.
+    record = stack.record()
+    assert record["run"] == run_id and not record["closed_at"], record
+    assert _account(stack, name) == {"active": True, "run": run_id, "role": "ADMIN"}
+    if finisher == "session_cleanup":
+        stack.until("the account was still there", lambda: _account(stack, name) is None,
+                    timeout=STALE_AND_SWEPT_WITHIN)
+    else:
+        removed = "[OK] 1 temporary administrator(s) of a closed run removed"
+        before = stack.logs().count(removed)
+        restarted = stack.docker("restart", stack.vault, timeout=180)
+        assert restarted.returncode == 0, restarted.stderr[-400:]
+        stack.wait_serving("after docker restart")
+        stack.until("the account was still there", lambda: _account(stack, name) is None, timeout=30)
+        assert stack.logs().count(removed) == before + 1, stack.logs()[-3000:]
+    record = stack.record()
+    assert record["run"] == run_id and record["closed_at"] and record["reason"] == "exited", record
+    assert _removed(stack, name) == [{"run_id": run_id, "target_username": name, "outcome": "deleted",
+                                      "reason": "exited", "accounts_changed": 0, "administration_changed": 0}]
 
 
 def test_an_encrypted_credential_store_fails_its_start_at_once_in_words_that_name_it(off):
