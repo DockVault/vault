@@ -317,3 +317,62 @@ def test_the_name_override_reaches_no_one_else(linked, capsys, monkeypatch):
     assert _sign_in(w, name) == (401, REFUSED)
     assert asked == []
     assert _failures(w)[-1] == (name, run_admins.NAME_REFUSED_HERE)
+
+
+# --------------------------------------------------------------------------- what it could hold
+
+def _credential(w, user_id):
+    """A temporary credential of ``user_id``, written by hand as a mint writes one: (its name, its secret)."""
+    from datetime import datetime, timedelta
+    from test_host_accounts import _insert
+    name, secret = "temp_" + uuid.uuid4().hex[:12], "Temp-Secret-" + uuid.uuid4().hex
+    now = datetime.utcnow()
+    _insert(w, "temporary_credentials", user_id=user_id, temp_username=name, credential_hash=hash_password(secret),
+            created_at=now, expires_at=now + timedelta(hours=1), deactivate_at=now + timedelta(minutes=30),
+            is_active=True, is_used=False)
+    return name, secret
+
+
+def _device(w, user_id):
+    """A device of ``user_id``, written by hand as a registration writes one: its sync secret."""
+    from app.core.security import generate_device_secret, hash_device_secret
+    from test_host_accounts import _insert
+    secret = generate_device_secret()
+    _insert(w, "devices", user_id=user_id, label="laptop", secret_hash=hash_device_secret(secret), epoch=1,
+            is_active=True)
+    return secret
+
+
+DEVICE_ROUTES = (("GET", "/device/grants", None), ("GET", "/device/sync-preflight", None),
+                 ("POST", "/device/refresh", None), ("POST", "/device/sync-credential", {"vault_id": str(uuid.uuid4())}))
+
+
+def test_its_temporary_credential_and_device_sign_in_nowhere(sftp, capsys):
+    """A temporary credential and a device made by hand for the account (none can be made for it): the credential's
+    sign-in is refused at the web address and over SFTP, as a wrong one is, before it is spent, and every route a
+    device's secret reaches refuses it as a device of an account switched off. A person's credentials and device,
+    made the same way, sign in."""
+    import paramiko
+    from app.sftp import sftp_server
+    w = sftp
+    name = _ready(w, capsys)
+    (account,) = _rows(w, "users", username=name)
+    person = _person(w, "ann")
+    _serve_the_web_address()
+    for uid, works in ((account["id"], False), (person, True)):
+        web, over_sftp = _credential(w, uid), _credential(w, uid)
+        status, body = _ask(w, "POST", "/auth/login", {"username": web[0], "password": web[1]})
+        assert (status == 200 and bool(body["access_token"])) is works, (status, body)
+        if not works:
+            assert body == REFUSED
+        answer = sftp_server.SFTPServer("203.0.113.9").check_auth_password(*over_sftp)
+        assert answer == (paramiko.AUTH_SUCCESSFUL if works else paramiko.AUTH_FAILED)
+        used = {r["temp_username"]: r["is_used"] for r in _rows(w, "temporary_credentials", user_id=uid)}
+        assert used == {web[0]: works, over_sftp[0]: works}
+        assert bool(_rows(w, "active_sessions", user_id=uid)) is works
+    secret = _device(w, account["id"])
+    for method, path, body in DEVICE_ROUTES:
+        status, answer = _ask(w, method, path, body, headers=[("Authorization", f"Bearer {secret}")])
+        assert status == 401 and answer.get("detail", {}).get("reason") == "account-inactive", (path, status, answer)
+    status, answer = _ask(w, "GET", "/device/grants", headers=[("Authorization", f"Bearer {_device(w, person)}")])
+    assert status == 200, answer

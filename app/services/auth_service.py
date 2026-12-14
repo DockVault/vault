@@ -967,8 +967,11 @@ class AuthService:
         # owner does not consume it.
         # An automatic lock (wrong passwords for the account's own password) does not stop a
         # temporary credential or a device's sync credential: only an administrator's lock does.
+        # Nor does a temporary administrator's (app/core/run_admins.py): none can be made for one,
+        # and one written by hand signs in nowhere, as an inactive owner's does.
+        from app.core import run_admins
         user = temp_cred.user
-        if user is None or not user.is_active or admin_locked(user):
+        if user is None or not user.is_active or admin_locked(user) or run_admins.is_one(user):
             self._record_failed_login(temp_username, ip_address)
             raise InvalidCredentialsError("Invalid temporary credentials")
         # Single sign-on freshness: the account's sign-in through its provider has lapsed, or the provider refused

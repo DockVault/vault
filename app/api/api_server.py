@@ -1891,9 +1891,12 @@ async def get_current_device_principal(
     # this (predicate 3), but enforcing it in the resolver means EVERY device route inherits it,
     # mirroring on the server side the desktop's lock-state purge. An automatic lock after wrong
     # passwords never freezes a device: it is about signing in with the password, not about this.
+    # A temporary administrator's device is inert the same way (app/core/run_admins.py): none can be
+    # registered for one, and one written by hand reaches nothing.
     from app.services.auth_service import admin_locked
+    from app.core import run_admins
     owner = db.query(User).filter(User.id == device.user_id).first()
-    if owner is None or not owner.is_active or admin_locked(owner):
+    if owner is None or not owner.is_active or admin_locked(owner) or run_admins.is_one(owner):
         raise _device_auth_401("account-inactive")
 
     return DevicePrincipal(device, in_grace=in_grace)
