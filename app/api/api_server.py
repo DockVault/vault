@@ -10316,6 +10316,10 @@ async def create_temp_credentials(
     from app.core import deployment_profile
     if not deployment_profile.temporary_credentials_offered():
         raise HTTPException(status_code=403, detail=deployment_profile.NO_TEMPORARY_CREDENTIALS)
+    # A temporary administrator leaves behind nothing that signs in (app/core/run_admins.py).
+    from app.core import run_admins
+    if run_admins.is_one(current_user):
+        raise HTTPException(status_code=403, detail=run_admins.NO_TEMPORARY_CREDENTIAL)
     auth_service = AuthService(db)
     audit_logger = AuditLogger(db)
     client_ip = get_client_ip(request)
@@ -11282,6 +11286,10 @@ async def register_device_endpoint(
     so a freshly-registered device can reach no vault until the account grants it one."""
     from app.core.models import Device
     from app.core.security import generate_device_secret, hash_device_secret
+    # A temporary administrator leaves behind nothing that signs in (app/core/run_admins.py).
+    from app.core import run_admins
+    if run_admins.is_one(current_user):
+        raise HTTPException(status_code=403, detail=run_admins.NO_DEVICE)
 
     # Per-account device cap (mirrors max_temp_creds_per_user): count ACTIVE devices; an admin
     # account is exempt; 0 = unlimited. 409 (well-formed request, conflicts with current state) at

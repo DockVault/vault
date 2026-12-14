@@ -57,6 +57,13 @@ OUTSIDE_ITS_RUN = "outside_its_run"
 NAME_REFUSED_HERE = "A temporary administrator's name: it signs in only at the administration on demand"
 NOT_ITS_RUN = "A temporary administrator signs in only at the administration, while the run it was made for is served"
 
+# It leaves behind nothing that signs in: what the routes that would make one answer it (403, before anything is
+# written). A credential or device written for one by other means signs in nowhere either (the temporary credential's
+# sign-in, and the device routes' owner check).
+NO_TEMPORARY_CREDENTIAL = ("A temporary administrator cannot make a temporary credential. "
+                           "An account of its own can, for itself or, as an administrator, for others.")
+NO_DEVICE = "A temporary administrator cannot register a device. An account of its own can."
+
 
 def may_use(user) -> bool:
     """Whether temporary administrator ``user`` may be used here and now: this process is the administration on

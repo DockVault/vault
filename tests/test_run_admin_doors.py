@@ -7,6 +7,7 @@ It signs in at the administration on demand only, while the run it was made for 
 run's record is open. Anywhere else its drawn name is refused before anything is looked up or checked, as a wrong
 password is: nobody can count failures against it or lock it from outside. An account of a run is refused by its
 run whatever its name, at every door that asks may_sign_in."""
+import contextlib
 import uuid
 
 import pytest
@@ -344,7 +345,8 @@ def _device(w, user_id):
 
 
 DEVICE_ROUTES = (("GET", "/device/grants", None), ("GET", "/device/sync-preflight", None),
-                 ("POST", "/device/refresh", None), ("POST", "/device/sync-credential", {"vault_id": str(uuid.uuid4())}))
+                 ("POST", "/device/refresh", None),
+                 ("POST", "/device/sync-credential", {"vault_id": str(uuid.uuid4())}))
 
 
 def test_its_temporary_credential_and_device_sign_in_nowhere(sftp, capsys):
@@ -376,3 +378,73 @@ def test_its_temporary_credential_and_device_sign_in_nowhere(sftp, capsys):
         assert status == 401 and answer.get("detail", {}).get("reason") == "account-inactive", (path, status, answer)
     status, answer = _ask(w, "GET", "/device/grants", headers=[("Authorization", f"Bearer {_device(w, person)}")])
     assert status == 200, answer
+
+
+@contextlib.contextmanager
+def _as(w, user_id):
+    """Requests through the application signed in as ``user_id`` (a session is taken as given: what is asked here is
+    the route's own answer), past the endpoint permission and the step-up."""
+    from fastapi import Depends
+    from app.api import api_server as api
+    from app.api import user_management_api as uma
+
+    def user(db=Depends(api.get_db)):
+        return db.get(m.User, user_id)
+    for dep in (api.get_current_user, uma.get_current_user):
+        api.app.dependency_overrides[dep] = user
+    try:
+        yield
+    finally:
+        for dep in (api.get_current_user, uma.get_current_user):
+            api.app.dependency_overrides.pop(dep, None)
+
+
+def _asked(w, path, body):
+    return _ask(w, "POST", path, body, headers=[("X-Requested-With", "XMLHttpRequest")])
+
+
+def test_a_temporary_administrator_cannot_make_a_credential_or_register_a_device(linked, capsys, monkeypatch):
+    """Signed in as the temporary administrator: a temporary credential for itself, and one for anyone at the
+    administration (a person, or itself), are refused with the sentence that says who can, and so is registering a
+    device wherever it is asked; nothing is written. The same requests from a standing administrator and a person
+    make their rows, so each refusal is the temporary administrator's."""
+    from app.api import api_server as api
+    from app.core import endpoint_permissions, settings_store
+    w = linked
+    name = _ready(w, capsys)
+    (account,) = _rows(w, "users", username=name)
+    root = _rows(w, "users", username="root")[0]["id"]
+    person = _person(w, "ann")
+    with w.factory() as db:
+        # No cap, so that a mint that goes ahead makes its row on SQLite (the cap takes a PostgreSQL lock).
+        settings_store.write(db, settings_store.GLOBAL,
+                             {**settings_store.global_settings(db), "max_temp_creds_per_user": 0})
+        db.commit()
+    monkeypatch.setattr(endpoint_permissions, "check_endpoint_permission", lambda *a, **k: None)
+    monkeypatch.setattr(api, "_enforce_step_up", lambda *a, **k: None)
+    no_credential = (403, {"detail": run_admins.NO_TEMPORARY_CREDENTIAL})
+    no_device = (403, {"detail": run_admins.NO_DEVICE})
+    with _as(w, account["id"]):
+        _serve_the_administration(w)
+        assert _asked(w, "/auth/temp-credentials", {}) == no_credential
+        for target in (person, account["id"]):
+            assert _asked(w, f"/api/user-management/users/{target}/temp-credentials",
+                          {"user_id": str(target)}) == no_credential
+        _serve_the_web_address()
+        assert _asked(w, "/auth/temp-credentials", {}) == no_credential
+        assert _asked(w, "/devices", {"label": "laptop"}) == no_device
+    assert _rows(w, "temporary_credentials") == [] and _rows(w, "devices") == []
+    # The same requests, from accounts of their own.
+    with _as(w, root):
+        _serve_the_administration(w)
+        status, body = _asked(w, f"/api/user-management/users/{person}/temp-credentials", {"user_id": str(person)})
+        assert status == 200, body
+    _serve_the_web_address()
+    with _as(w, person):
+        status, body = _asked(w, "/auth/temp-credentials", {})
+        assert status == 200, body
+        status, body = _asked(w, "/devices", {"label": "laptop"})
+        assert status == 200, body
+    assert len(_rows(w, "temporary_credentials", user_id=person)) == 2
+    assert len(_rows(w, "devices", user_id=person)) == 1
+    assert _rows(w, "temporary_credentials", user_id=account["id"]) == []
