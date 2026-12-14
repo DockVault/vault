@@ -8076,9 +8076,11 @@ def _hand_over_promotion_reset(db, taken, *, by, request=None) -> Optional[dict]
     return {"emailed": False, "reset_link": link, "expires_in_minutes": ttl if link else None}
 
 
-def _announce_admin_granted(db, user, *, by_name, how) -> None:
+def _announce_admin_granted(db, user, *, by_name, how) -> int:
     """Tell every other administrator, in the app and by email, that ``user`` became an administrator.
-    ``how`` is "created", "promoted" or "invited". After the commit; best-effort.
+    ``how`` is "created", "promoted", "invited" or "run" (a temporary administrator, made from the host for a
+    run of the administration on demand). After the commit; best-effort. Returns how many were told in the
+    app (0 when the notice failed).
 
     An administrator can change other people's accounts and approve changes to them, so a new one must
     never appear unnoticed: this is how the others see an account made to approve its maker's changes."""
@@ -8086,21 +8088,25 @@ def _announce_admin_granted(db, user, *, by_name, how) -> None:
         by = _actor_text(by_name)
         what = {"created": f"{by} created the administrator account {user.username}.",
                 "invited": f"{user.username} accepted an invitation from {by} and is now an administrator.",
+                "run": (f"{by} made the temporary administrator {user.username} for this run of the "
+                        "administration. It is switched off and deleted when the run ends."),
                 }.get(how, f"{by} made {user.username} an administrator.")
         when = _change_time_text()
         others = [a for a in db.query(User).filter(User.role == RoleEnum.ADMIN, User.is_active.is_(True)).all()
                   if a.id != user.id]
         # No time in the text: the notice's own time is shown beside it, in the reader's zone, and a
         # second one in UTC read as a different time. The email has no other, so it keeps its own.
-        _notify_users([str(a.id) for a in others], "administrator_added", title="A new administrator",
-                      body=(f"{what} An administrator can change other people's accounts, and after 14 "
-                            "days can approve other administrators' changes to people's sign-in details. "
-                            "If you did not expect this, check the Users page at once."),
-                      target="#users")
+        told = _notify_users([str(a.id) for a in others], "administrator_added", title="A new administrator",
+                             body=(f"{what} An administrator can change other people's accounts, and after 14 "
+                                   "days can approve other administrators' changes to people's sign-in details. "
+                                   "If you did not expect this, check the Users page at once."),
+                             target="#users")
         _fire_action_email_bulk(db, "administrator_added", [(a.email, a.username) for a in others],
                                 {"change": what, "by": by, "when": when})
+        return len(told or [])
     except Exception as e:  # noqa: BLE001 - a notice never undoes the change
         print(f"⚠ new-administrator notice skipped: {type(e).__name__}")
+        return 0
 
 
 def _announce_held_change(db, change, target) -> None:

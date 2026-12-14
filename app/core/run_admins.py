@@ -114,3 +114,113 @@ def listing(db) -> dict:
                              "set_up": user.id in set_up, "made_at": _iso(user.created_at)})
     return {"run_id": run, "left_over": sum(1 for a in accounts if not a["current"]), "last_run": last_run,
             "accounts": accounts}
+
+
+# --- made from the host (python -m app.core.host_operator admin-account make) ----------------------------------------
+
+# The one-time link of a new account stands this long, and never past the run's end.
+LINK_MINUTES = 15
+# A run that ends sooner than this makes no account: there would be no time to use it.
+SHORTEST_RUN_LEFT_SECONDS = 120
+# --operator: an id the operator's tooling gives, kept in the account's audit row; never a name or an address.
+OPERATOR_REF = re.compile(r"[A-Za-z0-9._:-]{1,64}")
+
+NOT_ON_DEMAND = ("This deployment serves the administration at its web address (ADMIN_SURFACE=combined), so no "
+                 "temporary administrator is made.")
+NOT_RUNNING = ("The administration on demand is not running. Start it (admin-surface start --minutes N), wait until it "
+               "answers running, then ask again.")
+STOPPED_BEATING = ("The administration stopped answering. Stop it (admin-surface stop) and start it again. Nothing was "
+                   "made.")
+TOO_SHORT = "The administration ends in under two minutes. Stop it and start it again for longer."
+NO_RESET_KEY = ("The vault cannot make one-time links: its reset key is not set. Set it, restart the vault, then ask "
+                "again. Nothing was made.")
+BAD_OPERATOR = ("--operator takes an id for the operator: 1 to 64 letters, digits, '.', '_', ':' or '-', never a name. "
+                "Nothing was made.")
+
+
+class Refused(Exception):
+    """A temporary administrator is not made (or removed): ``message`` says why, and nothing was written."""
+
+    def __init__(self, message: str):
+        super().__init__(message)
+        self.message = message
+
+
+def draw_name() -> str:
+    """A new temporary administrator's name: the prefix and 20 random lowercase hexadecimal characters."""
+    import secrets
+    return PREFIX + secrets.token_hex(10)
+
+
+def make(db, api, *, operator_ref=None, now=None) -> dict:
+    """Make a temporary administrator for the open run of the administration on demand, for the operator
+    ``operator_ref`` names (an id, kept in the audit row), and its one-time link: an administrator's account of a
+    drawn name, with no address and no SFTP, whose password nobody knows until the link is used, made an
+    administrator by the server's operator, its link standing LINK_MINUTES and never past the run's end. It takes no
+    place, and every other active administrator is told of it.
+
+    Under the run's record, held to the commit: a close or a start waits for it, and the account is made only while
+    the run is open, beating and has SHORTEST_RUN_LEFT_SECONDS left. Refused (Refused, nothing written) otherwise.
+
+    Returns ``username``, ``path`` (where the link is opened: ``/#reset=<token>``, the only place the token is
+    given), ``token_expires_at``, ``run_id``, ``run_until`` and ``told`` (the administrators told in the app)."""
+    import secrets
+    from datetime import datetime, timedelta, timezone
+    from app.core import admin_grants, admin_run, password_origin
+    from app.core.credential_changes import HOST_OPERATOR
+    from app.core.models import RoleEnum
+    from app.core.password_reset import pepper_ok
+    from app.services.audit_logger import AuditLogger
+    from app.services.auth_service import AuthService
+    if operator_ref is not None and (not isinstance(operator_ref, str) or OPERATOR_REF.fullmatch(operator_ref) is None):
+        raise Refused(BAD_OPERATOR)
+    if not admin_run.on_demand():
+        raise Refused(NOT_ON_DEMAND)
+    if not pepper_ok(api._reset_pepper()):
+        raise Refused(NO_RESET_KEY)
+    now = (now or datetime.now(timezone.utc)).replace(microsecond=0)
+    _row, value = admin_run._held(db)
+    problem = None
+    if not admin_run.is_open(value):
+        problem = NOT_RUNNING
+    else:
+        beat_at = admin_run._at(value.get("beat")) or admin_run._at(value.get("opened_at"))
+        until = admin_run._at(value.get("until"))
+        if beat_at is None or (now - beat_at).total_seconds() > admin_run.STALE_SECONDS:
+            problem = STOPPED_BEATING
+        elif until is None or (until - now).total_seconds() < SHORTEST_RUN_LEFT_SECONDS:
+            problem = TOO_SHORT
+    if problem is not None:
+        db.rollback()
+        raise Refused(problem)
+    run_id = value["run"]
+    ends = min(now + timedelta(minutes=LINK_MINUTES), until).astimezone(timezone.utc).replace(tzinfo=None)
+    made = {}
+
+    def with_it(user):
+        # In the account's own transaction, before its commit: its row, how it is known, the link and the audit row
+        # are all written, or none is.
+        user.sftp_enabled = False
+        password_origin.mark_nobody_knows(user)
+        admin_grants.record(db, user.id, granted_by_id=None, granted_by_name=HOST_OPERATOR)
+        made["token"] = api._add_reset_token(db, user, created_by_id=None, expires_at=ends, made_by_other=False)
+        details = {"run_id": run_id, "target_username": user.username, "ends_at": value.get("until"),
+                   **({"operator_ref": operator_ref} if operator_ref else {}), "by": "host operator"}
+        db.add(AuditLogger(db).build_row(action="run_administrator_created", status="success", user=None,
+                                         username=HOST_OPERATOR, resource_type="user", resource_id=str(user.id),
+                                         details=details))
+
+    for attempt in range(3):
+        try:
+            user = AuthService(db).create_user(draw_name(), None, secrets.token_urlsafe(48), role=RoleEnum.ADMIN,
+                                               before_commit=with_it, takes_a_place=False, admin_run_id=run_id)
+            break
+        except ValueError:
+            # A drawn name already taken: drawn again, under the same lock (nothing of the attempt was written).
+            if attempt == 2:
+                db.rollback()
+                raise
+    told = api._announce_admin_granted(db, user, by_name=HOST_OPERATOR, how="run")
+    return {"username": user.username, "path": f"/#reset={made['token']}",
+            "token_expires_at": ends.strftime("%Y-%m-%dT%H:%M:%SZ"), "run_id": run_id,
+            "run_until": value.get("until"), "told": int(told or 0)}

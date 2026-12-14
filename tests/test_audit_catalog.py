@@ -272,3 +272,13 @@ def test_every_label_fits_a_phones_row():
     assert not too_long, too_long
     assert catalog.label_for("email_confirmed") == "Email address confirmed"
     assert catalog.label_for("sso_password_sign_in_restored") == "Password allowed again for a privileged account"
+
+
+def test_the_temporary_administrators_rows_are_catalogued():
+    # The host's admin-account make (app/core/run_admins.py) writes its row, as the server's operator's: an
+    # administration row and a warning, never one the system writes on its own.
+    made = catalog.lookup("run_administrator_created")
+    assert made is not None
+    assert (made.category, made.label, made.severity, made.automatic) == (
+        "administration", "Temporary administrator made for this run", "warning", False)
+    assert ("app/core/run_admins.py", "run_administrator_created") in {(f, n) for f, _, n in LITERAL}

@@ -309,3 +309,249 @@ def test_list_names_each_temporary_administrator_and_its_state(running, capsys):
         answer, code, _err = _host(capsys, "admin-account", *argv)
         assert (code, answer) == (2, {"ok": False, "starting": True, "error": host_operator.STILL_STARTING}), argv
     assert _made(w) == before
+
+
+# --------------------------------------------------------------------------- make
+
+def _make(capsys, *extra):
+    return _host(capsys, "admin-account", "make", *extra)
+
+
+def _refused_and_nothing_made(w, capsys, error, *extra):
+    before = _made(w)
+    answer, code, _err = _make(capsys, *extra)
+    assert (code, answer) == (2, {"ok": False, "error": error})
+    assert _made(w) == before
+
+
+def test_make_refuses_when_the_administration_is_not_running(running, capsys):
+    from app.core import run_admins
+    w = running
+    _refused_and_nothing_made(w, capsys, run_admins.NOT_RUNNING)            # no run recorded at all
+    _record(w, closed=True)
+    _refused_and_nothing_made(w, capsys, run_admins.NOT_RUNNING)            # the last one closed
+    assert run_admins.NOT_RUNNING == ("The administration on demand is not running. Start it (admin-surface start "
+                                      "--minutes N), wait until it answers running, then ask again.")
+
+
+def test_make_refuses_on_a_combined_deployment(running, capsys, monkeypatch):
+    from app.core import run_admins
+    w = running
+    _record(w)
+    monkeypatch.setattr(settings, "admin_surface", "combined")
+    _refused_and_nothing_made(w, capsys, run_admins.NOT_ON_DEMAND)
+    assert run_admins.NOT_ON_DEMAND == ("This deployment serves the administration at its web address "
+                                        "(ADMIN_SURFACE=combined), so no temporary administrator is made.")
+
+
+def test_make_refuses_with_under_two_minutes_left(running, capsys):
+    from app.core import run_admins
+    w = running
+    _record(w, left=timedelta(seconds=run_admins.SHORTEST_RUN_LEFT_SECONDS - 10))
+    _refused_and_nothing_made(w, capsys, run_admins.TOO_SHORT)
+    assert run_admins.TOO_SHORT == ("The administration ends in under two minutes. Stop it and start it again for "
+                                    "longer.")
+    _record(w, left=timedelta(seconds=run_admins.SHORTEST_RUN_LEFT_SECONDS + 30))
+    assert _make(capsys)[1] == 0
+
+
+def test_make_refuses_a_run_that_stopped_beating(running, capsys):
+    from app.core import run_admins
+    w = running
+    _record(w, beat_ago=timedelta(seconds=admin_run.STALE_SECONDS + 10))
+    _refused_and_nothing_made(w, capsys, run_admins.STOPPED_BEATING)
+    assert run_admins.STOPPED_BEATING == ("The administration stopped answering. Stop it (admin-surface stop) and "
+                                          "start it again. Nothing was made.")
+    _record(w, beat_ago=timedelta(seconds=admin_run.STALE_SECONDS - 30))
+    assert _make(capsys)[1] == 0
+
+
+def test_make_refuses_without_a_reset_key(running, capsys, monkeypatch):
+    from app.core import run_admins
+    w = running
+    _record(w)
+    monkeypatch.setattr(api, "_reset_pepper", lambda: "short")
+    _refused_and_nothing_made(w, capsys, run_admins.NO_RESET_KEY)
+    assert run_admins.NO_RESET_KEY == ("The vault cannot make one-time links: its reset key is not set. Set it, "
+                                       "restart the vault, then ask again. Nothing was made.")
+
+
+def test_make_refuses_an_operator_that_is_not_an_id(running, capsys):
+    """--operator is an id for the operator, 1 to 64 letters, digits, '.', '_', ':' or '-', never a name."""
+    from app.core import run_admins
+    w = running
+    _record(w)
+    for bad in ("", "Ada Lovelace", "x" * 65, "op/1", "ada@example.com", "é"):
+        _refused_and_nothing_made(w, capsys, run_admins.BAD_OPERATOR, "--operator", bad)
+    for good in ("a", "x" * 64, "op.1_a:b-C9"):
+        answer, code, _err = _make(capsys, "--operator", good)
+        assert code == 0, answer
+    assert sorted(r["details"]["operator_ref"] for r in _rows(w, "audit_logs", action="run_administrator_created")
+                  ) == sorted(["a", "x" * 64, "op.1_a:b-C9"])
+
+
+def _marker_rows(w):
+    with w.engine.connect() as c:
+        if c.execute(sa.text("SELECT name FROM sqlite_master WHERE name = 'data_requirements'")).first() is None:
+            return set()
+        return {r[0] for r in c.execute(sa.text("SELECT key FROM data_requirements"))}
+
+
+def test_make_binds_the_account_to_the_open_run(running, capsys, monkeypatch):
+    """An administrator's account for the open run: of the drawn form, no address, no SFTP, a password nobody knows,
+    made an administrator by the server's operator (its grant row), its link ending 15 minutes on or with the run,
+    and the rollback marker row that keeps an earlier release from starting on it. It takes no place: the deployment
+    is full."""
+    from app.core import password_origin, rollback_markers, run_admins
+    w = running
+    monkeypatch.setattr(settings, "plan_max_users", 1)
+    _person(w, "root", role=m.RoleEnum.ADMIN)
+    run = _record(w)
+    until = _rows(w, "system_settings", key=admin_run.RUN_KEY)[0]["value"]["until"]
+    assert rollback_markers.RUN_ADMINISTRATORS not in _marker_rows(w)
+    before = datetime.utcnow().replace(microsecond=0)
+    answer, code, _err = _make(capsys, "--operator", "op-7")
+    after = datetime.utcnow()
+    assert code == 0, answer
+    assert (answer["ok"], answer["run_id"], answer["run_until"], answer["told"]) == (True, run, until, 1)
+    (row,) = _rows(w, "users", username=answer["username"])
+    assert run_admins.looks_like_one(row["username"]) and row["admin_run_id"] == run
+    assert (row["role"], row["email"], row["is_active"], row["sftp_enabled"], row["created_by"]) == (
+        m.RoleEnum.ADMIN, None, True, False, None)
+    with w.factory() as db:
+        assert password_origin.nobody_knows(db.get(m.User, row["id"]))
+    (grant,) = _rows(w, "admin_grants", user_id=row["id"])
+    assert (grant["granted_by_id"], grant["granted_by_name"], grant["lineage"]) == (None, HOST, [])
+    assert rollback_markers.RUN_ADMINISTRATORS in _marker_rows(w)
+    (link,) = _rows(w, "password_reset_tokens", user_id=row["id"])
+    assert (link["created_by"], link["made_by_other"], link["consumed_at"]) == (None, False, None)
+    assert before + timedelta(minutes=run_admins.LINK_MINUTES) <= link["expires_at"] <= after + timedelta(minutes=15)
+    assert answer["token_expires_at"] == link["expires_at"].strftime("%Y-%m-%dT%H:%M:%SZ")
+    (audit,) = _rows(w, "audit_logs", action="run_administrator_created")
+    assert (audit["username"], audit["user_id"], audit["status"], audit["resource_type"], audit["resource_id"]) == (
+        HOST, None, "success", "user", str(row["id"]))
+    assert audit["details"] == {"run_id": run, "target_username": row["username"], "ends_at": until,
+                                "operator_ref": "op-7", "by": "host operator"}
+    # A run that ends sooner than the link would: the link ends with it. Without --operator, the row has none.
+    _record(w, run=run, left=timedelta(minutes=5))
+    until = _rows(w, "system_settings", key=admin_run.RUN_KEY)[0]["value"]["until"]
+    answer, code, _err = _make(capsys)
+    assert code == 0 and answer["token_expires_at"] == until == answer["run_until"]
+    (row,) = _rows(w, "users", username=answer["username"])
+    assert _rows(w, "password_reset_tokens", user_id=row["id"])[0]["expires_at"].strftime(
+        "%Y-%m-%dT%H:%M:%SZ") == until
+    assert "operator_ref" not in _rows(w, "audit_logs", resource_id=str(row["id"]))[0]["details"]
+
+
+def test_the_answer_carries_the_link_once_and_nowhere_else(running, capsys, caplog):
+    """The link's token is in the answer once, inside ``path``, on the last line of standard output: never on standard
+    error, in an audit row, a log record, a notice or an email, and only its hash is stored."""
+    import json
+    import logging
+    w = running
+    _person(w, "root", role=m.RoleEnum.ADMIN, email="root@example.com")
+    _record(w)
+    caplog.set_level(logging.DEBUG)
+    code = host_operator.run(["admin-account", "make", "--operator", "op-1"])
+    out, err = capsys.readouterr()
+    assert code == 0
+    lines = [line for line in out.splitlines() if line.strip()]
+    answer = json.loads(lines[-1])
+    assert sorted(answer) == ["ok", "path", "run_id", "run_until", "token_expires_at", "told", "username"]
+    assert answer["path"].startswith("/#reset=")
+    token = answer["path"][len("/#reset="):]
+    assert len(token) >= 40 and "/" not in token and "#" not in token
+    assert out.count(token) == 1 and token in lines[-1]
+    assert token not in err
+    assert not [r for r in caplog.records if token in r.getMessage()]
+    assert not [r for r in _rows(w, "audit_logs") if token in str(r)]
+    (link,) = _rows(w, "password_reset_tokens")
+    assert token not in str(link)
+    assert w.notified and not [n for n in w.notified if token in str(n)]
+    assert w.emails and not [e for e in w.emails if token in str(e)]
+
+
+class _LockWaitRanOut(Exception):
+    pgcode = "55P03"
+
+
+def test_make_answers_busy_while_the_run_record_is_locked(running, capsys, monkeypatch):
+    """The run's record is held (a close, a start, another make): when the lock wait runs out, nothing is made and the
+    answer is busy, in the web app's words, to try again."""
+    from sqlalchemy.exc import OperationalError
+    w = running
+    _record(w)
+
+    def held(db):
+        raise OperationalError("SELECT system_settings.key FROM system_settings FOR UPDATE", {},
+                               _LockWaitRanOut("lock timeout"))
+    monkeypatch.setattr(admin_run, "_held", held)
+    before = _made(w)
+    answer, code, err = _make(capsys)
+    assert (code, answer) == (2, {"ok": False, "busy": True, "error": api.BUSY_TRY_AGAIN})
+    assert "Traceback" not in err
+    assert _made(w) == before and [r for r in _rows(w, "users") if r["admin_run_id"]] == []
+
+
+def test_two_operators_get_two_accounts_in_one_run(running, capsys):
+    w = running
+    run = _record(w)
+    first, code1, _err = _make(capsys, "--operator", "op-1")
+    second, code2, _err = _make(capsys, "--operator", "op-2")
+    assert (code1, code2) == (0, 0)
+    assert first["username"] != second["username"] and first["path"] != second["path"]
+    assert first["run_id"] == second["run_id"] == run
+    made = {r["username"]: r for r in _rows(w, "users") if r["admin_run_id"]}
+    assert sorted(made) == sorted([first["username"], second["username"]])
+    assert {r["admin_run_id"] for r in made.values()} == {run}
+    rows = sorted((r["details"]["operator_ref"], r["details"]["target_username"])
+                  for r in _rows(w, "audit_logs", action="run_administrator_created"))
+    assert rows == [("op-1", first["username"]), ("op-2", second["username"])]
+    for name in made:
+        assert len(_rows(w, "password_reset_tokens", user_id=made[name]["id"])) == 1
+
+
+def test_administrators_are_told_once_per_account(running, capsys):
+    """Every other active administrator is told of each account, once, in the app and by email; a suspended one and a
+    person are not, and the account itself is not."""
+    w = running
+    root = _person(w, "root", role=m.RoleEnum.ADMIN, email="root@example.com")
+    _person(w, "old", role=m.RoleEnum.ADMIN, active=False, email="old@example.com")
+    _person(w, "ann", email="ann@example.com")
+    _record(w)
+    first, code, _err = _make(capsys)
+    assert code == 0 and first["told"] == 1
+    sentence = (f"the server's operator, on the host made the temporary administrator {first['username']} for this "
+                "run of the administration. It is switched off and deleted when the run ends.")
+    assert [(n[0], n[1]) for n in w.notified] == [("administrator_added", root)]
+    assert w.notified[0][3].startswith(sentence)
+    assert [(e[0], e[1], e[2]["change"]) for e in w.emails] == [
+        ("administrator_added", [("root@example.com", "root")], sentence)]
+    # The second account: the first is an active administrator, and is told too, once.
+    w.notified.clear()
+    w.emails.clear()
+    second, code, _err = _make(capsys)
+    assert code == 0 and second["told"] == 2
+    (first_id,) = [r["id"] for r in _rows(w, "users", username=first["username"])]
+    assert sorted((n[0], n[1]) for n in w.notified) == sorted([("administrator_added", root),
+                                                               ("administrator_added", first_id)])
+    assert len(w.emails) == 1 and sorted(w.emails[0][1], key=str) == sorted([("root@example.com", "root"),
+                                                                             (None, first["username"])], key=str)
+
+
+def test_make_answers_before_its_emails(running, capsys, monkeypatch):
+    """The account is made, then its notices' emails are waited for: the caller's alarm could end the process during
+    that wait, so the answer is out before it starts, and nothing comes after it."""
+    import json
+    w = running
+    _person(w, "root", role=m.RoleEnum.ADMIN, email="root@example.com")
+    _record(w)
+    at_the_wait = []
+    monkeypatch.setattr(host_operator, "_wait_for_background_work",
+                        lambda started_before: at_the_wait.append((capsys.readouterr().out, list(w.emails))))
+    assert host_operator.run(["admin-account", "make"]) == 0
+    ((out, emails),) = at_the_wait
+    answer = json.loads(out.splitlines()[-1])
+    assert answer["ok"] is True and answer["told"] == 1
+    assert [e[0] for e in emails] == ["administrator_added"], "the emails were asked for before the wait"
+    assert capsys.readouterr().out == ""

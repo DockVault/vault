@@ -1061,13 +1061,20 @@ def test_an_account_made_at_a_providers_sign_in_takes_its_place_where_its_caller
     assert seen == {("app/api/sso_router.py", "sign_in_callback"), ("app/api/sso_router.py", "finish_invitation")}
 
 
-def test_only_the_first_administrator_is_made_without_a_place():
+def test_only_the_first_administrator_and_a_temporary_one_are_made_without_a_place():
+    # The first administrator, made at the start from the configuration, and a temporary administrator, made from the
+    # host for a run of the administration on demand (no person: it is counted apart, app/core/run_admins.py). Every
+    # other account takes a place.
+    without = ("app/core/admin_bootstrap.py", "app/core/run_admins.py")
     for path in sorted((ROOT / "app").rglob("*.py")):
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if isinstance(node, ast.keyword) and node.arg == "takes_a_place":
-                assert path.relative_to(ROOT).as_posix() == "app/core/admin_bootstrap.py", path
-    source = (ROOT / "app" / "core" / "admin_bootstrap.py").read_text(encoding="utf-8")
-    assert source.count("takes_a_place=False") == 1
+                assert path.relative_to(ROOT).as_posix() in without, path
+    for rel in without:
+        source = (ROOT / rel).read_text(encoding="utf-8")
+        assert source.count("takes_a_place=False") == 1, rel
+    run_admins = (ROOT / "app" / "core" / "run_admins.py").read_text(encoding="utf-8")
+    assert "admin_run_id=run_id" in run_admins
 
 
 def test_the_first_administrator_is_made_where_the_plan_allows_no_place_and_no_other_account_is(world, monkeypatch):

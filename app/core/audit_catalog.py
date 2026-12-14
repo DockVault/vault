@@ -394,6 +394,10 @@ ACTIONS: Tuple[AuditAction, ...] = (
     AuditAction("admin_surface_stopped", "administration", "Administration on demand closed", "notice"),
     AuditAction("admin_surface_ended", "administration", "Administration on demand ended (time up, or it stopped)",
                 "notice", automatic=True),
+    # A temporary administrator made from the host for the open run (app/core/run_admins.py): the row names the
+    # account (target_username; its id is the resource), the run and its end, and the id the operator's tooling gave
+    # (operator_ref), when it gave one.
+    AuditAction("run_administrator_created", "administration", "Temporary administrator made for this run", "warning"),
     # At the first start that runs another DEPLOYMENT_PROFILE (app/core/deployment_profile.py): the row's details
     # give the old profile and the new.
     AuditAction("deployment_profile_changed", "administration", "Deployment profile changed", "warning",

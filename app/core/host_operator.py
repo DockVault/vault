@@ -927,7 +927,6 @@ def _changes(args) -> bool:
 
 # What admin-account remove answers until it removes.
 REMOVE_NOT_YET = "admin-account remove is not available yet. Nothing was removed."
-MAKE_NOT_YET = "admin-account make is not available yet. Nothing was made."
 
 
 def _admin_account(db, api, args):
@@ -942,7 +941,11 @@ def _admin_account(db, api, args):
             if problem:
                 return _refuse(problem)
         return _refuse(REMOVE_NOT_YET)
-    return _refuse(MAKE_NOT_YET)
+    try:
+        made = run_admins.make(db, api, operator_ref=args.operator)
+    except run_admins.Refused as refused:
+        return _refuse(refused.message)
+    return _answer({"ok": True, **made})
 
 
 def _run(args, api) -> int:

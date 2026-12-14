@@ -267,8 +267,9 @@ _IDENTIFIER_KEYS = (
     # provider's group a held administrator request came from (a group name as the provider's token carries it)
     "from_role", "to_role", "demoted", "provider_group",
     # the administration on demand: its run's id (random, made by the vault's launcher) and the port it listens on
-    # inside the container
-    "run_id", "port",
+    # inside the container; the id the host operator's tooling gives for the operator a temporary administrator is
+    # made for (letters, digits and . _ : -, never a name)
+    "run_id", "port", "operator_ref",
     # the Client tasks page: the units an administrator's action changed (their ids) and the deadline it set
     "unit_ids", "deadline",
     # a detection (app/core/tripwire.py): the detector and how severe, and the evidence its filter lets through (a
