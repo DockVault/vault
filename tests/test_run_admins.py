@@ -96,6 +96,20 @@ def test_a_temporary_administrator_takes_no_place(running, capsys, monkeypatch):
     assert answer["error"] == host_accounts.FULL.format(cap=2, accounts=1, pending=1)
 
 
+def test_a_switched_off_temporary_administrator_is_not_taken_off_the_places(running, capsys, monkeypatch):
+    """A temporary administrator switched off, as its run's close leaves it until it is removed, holds no place, as no
+    account switched off does: it is not taken off the places the people hold, and a full deployment stays full."""
+    w = running
+    monkeypatch.setattr(settings, "plan_max_users", 1)
+    _person(w, "root", role=m.RoleEnum.ADMIN)
+    _by_hand(w, _record(w, closed=True), active=False)
+    answer, code, _err = _invite(capsys, email="one@example.com")
+    assert code == 2 and answer["full"] is True, answer
+    assert answer["error"] == host_accounts.FULL.format(cap=1, accounts=1, pending=0)
+    with w.factory() as db:
+        assert host_accounts.places_taken(db) == (1, 0)
+
+
 @pytest.mark.parametrize("action", ["suspend", "delete-person"])
 def test_a_temporary_administrator_is_never_the_last_able_one(running, capsys, action):
     """The host's suspension or deletion of the only standing administrator while a run's account is active is
@@ -364,6 +378,19 @@ def test_make_refuses_a_run_that_stopped_beating(running, capsys):
                                           "start it again. Nothing was made.")
     _record(w, beat_ago=timedelta(seconds=admin_run.STALE_SECONDS - 30))
     assert _make(capsys)[1] == 0
+
+
+def test_make_needs_no_place_where_none_is_left(running, capsys, monkeypatch):
+    """The making takes no place: at a deployment that has none left, its people already more than its cap (frozen with
+    PLAN_MAX_USERS=0, or a cap lowered below them), the account is still made, where support may need to get in."""
+    w = running
+    monkeypatch.setattr(settings, "plan_max_users", 0)
+    _person(w, "root", role=m.RoleEnum.ADMIN)
+    run = _record(w)
+    answer, code, _err = _make(capsys)
+    assert code == 0, answer
+    assert [(r["username"], r["admin_run_id"]) for r in _rows(w, "users") if r["admin_run_id"]] == [
+        (answer["username"], run)]
 
 
 def test_make_refuses_without_a_reset_key(running, capsys, monkeypatch):
