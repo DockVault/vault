@@ -760,10 +760,12 @@ class AuthService:
         # On the administration on demand only those admin_run.may_sign_in admits sign in
         # (app/core/admin_run.py): anyone else gets the answer a wrong password gets, before anything of a
         # sign-in is written (its last sign-in, its other sessions ended, a session of its own).
-        from app.core import admin_run
+        # A temporary administrator is refused by its run (app/core/run_admins.py), and its record says so.
+        from app.core import admin_run, run_admins
         if not admin_run.may_sign_in(self.db, user):
             self.db.commit()
-            raise InvalidCredentialsError(admin_run.NOT_A_MANAGER_REASON)
+            raise InvalidCredentialsError(run_admins.NOT_ITS_RUN if run_admins.is_one(user)
+                                          else admin_run.NOT_A_MANAGER_REASON)
         if getattr(user, "sso_only", False):
             # The account signs in only through its identity provider (app/core/sso_only.py). Judged after the
             # hash check so the door's timing says nothing; the same generic answer, the reason in the audit log.

@@ -10,7 +10,8 @@ app/core/admin_on_demand.py). Here:
 - Who signs in there: administrators, holders of a management grant (to view or to manage users) by their standing,
   auditors whose right is in force, and the holder of a suspended right before its end who may confirm it again (the
   administration is the only place that is served), now or once they have set a password of their own. Anyone else,
-  a temporary credential among them, is refused as a wrong password is (``may_sign_in``).
+  a temporary credential among them, is refused as a wrong password is (``may_sign_in``). A temporary administrator
+  (app/core/run_admins.py) signs in there during the run it was made for, and nowhere else.
 - A beat that finds the record closed (a backstop closed it while the process served) stops the process at once, and
   it takes no token from then on: a run never serves after its record is closed. A stop said before the record is
   opened opens nothing.
@@ -226,7 +227,13 @@ def may_sign_in(db, user) -> bool:
     decides for itself. The Activity log, holds, the vault picker, a new case and a case's files, search and exports
     ask whether the right is in force, and a suspended right is not; the list of the holder's own cases, a case's
     record, narrowing or withdrawing one, and closing one no hold stands on answer the case's own auditor whatever
-    the right's standing, here as there."""
+    the right's standing, here as there.
+
+    A temporary administrator (app/core/run_admins.py) is asked first, here and everywhere else: it signs in only at
+    the administration serving the run it was made for, while that run's record is open (run_admins.may_use)."""
+    from app.core import run_admins
+    if run_admins.is_one(user):
+        return run_admins.may_use(user)
     if not signs_in_managers_only():
         return True
     if user is None or getattr(user, "_is_temp_session", False):

@@ -1,0 +1,169 @@
+"""Where a temporary administrator signs in (app/core/run_admins.py; app/core/admin_run.py may_sign_in; the sign-in
+form of app/api/api_server.py), offline on a real database: tests/test_run_admins.py's world, a throwaway SQLite
+database holding every table, the account made by the host command itself (admin-account make), its password set by
+its one-time link, and each request sent through the application.
+
+It signs in at the administration on demand only, while the run it was made for is the one served there and that
+run's record is open. Anywhere else its drawn name is refused before anything is looked up or checked, as a wrong
+password is: nobody can count failures against it or lock it from outside. An account of a run is refused by its
+run whatever its name, at every door that asks may_sign_in."""
+import uuid
+
+import pytest
+
+from _bare_api_env import set_bare_api_env
+
+set_bare_api_env()
+
+from test_host_accounts import _host, _person, _rows, world  # noqa: E402,F401
+from test_run_admin_link import (CHOSEN, _ask, _made, _serve_the_administration, _serve_the_web_address,  # noqa: E402
+                                 _use, linked)  # noqa: F401
+from test_run_admins import _by_hand, _record, running  # noqa: E402,F401
+
+from app.core import admin_run, run_admins  # noqa: E402
+from app.core import models as m  # noqa: E402
+from app.core.security import hash_password  # noqa: E402
+from app.services import auth_service as A  # noqa: E402
+
+pytestmark = pytest.mark.unit
+
+REFUSED = {"detail": "Invalid username or password"}
+
+
+def _ready(w, capsys):
+    """A standing administrator with an address, and a temporary administrator made from the host for the open run,
+    its password set by its link at the administration: its name."""
+    _person(w, "root", role=m.RoleEnum.ADMIN, email="root@example.com")
+    name, token = _made(capsys)
+    _serve_the_administration(w)
+    assert _use(w, token) == (200, {"ok": True})
+    return name
+
+
+def _password(w, user_id, password=CHOSEN):
+    """``user_id``'s password set by hand."""
+    t = w.md.tables["users"]
+    with w.engine.begin() as c:
+        c.execute(t.update().where(t.c.id == user_id).values(password_hash=hash_password(password)))
+
+
+def _sign_in(w, name, password=CHOSEN):
+    return _ask(w, "POST", "/auth/login", {"username": name, "password": password})
+
+
+def _held_for_the_code(answer):
+    """A sign-in that goes on to the second step: no token yet, a code asked (or its set-up)."""
+    status, body = answer
+    assert status == 200 and body["access_token"] is None and body["second_factor_required"] is True, answer
+
+
+def _asked_the_service(monkeypatch):
+    """Every call of the password check, recorded (and made)."""
+    asked = []
+    real = A.AuthService.authenticate_user
+    monkeypatch.setattr(A.AuthService, "authenticate_user",
+                        lambda self, *a, **k: asked.append(a[0] if a else k.get("username")) or real(self, *a, **k))
+    return asked
+
+
+def _traces(w, user_id):
+    """What a sign-in leaves on the account: its sessions, held sign-ins, failed-attempt counts and locks."""
+    return {"sessions": _rows(w, "active_sessions", user_id=user_id),
+            "held": _rows(w, "pending_logins", user_id=user_id),
+            "counted": _rows(w, "sign_in_lockouts", user_id=user_id),
+            "failed": _rows(w, "users", id=user_id)[0]["failed_login_attempts"] or 0}
+
+
+NOTHING = {"sessions": [], "held": [], "counted": [], "failed": 0}
+
+
+def _failures(w):
+    return [(r["username"], r["details"]["reason"]) for r in _rows(w, "audit_logs", action="login_failure")]
+
+
+# --------------------------------------------------------------------------- the web address
+
+def test_the_account_is_refused_at_the_web_address_before_its_password_is_checked(linked, capsys, monkeypatch):
+    """Its name at the web address: refused as a wrong password is, the right password and a wrong one alike, before
+    the account is looked up or its password checked, so nothing is counted against it and no lock is armed. The
+    refusal is recorded under its name. A person whose name only starts as a drawn one signs in there as before."""
+    w = linked
+    name = _ready(w, capsys)
+    (account,) = _rows(w, "users", username=name)
+    _serve_the_web_address()
+    asked = _asked_the_service(monkeypatch)
+    for password in (CHOSEN, "not-its-password"):
+        assert _sign_in(w, name, password) == (401, REFUSED)
+    assert asked == []
+    assert _traces(w, account["id"]) == NOTHING
+    assert _failures(w)[-2:] == [(name, run_admins.NAME_REFUSED_HERE)] * 2
+    # The same account at its run's administration goes on to the code: the refusal is the web address's.
+    _serve_the_administration(w)
+    _held_for_the_code(_sign_in(w, name))
+    # A person's name that is not of the drawn form is a person's name, at the web address as anywhere.
+    _serve_the_web_address()
+    person = _person(w, "run-admin-sales")
+    _password(w, person)
+    status, body = _sign_in(w, "run-admin-sales")
+    assert status == 200 and body["access_token"], body
+
+
+# --------------------------------------------------------------------------- the administration, another run
+
+def test_the_account_is_refused_in_a_later_run(linked, capsys):
+    """The administration serves another run, the run's record is closed, the account is switched off, or the host
+    command serves no run: the account is refused as a wrong password is, its right password included, and no
+    sign-in is held for it. Its refusal is recorded as a temporary administrator's, never as a person's who
+    administers nothing."""
+    w = linked
+    name = _ready(w, capsys)
+    (account,) = _rows(w, "users", username=name)
+    _held_for_the_code(_sign_in(w, name))
+    held = len(_rows(w, "pending_logins", user_id=account["id"]))
+
+    def refused():
+        assert _sign_in(w, name) == (401, REFUSED)
+        assert len(_rows(w, "pending_logins", user_id=account["id"])) == held
+        assert _failures(w)[-1] == (name, run_admins.NOT_ITS_RUN)
+
+    # A later run: its record opened, and this process serving it.
+    later = _record(w)
+    _serve_the_administration(w, run=later)
+    refused()
+    # Its own run, whose record was found closed.
+    _record(w, run=w.run)
+    _serve_the_administration(w)
+    _held_for_the_code(_sign_in(w, name))
+    held = len(_rows(w, "pending_logins", user_id=account["id"]))
+    admin_run.record_closed()
+    refused()
+    # Its own run, open, and the account switched off.
+    _serve_the_administration(w)
+    t = w.md.tables["users"]
+    with w.engine.begin() as c:
+        c.execute(t.update().where(t.c.id == account["id"]).values(is_active=False))
+    refused()
+    with w.engine.begin() as c:
+        c.execute(t.update().where(t.c.id == account["id"]).values(is_active=True))
+    # The host command: the admin surface with no run.
+    admin_run.serve(None)
+    refused()
+
+
+def test_an_account_of_a_run_is_judged_by_its_run_whatever_its_name(linked):
+    """may_sign_in asks the run of every account made for one, by its column and never by its name: at the
+    administration serving that run, yes; at another run's, at the web address and over SFTP, no. A standing
+    administrator is admitted as before."""
+    w = linked
+    root = _person(w, "root", role=m.RoleEnum.ADMIN)
+    ours = _by_hand(w, w.run, name="support-desk")
+    theirs = _by_hand(w, uuid.uuid4().hex)
+    with w.factory() as db:
+        accounts = {"root": db.get(m.User, root), "ours": db.get(m.User, ours), "theirs": db.get(m.User, theirs)}
+
+        def admitted():
+            return {key: admin_run.may_sign_in(db, user) for key, user in accounts.items()}
+        _serve_the_administration(w)
+        assert admitted() == {"root": True, "ours": True, "theirs": False}
+        _serve_the_web_address()
+        assert admitted() == {"root": True, "ours": False, "theirs": False}

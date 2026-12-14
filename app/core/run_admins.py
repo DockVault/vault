@@ -52,6 +52,11 @@ def is_one(user) -> bool:
 # password_reset_link_refused row gives).
 OUTSIDE_ITS_RUN = "outside_its_run"
 
+# What the record of a refused sign-in says (the answer is the one a wrong password gets): a drawn name anywhere but the
+# administration on demand, refused before any account is looked up; and an account of a run, refused by may_use.
+NAME_REFUSED_HERE = "A temporary administrator's name: it signs in only at the administration on demand"
+NOT_ITS_RUN = "A temporary administrator signs in only at the administration, while the run it was made for is served"
+
 
 def may_use(user) -> bool:
     """Whether temporary administrator ``user`` may be used here and now: this process is the administration on
