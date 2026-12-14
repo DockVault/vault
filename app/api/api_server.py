@@ -8106,8 +8106,9 @@ def _announce_admin_granted(db, user, *, by_name, how) -> int:
         by = _actor_text(by_name)
         what = {"created": f"{by} created the administrator account {user.username}.",
                 "invited": f"{user.username} accepted an invitation from {by} and is now an administrator.",
-                "run": (f"{by} made the temporary administrator {user.username} for this run of the "
-                        "administration. It is switched off and deleted when the run ends."),
+                # Only the server's operator makes one, from the host; the sentence opens the notice.
+                "run": (f"The server's operator, on the host, made the temporary administrator {user.username} for "
+                        "this run of the administration. It is switched off and deleted when the run ends."),
                 }.get(how, f"{by} made {user.username} an administrator.")
         when = _change_time_text()
         others = [a for a in db.query(User).filter(User.role == RoleEnum.ADMIN, User.is_active.is_(True)).all()

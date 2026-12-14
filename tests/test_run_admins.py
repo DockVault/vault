@@ -557,7 +557,7 @@ def test_administrators_are_told_once_per_account(running, capsys):
     _record(w)
     first, code, _err = _make(capsys)
     assert code == 0 and first["told"] == 1
-    sentence = (f"the server's operator, on the host made the temporary administrator {first['username']} for this "
+    sentence = (f"The server's operator, on the host, made the temporary administrator {first['username']} for this "
                 "run of the administration. It is switched off and deleted when the run ends.")
     assert [(n[0], n[1]) for n in w.notified] == [("administrator_added", root)]
     assert w.notified[0][3].startswith(sentence)
