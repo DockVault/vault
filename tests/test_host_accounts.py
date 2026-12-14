@@ -690,6 +690,27 @@ def test_delete_person_of_someone_with_nothing_answers_zero(world, capsys):
     assert (code, answer["vaults"], answer["files"], answer["bytes"]) == (0, 0, 0, 0)
 
 
+def test_an_account_deleted_meanwhile_is_not_deleted_twice(world, capsys, monkeypatch):
+    """Another deletion of the same account commits while this one waits for the account's turn: in the turn it finds
+    the account gone, and stops with nothing written. The deletion is recorded once, by the one that did it."""
+    _person(world, "root", role=m.RoleEnum.ADMIN)
+    dora = _person(world, "dora")
+    real, other = api._sessions_turn, []
+
+    def turn(db, user_id):
+        if user_id == dora and not other:
+            other.append(1)
+            with world.factory() as s:          # the other deletion, in a session of its own
+                host_accounts.delete_person(s, api, s.get(m.User, dora))
+        return real(db, user_id)
+    monkeypatch.setattr(api, "_sessions_turn", turn)
+    answer, code, _err = _host(capsys, "delete-person", *_named("dora", "--with-data"))
+    assert (code, answer) == (2, {"ok": False, "error": host_accounts.GONE_MEANWHILE.format(name="dora")})
+    assert _rows(world, "users", id=dora) == []
+    (deleted,) = _audit(world, "user_deleted")
+    assert deleted["details"]["deleted_username"] == "dora"
+
+
 def test_a_directory_that_could_not_be_removed_is_said_and_recorded(world, capsys, monkeypatch):
     """The rows are gone once the transaction commits; a vault's directory is removed after it, and one that could
     not be is in the answer and in the account's record (the pruner removes it later: test_deleted_vault_dirs.py). A

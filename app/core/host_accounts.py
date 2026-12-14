@@ -82,14 +82,21 @@ IN_AN_OPEN_CASE = ("{name} or a vault {name} owns is in an open compliance case:
                    "the case is open." + NOTHING_DELETED)
 # The case named in AN_AUDITOR for an administrator who may not read it.
 SOME_CASE = "a compliance case"
+# The account was deleted by another deletion while this one waited for its turn.
+GONE_MEANWHILE = "The account {name!r} was deleted meanwhile, by another deletion." + NOTHING_DELETED
+
+# Why delete_person refused, in a word a caller can act on (Refused.why).
+GONE = "gone"
 
 
 class Refused(Exception):
     """A refusal, with the answer the host command gives for it (exit status 2): the sentence that says why, and
-    anything a tool reads beside it (``full`` when the deployment has no place left)."""
+    anything a tool reads beside it (``full`` when the deployment has no place left). ``why``, when given, says why in
+    a word (GONE, ...), for a caller that acts on it; it is not part of the answer."""
 
-    def __init__(self, message: str, **extra):
+    def __init__(self, message: str, *, why: Optional[str] = None, **extra):
         super().__init__(message)
+        self.why = why
         self.answer = {"ok": False, "error": message, **extra}
 
 
@@ -670,7 +677,7 @@ def delete_person(db, api, user) -> dict:
     from app.core.admin_power import holds_admin_role
     from app.core.authorization import PermissionService
     from app.core.last_admin import LAST_ADMIN_DETAIL, removes_last_admin
-    from app.core.models import File, Vault
+    from app.core.models import File, User, Vault
     from app.services.audit_logger import AuditLogger
     from app.services.vault_service import VaultService
     name, user_id = user.username, user.id
@@ -696,6 +703,11 @@ def delete_person(db, api, user) -> dict:
     # account's turn at its sessions, then the last-administrator check, which locks every administrator's row.
     record_rotations_owed_by(db, user.id)
     api._sessions_turn(db, user.id)
+    # Read again in the account's turn: another deletion of it that ended meanwhile leaves nothing to delete, and
+    # its record is not written twice.
+    if db.query(User.id).filter(User.id == user_id).first() is None:
+        db.rollback()
+        raise Refused(GONE_MEANWHILE.format(name=name), why=GONE)
     if holds_admin_role(user) and removes_last_admin(db, user):
         db.rollback()
         raise Refused(LAST_ADMIN_DETAIL + NOTHING_DELETED)
