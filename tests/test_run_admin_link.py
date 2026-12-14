@@ -358,3 +358,277 @@ def test_list_says_whether_the_link_was_used(linked, capsys):
     assert code == 0, answer
     by_name = {a["username"]: a["link_used"] for a in answer["accounts"]}
     assert by_name == {used: True, waiting: False, refused: False}
+
+
+# --------------------------------------------------------------------------- the page (static/js/app.js), run as shipped
+#
+# The reset section of app.js (from _RESET_GENERIC_ERROR to the end of _resetDone) runs under Node against a small
+# stand-in page: an address, a history that records each replaceState, a fetch that records each request and answers
+# as the scenario says, and the reset card. The live counterparts, in a browser against a running vault, are listed
+# as left for the live lane.
+
+import shutil  # noqa: E402
+import subprocess  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+APP = (Path(__file__).resolve().parents[1] / "static" / "js" / "app.js").read_text(encoding="utf-8")
+DRAWN_NAME = "run-admin-0123456789abcdef0123"
+LOST = ("The vault did not answer. Your password may be set already: try signing in with it before you use this link "
+        "again.")
+GENERIC = UNKNOWN["detail"]
+NEW_TAB = "Open the link in a new tab."
+
+
+def _reset_section() -> str:
+    start = APP.index("const _RESET_GENERIC_ERROR")
+    done = APP.index("\nfunction _resetDone(", start)
+    return APP[start:APP.index("\n}\n", done) + 3]
+
+
+RESET_PAGE = r"""
+const [scenario, answers] = JSON.parse(process.argv[1]);
+const API_BASE = 'https://vault.test';
+const out = { fetched: [], replaced: [], timers: [], reloads: 0, screens: [], removed: [] };
+let address = { pathname: '/', search: '', hash: '' };
+const location = {
+    get pathname() { return address.pathname; }, get search() { return address.search; },
+    get hash() { return address.hash; },
+    get href() { return API_BASE + address.pathname + address.search + address.hash; },
+};
+function go(url) { const u = new URL(url, API_BASE); address = { pathname: u.pathname, search: u.search, hash: u.hash }; }
+const history = { replaceState(_s, _t, url) { out.replaced.push(String(url)); go(String(url)); } };
+class El {
+    constructor(tag) { this.tagName = tag; this.children = []; this.textContent = ''; this.style = {}; this.listeners = {};
+        this.disabled = false; this.value = ''; this.className = ''; this.attrs = {}; }
+    appendChild(c) { this.children.push(c); return c; }
+    replaceChildren(...c) { this.children = c; }
+    addEventListener(t, f) { (this.listeners[t] = this.listeners[t] || []).push(f); }
+    setAttribute(k, v) { this.attrs[k] = v; }
+    focus() {}
+}
+const card = new El('div');
+const document = {
+    getElementById(id) { return id === 'reset-card-body' ? card : null; },
+    createTextNode(t) { return { textContent: t, children: [] }; },
+    documentElement: { removeAttribute(a) { out.removed.push(a); } },
+};
+function _el(tag, cls, t) { const e = new El(tag); if (cls) e.className = cls; if (t != null) e.textContent = t; return e; }
+function showScreen(id) { out.screens.push(id); }
+function _reloadToSignIn() { out.reloads += 1; }
+function setTimeout(fn, ms) { out.timers.push([fn === _reloadToSignIn, ms]); }
+async function fetch(url, opts) {
+    const path = String(url).slice(API_BASE.length);
+    out.fetched.push({ path, method: (opts && opts.method) || 'GET',
+                       body: opts && opts.body ? JSON.parse(opts.body) : null });
+    const a = answers[path];
+    if (a === undefined || a === 'lost') throw new TypeError('Failed to fetch');
+    return { ok: a.status < 300, status: a.status,
+             json: async () => { if (a.json === undefined) throw new SyntaxError('not JSON'); return a.json; } };
+}
+function text(node) {
+    return node.children && node.children.length ? node.children.map(text).join('') : (node.textContent || '');
+}
+function find(node, test) {
+    if (test(node)) return node;
+    for (const c of node.children || []) { const f = find(c, test); if (f) return f; }
+    return null;
+}
+async function submit(password) {
+    const form = find(card, (n) => n.tagName === 'form');
+    find(form, (n) => n.tagName === 'input').value = password;
+    for (const f of form.listeners.submit) await f({ preventDefault() {} });
+    const err = find(form, (n) => /alert-error/.test(n.className || ''));
+    const btn = find(form, (n) => n.tagName === 'button');
+    out.error = err && err.style.display !== 'none' ? err.textContent : null;
+    out.button = btn ? { text: btn.textContent, disabled: btn.disabled } : null;
+}
+"""
+
+RESET_SCENARIOS = r"""
+(async () => {
+    const [where] = scenario.split(' ');
+    go(where);
+    out.token = _takeResetLink();
+    out.address = location.href;
+    if (out.token) {
+        await initResetFlow(out.token);
+        out.form = text(card);
+        if (find(card, (n) => n.tagName === 'form')) await submit('Chosen-Passw0rd!');
+        out.card = text(card);
+        const go2 = find(card, (n) => n.tagName === 'button' && n.textContent === 'Go to sign in');
+        out.timersBeforeClick = out.timers.slice();
+        if (go2) { for (const f of go2.listeners.click || []) f({}); }
+    }
+    console.log(JSON.stringify(out));
+})().catch((e) => { console.error(e && e.stack || e); process.exit(1); });
+"""
+
+TOKEN = "Tok_en-0123456789abcdefghijklmnopqrstuvwxyzAB"
+CHECKED = {"status": 200, "json": {"username": "ann"}}
+USED = {"status": 200, "json": {"ok": True}}
+
+
+def _page(where, answers):
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    script = RESET_PAGE + _reset_section() + RESET_SCENARIOS
+    result = subprocess.run([node, "-e", script, json.dumps([where, answers])], capture_output=True, text=True,
+                            timeout=30, check=False)
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout.strip().splitlines()[-1])
+
+
+@pytest.mark.parametrize("where", [f"/#reset={TOKEN}", f"/?reset={TOKEN}"], ids=["fragment", "query"])
+def test_the_page_reads_the_link_from_a_fragment_at_load(where):
+    """As the page loads, the link is read from ``#reset=`` (the host's link) as from ``?reset=``, and the address is
+    cleared at once, before anything is asked: the token is in memory only. It is sent in the body of POST
+    /reset/check and POST /reset/use, never in an address."""
+    got = _page(where, {"/reset/check": CHECKED, "/reset/use": USED})
+    assert (got["token"], got["address"], got["replaced"][:1]) == (TOKEN, "https://vault.test/", ["/"])
+    assert got["fetched"] == [
+        {"path": "/reset/check", "method": "POST", "body": {"token": TOKEN}},
+        {"path": "/reset/use", "method": "POST", "body": {"token": TOKEN, "new_password": "Chosen-Passw0rd!"}}]
+    assert all(TOKEN not in f["path"] for f in got["fetched"]) and all(TOKEN not in r for r in got["replaced"])
+    assert got["screens"] == ["reset-screen"] and "For the account ann." in got["form"]
+    assert "Password updated" in got["card"]
+
+
+@pytest.mark.parametrize("where,taken,address", [
+    ("/", "", "https://vault.test/"),
+    ("/#activity?q=x", "", "https://vault.test/#activity?q=x"),
+    ("/#reset=", "", "https://vault.test/"),
+])
+def test_the_page_takes_only_a_reset_link_out_of_the_address(where, taken, address):
+    """A load with no reset link leaves the address as it is (the hash of a copied link is the sign-in's); an empty
+    ``#reset=`` is taken out too, and starts nothing."""
+    got = _page(where, {})
+    assert (got["token"], got["address"], got["fetched"]) == (taken, address, [])
+
+
+def test_the_page_starts_the_reset_flow_only_as_it_loads():
+    """The startup reads the link (_takeResetLink) once, after it has dropped a hash a step through history or a
+    signed-out page brought, and nothing else in the page starts the reset flow or reads the address for a link."""
+    start = APP.index("document.addEventListener('DOMContentLoaded', () => {\n    // Drop any saved zero-knowledge")
+    startup = APP[start:APP.index("\n});\n", start)]
+    dropped = startup.index("if (location.hash && (navType === 'back_forward' || signedOutNote !== null)) {")
+    taken = startup.index("const resetToken = _takeResetLink();")
+    assert dropped < taken < startup.index("initResetFlow(resetToken);")
+    assert APP.count("initResetFlow(") == 2           # its definition and the startup's call
+    assert APP.count(".get('reset')") == 1 and APP.count("#reset=") >= 1
+    reader = APP[APP.index("\nfunction _takeResetLink("):]
+    assert ".get('reset')" in reader[:reader.index("\n}\n")]
+
+
+@pytest.mark.parametrize("use,said", [
+    ("lost", LOST),
+    ({"status": 404, "json": {"detail": GENERIC}}, GENERIC),
+    ({"status": 502}, GENERIC),
+    ({"status": 400, "json": {"detail": "Password must be at least 12 characters long."}},
+     "Password must be at least 12 characters long."),
+    ({"status": 422, "json": {"detail": [{"loc": ["body", "new_password"], "msg": "too short"}]}}, GENERIC),
+], ids=["no answer", "refused", "an answer with no body", "the policy", "a list of problems"])
+def test_a_lost_answer_says_the_password_may_be_set(use, said):
+    """POST /reset/use that never answers (the request failed, no answer was read) may have set the password before
+    the answer was lost: the page says so, and to try signing in with it before using the link again. An answer that
+    refuses keeps the generic sentence, or the server's own when it gives one; the button can be pressed again."""
+    got = _page(f"/#reset={TOKEN}", {"/reset/check": CHECKED, "/reset/use": use})
+    assert got["error"] == said
+    assert got["button"] == {"text": "Set password", "disabled": False}
+    assert "Password updated" not in got["card"] and got["timers"] == []
+
+
+def test_a_lost_answer_to_the_look_keeps_the_generic_sentence():
+    """Only the use can have set a password: a look whose answer is lost says the generic sentence, as before."""
+    got = _page(f"/#reset={TOKEN}", {"/reset/check": "lost"})
+    assert got["card"] == GENERIC and [f["path"] for f in got["fetched"]] == ["/reset/check"]
+
+
+def test_the_done_screen_names_a_temporary_administrator():
+    """When the look answered with a temporary administrator's name (the drawn form), the done screen names the
+    account, to type at the sign-in, and says a code follows; it does not leave by itself, only by its button."""
+    got = _page(f"/#reset={TOKEN}", {"/reset/check": {"status": 200, "json": {"username": DRAWN_NAME}},
+                                     "/reset/use": USED})
+    assert got["card"] == (f"Password setSign in as {DRAWN_NAME}, with this password, then a code.Go to sign in")
+    assert got["timersBeforeClick"] == [] and got["reloads"] == 1          # its button, and only its button
+    assert got["removed"] == ["data-reset"] and got["replaced"][-1] == "/"
+
+
+@pytest.mark.parametrize("name", ["ann", "run-admin-0123456789ABCDEF0123", "run-admin-0123456789abcdef012",
+                                  None], ids=["a person", "upper case", "too short", "no name"])
+def test_the_done_screen_of_a_persons_account_is_as_before(name):
+    """Any other account, a name only like the drawn form included, sees the screen it always saw, which leaves
+    for the sign-in by itself after a moment."""
+    got = _page(f"/#reset={TOKEN}", {"/reset/check": {"status": 200, "json": {"username": name}}, "/reset/use": USED})
+    assert got["card"] == ("Password updatedYour password has been changed. Sign in with your new password to "
+                           "continue.Go to sign in")
+    assert got["timersBeforeClick"] == [[True, 2500]]
+
+
+# --------------------------------------------------------------------------- a link that arrives after the load
+
+from test_hash_left_by_history_steps import HARNESS as HISTORY_HARNESS  # noqa: E402
+from test_hash_left_by_history_steps import _section as _history_section  # noqa: E402
+
+ARRIVES = r"""
+const said = [];
+function showToast(m, k) { said.push(['toast', m, k]); }
+function _showReasonNote(m) { said.push(['sign-in note', m]); }
+const screens = { active: authToken ? 'dashboard-screen' : 'login-screen' };
+const document = { querySelector(sel) { return sel === '.screen.active' ? { id: screens.active } : null; } };
+let started = 0;
+function initResetFlow() { started += 1; }
+const RESET = ORIGIN + '/#reset=TOK123';
+const out = {};
+if (scenario === 'pasted') {
+    link('/#reset=TOK123', 'push');
+} else if (scenario === 'replaced') {
+    link('/#reset=TOK123', 'replace');
+} else if (scenario === 'stepped') {
+    entries = [{ url: RESET, state: null }, { url: ORIGIN + '/', state: null }];
+    at = 1;
+    step(-1, true);
+} else if (scenario === 'marked') {
+    // Even an entry that carries this page's mark (the page never writes one with a reset link) is not used.
+    entries = [{ url: RESET, state: dvHistoryState({}) }, { url: ORIGIN + '/', state: null }];
+    at = 1;
+    step(-1, true);
+}
+out.href = location.href;
+out.ours = ours();
+out.started = started;
+out.said = said;
+if (!authToken) {
+    authToken = 'token';
+    _openOnlyTheHashThePageCameWith();
+    out.afterSignIn = location.href;
+}
+console.log(JSON.stringify(out));
+"""
+
+
+def _arrives(with_navigation_api, signed_in, scenario):
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    script = HISTORY_HARNESS + _history_section() + ARRIVES
+    result = subprocess.run([node, "-e", script, json.dumps([with_navigation_api, signed_in, scenario])],
+                            capture_output=True, text=True, timeout=30, check=False)
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout.strip().splitlines()[-1])
+
+
+@pytest.mark.parametrize("scenario", ["pasted", "replaced", "stepped", "marked"])
+@pytest.mark.parametrize("signed_in", [True, False], ids=["signed in", "signed out"])
+@pytest.mark.parametrize("with_navigation_api", [True, False], ids=["navigation api", "none"])
+def test_a_link_arriving_by_a_change_of_fragment_is_not_used(with_navigation_api, signed_in, scenario):
+    """A ``#reset=`` that reaches a page already loaded (pasted into the tab, followed in it, or reached by Back or
+    Forward) leaves the address at once and is never used: no reset starts, it is not kept for the sign-in nor marked
+    as the page's own, and the page says to open the link in a new tab, where it loads (on the sign-in screen in its
+    note, in the app as a toast)."""
+    got = _arrives(with_navigation_api, signed_in, scenario)
+    told = ["toast", NEW_TAB, "warning"] if signed_in else ["sign-in note", NEW_TAB]
+    expected = {"href": "https://vault.test/", "ours": False, "started": 0, "said": [told]}
+    if not signed_in:
+        expected["afterSignIn"] = "https://vault.test/"
+    assert got == expected
