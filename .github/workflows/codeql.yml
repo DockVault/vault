@@ -40,7 +40,7 @@ jobs:
           persist-credentials: false
 
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@d6317709a54fd87078d323eeb0e48ec331c8e621 # v3
+        uses: github/codeql-action/init@bd1677e6543e453c6fa94c1e3b3227af5a7d69d6 # v3.39.6
         with:
           languages: python
           # The extended suite adds security queries beyond the default set; this is a security
@@ -50,6 +50,6 @@ jobs:
       # Python is interpreted, so CodeQL builds its database directly from the source tree with no
       # build step. (No autobuild is needed or run for Python.)
       - name: Perform CodeQL analysis
-        uses: github/codeql-action/analyze@d6317709a54fd87078d323eeb0e48ec331c8e621 # v3
+        uses: github/codeql-action/analyze@bd1677e6543e453c6fa94c1e3b3227af5a7d69d6 # v3.39.6
         with:
           category: "/language:python"
