@@ -329,11 +329,20 @@ def _add_row(db, action: str, details: dict, *, by_operator: bool) -> None:
 
 def _close(db, row, value: dict, reason: str, now: datetime) -> int:
     """Close the record ``value`` with ``reason``, end the admin surface's sessions and add the row. In the caller's
-    transaction; returns how many sessions ended."""
-    from app.core import settings_store
+    transaction; returns how many sessions ended.
+
+    The record and its row say how many temporary administrators were made for the run (``opening_accounts``), and the
+    record what they changed (``changes_to_others``: another account, and the administration), both read without a
+    lock (app/core/run_admins.py). It works on no account: each is switched off after the caller's commit, in a
+    transaction of its own (run_admins.switch_off_left), so no account keeps a run's record open."""
+    from app.core import run_admins, settings_store
     ended = _end_admin_sessions(db)
-    settings_store.write(db, RUN_KEY, {**value, "closed_at": _iso(now), "reason": reason})
-    details = {"run_id": value.get("run"), "reason": reason, "terminated_count": ended}
+    run_id = value.get("run")
+    opening = run_admins.opening_accounts(db, run_id)
+    changes = run_admins.changes_to_others(db, run_id)
+    settings_store.write(db, RUN_KEY, {**value, "closed_at": _iso(now), "reason": reason,
+                                       "opening_accounts": opening, "changes_to_others": changes})
+    details = {"run_id": run_id, "reason": reason, "terminated_count": ended, "opening_accounts": opening}
     if reason == STOPPED_REASON:
         _add_row(db, STOPPED, details, by_operator=True)       # the server's operator stopped it
     else:

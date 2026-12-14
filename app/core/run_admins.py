@@ -14,6 +14,7 @@ one, or one for a person's:
 """
 import re
 import unicodedata
+from datetime import timedelta
 
 PREFIX = "run-admin-"
 DRAWN = re.compile(r"run-admin-[0-9a-f]{20}")
@@ -81,9 +82,11 @@ def may_use(user) -> bool:
 
 def column_present(db) -> bool:
     """Whether ``db``'s users table has the column that marks a temporary administrator. What answers before the app
-    (the host's status) may run before the first start of the release that adds it; remembered once found."""
+    (the host's status) may run before the first start of the release that adds it, and a database built with only
+    the tables a test needs may have no users table; remembered once found."""
     from app.core.rollback_markers import _has_column
-    return _has_column(db, "users", "admin_run_id")
+    from app.core.table_presence import has_table
+    return has_table(db, "users") and _has_column(db, "users", "admin_run_id")
 
 
 def open_run_id(db):
@@ -104,6 +107,56 @@ def counts(db) -> dict:
     every = db.query(func.count(User.id)).filter(User.admin_run_id.isnot(None)).scalar() or 0
     current = (db.query(func.count(User.id)).filter(User.admin_run_id == run).scalar() or 0) if run else 0
     return {"current": int(current), "left_over": int(every) - int(current)}
+
+
+def opening_accounts(db, run_id) -> int:
+    """How many accounts were made for the run ``run_id``, active or not: what its record and its stopped or ended row
+    say at its close. A plain read, which locks nothing."""
+    from sqlalchemy import func
+    from app.core.models import User
+    if not run_id or not column_present(db):
+        return 0
+    return int(db.query(func.count(User.id)).filter(User.admin_run_id == run_id).scalar() or 0)
+
+
+NO_CHANGES = {"accounts_changed": 0, "administration_changed": 0}
+# A row its account wrote is written after the account was made; read from that moment, with a margin for the clocks
+# of the processes that write the rows.
+_CLOCKS = timedelta(minutes=10)
+
+
+def changes_to_others(db, run_id, user_id=None) -> dict:
+    """What the accounts of the run ``run_id`` (only ``user_id``, when given) changed, counted from the audit rows they
+    wrote, by their names, which outlive them: ``accounts_changed``, the changes made to another account (a row of the
+    Accounts kind about an account not its writer's own), and ``administration_changed``, the changes made to the
+    administration (a row of the Administration kind: settings, providers and the rest). Only what was done: a row
+    that records a refusal or a failure is not counted. The rows the close and the switch-off write are the server's
+    or the server's operator's, never an account's of the run, so they are not counted either. Plain reads, which lock
+    nothing."""
+    from sqlalchemy import and_, func, or_
+    from app.core import audit_catalog
+    from app.core.models import AuditLog, User
+    from app.core.table_presence import has_table
+    if not run_id or not column_present(db) or not has_table(db, AuditLog.__tablename__):
+        return dict(NO_CHANGES)
+    accounts = db.query(User.id, User.username, User.created_at).filter(User.admin_run_id == run_id)
+    if user_id is not None:
+        accounts = accounts.filter(User.id == user_id)
+    accounts = accounts.all()
+    if not accounts:
+        return dict(NO_CHANGES)
+    theirs = db.query(func.count(AuditLog.id)).filter(AuditLog.username.in_([name for _id, name, _at in accounts]),
+                                                      AuditLog.status == "success")
+    made = [at for _id, _name, at in accounts if at is not None]
+    if len(made) == len(accounts):
+        theirs = theirs.filter(AuditLog.timestamp >= min(made) - _CLOCKS)
+    about_another = or_(*(and_(AuditLog.username == name, AuditLog.resource_id != str(uid))
+                          for uid, name, _at in accounts))
+    accounts_changed = theirs.filter(AuditLog.action.in_(audit_catalog.stored_names(["accounts"])),
+                                     AuditLog.resource_type == "user", about_another).scalar()
+    administration_changed = theirs.filter(
+        AuditLog.action.in_(audit_catalog.stored_names(["administration"]))).scalar()
+    return {"accounts_changed": int(accounts_changed or 0), "administration_changed": int(administration_changed or 0)}
 
 
 def _iso(when) -> str:
