@@ -48,6 +48,25 @@ def is_one(user) -> bool:
     return getattr(user, "admin_run_id", None) is not None
 
 
+# Why a temporary administrator's link is refused where or when its run is not served (the reason its
+# password_reset_link_refused row gives).
+OUTSIDE_ITS_RUN = "outside_its_run"
+
+
+def may_use(user) -> bool:
+    """Whether temporary administrator ``user`` may be used here and now: this process is the administration on
+    demand's, serving the run the account was made for, whose record is not closed, and the account is active. Its
+    one-time link is judged by it (a link presented anywhere else, or after its run, is refused, revoked and
+    recorded). Reads memory and the account only: no lock and no query."""
+    from app.core import admin_run
+    if not is_one(user) or not admin_run.signs_in_managers_only():
+        return False
+    run = admin_run.current()
+    if run is None or admin_run._record_closed:
+        return False
+    return bool(getattr(user, "is_active", False)) and user.admin_run_id == run.id
+
+
 def column_present(db) -> bool:
     """Whether ``db``'s users table has the column that marks a temporary administrator. What answers before the app
     (the host's status) may run before the first start of the release that adds it; remembered once found."""

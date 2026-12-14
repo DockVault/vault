@@ -241,3 +241,120 @@ def test_the_body_routes_answer_as_the_path_routes(linked, capsys, surface):
     # The token is the body's: a request with none, or with the field the path route takes alone, is refused.
     assert _ask(w, "POST", "/reset/use", {"new_password": CHOSEN})[0] == 422
     assert _ask(w, "POST", "/reset/check", {})[0] == 422
+
+
+# --------------------------------------------------------------------------- the link outside its run
+
+def _refused(w):
+    return [(row["resource_id"], row["details"]["reason"], row["details"]["target_username"], row["status"])
+            for row in _rows(w, "audit_logs", action="password_reset_link_refused")]
+
+
+def _spent_outside(w, name, token, route):
+    """The link is asked for where it may not be used: it answers as an unknown link, is gone, and its refusal is
+    recorded once; the password stays one nobody knows."""
+    uid = _account(w, name)["id"]
+    assert route(w, token) == (404, UNKNOWN)
+    assert _link_of(w, uid) == []
+    assert _refused(w) == [(str(uid), "outside_its_run", name, "failure")]
+    assert _nobody_knows(w, name)
+    assert route(w, token) == (404, UNKNOWN)            # gone: an unknown link, refused once
+    assert len(_refused(w)) == 1
+
+
+@pytest.mark.parametrize("route", [_check, _use, lambda w, token: _ask(w, "GET", f"/reset/{token}"),
+                                   lambda w, token: _ask(w, "POST", f"/reset/{token}", {"new_password": CHOSEN})],
+                         ids=["check", "use", "path look", "path use"])
+def test_the_link_outside_its_run_is_revoked_and_recorded(linked, capsys, route):
+    """At the web address, which serves no run, a temporary administrator's link is refused by every route that
+    takes one: revoked, recorded (``outside_its_run``) and answered as an unknown link, so that whoever holds it learns
+    nothing and cannot try it again at the administration."""
+    w = linked
+    name, token = _made(capsys)
+    _serve_the_web_address()
+    _spent_outside(w, name, token, route)
+
+
+def test_a_link_ends_with_its_run(linked, capsys):
+    """At the administration, the link of an account made for another run is refused (a run's link is the run's
+    alone), and so is the account's own link once the run's record is closed, or once the account is no longer
+    active. Each is revoked and recorded; a person's link at the same administration is not touched."""
+    w = linked
+    name, token = _made(capsys)
+    # Served for another run: the link is not this run's.
+    _serve_the_administration(w, run="e" * 32)
+    _spent_outside(w, name, token, _check)
+    # Its own run, after the record closed.
+    name, token = _made(capsys)
+    _serve_the_administration(w)
+    admin_run._record_closed = True
+    uid = _account(w, name)["id"]
+    assert _use(w, token) == (404, UNKNOWN)
+    assert _link_of(w, uid) == [] and _nobody_knows(w, name)
+    assert [r[:2] for r in _refused(w)][-1] == (str(uid), "outside_its_run")
+    # Its own run, open, the account switched off.
+    admin_run._record_closed = False
+    name, token = _made(capsys)
+    t = w.md.tables["users"]
+    with w.engine.begin() as c:
+        c.execute(t.update().where(t.c.username == name).values(is_active=False))
+    uid = _account(w, name)["id"]
+    assert _check(w, token) == (404, UNKNOWN)
+    assert _link_of(w, uid) == []
+    assert [r[:2] for r in _refused(w)][-1] == (str(uid), "outside_its_run")
+    assert len(_refused(w)) == 3
+    # A person's link is the person's: the run does not judge it.
+    person = _a_persons_link(w)
+    assert _check(w, person) == (200, {"username": "ann"})
+    assert len(_refused(w)) == 3
+
+
+def test_may_use_reads_the_run_this_process_serves_and_the_account():
+    """``may_use`` is true only on the administration on demand, serving the run the account was made for, with its
+    record not closed, for an active account: from memory and the account, without the database."""
+    from types import SimpleNamespace
+    from app.core import run_admins
+    run = "a" * 32
+
+    def account(**kw):
+        return SimpleNamespace(**{"admin_run_id": run, "is_active": True, **kw})
+
+    def judged(*, serves=True, current=run, closed=False, user=None):
+        saved = (admin_run._current, admin_run._record_closed)
+        try:
+            admin_run._current = (admin_run.Run(id=current, until=datetime.now(timezone.utc) + timedelta(hours=1),
+                                                boot="b" * 32, run_dir="/nowhere") if current else None)
+            admin_run._record_closed = closed
+            with pytest.MonkeyPatch.context() as mp:
+                mp.setattr(admin_run, "signs_in_managers_only", lambda: serves)
+                return run_admins.may_use(user if user is not None else account())
+        finally:
+            admin_run._current, admin_run._record_closed = saved
+
+    assert judged() is True
+    assert judged(serves=False) is False
+    assert judged(current=None) is False
+    assert judged(current="c" * 32) is False
+    assert judged(closed=True) is False
+    assert judged(user=account(is_active=False)) is False
+    assert judged(user=account(admin_run_id=None)) is False
+    assert run_admins.OUTSIDE_ITS_RUN == "outside_its_run"
+
+
+# --------------------------------------------------------------------------- the host's list
+
+def test_list_says_whether_the_link_was_used(linked, capsys):
+    """``admin-account list`` says ``link_used`` false while the link waits, true once it set the password, and
+    false for a link refused outside its run: spent, but no password was set with it, so nobody knows one."""
+    w = linked
+    used, used_token = _made(capsys)
+    waiting, _waiting_token = _made(capsys)
+    refused, refused_token = _made(capsys)
+    _serve_the_administration(w)
+    assert _use(w, used_token) == (200, {"ok": True})
+    _serve_the_web_address()
+    assert _check(w, refused_token) == (404, UNKNOWN)
+    answer, code, _err = _host(capsys, "admin-account", "list")
+    assert code == 0, answer
+    by_name = {a["username"]: a["link_used"] for a in answer["accounts"]}
+    assert by_name == {used: True, waiting: False, refused: False}

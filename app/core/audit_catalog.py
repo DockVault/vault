@@ -438,11 +438,12 @@ ACTIONS: Tuple[AuditAction, ...] = (
     # check turned off, without carrying the password: refused, nothing saved or sent (app/core/mail_relay.py).
     AuditAction("mail_relay_change_refused", "security", "Mail server change without its password refused",
                 "warning"),
-    # A reset link someone made for another account, used when its maker could no longer make it (demoted,
-    # deactivated, locked, deleted, the permission taken away, or the account made an administrator):
-    # refused like an unknown link, and revoked (app/core/account_authority.py, link_refusal).
-    AuditAction("password_reset_link_refused", "security", "Reset link refused: its maker may no longer make it",
-                "warning"),
+    # A reset link that may not be used, refused like an unknown link and revoked; ``reason`` says why: one someone
+    # made for another account, used when its maker could no longer make it (demoted, deactivated, locked, deleted,
+    # the permission taken away, or the account made an administrator: app/core/account_authority.py,
+    # link_refusal); one for an account that signs in only through its provider (sso_only); a temporary
+    # administrator's, presented where or when its run is not served (outside_its_run: app/core/run_admins.py).
+    AuditAction("password_reset_link_refused", "security", "Reset link refused and revoked", "warning"),
     AuditAction("security_alert_resolved", "security", "Security alert resolved", "notice"),
     AuditAction("vault_cap_denied", "security", "Vault action outside the credential's rights refused", "warning"),
     AuditAction("vault_scope_denied", "security", "Vault outside the granted scope refused", "warning"),

@@ -7014,9 +7014,16 @@ def _reset_link_refusal(db: Session, r, target, *, lock: bool = False) -> Option
 
     With ``lock``, the maker's and the account's rows are read under a share lock, in id order (as the
     last-administrator guard locks administrators): a promotion or demotion in progress finishes before
-    they are read, and one that starts later waits until the link has been used."""
-    from app.core import account_authority
+    they are read, and one that starts later waits until the link has been used.
+
+    A temporary administrator's link is used only at the administration on demand, during the run the account was
+    made for (run_admins.may_use): presented at the web address, or after its run, it is refused like a link whose
+    maker may no longer make it, so it is revoked and recorded, and the holder cannot try it again where it would
+    work."""
+    from app.core import account_authority, run_admins
     from app.core.endpoint_permissions import holds_groups_by_standing
+    if run_admins.is_one(target) and not run_admins.may_use(target):
+        return run_admins.OUTSIDE_ITS_RUN
     if not _reset_link_made_by_other(r):
         return None
     if lock:
