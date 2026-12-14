@@ -783,10 +783,10 @@ def test_the_account_is_gone_after_the_timer(off):
     """The run's time runs out: its process switches the account off as it closes, and the session cleanup's sweeper
     deletes it within its next pass, with its row."""
     stack = off
-    stack.start(minutes=1)
+    stack.start(minutes=3)      # an account is made only while two minutes or more are left
     name, run_id = _make_account(stack)
     assert _account(stack, name) == {"active": True, "run": run_id, "role": "ADMIN"}
-    stack.wait_off(timeout=60 + OFF_WITHIN)
+    stack.wait_off(timeout=180 + OFF_WITHIN)
     record = stack.until("the record was not closed", lambda: (lambda r: r if r and r["closed_at"] else None)(
         stack.record()), timeout=OFF_WITHIN)
     assert record["run"] == run_id and record["reason"] == "time_up", record
@@ -809,7 +809,8 @@ def test_a_close_cut_short_is_finished_by_the_sweeper(off, finisher):
     name, run_id = _make_account(stack)
     pids = stack.admin_ports()["pids"]
     assert pids, "the administration's process was not found"
-    killed = stack.inside("kill", "-KILL", *[str(pid) for pid in pids], user="0", timeout=30)
+    # As the container's user, whose process it is: the container's root holds no right to signal another user's.
+    killed = stack.inside("kill", "-KILL", *[str(pid) for pid in pids], user=APP_UID, timeout=30)
     assert killed.returncode == 0, killed.stderr[-400:]
     stack.until("the administration's process was still there", lambda: stack.admin_ports()["pids"] == [],
                 timeout=OFF_WITHIN)
