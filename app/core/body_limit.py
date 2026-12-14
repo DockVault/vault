@@ -121,6 +121,9 @@ _PUBLIC_ROUTES: Sequence[Tuple[Tuple[str, ...], str]] = (
     (_POST, "/auth/forgot-password"),
     (_POST, "/invites/{token}/accept"),
     (_POST, "/reset/{token}"),
+    # The same, with the token in the body.
+    (_POST, "/reset/check"),
+    (_POST, "/reset/use"),
     (_POST, "/note-links/{token}/redeem"),
     (_POST, "/public-links/{token}/redeem"),
     (_POST, "/receivers/{token}/upload-session"),

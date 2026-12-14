@@ -57,6 +57,9 @@ ROUTES = {
     "GET /features": BOTH,
     "GET /info": BOTH,
     "GET /legal": BOTH,
+    # A reset link's token in the body: where a temporary administrator's link is used, at the administration.
+    "POST /reset/check": BOTH,
+    "POST /reset/use": BOTH,
     "GET /theme": BOTH,
     "GET /users/me": BOTH,
     "PATCH /users/me": BOTH,

@@ -6808,6 +6808,17 @@ class ResetPasswordRequest(BaseModel):
     new_password: str = Field(..., min_length=8, max_length=1024)
 
 
+class ResetLinkRequest(BaseModel):
+    """A reset link's token, in the body (POST /reset/check), never in an address."""
+    token: str
+
+
+class ResetLinkUseRequest(ResetPasswordRequest):
+    """A reset link's token and the new password, in the body (POST /reset/use): POST /reset/{token}'s body and the
+    token beside it."""
+    token: str
+
+
 def _password_reset_policy(db: Session):
     """(enabled, ttl_minutes) — self-service switch + link lifetime, from effective account policy."""
     pol = _account_policy(db)
@@ -8568,6 +8579,24 @@ async def admin_mint_reset_link(user_id: uuid.UUID, request: Request,
     if user.id != current_user.id:
         _notify_credential_change(db, "reset_link", user, outcome.result, by_name=current_user.username)
     return {"reset_link": link, "expires_in_minutes": ttl, "username": user.username}
+
+
+# The two routes that take a reset link's token in the body, declared before the routes that take it in the path so
+# that their own paths are theirs. A link the server's operator gives on the host for a temporary administrator is
+# opened as /#reset=<token>: a fragment, which the browser sends to no server, proxy or access gate. The page sends the
+# token to these, in the body, and the token is in no address and no request line. Each is the path route it stands
+# beside, called with the same token: the same checks, refusals, answers and throttles, under the same names, so the
+# two forms of a route share one budget. Served on every surface (app/core/surfaces.py).
+@app.post("/reset/check")
+async def check_reset_link(body: ResetLinkRequest, request: Request, db: Session = Depends(get_db)):
+    """Public: GET /reset/{token}, with the token in the body."""
+    return await get_reset(body.token, request, db)
+
+
+@app.post("/reset/use")
+async def use_reset_link(body: ResetLinkUseRequest, request: Request, db: Session = Depends(get_db)):
+    """Public: POST /reset/{token}, with the token in the body beside ``new_password``."""
+    return await do_reset(body.token, body, request, db)
 
 
 @app.get("/reset/{token}")

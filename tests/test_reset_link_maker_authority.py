@@ -407,11 +407,18 @@ def test_every_route_that_uses_a_reset_link_judges_its_maker():
         return {getattr(n.func, "id", getattr(n.func, "attr", None)) for n in ast.walk(tree)
                 if isinstance(n, ast.Call)}
 
-    uses = {(m, p): called(r.endpoint) for p, r in walk(api.app.router.routes, "")
-            for m in r.methods - {"HEAD", "OPTIONS"} if "_resolve_valid_reset_token" in called(r.endpoint)}
+    routes = [(m, p, r) for p, r in walk(api.app.router.routes, "") for m in r.methods - {"HEAD", "OPTIONS"}]
+    uses = {(m, p): called(r.endpoint) for m, p, r in routes if "_resolve_valid_reset_token" in called(r.endpoint)}
     assert set(uses) == {("GET", "/reset/{token}"), ("POST", "/reset/{token}")}, sorted(uses)
     for route, names in uses.items():
         assert {"_reset_link_refusal", "_refuse_reset_link"} <= names, f"{route} does not judge the link's maker"
+    # A route that hands a token to one of those is a use too: the two that take it in the body, each the route it
+    # stands beside.
+    handlers = {r.endpoint.__name__: (m, p) for m, p, r in routes if (m, p) in uses}
+    through = {(m, p): sorted(handlers[h] for h in called(r.endpoint) & set(handlers)) for m, p, r in routes
+               if called(r.endpoint) & set(handlers)}
+    assert through == {("POST", "/reset/check"): [("GET", "/reset/{token}")],
+                       ("POST", "/reset/use"): [("POST", "/reset/{token}")]}, through
 
 
 # --------------------------------------------------------------------------- an approved request's link
