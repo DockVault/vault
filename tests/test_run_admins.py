@@ -547,6 +547,42 @@ def test_two_operators_get_two_accounts_in_one_run(running, capsys):
         assert len(_rows(w, "password_reset_tokens", user_id=made[name]["id"])) == 1
 
 
+def test_make_draws_again_only_for_a_name_already_taken(running, capsys, monkeypatch):
+    """A drawn name some account holds already is drawn again, before anything is written. Anything else that refuses
+    the account once it is written ends the making: nothing is made, and no second account is tried in the same
+    transaction."""
+    from app.core import admin_grants, run_admins
+    w = running
+    _person(w, "root", role=m.RoleEnum.ADMIN)
+    run = _record(w)
+    (held,) = [r["username"] for r in _rows(w, "users", id=_by_hand(w, run))]
+    fresh = _drawn()
+    drawn = iter([held, fresh])
+    monkeypatch.setattr(run_admins, "draw_name", lambda: next(drawn))
+    answer, code, _err = _make(capsys)
+    assert code == 0 and answer["username"] == fresh, answer
+    # Every name drawn is taken: nothing is made.
+    monkeypatch.setattr(run_admins, "draw_name", lambda: held)
+    before = _made(w)
+    answer, code, _err = _make(capsys)
+    assert code == 1 and answer["ok"] is False, answer
+    assert _made(w) == before
+    # The account refused once it is written (here its grant row, the first time only): nothing is made, and a second
+    # name is not drawn.
+    real, refused = admin_grants.record, []
+
+    def record(*args, **kwargs):
+        if not refused:
+            refused.append(True)
+            raise ValueError("refused once")
+        return real(*args, **kwargs)
+    monkeypatch.setattr(admin_grants, "record", record)
+    monkeypatch.setattr(run_admins, "draw_name", _drawn)
+    answer, code, _err = _make(capsys)
+    assert code == 1 and answer["ok"] is False and refused, answer
+    assert _made(w) == before
+
+
 def test_administrators_are_told_once_per_account(running, capsys):
     """Every other active administrator is told of each account, once, in the app and by email; a suspended one and a
     person are not, and the account itself is not."""

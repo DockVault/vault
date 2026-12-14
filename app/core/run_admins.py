@@ -189,6 +189,7 @@ def make(db, api, *, operator_ref=None, now=None) -> dict:
     from app.core.credential_changes import HOST_OPERATOR
     from app.core.models import RoleEnum
     from app.core.password_reset import pepper_ok
+    from app.core.username_identity import username_holder
     from app.services.audit_logger import AuditLogger
     from app.services.auth_service import AuthService
     if operator_ref is not None and (not isinstance(operator_ref, str) or OPERATOR_REF.fullmatch(operator_ref) is None):
@@ -229,16 +230,20 @@ def make(db, api, *, operator_ref=None, now=None) -> dict:
                                          username=HOST_OPERATOR, resource_type="user", resource_id=str(user.id),
                                          details=details))
 
-    for attempt in range(3):
-        try:
-            user = AuthService(db).create_user(draw_name(), None, secrets.token_urlsafe(48), role=RoleEnum.ADMIN,
-                                               before_commit=with_it, takes_a_place=False, admin_run_id=run_id)
+    # A drawn name some account holds already is drawn again, under the same lock, before anything is written. Nothing
+    # else is tried again: whatever refuses the account once it is written ends the making, all of it rolled back, so
+    # no second account is ever added in the same transaction. (A name every draw found taken is refused by
+    # create_user's own check.)
+    for _ in range(3):
+        name = draw_name()
+        if username_holder(db, name) is None:
             break
-        except ValueError:
-            # A drawn name already taken: drawn again, under the same lock (nothing of the attempt was written).
-            if attempt == 2:
-                db.rollback()
-                raise
+    try:
+        user = AuthService(db).create_user(name, None, secrets.token_urlsafe(48), role=RoleEnum.ADMIN,
+                                           before_commit=with_it, takes_a_place=False, admin_run_id=run_id)
+    except Exception:
+        db.rollback()
+        raise
     told = api._announce_admin_granted(db, user, by_name=HOST_OPERATOR, how="run")
     return {"username": user.username, "path": f"/#reset={made['token']}",
             "token_expires_at": ends.strftime("%Y-%m-%dT%H:%M:%SZ"), "run_id": run_id,
