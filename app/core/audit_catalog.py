@@ -404,6 +404,14 @@ ACTIONS: Tuple[AuditAction, ...] = (
     # deletion (switched_off_unsettled); or still active, tried again at the next pass (still_active).
     AuditAction("run_administrator_switch_off_failed", "administration",
                 "A temporary administrator could not be switched off in full", "warning", automatic=True),
+    # Then it is removed (app/core/run_admins.py): by the server's sweeper once its run is closed, or by the server's
+    # operator from the host (admin-account remove; then the row says so, by). The row names the account and its run,
+    # says whether it was deleted or, kept by a legal hold or a compliance case, demoted and locked instead
+    # (outcome: deleted, disabled), why (reason: the run's close, removed_by_operator, link_taken, or the deletion's
+    # refusal), and how many changes it made to other accounts and to the administration (accounts_changed,
+    # administration_changed), counted at its removal.
+    AuditAction("run_administrator_removed", "administration", "Temporary administrator removed", "notice",
+                automatic=True),
     # At the first start that runs another DEPLOYMENT_PROFILE (app/core/deployment_profile.py): the row's details
     # give the old profile and the new.
     AuditAction("deployment_profile_changed", "administration", "Deployment profile changed", "warning",

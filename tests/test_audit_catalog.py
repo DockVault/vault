@@ -289,3 +289,10 @@ def test_the_temporary_administrators_rows_are_catalogued():
     assert (failed.category, failed.label, failed.severity, failed.automatic) == (
         "administration", "A temporary administrator could not be switched off in full", "warning", True)
     assert ("app/core/run_admins.py", "run_administrator_switch_off_failed") in {(f, n) for f, _, n in LITERAL}
+    # Then the sweeper removes it, or the host does: the system's or the host operator's row, which says whether it was
+    # deleted or (kept by a hold or a case) disabled.
+    removed = catalog.lookup("run_administrator_removed")
+    assert removed is not None
+    assert (removed.category, removed.label, removed.severity, removed.automatic) == (
+        "administration", "Temporary administrator removed", "notice", True)
+    assert ("app/core/run_admins.py", "run_administrator_removed") in {(f, n) for f, _, n in LITERAL}

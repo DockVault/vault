@@ -219,8 +219,9 @@ def test_no_other_route_changes_a_role_activity_lock_or_deletes_a_user():
     holds that it refuses). The automatic lock that failed sign-ins arm lives in its own table and never writes
     users.is_locked. A role is written only by _set_role, which only those routes call
     (test_role_change_permissions.py holds that). The server switches off a temporary administrator once its run is
-    closed (app/core/run_admins.py, in full or the least of it): such an account is never an administrator who can
-    act (last_admin.can_administer), so switching it off never leaves the deployment without one."""
+    closed (app/core/run_admins.py, in full or the least of it), and switches it off and locks it when a hold or a case
+    keeps it from its deletion: such an account is never an administrator who can act (last_admin.can_administer), so
+    neither ever leaves the deployment without one."""
     writers = []
     for path in sorted((ROOT / "app").rglob("*.py")):
         if "__pycache__" in str(path):
@@ -240,6 +241,8 @@ def test_no_other_route_changes_a_role_activity_lock_or_deletes_a_user():
         "app/core/host_accounts.py: db.delete(user)",
         "app/core/run_admins.py: user.is_active = False",
         "app/core/run_admins.py: user.is_active = False",
+        "app/core/run_admins.py: user.is_active = False",
+        "app/core/run_admins.py: user.is_locked = True",
     ]), writers
 
 

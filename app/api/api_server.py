@@ -30988,12 +30988,13 @@ async def cleanup_expired_sessions():
                 except Exception as e:
                     db.rollback()
                     print(f"⚠ the administration's record could not be checked: {type(e).__name__}")
-                # After that check's commit, the temporary administrators of a run no longer open, in a session and a
-                # thread of their own (one account per transaction). Never raises.
+                # After that check's commit, the sweeper: the temporary administrators of a run no longer open
+                # switched off and removed, in a session and a thread of their own (one account per transaction), so
+                # what a failed switch-off or deletion left is tried again every pass. Never raises.
                 try:
                     from app.core import admin_run
                     if admin_run.on_demand():
-                        await asyncio.to_thread(_switch_off_temporary_administrators_left)
+                        await asyncio.to_thread(_sweep_temporary_administrators)
                 except Exception as e:
                     print(f"⚠ the temporary administrators of a closed run were not checked: {type(e).__name__}")
 
@@ -32403,15 +32404,16 @@ def _close_an_administration_left_open():
             print(f"[OK] The administration on demand left open by an earlier start was closed ({reason})")
     except Exception as e:  # noqa: BLE001
         print(f"⚠ A run of the administration left open by an earlier start was not closed ({type(e).__name__})")
-    # After that commit: the accounts of that run, and of any run an earlier pass left them active for.
-    _switch_off_temporary_administrators_left()
+    # After that commit: the accounts of that run, and of any run an earlier pass left behind.
+    _sweep_temporary_administrators()
 
 
 def _switch_off_temporary_administrators_left():
-    """After a closer's commit (the web process's start, the session cleanup, the administration's process as it
-    opens its run and as it closes it): each active temporary administrator of a run that is no longer open switched
-    off, one account per transaction, in a session of its own (app/core/run_admins.py switch_off_left). Never raises:
-    what was not done is said, and the next pass tries again."""
+    """After the administration's process opens its run and as it closes it: each active temporary administrator of a
+    run that is no longer open switched off, one account per transaction, in a session of its own
+    (app/core/run_admins.py switch_off_left). Never a deletion here: a deletion in this process could be cut short as
+    it is stopped; the sweeper deletes them (_sweep_temporary_administrators). Never raises: what was not done is said,
+    and the next pass tries again."""
     import sys
     try:
         from app.core import run_admins
@@ -32421,6 +32423,36 @@ def _switch_off_temporary_administrators_left():
     except Exception as e:  # noqa: BLE001 -- the next pass tries again
         print(f"⚠ The temporary administrators of a closed run were not switched off ({type(e).__name__})")
         return
+    _say_what_the_switch_off_did(done)
+
+
+def _sweep_temporary_administrators():
+    """After a closer's commit at the web process's start, and in the session cleanup: the sweeper, in a session of its
+    own (app/core/run_admins.py sweep): each temporary administrator of a run that is no longer open switched off,
+    then deleted, or demoted and locked when a legal hold or a compliance case keeps it, one account per transaction.
+    Never raises: what was not done is said, and the next pass tries again. A pass with nothing to do says nothing."""
+    import sys
+    try:
+        from app.core import run_admins
+        from app.core.database import get_db_context
+        with get_db_context() as db:
+            done = run_admins.sweep(db, sys.modules[__name__])
+    except Exception as e:  # noqa: BLE001 -- the next pass tries again
+        print(f"⚠ The temporary administrators of a closed run were not swept ({type(e).__name__})")
+        return
+    _say_what_the_switch_off_did(done)
+    if done[run_admins.DELETED]:
+        print(f"[OK] {done[run_admins.DELETED]} temporary administrator(s) of a closed run removed")
+    if done[run_admins.DISABLED]:
+        print(f"⚠ {done[run_admins.DISABLED]} temporary administrator(s) of a closed run could not be deleted, a "
+              "compliance case or a legal hold keeps them: demoted, switched off and locked instead")
+    if done[run_admins.NOT_REMOVED]:
+        print(f"⚠ {done[run_admins.NOT_REMOVED]} temporary administrator(s) of a closed run could not be removed; the "
+              "next pass tries again")
+
+
+def _say_what_the_switch_off_did(done) -> None:
+    from app.core import run_admins
     if done[run_admins.SWITCHED_OFF]:
         print(f"[OK] {done[run_admins.SWITCHED_OFF]} temporary administrator(s) of a closed run switched off")
     if done[run_admins.UNSETTLED]:

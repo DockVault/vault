@@ -15,10 +15,10 @@ from _bare_api_env import set_bare_api_env
 
 set_bare_api_env()
 
-from test_host_accounts import _host, _insert, _person, _rows, world  # noqa: E402,F401
+from test_host_accounts import _case, _host, _insert, _person, _rows, _vault, world  # noqa: E402,F401
 from test_run_admin_doors import _held_for_the_code, _sign_in  # noqa: E402
 from test_run_admin_link import UNKNOWN, _made, _serve_the_administration, _use, linked  # noqa: E402,F401
-from test_run_admins import _by_hand, _record, running  # noqa: E402,F401
+from test_run_admins import _by_hand, _marker_rows, _record, running  # noqa: E402,F401
 
 from app.api import api_server as api  # noqa: E402
 from app.core import admin_run, run_admins  # noqa: E402
@@ -144,7 +144,8 @@ COUNTED = {
         "log_token_disabled", "log_token_generated", "note_link_tag_created", "note_link_tag_deactivated",
         "note_link_tag_updated", "person_erase_cancelled", "person_erase_requested", "person_erased",
         "receiver_tag_created", "receiver_tag_deactivated", "receiver_tag_updated", "retention_pruned",
-        "run_administrator_created", "run_administrator_switch_off_failed", "setting_change_applied",
+        "run_administrator_created", "run_administrator_removed", "run_administrator_switch_off_failed",
+        "setting_change_applied",
         "setting_change_cancelled", "setting_change_requested", "setting_change_scheduled", "setting_changed",
         "settings_updated", "share_tag_created", "share_tag_deactivated", "share_tag_updated",
         "sso_group_mapping_added", "sso_group_mapping_changed", "sso_group_mapping_removed", "sso_provider_created",
@@ -424,7 +425,7 @@ def test_one_account_that_cannot_be_switched_off_keeps_no_run_open(linked, capsy
     transaction of its own: switched off, every session ended, its sign-ins under way spent, its links not used yet
     deleted, its log-pull tokens disabled, and one warning row as the server's. Its standing is left unsettled (an
     invitation it made stays, a request it asked for stays held) and nobody is told of it: its deletion settles it.
-    The next run opens and is given an account of its own."""
+    The next run opens and is given an account of its own, and the next sweep deletes both of the closed run's."""
     w = linked
     root = _person(w, "root", role=m.RoleEnum.ADMIN)
     person = _person(w, "ann")
@@ -464,19 +465,30 @@ def test_one_account_that_cannot_be_switched_off_keeps_no_run_open(linked, capsy
     third, _token_ = _made(capsys)
     assert _rows(w, "users", username=third)[0]["admin_run_id"] == later.id and third not in (first, second)
     assert root and len(_failed_rows(w)) == 1
+    # The next sweep deletes both; the first's standing is settled at its deletion, and its people are told then. The
+    # open run's account is left alone.
+    assert _sweep(w) == _swept(deleted=2)
+    assert _rows(w, "users", id=a) == [] and _rows(w, "users", id=b) == []
+    assert _rows(w, "account_invitations", id=invitation)[0]["revoked_at"] is not None
+    assert _rows(w, "credential_changes", id=change)[0]["status"] == "withdrawn"
+    assert [t[:2] for t in w.told if t[0] == "ann"] == [("ann", "A requested change to your account was withdrawn")]
+    assert sorted((r["details"]["target_username"], r["details"]["outcome"]) for r in _removed_rows(w)) == sorted([
+        (first, "deleted"), (second, "deleted")])
+    assert _rows(w, "users", username=third)[0]["is_active"] is True
 
 
 def test_when_the_minimum_fails_too_the_sweep_tries_again(linked, capsys, monkeypatch):
     """The database refuses the first account's switch-off and then the least of it as well: both are rolled back,
     and a row of its own says the account is still active. Nothing is left half done: its sessions and its link are
-    as they were. The record is closed and the next run opens; the next pass switches it off in full. A row that
-    cannot be written either is let go: the switch-off never raises."""
+    as they were. The record is closed and the next run opens; the next sweep switches it off in full and deletes it,
+    its session ended with the signal that closes a live connection. A row that cannot be written either is let go:
+    the switch-off never raises."""
     w = linked
     _person(w, "root", role=m.RoleEnum.ADMIN)
     first, _token_ = _made(capsys)
     a = _id(w, first)
     _serve_the_administration(w)
-    _session(w, a, "user")
+    its_session = _session(w, a, "user")
     left = _fails(monkeypatch, "_sessions_turn", a, 2)
     _close(w)
     assert _switch_off_left(w) == {"switched_off": 0, "switched_off_unsettled": 0, "still_active": 1}
@@ -492,8 +504,9 @@ def test_when_the_minimum_fails_too_the_sweep_tries_again(linked, capsys, monkey
     with w.factory() as db:
         admin_run.open_run(db, later, port=8081)
         assert run_admins.left_over_ids(db) == [a]
-    assert _switch_off_left(w) == {"switched_off": 1, "switched_off_unsettled": 0, "still_active": 0}
-    assert _rows(w, "users", id=a)[0]["is_active"] is False and _live(w, a) == [("user", True, True)]
+    assert _sweep(w) == _swept(switched_off=1, deleted=1)
+    assert _rows(w, "users", id=a) == [] and _live(w, a) == []
+    assert [c["session_id"] for c in w.closed].count(str(its_session)) == 1
     assert _rows(w, "password_reset_tokens", user_id=a) == []
     assert len(_failed_rows(w)) == 1
     # A database that refuses everything, the row too: still nothing raised, and nothing written.
@@ -617,12 +630,234 @@ def test_an_account_of_the_open_run_named_by_the_host_is_still_switched_off_when
                                          "outcome": "switched_off_unsettled"})]
 
 
+# --------------------------------------------------------------------------- removed: the sweeper
+
+def _sweep(w):
+    """The sweeper's pass: each account of a run that is no longer open switched off, then removed."""
+    with w.factory() as db:
+        return run_admins.sweep(db, api)
+
+
+def _swept(**counts):
+    """What a sweep answers when it came to ``counts`` (every other outcome 0)."""
+    done = {outcome: 0 for outcome in run_admins.OUTCOMES + run_admins.REMOVALS}
+    done.update(counts)
+    return done
+
+
+def _removed_rows(w):
+    return sorted(_rows(w, "audit_logs", action="run_administrator_removed"), key=lambda r: r["timestamp"])
+
+
+def test_the_sweeper_deletes_the_accounts_of_a_closed_run_and_counts_again_what_they_changed(linked, capsys):
+    """Once a run is closed, the sweeper switches its accounts off and deletes each in a transaction of its own, as
+    the server's: a removed row each, saying what the account changed, counted again at its deletion, so a change
+    written after the close (a process that had not learned of it yet) is counted too; then the account's deletion
+    and its record. The run's own record keeps what it counted at its close. The rows they wrote outlive them, so a
+    count by their names is the same after their deletion. The rollback marker row goes with the last of them, and a
+    second sweep finds nothing to do."""
+    from app.core import rollback_markers
+    w = linked
+    _person(w, "root", role=m.RoleEnum.ADMIN)
+    ann = _person(w, "ann")
+    first, _token_ = _made(capsys)
+    second, _token_ = _made(capsys)
+    a, b = _id(w, first), _id(w, second)
+    _serve_the_administration(w)
+    _wrote(w, first, "user_updated", about=ann)
+    _close(w)
+    _wrote(w, first, "settings_updated")                    # after the close
+    assert rollback_markers.RUN_ADMINISTRATORS in _marker_rows(w)
+    assert _sweep(w) == _swept(switched_off=2, deleted=2)
+    assert _rows(w, "users", id=a) == [] and _rows(w, "users", id=b) == []
+    assert sorted((r["username"], r["user_id"], r["status"], r["resource_type"], r["resource_id"], r["details"])
+                  for r in _removed_rows(w)) == sorted([
+        (None, None, "success", "user", str(a),
+         {"run_id": w.run, "target_username": first, "outcome": "deleted", "reason": "stopped",
+          "accounts_changed": 1, "administration_changed": 1}),
+        (None, None, "success", "user", str(b),
+         {"run_id": w.run, "target_username": second, "outcome": "deleted", "reason": "stopped",
+          "accounts_changed": 0, "administration_changed": 0})], key=lambda r: r[4])
+    deleted = {r["details"]["deleted_username"]: r for r in _rows(w, "audit_logs", action="user_deleted")}
+    assert sorted(deleted) == sorted([first, second])
+    assert (deleted[first]["username"], deleted[first]["resource_id"]) == (None, str(a))
+    assert "by" not in deleted[first]["details"]
+    record = _rows(w, "system_settings", key=admin_run.RUN_KEY)[0]["value"]
+    assert record["changes_to_others"] == {"accounts_changed": 1, "administration_changed": 0}
+    with w.factory() as db:
+        assert run_admins.changes_to_others(db, w.run) == {"accounts_changed": 1, "administration_changed": 1}
+        assert run_admins.opening_accounts(db, w.run) == 2
+        assert run_admins.counts(db) == {"current": 0, "left_over": 0}
+    assert rollback_markers.RUN_ADMINISTRATORS not in _marker_rows(w)
+    rows = len(_rows(w, "audit_logs"))
+    assert _sweep(w) == _swept()
+    assert len(_rows(w, "audit_logs")) == rows
+    from app.core import audit_privacy
+    for key in ("accounts_changed", "administration_changed"):
+        assert audit_privacy.DETAIL_KEYS.get(key) == audit_privacy.COUNT, key
+
+
+def _kept_by(w, how, uid):
+    """What keeps the account ``uid`` from its deletion: an open compliance case that names it (``case``), or a case
+    it is the custodian of that holds a vault (``hold``). Returns what ends it."""
+    carol = _person(w, "carol")
+    case = _case(w, carol, status="active" if how == "case" else "closed")
+    _insert(w, "compliance_case_people", case_id=case, user_id=uid, why="named" if how == "case" else "custodian")
+    if how == "hold":
+        _insert(w, "legal_hold_vaults", case_id=case, vault_id=_vault(w, carol, "Held"), placed_by_username="root",
+                placed_at=datetime.utcnow())
+
+    def end():
+        with w.engine.begin() as c:
+            if how == "case":
+                t = w.md.tables["compliance_cases"]
+                c.execute(t.update().where(t.c.id == case).values(status="closed"))
+            else:
+                t = w.md.tables["compliance_case_people"]
+                c.execute(t.delete().where(t.c.case_id == case, t.c.user_id == uid))
+    return end
+
+
+@pytest.mark.parametrize("how, why", [("case", "compliance_case"), ("hold", "legal_hold")])
+def test_a_refused_deletion_leaves_the_account_demoted_locked_and_counted(linked, capsys, how, why):
+    """A compliance case or a legal hold keeps the account from its deletion: the sweeper takes what makes it an
+    administrator instead, in a transaction of its own: a user's role and its permissions, no grant, switched off,
+    locked with no end, a password nobody knows, and its run kept, so it is still counted and the next sweep tries
+    again. One removed row says so, with the refusal's reason and what the account changed; a hold's refusal is
+    recorded under its case once. The rollback marker row no longer holds for it. The next sweep changes nothing and
+    writes nothing; an account turned back on by hand is taken again; once the case no longer keeps it, it is
+    deleted."""
+    from app.core import password_origin, rollback_markers
+    w = linked
+    _person(w, "root", role=m.RoleEnum.ADMIN)
+    ann = _person(w, "ann")
+    first, token = _made(capsys)
+    a = _id(w, first)
+    _serve_the_administration(w)
+    assert _use(w, token) == (200, {"ok": True})
+    _wrote(w, first, "user_updated", about=ann)
+    end = _kept_by(w, how, a)
+    _close(w)
+    assert _sweep(w) == _swept(switched_off=1, disabled=1)
+    (row,) = _rows(w, "users", id=a)
+    assert (row["role"], row["is_active"], row["is_locked"], row["locked_until"], row["admin_run_id"]) == (
+        m.RoleEnum.USER, False, True, None, w.run)
+    with w.factory() as db:
+        user = db.get(m.User, a)
+        assert password_origin.nobody_knows(user) and password_origin.has_had_one(user)
+        assert run_admins.counts(db) == {"current": 0, "left_over": 1}
+    assert _rows(w, "admin_grants", user_id=a) == []
+    assert [(r["username"], r["user_id"], r["status"], r["resource_id"], r["details"]) for r in _removed_rows(w)] == [
+        (None, None, "success", str(a), {"run_id": w.run, "target_username": first, "outcome": "disabled",
+                                         "reason": why, "accounts_changed": 1, "administration_changed": 0})]
+    held = _rows(w, "audit_logs", action="hold_blocked_delete")
+    assert [(r["username"], r["details"]["kind"]) for r in held] == ([(None, "account")] if how == "hold" else [])
+    assert rollback_markers.RUN_ADMINISTRATORS not in _marker_rows(w)
+    answer, code, _err = _host(capsys, "admin-account", "list")
+    assert code == 0 and answer["left_over"] == 1 and answer["accounts"][0]["username"] == first
+    # Kept as it was: the next sweep writes nothing.
+    rows, before = len(_rows(w, "audit_logs")), _rows(w, "users", id=a)
+    assert _sweep(w) == _swept(kept=1)
+    assert len(_rows(w, "audit_logs")) == rows and _rows(w, "users", id=a) == before
+    # Turned back on by hand: switched off and taken again, one row more.
+    t = w.md.tables["users"]
+    with w.engine.begin() as c:
+        c.execute(t.update().where(t.c.id == a).values(is_active=True, role=m.RoleEnum.ADMIN, is_locked=False))
+    assert _sweep(w) == _swept(switched_off=1, disabled=1)
+    assert [r["details"]["outcome"] for r in _removed_rows(w)] == ["disabled", "disabled"]
+    assert _rows(w, "users", id=a)[0]["role"] == m.RoleEnum.USER
+    # Once nothing keeps it, it is deleted.
+    end()
+    assert _sweep(w) == _swept(deleted=1)
+    assert _rows(w, "users", id=a) == []
+    assert [r["details"]["outcome"] for r in _removed_rows(w)] == ["disabled", "disabled", "deleted"]
+    assert _removed_rows(w)[-1]["details"]["reason"] == "stopped"
+
+
+def test_an_account_the_sweeper_could_not_remove_is_tried_again(linked, capsys, monkeypatch):
+    """A deletion the database refuses (a lock wait that ran out) is rolled back with its removed row; the sweep goes
+    on to the next account and never raises, and the next sweep deletes it."""
+    w = linked
+    _person(w, "root", role=m.RoleEnum.ADMIN)
+    first, _token_ = _made(capsys)
+    second, _token_ = _made(capsys)
+    a, b = _id(w, first), _id(w, second)
+    _serve_the_administration(w)
+    _close(w)
+    assert _switch_off_left(w)["switched_off"] == 2
+    _fails(monkeypatch, "_sessions_turn", a, 1)
+    assert _sweep(w) == _swept(deleted=1, not_removed=1)
+    assert len(_rows(w, "users", id=a)) == 1 and _rows(w, "users", id=b) == []
+    assert [r["details"]["target_username"] for r in _removed_rows(w)] == [second]
+    assert _sweep(w) == _swept(deleted=1)
+    assert _rows(w, "users", id=a) == []
+
+
+def test_the_sweeper_leaves_the_open_runs_accounts_and_everyone_else_alone(linked, capsys):
+    """The sweeper takes only the accounts of a run that is not the open one: the open run's account, a person and a
+    standing administrator are left as they are, and nothing is written."""
+    w = linked
+    root = _person(w, "root", role=m.RoleEnum.ADMIN)
+    ann = _person(w, "ann")
+    name, _token_ = _made(capsys)
+    _serve_the_administration(w)
+    before = _as_it_is(w)
+    assert _sweep(w) == _swept()
+    assert _as_it_is(w) == before
+    assert [len(_rows(w, "users", id=uid)) for uid in (root, ann, _id(w, name))] == [1, 1, 1]
+    # Asked of each of them all the same, the removal reads the account again and leaves it.
+    for uid in (root, ann, _id(w, name)):
+        with w.factory() as db:
+            assert run_admins._remove_one(db, api, uid, reason=None, by_operator=False) is None
+    assert _as_it_is(w) == before
+
+
+def test_the_admin_process_only_closes(linked, capsys):
+    """The administration's own process never deletes an account (a deletion there could be cut short as the process
+    is stopped): it only switches off what is left, as it opens its run and as it closes it. Its switch-off leaves the
+    account in the database for the sweeper."""
+    from test_admin_run import _called
+    called = _called(api._on_demand_administration_lifespan)
+    assert "_switch_off_temporary_administrators_left" in called
+    assert not called & {"_sweep_temporary_administrators", "run_admins.sweep", "run_admins.remove",
+                         "host_accounts.delete_person", "delete_person"}
+    switching = _called(api._switch_off_temporary_administrators_left)
+    assert "run_admins.switch_off_left" in switching
+    assert not {name for name in switching if "sweep" in name or "delete" in name or "remove" in name}
+    w = linked
+    _person(w, "root", role=m.RoleEnum.ADMIN)
+    name, _token_ = _made(capsys)
+    _serve_the_administration(w)
+    _close(w)
+    api._switch_off_temporary_administrators_left()
+    (row,) = _rows(w, "users", username=name)
+    assert row["is_active"] is False and row["admin_run_id"] == w.run
+    assert _removed_rows(w) == []
+
+
+def test_the_pruner_sweeps_after_the_markers(linked, capsys):
+    """The pruner's pass sweeps right after it brings the rollback markers in line (which stays first, as it is
+    cheap); the hold switch does not stop it, as each deletion asks the holds itself. Its job deletes an account of a
+    run that is not open."""
+    from app.core import retention
+    w = linked
+    names = [job.name for job in retention.JOBS]
+    assert names.index("run_administrators") == names.index("rollback_markers") + 1 == 1
+    (job,) = [job for job in retention.JOBS if job.name == "run_administrators"]
+    assert job.held is False
+    _person(w, "root", role=m.RoleEnum.ADMIN)
+    left = _by_hand(w, uuid.uuid4().hex)
+    result = job.run(retention.Pass(w.factory, batch_rows=100))
+    assert result.deleted == 1 and _rows(w, "users", id=left) == []
+    assert job.run(retention.Pass(w.factory, batch_rows=100)).deleted == 0
+
+
 # --------------------------------------------------------------------------- where it runs
 
-def test_the_web_start_switches_its_accounts_off_after_its_close(linked, capsys, monkeypatch):
+def test_the_web_start_sweeps_after_its_close(linked, capsys, monkeypatch):
     """At the web process's start, a run left open by an earlier start is closed in a transaction of its own; its
-    accounts are switched off after that commit, each in a transaction of its own: by then the record reads closed to
-    any other connection."""
+    accounts are swept after that commit, each switched off and then deleted in transactions of their own: by then
+    the record reads closed to any other connection."""
     from app.core import admin_on_demand
     w = linked
     _person(w, "root", role=m.RoleEnum.ADMIN)
@@ -640,13 +875,16 @@ def test_the_web_start_switches_its_accounts_off_after_its_close(linked, capsys,
     api._close_an_administration_left_open()
     out = capsys.readouterr().out
     assert len(seen) == 1 and seen[0], "after the close's commit"
-    assert _rows(w, "users", id=uid)[0]["is_active"] is False
+    assert _rows(w, "users", id=uid) == []
     assert [r["details"]["opening_accounts"] for r in _rows(w, "audit_logs", action=admin_run.ENDED)] == [1]
+    assert [r["details"]["reason"] for r in _removed_rows(w)] == ["exited"]
     assert "1 temporary administrator(s) of a closed run switched off" in out, out
-    # A start with nothing left open still switches off what an earlier pass left active.
-    left = _by_hand(w, uuid.uuid4().hex)
+    assert "1 temporary administrator(s) of a closed run removed" in out, out
+    # A start with nothing left open still sweeps what an earlier pass left, active or not.
+    left, switched_off = _by_hand(w, uuid.uuid4().hex), _by_hand(w, uuid.uuid4().hex, active=False)
     api._close_an_administration_left_open()
-    assert len(seen) == 2 and _rows(w, "users", id=left)[0]["is_active"] is False
+    assert len(seen) == 2 and _rows(w, "users", id=left) == [] and _rows(w, "users", id=switched_off) == []
+    assert "2 temporary administrator(s) of a closed run removed" in capsys.readouterr().out
 
 
 def test_the_switch_off_after_a_close_never_stops_its_caller(linked, capsys, monkeypatch):
@@ -671,6 +909,40 @@ def test_the_switch_off_after_a_close_never_stops_its_caller(linked, capsys, mon
         capsys.readouterr().out)
 
 
+def test_the_sweep_after_a_close_never_stops_its_caller(linked, capsys, monkeypatch):
+    """The sweep of the web start and of the session cleanup works in a session of its own and never raises: what the
+    database refused is said with its count, a refused deletion and a database it cannot reach in one line each."""
+    from app.core import database
+    w = linked
+    _person(w, "root", role=m.RoleEnum.ADMIN)
+    left = _by_hand(w, uuid.uuid4().hex)
+    real = api._sessions_turn
+    monkeypatch.setattr(api, "_sessions_turn", lambda db, user_id: (_ for _ in ()).throw(_refused()))
+    capsys.readouterr()
+    api._sweep_temporary_administrators()
+    out = capsys.readouterr().out
+    assert "1 temporary administrator(s) of a closed run could not be switched off; the next pass tries again" in out
+    assert "1 temporary administrator(s) of a closed run could not be removed; the next pass tries again" in out
+    assert len(_rows(w, "users", id=left)) == 1
+    monkeypatch.setattr(api, "_sessions_turn", real)
+    kept = _by_hand(w, uuid.uuid4().hex)
+    _kept_by(w, "case", kept)
+    api._sweep_temporary_administrators()
+    out = capsys.readouterr().out
+    assert "1 temporary administrator(s) of a closed run removed" in out, out
+    assert ("1 temporary administrator(s) of a closed run could not be deleted, a compliance case or a legal hold "
+            "keeps them: demoted, switched off and locked instead") in out, out
+    api._sweep_temporary_administrators()
+    assert capsys.readouterr().out == "", "a pass with nothing to do says nothing"
+
+    def unreachable():
+        raise _refused()
+    monkeypatch.setattr(database, "get_db_context", unreachable)
+    api._sweep_temporary_administrators()
+    assert "The temporary administrators of a closed run were not swept (OperationalError)" in (
+        capsys.readouterr().out)
+
+
 def _statement_index(statements, text):
     return [i for i, stmt in enumerate(statements) if text in ast.unparse(stmt)]
 
@@ -681,8 +953,9 @@ def _yielding(statements):
 
 def test_the_closers_switch_off_after_their_commits():
     """The administration's process switches off what is left once its run's record is open (an earlier run's
-    accounts) and once it has closed it, in a statement of its own after the close; the session cleanup after its
-    check of a stale record, in a try of its own, where the administration is served on demand. At the opening, its
+    accounts) and once it has closed it, in a statement of its own after the close; the session cleanup sweeps after
+    its check of a stale record, in a try of its own, where the administration is served on demand, and the web
+    start after its close. At the opening, its
     heartbeat starts first: however long that switch-off takes, the record never goes without a beat long enough for
     a cleanup to take it for a stopped run's, and the end of the try that serves stops the beat whatever happens."""
     import inspect
@@ -705,10 +978,12 @@ def test_the_closers_switch_off_after_their_commits():
     cleanup = ast.parse(textwrap.dedent(inspect.getsource(api.cleanup_expired_sessions)))
     tries = [n for n in ast.walk(cleanup) if isinstance(n, ast.Try)]
     stale = [t for t in tries if "admin_run.close_if_stale(db)" in ast.unparse(t)
-             and "_switch_off_temporary_administrators_left" not in ast.unparse(t)]
-    switch = [t for t in tries if "_switch_off_temporary_administrators_left" in ast.unparse(t)
+             and "_sweep_temporary_administrators" not in ast.unparse(t)]
+    switch = [t for t in tries if "_sweep_temporary_administrators" in ast.unparse(t)
               and "admin_run.close_if_stale" not in ast.unparse(t)]
     assert len(stale) == 1 and len(switch) == 1 and stale[0].lineno < switch[0].lineno
+    assert "_switch_off_temporary_administrators_left" not in ast.unparse(cleanup)
     assert "admin_run.on_demand()" in ast.unparse(switch[0])
     start = inspect.getsource(api._close_an_administration_left_open)
-    assert start.index("admin_run.close_left_open") < start.index("_switch_off_temporary_administrators_left")
+    assert start.index("admin_run.close_left_open") < start.index("_sweep_temporary_administrators()")
+    assert "_switch_off_temporary_administrators_left" not in start
