@@ -856,10 +856,12 @@ def test_the_admin_process_only_closes(linked, capsys):
     assert _removed_rows(w) == []
 
 
-def test_the_pruner_sweeps_after_the_markers(linked, capsys):
+def test_the_pruner_sweeps_after_the_markers(linked, capsys, monkeypatch):
     """The pruner's pass sweeps right after it brings the rollback markers in line (which stays first, as it is
     cheap); the hold switch does not stop it, as each deletion asks the holds itself. Its job deletes an account of a
-    run that is not open."""
+    run that is not open. The sweeper commits after each account, so its session bounds every statement of each
+    transaction it begins, not only of the first (the bound is SET LOCAL, which ends with its transaction)."""
+    from sqlalchemy import event
     from app.core import retention
     w = linked
     names = [job.name for job in retention.JOBS]
@@ -868,8 +870,12 @@ def test_the_pruner_sweeps_after_the_markers(linked, capsys):
     assert job.held is False
     _person(w, "root", role=m.RoleEnum.ADMIN)
     left = _by_hand(w, uuid.uuid4().hex)
+    bounded, real = [], run_admins.sweep
+    monkeypatch.setattr(run_admins, "sweep", lambda db, api_: bounded.append(
+        event.contains(db, "after_begin", retention._limit_again)) or real(db, api_))
     result = job.run(retention.Pass(w.factory, batch_rows=100))
     assert result.deleted == 1 and _rows(w, "users", id=left) == []
+    assert bounded == [True]
     assert job.run(retention.Pass(w.factory, batch_rows=100)).deleted == 0
 
 

@@ -350,6 +350,19 @@ def limit_statements(db) -> None:
         db.execute(text(f"SET LOCAL statement_timeout = {STATEMENT_TIMEOUT_MS}"))
 
 
+def _limit_again(session, transaction, connection) -> None:
+    if connection.dialect.name == "postgresql":
+        connection.exec_driver_sql(f"SET LOCAL statement_timeout = {STATEMENT_TIMEOUT_MS}")
+
+
+def limit_every_transaction(db) -> None:
+    """limit_statements for a session that commits as it goes: the transaction under way now, and each one the session
+    begins after a commit (SET LOCAL ends with its transaction, so it is set again as each begins)."""
+    from sqlalchemy import event
+    limit_statements(db)
+    event.listen(db, "after_begin", _limit_again)
+
+
 # --------------------------------------------------------------------------- the jobs
 
 def _settings():
@@ -629,11 +642,17 @@ def sweep_run_administrators(p: Pass) -> JobResult:
     """The temporary administrators of the administration on demand whose run is no longer open, switched off and
     removed (app/core/run_admins.py sweep), each in a transaction of its own; each deletion asks the legal holds and
     the compliance cases itself, and one they keep is demoted and locked instead, so the hold switch does not stop it.
-    A deployment with none is answered from one read. Its rows say what it removed; returns how many were deleted."""
+    A deployment with none is answered from one read. Its rows say what it removed; returns how many were deleted.
+    The sweeper commits after each account, so every transaction of its session is bounded."""
     from app.api import api_server
     from app.core import run_admins
-    with p.transaction() as db:
+    db = p.session_factory()
+    try:
+        limit_every_transaction(db)
         done = run_admins.sweep(db, api_server)
+    finally:
+        db.rollback()
+        db.close()
     return JobResult(deleted=done[run_admins.DELETED])
 
 
