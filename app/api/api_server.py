@@ -4338,8 +4338,14 @@ def _active_admins(db: Session):
 def _admins_without_email(db: Session):
     """Usernames of every active ADMIN who could NOT sign in under email-only login — no email, or an
     email that doesn't resolve uniquely to them (a case-insensitive duplicate). The complete list for
-    the warning, and the basis for the total-lockout check."""
-    return [a.username for a in _active_admins(db) if not _admin_can_email_login(db, a)]
+    the warning, and the basis for the total-lockout check.
+
+    A temporary administrator is left out (app/core/run_admins.py): it has no address and needs none, since it
+    signs in at the administration by its name whatever the method, and there it is offered the authenticator app
+    and recovery codes only. Counted, it would refuse an email-only second factor for the length of every run."""
+    from app.core import run_admins
+    return [a.username for a in _active_admins(db)
+            if not run_admins.is_one(a) and not _admin_can_email_login(db, a)]
 
 
 def _active_admin_with_email_exists(db: Session) -> bool:
@@ -10065,6 +10071,11 @@ async def login(
                 # resolved as a username, an email, or either — the temp_ branch above stays first and
                 # policy-independent (temp usernames are their own namespace, never an email).
                 login_identifier = _login_identifier(db)
+                # A temporary administrator has no address, and signs in at the administration by its drawn name
+                # whatever the method says (app/core/run_admins.py). No username holds '@', so a drawn name is no
+                # one's address, and every other name is resolved as the method says.
+                if _admin_run.signs_in_managers_only() and _run_admins.looks_like_one(login_request.username):
+                    login_identifier = "username"
             user, session_token = await run_offloaded(
                 auth_service.authenticate_user,
                 login_request.username,

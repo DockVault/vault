@@ -232,3 +232,88 @@ def test_the_account_is_refused_over_sftp_by_password_and_key(sftp, capsys, monk
     assert _rows(w, "active_sessions", user_id=other) == []
     assert _sftp_sign_ins("ann") == (yes, yes)
     assert asked == w.key_offers == ["support-desk", "ann"]
+
+
+# --------------------------------------------------------------------------- whatever the sign-in method
+
+def _sign_in_by(w, method):
+    """The deployment's sign-in method saved as an administrator's save judges it (the same checks), then stored."""
+    from app.api import api_server as api
+    from app.core import settings_store
+    with w.factory() as db:
+        api._validate_settings_payload({"login_identifier": method}, db)
+        settings_store.write(db, settings_store.GLOBAL,
+                             {**settings_store.global_settings(db), "login_identifier": method})
+        db.commit()
+    with w.factory() as db:
+        assert api._login_identifier(db) == method
+
+
+def _typed_names_kept(level):
+    """The recording level of names typed at a failed sign-in (a name that is an account's is kept whatever it
+    says)."""
+    from app.core import audit_privacy as ap
+    ap.use(ap.Policy(2, {**ap.POLICY_ONE, ap.SIGNIN_NAMES: level}))
+
+
+def test_a_temporary_administrator_signs_in_under_email_only_sign_in(linked, capsys, monkeypatch):
+    """Email-only sign-in, saved while a standing administrator has an address: the temporary administrator, which has
+    none, is made, its link used, and its name signs it in at the administration all the same, on to the code. A wrong
+    password is counted against it and recorded under its name, as an account's, even where typed names are not
+    kept. Neither the warning of who email-only sign-in shuts out nor the refusal of an email-only second factor
+    counts it: it has no address, and needs none."""
+    from fastapi import HTTPException
+    from app.api import api_server as api
+    from app.core import second_factor_policy
+    w = linked
+    _person(w, "root", role=m.RoleEnum.ADMIN, email="root@example.com")
+    _sign_in_by(w, "email")
+    name, token = _made(capsys)
+    _serve_the_administration(w)
+    assert _use(w, token) == (200, {"ok": True})
+    (account,) = _rows(w, "users", username=name)
+    _held_for_the_code(_sign_in(w, name))
+    _typed_names_kept("none")
+    assert _sign_in(w, name, "not-its-password") == (401, REFUSED)
+    assert _failures(w)[-1] == (name, "Invalid username or password")
+    assert {r["failed_attempts"] for r in _rows(w, "sign_in_lockouts", user_id=account["id"])} == {1}
+    with w.factory() as db:
+        readiness = api._login_identifier_readiness(db, db.get(m.User, account["id"]))
+    assert readiness == {"blocks": False, "admins_without_email": [], "current_user_without_email": False,
+                         "users_without_email_count": 0}
+    # An email-only second factor, judged as it was while the vault offered one: not refused for the temporary
+    # administrator, and refused for a standing administrator with no address.
+    monkeypatch.setattr(second_factor_policy, "_METHODS", ("totp", "email"))
+    monkeypatch.setattr(api, "_smtp_configured", lambda db: True)
+    with w.factory() as db:
+        api._validate_settings_payload({"mfa_allowed_methods": ["email"]}, db)
+    _person(w, "nomail", role=m.RoleEnum.ADMIN)
+    with w.factory() as db, pytest.raises(HTTPException) as refused:
+        api._validate_settings_payload({"mfa_allowed_methods": ["email"]}, db)
+    assert refused.value.status_code == 400 and "has no email address" in refused.value.detail
+
+
+def test_the_name_override_reaches_no_one_else(linked, capsys, monkeypatch):
+    """Under email-only sign-in, at the administration: a standing administrator's name is resolved by address only,
+    so it is refused, and its address still signs it in, an administrator's from before whose name starts as a drawn
+    one in another case included; the drawn name in capitals is no drawn name, so it is resolved by address and
+    refused, and recorded as a typed name. At the web address a drawn name is refused before the method is read."""
+    w = linked
+    name = _ready(w, capsys)
+    root = _rows(w, "users", username="root")[0]["id"]
+    _password(w, root)
+    _password(w, _person(w, "Run-Admin-Desk", role=m.RoleEnum.ADMIN, email="desk@example.com"))
+    _sign_in_by(w, "email")
+    _typed_names_kept("none")
+    for typed, address in (("root", "root@example.com"), ("Run-Admin-Desk", "desk@example.com")):
+        assert _sign_in(w, typed) == (401, REFUSED)
+        assert _failures(w)[-1] == (None, "Invalid username or password")
+        _held_for_the_code(_sign_in(w, address))
+    assert not run_admins.looks_like_one(name.upper())
+    assert _sign_in(w, name.upper()) == (401, REFUSED)
+    assert _failures(w)[-1] == (None, "Invalid username or password")
+    _serve_the_web_address()
+    asked = _asked_the_service(monkeypatch)
+    assert _sign_in(w, name) == (401, REFUSED)
+    assert asked == []
+    assert _failures(w)[-1] == (name, run_admins.NAME_REFUSED_HERE)
