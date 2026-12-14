@@ -4,17 +4,17 @@
 #
 #    pip-compile --output-file=tests/requirements-test.lock --strip-extras tests/requirements-test.txt
 #
-annotated-doc==0.0.4
+annotated-doc==0.0.7
     # via fastapi
 annotated-types==0.8.0
     # via pydantic
-anyio==4.14.2
+anyio==4.16.0
     # via
     #   fastapi
     #   starlette
 argon2-cffi==25.1.0
     # via -r tests/requirements-test.txt
-argon2-cffi-bindings==25.1.0
+argon2-cffi-bindings==26.2.0
     # via argon2-cffi
 bcrypt==5.1.0
     # via
@@ -22,34 +22,33 @@ bcrypt==5.1.0
     #   paramiko
 boolean-py==5.0
     # via license-expression
-build==1.5.0
+build==1.6.1
     # via pip-tools
-cachecontrol==0.14.4
+cachecontrol==0.15.0
     # via
     #   cachecontrol
     #   pip-audit
-certifi==2026.7.22
+certifi==2026.11.20
     # via requests
-cffi==2.1.0
+cffi==2.1.1
     # via
     #   argon2-cffi-bindings
     #   cryptography
     #   pynacl
-charset-normalizer==3.4.9
+charset-normalizer==3.5.3
     # via requests
-click==8.4.2
+click==8.5.1
     # via pip-tools
 colorama==0.4.6
     # via
     #   build
-    #   click
     #   pytest
 cryptography==51.0.1
     # via
     #   -r tests/requirements-test.txt
     #   fido2
     #   paramiko
-cyclonedx-python-lib==11.11.0
+cyclonedx-python-lib==11.14.0
     # via pip-audit
 defusedxml==0.7.1
     # via py-serializable
@@ -57,22 +56,22 @@ dnspython==2.9.2
     # via email-validator
 email-validator==2.4.0
     # via -r tests/requirements-test.txt
-fastapi==0.165.2
+fastapi==0.168.0
     # via -r tests/requirements-test.txt
-fido2==2.2.1
+fido2==2.3.0
     # via -r tests/requirements-test.txt
 filelock==3.32.0
     # via cachecontrol
-greenlet==3.5.4
+greenlet==3.5.6
     # via
     #   playwright
     #   sqlalchemy
-idna==3.18
+idna==3.22
     # via
     #   anyio
     #   email-validator
     #   requests
-iniconfig==2.3.0
+iniconfig==2.3.1
     # via pytest
 invoke==3.0.3
     # via paramiko
@@ -80,11 +79,11 @@ license-expression==30.4.4
     # via cyclonedx-python-lib
 markdown==3.11.4
     # via -r tests/requirements-test.txt
-markdown-it-py==4.2.0
+markdown-it-py==4.3.0
     # via rich
 mdurl==0.1.2
     # via markdown-it-py
-msgpack==1.2.1
+msgpack==1.2.4
     # via cachecontrol
 nh3==0.3.8
     # via -r tests/requirements-test.txt
@@ -92,7 +91,7 @@ opentelemetry-api==1.46.1
     # via fastapi
 packageurl-python==0.17.6
     # via cyclonedx-python-lib
-packaging==26.2
+packaging==26.4
     # via
     #   build
     #   pip-audit
@@ -101,7 +100,7 @@ packaging==26.2
     #   wheel
 paramiko==5.1.0
     # via -r tests/requirements-test.txt
-pip-api==0.0.34
+pip-api==0.0.35
     # via pip-audit
 pip-audit==2.10.1
     # via -r tests/requirements-test.txt
@@ -109,19 +108,19 @@ pip-requirements-parser==32.0.1
     # via pip-audit
 pip-tools==7.7.0
     # via -r tests/requirements-test.txt
-platformdirs==4.11.0
+platformdirs==4.14.10
     # via pip-audit
-playwright==1.62.0
+playwright==1.66.0
     # via
     #   -r tests/requirements-test.txt
     #   pytest-playwright
-pluggy==1.6.0
+pluggy==1.7.0
     # via pytest
 psycopg2-binary==2.9.13
     # via -r tests/requirements-test.txt
-py-serializable==2.1.0
+py-serializable==2.2.0
     # via cyclonedx-python-lib
-pycparser==3.0
+pycparser==3.12
     # via cffi
 pydantic==2.14.4
     # via
@@ -132,8 +131,6 @@ pydantic-core==2.50.5
     # via pydantic
 pydantic-settings==2.16.4
     # via -r tests/requirements-test.txt
-pyee==13.0.1
-    # via playwright
 pygments==2.21.0
     # via
     #   -r tests/requirements-test.txt
@@ -143,21 +140,21 @@ pyjwt==2.15.1
     # via -r tests/requirements-test.txt
 pynacl==1.6.2
     # via paramiko
-pyparsing==3.3.2
+pyparsing==3.3.3
     # via pip-requirements-parser
-pyproject-hooks==1.2.0
+pyproject-hooks==1.3.3
     # via
     #   build
     #   pip-tools
-pytest==9.1.1
+pytest==9.2.0
     # via
     #   -r tests/requirements-test.txt
     #   pytest-base-url
     #   pytest-playwright
     #   pytest-timeout
 pytest-base-url==2.1.0
-    # via pytest-playwright
-pytest-playwright==0.9.0
+    # via -r tests/requirements-test.txt
+pytest-playwright==0.10.0
     # via -r tests/requirements-test.txt
 pytest-timeout==2.4.0
     # via -r tests/requirements-test.txt
@@ -181,7 +178,7 @@ requests==2.34.2
     #   pytest-base-url
 rich==15.0.0
     # via pip-audit
-ruff==0.17.6
+ruff==0.17.7
     # via -r tests/requirements-test.txt
 sortedcontainers==2.4.0
     # via cyclonedx-python-lib
@@ -193,18 +190,18 @@ starlette==1.10.0
     #   fastapi
 text-unidecode==1.3
     # via python-slugify
-tomli==2.4.1
+tomli==2.5.0
     # via pip-audit
 tomli-w==1.2.0
     # via pip-audit
 typing-extensions==4.16.0
     # via
+    #   anyio
     #   fastapi
     #   opentelemetry-api
     #   pydantic
     #   pydantic-core
     #   pydantic-settings
-    #   pyee
     #   sqlalchemy
     #   typing-inspection
 typing-inspection==0.4.5
@@ -212,11 +209,11 @@ typing-inspection==0.4.5
     #   fastapi
     #   pydantic
     #   pydantic-settings
-urllib3==2.7.0
+urllib3==2.8.0
     # via requests
-websocket-client==1.9.0
+websocket-client==1.9.2
     # via -r tests/requirements-test.txt
-wheel==0.47.0
+wheel==0.48.0
     # via pip-tools
 
 # The following packages are considered to be unsafe in a requirements file:
